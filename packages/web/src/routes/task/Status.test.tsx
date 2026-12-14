@@ -14,6 +14,7 @@ const NOTHING_NAMED = {
   unproven: [],
   baseChecks: [],
   checks: [],
+  more: {},
 }
 
 /** a task after one run, as `GET /api/tasks/:id` answers; `over` changes what a test is about */
@@ -36,7 +37,7 @@ const detail = (over: Record<string, unknown> = {}) =>
     ...over,
   }) as unknown as TaskDetail
 
-const verified = (status: string, text: string, lists: Record<string, string[]> = {}) => ({
+const verified = (status: string, text: string, lists: Record<string, unknown> = {}) => ({
   status,
   text,
   ...NOTHING_NAMED,
@@ -137,6 +138,19 @@ it('a long list shows its first names and how many more there are', () => {
   expect(screen.getByText('t.test.ts > case 24')).toBeTruthy()
   expect(screen.queryByText('t.test.ts > case 25')).toBeNull()
   expect(screen.getByText('… 15 more')).toBeTruthy()
+})
+
+it('counts the names the stored list itself leaves out', () => {
+  const failing = Array.from({ length: 200 }, (_, i) => `t.test.ts > case ${i}`)
+  show(
+    detail({
+      verification: verified('fail', 'verification failed: 500 of 900 tests newly failing', {
+        failing,
+        more: { failing: 300 },
+      }),
+    }),
+  )
+  expect(screen.getByText('… 475 more')).toBeTruthy()
 })
 
 it('removed tests are accepted by the human, after a confirmation, and the branch is verified again', async () => {

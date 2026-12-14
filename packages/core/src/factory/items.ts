@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { type Db, fromJson, toJson } from '../store/db.js'
+import { verdictOfText } from '../store/migrate-verdicts.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import type { Actor, WorkEvent, WorkEventKind, WorkItem, WorkRun, WorkState } from './model.js'
@@ -188,7 +189,16 @@ export class WorkItems {
         'SELECT * FROM work_events WHERE item_id = ? ORDER BY id',
         itemId,
       )
-      .map((e) => ({ ...e, verdict: fromJson(e.verdict, VerdictSchema, 'verification verdict') }))
+      .map((e) => ({
+        ...e,
+        verdict:
+          fromJson(e.verdict, VerdictSchema, 'verification verdict') ??
+          // no stored verdict on an entry that states one: written by a factory of the build
+          // before verdicts were stored, still running after the upgrade. Read as that build did.
+          (e.kind === 'verification' && e.actor === 'factory'
+            ? (VerdictSchema.safeParse(verdictOfText(e.text)).data ?? null)
+            : null),
+      }))
   }
 
   /** The factory's latest verdict on the task's branch; undefined = never verified. */

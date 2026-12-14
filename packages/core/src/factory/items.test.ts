@@ -100,7 +100,8 @@ it('a stored value that cannot be read is absent, not an exception', () => {
   expect(items.repos.get('o/r')).toMatchObject({ repo: 'o/r', profile: null, checked: null })
   expect(items.repos.list()).toHaveLength(1)
   expect(notes.join('\n')).toMatch(/sandbox profile \(of o\/r: run tiller repo add again\)/)
-  expect(notes).toHaveLength(5)
+  // a CI check that cannot be read is left out of its list without a word; the rest is said
+  expect(notes).toHaveLength(4)
 })
 
 it('reviews, CI and repositories round-trip', () => {
@@ -162,4 +163,28 @@ it('what a forge left out of a CI check, or one half of a preflight, does not co
     report: null,
     limits: { max_files: 10, source: 'default' },
   })
+})
+
+it('an entry without a stored verdict is read as the build that wrote it meant it', () => {
+  const { store, items, id } = setup()
+  // a factory of the previous build, still running after the upgrade, writes the text alone
+  items.event(
+    id,
+    'factory',
+    'verification',
+    'verification failed: 1 of 3 tests newly failing\n- a > b',
+  )
+  expect(items.lastVerified(id)?.verdict).toMatchObject({ status: 'fail', failing: ['a > b'] })
+  // nothing to verify, and a human's acceptance, state no verdict
+  items.verified(id, 'skipped: no changes on the branch', null)
+  expect(items.lastVerified(id)?.verdict).toBeNull()
+  items.event(id, 'human', 'verification', 'accepted: 1 test(s) that no longer run may go\n- a > b')
+  expect(items.events(id).at(-1)?.verdict).toBeNull()
+  // a stored verdict is what counts, whatever the text says
+  store.sql.run(
+    `INSERT INTO work_events (item_id, at, actor, kind, text, verdict)
+     VALUES (?, 'now', 'factory', 'verification', 'verification passed: 3 tests', '{"status":"error"}')`,
+    id,
+  )
+  expect(items.lastVerified(id)?.verdict).toMatchObject({ status: 'error', failing: [], more: {} })
 })

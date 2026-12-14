@@ -26,6 +26,7 @@ const NO_VERDICT = {
   unproven: [] as string[],
   baseChecks: [] as string[],
   checks: [] as string[],
+  more: {} as Record<string, number>,
 }
 
 /** Factory tasks. Mutations only queue/close work; nothing starts without a human. */
@@ -123,7 +124,7 @@ export const taskRoutes = (ctx: ServerContext) => {
         if (!item) return c.json({ error: 'task not found' }, 404)
         const events = factory().items.events(id)
         // the factory's latest verdict; a human's acceptance of removed tests is not one
-        const verified = factory().items.lastVerified(id)
+        const verified = events.findLast((e) => e.kind === 'verification' && e.actor === 'factory')
         // which artifacts each run has, so the UI offers only views that exist
         const runs = await Promise.all(
           factory()

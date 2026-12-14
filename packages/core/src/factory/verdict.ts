@@ -349,6 +349,8 @@ export const VerdictSchema = z.object({
   baseChecks: names,
   /** checks of the profile (type check, lint, build) that fail now and passed at base */
   checks: names,
+  /** per list, how many names it leaves out (a list keeps a bounded number of them) */
+  more: z.record(z.string(), z.number().int().positive()).default({}),
 })
 export type Verdict = z.infer<typeof VerdictSchema>
 
@@ -362,16 +364,22 @@ export const unproven = (v: Verification) =>
     .map((t) => `${t.suite === 'main' ? '' : `${t.suite}: `}${t.id}`)
 
 export function verdictOf(v: Verification): Verdict {
-  const cut = (xs: string[]) => xs.slice(0, MAX_NAMED)
   const base = v.baseChecks && v.baseChecks.status !== 'pass' ? v.baseChecks : null
-  return {
-    status: v.status,
-    failing: cut(v.failed),
-    removed: cut(v.removed),
-    gone: cut(v.gone),
-    sensitive: cut(v.sensitive),
-    unproven: cut(unproven(v)),
-    baseChecks: cut(base?.failed ?? []),
-    checks: cut(v.checks.map((c) => c.name)),
+  const lists = {
+    failing: v.failed,
+    removed: v.removed,
+    gone: v.gone,
+    sensitive: v.sensitive,
+    unproven: unproven(v),
+    baseChecks: base?.failed ?? [],
+    checks: v.checks.map((c) => c.name),
   }
+  const more: Record<string, number> = {}
+  const kept = Object.fromEntries(
+    Object.entries(lists).map(([list, all]) => {
+      if (all.length > MAX_NAMED) more[list] = all.length - MAX_NAMED
+      return [list, all.slice(0, MAX_NAMED)]
+    }),
+  ) as typeof lists
+  return { status: v.status, ...kept, more }
 }

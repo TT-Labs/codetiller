@@ -121,14 +121,18 @@ function Named({
   title,
   tone,
   items,
+  more = 0,
   children,
 }: {
   title: string
   tone: 'danger' | 'warning'
   items: string[]
+  /** names the list itself leaves out */
+  more?: number
   children?: ReactNode
 }) {
   if (!items.length) return null
+  const hidden = Math.max(0, items.length - SHOWN) + more
   return (
     <div className="border-line border-t px-4 py-3">
       <div className="mb-1 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -148,7 +152,7 @@ function Named({
             {f}
           </li>
         ))}
-        {items.length > SHOWN ? <li>… {items.length - SHOWN} more</li> : null}
+        {hidden ? <li>… {hidden} more</li> : null}
       </ul>
     </div>
   )
@@ -325,11 +329,17 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           <ErrorBox error={verify.error} />
         </div>
       ) : null}
-      <Named title="Newly failing tests" tone="danger" items={verification?.failing ?? []} />
+      <Named
+        title="Newly failing tests"
+        tone="danger"
+        items={verification?.failing ?? []}
+        more={verification?.more.failing}
+      />
       <Named
         title="Tests that no longer run (they passed before this change)"
         tone="danger"
         items={verification?.removed ?? []}
+        more={verification?.more.removed}
       >
         {canVerify ? (
           <Button
@@ -349,21 +359,25 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
         title="No longer run, not counted as a failure (replaced in the same file, or accepted)"
         tone="warning"
         items={verification?.gone ?? []}
+        more={verification?.more.gone}
       />
       <Named
         title="Failed checks (type check, lint, build: they passed before this change)"
         tone="danger"
         items={verification?.checks ?? []}
+        more={verification?.more.checks}
       />
       <Named
         title="Fails with the checks as they were before this change"
         tone="danger"
         items={verification?.baseChecks ?? []}
+        more={verification?.more.baseChecks}
       />
       <Named
         title="This change modifies how it is checked"
         tone="warning"
         items={verification?.sensitive ?? []}
+        more={verification?.more.sensitive}
       >
         {canVerify &&
         verification?.status === 'fail' &&

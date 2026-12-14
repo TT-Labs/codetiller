@@ -59,6 +59,17 @@ it('the stored verdict says what the text says; the text of older builds reads t
     expect(verdictOfText(verificationSummary(v))).toEqual(verdictOf(v))
   }
   expect(verdictOf(fail).failing).toEqual(['a'])
+  // a stored list keeps a bounded number of names and says how many it leaves out
+  const many = judge(
+    Array.from({ length: 230 }, (_, i) => c(`t${i}`, false)),
+    base(),
+  )
+  expect(verdictOf(many).failing).toHaveLength(200)
+  expect(verdictOf(many).more).toEqual({ failing: 30 })
+  // the old text named ten and counted the rest: the same total, fewer names
+  const old = verdictOfText(verificationSummary(many))
+  expect(old?.failing).toHaveLength(10)
+  expect(old?.more).toEqual({ failing: 220 })
   expect(verdictOfText('skipped: no changes on the branch')).toBeNull()
   // a line of an error message that happens to be a property of every object is not a heading
   expect(verdictOfText('verification error: a\ntoString\n- x')?.failing).toEqual(['x'])
@@ -72,6 +83,7 @@ it('the stored verdict says what the text says; the text of older builds reads t
     unproven: [],
     baseChecks: [],
     checks: [],
+    more: {},
   })
 })
 
@@ -115,6 +127,7 @@ it('a test that passed at base and no longer runs fails verification; a renamed 
     unproven: [],
     baseChecks: [],
     checks: [],
+    more: {},
   })
   // a suite that stops collecting tests is the same thing
   expect(judge([], before)).toMatchObject({ status: 'fail', removed: before.passing })

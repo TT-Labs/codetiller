@@ -94,6 +94,7 @@ it('timeline entries from before verdicts were stored get theirs from the text',
   const failed = [
     'verification failed: 1 of 3 tests newly failing, 1 check failed',
     '- a.test.ts > adds',
+    '- … 4 more',
     '',
     'No longer run (passed before this change):',
     '- b.test.ts > gone',
@@ -124,7 +125,15 @@ it('timeline entries from before verdicts were stored get theirs from the text',
   const verdicts = (
     db.prepare('SELECT verdict FROM work_events ORDER BY id').pluck().all() as (string | null)[]
   ).map((v) => (v === null ? null : JSON.parse(v)))
-  const none = { removed: [], gone: [], sensitive: [], unproven: [], baseChecks: [], checks: [] }
+  const none = {
+    removed: [],
+    gone: [],
+    sensitive: [],
+    unproven: [],
+    baseChecks: [],
+    checks: [],
+    more: {},
+  }
   expect(verdicts).toEqual([
     {
       ...none,
@@ -133,6 +142,8 @@ it('timeline entries from before verdicts were stored get theirs from the text',
       removed: ['b.test.ts > gone'],
       checks: ['typecheck'],
       sensitive: ['vitest.config.ts'],
+      // the text named the first few and counted the rest: a count, not a name
+      more: { failing: 4 },
     },
     { ...none, status: 'pass', failing: [] },
     { ...none, status: 'error', failing: [] },

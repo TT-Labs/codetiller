@@ -4,16 +4,23 @@ import type { CiCheck, CiStatus } from './forge.js'
 import type { WorkItem } from './model.js'
 import { type ReviewReport, ReviewReportSchema, type ReviewVerdict } from './review.js'
 
-// what a forge left out of a check (no link, no job) is absent, not a reason to drop the list
-const CiChecks = z.array(
-  z.object({ name: z.string(), url: z.string().nullish(), job: z.number().nullish() }).transform(
-    (c): CiCheck => ({
-      name: c.name,
-      url: c.url ?? null,
-      ...(typeof c.job === 'number' ? { job: c.job } : {}),
-    }),
-  ),
-)
+// what a forge left out of a check (no link, no job) is absent; an entry that cannot be read at
+// all is left out, and the ones that can stay
+const CiChecks = z
+  .array(
+    z
+      .object({ name: z.string(), url: z.string().nullish(), job: z.number().nullish() })
+      .transform(
+        (c): CiCheck => ({
+          name: c.name,
+          url: c.url ?? null,
+          ...(typeof c.job === 'number' ? { job: c.job } : {}),
+        }),
+      )
+      .nullable()
+      .catch(null),
+  )
+  .transform((checks) => checks.filter((c) => c !== null))
 
 /** `behind`: the default branch moved on since the task branched or last merged it; `conflict`: it no longer merges */
 export type PrSyncState = 'current' | 'behind' | 'conflict'

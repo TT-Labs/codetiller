@@ -36,15 +36,21 @@ export function verdictOfText(text: string | null): Record<string, unknown> | nu
     baseChecks: [],
     checks: [],
   }
-  let into: string[] | undefined = lists.failing
+  const more: Record<string, number> = {}
+  let name: string | undefined = 'failing'
   for (const line of (text ?? '').split('\n').slice(1)) {
     const list = HEADINGS.get(line)
-    if (list) into = lists[list]
+    if (list) name = list
     // what a check printed is not a list, whatever its lines start with
-    else if (line.startsWith('Output of ')) into = undefined
-    else if (line.startsWith('- ')) into?.push(line.slice(2))
+    else if (line.startsWith('Output of ')) name = undefined
+    else if (name && line.startsWith('- ')) {
+      // the text named the first few and counted the rest
+      const rest = /^- … (\d+) more$/.exec(line)
+      if (rest && Number(rest[1]) > 0) more[name] = (more[name] ?? 0) + Number(rest[1])
+      else lists[name]?.push(line.slice(2))
+    }
   }
-  return { status, ...lists }
+  return { status, ...lists, more }
 }
 
 export function verdictColumn(db: Database.Database) {
