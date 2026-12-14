@@ -1,6 +1,6 @@
 import { parse, stringify } from 'yaml'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
-import { currentImage, DEFAULT_IMAGE } from './detect.js'
+import { currentImage, DEFAULT_IMAGE } from '../sandbox/image.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 
 /**

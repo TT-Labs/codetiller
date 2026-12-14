@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ClaudeCodeAdapter, OFFLINE_PRELUDE } from '../agents/claude-code.js'
 import type { Config } from '../config/config.js'
-import type { ModelAccess } from './gateway.js'
-import type { ExecRequest, Sandbox } from './sandbox.js'
+import type { ModelAccess } from '../sandbox/gateway.js'
+import type { ExecRequest, Sandbox } from '../sandbox/sandbox.js'
 
 /**
  * The trust boundary, measured. Each probe runs inside a container configured

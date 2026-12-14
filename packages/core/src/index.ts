@@ -51,7 +51,6 @@ export {
   taskNoise,
 } from './evals/report/noise.js'
 export { runTask } from './evals/run.js'
-export { DEFAULT_IMAGE, LOCAL_IMAGE } from './factory/detect.js'
 export { Factory } from './factory/factory.js'
 export { GitHubForge } from './factory/forge.js'
 export { GitHubAppAuth, type GitHubAuth, tokenAuth } from './factory/github-auth.js'
@@ -89,6 +88,7 @@ export {
   verificationDetails,
   verificationVerdict,
 } from './factory/verify.js'
+export { auditSandbox } from './ops/audit.js'
 export {
   doctor,
   doctorOk,
@@ -96,13 +96,13 @@ export {
   renderDoctor,
 } from './ops/doctor.js'
 export { RepoProfileSchema } from './profile/profile.js'
-export { auditSandbox } from './sandbox/audit.js'
 export {
   DockerGateway,
   type ModelGateway,
   modelAccess,
   ServiceGateway,
 } from './sandbox/gateway.js'
+export { DEFAULT_IMAGE, LOCAL_IMAGE } from './sandbox/image.js'
 export {
   InClusterApi,
   inClusterNamespace,

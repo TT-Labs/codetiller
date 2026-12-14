@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
-import { DEFAULT_IMAGE } from '../factory/detect.js'
 import { sha256 } from '../util/hash.js'
+import { DEFAULT_IMAGE } from './image.js'
 
 const exec = promisify(execFile)
 const PORT = 8081

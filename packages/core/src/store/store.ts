@@ -2,11 +2,20 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import type { Config } from '../config/config.js'
-import type { Task } from '../evals/dataset/task.js'
 import type { CheckResult } from '../score/score.js'
 import { sha256 } from '../util/hash.js'
 
 import { type Migrated, migrate } from './migrate.js'
+
+/** What the store keeps of a benchmark task; the task file holds the rest. */
+export interface TaskRow {
+  id: string
+  repo: string
+  base_commit: string
+  tags: string[]
+  difficulty?: string | null
+  spec_hash: string
+}
 
 export interface BenchmarkRecord {
   id: string
@@ -88,7 +97,7 @@ export class Store {
     return dir
   }
 
-  upsertTask(task: Task, dataset: string) {
+  upsertTask(task: TaskRow, dataset: string) {
     this.db
       .prepare(
         `INSERT INTO tasks (id, dataset, repo, base_commit, tags, difficulty, spec_hash)

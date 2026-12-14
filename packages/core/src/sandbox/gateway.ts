@@ -2,10 +2,9 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
-import type { AgentResult } from '../agents/agent.js'
 import type { Config } from '../config/config.js'
-import { DEFAULT_IMAGE } from '../factory/detect.js'
 import { sha256 } from '../util/hash.js'
+import { DEFAULT_IMAGE } from './image.js'
 import { type ModelPrice, PRICES, type Prices, priceFor } from './prices.js'
 
 const exec = promisify(execFile)
@@ -116,40 +115,6 @@ export async function modelAccess(
     return { env: credentials, via: 'direct', offline: false, close: async () => undefined }
   const { network, env, close } = await gateway.open(grantFor(run.label, run.config, run.prices))
   return { env, network, via: 'gateway', offline: true, close }
-}
-
-/**
- * A run's result as the trusted side saw it: the cost the gateway counted in place of the
- * agent's own figure, and `budget` when the run ended because the gateway stopped serving it.
- */
-export function accounted(agent: AgentResult, usage: GatewayUsage | undefined): AgentResult {
-  if (!usage) return agent
-  return {
-    ...agent,
-    exit: usage.budget_hit && agent.exit === 'error' ? 'budget' : agent.exit,
-    cost_usd: usage.spent_usd,
-    cost_source: 'gateway',
-    agent_cost_usd: agent.cost_usd,
-  }
-}
-
-/**
- * Run the agent on an opened access and close the run at the gateway whatever happens, so its
- * key stops working with the container. Returns the accounted result and the gateway's count.
- */
-export async function runAccounted(
-  access: ModelAccess,
-  run: () => Promise<AgentResult>,
-): Promise<{ agent: AgentResult; usage: GatewayUsage | undefined }> {
-  let result: AgentResult
-  try {
-    result = await run()
-  } catch (e) {
-    await access.close().catch(() => undefined)
-    throw e
-  }
-  const usage = await access.close().catch(() => undefined)
-  return { agent: accounted(result, usage), usage }
 }
 
 const PORT = 8080
