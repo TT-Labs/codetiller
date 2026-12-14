@@ -1,5 +1,6 @@
 import type { Db } from '../store/db.js'
 import type { Store } from '../store/store.js'
+import { UserError } from '../util/errors.js'
 import type { Actor, WorkEvent, WorkEventKind, WorkItem, WorkRun, WorkState } from './model.js'
 import type { PreflightReport, PreflightVerdict, ResolvedLimits } from './preflight.js'
 import { Pulls } from './pulls.js'
@@ -75,7 +76,7 @@ export class WorkItems {
 
   private must(id: string): WorkItem {
     const item = this.get(id)
-    if (!item) throw new Error(`no task ${id}`)
+    if (!item) throw new UserError(`no task ${id}`)
     return item
   }
 

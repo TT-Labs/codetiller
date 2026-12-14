@@ -127,6 +127,7 @@ export {
 } from './store/store.js'
 export { missingCommands } from './transcript/missing.js'
 export { parseTranscript } from './transcript/transcript.js'
+export { UserError } from './util/errors.js'
 export {
   GitWorkspaces,
   git,

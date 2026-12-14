@@ -1,6 +1,7 @@
 import { loadConfig } from '../config/config.js'
 import type { RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
+import { UserError } from '../util/errors.js'
 import { runCheck, runTests } from '../verify/tests.js'
 import { git } from '../workspace/git.js'
 import type { FactoryBase } from './base.js'
@@ -21,7 +22,7 @@ export async function onboardRepo(
   repo: string,
   opts: { config: string; label?: string | null; check?: boolean; log?: (m: string) => void },
 ): Promise<Onboarding> {
-  if (!REPO.test(repo)) throw new Error('repo must be owner/name')
+  if (!REPO.test(repo)) throw new UserError('repo must be owner/name')
   await loadConfig(await base.configPath(opts.config))
   const log = opts.log ?? (() => {})
   const { workspaces, sandbox } = base.deps
@@ -48,7 +49,7 @@ export async function onboardRepo(
   }
   if (profile && opts.check !== false) {
     if ((await sandbox.imageId?.(profile.image)) === null)
-      throw new Error(
+      throw new UserError(
         `sandbox image ${profile.image} is not on this host: \`tiller setup\` gets the factory's own, an image of the repository is built or pulled by hand`,
       )
     const ws = await workspaces.create(repo, head, `onboard-${repo.replace('/', '-')}`)

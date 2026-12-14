@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { loadConfig } from '../config/config.js'
 import { repoSkill } from '../context/resolve.js'
 import { loadSkill } from '../context/skills.js'
+import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import { exists, FactoryBase, NO_PREFLIGHT } from './base.js'
 import { Delivery } from './delivery.js'
@@ -84,10 +85,10 @@ export class Factory {
    * rebuilt unchanged: commits in the repo cache, skill files, the image, the stored prompt.
    */
   async checkRun(runId: string): Promise<{ manifest: RunManifest; checks: ManifestCheck[] }> {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) throw new Error('bad run id')
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) throw new UserError('bad run id')
     const dir = join(this.items.store.artifactsDir, runId)
     const manifest = await readManifest(dir).catch(() => {
-      throw new Error(`no manifest for ${runId} (older runs have none)`)
+      throw new UserError(`no manifest for ${runId} (older runs have none)`)
     })
     const { workspaces, sandbox } = this.deps
     const nothing = () => null
@@ -169,12 +170,12 @@ export class Factory {
 
   async create(input: CreateWorkItem): Promise<WorkItem> {
     const title = input.title.trim()
-    if (!title) throw new Error('title is required')
-    if (!REPO.test(input.repo)) throw new Error('repo must be owner/name')
+    if (!title) throw new UserError('title is required')
+    if (!REPO.test(input.repo)) throw new UserError('repo must be owner/name')
     // no dataset: the profile comes from the repository itself or from its onboarding
     if ((input.dataset && !NAME.test(input.dataset)) || !NAME.test(input.config))
-      throw new Error('bad dataset/config')
-    if (input.ref && !REF.test(input.ref)) throw new Error('bad ref')
+      throw new UserError('bad dataset/config')
+    if (input.ref && !REF.test(input.ref)) throw new UserError('bad ref')
     await loadConfig(await this.base.configPath(input.config))
     if (input.model) this.base.checkModel(input.model)
     const cache = await this.deps.workspaces.ensureRepo(input.repo, [])
@@ -211,7 +212,7 @@ export class Factory {
     opts: { skipPreflight?: boolean; model?: string | null; outOfOrder?: boolean } = {},
   ) {
     const item = this.base.mustGet(id)
-    if (!QUEUEABLE.includes(item.state)) throw new Error(`can't enqueue a ${item.state} task`)
+    if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
     if (opts.model !== undefined) this.base.setModel(id, opts.model)
     if (opts.outOfOrder && this.waitsFor(id)) {
       const before = this.items.order(id)?.after_id
@@ -220,7 +221,7 @@ export class Factory {
     }
     const text = message?.trim()
     if (text) this.items.event(id, 'human', 'message', text)
-    if (!this.items.transition(id, QUEUEABLE, 'QUEUED')) throw new Error('task changed, retry')
+    if (!this.items.transition(id, QUEUEABLE, 'QUEUED')) throw new UserError('task changed, retry')
     if (opts.skipPreflight && this.base.wantsPreflight(id)) {
       this.items.setPreflight(id, { ...NO_PREFLIGHT, verdict: 'skipped' })
       this.items.event(id, 'human', 'preflight', 'skipped: run without the assessment')
@@ -243,11 +244,11 @@ export class Factory {
   split(id: string): WorkItem[] {
     const item = this.base.mustGet(id)
     const parts = this.items.preflight(id)?.report?.subtasks ?? []
-    if (parts.length === 0) throw new Error('the preflight proposed no split for this task')
-    if (this.items.runs(id).length > 0) throw new Error("can't split a task that already ran")
+    if (parts.length === 0) throw new UserError('the preflight proposed no split for this task')
+    if (this.items.runs(id).length > 0) throw new UserError("can't split a task that already ran")
     return this.items.store.db.transaction(() => {
       if (!this.items.transition(id, CLOSABLE, 'CANCELLED'))
-        throw new Error(`can't split a ${item.state} task`)
+        throw new UserError(`can't split a ${item.state} task`)
       const created = parts.map((part, i) => {
         const context = [
           `Context: part ${i + 1} of ${parts.length} of "${item.title}" (${item.id}).`,
@@ -292,7 +293,7 @@ export class Factory {
 
   private close(id: string, to: 'COMPLETED' | 'CANCELLED') {
     if (!this.items.transition(id, CLOSABLE, to))
-      throw new Error(`can't move ${this.base.mustGet(id).state} task to ${to}`)
+      throw new UserError(`can't move ${this.base.mustGet(id).state} task to ${to}`)
     this.items.event(id, 'human', 'state', to)
     // a part queued behind this one may start now
     this.kick()
@@ -416,7 +417,7 @@ export class Factory {
   /** Head of the task's branch in its trusted git dir. */
   async head(id: string): Promise<string> {
     const repo = this.base.repo(id)
-    if (!(await repo.exists())) throw new Error('the task has not run yet: there is no branch')
+    if (!(await repo.exists())) throw new UserError('the task has not run yet: there is no branch')
     return repo.head()
   }
 

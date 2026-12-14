@@ -10,6 +10,7 @@ import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import type { GatewayUsage, ModelAccess } from '../sandbox/gateway.js'
 import { currentImage } from '../sandbox/image.js'
 import { priceFor } from '../sandbox/prices.js'
+import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import { git } from '../workspace/git.js'
 import type { FactoryDeps, ModelChoice } from './deps.js'
@@ -59,7 +60,7 @@ export class FactoryBase {
 
   mustGet(id: string): WorkItem {
     const item = this.items.get(id)
-    if (!item) throw new Error(`no task ${id}`)
+    if (!item) throw new UserError(`no task ${id}`)
     return item
   }
 
@@ -138,7 +139,7 @@ export class FactoryBase {
       if (raw !== undefined)
         return { profile: RepoProfileSchema.parse(parse(raw)), source: 'factory' }
     }
-    throw new Error(
+    throw new UserError(
       `no sandbox profile for ${repo}: add \`sandbox:\` to ${REPO_FACTORY_FILE} in the repository, or run \`tiller repo add ${repo}\``,
     )
   }
@@ -158,11 +159,11 @@ export class FactoryBase {
   /** A model outside the offered list is refused here, before anything is queued. */
   checkModel(model: string) {
     if (!(this.deps.models ?? []).includes(model))
-      throw new Error(
+      throw new UserError(
         `model ${model.slice(0, 80)} is not offered: add it to factory.models in tiller.yaml`,
       )
     if (!priceFor(model, this.deps.prices))
-      throw new Error(`model ${model} has no price: add it under prices in tiller.yaml`)
+      throw new UserError(`model ${model} has no price: add it under prices in tiller.yaml`)
   }
 
   /** The model tasks run on unless one is chosen for the task; null = each task's config decides. */
@@ -247,7 +248,7 @@ export class FactoryBase {
 
   /** Model credentials, or the reason no agent can run. */
   modelEnv() {
-    if (!this.deps.env) throw new Error('no model credentials (ANTHROPIC_API_KEY)')
+    if (!this.deps.env) throw new UserError('no model credentials (ANTHROPIC_API_KEY)')
     return this.deps.env
   }
 

@@ -1,5 +1,6 @@
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
 import { exists, type FactoryBase } from './base.js'
@@ -48,7 +49,7 @@ export class Sync {
     const { tracker } = this.deps
     const projects = this.base.projects()
     if (!tracker || !projects.length)
-      throw new Error(
+      throw new UserError(
         'no tracker configured (a token, and a repository added with `tiller repo add`)',
       )
     const created: WorkItem[] = []
@@ -92,7 +93,7 @@ export class Sync {
 
   private async doSync(): Promise<PrSync> {
     const { forge } = this.deps
-    if (!forge) throw new Error('no forge configured (TILLER_GITHUB_TOKEN)')
+    if (!forge) throw new UserError('no forge configured (TILLER_GITHUB_TOKEN)')
     const out: PrSync = { queued: [], closed: [], errors: [] }
     const heads = new Map<string, string>()
     for (const { item, pr } of this.items.pulls.open()) {
@@ -236,7 +237,7 @@ export class Sync {
     const { forge } = this.deps
     const ci = this.items.pulls.ci(id)
     if (ci?.state !== 'failed') {
-      if (by === 'human') throw new Error('CI has not failed on this task (sync first?)')
+      if (by === 'human') throw new UserError('CI has not failed on this task (sync first?)')
       return false
     }
     const max = this.deps.ci?.max_attempts ?? 2
@@ -256,7 +257,7 @@ export class Sync {
     // only what the factory pushed: commits someone else added are not the agent's to guess at
     const repo = this.base.repo(id)
     if ((await repo.exists()) && (await repo.head()) !== ci.head)
-      throw new Error('the pull request is at a commit the factory did not push')
+      throw new UserError('the pull request is at a commit the factory did not push')
     const logs = await Promise.all(
       ci.failing.slice(0, 5).map(async (check) => ({
         check,
@@ -264,7 +265,7 @@ export class Sync {
       })),
     )
     if (!this.items.transition(id, ['PR_OPEN', 'REVIEW'], 'QUEUED'))
-      throw new Error(`can't queue a ${item.state} task`)
+      throw new UserError(`can't queue a ${item.state} task`)
     this.items.pulls.ciSent(id, ci.head)
     this.items.event(id, 'factory', 'message', ciMessage(ci.head, logs))
     this.items.event(id, by, 'enqueued', 'CI failed on the pull request')
@@ -280,7 +281,7 @@ export class Sync {
     const known = seen.get(repo)
     if (known) return known
     const cache = this.deps.workspaces.repoCache(repo)
-    if (!(await exists(cache))) throw new Error(`no local copy of ${repo} yet`)
+    if (!(await exists(cache))) throw new UserError(`no local copy of ${repo} yet`)
     await this.deps.workspaces.fetch(repo)
     const head = (await git(cache, 'rev-parse', '--verify', 'origin/HEAD^{commit}')).trim()
     seen.set(repo, head)
@@ -300,14 +301,14 @@ export class Sync {
     const item = this.base.mustGet(id)
     const repo = this.base.repo(id)
     if (!(await repo.exists()))
-      throw new Error('the task has not run yet: there is nothing to update')
+      throw new UserError('the task has not run yet: there is nothing to update')
     const head = await this.defaultHead(item.repo)
     if (head === item.base_commit) {
       this.items.pulls.setState(id, 'current')
       return { result: 'current', done: Promise.resolve() }
     }
     if (!this.items.transition(id, UPDATABLE, 'RUNNING'))
-      throw new Error(`can't update a ${item.state} task`)
+      throw new UserError(`can't update a ${item.state} task`)
     const from = `${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
     try {
       // anything left uncommitted in the workspace would make git refuse the merge
@@ -405,14 +406,14 @@ export class Sync {
   ): Promise<{ accepted: string[]; done: Promise<void> }> {
     const item = this.base.mustGet(id)
     const repo = this.base.repo(id)
-    if (!(await repo.exists())) throw new Error('the task has not run yet: nothing to verify')
+    if (!(await repo.exists())) throw new UserError('the task has not run yet: nothing to verify')
     if (!this.items.transition(id, VERIFIABLE, 'RUNNING'))
-      throw new Error(`can't verify a ${item.state} task`)
+      throw new UserError(`can't verify a ${item.state} task`)
     let accepted: string[] = []
     try {
       if (opts.acceptRemoved) {
         accepted = await acceptRemoved(repo.holder)
-        if (!accepted.length) throw new Error('the last verification found no removed tests')
+        if (!accepted.length) throw new UserError('the last verification found no removed tests')
         const names = accepted.slice(0, 10).map((t) => `- ${t}`)
         const more = accepted.length > 10 ? [`- … ${accepted.length - 10} more`] : []
         const head = `accepted: ${accepted.length} test(s) that no longer run may go`
@@ -421,7 +422,7 @@ export class Sync {
       if (opts.acceptChecks) {
         // the changed test configuration is fine by a human: no second run with the old one
         const files = await acceptChecks(repo.holder)
-        if (!files.length) throw new Error('the last verification named no changed check files')
+        if (!files.length) throw new UserError('the last verification named no changed check files')
         accepted = [...accepted, ...files]
         const head = `accepted: ${files.length} changed file(s) that decide how the change is checked`
         this.items.event(
