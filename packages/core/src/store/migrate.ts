@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import type Database from 'better-sqlite3'
+import { verdictColumn } from './migrate-verdicts.js'
 import { SCHEMA } from './schema.js'
 
 /**
@@ -9,8 +10,11 @@ import { SCHEMA } from './schema.js'
 export interface Migration {
   /** what it does, for the log and for whoever reads a failed upgrade */
   name: string
-  /** SQL, run in one transaction together with the version bump */
-  up: string
+  /**
+   * SQL, or a function for what SQL cannot say (a column that may already be there, rows rewritten
+   * by code). Run in one transaction together with the version bump.
+   */
+  up: string | ((db: Database.Database) => void)
 }
 
 /**
@@ -27,6 +31,10 @@ export const MIGRATIONS: Migration[] = [
       UPDATE repos SET config = 'default' WHERE config = 'c0-vanilla';
       UPDATE repos SET config = 'opus' WHERE config = 'c0-opus';
     `,
+  },
+  {
+    name: 'verification entries of the timeline carry their verdict (work_events.verdict)',
+    up: verdictColumn,
   },
 ]
 
@@ -80,7 +88,8 @@ export function migrate(
     const m = migrations[v - BASE_VERSION] as Migration
     try {
       db.transaction(() => {
-        db.exec(m.up)
+        if (typeof m.up === 'string') db.exec(m.up)
+        else m.up(db)
         db.pragma(`user_version = ${v + 1}`)
       }).immediate()
     } catch (e) {

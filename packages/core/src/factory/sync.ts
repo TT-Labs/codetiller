@@ -13,7 +13,6 @@ import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messag
 import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
 import type { PrSyncState } from './pulls.js'
 import { acceptChecks, acceptRemoved } from './verify.js'
-import { verificationVerdict } from './verify-text.js'
 
 /** The tracker and the forge: issues in, pull request feedback and CI in, the default branch into a task's branch. */
 export class Sync {
@@ -365,7 +364,7 @@ export class Sync {
     )
     // merged cleanly as text but the tests say otherwise: that is a conflict too, and the human
     // asked for an updated task, so it goes to the agent like one
-    const broken = !d.pushed && verificationVerdict(d.note) === 'fail'
+    const broken = !d.pushed && d.status === 'fail'
     if (broken) {
       this.items.event(item.id, 'factory', 'message', brokenMergeMessage(base, d.note))
       this.items.transition(item.id, ['RUNNING'], 'QUEUED')

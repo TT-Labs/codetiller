@@ -83,10 +83,6 @@ export {
   type Project,
   ProjectSchema,
 } from './factory/tracker.js'
-export {
-  verificationDetails,
-  verificationVerdict,
-} from './factory/verify-text.js'
 export { auditSandbox } from './ops/audit.js'
 export {
   doctor,

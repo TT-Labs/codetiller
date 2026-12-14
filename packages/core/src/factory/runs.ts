@@ -29,7 +29,6 @@ import {
   tolerated,
 } from './preflight.js'
 import type { TaskRepo } from './repo.js'
-import { verificationVerdict } from './verify-text.js'
 
 /** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 export class Runs {
@@ -237,13 +236,11 @@ export class Runs {
     // The agent's last commit did not pass verification and a human sends it back: it has to
     // know what failed, whatever the human wrote. (An update or a CI failure says so itself.)
     const lastRun = items.runs(item.id).at(-1)
-    const verdict = items
-      .events(item.id)
-      .findLast((e) => e.kind === 'verification' && e.actor === 'factory')
+    const verdict = items.lastVerified(item.id)
     const failedLast =
       verdict?.text &&
       verdict.run_id === lastRun?.id &&
-      ['fail', 'error'].includes(verificationVerdict(verdict.text))
+      (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
     if (resume && failedLast && !messages.some((m) => m.includes('verification')))
       messages.unshift(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,

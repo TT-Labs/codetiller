@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { type Db, fromJson } from '../store/db.js'
+import { type Db, fromJson, toJson } from '../store/db.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import type { Actor, WorkEvent, WorkEventKind, WorkItem, WorkRun, WorkState } from './model.js'
@@ -12,6 +12,7 @@ import {
 } from './preflight.js'
 import { Pulls } from './pulls.js'
 import { Repos, Settings } from './registry.js'
+import { type Verdict, VerdictSchema } from './verdict.js'
 
 const LimitsSchema = PreflightLimitsSchema.extend({
   source: z.enum(['repository', 'project', 'default']),
@@ -165,8 +166,34 @@ export class WorkItems {
     )
   }
 
+  /**
+   * The factory's word on a commit: the text a human reads, and what it concluded (null when it
+   * concluded nothing: no changes to verify).
+   */
+  verified(itemId: string, text: string, verdict: Verdict | null, runId?: string) {
+    this.db.run(
+      `INSERT INTO work_events (item_id, at, actor, kind, text, run_id, verdict)
+       VALUES (?, ?, 'factory', 'verification', ?, ?, ?)`,
+      itemId,
+      this.db.now(),
+      text,
+      runId ?? null,
+      toJson(verdict),
+    )
+  }
+
   events(itemId: string): WorkEvent[] {
-    return this.db.all<WorkEvent>('SELECT * FROM work_events WHERE item_id = ? ORDER BY id', itemId)
+    return this.db
+      .all<Omit<WorkEvent, 'verdict'> & { verdict: string | null }>(
+        'SELECT * FROM work_events WHERE item_id = ? ORDER BY id',
+        itemId,
+      )
+      .map((e) => ({ ...e, verdict: fromJson(e.verdict, VerdictSchema, 'verification verdict') }))
+  }
+
+  /** The factory's latest verdict on the task's branch; undefined = never verified. */
+  lastVerified(itemId: string): WorkEvent | undefined {
+    return this.events(itemId).findLast((e) => e.kind === 'verification' && e.actor === 'factory')
   }
 
   /** Human messages since the last run started: the next run's prompt. */

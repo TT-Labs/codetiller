@@ -1,6 +1,5 @@
 import type { Preflight } from './items.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
-import { verificationVerdict } from './verify-text.js'
 
 /** Everything the factory recorded about one task. */
 export interface TaskFacts {
@@ -79,9 +78,8 @@ export interface FactoryMetrics {
 const ratio = (n: number, d: number) => (d ? n / d : null)
 
 const lastVerdict = (t: TaskFacts) =>
-  verificationVerdict(
-    t.events.findLast((e) => e.kind === 'verification' && e.actor === 'factory')?.text ?? null,
-  )
+  t.events.findLast((e) => e.kind === 'verification' && e.actor === 'factory')?.verdict?.status ??
+  'none'
 
 const delivered = (t: TaskFacts) => Boolean(t.pr) || lastVerdict(t) === 'pass'
 
@@ -153,9 +151,7 @@ export function factoryMetrics(tasks: TaskFacts[], experiments = 0): FactoryMetr
     if (t.preflight) preflight[t.preflight.verdict] = (preflight[t.preflight.verdict] ?? 0) + 1
   const verification = { pass: 0, fail: 0, error: 0 }
   for (const e of tasks.flatMap((t) => t.events)) {
-    if (e.kind !== 'verification') continue
-    const v = verificationVerdict(e.text)
-    if (v !== 'none') verification[v]++
+    if (e.kind === 'verification' && e.verdict) verification[e.verdict.status]++
   }
   const stopped = (t: TaskFacts) =>
     t.runs.length === 0 && ['too_large', 'unclear', 'error'].includes(t.preflight?.verdict ?? '')

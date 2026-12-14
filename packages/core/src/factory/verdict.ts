@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { CheckRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
 
@@ -321,4 +322,56 @@ export function sensitivePaths(changed: string[], scripts: string[] = [], extra:
   const patterns = [...SENSITIVE_PATHS, ...extra.map((p) => new RegExp(p))]
   const hit = changed.filter((f) => patterns.some((p) => p.test(f)))
   return [...new Set([...hit, ...scripts.map((f) => `${f} (scripts)`)])].sort()
+}
+
+/** how many names of one list a stored verdict keeps: enough to act on, bounded for the row */
+const MAX_NAMED = 200
+const names = z.array(z.string()).default([])
+
+/**
+ * What the factory concluded about a commit, as the timeline keeps it next to the text: the
+ * status, and the tests and files the conclusion names. Read by the dashboard, the metrics and
+ * the next run; the full record of a verification is `verification.json` in the task's holder.
+ */
+export const VerdictSchema = z.object({
+  status: z.enum(['pass', 'fail', 'error']),
+  /** tests failing now that did not fail at the base commit */
+  failing: names,
+  /** passed at base, no longer run, counted as a failure */
+  removed: names,
+  /** passed at base, no longer run, not counted (renamed, rewritten, or accepted) */
+  gone: names,
+  /** changed files that decide how the change is checked */
+  sensitive: names,
+  /** added tests that also pass without the change */
+  unproven: names,
+  /** what fails with the checks as they were before the change */
+  baseChecks: names,
+  /** checks of the profile (type check, lint, build) that fail now and passed at base */
+  checks: names,
+})
+export type Verdict = z.infer<typeof VerdictSchema>
+
+/** A verdict that names nothing: the commit could not be verified at all, or trivially fails. */
+export const bareVerdict = (status: Verdict['status']): Verdict => VerdictSchema.parse({ status })
+
+/** ids of the added tests that pass against the base code */
+export const unproven = (v: Verification) =>
+  v.tests
+    .filter((t) => !backsCriterion(t))
+    .map((t) => `${t.suite === 'main' ? '' : `${t.suite}: `}${t.id}`)
+
+export function verdictOf(v: Verification): Verdict {
+  const cut = (xs: string[]) => xs.slice(0, MAX_NAMED)
+  const base = v.baseChecks && v.baseChecks.status !== 'pass' ? v.baseChecks : null
+  return {
+    status: v.status,
+    failing: cut(v.failed),
+    removed: cut(v.removed),
+    gone: cut(v.gone),
+    sensitive: cut(v.sensitive),
+    unproven: cut(unproven(v)),
+    baseChecks: cut(base?.failed ?? []),
+    checks: cut(v.checks.map((c) => c.name)),
+  }
 }

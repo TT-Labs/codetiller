@@ -228,20 +228,39 @@ describe('tasks', () => {
 
     const items = new WorkItems(store)
     items.pulls.setPr('T-1', { number: 7, url: 'https://github.com/o/r/pull/7' })
-    items.event(
+    const verdict = (status: 'pass' | 'fail', failing: string[] = []) => ({
+      status,
+      failing,
+      removed: [],
+      gone: [],
+      sensitive: [],
+      unproven: [],
+      baseChecks: [],
+      checks: [],
+    })
+    const detail = async () =>
+      (await (await api.request('/api/tasks/T-1')).json()) as {
+        pr: { number: number }
+        verification: { status: string; text: string; failing: string[] }
+        runs: unknown[]
+      }
+    items.verified(
       'T-1',
-      'factory',
-      'verification',
       'verification failed: 1 of 3 tests newly failing\n- a > b',
+      verdict('fail', ['a > b']),
     )
-    items.event('T-1', 'factory', 'verification', 'verification passed: 3 tests')
-    const one = (await (await api.request('/api/tasks/T-1')).json()) as {
-      pr: { number: number }
-      verification: { status: string; text: string }
-      runs: unknown[]
-    }
+    expect((await detail()).verification).toMatchObject({ status: 'fail', failing: ['a > b'] })
+    items.verified('T-1', 'verification passed: 3 tests', verdict('pass'))
+    const one = await detail()
     expect(one.pr).toEqual({ number: 7, url: 'https://github.com/o/r/pull/7' })
-    expect(one.verification).toMatchObject({ status: 'pass', text: 'verification passed: 3 tests' })
+    expect(one.verification).toMatchObject({
+      status: 'pass',
+      text: 'verification passed: 3 tests',
+      failing: [],
+    })
+    // nothing to verify is an entry without a verdict
+    items.verified('T-1', 'skipped: no changes on the branch', null)
+    expect((await detail()).verification).toMatchObject({ status: 'none', failing: [] })
     expect(one.runs).toEqual([])
   })
 

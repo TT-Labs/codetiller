@@ -765,6 +765,8 @@ it('update: a clean merge moves the base and goes through verification without a
   const texts = items.events(item.id).map((e) => e.text ?? '')
   expect(texts.some((t) => /^update \w{8} → \w{8}: merged without conflicts$/.test(t))).toBe(true)
   expect(texts.some((t) => t.startsWith('verification error'))).toBe(true)
+  // the verdict is on the entry itself, not read back from its text
+  expect(items.lastVerified(item.id)?.verdict).toMatchObject({ status: 'error', failing: [] })
   expect(comments.at(-1)).toContain('merged without conflicts but was not pushed')
   expect(items.runs(item.id)).toEqual([])
 })
