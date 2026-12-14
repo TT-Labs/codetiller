@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -165,4 +165,36 @@ it('a migration may be a function; it fails like SQL does', async () => {
   expect(schemaVersion(db)).toBe(2)
   // the step that failed left nothing behind
   expect(db.prepare('SELECT key FROM settings').pluck().all()).toEqual(['k'])
+})
+
+it('the copy before an upgrade is whole or not there: an interrupted one is not taken for it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-migrate-'))
+  const path = join(dir, 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('k', 'v', 't')").run()
+  // what a killed upgrade leaves: a part of a copy, under the name a copy is written with
+  writeFileSync(`${path}.before-v2.999-deadbeef.part`, 'half a database')
+  const one = STEPS.slice(0, 1)
+  expect(migrate(db, path, one)).toMatchObject({ to: 2, backup: `${path}.before-v2` })
+  const copy = new Database(`${path}.before-v2`, { readonly: true })
+  expect(copy.prepare('SELECT value FROM settings').pluck().get()).toBe('v')
+  // nothing of this upgrade's own writing is left next to it
+  expect(readdirSync(dir).filter((f) => f.endsWith('.part'))).toEqual([
+    'tiller.db.before-v2.999-deadbeef.part',
+  ])
+})
+
+it('without room for the copy nothing is changed, and the error says so', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-migrate-'))
+  const path = join(dir, 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  // a database path in a directory that is not there: the copy has nowhere to go
+  const blocked = join(dir, 'gone', 'tiller.db')
+  expect(() => migrate(db, blocked, STEPS.slice(0, 1))).toThrow(
+    /no copy of the database could be made before the upgrade \(.*before-v2\), nothing was changed/,
+  )
+  expect(schemaVersion(db)).toBe(1)
+  expect(columns(db, 'repos')).not.toContain('note')
 })

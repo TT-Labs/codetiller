@@ -139,3 +139,27 @@ it('reviews, CI and repositories round-trip', () => {
   items.repos.remove('o/r')
   expect(items.repos.get('o/r')).toBeUndefined()
 })
+
+it('what a forge left out of a CI check, or one half of a preflight, does not cost the rest', () => {
+  const { store, items, id } = setup()
+  store.sql.run(
+    `INSERT INTO work_ci (item_id, head, state, failing, total, checked_at)
+     VALUES (?, 'h', 'failed', '[{"name":"lint"},{"name":"test","url":null,"job":null},{"name":"e2e","url":"https://x","job":7}]', 3, 'now')`,
+    id,
+  )
+  expect(items.pulls.ci(id)?.failing).toEqual([
+    { name: 'lint', url: null },
+    { name: 'test', url: null },
+    { name: 'e2e', url: 'https://x', job: 7 },
+  ])
+  store.sql.run(
+    `INSERT INTO work_preflights (item_id, verdict, report, created_at) VALUES (?, 'too_large', ?, 'now')`,
+    id,
+    JSON.stringify({ report: { subtasks: [{ title: '' }] }, limits }),
+  )
+  expect(items.preflight(id)).toMatchObject({
+    verdict: 'too_large',
+    report: null,
+    limits: { max_files: 10, source: 'default' },
+  })
+})

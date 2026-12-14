@@ -60,6 +60,8 @@ it('the stored verdict says what the text says; the text of older builds reads t
   }
   expect(verdictOf(fail).failing).toEqual(['a'])
   expect(verdictOfText('skipped: no changes on the branch')).toBeNull()
+  // a line of an error message that happens to be a property of every object is not a heading
+  expect(verdictOfText('verification error: a\ntoString\n- x')?.failing).toEqual(['x'])
   expect(verdictOfText(null)).toBeNull()
   expect(bareVerdict('error')).toEqual({
     status: 'error',

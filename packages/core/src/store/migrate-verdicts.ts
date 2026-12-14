@@ -8,14 +8,14 @@ import type Database from 'better-sqlite3'
  * was released, whatever the rest becomes.
  */
 
-const HEADINGS: Record<string, string> = {
-  'No longer run (passed before this change):': 'removed',
-  'No longer run, not counted as a failure (replaced in the same file, or accepted):': 'gone',
-  'This change modifies how it is checked:': 'sensitive',
-  'Added tests that also pass without this change (no evidence for it):': 'unproven',
-  'Fails with the checks as they were before this change:': 'baseChecks',
-  'Failed checks (they passed before this change):': 'checks',
-}
+const HEADINGS = new Map([
+  ['No longer run (passed before this change):', 'removed'],
+  ['No longer run, not counted as a failure (replaced in the same file, or accepted):', 'gone'],
+  ['This change modifies how it is checked:', 'sensitive'],
+  ['Added tests that also pass without this change (no evidence for it):', 'unproven'],
+  ['Fails with the checks as they were before this change:', 'baseChecks'],
+  ['Failed checks (they passed before this change):', 'checks'],
+])
 
 const STATUS: [prefix: string, status: string][] = [
   ['verification passed', 'pass'],
@@ -38,7 +38,7 @@ export function verdictOfText(text: string | null): Record<string, unknown> | nu
   }
   let into: string[] | undefined = lists.failing
   for (const line of (text ?? '').split('\n').slice(1)) {
-    const list = HEADINGS[line]
+    const list = HEADINGS.get(line)
     if (list) into = lists[list]
     // what a check printed is not a list, whatever its lines start with
     else if (line.startsWith('Output of ')) into = undefined

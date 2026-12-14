@@ -26,8 +26,8 @@ const StoredPreflight = z
   .transform((o) => ('limits' in o || 'report' in o ? o : { report: o }))
   .pipe(
     z.object({
-      report: PreflightReportSchema.nullable().default(null),
-      // limits that cannot be read do not cost the report
+      // one of the two that cannot be read does not cost the other
+      report: PreflightReportSchema.nullable().default(null).catch(null),
       limits: LimitsSchema.nullable().default(null).catch(null),
     }),
   )

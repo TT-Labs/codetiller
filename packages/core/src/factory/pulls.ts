@@ -4,8 +4,15 @@ import type { CiCheck, CiStatus } from './forge.js'
 import type { WorkItem } from './model.js'
 import { type ReviewReport, ReviewReportSchema, type ReviewVerdict } from './review.js'
 
-const CiChecks: z.ZodType<CiCheck[]> = z.array(
-  z.object({ name: z.string(), url: z.string().nullable(), job: z.number().optional() }),
+// what a forge left out of a check (no link, no job) is absent, not a reason to drop the list
+const CiChecks = z.array(
+  z.object({ name: z.string(), url: z.string().nullish(), job: z.number().nullish() }).transform(
+    (c): CiCheck => ({
+      name: c.name,
+      url: c.url ?? null,
+      ...(typeof c.job === 'number' ? { job: c.job } : {}),
+    }),
+  ),
 )
 
 /** `behind`: the default branch moved on since the task branched or last merged it; `conflict`: it no longer merges */

@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, renameSync, rmSync } from 'node:fs'
 import type Database from 'better-sqlite3'
 import { verdictColumn } from './migrate-verdicts.js'
 import { SCHEMA } from './schema.js'
@@ -82,12 +83,16 @@ export function migrate(
   if (dbPath !== ':memory:' && dbPath !== '') {
     backup = `${dbPath}.before-v${latest}`
     // an earlier attempt that failed left the same copy: the oldest one is the one to keep
-    if (!existsSync(backup)) db.prepare('VACUUM INTO ?').run(backup)
+    if (!existsSync(backup)) copyTo(db, backup)
   }
+  // another process may be upgrading the same database: wait for it instead of failing
+  db.pragma('busy_timeout = 60000')
   for (let v = from; v < latest; v++) {
     const m = migrations[v - BASE_VERSION] as Migration
     try {
       db.transaction(() => {
+        // read under the write lock: a process that got here first has done this step
+        if (version(db) !== v) return
         if (typeof m.up === 'string') db.exec(m.up)
         else m.up(db)
         db.pragma(`user_version = ${v + 1}`)
@@ -98,8 +103,28 @@ export function migrate(
       )
     }
   }
+  db.pragma('busy_timeout = 5000')
   // tables a migration expects from schema.sql exist by now; anything it dropped stays dropped
   return { from, to: latest, backup }
+}
+
+/**
+ * A copy of the database as it is, at `path`. Written under another name and renamed when it is
+ * whole: a file at `path` is a complete copy, whatever interrupted an earlier attempt, and two
+ * processes upgrading at once do not write into each other's.
+ */
+function copyTo(db: Database.Database, path: string) {
+  const part = `${path}.${process.pid}-${randomBytes(4).toString('hex')}.part`
+  try {
+    db.prepare('VACUUM INTO ?').run(part)
+    renameSync(part, path)
+  } catch (e) {
+    rmSync(part, { force: true })
+    rmSync(`${part}-journal`, { force: true })
+    throw new Error(
+      `no copy of the database could be made before the upgrade (${path}), nothing was changed: ${(e as Error).message}`,
+    )
+  }
 }
 
 export const schemaVersion = version
