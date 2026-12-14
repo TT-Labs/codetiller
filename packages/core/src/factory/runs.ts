@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { AgentResult } from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
 import { renderContext } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
@@ -16,7 +17,7 @@ import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
 import type { Preflight, WorkItems } from './items.js'
 import { checks, issueText } from './messages.js'
-import { parseSignal, type WorkItem } from './model.js'
+import { type AgentSignal, parseSignal, type WorkItem, type WorkRun } from './model.js'
 import {
   gate,
   type PreflightLimits,
@@ -223,28 +224,12 @@ export class Runs {
     return verdict === 'pass'
   }
 
-  private async runAgent(queued: WorkItem) {
-    this.base.modelEnv()
-    const { sandbox, items } = this.deps
-    const store = items.store
-    const profile = await this.base.profile(queued)
-    const config = await this.base.configFor(queued)
-
-    const { ws, repo, item } = await this.workspace(queued)
-    const skills = await this.skillsFor(item, config, repo)
-    const stateDir = this.base.stateDir(item.id)
-    await mkdir(stateDir, { recursive: true })
-    const nm = await ensureDeps(sandbox, profile, ws, item.repo, (m) =>
-      this.base.log(`${item.id}: ${m}`),
-    )
-
-    // context pack (skills) as untracked overlay, restored before committing
-    const contextFile = contextFileFor(config.harness)
-    const context = skills.length ? renderContext(undefined, skills) : ''
-    // symlink-safe: a `CLAUDE.md -> AGENTS.md` link is kept, an agent-planted one is never followed
-    const overlay = await overlayContext(ws, contextFile, skills)
-    const rendered = overlay.rendered
-
+  /**
+   * What the next run of a task is told: the issue for a first run, what was said since for a
+   * resumed one.
+   */
+  private async promptFor(item: WorkItem) {
+    const { items } = this.deps
     const implement = await this.base.prompt('implement.md')
     const pending = items.pendingMessageEvents(item.id)
     const messages = pending.map((m) => m.text)
@@ -271,12 +256,31 @@ export class Runs {
       : implement.replace('{{issue}}', () =>
           issueText(item, messages, items.preflight(item.id)?.report?.questions),
         )
+    return { prompt, implement, pending, resume }
+  }
+
+  private async runAgent(queued: WorkItem) {
+    this.base.modelEnv()
+    const { sandbox, items } = this.deps
+    const store = items.store
+    const profile = await this.base.profile(queued)
+    const config = await this.base.configFor(queued)
+
+    const { ws, repo, item } = await this.workspace(queued)
+    const skills = await this.skillsFor(item, config, repo)
+    const stateDir = this.base.stateDir(item.id)
+    await mkdir(stateDir, { recursive: true })
+    const nm = await ensureDeps(sandbox, profile, ws, item.repo, (m) =>
+      this.base.log(`${item.id}: ${m}`),
+    )
+
+    const { prompt, implement, pending, resume } = await this.promptFor(item)
+    const context = skills.length ? renderContext(undefined, skills) : ''
     const configId = configHash(config, implement, context)
     store.upsertConfig(configId, config, implement)
 
     const runId = runIdFor(item.id)
     const dir = await store.runDir(runId)
-    if (rendered) await writeFile(join(dir, 'context.md'), rendered)
     const run = items.startRun({
       id: runId,
       item_id: item.id,
@@ -291,6 +295,11 @@ export class Runs {
     const before = await repo.head()
     // a PR that exists before the run hears about its outcome; the run that opens it does not
     const openPr = items.pr(item.id)
+    // context pack (skills) as untracked overlay, taken back before committing. Symlink-safe: a
+    // `CLAUDE.md -> AGENTS.md` link is kept, an agent-planted one is never followed
+    const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
+    const rendered = overlay.rendered
+    if (rendered) await writeFile(join(dir, 'context.md'), rendered)
     const { agent, usage, record } = await this.base.launch(item, {
       id: runId,
       dir,
@@ -350,47 +359,15 @@ export class Runs {
       runId,
     )
 
-    let reply: string
-    if (agent.exit !== 'ok') {
-      items.transition(item.id, ['RUNNING'], 'FAILED')
-      const why =
-        agent.exit === 'budget'
-          ? `the run spent its budget of $${config.limits.budget_usd.toFixed(2)}`
-          : `agent ${agent.exit}`
-      items.event(item.id, 'factory', 'state', `${why}; enqueue again to retry`, runId)
-      reply = `**Run ${run.seq} failed** (${why}). Comment \`/tiller\` to retry.`
-    } else if (signal === 'needs_human') {
-      const question = text || '(no question text)'
-      items.event(item.id, 'agent', 'question', question, runId)
-      items.transition(item.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
-      reply = `**Run ${run.seq}: the agent needs an answer.**\n\n${forgeSafe(question)}\n\nAnswer with a comment starting with \`/tiller\`.`
-    } else {
-      const note = signal === 'none' ? '\n\n(agent ended without a TILLER: status line)' : ''
-      items.event(item.id, 'agent', 'summary', `${text || '(no summary)'}${note}`, runId)
-      const d = await this.delivery.deliver(
-        item,
-        { run, label: `run ${run.seq}`, dir },
-        text,
-        (m) => this.base.log(`${item.id}: ${m}`),
-      )
-      // a review round sent back: the next run starts once this one is done (the worker's
-      // `active` set keeps the two apart)
-      items.transition(
-        item.id,
-        ['RUNNING'],
-        d.requeued ? 'QUEUED' : d.pushed ? 'PR_OPEN' : 'REVIEW',
-      )
-      reply = [
-        d.pushed
-          ? `**Run ${run.seq} pushed** ${(after ?? before).slice(0, 7)}.`
-          : d.requeued
-            ? `**Run ${run.seq} finished; the second reader's concerns went back to the agent.**`
-            : `**Run ${run.seq} finished, nothing pushed.**`,
-        forgeSafe(text) || '(agent gave no summary)',
-        checks(d),
-        ...(d.pushed || d.requeued ? [] : ['Comment `/tiller <instructions>` to continue.']),
-      ].join('\n\n')
-    }
+    const reply = await this.settle(item, {
+      run,
+      dir,
+      exit: agent.exit,
+      budget_usd: config.limits.budget_usd,
+      signal,
+      text,
+      head: after ?? before,
+    })
     await record({
       signal,
       commit: after ?? null,
@@ -401,6 +378,61 @@ export class Runs {
     if (openPr)
       await this.delivery.reply(item, openPr.number, `${reply}\n\n— codetiller · ${item.id}`, runId)
     this.base.log(`${item.id}: run ${run.seq} → ${this.base.mustGet(item.id).state}`)
+  }
+
+  /**
+   * A finished run moves its task on: failed, waiting for an answer, or delivered (verified,
+   * read, pushed). Returns what the task's PR is told about it.
+   */
+  private async settle(
+    item: WorkItem,
+    r: {
+      run: WorkRun
+      dir: string
+      exit: AgentResult['exit']
+      budget_usd: number
+      signal: AgentSignal
+      text: string
+      /** the branch head after the run */
+      head: string
+    },
+  ): Promise<string> {
+    const { items } = this.deps
+    const { run, dir, signal, text } = r
+    const runId = run.id
+    if (r.exit !== 'ok') {
+      items.transition(item.id, ['RUNNING'], 'FAILED')
+      const why =
+        r.exit === 'budget'
+          ? `the run spent its budget of $${r.budget_usd.toFixed(2)}`
+          : `agent ${r.exit}`
+      items.event(item.id, 'factory', 'state', `${why}; enqueue again to retry`, runId)
+      return `**Run ${run.seq} failed** (${why}). Comment \`/tiller\` to retry.`
+    }
+    if (signal === 'needs_human') {
+      const question = text || '(no question text)'
+      items.event(item.id, 'agent', 'question', question, runId)
+      items.transition(item.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+      return `**Run ${run.seq}: the agent needs an answer.**\n\n${forgeSafe(question)}\n\nAnswer with a comment starting with \`/tiller\`.`
+    }
+    const note = signal === 'none' ? '\n\n(agent ended without a TILLER: status line)' : ''
+    items.event(item.id, 'agent', 'summary', `${text || '(no summary)'}${note}`, runId)
+    const d = await this.delivery.deliver(item, { run, label: `run ${run.seq}`, dir }, text, (m) =>
+      this.base.log(`${item.id}: ${m}`),
+    )
+    // a review round sent back: the next run starts once this one is done (the worker's
+    // `active` set keeps the two apart)
+    items.transition(item.id, ['RUNNING'], d.requeued ? 'QUEUED' : d.pushed ? 'PR_OPEN' : 'REVIEW')
+    return [
+      d.pushed
+        ? `**Run ${run.seq} pushed** ${r.head.slice(0, 7)}.`
+        : d.requeued
+          ? `**Run ${run.seq} finished; the second reader's concerns went back to the agent.**`
+          : `**Run ${run.seq} finished, nothing pushed.**`,
+      forgeSafe(text) || '(agent gave no summary)',
+      checks(d),
+      ...(d.pushed || d.requeued ? [] : ['Comment `/tiller <instructions>` to continue.']),
+    ].join('\n\n')
   }
 
   /**
