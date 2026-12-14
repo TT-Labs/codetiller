@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -49,6 +49,8 @@ it('a failed migration leaves the version where it was and says where the copy i
   expect(() => migrate(db, path, STEPS)).toThrow(
     /migration 2 → 3 \(broken\) failed, the database is unchanged at version 2, a copy from before the upgrade is at .*before-v3/,
   )
+  // the longer wait for another upgrading process does not outlive the upgrade
+  expect(db.pragma('busy_timeout', { simple: true })).toBe(5000)
   // the first step held, the second did not
   expect(schemaVersion(db)).toBe(2)
   expect(existsSync(`${path}.before-v3`)).toBe(true)
@@ -186,6 +188,10 @@ it('the copy before an upgrade is whole or not there: an interrupted one is not 
   db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('k', 'v', 't')").run()
   // what a killed upgrade leaves: a part of a copy, under the name a copy is written with
   writeFileSync(`${path}.before-v2.999-deadbeef.part`, 'half a database')
+  // and one left long ago, which the next upgrade clears away
+  writeFileSync(`${path}.before-v2.111-0badcafe.part`, 'older half')
+  const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
+  utimesSync(`${path}.before-v2.111-0badcafe.part`, longAgo, longAgo)
   const one = STEPS.slice(0, 1)
   expect(migrate(db, path, one)).toMatchObject({ to: 2, backup: `${path}.before-v2` })
   const copy = new Database(`${path}.before-v2`, { readonly: true })
