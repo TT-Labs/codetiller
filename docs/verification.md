@@ -24,6 +24,27 @@ The **baseline** is the same suite run at the commit the task started from. It i
 
 When a task is [updated](pull-requests.md#when-the-default-branch-moves) to a newer default branch, the baseline is taken again at the new base.
 
+## Where each test comes from
+
+The result lists every test that ran, in every suite of the profile, with:
+
+- its **origin**: `original` (it existed at the baseline) or `added` (the change brought it),
+- for an original test, whether its **file was changed** by the change,
+- its **outcome**: `pass` or `fail`.
+
+### Does an added test fail without the change?
+
+A test the change added says nothing about the change if it passes without it. So for every added test, verification runs it once more **against the base code**: the base commit with only the change's test files put in, and only those files run (when the suite's `test` command has a `{{files}}` placeholder; without one the suite runs whole). Each added test is recorded as `fails_without_change`:
+
+- `yes`: it fails at the base. A test that cannot be compiled or collected there counts as failing.
+- `no`: it passes without the change. It stays in the result, marked, and cannot back a criterion as evidence.
+- `could_not_run`: the extra run produced no report.
+
+The time of this run is reported apart from the main verification.
+
+> [!NOTE]
+> A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module. A Go package at the module root cannot be matched to its files.
+
 ## Removed tests fail verification
 
 The simplest way to make a failing test pass is to delete it. So a test that passed at the baseline and no longer runs — deleted, skipped, or in a suite that stopped collecting — **fails verification like a failing test**. The verdict names the tests:

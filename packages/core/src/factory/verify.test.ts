@@ -17,8 +17,10 @@ import type { Sandbox } from '../sandbox/sandbox.js'
 import { TaskRepo } from './repo.js'
 import {
   acceptChecks,
+  backsCriterion,
   judge,
   sensitivePaths,
+  type TestRecord,
   verificationDetails,
   verificationSummary,
   verificationVerdict,
@@ -88,6 +90,7 @@ it('a test that passed at base and no longer runs fails verification; a renamed 
     removed: ['f.test.ts > subtracts', 'h.test.ts > x'],
     gone: ['g.test.ts > two'],
     sensitive: [],
+    unproven: [],
     baseChecks: [],
     checks: [],
   })
@@ -163,7 +166,7 @@ const git = (cwd: string, ...a: string[]) =>
   }).trim()
 
 /**
- * A repo whose "test runner" is the sandbox below: `tests.txt` lists `<name> pass|fail`, and a
+ * A repo whose "test runner" is the sandbox below: `x.test.ts` lists `<name> pass|fail`, and a
  * `vitest.config.ts` containing `forge` reports every listed test as passed, whatever it says:
  * a reporter the change wrote itself.
  */
@@ -173,7 +176,7 @@ async function verifyFixture() {
   mkdirSync(src)
   git(src, 'init', '-q')
   writeFileSync(join(src, 'lock'), 'l')
-  writeFileSync(join(src, 'tests.txt'), 'adds pass\nsubtracts pass\n')
+  writeFileSync(join(src, 'x.test.ts'), 'adds pass\nsubtracts pass\n')
   writeFileSync(join(src, 'vitest.config.ts'), 'export default {}\n')
   mkdirSync(join(src, 'conf'))
   writeFileSync(join(src, 'conf', 'vitest.config.ts'), 'export default {}\n')
@@ -186,6 +189,7 @@ async function verifyFixture() {
   const repo = new TaskRepo(join(root, 'work', 'task-T-1.repo'), ws)
   await repo.init(src, base, 'tiller/t-1')
   const runs: string[] = []
+  const files: string[][] = []
   const sandbox: Sandbox = {
     exec: async (req) => {
       const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
@@ -202,14 +206,26 @@ async function verifyFixture() {
       const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host as string
       const forged = readFileSync(join(tree, 'vitest.config.ts'), 'utf8').includes('forge')
       runs.push(forged ? 'forged' : 'honest')
-      const assertionResults = readFileSync(join(tree, 'tests.txt'), 'utf8')
+      files.push(
+        (req.cmd.join(' ').match(/RUNTESTS \S+ ?(.*)/)?.[1] ?? '').split(' ').filter(Boolean),
+      )
+      // `needs` fails and `collect` does not even show up, unless the source has `feature.txt`
+      const feature = existsSync(join(tree, 'feature.txt'))
+      const assertionResults = readFileSync(join(tree, 'x.test.ts'), 'utf8')
         .trim()
         .split('\n')
         .map((l) => l.split(' '))
+        .filter(([, result]) => feature || result !== 'collect')
         .map(([title, result]) => ({
           ancestorTitles: [],
           title,
-          status: forged || result === 'pass' ? 'passed' : 'failed',
+          status:
+            forged ||
+            result === 'pass' ||
+            (result === 'collect' && feature) ||
+            (result === 'needs' && feature)
+              ? 'passed'
+              : 'failed',
         }))
       // a test that reaches the report file: whatever ran, the file says all passed
       const overwritten = existsSync(join(tree, 'overwrite-report'))
@@ -232,7 +248,7 @@ async function verifyFixture() {
       {
         lockfile: 'lock',
         setup: 'true',
-        test: 'RUNTESTS {{out}}',
+        test: 'RUNTESTS {{out}} {{files}}',
         cache: { volume: 'v', path: '/c' },
       },
     ],
@@ -243,14 +259,14 @@ async function verifyFixture() {
     for (const [f, text] of Object.entries(files)) writeFileSync(join(ws, f), text)
     return (await repo.commitAll('change')) as string
   }
-  return { base, repo, deps, change, runs }
+  return { base, repo, deps, change, runs, files }
 }
 
 it('a change that passes only with the test configuration it wrote itself fails verification', async () => {
   const { base, repo, deps, change, runs } = await verifyFixture()
   // breaks a test and makes the reporter say everything passed
   const head = await change({
-    'tests.txt': 'adds pass\nsubtracts fail\n',
+    'x.test.ts': 'adds pass\nsubtracts fail\n',
     'vitest.config.ts': 'export default { reporters: ["./forge.js"] }\n',
   })
   const v = await verifyCommit(deps, base, head)
@@ -285,14 +301,15 @@ it('a change that passes only with the test configuration it wrote itself fails 
 it('a config change that does not change the result passes, after being checked both ways', async () => {
   const { base, deps, change, runs } = await verifyFixture()
   const head = await change({
-    'tests.txt': 'adds pass\nsubtracts pass\nmultiplies pass\n',
+    'x.test.ts': 'adds pass\nsubtracts pass\nmultiplies pass\n',
     'vitest.config.ts': 'export default { testTimeout: 10000 }\n',
     // scripts changed too: flagged, and restored for the second run without touching the rest
     'package.json':
       '{"name":"x","scripts":{"test":"vitest run --passWithNoTests"},"dependencies":{"a":"1"}}\n',
   })
   const v = await verifyCommit(deps, base, head)
-  expect(runs).toEqual(['honest', 'honest', 'honest'])
+  // base suite, the change, the change with the base checks, the added test against the base code
+  expect(runs).toEqual(['honest', 'honest', 'honest', 'honest'])
   expect(v).toMatchObject({
     status: 'pass',
     total: 3,
@@ -304,7 +321,7 @@ it('a config change that does not change the result passes, after being checked 
 
 it('a change that touches no check file is verified once; one that touches only CI is not run twice', async () => {
   const { base, deps, change, runs } = await verifyFixture()
-  const head = await change({ 'tests.txt': 'adds pass\nsubtracts pass\n', 'src.ts': 'x' })
+  const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\n', 'src.ts': 'x' })
   expect(await verifyCommit(deps, base, head)).toMatchObject({ status: 'pass', baseChecks: null })
   expect(runs).toEqual(['honest', 'honest'])
   mkdirSync(join(deps.repo.workTree, '.github', 'workflows'), { recursive: true })
@@ -325,7 +342,7 @@ it('restoring a check file never writes through a link the change planted', asyn
   // would write there
   rmSync(join(deps.repo.workTree, 'conf'), { recursive: true })
   symlinkSync(outside, join(deps.repo.workTree, 'conf'))
-  const head = await change({ 'tests.txt': 'adds pass\nsubtracts pass\n' })
+  const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\n' })
   const v = await verifyCommit(deps, base, head)
   expect(readdirSync(outside)).toEqual([])
   // checks that cannot be restored are checks that did not pass
@@ -343,7 +360,7 @@ it('restoring a check file never writes through a link the change planted', asyn
 it('a report that hides what the runner saw is an error: the exit code and the report disagree', async () => {
   const { base, deps, change } = await verifyFixture()
   // no check file touched: a test breaks and the test code itself rewrites the report
-  const head = await change({ 'tests.txt': 'adds pass\nsubtracts fail\n', 'overwrite-report': '' })
+  const head = await change({ 'x.test.ts': 'adds pass\nsubtracts fail\n', 'overwrite-report': '' })
   const v = await verifyCommit(deps, base, head)
   expect(v.status).toBe('error')
   expect(verificationSummary(v)).toBe(
@@ -351,7 +368,7 @@ it('a report that hides what the runner saw is an error: the exit code and the r
   )
   expect(verificationVerdict(verificationSummary(v))).toBe('error')
   // an honest failing report is a failure, not an error
-  const honest = await change({ 'tests.txt': 'adds pass\nsubtracts fail\n' })
+  const honest = await change({ 'x.test.ts': 'adds pass\nsubtracts fail\n' })
   rmSync(join(deps.repo.workTree, 'overwrite-report'))
   const again = (await deps.repo.commitAll('honest')) as string
   expect(honest).toBeUndefined()
@@ -367,7 +384,7 @@ it('a check of the profile that passed before the change fails verification, wit
     ...deps.profile,
     checks: [{ name: 'typecheck', run: 'TYPECHECK' }],
   })
-  const head = await change({ 'tests.txt': 'adds pass\nsubtracts pass\n', 'types.txt': 'broken' })
+  const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\n', 'types.txt': 'broken' })
   const v = await verifyCommit({ ...deps, profile }, base, head)
   // the tests pass; the type check, which CI would have been the first to run, does not
   expect(v).toMatchObject({
@@ -401,10 +418,126 @@ it('a check that already fails at the base commit is not held against the change
   })
   // the type check is broken before the task starts
   const brokenBase = await change({ 'types.txt': 'broken' })
-  const head = await change({ 'tests.txt': 'adds pass\nsubtracts pass\nmore pass\n' })
+  const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n' })
   const v = await verifyCommit({ ...deps, profile }, brokenBase, head)
   expect(v).toMatchObject({ status: 'pass', checks: [], total: 3 })
   expect(JSON.parse(readFileSync(join(repo.holder, 'baseline.json'), 'utf8'))).toMatchObject({
     failingChecks: ['typecheck'],
   })
+})
+
+it('records for every test whether it existed at the base commit, and whether its file changed', () => {
+  const baseline = base(['a.test.ts > old fails'], ['a.test.ts > old', 'b.test.ts > untouched'])
+  const v = judge(
+    [
+      c('a.test.ts > old', true),
+      c('a.test.ts > old fails', false),
+      c('b.test.ts > untouched', true),
+      c('a.test.ts > new', true),
+    ],
+    baseline,
+    { changed: ['a.test.ts', 'src/a.ts'] },
+  )
+  expect(v.tests).toEqual([
+    {
+      suite: 'main',
+      id: 'a.test.ts > old',
+      origin: 'original',
+      fileChanged: true,
+      outcome: 'pass',
+    },
+    {
+      suite: 'main',
+      id: 'a.test.ts > old fails',
+      origin: 'original',
+      fileChanged: true,
+      outcome: 'fail',
+    },
+    {
+      suite: 'main',
+      id: 'b.test.ts > untouched',
+      origin: 'original',
+      fileChanged: false,
+      outcome: 'pass',
+    },
+    { suite: 'main', id: 'a.test.ts > new', origin: 'added', outcome: 'pass' },
+  ])
+})
+
+it('records the tests of every suite of the profile, files told from go packages and python modules', () => {
+  const baseline = base([], ['example.com/m/pkg > TestA', 'tests.test_a.TestX > test_old'])
+  const v = judge([], baseline, {
+    suites: [
+      {
+        name: 'main',
+        cases: [c('example.com/m/pkg > TestA', true), c('example.com/m/pkg > TestB', true)],
+      },
+      {
+        name: 'api',
+        cases: [c('tests.test_a.TestX > test_old', true), c('tests.test_b > test_new', false)],
+      },
+    ],
+    changed: ['pkg/a_test.go', 'tests/test_a.py'],
+  })
+  expect(v.tests.map((t) => [t.suite, t.id, t.origin, t.fileChanged])).toEqual([
+    ['main', 'example.com/m/pkg > TestA', 'original', true],
+    ['main', 'example.com/m/pkg > TestB', 'added', undefined],
+    ['api', 'tests.test_a.TestX > test_old', 'original', true],
+    ['api', 'tests.test_b > test_new', 'added', undefined],
+  ])
+})
+
+it("runs the added tests against the base code, with only the change's test files, and marks each", async () => {
+  const { base, repo, deps, change, runs, files } = await verifyFixture()
+  const head = await change({
+    // `passes` is a test that needs nothing of the change; `needs` fails without it; `collect`
+    // is not even collected without it
+    'x.test.ts': 'adds pass\nsubtracts pass\npasses pass\nneeds needs\nloads collect\n',
+    'feature.txt': 'the change',
+  })
+  const v = await verifyCommit(deps, base, head)
+  const mark = (id: string) => v.tests.find((t) => t.id === `x.test.ts > ${id}`)
+  expect(v.status).toBe('pass')
+  expect(mark('adds')).toMatchObject({ origin: 'original', fileChanged: true })
+  expect(mark('adds')?.failsWithoutChange).toBeUndefined()
+  expect(mark('passes')).toMatchObject({
+    origin: 'added',
+    outcome: 'pass',
+    failsWithoutChange: 'no',
+  })
+  expect(mark('needs')).toMatchObject({ origin: 'added', failsWithoutChange: 'yes' })
+  expect(mark('loads')).toMatchObject({ origin: 'added', failsWithoutChange: 'yes' })
+  // base suite, the change, then once more: base tree, only the changed test file run
+  expect(runs).toEqual(['honest', 'honest', 'honest'])
+  expect(files).toEqual([[], [], ['x.test.ts']])
+  expect(v.seconds?.withoutChange).toEqual(expect.any(Number))
+  expect(v.seconds?.main).toEqual(expect.any(Number))
+  // the test that passes without the change stays in the result, marked, and cannot back a criterion
+  expect(backsCriterion(mark('passes') as TestRecord)).toBe(false)
+  expect(backsCriterion(mark('needs') as TestRecord)).toBe(true)
+  const text = verificationSummary(v)
+  expect(verificationDetails(text).unproven).toEqual(['x.test.ts > passes'])
+  expect(
+    JSON.parse(readFileSync(join(repo.holder, 'verification.json'), 'utf8')).tests,
+  ).toHaveLength(5)
+})
+
+it('no added tests: no extra run; an extra run that yields no report is "could not run"', async () => {
+  const { base, deps, change, runs } = await verifyFixture()
+  const same = await change({ 'src.ts': 'x' })
+  const v = await verifyCommit(deps, base, same)
+  expect(runs).toHaveLength(2)
+  expect(v.seconds?.withoutChange).toBeNull()
+  // the tree at base cannot be set up for the extra run
+  const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n' })
+  const failing = {
+    ...deps,
+    sandbox: {
+      exec: (req: Parameters<Sandbox['exec']>[0]) =>
+        runs.length >= 3 ? Promise.reject(new Error('no container')) : deps.sandbox.exec(req),
+    },
+  }
+  const w = await verifyCommit(failing, base, head)
+  expect(w.tests.find((t) => t.id === 'x.test.ts > more')?.failsWithoutChange).toBe('could_not_run')
+  expect(w.status).toBe('pass')
 })
