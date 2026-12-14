@@ -1,4 +1,5 @@
-import type { RepoProfile } from '../profile/profile.js'
+import { z } from 'zod'
+import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { type Db, fromJson, toJson } from '../store/db.js'
 
 export interface RepoEntry {
@@ -15,6 +16,13 @@ export interface RepoEntry {
   added_at: string
 }
 
+const CheckedSchema = z.object({
+  at: z.string(),
+  head: z.string(),
+  ok: z.boolean(),
+  summary: z.string(),
+})
+
 type RepoRow = Omit<RepoEntry, 'profile' | 'checked'> & {
   profile: string | null
   checked: string | null
@@ -27,8 +35,12 @@ export class Repos {
   private entry(row: RepoRow): RepoEntry {
     return {
       ...row,
-      profile: fromJson<RepoProfile>(row.profile),
-      checked: fromJson<NonNullable<RepoEntry['checked']>>(row.checked),
+      profile: fromJson(
+        row.profile,
+        RepoProfileSchema,
+        `sandbox profile (of ${row.repo}: run tiller repo add again)`,
+      ),
+      checked: fromJson(row.checked, CheckedSchema, 'baseline check of a repository'),
     }
   }
 

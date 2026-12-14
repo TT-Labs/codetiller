@@ -1,10 +1,35 @@
-import type { Db } from '../store/db.js'
+import { z } from 'zod'
+import { type Db, fromJson } from '../store/db.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import type { Actor, WorkEvent, WorkEventKind, WorkItem, WorkRun, WorkState } from './model.js'
-import type { PreflightReport, PreflightVerdict, ResolvedLimits } from './preflight.js'
+import {
+  PreflightLimitsSchema,
+  type PreflightReport,
+  PreflightReportSchema,
+  type PreflightVerdict,
+  type ResolvedLimits,
+} from './preflight.js'
 import { Pulls } from './pulls.js'
 import { Repos, Settings } from './registry.js'
+
+const LimitsSchema = PreflightLimitsSchema.extend({
+  source: z.enum(['repository', 'project', 'default']),
+})
+/**
+ * The column holds `{ report, limits }`; records from before per-repository limits hold the
+ * bare report.
+ */
+const StoredPreflight = z
+  .record(z.string(), z.unknown())
+  .transform((o) => ('limits' in o || 'report' in o ? o : { report: o }))
+  .pipe(
+    z.object({
+      report: PreflightReportSchema.nullable().default(null),
+      // limits that cannot be read do not cost the report
+      limits: LimitsSchema.nullable().default(null).catch(null),
+    }),
+  )
 
 export type NewWorkItem = Omit<
   WorkItem,
@@ -275,14 +300,8 @@ export class WorkItems {
       Omit<Preflight, 'report'> & { report: string | null; created_at: string }
     >('SELECT * FROM work_preflights WHERE item_id = ?', itemId)
     if (!row) return undefined
-    // the column holds `{ report, limits }`; records from before per-repository limits hold the bare report
-    const stored = row.report ? (JSON.parse(row.report) as Record<string, unknown>) : null
-    const wrapped = stored !== null && ('limits' in stored || 'report' in stored)
-    return {
-      ...row,
-      report: (wrapped ? stored.report : stored) as PreflightReport | null,
-      limits: wrapped ? ((stored.limits as ResolvedLimits | undefined) ?? null) : null,
-    }
+    const stored = fromJson(row.report, StoredPreflight, 'preflight report')
+    return { ...row, report: stored?.report ?? null, limits: stored?.limits ?? null }
   }
 
   setPreflight(itemId: string, p: Preflight) {

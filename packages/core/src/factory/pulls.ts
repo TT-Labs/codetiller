@@ -1,7 +1,12 @@
+import { z } from 'zod'
 import { type Db, fromJson, toJson } from '../store/db.js'
 import type { CiCheck, CiStatus } from './forge.js'
 import type { WorkItem } from './model.js'
-import type { ReviewReport, ReviewVerdict } from './review.js'
+import { type ReviewReport, ReviewReportSchema, type ReviewVerdict } from './review.js'
+
+const CiChecks: z.ZodType<CiCheck[]> = z.array(
+  z.object({ name: z.string(), url: z.string().nullable(), job: z.number().optional() }),
+)
 
 /** `behind`: the default branch moved on since the task branched or last merged it; `conflict`: it no longer merges */
 export type PrSyncState = 'current' | 'behind' | 'conflict'
@@ -86,7 +91,7 @@ export class Pulls {
       'SELECT * FROM work_reviews WHERE item_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
       itemId,
     )
-    return row && { ...row, report: fromJson<ReviewReport>(row.report) }
+    return row && { ...row, report: fromJson(row.report, ReviewReportSchema, 'review report') }
   }
 
   addReview(r: Omit<StoredReview, 'created_at'>) {
@@ -114,7 +119,9 @@ export class Pulls {
       'SELECT * FROM work_ci WHERE item_id = ?',
       itemId,
     )
-    return row && { ...row, failing: fromJson<CiCheck[]>(row.failing) ?? [] }
+    return (
+      row && { ...row, failing: fromJson(row.failing, CiChecks, 'list of failing CI checks') ?? [] }
+    )
   }
 
   /** what CI says now; what was already handed to the agent stays */
