@@ -3,28 +3,29 @@ import { join } from 'node:path'
 import {
   type Config,
   parseTranscript,
+  UserError,
   verificationDetails,
   verificationVerdict,
 } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
-import { isSafeId, type ServerContext } from '../context.js'
+import { failed, isSafeId, type ServerContext } from '../context.js'
 import { RUN_FILES, type RunFile } from './runs.js'
 
 const str = (v: unknown, max = 20_000) => (typeof v === 'string' && v.length <= max ? v : undefined)
 
-/** Factory errors (bad state, bad input) are user-facing 400s. */
+/** A factory call that answers with the task; a failure goes through `failed`. */
 async function attempt<T>(c: Context, fn: () => T | Promise<T>) {
   try {
     return c.json({ ok: true as const, item: await fn() })
   } catch (e) {
-    return c.json({ ok: false as const, error: (e as Error).message }, 400)
+    return failed(c, e)
   }
 }
 
 /** Factory tasks. Mutations only queue/close work; nothing starts without a human. */
 export const taskRoutes = (ctx: ServerContext) => {
   const factory = () => {
-    if (!ctx.factory) throw new Error('factory not enabled in this server')
+    if (!ctx.factory) throw new UserError('factory not enabled in this server')
     return ctx.factory
   }
   const readRunFile = (runId: string, rel: string) =>
@@ -63,10 +64,10 @@ export const taskRoutes = (ctx: ServerContext) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         try {
           const model = b.default_model === null ? null : str(b.default_model, 120)
-          if (model === undefined) throw new Error('default_model must be a model id or null')
+          if (model === undefined) throw new UserError('default_model must be a model id or null')
           return c.json({ ok: true as const, ...factory().setDefaultModel(model) })
         } catch (e) {
-          return c.json({ ok: false as const, error: (e as Error).message }, 400)
+          return failed(c, e)
         }
       })
       .get('/metrics', (c) => c.json(factory().metrics()))
@@ -75,7 +76,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           const { queued, closed, errors } = await factory().syncPrs()
           return c.json({ ok: true as const, queued, closed, errors })
         } catch (e) {
-          return c.json({ ok: false as const, error: (e as Error).message }, 400)
+          return failed(c, e)
         }
       })
       .post('/import', async (c) => {
@@ -83,7 +84,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           const { created, errors } = await factory().importIssues()
           return c.json({ ok: true as const, imported: created.map((i) => i.id), errors })
         } catch (e) {
-          return c.json({ ok: false as const, error: (e as Error).message }, 400)
+          return failed(c, e)
         }
       })
       .post('/', async (c) => {
@@ -98,7 +99,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           ]
           // no dataset: the sandbox comes from the repository or from its onboarding
           if (!title || body === undefined || !repo || dataset === undefined || !config)
-            throw new Error('title, body, repo and config are required')
+            throw new UserError('title, body, repo and config are required')
           return factory().create({
             title,
             body,
@@ -143,9 +144,9 @@ export const taskRoutes = (ctx: ServerContext) => {
           item,
           runs,
           events,
-          pr: factory().items.pr(id) ?? null,
+          pr: factory().items.pulls.pr(id) ?? null,
           /** how the PR stands against the default branch at the last sync: current, behind, conflict */
-          prState: factory().items.prState(id) ?? null,
+          prState: factory().items.pulls.state(id) ?? null,
           /** the factory's latest verdict on the branch; null = never verified */
           verification: verified
             ? {
@@ -158,10 +159,10 @@ export const taskRoutes = (ctx: ServerContext) => {
               }
             : null,
           /** the repository's own CI on the pull request, as last seen; null = never looked at */
-          ci: factory().items.ci(id) ?? null,
+          ci: factory().items.pulls.ci(id) ?? null,
           /** the second reader's latest reading of the change (advisory); null = none */
-          review: factory().items.review(id) ?? null,
-          reviewCost: factory().items.reviewCost(id),
+          review: factory().items.pulls.review(id) ?? null,
+          reviewCost: factory().items.pulls.reviewCost(id),
           /** assessment before the first run: verdict, estimates, proposed split; null = none yet */
           preflight: factory().items.preflight(id) ?? null,
           preflightLimits: factory().preflightLimits ?? null,
@@ -200,7 +201,7 @@ export const taskRoutes = (ctx: ServerContext) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () => {
           const model = b.model === null ? null : str(b.model, 120)
-          if (model === undefined) throw new Error('model must be a model id or null')
+          if (model === undefined) throw new UserError('model must be a model id or null')
           return factory().setModel(c.req.param('id'), model)
         })
       })
@@ -210,7 +211,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           const { result } = await factory().update(c.req.param('id'))
           return c.json({ ok: true as const, result })
         } catch (e) {
-          return c.json({ ok: false as const, error: (e as Error).message }, 400)
+          return failed(c, e)
         }
       })
       .post('/:id/ci', async (c) => {
@@ -219,7 +220,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           await factory().fixCi(c.req.param('id'), 'human')
           return c.json({ ok: true as const })
         } catch (e) {
-          return c.json({ ok: false as const, error: (e as Error).message }, 400)
+          return failed(c, e)
         }
       })
       .post('/:id/verify', async (c) => {
@@ -232,7 +233,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           })
           return c.json({ ok: true as const, accepted: accepted.length })
         } catch (e) {
-          return c.json({ ok: false as const, error: (e as Error).message }, 400)
+          return failed(c, e)
         }
       })
       .post('/:id/split', (c) => {
@@ -240,7 +241,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           const created = factory().split(c.req.param('id'))
           return c.json({ ok: true as const, created: created.map((i) => i.id) })
         } catch (e) {
-          return c.json({ ok: false as const, error: (e as Error).message }, 400)
+          return failed(c, e)
         }
       })
       .post('/:id/complete', (c) => attempt(c, () => factory().complete(c.req.param('id'))))

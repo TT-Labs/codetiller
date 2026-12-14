@@ -16,22 +16,18 @@ import { RepoProfileSchema } from '../profile/profile.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { TaskRepo } from './repo.js'
 import {
-  acceptChecks,
   backsCriterion,
   changedFor,
   commandDir,
   judge,
-  scopeOf,
   sensitivePaths,
   shellQuote,
   suiteFiles,
   type TestRecord,
   testFileAtBase,
-  verificationDetails,
-  verificationSummary,
-  verificationVerdict,
-  verifyCommit,
-} from './verify.js'
+} from './verdict.js'
+import { acceptChecks, scopeOf, verifyCommit } from './verify.js'
+import { verificationDetails, verificationSummary, verificationVerdict } from './verify-text.js'
 
 const base = (failing: string[] = [], passing: string[] = []) => ({ failing, passing })
 

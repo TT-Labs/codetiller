@@ -1,5 +1,13 @@
 import { join } from 'node:path'
-import { type Factory, loadSplit, loadTask, type Store, type Task } from '@codetiller/core'
+import {
+  type Factory,
+  loadSplit,
+  loadTask,
+  type Store,
+  type Task,
+  UserError,
+} from '@codetiller/core'
+import type { Context } from 'hono'
 
 /** Everything a route needs; built once per server. */
 export interface ServerContext {
@@ -38,4 +46,15 @@ export async function splitIds(ctx: ServerContext, dataset: string, split: strin
   if (split === 'all' || !isSafeId(dataset)) return undefined
   const s = await loadSplit(datasetDir(ctx, dataset))
   return new Set(split === 'train' ? (s?.train ?? []) : (s?.holdout ?? []))
+}
+
+/**
+ * A failed mutation: 400 with the message when the caller can put it right (`UserError`: bad
+ * input, a task in the wrong state), 500 for anything else, which is also logged.
+ */
+export function failed(c: Context, e: unknown) {
+  const error = e instanceof Error ? e.message : String(e)
+  if (e instanceof UserError) return c.json({ ok: false as const, error }, 400)
+  console.error(e)
+  return c.json({ ok: false as const, error }, 500)
 }

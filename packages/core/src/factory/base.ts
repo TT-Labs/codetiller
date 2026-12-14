@@ -1,26 +1,27 @@
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
-import type { AgentResult } from '../agents/agent.js'
+import type { AgentResult, AgentRunInput } from '../agents/agent.js'
+import { launchAgent } from '../agents/launch.js'
 import { type Config, loadConfig } from '../config/config.js'
 import type { ResolvedSkill } from '../context/resolve.js'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import type { GatewayUsage, ModelAccess } from '../sandbox/gateway.js'
-import { priceFor } from '../sandbox/prices.js'
+import { currentImage } from '../sandbox/image.js'
+import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import { git } from '../workspace/git.js'
 import type { FactoryDeps, ModelChoice } from './deps.js'
-import { currentImage } from './detect.js'
 import type { WorkItems } from './items.js'
-import type { RunManifest } from './manifest.js'
+import { type RunManifest, writeManifest } from './manifest.js'
 import type { WorkItem } from './model.js'
+import { Models } from './models.js'
 import { type ProfileSource, repoSandbox } from './onboard.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { TaskRepo } from './repo.js'
 import type { Project } from './tracker.js'
 
-const DEFAULT_MODEL = 'default_model'
 // the assessment reads, it does not build: a fraction of a write run's budget
 export const PREFLIGHT_RUN = { max_turns: 30, timeout_s: 600 }
 export const exists = (p: string) =>
@@ -40,8 +41,11 @@ export class FactoryBase {
   /** start what is queued; set by the `Factory` that owns the queue */
   kick: () => void = () => {}
 
+  readonly models: Models
+
   constructor(readonly deps: FactoryDeps) {
     this.items = deps.items
+    this.models = new Models(deps)
   }
 
   /** Where a factory skill `name@N` is looked for: the working dir, then what ships. */
@@ -58,7 +62,7 @@ export class FactoryBase {
 
   mustGet(id: string): WorkItem {
     const item = this.items.get(id)
-    if (!item) throw new Error(`no task ${id}`)
+    if (!item) throw new UserError(`no task ${id}`)
     return item
   }
 
@@ -98,8 +102,8 @@ export class FactoryBase {
    * ones listed in tiller.yaml; an onboarded entry wins.
    */
   projects(): Project[] {
-    const onboarded = this.items
-      .repos()
+    const onboarded = this.items.repos
+      .list()
       .filter((r) => r.label)
       .map((r) => ({ repo: r.repo, profile: '', config: r.config, label: r.label as string }))
     const listed = (this.deps.projects ?? []).filter(
@@ -123,7 +127,7 @@ export class FactoryBase {
     const file = await git(cache, 'show', `${commit}:${REPO_FACTORY_FILE}`).catch(() => undefined)
     const own = repoSandbox(file)
     if (own) return { profile: own, source: 'repository' }
-    const onboarded = this.items.repo(repo)?.profile
+    const onboarded = this.items.repos.get(repo)?.profile
     if (onboarded)
       return {
         profile: { ...onboarded, image: currentImage(onboarded.image) },
@@ -137,7 +141,7 @@ export class FactoryBase {
       if (raw !== undefined)
         return { profile: RepoProfileSchema.parse(parse(raw)), source: 'factory' }
     }
-    throw new Error(
+    throw new UserError(
       `no sandbox profile for ${repo}: add \`sandbox:\` to ${REPO_FACTORY_FILE} in the repository, or run \`tiller repo add ${repo}\``,
     )
   }
@@ -146,59 +150,14 @@ export class FactoryBase {
     return (await this.profileOf(item.repo, item.base_commit, item.dataset)).profile
   }
 
-  /** Models a human may choose from (tiller.yaml `factory.models`), and the default if one is set. */
-  modelSettings(): { models: string[]; default_model: string | null } {
-    return {
-      models: this.deps.models ?? [],
-      default_model: this.items.setting(DEFAULT_MODEL) ?? null,
-    }
-  }
-
-  /** A model outside the offered list is refused here, before anything is queued. */
-  checkModel(model: string) {
-    if (!(this.deps.models ?? []).includes(model))
-      throw new Error(
-        `model ${model.slice(0, 80)} is not offered: add it to factory.models in tiller.yaml`,
-      )
-    if (!priceFor(model, this.deps.prices))
-      throw new Error(`model ${model} has no price: add it under prices in tiller.yaml`)
-  }
-
-  /** The model tasks run on unless one is chosen for the task; null = each task's config decides. */
-  setDefaultModel(model: string | null) {
-    if (model !== null) this.checkModel(model)
-    this.items.setSetting(DEFAULT_MODEL, model)
-    return this.modelSettings()
-  }
-
-  /** Choose the model of one task; applies from its next run. null = back to the default. */
-  setModel(id: string, model: string | null) {
-    const item = this.mustGet(id)
-    if (model !== null) this.checkModel(model)
-    if ((this.items.model(id) ?? null) === model) return item
-    this.items.setModel(id, model)
-    const text = model ? `model for the next runs: ${model}` : 'model for the next runs: default'
-    this.items.event(id, 'human', 'state', text)
-    return item
-  }
-
-  /** Task's choice, then the factory default, then the config file. */
-  modelChoice(itemId: string, configModel: string): ModelChoice {
-    const own = this.items.model(itemId)
-    if (own) return { model: own, source: 'task' }
-    const standard = this.items.setting(DEFAULT_MODEL)
-    if (standard) return { model: standard, source: 'default' }
-    return { model: configModel, source: 'config' }
-  }
-
   /** What the task page shows: the model of the next run, and what it is without an own choice. */
   async modelOf(id: string): Promise<ModelChoice & { chosen: string | null; fallback: string }> {
     const item = this.mustGet(id)
     const config = await loadConfig(await this.configPath(item.config))
     return {
-      ...this.modelChoice(id, config.model),
+      ...this.models.choice(id, config.model),
       chosen: this.items.model(id) ?? null,
-      fallback: this.items.setting(DEFAULT_MODEL) ?? config.model,
+      fallback: this.models.standard() ?? config.model,
     }
   }
 
@@ -208,9 +167,9 @@ export class FactoryBase {
    */
   async configFor(item: WorkItem): Promise<Config> {
     const config = await loadConfig(await this.configPath(item.config))
-    const { model, source } = this.modelChoice(item.id, config.model)
+    const { model, source } = this.models.choice(item.id, config.model)
     // a choice made earlier must still be on offer when the run starts
-    if (source !== 'config') this.checkModel(model)
+    if (source !== 'config') this.models.check(model)
     return { ...config, model }
   }
 
@@ -244,26 +203,63 @@ export class FactoryBase {
     return this.checkout
   }
 
+  /** Model credentials, or the reason no agent can run. */
+  modelEnv() {
+    if (!this.deps.env) throw new UserError('no model credentials (ANTHROPIC_API_KEY)')
+    return this.deps.env
+  }
+
+  /**
+   * One agent run of the factory, of any kind: the prompt and the manifest of its inputs are in
+   * the run's directory before the agent starts, the transcript while it runs. `record` adds the
+   * outcome to the manifest once the caller knows it.
+   */
+  async launch(item: WorkItem, r: FactoryRun) {
+    const promptFile = join(r.dir, 'prompt.md')
+    await writeFile(promptFile, r.prompt)
+    let manifest: RunManifest | undefined
+    const { agent, usage } = await launchAgent({
+      sandbox: this.deps.sandbox,
+      env: this.modelEnv(),
+      gateway: this.deps.gateway,
+      prices: this.deps.prices,
+      label: r.label,
+      dir: r.dir,
+      image: r.image,
+      workspace: r.workspace,
+      promptFile,
+      config: r.config,
+      readOnly: r.kind !== 'run' || undefined,
+      volumes: r.volumes,
+      tmpfs: r.tmpfs,
+      stateDir: r.stateDir,
+      resumeSession: r.resumed ?? undefined,
+      cleanup: r.cleanup,
+      onAccess: async (access) => {
+        manifest = await this.manifest(item, r, access)
+        await writeManifest(r.dir, manifest)
+      },
+    })
+    const inputs = manifest as RunManifest
+    const record = (
+      result: Pick<NonNullable<RunManifest['result']>, 'signal' | 'commit' | 'verification'>,
+    ) =>
+      writeManifest(r.dir, {
+        ...inputs,
+        result: {
+          exit: agent.exit,
+          ...costOf(agent, usage),
+          turns: agent.turns ?? null,
+          duration_s: agent.duration_s,
+          ...result,
+        },
+      })
+    return { agent, usage, record }
+  }
+
   /** The inputs of a run, written before the agent starts. */
-  async manifest(
-    item: WorkItem,
-    config: Config,
-    skills: ResolvedSkill[],
-    r: {
-      id: string
-      kind: RunManifest['run']['kind']
-      seq: number | null
-      head: string
-      configId: string
-      image: string
-      access: ModelAccess
-      template: string
-      prompt: string
-      context: string
-      resumed: string | null
-      messages: number[]
-    },
-  ): Promise<RunManifest> {
+  private async manifest(item: WorkItem, r: FactoryRun, access: ModelAccess): Promise<RunManifest> {
+    const { config, skills } = r
     const readOnly = r.kind !== 'run'
     return {
       schema: 1,
@@ -293,8 +289,8 @@ export class FactoryBase {
         image: r.image,
         image_id: (await this.deps.sandbox.imageId?.(r.image)) ?? null,
         workspace: readOnly ? 'read-only' : 'read-write',
-        network: r.access.network ?? 'bridge',
-        model_access: r.access.via,
+        network: access.network ?? 'bridge',
+        model_access: access.via,
         disallowed_tools: [
           'WebFetch',
           'WebSearch',
@@ -313,6 +309,34 @@ export class FactoryBase {
       human_messages: r.messages,
     }
   }
+}
+
+/** What one agent run of the factory is made of. */
+export interface FactoryRun {
+  id: string
+  dir: string
+  /** `run` writes; the others read a tree they cannot change */
+  kind: RunManifest['run']['kind']
+  seq: number | null
+  /** the commit the agent starts from */
+  head: string
+  label: string
+  config: Config
+  configId: string
+  skills: ResolvedSkill[]
+  image: string
+  workspace: string
+  template: string
+  prompt: string
+  /** the context file as the agent sees it; '' = none */
+  context: string
+  resumed: string | null
+  /** timeline ids of the human messages the prompt carries */
+  messages: number[]
+  volumes?: AgentRunInput['volumes']
+  tmpfs?: string[]
+  stateDir?: string
+  cleanup?: () => Promise<unknown>
 }
 
 export const NO_PREFLIGHT = {

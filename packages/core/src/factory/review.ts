@@ -1,5 +1,6 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
+import { UserError } from '../util/errors.js'
 
 /**
  * The second reader. After a change passed verification, a read-only agent reads it
@@ -127,7 +128,7 @@ export function resolveReview(factory: ReviewSettings, repoFile?: string): Revie
   try {
     own = ReviewSettingsSchema.parse((parse(repoFile) as { review?: unknown } | null)?.review ?? {})
   } catch (e) {
-    throw new Error(
+    throw new UserError(
       `.factory/factory.yaml review: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
     )
   }

@@ -1,0 +1,160 @@
+import { type Db, fromJson, toJson } from '../store/db.js'
+import type { CiCheck, CiStatus } from './forge.js'
+import type { WorkItem } from './model.js'
+import type { ReviewReport, ReviewVerdict } from './review.js'
+
+/** `behind`: the default branch moved on since the task branched or last merged it; `conflict`: it no longer merges */
+export type PrSyncState = 'current' | 'behind' | 'conflict'
+
+export interface PrRef {
+  number: number
+  url: string
+}
+
+export interface StoredCi {
+  item_id: string
+  /** the commit CI speaks about */
+  head: string
+  state: CiStatus['state']
+  failing: CiCheck[]
+  total: number
+  /** the commit whose failure was last handed to the agent */
+  sent_head: string | null
+  attempts: number
+  checked_at: string
+}
+
+export interface StoredReview {
+  run_id: string
+  item_id: string
+  /** the commit that was read */
+  head: string
+  verdict: ReviewVerdict
+  report: ReviewReport | null
+  cost_usd: number | null
+  turns: number | null
+  duration_s: number | null
+  created_at: string
+}
+
+/** What the factory keeps about a task's pull request: where it is, how it stands, who read it. */
+export class Pulls {
+  constructor(private readonly db: Db) {}
+
+  pr(itemId: string): PrRef | undefined {
+    return this.db.one<PrRef>('SELECT number, url FROM work_prs WHERE item_id = ?', itemId)
+  }
+
+  setPr(itemId: string, pr: PrRef) {
+    this.db.run(
+      'INSERT OR REPLACE INTO work_prs (item_id, number, url, created_at) VALUES (?, ?, ?, ?)',
+      itemId,
+      pr.number,
+      pr.url,
+      this.db.now(),
+    )
+  }
+
+  /** Open items that have a PR, with it: what the PR sync watches. */
+  open(): { item: WorkItem; pr: PrRef }[] {
+    return this.db
+      .all<WorkItem & { pr_number: number; pr_url: string }>(
+        `SELECT i.*, p.number AS pr_number, p.url AS pr_url FROM work_items i
+         JOIN work_prs p ON p.item_id = i.id
+         WHERE i.state NOT IN ('COMPLETED', 'CANCELLED') ORDER BY i.created_at`,
+      )
+      .map(({ pr_number, pr_url, ...item }) => ({ item, pr: { number: pr_number, url: pr_url } }))
+  }
+
+  /** How the task's PR stands against the default branch (last sync); undefined = not checked yet. */
+  state(itemId: string): { sync: PrSyncState; checked_at: string } | undefined {
+    return this.db.one('SELECT sync, checked_at FROM work_pr_state WHERE item_id = ?', itemId)
+  }
+
+  setState(itemId: string, sync: PrSyncState) {
+    this.db.run(
+      'INSERT OR REPLACE INTO work_pr_state (item_id, sync, checked_at) VALUES (?, ?, ?)',
+      itemId,
+      sync,
+      this.db.now(),
+    )
+  }
+
+  /** The second reader's latest reading of the task's change; undefined = none yet. */
+  review(itemId: string): StoredReview | undefined {
+    const row = this.db.one<Omit<StoredReview, 'report'> & { report: string | null }>(
+      'SELECT * FROM work_reviews WHERE item_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+      itemId,
+    )
+    return row && { ...row, report: fromJson<ReviewReport>(row.report) }
+  }
+
+  addReview(r: Omit<StoredReview, 'created_at'>) {
+    this.db.run(
+      `INSERT OR REPLACE INTO work_reviews
+         (run_id, item_id, head, verdict, report, cost_usd, turns, duration_s, created_at)
+       VALUES (@run_id, @item_id, @head, @verdict, @report, @cost_usd, @turns, @duration_s, @created_at)`,
+      { ...r, report: toJson(r.report), created_at: this.db.now() },
+    )
+  }
+
+  /** what every reading of the task cost so far */
+  reviewCost(itemId: string): number {
+    return (
+      this.db.one<{ usd: number }>(
+        'SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM work_reviews WHERE item_id = ?',
+        itemId,
+      )?.usd ?? 0
+    )
+  }
+
+  /** The repository's CI on the task's PR, as last seen; undefined = never looked at. */
+  ci(itemId: string): StoredCi | undefined {
+    const row = this.db.one<Omit<StoredCi, 'failing'> & { failing: string }>(
+      'SELECT * FROM work_ci WHERE item_id = ?',
+      itemId,
+    )
+    return row && { ...row, failing: fromJson<CiCheck[]>(row.failing) ?? [] }
+  }
+
+  /** what CI says now; what was already handed to the agent stays */
+  setCi(itemId: string, ci: Pick<StoredCi, 'head' | 'state' | 'failing' | 'total'>) {
+    this.db.run(
+      `INSERT INTO work_ci (item_id, head, state, failing, total, checked_at)
+       VALUES (@item_id, @head, @state, @failing, @total, @at)
+       ON CONFLICT(item_id) DO UPDATE SET head = @head, state = @state, failing = @failing, total = @total, checked_at = @at`,
+      { item_id: itemId, ...ci, failing: JSON.stringify(ci.failing), at: this.db.now() },
+    )
+  }
+
+  /** the failure of this commit went to the agent */
+  ciSent(itemId: string, head: string) {
+    this.db.run(
+      'UPDATE work_ci SET sent_head = ?, attempts = attempts + 1 WHERE item_id = ?',
+      head,
+      itemId,
+    )
+  }
+
+  /** Was this PR comment already handed to the agent? */
+  feedbackSeen(itemId: string, source: string, externalId: number): boolean {
+    return Boolean(
+      this.db.one(
+        'SELECT 1 FROM work_feedback WHERE item_id = ? AND source = ? AND external_id = ?',
+        itemId,
+        source,
+        externalId,
+      ),
+    )
+  }
+
+  recordFeedback(itemId: string, source: string, externalId: number) {
+    this.db.run(
+      'INSERT INTO work_feedback (item_id, source, external_id, at) VALUES (?, ?, ?, ?)',
+      itemId,
+      source,
+      externalId,
+      this.db.now(),
+    )
+  }
+}

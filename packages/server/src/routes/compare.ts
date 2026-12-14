@@ -1,6 +1,6 @@
 import {
   type BenchmarkRecord,
-  compareRuns,
+  compareSolvable,
   loadLabels,
   loadRunRows,
   type RunRecord,
@@ -58,11 +58,7 @@ export const compareRoutes = (ctx: ServerContext) =>
         underspecified: underspecified[task_id] ?? null,
       }))
     // same comparison without the labelled tasks; null when none of the paired tasks is labelled
-    const solvable = (r: { task_id: string }) => !(r.task_id in underspecified)
-    const comparison = compareRuns(rowsA, rowsB)
-    const rest = tasks.some((t) => t.underspecified)
-      ? compareRuns(rowsA.filter(solvable), rowsB.filter(solvable))
-      : null
+    const { all: comparison, solvable: rest } = compareSolvable(rowsA, rowsB, underspecified)
     const side = (bm: BenchmarkRecord) => ({
       id: bm.id,
       config: bm.config_name,

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { parse } from 'yaml'
-import { DEFAULT_IMAGE, LOCAL_IMAGE } from './detect.js'
+import { DEFAULT_IMAGE, LOCAL_IMAGE } from '../sandbox/image.js'
 import { repoSandbox, sandboxYaml } from './onboard.js'
 
 const sandbox = {

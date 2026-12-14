@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { currentImage, DEFAULT_IMAGE, detectProfile, type RepoFiles } from './detect.js'
+import { currentImage, DEFAULT_IMAGE } from '../sandbox/image.js'
+import { detectProfile, type RepoFiles } from './detect.js'
 
 const repo = (files: Record<string, string>): RepoFiles => ({
   paths: Object.keys(files),

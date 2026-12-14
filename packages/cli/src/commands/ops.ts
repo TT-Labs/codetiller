@@ -218,7 +218,7 @@ export function register(program: Command) {
         forge: github && ('problem' in github ? github : github.kind),
         repos: [
           ...new Set([
-            ...new WorkItems(store).repos().map((r) => r.repo),
+            ...new WorkItems(store).repos.list().map((r) => r.repo),
             ...loadFactoryConfig().projects.map((p) => p.repo),
           ]),
         ],

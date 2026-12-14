@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { compareRuns, type RunRow } from './compare.js'
+import { compareRuns, compareSolvable, type RunRow } from './compare.js'
 
 const rows = (spec: Record<string, string[]>): RunRow[] =>
   Object.entries(spec).flatMap(([task_id, outs]) =>
@@ -159,4 +159,16 @@ it('one run less inside a narrow noise band is no detectable loss; the reason sa
   expect(worse.delta.mean).toBeCloseTo(-0.1)
   expect(worse.recommendation).toBe('KEEP')
   expect(worse.reason).toMatch(/is a loss beyond rerun noise; cost or time count only/)
+})
+
+it('compares again without the underspecified tasks, when a paired task is one', () => {
+  const a = rows({ t1: ['fail'], t2: ['success'], t3: ['fail'] })
+  const b = rows({ t1: ['success'], t2: ['success'] })
+  const { all, solvable } = compareSolvable(a, b, { t2: 'the issue does not say which format' })
+  expect(all.tasks).toBe(2)
+  expect(solvable?.tasks).toBe(1)
+  expect(solvable?.delta.mean).toBeCloseTo(1)
+  // t3 is labelled but not paired: nothing is left out
+  expect(compareSolvable(a, b, { t3: 'x' }).solvable).toBeNull()
+  expect(compareSolvable(a, b, {}).solvable).toBeNull()
 })

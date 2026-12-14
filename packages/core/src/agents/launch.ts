@@ -1,0 +1,81 @@
+import { createWriteStream } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import {
+  type GatewayUsage,
+  type ModelAccess,
+  type ModelGateway,
+  modelAccess,
+} from '../sandbox/gateway.js'
+import type { Prices } from '../sandbox/prices.js'
+import type { Sandbox } from '../sandbox/sandbox.js'
+import { runAccounted } from './accounted.js'
+import type { AgentResult, AgentRunInput } from './agent.js'
+import { adapterFor } from './index.js'
+
+export interface Launch
+  extends Pick<
+    AgentRunInput,
+    | 'image'
+    | 'workspace'
+    | 'promptFile'
+    | 'config'
+    | 'volumes'
+    | 'tmpfs'
+    | 'stateDir'
+    | 'readOnly'
+    | 'resumeSession'
+  > {
+  sandbox: Sandbox
+  /** model credentials: with a gateway they stay on this side of it */
+  env: Record<string, string>
+  gateway?: ModelGateway
+  prices?: Prices
+  /** how the gateway names this run in its log */
+  label: string
+  /** the run's artifacts: `transcript.jsonl` is written as the agent talks, `agent.stderr.log` after */
+  dir?: string
+  /** model access is open, the agent has not started: the last moment to record what it runs with */
+  onAccess?: (access: ModelAccess) => Promise<void>
+  /** runs when the agent is done or could not start (take the context overlay back, drop a tree) */
+  cleanup?: () => Promise<unknown>
+}
+
+/**
+ * One agent in one container, the same way for every caller: model access opened for this run
+ * and closed with it, the cost counted by the gateway in place of the agent's own figure, the
+ * transcript on disk while it runs.
+ */
+export async function launchAgent(
+  l: Launch,
+): Promise<{ agent: AgentResult; usage: GatewayUsage | undefined }> {
+  const { sandbox, env, gateway, prices, label, dir, onAccess, cleanup, ...input } = l
+  const transcript = dir ? createWriteStream(join(dir, 'transcript.jsonl')) : undefined
+  // a transcript that cannot be written (disk full) must not take the process down with it
+  let unwritten = false
+  transcript?.on('error', () => {
+    unwritten = true
+  })
+  try {
+    const access = await modelAccess(env, gateway, { label, config: input.config, prices })
+    const { agent, usage } = await runAccounted(access, async () => {
+      await onAccess?.(access)
+      return adapterFor(input.config.harness).run({
+        ...input,
+        sandbox,
+        env: access.env,
+        network: access.network,
+        offline: access.offline,
+        onStdout: transcript && ((c) => transcript.write(c)),
+      })
+    })
+    if (transcript) await new Promise((r) => transcript.end(r))
+    // the agent's result holds all of it: written again whole, and this time a failure is the run's
+    if (dir && unwritten) await writeFile(join(dir, 'transcript.jsonl'), agent.transcript)
+    if (dir && agent.stderr) await writeFile(join(dir, 'agent.stderr.log'), agent.stderr)
+    return { agent, usage }
+  } finally {
+    if (transcript && !transcript.writableEnded) await new Promise((r) => transcript.end(r))
+    await cleanup?.()
+  }
+}

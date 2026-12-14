@@ -173,6 +173,18 @@ describe('tasks', () => {
     expect(one.canRun).toBe(false)
   })
 
+  it('a task with a config that is not there is a 400, not a defect', async () => {
+    const r = await post('/api/tasks', {
+      title: 't',
+      body: 'b',
+      repo: 'o/r',
+      dataset: '',
+      config: 'nope',
+    })
+    expect(r.status).toBe(400)
+    expect(((await r.json()) as { error: string }).error).toMatch(/^config nope: /)
+  })
+
   it('human enqueues with a message; bad transitions are 400', async () => {
     const r = await post('/api/tasks/T-1/enqueue', { message: 'go' })
     expect(r.status).toBe(200)
@@ -215,7 +227,7 @@ describe('tasks', () => {
     expect(empty).toMatchObject({ pr: null, verification: null, preflight: null })
 
     const items = new WorkItems(store)
-    items.setPr('T-1', { number: 7, url: 'https://github.com/o/r/pull/7' })
+    items.pulls.setPr('T-1', { number: 7, url: 'https://github.com/o/r/pull/7' })
     items.event(
       'T-1',
       'factory',

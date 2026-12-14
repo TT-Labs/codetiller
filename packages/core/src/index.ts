@@ -38,7 +38,7 @@ export {
   leakWarnings,
   sanitizeSkill,
 } from './evals/improve/improve.js'
-export { compareRuns } from './evals/report/compare.js'
+export { compareRuns, compareSolvable } from './evals/report/compare.js'
 export {
   gateVerdict,
   renderEvidence,
@@ -51,14 +51,10 @@ export {
   taskNoise,
 } from './evals/report/noise.js'
 export { runTask } from './evals/run.js'
-export { DEFAULT_IMAGE, LOCAL_IMAGE } from './factory/detect.js'
 export { Factory } from './factory/factory.js'
 export { GitHubForge } from './factory/forge.js'
 export { GitHubAppAuth, type GitHubAuth, tokenAuth } from './factory/github-auth.js'
-export {
-  type PrSyncState,
-  WorkItems,
-} from './factory/items.js'
+export { WorkItems } from './factory/items.js'
 export type {
   Actor,
   AgentSignal,
@@ -75,6 +71,8 @@ export {
   type PreflightVerdict,
   type ResolvedLimits,
 } from './factory/preflight.js'
+// named by the inferred types of the API routes
+export type { PrSyncState } from './factory/pulls.js'
 export {
   type ReviewSettings,
   type ReviewVerdict,
@@ -88,7 +86,8 @@ export {
 export {
   verificationDetails,
   verificationVerdict,
-} from './factory/verify.js'
+} from './factory/verify-text.js'
+export { auditSandbox } from './ops/audit.js'
 export {
   doctor,
   doctorOk,
@@ -96,13 +95,13 @@ export {
   renderDoctor,
 } from './ops/doctor.js'
 export { RepoProfileSchema } from './profile/profile.js'
-export { auditSandbox } from './sandbox/audit.js'
 export {
   DockerGateway,
   type ModelGateway,
   modelAccess,
   ServiceGateway,
 } from './sandbox/gateway.js'
+export { DEFAULT_IMAGE, LOCAL_IMAGE } from './sandbox/image.js'
 export {
   InClusterApi,
   inClusterNamespace,
@@ -129,6 +128,7 @@ export {
 } from './store/store.js'
 export { missingCommands } from './transcript/missing.js'
 export { parseTranscript } from './transcript/transcript.js'
+export { UserError } from './util/errors.js'
 export {
   GitWorkspaces,
   git,

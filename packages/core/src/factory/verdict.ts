@@ -1,0 +1,324 @@
+import type { CheckRun } from '../verify/tests.js'
+import type { TestCase } from '../verify/vitest.js'
+
+/*
+ * What a verification concluded and how: pure, from the suites' results. Running them is
+ * `verify.ts`; the words a human reads are `verify-text.ts`.
+ */
+
+/** One test that ran in a suite of the profile, and where it comes from. */
+export interface TestRecord {
+  /** name of the profile's suite: `main` for the toolchain's own command */
+  suite: string
+  id: string
+  /** `original` = the test existed at the base commit, `added` = the change brought it */
+  origin: 'original' | 'added'
+  /** original tests only: was the file the test lives in changed by the change? */
+  fileChanged?: boolean
+  outcome: 'pass' | 'fail'
+  /**
+   * Added tests only: does it fail against the base code with the change's test files kept?
+   * `yes` = the base report has a failing result for exactly this test. `no` = it passes without
+   * the change: no evidence. `could_not_run` = anything else: missing from the report (it cannot
+   * be compiled or collected there, say), an empty or file-level-only report, a report that
+   * disagrees with the exit code, or no run.
+   */
+  failsWithoutChange?: 'yes' | 'no' | 'could_not_run'
+}
+
+/** An added test that passes without the change says nothing about the change. */
+export const backsCriterion = (t: TestRecord) =>
+  !(t.origin === 'added' && t.failsWithoutChange === 'no')
+
+export interface Verification {
+  /** error = the suite produced no usable report (setup/crash): nothing can be said about the change */
+  status: 'pass' | 'fail' | 'error'
+  /** what is wrong with the report, when it is not simply missing */
+  error?: string
+  total: number
+  /** tests failing now that did not fail at the task's base commit */
+  failed: string[]
+  /** tests failing now and at base: not the agent's fault, don't block on them */
+  known: number
+  /**
+   * Passed at base, do not run now, and their file ended up with fewer tests than it had:
+   * deleted or skipped. Fails verification like a failing test.
+   */
+  removed: string[]
+  /**
+   * Passed at base and do not run now, without counting as a failure: the file kept its number
+   * of tests (renamed or rewritten), or a human accepted the removal. Named for the reviewer.
+   */
+  gone: string[]
+  /** changed files that decide how the change is checked: test config, CI, package scripts, .factory/ */
+  sensitive: string[]
+  /**
+   * The suite once more with those files as they were at the base commit, when the change
+   * touched any that the suite reads: what fails (or no longer runs) then. A change must pass
+   * with the checks it did not write. null = not run (nothing to restore, or a human accepted them).
+   */
+  baseChecks: { status: Verification['status']; failed: string[] } | null
+  /**
+   * The profile's checks (type check, lint, build) that fail now and passed at the base commit,
+   * with the end of their output. They fail verification like a failing test.
+   */
+  checks: { name: string; output: string }[]
+  /** every test that ran, in every suite of the profile, with its origin and outcome */
+  tests: TestRecord[]
+  /**
+   * Seconds spent: the main verification, and apart from it the extra run of the added tests
+   * against the base code (null = not run).
+   */
+  seconds: { main: number; withoutChange: number | null } | null
+  log: string
+}
+
+/** The suite's result at the task's base commit: what the change is measured against. */
+export interface Baseline {
+  failing: string[]
+  passing: string[]
+  /**
+   * At base the test command already failed without a failing test in its report (a suite with
+   * a failing coverage threshold, say): for this task that disagreement proves nothing.
+   */
+  disagrees?: boolean
+  /** checks of the profile that already fail at base: not held against the change */
+  failingChecks?: string[]
+}
+
+/** the file (vitest) or package (go test) a test id belongs to */
+export const fileOf = (id: string) => id.split(' > ')[0] ?? id
+
+/**
+ * Where a suite's ids are rooted: the directory its command changes into first (ids are relative
+ * to it, changed paths to the repository root) and, for Go, the module path of that directory.
+ */
+export interface Scope {
+  dir?: string
+  module?: string
+}
+
+/** the directory a test command `cd`s into first, relative to the repository root */
+export function commandDir(command: string): string {
+  const m = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s&;|]+))\s*(?:&&|;)/.exec(command)
+  const dir = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
+  return dir === '.' || dir.startsWith('/') || dir.split('/').includes('..') ? '' : dir
+}
+
+/** One word for `sh`, whatever the path holds (spaces, quotes, `$(…)`). */
+export const shellQuote = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
+
+/**
+ * What goes into `{{files}}`: the quoted paths, which are relative to the repository root. A
+ * command that changes directory first (the same reading as {@link scopeOf}) would not find them
+ * and runs its whole suite.
+ */
+export const suiteFiles = (command: string, files: string[]) =>
+  commandDir(command) ? [] : files.map(shellQuote)
+
+/** a file that holds tests, by name: what the base tree may take from the change */
+export const TEST_FILE =
+  /(\.(test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]*\.py|_test\.py)$|(^|\/)(__tests__|tests?|spec)\//
+
+/**
+ * Does the file part of a test id (`src/a.test.ts`, a go package `example.com/m/pkg`, a python
+ * module `tests.test_a`) denote the changed path `path`? `rel` = the path from the suite's
+ * directory, which is what go packages and python classnames are relative to.
+ */
+function denotes(
+  idFile: string,
+  path: string,
+  rel: string,
+  module: string | undefined,
+  exact: (path: string) => boolean,
+): boolean {
+  if (idFile === path || idFile === rel) return exact(path)
+  // go: only a *_test.go file is a test file, and its package is the module path plus its
+  // directory exactly
+  if (rel.endsWith('.go')) {
+    if (!rel.endsWith('_test.go') || !module) return false
+    const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+    return idFile === (dir ? `${module}/${dir}` : module)
+  }
+  // python (junit classname): tests.test_a or tests.test_a.TestX → tests/test_a.py
+  if (rel.endsWith('.py') && !idFile.includes('/') && TEST_FILE.test(rel)) {
+    const dotted = rel.slice(0, -'.py'.length).replaceAll('/', '.')
+    return idFile === dotted || idFile.startsWith(`${dotted}.`)
+  }
+  return false
+}
+
+/**
+ * Changed files (repository paths) `idFile` denotes. An id naming a path exactly is that file;
+ * `exact` decides whether such a file counts (default: always, which is right for asking whether
+ * a test's file changed). For the base tree pass {@link testFileAtBase}: an exact path may be an
+ * implementation file with in-source tests (`if (import.meta.vitest)` in `src/a.ts`).
+ */
+export function changedFor(
+  idFile: string,
+  changed: string[],
+  scope: Scope = {},
+  exact: (path: string) => boolean = () => true,
+): string[] {
+  const dir = scope.dir ? `${scope.dir}/` : ''
+  return changed.filter(
+    (p) => p.startsWith(dir) && denotes(idFile, p, p.slice(dir.length), scope.module, exact),
+  )
+}
+
+/**
+ * Whether a changed file an id names exactly may go into the base tree: it is a test file by
+ * name (`TEST_FILE`), or it had no tests at the base, so it is not an implementation file with
+ * in-source tests (`src/a_test.ts`, `*.e2e.ts` and other names `TEST_FILE` does not know stay
+ * usable). `atBase` = the file parts of the base commit's test ids; `dir` = the suite's directory.
+ */
+export function testFileAtBase(atBase: Set<string>, scope: Scope = {}) {
+  const dir = scope.dir ? `${scope.dir}/` : ''
+  return (path: string) =>
+    TEST_FILE.test(path) ||
+    !(atBase.has(path) || (path.startsWith(dir) && atBase.has(path.slice(dir.length))))
+}
+
+/** in-source vitest tests: the file is implementation, whatever its tests at the base */
+export const IN_SOURCE = /\bimport\.meta\.vitest\b/
+
+/** A suite's cases, as it reported them. */
+export interface SuiteCases {
+  name: string
+  cases: TestCase[]
+  scope?: Scope
+}
+
+/** package- or file-level placeholder results: errors that are not a test */
+const PLACEHOLDER = / > \((package|file)\)$/
+
+/** Origin and outcome of every test that ran. */
+function recordTests(suites: SuiteCases[], baseline: Baseline, changed: string[]): TestRecord[] {
+  const known = new Set([...baseline.passing, ...baseline.failing])
+  return suites.flatMap((s) =>
+    s.cases
+      .filter((c) => !PLACEHOLDER.test(c.id))
+      .map((c): TestRecord => {
+        const outcome = c.passed ? 'pass' : 'fail'
+        if (!known.has(c.id)) return { suite: s.name, id: c.id, origin: 'added', outcome }
+        return {
+          suite: s.name,
+          id: c.id,
+          origin: 'original',
+          fileChanged: changedFor(fileOf(c.id), changed, s.scope).length > 0,
+          outcome,
+        }
+      }),
+  )
+}
+
+/**
+ * Deterministic verdict. Only failures that are new relative to the base commit count, and a
+ * test that passed at base must still run: the suite runs the agent's code, so "nothing fails"
+ * is also what a change that deletes or skips its tests looks like.
+ */
+export function judge(
+  cases: TestCase[] | null,
+  baseline: Baseline,
+  opts: {
+    log?: string
+    sensitive?: string[]
+    accepted?: string[]
+    checks?: CheckRun[]
+    /** the cases per suite, for the record of where each test comes from */
+    suites?: SuiteCases[]
+    /** paths the change touched */
+    changed?: string[]
+  } = {},
+): Verification {
+  const { log = '', sensitive = [] } = opts
+  const known = new Set(baseline.failingChecks ?? [])
+  const checks = (opts.checks ?? [])
+    .filter((c) => !c.ok && !known.has(c.name))
+    .map((c) => ({ name: c.name, output: c.output }))
+  if (!cases)
+    return {
+      status: 'error',
+      total: 0,
+      failed: [],
+      known: 0,
+      removed: [],
+      gone: [],
+      sensitive,
+      baseChecks: null,
+      checks,
+      tests: [],
+      seconds: null,
+      log,
+    }
+  const base = new Set(baseline.failing)
+  const failing = cases.filter((c) => !c.passed).map((c) => c.id)
+  const failed = failing.filter((id) => !base.has(id))
+  const now = new Set(cases.map((c) => c.id))
+  const count = (ids: Iterable<string>) => {
+    const n = new Map<string, number>()
+    for (const id of ids) n.set(fileOf(id), (n.get(fileOf(id)) ?? 0) + 1)
+    return n
+  }
+  const before = count([...baseline.passing, ...baseline.failing])
+  const after = count(now)
+  const accepted = new Set(opts.accepted ?? [])
+  const missing = baseline.passing.filter((id) => !now.has(id))
+  // a file with as many tests as before lost none: its tests were renamed or rewritten
+  const shrank = (id: string) => (after.get(fileOf(id)) ?? 0) < (before.get(fileOf(id)) ?? 0)
+  const removed = missing.filter((id) => shrank(id) && !accepted.has(id))
+  return {
+    status: failed.length || removed.length || checks.length ? 'fail' : 'pass',
+    total: cases.length,
+    failed,
+    known: failing.length - failed.length,
+    removed,
+    gone: missing.filter((id) => !removed.includes(id)),
+    sensitive,
+    baseChecks: null,
+    checks,
+    tests: recordTests(opts.suites ?? [{ name: 'main', cases }], baseline, opts.changed ?? []),
+    seconds: null,
+    log,
+  }
+}
+
+/**
+ * The verdict once the suite also ran with the base commit's checks: a change that passes only
+ * with the test configuration it wrote itself has not passed.
+ */
+export function withBaseChecks(v: Verification, base: Verification): Verification {
+  return {
+    ...v,
+    status: v.status === 'pass' && base.status !== 'pass' ? 'fail' : v.status,
+    baseChecks: { status: base.status, failed: [...base.failed, ...base.removed] },
+  }
+}
+
+const SENSITIVE_PATHS = [
+  // test runners and what configures them
+  /(^|\/)(vitest|jest|playwright|cypress|karma|ava|mocha)\.(config|workspace)\.[cm]?[jt]sx?$/,
+  /(^|\/)\.mocharc(\.[\w.]+)?$/,
+  /(^|\/)(pytest\.ini|tox\.ini|conftest\.py|setup\.cfg|noxfile\.py|pyproject\.toml)$/,
+  /(^|\/)(Makefile|justfile|Taskfile\.ya?ml)$/,
+  // CI
+  /^\.github\/(workflows|actions)\//,
+  /^\.gitlab-ci\.yml$/,
+  /^\.circleci\//,
+  /(^|\/)Jenkinsfile$/,
+  // lint and type checks
+  /(^|\/)(biome\.jsonc?|\.eslintrc(\.[\w.]+)?|eslint\.config\.[cm]?[jt]s|\.golangci\.ya?ml)$/,
+  /(^|\/)tsconfig(\.[\w.-]+)?\.json$/,
+  // the factory's own instructions and limits for this repository
+  /^\.factory\//,
+]
+
+/**
+ * Changed files that decide how a change is checked. `scripts` = the changed package.json files
+ * whose scripts differ (the test command lives there); `extra` = patterns of the repo's profile.
+ */
+export function sensitivePaths(changed: string[], scripts: string[] = [], extra: string[] = []) {
+  const patterns = [...SENSITIVE_PATHS, ...extra.map((p) => new RegExp(p))]
+  const hit = changed.filter((f) => patterns.some((p) => p.test(f)))
+  return [...new Set([...hit, ...scripts.map((f) => `${f} (scripts)`)])].sort()
+}

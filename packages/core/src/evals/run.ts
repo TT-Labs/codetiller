@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { adapterFor } from '../agents/index.js'
+import { launchAgent } from '../agents/launch.js'
 import { type Config, configHash } from '../config/config.js'
 import { renderContext, type Skill } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
@@ -9,11 +8,12 @@ import { contextFileFor } from '../context/skills.js'
 import { TaskRepo } from '../factory/repo.js'
 import type { RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
-import { type ModelGateway, modelAccess, runAccounted } from '../sandbox/gateway.js'
+import type { ModelGateway } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { type CheckResult, type Outcome, scoreRun } from '../score/score.js'
 import type { Store } from '../store/store.js'
+import { runIdFor } from '../util/ids.js'
 import { runTests } from '../verify/tests.js'
 import { applyPatch, diffStats, type GitWorkspaces } from '../workspace/git.js'
 import type { Task } from './dataset/task.js'
@@ -52,7 +52,7 @@ export function renderPrompt(template: string, task: Task): string {
 export async function runTask(spec: RunSpec, deps: RunDeps) {
   const { task, profile, config } = spec
   const { sandbox, workspaces, store, log = () => {} } = deps
-  const runId = `${task.id}-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`
+  const runId = runIdFor(task.id)
   const dir = await store.runDir(runId)
   const skills = spec.skills ?? []
   if (skills.length !== config.skills.length)
@@ -85,34 +85,27 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
     await writeFile(join(dir, 'context.md'), overlay.rendered)
   }
   log(`agent: ${config.harness} ${config.model} (workspace ${ws})`)
-  const access = await modelAccess(deps.env, deps.gateway, {
-    label: `benchmark ${runId}`,
-    config,
-    prices: deps.prices,
-  })
   // cost and a budget stop come from the gateway's count, not from the agent's own report
-  const { agent } = await runAccounted(access, () =>
-    adapterFor(config.harness).run({
-      sandbox,
-      image: profile.image,
-      workspace: ws,
-      promptFile,
-      volumes: nm.volumes,
-      tmpfs: nm.scratch,
-      config,
-      env: access.env,
-      network: access.network,
-      offline: access.offline,
-    }),
-  )
-  await writeFile(join(dir, 'transcript.jsonl'), agent.transcript)
-  if (agent.stderr) await writeFile(join(dir, 'agent.stderr.log'), agent.stderr)
+  const { agent } = await launchAgent({
+    sandbox,
+    env: deps.env,
+    gateway: deps.gateway,
+    prices: deps.prices,
+    label: `benchmark ${runId}`,
+    dir,
+    image: profile.image,
+    workspace: ws,
+    promptFile,
+    volumes: nm.volumes,
+    tmpfs: nm.scratch,
+    config,
+    cleanup: overlay.restore,
+  })
   log(
     `agent: ${agent.exit}, $${agent.cost_usd?.toFixed(2) ?? '?'}, ${agent.turns ?? '?'} turns, ${agent.duration_s.toFixed(0)}s`,
   )
 
   // 2. diff (agent changes only; hidden test files never come from the agent)
-  await overlay.restore()
   const patch = await repo.changes(task.hidden_tests)
   const patchFile = join(dir, 'diff.patch')
   await writeFile(patchFile, patch)

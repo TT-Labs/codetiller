@@ -1,7 +1,8 @@
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { accounted, type GatewayUsage } from './gateway.js'
+import { accounted } from '../agents/accounted.js'
+import type { GatewayUsage } from './gateway.js'
 import { type ModelPrice, PRICES } from './prices.js'
 
 // the gateway is a dependency-free script that runs in its own container (images/gateway)

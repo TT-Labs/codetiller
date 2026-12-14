@@ -1,6 +1,6 @@
 import type { Preflight } from './items.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
-import { verificationVerdict } from './verify.js'
+import { verificationVerdict } from './verify-text.js'
 
 /** Everything the factory recorded about one task. */
 export interface TaskFacts {

@@ -1,16 +1,19 @@
-import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { UserError } from '../util/errors.js'
+import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
 import { exists, type FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
 import type { CreateWorkItem, FactoryDeps, Intake, PrSync } from './deps.js'
 import { feedbackMessage } from './feedback.js'
 import type { CiStatus, PrComment } from './forge.js'
-import type { PrSyncState, WorkItems } from './items.js'
+import type { WorkItems } from './items.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
 import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
-import { acceptChecks, acceptRemoved, verificationVerdict } from './verify.js'
+import type { PrSyncState } from './pulls.js'
+import { acceptChecks, acceptRemoved } from './verify.js'
+import { verificationVerdict } from './verify-text.js'
 
 /** The tracker and the forge: issues in, pull request feedback and CI in, the default branch into a task's branch. */
 export class Sync {
@@ -47,7 +50,7 @@ export class Sync {
     const { tracker } = this.deps
     const projects = this.base.projects()
     if (!tracker || !projects.length)
-      throw new Error(
+      throw new UserError(
         'no tracker configured (a token, and a repository added with `tiller repo add`)',
       )
     const created: WorkItem[] = []
@@ -91,10 +94,10 @@ export class Sync {
 
   private async doSync(): Promise<PrSync> {
     const { forge } = this.deps
-    if (!forge) throw new Error('no forge configured (TILLER_GITHUB_TOKEN)')
+    if (!forge) throw new UserError('no forge configured (TILLER_GITHUB_TOKEN)')
     const out: PrSync = { queued: [], closed: [], errors: [] }
     const heads = new Map<string, string>()
-    for (const { item, pr } of this.items.withPr()) {
+    for (const { item, pr } of this.items.pulls.open()) {
       // a running item is picked up on the next pass: its comments stay unseen until then
       if (item.state === 'RUNNING') continue
       try {
@@ -115,7 +118,7 @@ export class Sync {
         // merged; conflict = the forge can no longer merge it
         // a failed fetch must not keep the human's comments from being read
         const head = await this.defaultHead(item.repo, heads).catch(() => undefined)
-        const before = this.items.prState(item.id)?.sync
+        const before = this.items.pulls.state(item.id)?.sync
         const sync: PrSyncState | undefined = status.conflict
           ? 'conflict'
           : head === undefined
@@ -123,7 +126,7 @@ export class Sync {
             : head !== item.base_commit
               ? 'behind'
               : 'current'
-        if (sync) this.items.setPrState(item.id, sync)
+        if (sync) this.items.pulls.setState(item.id, sync)
         if (sync === 'conflict' && before !== 'conflict')
           this.items.event(
             item.id,
@@ -146,10 +149,11 @@ export class Sync {
         }
         for (const comment of await forge.comments(item.repo, pr.number)) {
           const message = feedbackMessage(comment)
-          if (!message || this.items.feedbackSeen(item.id, comment.source, comment.id)) continue
+          if (!message || this.items.pulls.feedbackSeen(item.id, comment.source, comment.id))
+            continue
           // `/tiller ci`: hand the failing CI checks to the agent
           if (/^(fix\s+)?ci\b[.!]?\s*(—.*)?$/is.test(message)) {
-            this.items.recordFeedback(item.id, comment.source, comment.id)
+            this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
             await forge.acknowledge(item.repo, comment).catch(() => {})
             await this.fixCi(item.id, 'human')
             this.base.log(`${item.id}: /tiller ci from ${comment.author}`)
@@ -158,7 +162,7 @@ export class Sync {
           }
           // `/tiller update`: bring the default branch in, resolve what collides
           if (/^update\b[.!]?\s*(—.*)?$/is.test(message)) {
-            this.items.recordFeedback(item.id, comment.source, comment.id)
+            this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
             await forge.acknowledge(item.repo, comment).catch(() => {})
             const { result } = await this.update(item.id)
             this.base.log(`${item.id}: /tiller update from ${comment.author} → ${result}`)
@@ -205,8 +209,8 @@ export class Sync {
       } else this.base.log(`${item.id}: CI not read: ${(e as Error).message}`)
       return false
     }
-    const before = this.items.ci(item.id)
-    this.items.setCi(item.id, { head, ...ci })
+    const before = this.items.pulls.ci(item.id)
+    this.items.pulls.setCi(item.id, { head, ...ci })
     if (before?.head !== head || before.state !== ci.state) {
       const at = head.slice(0, 7)
       if (ci.state === 'failed')
@@ -219,7 +223,7 @@ export class Sync {
       else if (ci.state === 'passed')
         this.items.event(item.id, 'factory', 'pr', `CI passed on PR #${number} at ${at}`)
     }
-    return ci.state === 'failed' && this.items.ci(item.id)?.sent_head !== head
+    return ci.state === 'failed' && this.items.pulls.ci(item.id)?.sent_head !== head
   }
 
   /**
@@ -232,16 +236,16 @@ export class Sync {
   async fixCi(id: string, by: 'human' | 'factory'): Promise<boolean> {
     const item = this.base.mustGet(id)
     const { forge } = this.deps
-    const ci = this.items.ci(id)
+    const ci = this.items.pulls.ci(id)
     if (ci?.state !== 'failed') {
-      if (by === 'human') throw new Error('CI has not failed on this task (sync first?)')
+      if (by === 'human') throw new UserError('CI has not failed on this task (sync first?)')
       return false
     }
     const max = this.deps.ci?.max_attempts ?? 2
     if (by === 'factory' && ci.attempts >= max) {
       if (ci.sent_head !== ci.head) {
         // said once per commit: the cap was reached, a human decides from here
-        this.items.ciSent(id, ci.head)
+        this.items.pulls.ciSent(id, ci.head)
         this.items.event(
           id,
           'factory',
@@ -254,7 +258,7 @@ export class Sync {
     // only what the factory pushed: commits someone else added are not the agent's to guess at
     const repo = this.base.repo(id)
     if ((await repo.exists()) && (await repo.head()) !== ci.head)
-      throw new Error('the pull request is at a commit the factory did not push')
+      throw new UserError('the pull request is at a commit the factory did not push')
     const logs = await Promise.all(
       ci.failing.slice(0, 5).map(async (check) => ({
         check,
@@ -262,8 +266,8 @@ export class Sync {
       })),
     )
     if (!this.items.transition(id, ['PR_OPEN', 'REVIEW'], 'QUEUED'))
-      throw new Error(`can't queue a ${item.state} task`)
-    this.items.ciSent(id, ci.head)
+      throw new UserError(`can't queue a ${item.state} task`)
+    this.items.pulls.ciSent(id, ci.head)
     this.items.event(id, 'factory', 'message', ciMessage(ci.head, logs))
     this.items.event(id, by, 'enqueued', 'CI failed on the pull request')
     this.base.kick()
@@ -278,7 +282,7 @@ export class Sync {
     const known = seen.get(repo)
     if (known) return known
     const cache = this.deps.workspaces.repoCache(repo)
-    if (!(await exists(cache))) throw new Error(`no local copy of ${repo} yet`)
+    if (!(await exists(cache))) throw new UserError(`no local copy of ${repo} yet`)
     await this.deps.workspaces.fetch(repo)
     const head = (await git(cache, 'rev-parse', '--verify', 'origin/HEAD^{commit}')).trim()
     seen.set(repo, head)
@@ -298,14 +302,14 @@ export class Sync {
     const item = this.base.mustGet(id)
     const repo = this.base.repo(id)
     if (!(await repo.exists()))
-      throw new Error('the task has not run yet: there is nothing to update')
+      throw new UserError('the task has not run yet: there is nothing to update')
     const head = await this.defaultHead(item.repo)
     if (head === item.base_commit) {
-      this.items.setPrState(id, 'current')
+      this.items.pulls.setState(id, 'current')
       return { result: 'current', done: Promise.resolve() }
     }
     if (!this.items.transition(id, UPDATABLE, 'RUNNING'))
-      throw new Error(`can't update a ${item.state} task`)
+      throw new UserError(`can't update a ${item.state} task`)
     const from = `${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
     try {
       // anything left uncommitted in the workspace would make git refuse the merge
@@ -354,10 +358,7 @@ export class Sync {
 
   /** A clean merge of the default branch: verify the result, push it, tell the PR. No agent run. */
   private async publishUpdate(item: WorkItem, base: string) {
-    const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
-    const dir = await this.items.store.runDir(
-      `${item.id}-update-${stamp}-${randomUUID().slice(0, 6)}`,
-    )
+    const dir = await this.items.store.runDir(runIdFor(`${item.id}-update`))
     const what = `update to ${base.slice(0, 8)}`
     const d = await this.delivery.deliver(item, { label: what, dir }, '', (m) =>
       this.base.log(`${item.id}: ${m}`),
@@ -371,8 +372,8 @@ export class Sync {
       this.items.event(item.id, 'human', 'enqueued', 'update from the default branch')
       this.base.kick()
     } else this.items.transition(item.id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
-    if (d.pushed) this.items.setPrState(item.id, 'current')
-    const pr = this.items.pr(item.id)
+    if (d.pushed) this.items.pulls.setState(item.id, 'current')
+    const pr = this.items.pulls.pr(item.id)
     const next = broken
       ? 'The agent is queued to make the change work on the new default branch.'
       : 'Comment `/tiller <instructions>` to have the agent look at it.'
@@ -406,14 +407,14 @@ export class Sync {
   ): Promise<{ accepted: string[]; done: Promise<void> }> {
     const item = this.base.mustGet(id)
     const repo = this.base.repo(id)
-    if (!(await repo.exists())) throw new Error('the task has not run yet: nothing to verify')
+    if (!(await repo.exists())) throw new UserError('the task has not run yet: nothing to verify')
     if (!this.items.transition(id, VERIFIABLE, 'RUNNING'))
-      throw new Error(`can't verify a ${item.state} task`)
+      throw new UserError(`can't verify a ${item.state} task`)
     let accepted: string[] = []
     try {
       if (opts.acceptRemoved) {
         accepted = await acceptRemoved(repo.holder)
-        if (!accepted.length) throw new Error('the last verification found no removed tests')
+        if (!accepted.length) throw new UserError('the last verification found no removed tests')
         const names = accepted.slice(0, 10).map((t) => `- ${t}`)
         const more = accepted.length > 10 ? [`- … ${accepted.length - 10} more`] : []
         const head = `accepted: ${accepted.length} test(s) that no longer run may go`
@@ -422,7 +423,7 @@ export class Sync {
       if (opts.acceptChecks) {
         // the changed test configuration is fine by a human: no second run with the old one
         const files = await acceptChecks(repo.holder)
-        if (!files.length) throw new Error('the last verification named no changed check files')
+        if (!files.length) throw new UserError('the last verification named no changed check files')
         accepted = [...accepted, ...files]
         const head = `accepted: ${files.length} changed file(s) that decide how the change is checked`
         this.items.event(
@@ -438,13 +439,12 @@ export class Sync {
     }
     this.base.active.add(id)
     const done = (async () => {
-      const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
-      const dir = await this.items.store.runDir(`${id}-verify-${stamp}-${randomUUID().slice(0, 6)}`)
+      const dir = await this.items.store.runDir(runIdFor(`${id}-verify`))
       const d = await this.delivery.deliver(item, { label: 'verified branch', dir }, '', (m) =>
         this.base.log(`${id}: ${m}`),
       )
       this.items.transition(id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
-      const pr = this.items.pr(id)
+      const pr = this.items.pulls.pr(id)
       if (pr)
         await this.delivery.reply(
           item,
@@ -477,7 +477,7 @@ export class Sync {
       if (state !== 'QUEUED') {
         if (!this.items.transition(id, QUEUEABLE, 'QUEUED')) return false
       }
-      this.items.recordFeedback(id, comment.source, comment.id)
+      this.items.pulls.recordFeedback(id, comment.source, comment.id)
       this.items.event(id, 'human', 'message', message)
       // an already queued run simply gets one more message
       if (state !== 'QUEUED')
