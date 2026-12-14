@@ -94,17 +94,25 @@ const fileOf = (id: string) => id.split(' > ')[0] ?? id
  */
 function denotes(idFile: string, path: string): boolean {
   if (idFile === path) return true
-  const noExt = path.replace(/\.[^./]+$/, '')
+  // go: the package is a module path ending in the directory of the file (test files only: the
+  // package's implementation files are the change, not its tests)
+  if (path.endsWith('.go')) {
+    const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+    return TEST_FILE.test(path) && dir !== '' && (idFile === dir || idFile.endsWith(`/${dir}`))
+  }
   // python (junit classname): tests.test_a or tests.test_a.TestX → tests/test_a.py
-  const dotted = noExt.replaceAll('/', '.')
-  if (!path.endsWith('.go') && (idFile === dotted || idFile.startsWith(`${dotted}.`))) return true
-  // go: the package is a module path ending in the directory of the file
-  const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
-  return path.endsWith('.go') && dir !== '' && (idFile === dir || idFile.endsWith(`/${dir}`))
+  if (path.endsWith('.py') && !idFile.includes('/') && TEST_FILE.test(path)) {
+    const dotted = path.slice(0, -'.py'.length).replaceAll('/', '.')
+    return idFile === dotted || idFile.startsWith(`${dotted}.`)
+  }
+  return false
 }
 
-/** Changed files `idFile` denotes. */
-const changedFor = (idFile: string, changed: string[]) => changed.filter((p) => denotes(idFile, p))
+/** a file that holds tests, by name: what the base tree may take from the change */
+const TEST_FILE =
+  /(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]*\.py|_test\.py)$|(^|\/)(__tests__|tests?|spec)\// /** Changed files `idFile` denotes (an id naming a path exactly is that file: a test file). */
+export const changedFor = (idFile: string, changed: string[]) =>
+  changed.filter((p) => denotes(idFile, p))
 
 /** A suite's cases, as it reported them. */
 export interface SuiteCases {
@@ -460,23 +468,22 @@ async function againstBase(
   commit: string,
   changed: string[],
   tests: TestRecord[],
-): Promise<number> {
+  baselineDisagrees: boolean,
+): Promise<{ seconds: number; log: string }> {
   const started = Date.now()
+  let log = ''
+  const added = tests.filter((t) => t.origin === 'added')
   const mark = (t: TestRecord, r: NonNullable<TestRecord['failsWithoutChange']>) => {
-    if (t.origin === 'added') t.failsWithoutChange = r
+    t.failsWithoutChange = r
   }
-  const names = [...new Set(tests.filter((t) => t.origin === 'added').map((t) => t.suite))]
   const wanted = (t: TestRecord) => t.origin === 'added' || t.fileChanged
   const tree = await deps.repo.exportTree(base)
   try {
-    const files = new Map<string, Set<string>>()
-    for (const t of tests.filter(wanted))
-      for (const f of changedFor(fileOf(t.id), changed)) {
-        const set = files.get(t.suite) ?? new Set<string>()
-        files.set(t.suite, set.add(f))
-      }
-    // the change's version of those files in the base tree
-    for (const f of new Set([...files.values()].flatMap((x) => [...x]))) {
+    // the change's version of its test files in the base tree, nothing else of it
+    const put = new Set<string>()
+    for (const f of new Set(
+      tests.filter(wanted).flatMap((t) => changedFor(fileOf(t.id), changed)),
+    )) {
       const text = await deps.repo.git(['show', `${commit}:${f}`]).catch(() => null)
       if (text === null) continue
       const target = join(tree, f)
@@ -484,32 +491,59 @@ async function againstBase(
       await rm(target, { recursive: true, force: true })
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, text)
+      put.add(f)
     }
+    const filesOf = (t: TestRecord) => changedFor(fileOf(t.id), changed).filter((f) => put.has(f))
     const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
-    for (const name of names) {
-      const mine = tests.filter((t) => t.suite === name && t.origin === 'added')
+    for (const name of new Set(added.map((t) => t.suite))) {
+      const mine = added.filter((t) => t.suite === name)
+      // a test whose file cannot be told was not put in the base tree: it never ran there
+      const runnable = mine.filter((t) => filesOf(t).length > 0)
+      for (const t of mine) if (!runnable.includes(t)) mark(t, 'could_not_run')
+      if (!runnable.length) continue
       const suite = deps.profile.suites.find((s) => s.name === name)
-      const run = await runTests(deps.sandbox, deps.profile, tree, [...(files.get(name) ?? [])], {
+      const command = suite?.test ?? nm.toolchain.test
+      // paths are relative to the repository root; a command that changes directory first would
+      // not find them, so it runs its whole suite
+      const only = /\bcd\s/.test(command)
+        ? []
+        : [...new Set([...tests.filter((t) => t.suite === name && wanted(t))].flatMap(filesOf))]
+      const run = await runTests(deps.sandbox, deps.profile, tree, only, {
         deps: nm,
         ...(suite ? { suite } : {}),
-      }).catch(() => null)
-      if (!run?.cases) {
-        // no report at all: nothing to go by
-        for (const t of mine) mark(t, 'could_not_run')
+      }).catch((e: Error) => {
+        log += `=== suite ${name}\ncould not run: ${e.message}\n`
+        return null
+      })
+      if (run) log += `=== suite ${name}\n${run.exec.stdout}\n${run.exec.stderr}\n`
+      // a report the change's tests can write is checked against the runner's exit code
+      const disagrees = !!run?.cases && run.exec.exitCode !== 0 && run.cases.every((c) => c.passed)
+      if (!run?.cases || (disagrees && !baselineDisagrees)) {
+        for (const t of runnable) mark(t, 'could_not_run')
         continue
       }
       const at = new Map(run.cases.map((c) => [c.id, c.passed]))
       // a test missing from a report that exists was not compiled or collected: it fails there
-      for (const t of mine) mark(t, at.get(t.id) === true ? 'no' : 'yes')
+      for (const t of runnable) mark(t, at.get(t.id) === true ? 'no' : 'yes')
     }
   } finally {
     await rm(tree, { recursive: true, force: true })
   }
-  return (Date.now() - started) / 1000
+  return { seconds: (Date.now() - started) / 1000, log }
 }
 
-const changedFiles = async (deps: VerifyDeps, base: string, commit: string) =>
-  (await deps.repo.git(['diff', '--name-only', '--no-renames', '-z', base, commit]))
+/** `renames: false` lists a renamed file under both its paths, as the test-file mapping needs */
+const changedFiles = async (deps: VerifyDeps, base: string, commit: string, renames = true) =>
+  (
+    await deps.repo.git([
+      'diff',
+      '--name-only',
+      ...(renames ? [] : ['--no-renames']),
+      '-z',
+      base,
+      commit,
+    ])
+  )
     .split('\0')
     .filter(Boolean)
 
@@ -590,7 +624,7 @@ export async function verifyCommit(
 ): Promise<Verification> {
   const started = Date.now()
   const cache = join(deps.repo.holder, 'baseline.json')
-  const changed = await changedFiles(deps, base, commit)
+  const changed = await changedFiles(deps, base, commit, false)
   const sensitive = await sensitiveChanges(deps, base, commit)
   // a cache from before passing tests were kept (a plain list) is computed again
   let baseline = await readJson<Baseline>(cache)
@@ -661,7 +695,9 @@ export async function verifyCommit(
   if (v.status !== 'error' && v.tests.some((t) => t.origin === 'added')) {
     deps.log?.('verify: added tests once more against the base code')
     try {
-      v.seconds.withoutChange = await againstBase(deps, base, commit, changed, v.tests)
+      const again = await againstBase(deps, base, commit, changed, v.tests, !!baseline.disagrees)
+      v.seconds.withoutChange = again.seconds
+      v.log = `${v.log}\n\n=== added tests against the base code\n${again.log}`
     } catch (e) {
       for (const t of v.tests) if (t.origin === 'added') t.failsWithoutChange = 'could_not_run'
       v.log = `${v.log}\n\n=== added tests against the base code\ncould not run: ${(e as Error).message}`

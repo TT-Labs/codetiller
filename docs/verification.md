@@ -34,16 +34,16 @@ The result lists every test that ran, in every suite of the profile, with:
 
 ### Does an added test fail without the change?
 
-A test the change added says nothing about the change if it passes without it. So for every added test, verification runs it once more **against the base code**: the base commit with only the change's test files put in, and only those files run (when the suite's `test` command has a `{{files}}` placeholder; without one the suite runs whole). Each added test is recorded as `fails_without_change`:
+A test the change added says nothing about the change if it passes without it. So for every added test, verification runs it once more **against the base code**: the base commit with only the change's test files put in (`*_test.go`, `*.test.ts`, `test_*.py` and the like, never the implementation), and only those files run. Each added test is recorded as `failsWithoutChange`:
 
 - `yes`: it fails at the base. A test that cannot be compiled or collected there counts as failing.
 - `no`: it passes without the change. It stays in the result, marked, and cannot back a criterion as evidence.
-- `could_not_run`: the extra run produced no report.
+- `could_not_run`: the extra run gave nothing to go by: no report, a report that disagrees with the runner's exit code, or a test whose file cannot be told from its id, so it never ran there.
 
 The time of this run is reported apart from the main verification.
 
 > [!NOTE]
-> A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module. A Go package at the module root cannot be matched to its files.
+> A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module. A Go package at the module root cannot be matched to its files, so its added tests are `could_not_run`. A test command that changes directory (`cd py && pytest {{files}}`) runs its whole suite in the extra run, as the file paths are relative to the repository root.
 
 ## Removed tests fail verification
 
