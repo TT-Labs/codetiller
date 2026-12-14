@@ -1,3 +1,4 @@
+import type { Verdict } from './verdict.js'
 /**
  * A work item (shown as "task") outlives its agent runs. Runs never start on their own:
  * a human enqueues every run; a `/tiller …` comment on the task's PR counts
@@ -95,6 +96,8 @@ export interface WorkEvent {
   kind: WorkEventKind
   text: string | null
   run_id: string | null
+  /** `verification` entries of the factory: what it concluded; null = no verdict */
+  verdict: Verdict | null
 }
 
 export type AgentSignal = 'done' | 'needs_human' | 'none'

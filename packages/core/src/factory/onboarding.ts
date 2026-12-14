@@ -23,7 +23,7 @@ export async function onboardRepo(
   opts: { config: string; label?: string | null; check?: boolean; log?: (m: string) => void },
 ): Promise<Onboarding> {
   if (!REPO.test(repo)) throw new UserError('repo must be owner/name')
-  await loadConfig(await base.configPath(opts.config))
+  await loadConfig(await base.paths.configPath(opts.config))
   const log = opts.log ?? (() => {})
   const { workspaces, sandbox } = base.deps
   const cache = await workspaces.ensureRepo(repo, [])

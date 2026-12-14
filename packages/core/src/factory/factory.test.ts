@@ -765,6 +765,8 @@ it('update: a clean merge moves the base and goes through verification without a
   const texts = items.events(item.id).map((e) => e.text ?? '')
   expect(texts.some((t) => /^update \w{8} → \w{8}: merged without conflicts$/.test(t))).toBe(true)
   expect(texts.some((t) => t.startsWith('verification error'))).toBe(true)
+  // the verdict is on the entry itself, not read back from its text
+  expect(items.lastVerified(item.id)?.verdict).toMatchObject({ status: 'error', failing: [] })
   expect(comments.at(-1)).toContain('merged without conflicts but was not pushed')
   expect(items.runs(item.id)).toEqual([])
 })
@@ -977,8 +979,8 @@ it('a task only assessed so far starts its first run from the default branch as 
     `base moved to the current default branch: ${assessedAt?.slice(0, 8)} → ${head.slice(0, 8)}`,
   )
   // the fresh workspace is at the new base
-  const internals = (factory as unknown as { base: { repo(id: string): TaskRepo } }).base
-  expect(await internals.repo(part.id).head()).toBe(head)
+  const internals = (factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }).base
+  expect(await internals.paths.repo(part.id).head()).toBe(head)
 })
 
 it('the second reader reads a clean read-only export of the change, with the task and the diff', async () => {

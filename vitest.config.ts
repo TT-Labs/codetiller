@@ -4,5 +4,15 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   resolve: { conditions: ['source'] },
   ssr: { resolve: { conditions: ['source'] } },
-  test: { include: ['packages/*/src/**/*.test.ts'] },
+  test: {
+    // node by default; a dashboard test that needs a DOM says so itself (`@vitest-environment jsdom`)
+    include: ['packages/*/src/**/*.test.{ts,tsx}'],
+    coverage: {
+      provider: 'v8',
+      include: ['packages/*/src/**/*.{ts,tsx}'],
+      exclude: ['**/*.test.{ts,tsx}', 'packages/core/src/store/schema.ts'],
+      reporter: ['text-summary', 'html'],
+      reportsDirectory: 'coverage',
+    },
+  },
 })

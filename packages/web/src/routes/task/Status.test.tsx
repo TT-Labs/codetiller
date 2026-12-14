@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { TaskDetail } from '../../api'
+import { StatusBlock } from './Status'
+
+const NOTHING_NAMED = {
+  failing: [],
+  removed: [],
+  gone: [],
+  sensitive: [],
+  unproven: [],
+  baseChecks: [],
+  checks: [],
+  more: {},
+}
+
+/** a task after one run, as `GET /api/tasks/:id` answers; `over` changes what a test is about */
+const detail = (over: Record<string, unknown> = {}) =>
+  ({
+    item: { id: 'T-1', title: 'Fix upload', state: 'REVIEW', repo: 'o/r' },
+    runs: [{ id: 'r1', seq: 1, cost_usd: 0.4, duration_s: 90 }],
+    events: [],
+    pr: null,
+    prState: null,
+    verification: null,
+    ci: null,
+    review: null,
+    reviewCost: 0,
+    preflight: null,
+    order: null,
+    model: null,
+    experiment: false,
+    canRun: true,
+    ...over,
+  }) as unknown as TaskDetail
+
+const verified = (status: string, text: string, lists: Record<string, unknown> = {}) => ({
+  status,
+  text,
+  ...NOTHING_NAMED,
+  ...lists,
+  run_id: 'r1',
+  at: '2026-12-15T10:00:00Z',
+})
+
+const requests: { url: string; body: unknown }[] = []
+beforeEach(() => {
+  requests.length = 0
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request =
+        input instanceof Request ? input : new Request(new URL(String(input), location.href), init)
+      requests.push({
+        url: new URL(request.url).pathname,
+        body: await request.json().catch(() => null),
+      })
+      return Response.json({ ok: true, accepted: 1 })
+    }),
+  )
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+const show = (data: TaskDetail) =>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <StatusBlock data={data} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+
+it('a task that was never verified says so and offers nothing to accept', () => {
+  show(detail())
+  expect(screen.getByText('not run')).toBeTruthy()
+  expect(
+    screen.getByText('The agent is done. Review the changes, then accept or request changes.'),
+  ).toBeTruthy()
+  expect(screen.queryByText('Verify again')).toBeNull()
+  expect(screen.queryByText('Newly failing tests')).toBeNull()
+})
+
+it('a passed verification reads as passed, with the count from the verdict line', () => {
+  show(detail({ verification: verified('pass', 'verification passed: 12 tests') }))
+  expect(screen.getByText('passed')).toBeTruthy()
+  expect(screen.getByText('12 tests')).toBeTruthy()
+  expect(
+    screen.getByText(
+      'The agent is done and verification passed. Review the changes, then accept or request changes.',
+    ),
+  ).toBeTruthy()
+})
+
+it('names what failed under what it means, from the stored verdict', () => {
+  show(
+    detail({
+      verification: verified(
+        'fail',
+        'verification failed: 1 of 12 tests newly failing, 1 check failed',
+        {
+          failing: ['a.test.ts > adds'],
+          checks: ['typecheck'],
+          sensitive: ['vitest.config.ts'],
+        },
+      ),
+    }),
+  )
+  expect(screen.getByText('failed')).toBeTruthy()
+  expect(screen.getByText('checks changed')).toBeTruthy()
+  const under = (title: string) =>
+    within(screen.getByText(title).closest('div')?.parentElement as HTMLElement)
+  expect(under('Newly failing tests').getByText('a.test.ts > adds')).toBeTruthy()
+  expect(
+    under('Failed checks (type check, lint, build: they passed before this change)').getByText(
+      'typecheck',
+    ),
+  ).toBeTruthy()
+  expect(under('This change modifies how it is checked').getByText('vitest.config.ts')).toBeTruthy()
+  expect(screen.queryByText('Tests that no longer run (they passed before this change)')).toBeNull()
+})
+
+it('a long list shows its first names and how many more there are', () => {
+  const failing = Array.from({ length: 40 }, (_, i) => `t.test.ts > case ${i}`)
+  show(
+    detail({
+      verification: verified('fail', 'verification failed: 40 of 90 tests newly failing', {
+        failing,
+      }),
+    }),
+  )
+  expect(screen.getByText('t.test.ts > case 24')).toBeTruthy()
+  expect(screen.queryByText('t.test.ts > case 25')).toBeNull()
+  expect(screen.getByText('… 15 more')).toBeTruthy()
+})
+
+it('counts the names the stored list itself leaves out', () => {
+  const failing = Array.from({ length: 200 }, (_, i) => `t.test.ts > case ${i}`)
+  show(
+    detail({
+      verification: verified('fail', 'verification failed: 500 of 900 tests newly failing', {
+        failing,
+        more: { failing: 300 },
+      }),
+    }),
+  )
+  expect(screen.getByText('… 475 more')).toBeTruthy()
+})
+
+it('removed tests are accepted by the human, after a confirmation, and the branch is verified again', async () => {
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal('confirm', confirm)
+  show(
+    detail({
+      verification: verified('fail', 'verification failed: 1 test no longer run', {
+        removed: ['b.test.ts > gone'],
+      }),
+    }),
+  )
+  fireEvent.click(screen.getByText('Accept removed tests'))
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(requests).toEqual([])
+
+  confirm.mockReturnValue(true)
+  fireEvent.click(screen.getByText('Accept removed tests'))
+  await waitFor(() => expect(requests.some((r) => r.url === '/api/tasks/T-1/verify')).toBe(true))
+  expect(requests.find((r) => r.url === '/api/tasks/T-1/verify')?.body).toEqual({
+    acceptRemoved: true,
+  })
+})
+
+it('changed checks can be accepted only when the change fails with the old ones', () => {
+  const sensitive = ['vitest.config.ts']
+  const view = show(
+    detail({ verification: verified('pass', 'verification passed: 3 tests', { sensitive }) }),
+  )
+  expect(screen.queryByText('Accept changed checks')).toBeNull()
+  view.unmount()
+  show(
+    detail({
+      verification: verified(
+        'fail',
+        'verification failed: 1 test fails with the checks as they were before this change',
+        { sensitive, baseChecks: ['x.test.ts > subtracts'] },
+      ),
+    }),
+  )
+  expect(screen.getByText('Accept changed checks')).toBeTruthy()
+})
+
+it('nothing can be verified or accepted while the agent is running', () => {
+  show(
+    detail({
+      item: { id: 'T-1', title: 'Fix upload', state: 'RUNNING', repo: 'o/r' },
+      verification: verified('fail', 'verification failed: 1 test no longer run', {
+        removed: ['b.test.ts > gone'],
+      }),
+    }),
+  )
+  expect(screen.getByText('The agent is working (run 1).')).toBeTruthy()
+  expect(screen.getByText('b.test.ts > gone')).toBeTruthy()
+  expect(screen.queryByText('Verify again')).toBeNull()
+  expect(screen.queryByText('Accept removed tests')).toBeNull()
+})

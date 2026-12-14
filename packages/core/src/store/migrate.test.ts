@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -49,6 +49,8 @@ it('a failed migration leaves the version where it was and says where the copy i
   expect(() => migrate(db, path, STEPS)).toThrow(
     /migration 2 → 3 \(broken\) failed, the database is unchanged at version 2, a copy from before the upgrade is at .*before-v3/,
   )
+  // the longer wait for another upgrading process does not outlive the upgrade
+  expect(db.pragma('busy_timeout', { simple: true })).toBe(5000)
   // the first step held, the second did not
   expect(schemaVersion(db)).toBe(2)
   expect(existsSync(`${path}.before-v3`)).toBe(true)
@@ -76,4 +78,140 @@ it('the released migrations run on a database from before versions began', () =>
     'opus',
     'mine',
   ])
+})
+
+it('timeline entries from before verdicts were stored get theirs from the text', async () => {
+  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  // as the build before this migration left it: no column, the verdict in the text
+  db.exec('ALTER TABLE work_events DROP COLUMN verdict')
+  db.pragma('user_version = 2')
+  db.prepare(
+    "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES ('T-1', 't', '', 'o/r', '', 'default', 'abc', 'tiller/t-1', 'REVIEW', 'manual', 't', 't')",
+  ).run()
+  const add = db.prepare(
+    "INSERT INTO work_events (item_id, at, actor, kind, text) VALUES ('T-1', 't', ?, ?, ?)",
+  )
+  const failed = [
+    'verification failed: 1 of 3 tests newly failing, 1 check failed',
+    '- a.test.ts > adds',
+    '- … 4 more',
+    '',
+    'No longer run (passed before this change):',
+    '- b.test.ts > gone',
+    '',
+    'Failed checks (they passed before this change):',
+    '- typecheck',
+    '',
+    'This change modifies how it is checked:',
+    '- vitest.config.ts',
+    '',
+    'Output of typecheck (the end):',
+    '```',
+    '- not a list entry',
+    '```',
+  ].join('\n')
+  add.run('factory', 'verification', failed)
+  add.run('factory', 'verification', 'verification passed: 3 tests')
+  add.run('factory', 'verification', 'verification error: no report')
+  add.run('factory', 'verification', 'skipped: no changes on the branch')
+  add.run(
+    'human',
+    'verification',
+    'accepted: 1 test(s) that no longer run may go\n- b.test.ts > gone',
+  )
+  add.run('factory', 'state', 'verification failed: not an entry of that kind')
+
+  expect(migrate(db, path)).toMatchObject({ from: 2, to: 3, backup: `${path}.before-v3` })
+  const verdicts = (
+    db.prepare('SELECT verdict FROM work_events ORDER BY id').pluck().all() as (string | null)[]
+  ).map((v) => (v === null ? null : JSON.parse(v)))
+  const none = {
+    removed: [],
+    gone: [],
+    sensitive: [],
+    unproven: [],
+    baseChecks: [],
+    checks: [],
+    more: {},
+  }
+  expect(verdicts).toEqual([
+    {
+      ...none,
+      status: 'fail',
+      failing: ['a.test.ts > adds'],
+      removed: ['b.test.ts > gone'],
+      checks: ['typecheck'],
+      sensitive: ['vitest.config.ts'],
+      // the text named the first few and counted the rest: a count, not a name
+      more: { failing: 4 },
+    },
+    { ...none, status: 'pass', failing: [] },
+    { ...none, status: 'error', failing: [] },
+    null,
+    null,
+    null,
+  ])
+  // the copy from before the upgrade still has no column
+  const copy = new Database(`${path}.before-v3`, { readonly: true })
+  expect(columns(copy, 'work_events')).not.toContain('verdict')
+  // a second open changes nothing
+  expect(migrate(db, path)).toEqual({ from: 3, to: 3 })
+})
+
+it('a migration may be a function; it fails like SQL does', async () => {
+  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  const steps: Migration[] = [
+    { name: 'a setting', up: (d) => d.exec("INSERT INTO settings VALUES ('k', 'v', 't')") },
+    {
+      name: 'half done',
+      up: (d) => {
+        d.exec("INSERT INTO settings VALUES ('half', 'v', 't')")
+        throw new Error('no')
+      },
+    },
+  ]
+  expect(() => migrate(db, path, steps)).toThrow(/migration 2 → 3 \(half done\) failed.*: no/)
+  expect(schemaVersion(db)).toBe(2)
+  // the step that failed left nothing behind
+  expect(db.prepare('SELECT key FROM settings').pluck().all()).toEqual(['k'])
+})
+
+it('the copy before an upgrade is whole or not there: an interrupted one is not taken for it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-migrate-'))
+  const path = join(dir, 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('k', 'v', 't')").run()
+  // what a killed upgrade leaves: a part of a copy, under the name a copy is written with
+  writeFileSync(`${path}.before-v2.999-deadbeef.part`, 'half a database')
+  // and one left long ago, which the next upgrade clears away
+  writeFileSync(`${path}.before-v2.111-0badcafe.part`, 'older half')
+  const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
+  utimesSync(`${path}.before-v2.111-0badcafe.part`, longAgo, longAgo)
+  const one = STEPS.slice(0, 1)
+  expect(migrate(db, path, one)).toMatchObject({ to: 2, backup: `${path}.before-v2` })
+  const copy = new Database(`${path}.before-v2`, { readonly: true })
+  expect(copy.prepare('SELECT value FROM settings').pluck().get()).toBe('v')
+  // nothing of this upgrade's own writing is left next to it
+  expect(readdirSync(dir).filter((f) => f.endsWith('.part'))).toEqual([
+    'tiller.db.before-v2.999-deadbeef.part',
+  ])
+})
+
+it('without room for the copy nothing is changed, and the error says so', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-migrate-'))
+  const path = join(dir, 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  // a database path in a directory that is not there: the copy has nowhere to go
+  const blocked = join(dir, 'gone', 'tiller.db')
+  expect(() => migrate(db, blocked, STEPS.slice(0, 1))).toThrow(
+    /no copy of the database could be made before the upgrade \(.*before-v2\), nothing was changed/,
+  )
+  expect(schemaVersion(db)).toBe(1)
+  expect(columns(db, 'repos')).not.toContain('note')
 })

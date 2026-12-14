@@ -1,12 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import {
-  type Config,
-  parseTranscript,
-  UserError,
-  verificationDetails,
-  verificationVerdict,
-} from '@codetiller/core'
+import { type Config, parseTranscript, UserError } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
 import { failed, isSafeId, type ServerContext } from '../context.js'
 import { RUN_FILES, type RunFile } from './runs.js'
@@ -20,6 +14,19 @@ async function attempt<T>(c: Context, fn: () => T | Promise<T>) {
   } catch (e) {
     return failed(c, e)
   }
+}
+
+/** an entry of the factory that concluded nothing (no changes to verify) */
+const NO_VERDICT = {
+  status: 'none' as const,
+  failing: [] as string[],
+  removed: [] as string[],
+  gone: [] as string[],
+  sensitive: [] as string[],
+  unproven: [] as string[],
+  baseChecks: [] as string[],
+  checks: [] as string[],
+  more: {} as Record<string, number>,
 }
 
 /** Factory tasks. Mutations only queue/close work; nothing starts without a human. */
@@ -150,10 +157,9 @@ export const taskRoutes = (ctx: ServerContext) => {
           /** the factory's latest verdict on the branch; null = never verified */
           verification: verified
             ? {
-                status: verificationVerdict(verified.text),
-                text: verified.text ?? '',
                 /** newly failing tests, tests that no longer run, changed files that decide the checks */
-                ...verificationDetails(verified.text),
+                ...(verified.verdict ?? NO_VERDICT),
+                text: verified.text ?? '',
                 run_id: verified.run_id,
                 at: verified.at,
               }

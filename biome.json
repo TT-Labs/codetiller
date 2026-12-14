@@ -6,6 +6,7 @@
       "!**/dist",
       "!**/artifacts",
       "!**/.cache",
+      "!**/coverage",
       "!defaults",
       "!docs",
       "!!**/.claude"

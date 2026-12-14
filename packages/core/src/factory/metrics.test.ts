@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { factoryMetrics, type TaskFacts } from './metrics.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
+import { bareVerdict } from './verdict.js'
 
 let seq = 0
 const ev = (kind: WorkEvent['kind'], text: string | null = null): WorkEvent => ({
@@ -12,6 +13,10 @@ const ev = (kind: WorkEvent['kind'], text: string | null = null): WorkEvent => (
   kind,
   text,
   run_id: null,
+  verdict:
+    kind === 'verification' && text
+      ? bareVerdict(text.includes('passed') ? 'pass' : text.includes('failed') ? 'fail' : 'error')
+      : null,
 })
 const run = (cost: number): WorkRun =>
   ({ id: `r${++seq}`, cost_usd: cost, duration_s: 10 }) as WorkRun

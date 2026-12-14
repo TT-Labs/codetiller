@@ -88,6 +88,11 @@ The server answers only to the hosts it knows: `127.0.0.1:<port>`, `localhost:<p
 
 The database has a schema version. When a newer factory opens an older database it migrates it, and before changing anything it puts a copy next to it: `tiller.db.before-v<N>`, where N is the version being migrated to.
 
+The copy needs as much free space as the database. If it cannot be made, nothing is changed and the factory does not start; free the space and start it again.
+
+> [!WARNING]
+> Stop the factory before another version opens its database. A factory that is still running does not notice the upgrade and goes on writing the way its own version does. The installers do this for you; it matters when you run `tiller` from a clone next to a `tiller ui` started before you pulled.
+
 A database written by a newer factory is refused by an older one, with a message that says so. To go back after an upgrade, stop the factory, restore the copy over `tiller.db`, and start the older version.
 
 How to upgrade each installation: [Docker](install-docker.md#upgrade), [Kubernetes](install-kubernetes.md#upgrade).

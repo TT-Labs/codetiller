@@ -1,0 +1,190 @@
+import { afterAll, expect, it } from 'vitest'
+import { onUnreadable } from '../store/db.js'
+import { Store } from '../store/store.js'
+import { WorkItems } from './items.js'
+
+const notes: string[] = []
+const restore = onUnreadable((m) => notes.push(m))
+afterAll(restore)
+
+function setup() {
+  const store = new Store(':memory:', '/tmp/unused')
+  const items = new WorkItems(store)
+  const item = items.create({
+    title: 't',
+    body: '',
+    repo: 'o/r',
+    dataset: '',
+    config: 'default',
+    base_commit: 'abc',
+    source: 'manual',
+    external_url: null,
+  })
+  return { store, items, id: item.id }
+}
+
+const limits = { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, source: 'default' }
+const report = {
+  summary: 's',
+  files: ['a.ts'],
+  concepts: ['c'],
+  dependencies: [],
+  risks: [],
+  questions: [],
+  subtasks: [],
+}
+
+it('a preflight is read back as it was stored', () => {
+  const { items, id } = setup()
+  items.setPreflight(id, {
+    verdict: 'pass',
+    report,
+    limits: { ...limits, source: 'repository' },
+    run_id: 'r',
+    cost_usd: 0.1,
+    turns: 3,
+    duration_s: 9,
+  })
+  expect(items.preflight(id)).toMatchObject({
+    verdict: 'pass',
+    report,
+    limits: { max_files: 10, source: 'repository' },
+    run_id: 'r',
+  })
+})
+
+it('reads the preflight records of older builds: the bare report, and no report at all', () => {
+  const { store, items, id } = setup()
+  const write = (value: string | null) =>
+    store.sql.run(
+      `INSERT OR REPLACE INTO work_preflights (item_id, run_id, verdict, report, created_at)
+       VALUES (?, NULL, 'pass', ?, 'now')`,
+      id,
+      value,
+    )
+  write(JSON.stringify(report))
+  expect(items.preflight(id)).toMatchObject({ report, limits: null })
+  write(null)
+  expect(items.preflight(id)).toMatchObject({ verdict: 'pass', report: null, limits: null })
+  // limits of a shape this build does not know do not cost the report
+  write(JSON.stringify({ report, limits: { max_files: 'many' } }))
+  expect(items.preflight(id)).toMatchObject({ report, limits: null })
+  // a skipped preflight stores the limits alone
+  write(JSON.stringify({ report: null, limits }))
+  expect(items.preflight(id)).toMatchObject({ report: null, limits: { source: 'default' } })
+})
+
+it('a stored value that cannot be read is absent, not an exception', () => {
+  const { store, items, id } = setup()
+  store.sql.run(
+    `INSERT INTO work_preflights (item_id, verdict, report, created_at) VALUES (?, 'pass', '{oops', 'now')`,
+    id,
+  )
+  store.sql.run(
+    `INSERT INTO work_reviews (run_id, item_id, head, verdict, report, created_at)
+     VALUES ('rv', ?, 'h', 'concerns', '{"findings":"none"}', 'now')`,
+    id,
+  )
+  store.sql.run(
+    `INSERT INTO work_ci (item_id, head, state, failing, total, checked_at)
+     VALUES (?, 'h', 'failed', '[{"name":1}]', 2, 'now')`,
+    id,
+  )
+  store.sql.run(
+    `INSERT INTO repos (repo, profile, config, label, checked, added_at)
+     VALUES ('o/r', '{"image":5}', 'default', 'tiller', '"yes"', 'now')`,
+  )
+  expect(items.preflight(id)).toMatchObject({ verdict: 'pass', report: null })
+  expect(items.pulls.review(id)).toMatchObject({ verdict: 'concerns', report: null })
+  expect(items.pulls.ci(id)).toMatchObject({ state: 'failed', failing: [], total: 2 })
+  expect(items.repos.get('o/r')).toMatchObject({ repo: 'o/r', profile: null, checked: null })
+  expect(items.repos.list()).toHaveLength(1)
+  expect(notes.join('\n')).toMatch(/sandbox profile \(of o\/r: run tiller repo add again\)/)
+  // a CI check that cannot be read is left out of its list without a word; the rest is said
+  expect(notes).toHaveLength(4)
+})
+
+it('reviews, CI and repositories round-trip', () => {
+  const { items, id } = setup()
+  const review = {
+    summary: 'fine',
+    findings: [
+      { kind: 'quality', weight: 'note', file: 'a.ts', line: 3, title: 'name', detail: 'd' },
+    ],
+  } as const
+  items.pulls.addReview({
+    run_id: 'rv',
+    item_id: id,
+    head: 'h',
+    verdict: 'notes',
+    report: { summary: review.summary, findings: [...review.findings] },
+    cost_usd: 0.2,
+    turns: 4,
+    duration_s: 8,
+  })
+  expect(items.pulls.review(id)?.report).toEqual(review)
+  expect(items.pulls.reviewCost(id)).toBeCloseTo(0.2)
+
+  const failing = [
+    { name: 'lint', url: null },
+    { name: 'test', url: 'https://x', job: 7 },
+  ]
+  items.pulls.setCi(id, { head: 'h', state: 'failed', failing, total: 3 })
+  expect(items.pulls.ci(id)).toMatchObject({ failing, attempts: 0, sent_head: null })
+  items.pulls.ciSent(id, 'h')
+  expect(items.pulls.ci(id)).toMatchObject({ attempts: 1, sent_head: 'h' })
+
+  const checked = { at: 'now', head: 'h', ok: true, summary: '12 tests' }
+  items.repos.set({ repo: 'o/r', profile: null, config: 'default', label: null, checked })
+  expect(items.repos.get('o/r')).toMatchObject({ profile: null, label: null, checked })
+  items.repos.remove('o/r')
+  expect(items.repos.get('o/r')).toBeUndefined()
+})
+
+it('what a forge left out of a CI check, or one half of a preflight, does not cost the rest', () => {
+  const { store, items, id } = setup()
+  store.sql.run(
+    `INSERT INTO work_ci (item_id, head, state, failing, total, checked_at)
+     VALUES (?, 'h', 'failed', '[{"name":"lint"},{"name":"test","url":null,"job":null},{"name":"e2e","url":"https://x","job":7}]', 3, 'now')`,
+    id,
+  )
+  expect(items.pulls.ci(id)?.failing).toEqual([
+    { name: 'lint', url: null },
+    { name: 'test', url: null },
+    { name: 'e2e', url: 'https://x', job: 7 },
+  ])
+  store.sql.run(
+    `INSERT INTO work_preflights (item_id, verdict, report, created_at) VALUES (?, 'too_large', ?, 'now')`,
+    id,
+    JSON.stringify({ report: { subtasks: [{ title: '' }] }, limits }),
+  )
+  expect(items.preflight(id)).toMatchObject({
+    verdict: 'too_large',
+    report: null,
+    limits: { max_files: 10, source: 'default' },
+  })
+})
+
+it('an entry without a stored verdict is read as the build that wrote it meant it', () => {
+  const { store, items, id } = setup()
+  // a factory of the previous build, still running after the upgrade, writes the text alone
+  items.event(
+    id,
+    'factory',
+    'verification',
+    'verification failed: 1 of 3 tests newly failing\n- a > b',
+  )
+  expect(items.lastVerified(id)?.verdict).toMatchObject({ status: 'fail', failing: ['a > b'] })
+  // nothing to verify, and a human's acceptance, state no verdict
+  items.verified(id, 'skipped: no changes on the branch', null)
+  expect(items.lastVerified(id)?.verdict).toBeNull()
+  items.event(id, 'human', 'verification', 'accepted: 1 test(s) that no longer run may go\n- a > b')
+  expect(items.events(id).at(-1)?.verdict).toBeNull()
+  // a stored verdict is what counts, whatever the text says
+  store.sql.run(
+    `INSERT INTO work_events (item_id, at, actor, kind, text, verdict)
+     VALUES (?, 'now', 'factory', 'verification', 'verification passed: 3 tests', '{"status":"error"}')`,
+    id,
+  )
+  expect(items.lastVerified(id)?.verdict).toMatchObject({ status: 'error', failing: [], more: {} })
+})

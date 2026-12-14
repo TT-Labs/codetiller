@@ -120,7 +120,10 @@ CREATE TABLE IF NOT EXISTS work_events (
   actor TEXT NOT NULL,
   kind TEXT NOT NULL,
   text TEXT,
-  run_id TEXT
+  run_id TEXT,
+  -- `verification` entries of the factory: what it concluded, as JSON (status and the named
+  -- tests and files); NULL = no verdict (skipped, or a human's acceptance)
+  verdict TEXT
 );
 
 -- One draft PR per work item; later runs push to the same branch.

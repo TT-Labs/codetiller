@@ -1,10 +1,37 @@
-import type { Db } from '../store/db.js'
+import { z } from 'zod'
+import { type Db, fromJson, toJson } from '../store/db.js'
+import { verdictOfText } from '../store/migrate-verdicts.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import type { Actor, WorkEvent, WorkEventKind, WorkItem, WorkRun, WorkState } from './model.js'
-import type { PreflightReport, PreflightVerdict, ResolvedLimits } from './preflight.js'
+import {
+  PreflightLimitsSchema,
+  type PreflightReport,
+  PreflightReportSchema,
+  type PreflightVerdict,
+  type ResolvedLimits,
+} from './preflight.js'
 import { Pulls } from './pulls.js'
 import { Repos, Settings } from './registry.js'
+import { type Verdict, VerdictSchema } from './verdict.js'
+
+const LimitsSchema = PreflightLimitsSchema.extend({
+  source: z.enum(['repository', 'project', 'default']),
+})
+/**
+ * The column holds `{ report, limits }`; records from before per-repository limits hold the
+ * bare report.
+ */
+const StoredPreflight = z
+  .record(z.string(), z.unknown())
+  .transform((o) => ('limits' in o || 'report' in o ? o : { report: o }))
+  .pipe(
+    z.object({
+      // one of the two that cannot be read does not cost the other
+      report: PreflightReportSchema.nullable().default(null).catch(null),
+      limits: LimitsSchema.nullable().default(null).catch(null),
+    }),
+  )
 
 export type NewWorkItem = Omit<
   WorkItem,
@@ -140,8 +167,43 @@ export class WorkItems {
     )
   }
 
+  /**
+   * The factory's word on a commit: the text a human reads, and what it concluded (null when it
+   * concluded nothing: no changes to verify).
+   */
+  verified(itemId: string, text: string, verdict: Verdict | null, runId?: string) {
+    this.db.run(
+      `INSERT INTO work_events (item_id, at, actor, kind, text, run_id, verdict)
+       VALUES (?, ?, 'factory', 'verification', ?, ?, ?)`,
+      itemId,
+      this.db.now(),
+      text,
+      runId ?? null,
+      toJson(verdict),
+    )
+  }
+
   events(itemId: string): WorkEvent[] {
-    return this.db.all<WorkEvent>('SELECT * FROM work_events WHERE item_id = ? ORDER BY id', itemId)
+    return this.db
+      .all<Omit<WorkEvent, 'verdict'> & { verdict: string | null }>(
+        'SELECT * FROM work_events WHERE item_id = ? ORDER BY id',
+        itemId,
+      )
+      .map((e) => ({
+        ...e,
+        verdict:
+          fromJson(e.verdict, VerdictSchema, 'verification verdict') ??
+          // no stored verdict on an entry that states one: written by a factory of the build
+          // before verdicts were stored, still running after the upgrade. Read as that build did.
+          (e.kind === 'verification' && e.actor === 'factory'
+            ? (VerdictSchema.safeParse(verdictOfText(e.text)).data ?? null)
+            : null),
+      }))
+  }
+
+  /** The factory's latest verdict on the task's branch; undefined = never verified. */
+  lastVerified(itemId: string): WorkEvent | undefined {
+    return this.events(itemId).findLast((e) => e.kind === 'verification' && e.actor === 'factory')
   }
 
   /** Human messages since the last run started: the next run's prompt. */
@@ -275,14 +337,8 @@ export class WorkItems {
       Omit<Preflight, 'report'> & { report: string | null; created_at: string }
     >('SELECT * FROM work_preflights WHERE item_id = ?', itemId)
     if (!row) return undefined
-    // the column holds `{ report, limits }`; records from before per-repository limits hold the bare report
-    const stored = row.report ? (JSON.parse(row.report) as Record<string, unknown>) : null
-    const wrapped = stored !== null && ('limits' in stored || 'report' in stored)
-    return {
-      ...row,
-      report: (wrapped ? stored.report : stored) as PreflightReport | null,
-      limits: wrapped ? ((stored.limits as ResolvedLimits | undefined) ?? null) : null,
-    }
+    const stored = fromJson(row.report, StoredPreflight, 'preflight report')
+    return { ...row, report: stored?.report ?? null, limits: stored?.limits ?? null }
   }
 
   setPreflight(itemId: string, p: Preflight) {

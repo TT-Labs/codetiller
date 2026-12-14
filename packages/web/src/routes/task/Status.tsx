@@ -113,19 +113,26 @@ const MODEL_SOURCE: Record<string, string> = {
 // states in which the branch can be verified again without an agent run
 const VERIFIABLE = ['REVIEW', 'PR_OPEN', 'FAILED']
 
+/** how many names of one list are shown; the rest is a count */
+const SHOWN = 25
+
 /** tests or files named by the verification, under what they mean */
 function Named({
   title,
   tone,
   items,
+  more = 0,
   children,
 }: {
   title: string
   tone: 'danger' | 'warning'
   items: string[]
+  /** names the list itself leaves out */
+  more?: number
   children?: ReactNode
 }) {
   if (!items.length) return null
+  const hidden = Math.max(0, items.length - SHOWN) + more
   return (
     <div className="border-line border-t px-4 py-3">
       <div className="mb-1 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -140,11 +147,12 @@ function Named({
         {children}
       </div>
       <ul className="space-y-0.5 font-mono text-fg-muted text-xs">
-        {items.map((f) => (
+        {items.slice(0, SHOWN).map((f) => (
           <li key={f} className="break-all">
             {f}
           </li>
         ))}
+        {hidden ? <li>… {hidden} more</li> : null}
       </ul>
     </div>
   )
@@ -176,7 +184,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
   const experiment = useSetExperiment(data.item.id)
   const fixCi = useFixCi(data.item.id)
   const ci = pr ? data.ci : null
-  // first line is the verdict; the lists under it arrive parsed
+  // first line is the verdict in words; the lists under it come from the stored verdict
   const verdictLine = (verification?.text ?? '').split('\n')[0]
   const canVerify = VERIFIABLE.includes(data.item.state)
   return (
@@ -321,11 +329,17 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           <ErrorBox error={verify.error} />
         </div>
       ) : null}
-      <Named title="Newly failing tests" tone="danger" items={verification?.failing ?? []} />
+      <Named
+        title="Newly failing tests"
+        tone="danger"
+        items={verification?.failing ?? []}
+        more={verification?.more.failing}
+      />
       <Named
         title="Tests that no longer run (they passed before this change)"
         tone="danger"
         items={verification?.removed ?? []}
+        more={verification?.more.removed}
       >
         {canVerify ? (
           <Button
@@ -345,21 +359,25 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
         title="No longer run, not counted as a failure (replaced in the same file, or accepted)"
         tone="warning"
         items={verification?.gone ?? []}
+        more={verification?.more.gone}
       />
       <Named
         title="Failed checks (type check, lint, build: they passed before this change)"
         tone="danger"
         items={verification?.checks ?? []}
+        more={verification?.more.checks}
       />
       <Named
         title="Fails with the checks as they were before this change"
         tone="danger"
         items={verification?.baseChecks ?? []}
+        more={verification?.more.baseChecks}
       />
       <Named
         title="This change modifies how it is checked"
         tone="warning"
         items={verification?.sensitive ?? []}
+        more={verification?.more.sensitive}
       >
         {canVerify &&
         verification?.status === 'fail' &&

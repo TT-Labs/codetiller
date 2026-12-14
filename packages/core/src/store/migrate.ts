@@ -1,5 +1,8 @@
-import { existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import type Database from 'better-sqlite3'
+import { verdictColumn } from './migrate-verdicts.js'
 import { SCHEMA } from './schema.js'
 
 /**
@@ -9,8 +12,11 @@ import { SCHEMA } from './schema.js'
 export interface Migration {
   /** what it does, for the log and for whoever reads a failed upgrade */
   name: string
-  /** SQL, run in one transaction together with the version bump */
-  up: string
+  /**
+   * SQL, or a function for what SQL cannot say (a column that may already be there, rows rewritten
+   * by code). Run in one transaction together with the version bump.
+   */
+  up: string | ((db: Database.Database) => void)
 }
 
 /**
@@ -27,6 +33,10 @@ export const MIGRATIONS: Migration[] = [
       UPDATE repos SET config = 'default' WHERE config = 'c0-vanilla';
       UPDATE repos SET config = 'opus' WHERE config = 'c0-opus';
     `,
+  },
+  {
+    name: 'verification entries of the timeline carry their verdict (work_events.verdict)',
+    up: verdictColumn,
   },
 ]
 
@@ -74,23 +84,60 @@ export function migrate(
   if (dbPath !== ':memory:' && dbPath !== '') {
     backup = `${dbPath}.before-v${latest}`
     // an earlier attempt that failed left the same copy: the oldest one is the one to keep
-    if (!existsSync(backup)) db.prepare('VACUUM INTO ?').run(backup)
+    if (!existsSync(backup)) copyTo(db, backup)
   }
-  for (let v = from; v < latest; v++) {
-    const m = migrations[v - BASE_VERSION] as Migration
-    try {
-      db.transaction(() => {
-        db.exec(m.up)
-        db.pragma(`user_version = ${v + 1}`)
-      }).immediate()
-    } catch (e) {
-      throw new Error(
-        `migration ${v} → ${v + 1} (${m.name}) failed, the database is unchanged at version ${v}${backup ? `, a copy from before the upgrade is at ${backup}` : ''}: ${(e as Error).message}`,
-      )
+  // another process may be upgrading the same database: wait for it instead of failing
+  db.pragma('busy_timeout = 60000')
+  try {
+    for (let v = from; v < latest; v++) {
+      const m = migrations[v - BASE_VERSION] as Migration
+      try {
+        db.transaction(() => {
+          // read under the write lock: a process that got here first has done this step
+          if (version(db) !== v) return
+          if (typeof m.up === 'string') db.exec(m.up)
+          else m.up(db)
+          db.pragma(`user_version = ${v + 1}`)
+        }).immediate()
+      } catch (e) {
+        throw new Error(
+          `migration ${v} → ${v + 1} (${m.name}) failed, the database is unchanged at version ${v}${backup ? `, a copy from before the upgrade is at ${backup}` : ''}: ${(e as Error).message}`,
+        )
+      }
     }
+  } finally {
+    db.pragma('busy_timeout = 5000')
   }
   // tables a migration expects from schema.sql exist by now; anything it dropped stays dropped
   return { from, to: latest, backup }
+}
+
+/**
+ * A copy of the database as it is, at `path`. Written under another name and renamed when it is
+ * whole: a file at `path` is a complete copy, whatever interrupted an earlier attempt, and two
+ * processes upgrading at once do not write into each other's.
+ */
+const STALE_PART_MS = 60 * 60 * 1000
+
+function copyTo(db: Database.Database, path: string) {
+  const part = `${path}.${process.pid}-${randomBytes(4).toString('hex')}.part`
+  try {
+    // what an upgrade killed long ago left of its copy; one that is being written now is younger
+    for (const name of readdirSync(dirname(path))) {
+      const file = join(dirname(path), name)
+      if (!name.startsWith(`${basename(path)}.`) || !/\.part(-journal)?$/.test(name)) continue
+      const age = Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now())
+      if (age > STALE_PART_MS) rmSync(file, { force: true })
+    }
+    db.prepare('VACUUM INTO ?').run(part)
+    renameSync(part, path)
+  } catch (e) {
+    rmSync(part, { force: true })
+    rmSync(`${part}-journal`, { force: true })
+    throw new Error(
+      `no copy of the database could be made before the upgrade (${path}), nothing was changed: ${(e as Error).message}`,
+    )
+  }
 }
 
 export const schemaVersion = version

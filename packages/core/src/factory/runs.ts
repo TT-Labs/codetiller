@@ -29,7 +29,6 @@ import {
   tolerated,
 } from './preflight.js'
 import type { TaskRepo } from './repo.js'
-import { verificationVerdict } from './verify-text.js'
 
 /** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 export class Runs {
@@ -78,7 +77,7 @@ export class Runs {
    * was at import: weeks may have passed, and the earlier parts of a split have been merged.
    */
   private async workspace(item: WorkItem) {
-    const repo = this.base.repo(item.id)
+    const repo = this.base.paths.repo(item.id)
     let current = item
     const made = await repo.exists()
     // A workspace only the read-only assessment has seen holds nothing of the agent's: when the
@@ -102,7 +101,7 @@ export class Runs {
       if (!made || current.base_commit !== item.base_commit)
         await repo.init(cache, current.base_commit, current.branch)
     }
-    return { ws: this.base.workspaceDir(item.id), repo, item: current }
+    return { ws: this.base.paths.workspaceDir(item.id), repo, item: current }
   }
 
   /**
@@ -112,7 +111,7 @@ export class Runs {
    */
   private async skillsFor(item: WorkItem, config: Config, repo: TaskRepo) {
     return resolveSkills({
-      skillsDir: this.base.skillDirs(),
+      skillsDir: this.base.paths.skillDirs(),
       builtin: this.deps.skills ?? [],
       repo: (await repo.files(item.base_commit, REPO_SKILLS_DIR)).filter((f) =>
         f.path.endsWith('.md'),
@@ -144,9 +143,9 @@ export class Runs {
    * through, the first such task was a 32-file change the limits exist to catch.
    */
   private async preflight(queued: WorkItem, defaults: PreflightLimits): Promise<boolean> {
-    this.base.modelEnv()
+    this.base.launcher.modelEnv()
     const { items } = this.deps
-    const profile = await this.base.profile(queued)
+    const profile = await this.base.profiles.forTask(queued)
     const config = await this.base.configFor(queued)
     const { ws, repo, item } = await this.workspace(queued)
     const limits = await this.limitsFor(item, repo, defaults)
@@ -167,7 +166,7 @@ export class Runs {
       item,
       messages.map((m) => m.text),
     )
-    const prompt = (await this.base.prompt('preflight.md'))
+    const prompt = (await this.base.paths.prompt('preflight.md'))
       // the sizes that actually stop a task: limit plus tolerance
       .replaceAll('{{max_files}}', String(tolerated(limits).files))
       .replaceAll('{{max_concepts}}', String(tolerated(limits).concepts))
@@ -178,7 +177,7 @@ export class Runs {
 
     const assess = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
     const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
-    const { agent, usage, record } = await this.base.launch(item, {
+    const { agent, usage, record } = await this.base.launcher.launch(item, {
       id: runId,
       dir,
       kind: 'preflight',
@@ -230,27 +229,25 @@ export class Runs {
    */
   private async promptFor(item: WorkItem) {
     const { items } = this.deps
-    const implement = await this.base.prompt('implement.md')
+    const implement = await this.base.paths.prompt('implement.md')
     const pending = items.pendingMessageEvents(item.id)
     const messages = pending.map((m) => m.text)
     const resume = item.session_id ?? undefined
     // The agent's last commit did not pass verification and a human sends it back: it has to
     // know what failed, whatever the human wrote. (An update or a CI failure says so itself.)
     const lastRun = items.runs(item.id).at(-1)
-    const verdict = items
-      .events(item.id)
-      .findLast((e) => e.kind === 'verification' && e.actor === 'factory')
+    const verdict = items.lastVerified(item.id)
     const failedLast =
       verdict?.text &&
       verdict.run_id === lastRun?.id &&
-      ['fail', 'error'].includes(verificationVerdict(verdict.text))
+      (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
     if (resume && failedLast && !messages.some((m) => m.includes('verification')))
       messages.unshift(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
       )
     // replacer functions: `$&`, `$'` or `$$` in an issue or a message must stay literal
     const prompt = resume
-      ? (await this.base.prompt('continue.md')).replace('{{message}}', () =>
+      ? (await this.base.paths.prompt('continue.md')).replace('{{message}}', () =>
           messages.join('\n\n---\n\n'),
         )
       : implement.replace('{{issue}}', () =>
@@ -260,15 +257,15 @@ export class Runs {
   }
 
   private async runAgent(queued: WorkItem) {
-    this.base.modelEnv()
+    this.base.launcher.modelEnv()
     const { sandbox, items } = this.deps
     const store = items.store
-    const profile = await this.base.profile(queued)
+    const profile = await this.base.profiles.forTask(queued)
     const config = await this.base.configFor(queued)
 
     const { ws, repo, item } = await this.workspace(queued)
     const skills = await this.skillsFor(item, config, repo)
-    const stateDir = this.base.stateDir(item.id)
+    const stateDir = this.base.paths.stateDir(item.id)
     await mkdir(stateDir, { recursive: true })
     const nm = await ensureDeps(sandbox, profile, ws, item.repo, (m) =>
       this.base.log(`${item.id}: ${m}`),
@@ -308,7 +305,7 @@ export class Runs {
       `${item.id}: run ${run.seq} (${config.harness} ${config.model}${resume ? ', resumed' : ''})`,
     )
 
-    const { agent, usage, record } = await this.base.launch(item, {
+    const { agent, usage, record } = await this.base.launcher.launch(item, {
       id: runId,
       dir,
       kind: 'run',

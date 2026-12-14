@@ -14,9 +14,11 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { verdictOfText } from '../store/migrate-verdicts.js'
 import { TaskRepo } from './repo.js'
 import {
   backsCriterion,
+  bareVerdict,
   changedFor,
   commandDir,
   judge,
@@ -25,9 +27,10 @@ import {
   suiteFiles,
   type TestRecord,
   testFileAtBase,
+  verdictOf,
 } from './verdict.js'
 import { acceptChecks, scopeOf, verifyCommit } from './verify.js'
-import { verificationDetails, verificationSummary, verificationVerdict } from './verify-text.js'
+import { verificationSummary } from './verify-text.js'
 
 const base = (failing: string[] = [], passing: string[] = []) => ({ failing, passing })
 
@@ -48,12 +51,40 @@ it('no report is an error, never a pass', () => {
   expect(judge(null, base()).status).toBe('error')
 })
 
-it('reads the verdict back from the timeline text', () => {
+it('the stored verdict says what the text says; the text of older builds reads to the same', () => {
   const fail = judge([c('a', false)], base())
-  for (const v of [judge([c('a', true)], base()), fail, judge(null, base())])
-    expect(verificationVerdict(verificationSummary(v))).toBe(v.status)
-  expect(verificationVerdict('skipped: no changes on the branch')).toBe('none')
-  expect(verificationVerdict(null)).toBe('none')
+  for (const v of [judge([c('a', true)], base()), fail, judge(null, base())]) {
+    expect(verdictOf(v).status).toBe(v.status)
+    // what the migration makes of an entry written before verdicts were stored
+    expect(verdictOfText(verificationSummary(v))).toEqual(verdictOf(v))
+  }
+  expect(verdictOf(fail).failing).toEqual(['a'])
+  // a stored list keeps a bounded number of names and says how many it leaves out
+  const many = judge(
+    Array.from({ length: 230 }, (_, i) => c(`t${i}`, false)),
+    base(),
+  )
+  expect(verdictOf(many).failing).toHaveLength(200)
+  expect(verdictOf(many).more).toEqual({ failing: 30 })
+  // the old text named ten and counted the rest: the same total, fewer names
+  const old = verdictOfText(verificationSummary(many))
+  expect(old?.failing).toHaveLength(10)
+  expect(old?.more).toEqual({ failing: 220 })
+  expect(verdictOfText('skipped: no changes on the branch')).toBeNull()
+  // a line of an error message that happens to be a property of every object is not a heading
+  expect(verdictOfText('verification error: a\ntoString\n- x')?.failing).toEqual(['x'])
+  expect(verdictOfText(null)).toBeNull()
+  expect(bareVerdict('error')).toEqual({
+    status: 'error',
+    failing: [],
+    removed: [],
+    gone: [],
+    sensitive: [],
+    unproven: [],
+    baseChecks: [],
+    checks: [],
+    more: {},
+  })
 })
 
 it('a test that passed at base and no longer runs fails verification; a renamed one is only named', () => {
@@ -86,8 +117,9 @@ it('a test that passed at base and no longer runs fails verification; a renamed 
   expect(text.split('\n')[0]).toBe(
     'verification failed: 2 tests no longer run, 1 already failing at base',
   )
-  expect(verificationVerdict(text)).toBe('fail')
-  expect(verificationDetails(text)).toEqual({
+  expect(verdictOfText(text)).toEqual(verdictOf(v))
+  expect(verdictOf(v)).toEqual({
+    status: 'fail',
     failing: [],
     removed: ['f.test.ts > subtracts', 'h.test.ts > x'],
     gone: ['g.test.ts > two'],
@@ -95,6 +127,7 @@ it('a test that passed at base and no longer runs fails verification; a renamed 
     unproven: [],
     baseChecks: [],
     checks: [],
+    more: {},
   })
   // a suite that stops collecting tests is the same thing
   expect(judge([], before)).toMatchObject({ status: 'fail', removed: before.passing })
@@ -146,9 +179,10 @@ it('names the changed files that decide how the change is checked, pass or fail'
   expect(text).toBe(
     'verification passed: 1 tests\n\nThis change modifies how it is checked:\n- vitest.config.ts',
   )
-  expect(verificationDetails(text).sensitive).toEqual(['vitest.config.ts'])
+  expect(verdictOf(v)).toMatchObject({ status: 'pass', sensitive: ['vitest.config.ts'] })
+  expect(verdictOfText(text)).toEqual(verdictOf(v))
   expect(
-    verificationDetails('verification failed: 1 of 2 tests newly failing\n- a > b').failing,
+    verdictOfText('verification failed: 1 of 2 tests newly failing\n- a > b')?.failing,
   ).toEqual(['a > b'])
 })
 
@@ -301,7 +335,9 @@ it('a change that passes only with the test configuration it wrote itself fails 
   expect(text.split('\n')[0]).toBe(
     'verification failed: 1 test fails with the checks as they were before this change',
   )
-  expect(verificationDetails(text)).toMatchObject({
+  expect(verdictOfText(text)).toEqual(verdictOf(v))
+  expect(verdictOf(v)).toMatchObject({
+    status: 'fail',
     failing: [],
     baseChecks: ['x.test.ts > subtracts'],
     sensitive: ['vitest.config.ts'],
@@ -385,7 +421,8 @@ it('a report that hides what the runner saw is an error: the exit code and the r
   expect(verificationSummary(v)).toBe(
     'verification error: the test command failed but its report shows no failing test: main (exit 1)',
   )
-  expect(verificationVerdict(verificationSummary(v))).toBe('error')
+  expect(verdictOf(v).status).toBe('error')
+  expect(verdictOfText(verificationSummary(v))).toEqual(verdictOf(v))
   // an honest failing report is a failure, not an error
   const honest = await change({ 'x.test.ts': 'adds pass\nsubtracts fail\n' })
   rmSync(join(deps.repo.workTree, 'overwrite-report'))
@@ -425,8 +462,9 @@ it('a check of the profile that passed before the change fails verification, wit
       '```',
     ].join('\n'),
   )
+  expect(verdictOf(v)).toMatchObject({ status: 'fail', checks: ['typecheck'], failing: [] })
   // the output is not read as a list, although its line starts like an entry of one
-  expect(verificationDetails(text)).toMatchObject({ checks: ['typecheck'], failing: [] })
+  expect(verdictOfText(text)).toEqual(verdictOf(v))
 })
 
 it('a check that already fails at the base commit is not held against the change', async () => {
@@ -537,7 +575,8 @@ it("runs the added tests against the base code, with only the change's test file
   expect(backsCriterion(mark('passes') as TestRecord)).toBe(false)
   expect(backsCriterion(mark('needs') as TestRecord)).toBe(true)
   const text = verificationSummary(v)
-  expect(verificationDetails(text).unproven).toEqual(['x.test.ts > passes'])
+  expect(verdictOf(v).unproven).toEqual(['x.test.ts > passes'])
+  expect(verdictOfText(text)).toEqual(verdictOf(v))
   expect(
     JSON.parse(readFileSync(join(repo.holder, 'verification.json'), 'utf8')).tests,
   ).toHaveLength(5)

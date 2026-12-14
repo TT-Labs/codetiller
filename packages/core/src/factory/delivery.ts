@@ -22,7 +22,7 @@ import {
   reviewVerdict,
   sendsBack,
 } from './review.js'
-import type { Verification } from './verdict.js'
+import { bareVerdict, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
 import { verificationSummary } from './verify-text.js'
 
@@ -42,7 +42,8 @@ export class Delivery {
   /**
    * After the agent says done: verify the branch head on a clean export, then push + draft PR.
    * Nothing is pushed unless verification passed; either way a human reviews next. `pushed` = the
-   * PR now shows the verified head; `note` = the verification verdict (or why there is none).
+   * PR now shows the verified head; `note` = the verification verdict in words (or why there is
+   * none), `status` = the verdict itself (`none`: nothing to verify).
    */
   async deliver(
     item: WorkItem,
@@ -50,27 +51,33 @@ export class Delivery {
     of: { run?: WorkRun; label: string; dir: string },
     summary: string,
     log: (m: string) => void,
-  ): Promise<{ pushed: boolean; note: string; reading?: string; requeued?: boolean }> {
+  ): Promise<{
+    pushed: boolean
+    note: string
+    status: Verdict['status'] | 'none'
+    reading?: string
+    requeued?: boolean
+  }> {
     const { items, sandbox, forge } = this.deps
     const run = { id: of.run?.id }
     const dir = of.dir
-    const repo = this.base.repo(item.id)
+    const repo = this.base.paths.repo(item.id)
     const head = await repo.head()
     if (head === item.base_commit) {
       const note = 'skipped: no changes on the branch'
-      items.event(item.id, 'factory', 'verification', note, run.id)
-      return { pushed: false, note }
+      items.verified(item.id, note, null, run.id)
+      return { pushed: false, note, status: 'none' }
     }
     // a merge committed with its conflict markers is not something to run tests on, let alone push
     const unresolved = await repo.markers(head)
     if (unresolved.length) {
       const note = `verification failed: conflict markers remain in ${unresolved.slice(0, 10).join(', ')}`
-      items.event(item.id, 'factory', 'verification', note, run.id)
-      return { pushed: false, note }
+      items.verified(item.id, note, bareVerdict('fail'), run.id)
+      return { pushed: false, note, status: 'fail' }
     }
     let v: Verification
     try {
-      const profile = await this.base.profile(item)
+      const profile = await this.base.profiles.forTask(item)
       v = await verifyCommit(
         { sandbox, profile, repo, repoName: item.repo, log },
         item.base_commit,
@@ -78,14 +85,15 @@ export class Delivery {
       )
     } catch (e) {
       const message = `verification error: ${(e as Error).message.slice(0, 500)}`
-      items.event(item.id, 'factory', 'verification', message, run.id)
-      return { pushed: false, note: message }
+      items.verified(item.id, message, bareVerdict('error'), run.id)
+      return { pushed: false, note: message, status: 'error' }
     }
     await writeFile(join(dir, 'verify.log'), v.log)
     const note = verificationSummary(v)
-    items.event(item.id, 'factory', 'verification', note, run.id)
+    items.verified(item.id, note, verdictOf(v), run.id)
     log(`verification ${v.status}`)
-    if (v.status !== 'pass') return { pushed: false, note }
+    const status = v.status
+    if (status !== 'pass') return { pushed: false, note, status }
     // the tests pass: a second reader says what they cannot. Its word goes to the human with
     // the change, and a reader that fails is a note, not a stop. With `fix: auto` its concerns
     // go back to the agent first, a bounded number of times, before there is a pull request.
@@ -124,13 +132,13 @@ export class Delivery {
         run.id,
       )
       log(`second reader: concerns sent back (round ${round} of ${settings.max_rounds})`)
-      return { pushed: false, note, reading: read.text, requeued: true }
+      return { pushed: false, note, status, reading: read.text, requeued: true }
     }
     const reading =
       read && rounds > 0
         ? `${read.text}\n\n(${rounds} review round${rounds === 1 ? '' : 's'} with the agent before this pull request)`
         : read?.text
-    if (!forge) return { pushed: false, note, reading }
+    if (!forge) return { pushed: false, note, status, reading }
     try {
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
       const existing = items.pulls.pr(item.id)
@@ -148,7 +156,7 @@ export class Delivery {
           () => undefined,
         )
         if (seen === item.base_commit) items.pulls.setState(item.id, 'current')
-        return { pushed: true, note, reading }
+        return { pushed: true, note, status, reading }
       }
       const pr = await forge.openDraft({
         repo: item.repo,
@@ -159,11 +167,11 @@ export class Delivery {
       items.pulls.setPr(item.id, pr)
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
       log(`draft PR ${pr.url}`)
-      return { pushed: true, note, reading }
+      return { pushed: true, note, status, reading }
     } catch (e) {
       const message = `push / PR failed: ${(e as Error).message.slice(0, 500)}`
       items.event(item.id, 'factory', 'pr', message, run.id)
-      return { pushed: false, note: `${note}\n\n${message}`, reading }
+      return { pushed: false, note: `${note}\n\n${message}`, status, reading }
     }
   }
 
@@ -198,7 +206,7 @@ export class Delivery {
    */
   private async reviewFor(item: WorkItem): Promise<ReviewSettings> {
     const factory = this.deps.review ?? REVIEW_DEFAULTS
-    const repo = this.base.repo(item.id)
+    const repo = this.base.paths.repo(item.id)
     if (!(await repo.exists())) return factory
     const file = (await repo.files(item.base_commit, '.factory')).find(
       (f) => f.path === REPO_FACTORY_FILE,
@@ -229,16 +237,16 @@ export class Delivery {
      */
     opts: { messages?: boolean; model?: string } = {},
   ) {
-    this.base.modelEnv()
+    this.base.launcher.modelEnv()
     const { items } = this.deps
-    const profile = await this.base.profile(item)
+    const profile = await this.base.profiles.forTask(item)
     const config = await this.base.configFor(item)
     const read = {
       ...config,
       ...(opts.model ? { model: opts.model } : {}),
       limits: { ...config.limits, ...PREFLIGHT_RUN },
     }
-    const repo = this.base.repo(item.id)
+    const repo = this.base.paths.repo(item.id)
     const said =
       opts.messages === false
         ? []
@@ -248,14 +256,14 @@ export class Delivery {
             .map((e) => e.text ?? '')
     const issue = issueText(item, said)
     const diff = await repo.diff(base, head)
-    const text = (await this.base.prompt('review.md'))
+    const text = (await this.base.paths.prompt('review.md'))
       .replace('{{issue}}', () => issue)
       .replace('{{diff}}', () => diffForPrompt(diff))
     const runId = runIdFor(`${item.id}-review`)
     const dir = await items.store.runDir(runId)
     await writeFile(join(dir, 'diff.patch'), diff)
     const tree = await repo.exportTree(head)
-    const { agent, record } = await this.base.launch(item, {
+    const { agent, record } = await this.base.launcher.launch(item, {
       id: runId,
       dir,
       kind: 'review',

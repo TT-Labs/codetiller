@@ -1,10 +1,10 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
+import { z } from 'zod'
 import type { Config } from '../config/config.js'
 import type { CheckResult } from '../score/score.js'
 import { sha256 } from '../util/hash.js'
-
 import { Db, fromJson } from './db.js'
 import { type Migrated, migrate } from './migrate.js'
 
@@ -76,6 +76,9 @@ export interface ConfigRecord {
   limits: Record<string, number>
   created_at: string
 }
+
+const Names = z.array(z.string())
+const Limits = z.record(z.string(), z.number())
 
 export class Store {
   readonly db: Database.Database
@@ -197,7 +200,7 @@ export class Store {
       'SELECT c.skills FROM benchmarks b JOIN configs c ON c.id = b.config_id WHERE b.id = ?',
       benchmarkId,
     )
-    return fromJson<string[]>(r?.skills ?? null) ?? []
+    return fromJson(r?.skills ?? null, Names, 'config skills') ?? []
   }
 
   failedRuns(benchmarkId: string) {
@@ -222,7 +225,7 @@ export class Store {
          LEFT JOIN runs r ON r.benchmark_id = b.id
          GROUP BY b.id ORDER BY b.started_at DESC`,
       )
-      .map((b) => ({ ...b, skills: fromJson<string[]>(b.skills) ?? [] }))
+      .map((b) => ({ ...b, skills: fromJson(b.skills, Names, 'config skills') ?? [] }))
   }
 
   getBenchmark(id: string): BenchmarkRecord | undefined {
@@ -286,8 +289,8 @@ export class Store {
     return (
       c && {
         ...c,
-        skills: fromJson<string[]>(c.skills) ?? [],
-        limits: fromJson<Record<string, number>>(c.limits) ?? {},
+        skills: fromJson(c.skills, Names, 'config skills') ?? [],
+        limits: fromJson(c.limits, Limits, 'config limits') ?? {},
       }
     )
   }
