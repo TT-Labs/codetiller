@@ -75,7 +75,11 @@ export {
   type PreflightVerdict,
   type ResolvedLimits,
 } from './factory/preflight.js'
-export type { ReviewVerdict } from './factory/review.js'
+export {
+  type ReviewSettings,
+  type ReviewVerdict,
+  reviewSettings,
+} from './factory/review.js'
 export {
   GitHubIssues,
   type Project,

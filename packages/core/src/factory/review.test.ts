@@ -1,10 +1,16 @@
 import { expect, it } from 'vitest'
 import {
+  concernsMessage,
   diffForPrompt,
   MAX_DIFF_CHARS,
   parseReview,
+  REVIEW_DEFAULTS,
+  type ReviewReport,
   renderReview,
+  resolveReview,
+  reviewSettings,
   reviewVerdict,
+  sendsBack,
 } from './review.js'
 
 const answer = (report: unknown) => `Read it.\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``
@@ -76,4 +82,83 @@ it('a diff too long for the prompt is cut, and the reader is told', () => {
   const long = diffForPrompt('x'.repeat(MAX_DIFF_CHARS + 500))
   expect(long.length).toBeLessThan(MAX_DIFF_CHARS + 200)
   expect(long).toContain('500 more characters; read the files in /workspace')
+})
+
+const auto = { enabled: true, fix: 'auto' as const, max_rounds: 1 }
+const fresh = { agentRun: true, prOpen: false, rounds: 0 }
+
+it('review settings: off and advisory by default; tiller.yaml sets them, unknown keys are refused', () => {
+  expect(reviewSettings(undefined)).toEqual(REVIEW_DEFAULTS)
+  expect(REVIEW_DEFAULTS).toEqual({ enabled: false, fix: 'off', max_rounds: 1 })
+  expect(reviewSettings({ enabled: true, fix: 'auto', model: 'claude-opus-5-5' })).toEqual({
+    enabled: true,
+    fix: 'auto',
+    max_rounds: 1,
+    model: 'claude-opus-5-5',
+  })
+  expect(() => reviewSettings({ fix: 'always' })).toThrow()
+  expect(() => reviewSettings({ rounds: 2 })).toThrow()
+})
+
+it("a repository's .factory/factory.yaml overrides the factory's review settings, field by field", () => {
+  const factory = { ...auto, model: 'claude-opus-5-5' }
+  expect(resolveReview(factory, undefined)).toBe(factory)
+  expect(resolveReview(factory, 'sandbox: {}\n')).toEqual(factory)
+  expect(resolveReview(factory, 'review: { fix: off }\n')).toEqual({ ...factory, fix: 'off' })
+  expect(resolveReview(REVIEW_DEFAULTS, 'review: { enabled: true, max_rounds: 2 }\n')).toEqual({
+    enabled: true,
+    fix: 'off',
+    max_rounds: 2,
+  })
+  expect(() => resolveReview(factory, 'review: { fix: maybe }\n')).toThrow(
+    /^\.factory\/factory\.yaml review: /,
+  )
+})
+
+it('concerns go back to the agent only with fix auto, before the PR, while rounds are left', () => {
+  expect(sendsBack(auto, 'concerns', fresh)).toBe(true)
+  // advisory, or off
+  expect(sendsBack({ ...auto, fix: 'off' }, 'concerns', fresh)).toBe(false)
+  expect(sendsBack({ ...auto, enabled: false }, 'concerns', fresh)).toBe(false)
+  // nothing to fix, or the reader failed: deliver
+  for (const v of ['ok', 'notes', 'error', undefined] as const)
+    expect(sendsBack(auto, v, fresh)).toBe(false)
+  // rounds used up
+  expect(sendsBack(auto, 'concerns', { ...fresh, rounds: 1 })).toBe(false)
+  expect(sendsBack({ ...auto, max_rounds: 2 }, 'concerns', { ...fresh, rounds: 1 })).toBe(true)
+  expect(sendsBack({ ...auto, max_rounds: 0 }, 'concerns', fresh)).toBe(false)
+  // a pull request exists: from there the reader advises, humans send rounds
+  expect(sendsBack(auto, 'concerns', { ...fresh, prOpen: true })).toBe(false)
+  // a factory update of the branch is not the agent's change to fix
+  expect(sendsBack(auto, 'concerns', { ...fresh, agentRun: false })).toBe(false)
+})
+
+it('the message to the agent carries the concerns, not the notes', () => {
+  const report: ReviewReport = {
+    summary: 's',
+    findings: [
+      {
+        kind: 'quality',
+        weight: 'change',
+        file: 'a.ts',
+        line: 3,
+        title: 'wrong name',
+        detail: 'd',
+      },
+      {
+        kind: 'verification',
+        weight: 'note',
+        file: 'a.test.ts',
+        title: 'asserts nothing',
+        detail: '',
+      },
+      { kind: 'quality', weight: 'note', file: '', title: 'style', detail: 'x' },
+    ],
+  }
+  const m = concernsMessage(report, 1, 2)
+  expect(m).toContain('review round 1 of 2')
+  expect(m).toContain('- [quality] `a.ts:3` wrong name: d')
+  // a finding about the checks is a concern whatever its weight
+  expect(m).toContain('- [verification] `a.test.ts` asserts nothing')
+  expect(m).not.toContain('style')
 })

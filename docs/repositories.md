@@ -102,7 +102,7 @@ preflight:
 | `checks` | Commands that must exit 0 for a change to pass verification, beyond the tests: a type check, a linter, a build. |
 | `sensitive_paths` | Regular expressions over changed paths: files of this repository that decide how a change is checked, on top of the built-in list. A change to one is flagged for review. |
 
-The same file carries the repository's [preflight limits](tasks.md#limits-per-repository) under `preflight:`, and the directory `.factory/skills/` holds the repository's [skills](skills.md).
+The same file carries the repository's [preflight limits](tasks.md#limits-per-repository) under `preflight:`, its [second reader settings](verification.md#a-review-round-before-the-pull-request) under `review:`, and the directory `.factory/skills/` holds the repository's [skills](skills.md).
 
 A report in JUnit XML is what most test runners can write, so a runner the detection does not know can usually be added by hand with `parser: junit-xml`.
 

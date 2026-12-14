@@ -13,15 +13,24 @@ import type { WorkItems } from './items.js'
 import { writeManifest } from './manifest.js'
 import { issueText, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
+import { REPO_FACTORY_FILE } from './preflight.js'
 import {
+  concernsMessage,
   diffForPrompt,
   parseReview,
+  REVIEW_DEFAULTS,
   type ReviewReport,
+  type ReviewSettings,
   type ReviewVerdict,
   renderReview,
+  resolveReview,
   reviewVerdict,
+  sendsBack,
 } from './review.js'
 import { type Verification, verificationSummary, verifyCommit } from './verify.js'
+
+/** how the timeline marks a review round sent back to the agent (and how rounds are counted) */
+const REVIEW_ROUND = 'second reader'
 
 /** After the agent says done: verification on a clean export, the second reader, push and draft PR. */
 export class Delivery {
@@ -44,7 +53,7 @@ export class Delivery {
     of: { run?: WorkRun; label: string; dir: string },
     summary: string,
     log: (m: string) => void,
-  ): Promise<{ pushed: boolean; note: string; reading?: string }> {
+  ): Promise<{ pushed: boolean; note: string; reading?: string; requeued?: boolean }> {
     const { items, sandbox, forge } = this.deps
     const run = { id: of.run?.id }
     const dir = of.dir
@@ -81,12 +90,49 @@ export class Delivery {
     log(`verification ${v.status}`)
     if (v.status !== 'pass') return { pushed: false, note }
     // the tests pass: a second reader says what they cannot. Its word goes to the human with
-    // the change; it holds nothing back, and a reader that fails is a note, not a stop.
-    const reading = await this.secondRead(item, head, log).catch((e: Error) => {
-      const text = `second reader failed: ${e.message.slice(0, 300)}`
-      items.event(item.id, 'factory', 'review', text, run.id)
-      return text
-    })
+    // the change, and a reader that fails is a note, not a stop. With `fix: auto` its concerns
+    // go back to the agent first, a bounded number of times, before there is a pull request.
+    let settings: ReviewSettings = this.deps.review ?? REVIEW_DEFAULTS
+    const read = await this.reviewFor(item)
+      .then((s) => {
+        settings = s
+        return this.secondRead(item, head, log, s)
+      })
+      .catch((e: Error) => {
+        const text = `second reader failed: ${e.message.slice(0, 300)}`
+        items.event(item.id, 'factory', 'review', text, run.id)
+        return { text, verdict: 'error' as const, report: null }
+      })
+    const rounds = this.reviewRounds(item.id)
+    if (
+      read?.report &&
+      sendsBack(settings, read.verdict, {
+        agentRun: Boolean(of.run),
+        prOpen: Boolean(items.pr(item.id)),
+        rounds,
+      })
+    ) {
+      const round = rounds + 1
+      items.event(
+        item.id,
+        'factory',
+        'message',
+        concernsMessage(read.report, round, settings.max_rounds),
+      )
+      items.event(
+        item.id,
+        'factory',
+        'enqueued',
+        `${REVIEW_ROUND}: concerns sent to the agent (round ${round} of ${settings.max_rounds})`,
+        run.id,
+      )
+      log(`second reader: concerns sent back (round ${round} of ${settings.max_rounds})`)
+      return { pushed: false, note, reading: read.text, requeued: true }
+    }
+    const reading =
+      read && rounds > 0
+        ? `${read.text}\n\n(${rounds} review round${rounds === 1 ? '' : 's'} with the agent before this pull request)`
+        : read?.text
     if (!forge) return { pushed: false, note, reading }
     try {
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
@@ -134,17 +180,42 @@ export class Delivery {
     item: WorkItem,
     head: string,
     log: (m: string) => void,
-  ): Promise<string | undefined> {
+    settings: ReviewSettings,
+  ): Promise<{ text: string; verdict: ReviewVerdict; report: ReviewReport | null } | undefined> {
     const env = this.deps.env
-    if (!this.deps.review?.enabled || !env) return undefined
+    if (!settings.enabled || !env) return undefined
     const { items } = this.deps
     const last = items.review(item.id)
-    if (last?.head === head && last.report) return renderReview(last.report)
-    const result = await this.readChange(item, item.base_commit, head)
+    if (last?.head === head && last.report)
+      return { text: renderReview(last.report), verdict: last.verdict, report: last.report }
+    const result = await this.readChange(item, item.base_commit, head, { model: settings.model })
     items.addReview({ item_id: item.id, head, ...result.stored })
     items.event(item.id, 'factory', 'review', result.text, result.stored.run_id)
     log(`second reader: ${result.stored.verdict}`)
-    return result.text
+    return { text: result.text, verdict: result.stored.verdict, report: result.report }
+  }
+
+  /**
+   * The second reader's settings for a task: the repository's `.factory/factory.yaml` at the
+   * task's base commit (from git, never the agent's workspace) over tiller.yaml.
+   */
+  private async reviewFor(item: WorkItem): Promise<ReviewSettings> {
+    const factory = this.deps.review ?? REVIEW_DEFAULTS
+    const repo = this.base.repo(item.id)
+    if (!(await repo.exists())) return factory
+    const file = (await repo.files(item.base_commit, '.factory')).find(
+      (f) => f.path === REPO_FACTORY_FILE,
+    )
+    return resolveReview(factory, file?.text)
+  }
+
+  /** Review rounds that already went back to the agent for this task. */
+  reviewRounds(id: string): number {
+    return this.items
+      .events(id)
+      .filter(
+        (e) => e.actor === 'factory' && e.kind === 'enqueued' && e.text?.startsWith(REVIEW_ROUND),
+      ).length
   }
 
   /**
@@ -155,15 +226,22 @@ export class Delivery {
     item: WorkItem,
     base: string,
     head: string,
-    /** `messages: false`: the task text alone, without what the human said later (for trying the reader on a past state) */
-    opts: { messages?: boolean } = {},
+    /**
+     * `messages: false`: the task text alone, without what the human said later (for trying the
+     * reader on a past state); `model`: read with this model in place of the task's
+     */
+    opts: { messages?: boolean; model?: string } = {},
   ) {
     const env = this.deps.env
     if (!env) throw new Error('no model credentials (ANTHROPIC_API_KEY)')
     const { sandbox, items } = this.deps
     const profile = await this.base.profile(item)
     const config = await this.base.configFor(item)
-    const read = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
+    const read = {
+      ...config,
+      ...(opts.model ? { model: opts.model } : {}),
+      limits: { ...config.limits, ...PREFLIGHT_RUN },
+    }
     const repo = this.base.repo(item.id)
     const said =
       opts.messages === false

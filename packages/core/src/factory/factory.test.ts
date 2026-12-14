@@ -1020,6 +1020,18 @@ it('the second reader reads a clean read-only export of the change, with the tas
   expect(manifest.sandbox.workspace).toBe('read-only')
 })
 
+it('the second reader can read with a model of its own', async () => {
+  const report = { summary: '', findings: [] }
+  const { items, factory, item, repo, requests } = await taskWithPr(answerWith(report))
+  const r = await factory.readChange(item, item.base_commit, await repo.head(), {
+    model: 'reader-model',
+  })
+  expect(r.stored.verdict).toBe('ok')
+  const manifest = await readManifest(join(items.store.artifactsDir, r.stored.run_id))
+  expect(manifest.agent.model).toBe('reader-model')
+  expect((requests.at(-1) as ExecRequest).cmd.join(' ')).toContain('reader-model')
+})
+
 it('a second reader that cannot be understood says so and decides nothing', async () => {
   const { factory, item, repo } = await taskWithPr('I think it is fine.')
   const r = await factory.readChange(item, item.base_commit, await repo.head())

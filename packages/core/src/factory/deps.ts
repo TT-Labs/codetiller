@@ -6,6 +6,7 @@ import type { Forge } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { WorkItem } from './model.js'
 import type { PreflightLimits } from './preflight.js'
+import type { ReviewSettings } from './review.js'
 import type { Project, Tracker } from './tracker.js'
 
 export interface FactoryDeps {
@@ -37,8 +38,11 @@ export interface FactoryDeps {
   preflight?: PreflightLimits
   /** factory skills (`name@N`) every task gets, before the repository's and the config's */
   skills?: string[]
-  /** second reader: a read-only agent reads every change that passed verification (advisory) */
-  review?: { enabled: boolean }
+  /**
+   * second reader: a read-only agent reads every change that passed verification. `fix: auto`
+   * sends its concerns back to the agent before the PR opens; a repository may override it all.
+   */
+  review?: ReviewSettings
   /**
    * When the repository's CI fails on a task's PR: `ask` (default) = shown, a human sends it to
    * the agent; `auto` = the factory does, at most `max_attempts` times per task; `off` = not read.

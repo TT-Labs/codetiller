@@ -26,7 +26,7 @@ factory:
   skills: []
 
   # second reader of every verified change. Off unless enabled here.
-  review: { enabled: false }
+  review: { enabled: false, fix: off, max_rounds: 1 }
 
   # the repository's CI on a task's pull request: ask | auto | off
   ci: { fix: ask, max_attempts: 2 }
@@ -56,7 +56,16 @@ Factory [skills](skills.md) every task receives, before the repository's own and
 
 ### factory.review
 
-Turns on the [second reader](verification.md#second-reader): after a change passes verification, a read-only agent reads it against the task and reports what tests cannot say. It is advisory and costs one more agent call per verified change, on the task's model.
+Turns on the [second reader](verification.md#second-reader): after a change passes verification, a read-only agent reads it against the task and reports what tests cannot say. It costs one more agent call per verified change.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Run the second reader. |
+| `model` | the task's model | The model the reader reads with. It must have a price. |
+| `fix` | `off` | `off`: advisory. `auto`: its concerns go back to the agent before the pull request opens. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
+| `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens. |
+
+A repository overrides any of these in `review:` of its own `.factory/factory.yaml`.
 
 ### factory.ci
 

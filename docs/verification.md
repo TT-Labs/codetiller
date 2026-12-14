@@ -126,19 +126,43 @@ Verifies the task branch as it is, without an agent run, and pushes when it pass
 
 Tests cannot say everything. Code can satisfy a test without implementing the behaviour, and a change can pass every check and still be something a maintainer would not merge.
 
-When enabled, a **second reader** runs after a change passes verification: a read-only agent, on a clean export of the commit, without editing tools, on the task's model. It reads the diff against the task and reports findings of two kinds:
+When enabled, a **second reader** runs after a change passes verification: a read-only agent in a session of its own, on a clean export of the commit, without editing tools and without the transcript of the run that wrote the change. It reads on the task's model unless `review.model` names another one. It reads the diff against the task and reports findings of two kinds:
 
 - code that works on the checks instead of on the behaviour,
 - what a maintainer would ask to change although the tests pass.
 
 Each finding is either a `change` — the reader would not approve without it — or a `note`.
 
-The second reader is **advisory**. Its findings are shown on the task and in the pull request and never block anything, because it is an agent reading text an agent wrote. Treat it as a reviewer's first pass, not as a gate.
+By default the second reader is **advisory**. Its findings are shown on the task and in the pull request and never block anything, because it is an agent reading text an agent wrote. Treat it as a reviewer's first pass, not as a gate.
+
+### A review round before the pull request
+
+With `fix: auto` the reader's concerns go back to the agent before anyone sees a pull request:
+
+1. The change passes verification and the reader reads it.
+2. If the reader has concerns, the task has no pull request yet, and rounds are left, nothing is pushed. The concerns become the agent's next message and a run is queued. Notes are not sent.
+3. That run is delivered the same way: verification, a new reading, and then the draft pull request, with the last reading and the number of rounds in its description.
+
+When the rounds are used up, the reader has only notes or no findings, or the reader itself fails, the pull request opens as usual. Once a pull request exists, the reader is advisory again: rounds after that are a human's `/tiller` comments.
+
+> [!NOTE]
+> `fix: auto` sends text an agent wrote back to an agent. The reader is read-only and the fixing agent runs in its sandbox as always; the human still reviews the pull request. Each round costs one reading and one run.
 
 ```yaml
 # tiller.yaml
 factory:
-  review: { enabled: true }
+  review:
+    enabled: true
+    model: claude-opus-5-5   # optional; default: the task's model
+    fix: auto                # off (default): advisory · auto: concerns go back to the agent
+    max_rounds: 1            # review rounds before the pull request opens
+```
+
+A repository can override any of these in its own `.factory/factory.yaml`, which wins field by field. It is read from git at the task's base commit, never from the agent's workspace:
+
+```yaml
+# .factory/factory.yaml
+review: { fix: off }
 ```
 
 ```bash

@@ -1,10 +1,13 @@
+import { parse } from 'yaml'
 import { z } from 'zod'
 
 /**
  * The second reader. After a change passed verification, a read-only agent reads it
  * against the task and reports what tests cannot say: code that works on the checks instead of
  * the behaviour, and what a maintainer would not merge although the tests pass. Its findings are
- * shown to the human, never acted on: it is an agent reading agent-written text.
+ * shown to the human. They are acted on only where `review.fix: auto` says so, and then only by
+ * the agent, a bounded number of times, before a human sees the pull request: it is an agent
+ * reading agent-written text, never a gate.
  */
 const FindingSchema = z.object({
   /** `verification` = works on the outcome of the checks; `quality` = a maintainer would ask for a change */
@@ -78,4 +81,89 @@ export const MAX_DIFF_CHARS = 80_000
 export function diffForPrompt(diff: string): string {
   if (diff.length <= MAX_DIFF_CHARS) return diff
   return `${diff.slice(0, MAX_DIFF_CHARS)}\n… (diff cut here: ${diff.length - MAX_DIFF_CHARS} more characters; read the files in /workspace for the rest)`
+}
+
+/**
+ * How the second reader runs: `enabled`; `model` reads in place of the task's model; `fix: auto`
+ * sends its concerns back to the agent before the pull request opens, at most `max_rounds` times
+ * per task; `off` keeps it advisory.
+ */
+export interface ReviewSettings {
+  enabled: boolean
+  model?: string
+  fix: 'off' | 'auto'
+  max_rounds: number
+}
+
+export const ReviewSettingsSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    model: z.string().min(1).optional(),
+    fix: z.enum(['off', 'auto']).optional(),
+    max_rounds: z.number().int().min(0).optional(),
+  })
+  .strict()
+
+export type ReviewOverride = z.infer<typeof ReviewSettingsSchema>
+
+export const REVIEW_DEFAULTS: ReviewSettings = { enabled: false, fix: 'off', max_rounds: 1 }
+
+/** tiller.yaml `factory.review` over the defaults */
+export function reviewSettings(raw: unknown): ReviewSettings {
+  const o = ReviewSettingsSchema.parse(raw ?? {})
+  return { ...REVIEW_DEFAULTS, ...defined(o) }
+}
+
+const defined = (o: ReviewOverride) =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as ReviewOverride
+
+/**
+ * The settings for one task: the repository's own `.factory/factory.yaml` (at the task's base
+ * commit) wins, field by field, over the factory's.
+ */
+export function resolveReview(factory: ReviewSettings, repoFile?: string): ReviewSettings {
+  if (repoFile === undefined) return factory
+  let own: ReviewOverride
+  try {
+    own = ReviewSettingsSchema.parse((parse(repoFile) as { review?: unknown } | null)?.review ?? {})
+  } catch (e) {
+    throw new Error(
+      `.factory/factory.yaml review: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
+    )
+  }
+  return { ...factory, ...defined(own) }
+}
+
+/** The concerns of a reading, as the agent's next message. Notes stay with the human. */
+export function concernsMessage(r: ReviewReport, round: number, rounds: number): string {
+  const at = (f: ReviewFinding) => (where(f) ? `\`${where(f)}\` ` : '')
+  return [
+    `A second reader (a separate, read-only session that saw only the task and your diff) has concerns about this change. This is review round ${round} of ${rounds}; a human reviews the pull request after it.`,
+    '',
+    ...r.findings
+      .filter(blocking)
+      .map((f) => `- [${f.kind}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`),
+    '',
+    'Fix what is right. Where a concern is wrong, leave the code and say why in your summary.',
+  ].join('\n')
+}
+
+/**
+ * Does a reading go back to the agent before the pull request? Only with `fix: auto`, only
+ * concerns, only for an agent run's change while there is no pull request yet, and only while
+ * rounds are left. A reader that failed (`error`) never holds anything back.
+ */
+export function sendsBack(
+  settings: ReviewSettings,
+  verdict: ReviewVerdict | undefined,
+  at: { agentRun: boolean; prOpen: boolean; rounds: number },
+): boolean {
+  return (
+    settings.enabled &&
+    settings.fix === 'auto' &&
+    verdict === 'concerns' &&
+    at.agentRun &&
+    !at.prOpen &&
+    at.rounds < settings.max_rounds
+  )
 }

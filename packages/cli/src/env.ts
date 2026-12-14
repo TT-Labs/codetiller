@@ -26,6 +26,8 @@ import {
   type Project,
   ProjectSchema,
   RepoProfileSchema,
+  type ReviewSettings,
+  reviewSettings,
   ServiceGateway,
   ServiceRegistryProxy,
   Store,
@@ -205,7 +207,7 @@ export function loadFactoryConfig(): {
   preflight: PreflightLimits
   skills: string[]
   models: string[]
-  review: { enabled: boolean }
+  review: ReviewSettings
   ci: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
 } {
   let raw = ''
@@ -219,7 +221,7 @@ export function loadFactoryConfig(): {
         preflight?: unknown
         skills?: unknown
         models?: unknown
-        review?: { enabled?: unknown }
+        review?: unknown
         ci?: { fix?: unknown; max_attempts?: unknown }
       }
     } | null
@@ -232,7 +234,7 @@ export function loadFactoryConfig(): {
     // models a human may choose for a task or as the default, in place of a config's own
     models: stringList(factory?.models ?? [], 'factory.models'),
     // second reader of every verified change; off unless tiller.yaml turns it on
-    review: { enabled: factory?.review?.enabled === true },
+    review: reviewSettings(factory?.review),
     // what to do when the repository's CI fails on a task's PR; a human decides unless told otherwise
     ci: {
       fix: factory?.ci?.fix === 'auto' || factory?.ci?.fix === 'off' ? factory.ci.fix : 'ask',

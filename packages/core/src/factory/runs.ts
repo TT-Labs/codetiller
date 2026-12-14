@@ -442,14 +442,22 @@ export class Runs {
         text,
         (m) => this.base.log(`${item.id}: ${m}`),
       )
-      items.transition(item.id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
+      // a review round sent back: the next run starts once this one is done (the worker's
+      // `active` set keeps the two apart)
+      items.transition(
+        item.id,
+        ['RUNNING'],
+        d.requeued ? 'QUEUED' : d.pushed ? 'PR_OPEN' : 'REVIEW',
+      )
       reply = [
         d.pushed
           ? `**Run ${run.seq} pushed** ${(after ?? before).slice(0, 7)}.`
-          : `**Run ${run.seq} finished, nothing pushed.**`,
+          : d.requeued
+            ? `**Run ${run.seq} finished; the second reader's concerns went back to the agent.**`
+            : `**Run ${run.seq} finished, nothing pushed.**`,
         forgeSafe(text) || '(agent gave no summary)',
         checks(d),
-        ...(d.pushed ? [] : ['Comment `/tiller <instructions>` to continue.']),
+        ...(d.pushed || d.requeued ? [] : ['Comment `/tiller <instructions>` to continue.']),
       ].join('\n\n')
     }
     await writeManifest(dir, {
