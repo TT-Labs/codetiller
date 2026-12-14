@@ -34,16 +34,18 @@ The result lists every test that ran, in every suite of the profile, with:
 
 ### Does an added test fail without the change?
 
-A test the change added says nothing about the change if it passes without it. So for every added test, verification runs it once more **against the base code**: the base commit with only the change's test files put in (`*_test.go`, `*.test.ts`, `test_*.py` and the like, never the implementation), and only those files run. Each added test is recorded as `failsWithoutChange`:
+A test the change added says nothing about the change if it passes without it. So for every added test, verification runs it once more **against the base code**: the base commit with only the change's test files put in (`*_test.go` for Go; `*.test.ts`, `test_*.py` and the like elsewhere; never the implementation or a helper), and only those files run. Each added test is recorded as `failsWithoutChange`.
 
-- `yes`: it fails at the base. A test that cannot be compiled or collected there counts as failing.
+**The rule: an added test is `yes` only when the base report has a result for exactly that test and the result is a failure.** Everything else is `could_not_run`.
+
+- `yes`: the test failed at the base.
 - `no`: it passes without the change. It stays in the result, marked, and cannot back a criterion as evidence.
-- `could_not_run`: the extra run gave nothing to go by: no report, a report that disagrees with the runner's exit code, or a test whose file cannot be told from its id, so it never ran there.
+- `could_not_run`: nothing was seen of the test. It is missing from the report (it imports a helper the change added, say), the report is empty (a runner that found no files exits 0 and reports nothing), only a file-level or collection error is there, the report disagrees with the runner's exit code, its file cannot be told from its id, or the run did not happen.
 
-The time of this run is reported apart from the main verification.
+The time of this run is reported apart from the main verification, also when the run failed.
 
 > [!NOTE]
-> A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module. A Go package at the module root cannot be matched to its files, so its added tests are `could_not_run`. A test command that changes directory (`cd py && pytest {{files}}`) runs its whole suite in the extra run, as the file paths are relative to the repository root.
+> A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module. Go ids and Python classnames are relative to the directory the test command changes into first (`cd py && pytest`, `cd go && go test ./...`), so that directory is stripped from the changed paths before matching. A Go package is the module path from that directory's `go.mod` plus the package directory, exactly. Without a `go.mod`, or for a package at no changed `*_test.go`, the added tests are `could_not_run`. A test command that changes directory runs its whole suite in the extra run, as the file paths are relative to the repository root.
 
 ## Removed tests fail verification
 

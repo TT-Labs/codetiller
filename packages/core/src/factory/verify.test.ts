@@ -20,6 +20,7 @@ import {
   backsCriterion,
   changedFor,
   judge,
+  scopeOf,
   sensitivePaths,
   type TestRecord,
   verificationDetails,
@@ -216,14 +217,14 @@ async function verifyFixture() {
         .trim()
         .split('\n')
         .map((l) => l.split(' '))
-        .filter(([, result]) => feature || result !== 'collect')
+        .filter(([, result]) => feature || !['collect', 'fileerr'].includes(result ?? ''))
         .map(([title, result]) => ({
           ancestorTitles: [],
           title,
           status:
             forged ||
             result === 'pass' ||
-            (['collect', 'needs', 'liar'].includes(result ?? '') && feature)
+            (['collect', 'needs', 'liar', 'fileerr'].includes(result ?? '') && feature)
               ? 'passed'
               : 'failed',
         }))
@@ -235,6 +236,9 @@ async function verifyFixture() {
       const results = overwritten
         ? assertionResults.map((r) => ({ ...r, status: 'passed' }))
         : assertionResults
+      // `fileerr`: without the change the file fails as a whole (an import that is not there)
+      if (!feature && readFileSync(join(tree, 'x.test.ts'), 'utf8').includes(' fileerr'))
+        results.push({ ancestorTitles: [], title: '(file)', status: 'failed' })
       writeFileSync(
         join(out, 'report.json'),
         JSON.stringify({
@@ -477,6 +481,7 @@ it('records the tests of every suite of the profile, files told from go packages
   const v = judge([], baseline, {
     suites: [
       {
+        scope: { module: 'example.com/m' },
         name: 'main',
         cases: [c('example.com/m/pkg > TestA', true), c('example.com/m/pkg > TestB', true)],
       },
@@ -514,7 +519,8 @@ it("runs the added tests against the base code, with only the change's test file
     failsWithoutChange: 'no',
   })
   expect(mark('needs')).toMatchObject({ origin: 'added', failsWithoutChange: 'yes' })
-  expect(mark('loads')).toMatchObject({ origin: 'added', failsWithoutChange: 'yes' })
+  // not collected without the change: nothing was seen of it, which is not a failure
+  expect(mark('loads')).toMatchObject({ origin: 'added', failsWithoutChange: 'could_not_run' })
   // base suite, the change, then once more: base tree, only the changed test file run
   expect(runs).toEqual(['honest', 'honest', 'honest'])
   expect(files).toEqual([[], [], ['x.test.ts']])
@@ -552,8 +558,18 @@ it('no added tests: no extra run; an extra run that yields no report is "could n
 
 it('only test files of the change reach the base tree: no Go implementation, no root-level source', () => {
   // go: a package is its test files; its implementation is the change itself
+  const mod = { module: 'example.com/m' }
   const go = ['pkg/cart.go', 'pkg/cart_test.go', 'other/x_test.go']
-  expect(changedFor('example.com/m/pkg', go)).toEqual(['pkg/cart_test.go'])
+  expect(changedFor('example.com/m/pkg', go, mod)).toEqual(['pkg/cart_test.go'])
+  // a helper under test/, tests/ or spec/ is no test file for go
+  expect(changedFor('example.com/m/internal/test', ['internal/test/helper.go'], mod)).toEqual([])
+  // the package is the module path plus the directory exactly: `pkg` is not `internal/pkg`
+  const pkgs = ['pkg/a_test.go', 'internal/pkg/a_test.go', 'root_test.go']
+  expect(changedFor('example.com/m/pkg', pkgs, mod)).toEqual(['pkg/a_test.go'])
+  expect(changedFor('example.com/m/internal/pkg', pkgs, mod)).toEqual(['internal/pkg/a_test.go'])
+  expect(changedFor('example.com/m', pkgs, mod)).toEqual(['root_test.go'])
+  // without a module path a go package cannot be told
+  expect(changedFor('example.com/m/pkg', pkgs)).toEqual([])
   // `index` is a prefix of `index.test.ts`, but dotted module ids are python's, for `.py` paths
   const root = ['index.ts', 'index.test.ts', 'lib/mod.py', 'tests/test_mod.py']
   expect(changedFor('index.test.ts', root)).toEqual(['index.test.ts'])
@@ -619,4 +635,78 @@ it('a renamed file keeps being one for the check files; only the test mapping li
   const head = await change({})
   const v = await verifyCommit(deps, base, head)
   expect(v.sensitive).toEqual(['conf/vitest.config.mts'])
+})
+
+it('ids are relative to the directory of the toolchain, changed paths to the repository root', async () => {
+  // pytest classnames and go packages of `cd py && pytest` / `cd go && go test ./...`
+  expect(
+    changedFor('tests.test_a', ['py/tests/test_a.py', 'tests/test_a.py'], { dir: 'py' }),
+  ).toEqual(['py/tests/test_a.py'])
+  expect(
+    changedFor('example.com/m/pkg', ['go/pkg/a_test.go', 'pkg/a_test.go'], {
+      dir: 'go',
+      module: 'example.com/m',
+    }),
+  ).toEqual(['go/pkg/a_test.go'])
+  // the directory and the module path come from the command and the go.mod there
+  const tree = mkdtempSync(join(tmpdir(), 'tiller-scope-'))
+  mkdirSync(join(tree, 'go'))
+  writeFileSync(join(tree, 'go', 'go.mod'), 'module example.com/m\n\ngo 1.22\n')
+  expect(await scopeOf('cd go && go test -json ./...', tree)).toEqual({
+    dir: 'go',
+    module: 'example.com/m',
+  })
+  expect(await scopeOf('cd ./go/ && x', tree)).toEqual({ dir: 'go', module: 'example.com/m' })
+  expect(await scopeOf('cd ../out && x', tree)).toEqual({})
+  expect(await scopeOf('pytest {{files}}', tree)).toEqual({})
+})
+
+it('an added test is failing at the base only when the report has a failing result for exactly it', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const mark = (v: Awaited<ReturnType<typeof verifyCommit>>, id: string) =>
+    v.tests.find((t) => t.id === `x.test.ts > ${id}`)?.failsWithoutChange
+  // missing from the report, next to others that are there
+  const missing = await verifyCommit(
+    deps,
+    base,
+    await change({
+      'x.test.ts': 'adds pass\nsubtracts pass\nmore needs\nhelper collect\n',
+      'feature.txt': 'f',
+    }),
+  )
+  expect([mark(missing, 'more'), mark(missing, 'helper')]).toEqual(['yes', 'could_not_run'])
+  // an empty report: a runner that found no files exits 0 and reports nothing
+  const empty = await verifyCommit(
+    deps,
+    base,
+    await change({ 'x.test.ts': 'adds collect\nsubtracts collect\nmore collect\n' }),
+  )
+  expect(mark(empty, 'more')).toBe('could_not_run')
+  // only a file-level error is there: it is a result for the file, not for the test
+  const fileLevel = await verifyCommit(
+    deps,
+    base,
+    await change({ 'x.test.ts': 'adds pass\nsubtracts pass\nimports fileerr\n' }),
+  )
+  expect(mark(fileLevel, 'imports')).toBe('could_not_run')
+  expect(fileLevel.tests.find((t) => t.id === 'x.test.ts > (file)')).toBeUndefined()
+})
+
+it('the time of a base run that failed is still reported', async () => {
+  const { base, repo, deps, change } = await verifyFixture()
+  await verifyCommit(deps, base, await change({ 'src.ts': 'x' }))
+  let exports = 0
+  const broken = Object.assign(Object.create(repo), {
+    // the second export is the base tree of the extra run
+    exportTree: (rev: string) =>
+      ++exports === 2 ? Promise.reject(new Error('disk full')) : repo.exportTree(rev),
+  })
+  const v = await verifyCommit(
+    { ...deps, repo: broken },
+    base,
+    await change({ 'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n' }),
+  )
+  expect(v.log).toContain('could not run: disk full')
+  expect(v.seconds?.withoutChange).toEqual(expect.any(Number))
+  expect(v.tests.find((t) => t.id === 'x.test.ts > more')?.failsWithoutChange).toBe('could_not_run')
 })

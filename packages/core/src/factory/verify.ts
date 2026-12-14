@@ -89,35 +89,71 @@ export interface Baseline {
 const fileOf = (id: string) => id.split(' > ')[0] ?? id
 
 /**
- * Does the file part of a test id (`src/a.test.ts`, a go package `example.com/m/pkg`, a python
- * module `tests.test_a`) denote the changed path `path`?
+ * Where a suite's ids are rooted: the directory its command changes into first (ids are relative
+ * to it, changed paths to the repository root) and, for Go, the module path of that directory.
  */
-function denotes(idFile: string, path: string): boolean {
-  if (idFile === path) return true
-  // go: the package is a module path ending in the directory of the file (test files only: the
-  // package's implementation files are the change, not its tests)
-  if (path.endsWith('.go')) {
-    const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
-    return TEST_FILE.test(path) && dir !== '' && (idFile === dir || idFile.endsWith(`/${dir}`))
+export interface Scope {
+  dir?: string
+  module?: string
+}
+
+/** the directory a test command `cd`s into first, relative to the repository root */
+function commandDir(command: string): string {
+  const m = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s&;|]+))\s*&&/.exec(command)
+  const dir = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
+  return dir === '.' || dir.startsWith('/') || dir.split('/').includes('..') ? '' : dir
+}
+
+/** The scope of the suite with `command`, in the exported `tree` (its go.mod names the module). */
+export async function scopeOf(command: string, tree: string): Promise<Scope> {
+  const dir = commandDir(command)
+  const mod = await readFile(join(tree, dir, 'go.mod'), 'utf8').catch(() => '')
+  const module = /^module\s+("?)(\S+?)\1\s*$/m.exec(mod)?.[2]
+  return { ...(dir ? { dir } : {}), ...(module ? { module } : {}) }
+}
+
+/** a file that holds tests, by name: what the base tree may take from the change */
+const TEST_FILE =
+  /(\.(test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]*\.py|_test\.py)$|(^|\/)(__tests__|tests?|spec)\//
+
+/**
+ * Does the file part of a test id (`src/a.test.ts`, a go package `example.com/m/pkg`, a python
+ * module `tests.test_a`) denote the changed path `path`? `rel` = the path from the suite's
+ * directory, which is what go packages and python classnames are relative to.
+ */
+function denotes(idFile: string, path: string, rel: string, module?: string): boolean {
+  if (idFile === path || idFile === rel) return true
+  // go: only a *_test.go file is a test file, and its package is the module path plus its
+  // directory exactly
+  if (rel.endsWith('.go')) {
+    if (!rel.endsWith('_test.go') || !module) return false
+    const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+    return idFile === (dir ? `${module}/${dir}` : module)
   }
   // python (junit classname): tests.test_a or tests.test_a.TestX → tests/test_a.py
-  if (path.endsWith('.py') && !idFile.includes('/') && TEST_FILE.test(path)) {
-    const dotted = path.slice(0, -'.py'.length).replaceAll('/', '.')
+  if (rel.endsWith('.py') && !idFile.includes('/') && TEST_FILE.test(rel)) {
+    const dotted = rel.slice(0, -'.py'.length).replaceAll('/', '.')
     return idFile === dotted || idFile.startsWith(`${dotted}.`)
   }
   return false
 }
 
-/** a file that holds tests, by name: what the base tree may take from the change */
-const TEST_FILE =
-  /(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]*\.py|_test\.py)$|(^|\/)(__tests__|tests?|spec)\// /** Changed files `idFile` denotes (an id naming a path exactly is that file: a test file). */
-export const changedFor = (idFile: string, changed: string[]) =>
-  changed.filter((p) => denotes(idFile, p))
+/**
+ * Changed files (repository paths) `idFile` denotes. An id naming a path exactly is that file,
+ * a test file by definition.
+ */
+export function changedFor(idFile: string, changed: string[], scope: Scope = {}): string[] {
+  const dir = scope.dir ? `${scope.dir}/` : ''
+  return changed.filter(
+    (p) => p.startsWith(dir) && denotes(idFile, p, p.slice(dir.length), scope.module),
+  )
+}
 
 /** A suite's cases, as it reported them. */
 export interface SuiteCases {
   name: string
   cases: TestCase[]
+  scope?: Scope
 }
 
 /** Origin and outcome of every test that ran. */
@@ -131,7 +167,7 @@ function recordTests(suites: SuiteCases[], baseline: Baseline, changed: string[]
         suite: s.name,
         id: c.id,
         origin: 'original',
-        fileChanged: changedFor(fileOf(c.id), changed).length > 0,
+        fileChanged: changedFor(fileOf(c.id), changed, s.scope).length > 0,
         outcome,
       }
     }),
@@ -415,12 +451,16 @@ async function suite(
     const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
     // main toolchain suite, then the profile's extra suites (polyglot repos); any suite without a
     // report makes the whole result unknown
-    const runs: { name: string; t: TestRun }[] = [
-      { name: 'main', t: await runTests(deps.sandbox, deps.profile, tree, [], { deps: nm }) },
+    const runs: { name: string; command: string; t: TestRun }[] = [
+      {
+        name: 'main',
+        command: nm.toolchain.test,
+        t: await runTests(deps.sandbox, deps.profile, tree, [], { deps: nm }),
+      },
     ]
     for (const s of deps.profile.suites) {
       const t = await runTests(deps.sandbox, deps.profile, tree, [], { deps: nm, suite: s })
-      runs.push({ name: s.name, t })
+      runs.push({ name: s.name, command: s.test, t })
     }
     const missing = runs.filter((r) => !r.t.cases).map((r) => r.name)
     // The runner's exit code is decided by the runner; the report is a file the tests can
@@ -447,7 +487,15 @@ async function suite(
       }
     return {
       cases: runs.flatMap((r) => r.t.cases ?? []),
-      suites: runs.map((r): SuiteCases => ({ name: r.name, cases: r.t.cases ?? [] })),
+      suites: await Promise.all(
+        runs.map(
+          async (r): Promise<SuiteCases> => ({
+            name: r.name,
+            cases: r.t.cases ?? [],
+            scope: await scopeOf(r.command, tree),
+          }),
+        ),
+      ),
       log,
       disagree,
       checks,
@@ -468,8 +516,10 @@ async function againstBase(
   commit: string,
   changed: string[],
   tests: TestRecord[],
+  suites: SuiteCases[],
   baselineDisagrees: boolean,
 ): Promise<{ seconds: number; log: string }> {
+  const scopeOfSuite = (name: string) => suites.find((s) => s.name === name)?.scope
   const started = Date.now()
   let log = ''
   const added = tests.filter((t) => t.origin === 'added')
@@ -482,7 +532,7 @@ async function againstBase(
     // the change's version of its test files in the base tree, nothing else of it
     const put = new Set<string>()
     for (const f of new Set(
-      tests.filter(wanted).flatMap((t) => changedFor(fileOf(t.id), changed)),
+      tests.filter(wanted).flatMap((t) => changedFor(fileOf(t.id), changed, scopeOfSuite(t.suite))),
     )) {
       const text = await deps.repo.git(['show', `${commit}:${f}`]).catch(() => null)
       if (text === null) continue
@@ -493,7 +543,8 @@ async function againstBase(
       await writeFile(target, text)
       put.add(f)
     }
-    const filesOf = (t: TestRecord) => changedFor(fileOf(t.id), changed).filter((f) => put.has(f))
+    const filesOf = (t: TestRecord) =>
+      changedFor(fileOf(t.id), changed, scopeOfSuite(t.suite)).filter((f) => put.has(f))
     const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
     for (const name of new Set(added.map((t) => t.suite))) {
       const mine = added.filter((t) => t.suite === name)
@@ -523,8 +574,13 @@ async function againstBase(
         continue
       }
       const at = new Map(run.cases.map((c) => [c.id, c.passed]))
-      // a test missing from a report that exists was not compiled or collected: it fails there
-      for (const t of runnable) mark(t, at.get(t.id) === true ? 'no' : 'yes')
+      // `yes` only for a result for exactly this test that is a failure. Missing from the report
+      // (an import that needs the change, a runner that found no file), or only a file-level
+      // error: nothing was seen of the test, which is not the same as failing.
+      for (const t of runnable) {
+        const passed = at.get(t.id)
+        mark(t, passed === undefined ? 'could_not_run' : passed ? 'no' : 'yes')
+      }
     }
   } finally {
     await rm(tree, { recursive: true, force: true })
@@ -694,11 +750,22 @@ export async function verifyCommit(
   v.seconds = { main, withoutChange: null }
   if (v.status !== 'error' && v.tests.some((t) => t.origin === 'added')) {
     deps.log?.('verify: added tests once more against the base code')
+    const extra = Date.now()
     try {
-      const again = await againstBase(deps, base, commit, changed, v.tests, !!baseline.disagrees)
+      const again = await againstBase(
+        deps,
+        base,
+        commit,
+        changed,
+        v.tests,
+        r.suites,
+        !!baseline.disagrees,
+      )
       v.seconds.withoutChange = again.seconds
       v.log = `${v.log}\n\n=== added tests against the base code\n${again.log}`
     } catch (e) {
+      // the time a failed run took is still time spent
+      v.seconds.withoutChange = (Date.now() - extra) / 1000
       for (const t of v.tests) if (t.origin === 'added') t.failsWithoutChange = 'could_not_run'
       v.log = `${v.log}\n\n=== added tests against the base code\ncould not run: ${(e as Error).message}`
     }
