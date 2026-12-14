@@ -5,7 +5,7 @@ import { repoSkill } from '../context/resolve.js'
 import { loadSkill } from '../context/skills.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
-import { exists, FactoryBase, NO_PREFLIGHT } from './base.js'
+import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import { Delivery } from './delivery.js'
 import type { CreateWorkItem, FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
@@ -13,6 +13,7 @@ import { checkManifest, type ManifestCheck, type RunManifest, readManifest } fro
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
 import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
 import { onboardRepo } from './onboarding.js'
+import { exists } from './paths.js'
 import { Runs } from './runs.js'
 import { Sync } from './sync.js'
 
@@ -43,8 +44,7 @@ export class Factory {
 
   constructor(private readonly deps: FactoryDeps) {
     this.items = deps.items
-    this.base = new FactoryBase(deps)
-    this.base.kick = () => this.kick()
+    this.base = new FactoryBase(deps, () => this.kick())
     this.delivery = new Delivery(this.base)
     this.runs = new Runs(this.base, this.delivery)
     this.sync = new Sync(this.base, this.delivery, (input) => this.create(input))
@@ -98,7 +98,8 @@ export class Factory {
           () => true,
           () => false,
         ),
-      factorySkill: (ref) => loadSkill(this.base.skillDirs(), ref).then((s) => s.body, nothing),
+      factorySkill: (ref) =>
+        loadSkill(this.base.paths.skillDirs(), ref).then((s) => s.body, nothing),
       repoSkill: (repo, commit, path) =>
         git(workspaces.repoCache(repo), 'show', `${commit}:${path}`).then(
           (text) => repoSkill({ path, text }).body,
@@ -181,7 +182,7 @@ export class Factory {
       const why = e instanceof Error ? e.message.replace(/\s+/g, ' ').slice(0, 300) : String(e)
       throw new UserError(`${what}: ${why}`)
     }
-    await loadConfig(await this.base.configPath(input.config)).catch(
+    await loadConfig(await this.base.paths.configPath(input.config)).catch(
       mistake(`config ${input.config}`),
     )
     if (input.model) this.base.models.check(input.model)
@@ -196,7 +197,7 @@ export class Factory {
       )
     ).trim()
     // a task without a sandbox to run in is refused here, not when its first run starts
-    await this.base.profileOf(input.repo, base, input.dataset)
+    await this.base.profiles.of(input.repo, base, input.dataset)
     const item = this.items.create({
       title,
       body: input.body.trim(),
@@ -355,7 +356,7 @@ export class Factory {
   /** Whole change so far: base commit → branch head. */
   async diff(id: string): Promise<string> {
     const item = this.base.mustGet(id)
-    const repo = this.base.repo(id)
+    const repo = this.base.paths.repo(id)
     if (!(await repo.exists())) return ''
     return repo.diff(item.base_commit, 'HEAD')
   }
@@ -429,7 +430,7 @@ export class Factory {
 
   /** Head of the task's branch in its trusted git dir. */
   async head(id: string): Promise<string> {
-    const repo = this.base.repo(id)
+    const repo = this.base.paths.repo(id)
     if (!(await repo.exists())) throw new UserError('the task has not run yet: there is no branch')
     return repo.head()
   }
@@ -457,11 +458,11 @@ export class Factory {
   }
 
   workspaceDir(id: string) {
-    return this.base.workspaceDir(id)
+    return this.base.paths.workspaceDir(id)
   }
 
   profileOf(repo: string, commit: string, dataset: string) {
-    return this.base.profileOf(repo, commit, dataset)
+    return this.base.profiles.of(repo, commit, dataset)
   }
 
   projects() {

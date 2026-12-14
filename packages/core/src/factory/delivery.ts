@@ -61,7 +61,7 @@ export class Delivery {
     const { items, sandbox, forge } = this.deps
     const run = { id: of.run?.id }
     const dir = of.dir
-    const repo = this.base.repo(item.id)
+    const repo = this.base.paths.repo(item.id)
     const head = await repo.head()
     if (head === item.base_commit) {
       const note = 'skipped: no changes on the branch'
@@ -77,7 +77,7 @@ export class Delivery {
     }
     let v: Verification
     try {
-      const profile = await this.base.profile(item)
+      const profile = await this.base.profiles.forTask(item)
       v = await verifyCommit(
         { sandbox, profile, repo, repoName: item.repo, log },
         item.base_commit,
@@ -206,7 +206,7 @@ export class Delivery {
    */
   private async reviewFor(item: WorkItem): Promise<ReviewSettings> {
     const factory = this.deps.review ?? REVIEW_DEFAULTS
-    const repo = this.base.repo(item.id)
+    const repo = this.base.paths.repo(item.id)
     if (!(await repo.exists())) return factory
     const file = (await repo.files(item.base_commit, '.factory')).find(
       (f) => f.path === REPO_FACTORY_FILE,
@@ -237,16 +237,16 @@ export class Delivery {
      */
     opts: { messages?: boolean; model?: string } = {},
   ) {
-    this.base.modelEnv()
+    this.base.launcher.modelEnv()
     const { items } = this.deps
-    const profile = await this.base.profile(item)
+    const profile = await this.base.profiles.forTask(item)
     const config = await this.base.configFor(item)
     const read = {
       ...config,
       ...(opts.model ? { model: opts.model } : {}),
       limits: { ...config.limits, ...PREFLIGHT_RUN },
     }
-    const repo = this.base.repo(item.id)
+    const repo = this.base.paths.repo(item.id)
     const said =
       opts.messages === false
         ? []
@@ -256,14 +256,14 @@ export class Delivery {
             .map((e) => e.text ?? '')
     const issue = issueText(item, said)
     const diff = await repo.diff(base, head)
-    const text = (await this.base.prompt('review.md'))
+    const text = (await this.base.paths.prompt('review.md'))
       .replace('{{issue}}', () => issue)
       .replace('{{diff}}', () => diffForPrompt(diff))
     const runId = runIdFor(`${item.id}-review`)
     const dir = await items.store.runDir(runId)
     await writeFile(join(dir, 'diff.patch'), diff)
     const tree = await repo.exportTree(head)
-    const { agent, record } = await this.base.launch(item, {
+    const { agent, record } = await this.base.launcher.launch(item, {
       id: runId,
       dir,
       kind: 'review',

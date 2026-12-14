@@ -1,0 +1,191 @@
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { AgentResult, AgentRunInput } from '../agents/agent.js'
+import { launchAgent } from '../agents/launch.js'
+import type { Config } from '../config/config.js'
+import type { ResolvedSkill } from '../context/resolve.js'
+import type { GatewayUsage, ModelAccess } from '../sandbox/gateway.js'
+import { UserError } from '../util/errors.js'
+import { sha256 } from '../util/hash.js'
+import { git } from '../workspace/git.js'
+import type { FactoryDeps } from './deps.js'
+import { type RunManifest, writeManifest } from './manifest.js'
+import type { WorkItem } from './model.js'
+
+/** Starts the factory's agents (write runs, assessments, readings) and records what each ran on. */
+export class Launcher {
+  constructor(private readonly deps: Pick<FactoryDeps, 'sandbox' | 'env' | 'gateway' | 'prices'>) {}
+
+  /**
+   * The codetiller code doing the work (run manifest): version and git commit of this package's
+   * checkout, not of the working dir, which only holds datasets and configs. Resolved once.
+   */
+  private checkout: Promise<RunManifest['factory']> | undefined
+  private factoryInfo() {
+    this.checkout ??= (async () => {
+      // src/factory or dist/factory → the package root
+      const pkgDir = fileURLToPath(new URL('../..', import.meta.url))
+      const commit = await git(pkgDir, 'rev-parse', 'HEAD').then(
+        (s) => s.trim(),
+        () => null,
+      )
+      const dirty = commit ? Boolean((await git(pkgDir, 'status', '--porcelain')).trim()) : false
+      const pkg = await readFile(join(pkgDir, 'package.json'), 'utf8').then(
+        (s) => JSON.parse(s) as { version?: string },
+        () => ({}) as { version?: string },
+      )
+      return { version: pkg.version ?? 'unknown', commit, dirty }
+    })()
+    return this.checkout
+  }
+
+  /** Model credentials, or the reason no agent can run. */
+  modelEnv() {
+    if (!this.deps.env) throw new UserError('no model credentials (ANTHROPIC_API_KEY)')
+    return this.deps.env
+  }
+
+  /**
+   * One agent run of the factory, of any kind: the prompt and the manifest of its inputs are in
+   * the run's directory before the agent starts, the transcript while it runs. `record` adds the
+   * outcome to the manifest once the caller knows it.
+   */
+  async launch(item: WorkItem, r: FactoryRun) {
+    const promptFile = join(r.dir, 'prompt.md')
+    await writeFile(promptFile, r.prompt)
+    let manifest: RunManifest | undefined
+    const { agent, usage } = await launchAgent({
+      sandbox: this.deps.sandbox,
+      env: this.modelEnv(),
+      gateway: this.deps.gateway,
+      prices: this.deps.prices,
+      label: r.label,
+      dir: r.dir,
+      image: r.image,
+      workspace: r.workspace,
+      promptFile,
+      config: r.config,
+      readOnly: r.kind !== 'run' || undefined,
+      volumes: r.volumes,
+      tmpfs: r.tmpfs,
+      stateDir: r.stateDir,
+      resumeSession: r.resumed ?? undefined,
+      cleanup: r.cleanup,
+      onAccess: async (access) => {
+        manifest = await this.manifest(item, r, access)
+        await writeManifest(r.dir, manifest)
+      },
+    })
+    const inputs = manifest as RunManifest
+    const record = (
+      result: Pick<NonNullable<RunManifest['result']>, 'signal' | 'commit' | 'verification'>,
+    ) =>
+      writeManifest(r.dir, {
+        ...inputs,
+        result: {
+          exit: agent.exit,
+          ...costOf(agent, usage),
+          turns: agent.turns ?? null,
+          duration_s: agent.duration_s,
+          ...result,
+        },
+      })
+    return { agent, usage, record }
+  }
+
+  /** The inputs of a run, written before the agent starts. */
+  private async manifest(item: WorkItem, r: FactoryRun, access: ModelAccess): Promise<RunManifest> {
+    const { config, skills } = r
+    const readOnly = r.kind !== 'run'
+    return {
+      schema: 1,
+      run: { id: r.id, kind: r.kind, seq: r.seq, started_at: new Date().toISOString() },
+      task: {
+        id: item.id,
+        title: item.title,
+        source: item.source,
+        external_url: item.external_url,
+      },
+      repo: {
+        name: item.repo,
+        branch: item.branch,
+        base_commit: item.base_commit,
+        head_before: r.head,
+      },
+      factory: await this.factoryInfo(),
+      agent: {
+        harness: config.harness,
+        model: config.model,
+        config: config.name,
+        config_id: r.configId,
+        limits: config.limits,
+        resumed_session: r.resumed,
+      },
+      sandbox: {
+        image: r.image,
+        image_id: (await this.deps.sandbox.imageId?.(r.image)) ?? null,
+        workspace: readOnly ? 'read-only' : 'read-write',
+        network: access.network ?? 'bridge',
+        model_access: access.via,
+        disallowed_tools: [
+          'WebFetch',
+          'WebSearch',
+          ...(readOnly ? ['Edit', 'Write', 'NotebookEdit'] : []),
+        ],
+      },
+      prompt: { template: r.template, sha256: sha256(r.prompt) },
+      skills: skills.map(({ name, source, ref, sha256: hash, tokens }) => ({
+        name,
+        source,
+        ref,
+        sha256: hash,
+        tokens,
+      })),
+      context_sha256: r.context ? sha256(r.context) : null,
+      human_messages: r.messages,
+    }
+  }
+}
+
+/** What one agent run of the factory is made of. */
+export interface FactoryRun {
+  id: string
+  dir: string
+  /** `run` writes; the others read a tree they cannot change */
+  kind: RunManifest['run']['kind']
+  seq: number | null
+  /** the commit the agent starts from */
+  head: string
+  label: string
+  config: Config
+  configId: string
+  skills: ResolvedSkill[]
+  image: string
+  workspace: string
+  template: string
+  prompt: string
+  /** the context file as the agent sees it; '' = none */
+  context: string
+  resumed: string | null
+  /** timeline ids of the human messages the prompt carries */
+  messages: number[]
+  volumes?: AgentRunInput['volumes']
+  tmpfs?: string[]
+  stateDir?: string
+  cleanup?: () => Promise<unknown>
+}
+
+/** A run's cost as the manifest records it: the figure, where it is from, and the agent's own. */
+function costOf(agent: AgentResult, usage: GatewayUsage | undefined) {
+  return {
+    cost_usd: agent.cost_usd,
+    cost_source: agent.cost_source,
+    ...(usage
+      ? {
+          agent_cost_usd: agent.agent_cost_usd ?? null,
+          gateway: { requests: usage.requests, refused: usage.refused, tokens: usage.tokens },
+        }
+      : {}),
+  }
+}

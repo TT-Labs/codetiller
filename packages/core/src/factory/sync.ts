@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
-import { exists, type FactoryBase } from './base.js'
+import type { FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
 import type { CreateWorkItem, FactoryDeps, Intake, PrSync } from './deps.js'
 import { feedbackMessage } from './feedback.js'
@@ -11,6 +11,7 @@ import type { CiStatus, PrComment } from './forge.js'
 import type { WorkItems } from './items.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
 import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
+import { exists } from './paths.js'
 import type { PrSyncState } from './pulls.js'
 import { acceptChecks, acceptRemoved } from './verify.js'
 
@@ -255,7 +256,7 @@ export class Sync {
       return false
     }
     // only what the factory pushed: commits someone else added are not the agent's to guess at
-    const repo = this.base.repo(id)
+    const repo = this.base.paths.repo(id)
     if ((await repo.exists()) && (await repo.head()) !== ci.head)
       throw new UserError('the pull request is at a commit the factory did not push')
     const logs = await Promise.all(
@@ -299,7 +300,7 @@ export class Sync {
     id: string,
   ): Promise<{ result: 'current' | 'merged' | 'conflict'; done: Promise<void> }> {
     const item = this.base.mustGet(id)
-    const repo = this.base.repo(id)
+    const repo = this.base.paths.repo(id)
     if (!(await repo.exists()))
       throw new UserError('the task has not run yet: there is nothing to update')
     const head = await this.defaultHead(item.repo)
@@ -405,7 +406,7 @@ export class Sync {
     opts: { acceptRemoved?: boolean; acceptChecks?: boolean } = {},
   ): Promise<{ accepted: string[]; done: Promise<void> }> {
     const item = this.base.mustGet(id)
-    const repo = this.base.repo(id)
+    const repo = this.base.paths.repo(id)
     if (!(await repo.exists())) throw new UserError('the task has not run yet: nothing to verify')
     if (!this.items.transition(id, VERIFIABLE, 'RUNNING'))
       throw new UserError(`can't verify a ${item.state} task`)
