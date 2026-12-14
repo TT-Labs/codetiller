@@ -1,5 +1,6 @@
 import { parse, stringify } from 'yaml'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
+import { currentImage, DEFAULT_IMAGE } from './detect.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 
 /**
@@ -17,7 +18,12 @@ export function repoSandbox(file: string | undefined): RepoProfile | undefined {
     throw new Error(`${REPO_FACTORY_FILE}: ${(e as Error).message.slice(0, 300)}`)
   }
   if (raw === undefined || raw === null) return undefined
-  const parsed = RepoProfileSchema.safeParse(raw)
+  // no `image:` = the sandbox image of this factory, whatever release it is
+  const withImage =
+    typeof raw === 'object' && !Array.isArray(raw) && !('image' in raw)
+      ? { ...raw, image: DEFAULT_IMAGE }
+      : raw
+  const parsed = RepoProfileSchema.safeParse(withImage)
   if (!parsed.success)
     throw new Error(
       `${REPO_FACTORY_FILE} sandbox: ${parsed.error.issues
@@ -31,10 +37,14 @@ export function repoSandbox(file: string | undefined): RepoProfile | undefined {
 /** where the profile a task runs with came from */
 export type ProfileSource = 'repository' | 'onboarding' | 'factory'
 
-/** The `sandbox:` section to commit to the repository: the profile without what is default. */
+/**
+ * The `sandbox:` section to commit to the repository: the profile without what is default. The
+ * factory's own image is left out, so the repository is not pinned to the release that proposed it.
+ */
 export function sandboxYaml(profile: RepoProfile): string {
-  const { suites, checks, sensitive_paths, ...rest } = profile
+  const { image, suites, checks, sensitive_paths, ...rest } = profile
   const section = {
+    ...(currentImage(image) === DEFAULT_IMAGE ? {} : { image }),
     ...rest,
     ...(suites.length ? { suites } : {}),
     ...(checks.length ? { checks } : {}),
