@@ -48,7 +48,7 @@ The worker polls pull requests; `tiller task sync` does it now.
 
 ### Who may command the agent
 
-Only a comment from the repository's **owner, a member of its organization or a collaborator** queues a run. Comments from anyone else never reach the agent, and neither does a `/tiller` that appears later in a comment instead of at its start.
+Only a comment from someone who **may push to the repository** queues a run: its owner, a member of its organization or a collaborator. GitHub does not always say so on the comment (a GitHub App sees a member whose membership is private as a contributor); then the factory asks GitHub for the author's permission on the repository. Comments from anyone else never reach the agent, and neither does a `/tiller` that appears later in a comment instead of at its start.
 
 > [!WARNING]
 > **On public repositories**

@@ -1,10 +1,10 @@
 import type { PrComment } from './forge.js'
 
 // the command must open the comment: quoting it later in a sentence starts nothing
-const COMMAND = /^\s*\/tiller(?:\s+|$)/i
+export const COMMAND = /^\s*\/tiller(?:\s+|$)/i
 
 /** GitHub author_association values that mean "may push to this repo". */
-const MAINTAINERS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
+export const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
 
 /**
  * A PR comment that starts with `/tiller` and comes from a maintainer is the human
@@ -12,7 +12,8 @@ const MAINTAINERS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
  * own replies, commands from outsiders: their text must never reach the agent) is undefined.
  */
 export function feedbackMessage(c: PrComment): string | undefined {
-  if (!MAINTAINERS.has(c.association) || !COMMAND.test(c.body)) return undefined
+  const maintainer = MAINTAINER_ASSOCIATIONS.has(c.association) || c.mayPush === true
+  if (!maintainer || !COMMAND.test(c.body)) return undefined
   const text = c.body.replace(COMMAND, '').trim() || 'Continue where you left off.'
   if (!c.path) return text
   return `On \`${c.path}\`${c.line ? ` line ${c.line}` : ''}:\n\n${text}`

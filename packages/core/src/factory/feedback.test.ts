@@ -44,3 +44,10 @@ it('adds file and line to an inline comment', () => {
     'On `apps/api/internal/links/store.go`:\n\nguard against nil',
   )
 })
+
+it('takes a command from someone the forge says may push, whatever the association', () => {
+  const contributor = { association: 'CONTRIBUTOR' }
+  expect(feedbackMessage(c('/tiller go', contributor))).toBeUndefined()
+  expect(feedbackMessage(c('/tiller go', { ...contributor, mayPush: false }))).toBeUndefined()
+  expect(feedbackMessage(c('/tiller go', { ...contributor, mayPush: true }))).toBe('go')
+})

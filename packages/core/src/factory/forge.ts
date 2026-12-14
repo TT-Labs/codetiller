@@ -1,3 +1,4 @@
+import { COMMAND, MAINTAINER_ASSOCIATIONS } from './feedback.js'
 import { GitHubApi } from './github.js'
 import type { GitHubAuth } from './github-auth.js'
 
@@ -46,6 +47,11 @@ export interface PrComment {
   author: string
   /** GitHub author_association: OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE, … */
   association: string
+  /**
+   * the author may push to the repository, asked of the forge when the association does not say
+   * so. A GitHub App sees a member whose membership is private as CONTRIBUTOR.
+   */
+  mayPush?: boolean
   body: string
   /** inline comments: file and line they sit on */
   path?: string
@@ -263,7 +269,28 @@ export class GitHubForge implements Forge {
       this.api.list<GitHubComment>(`/repos/${repo}/issues/${number}/comments`),
       this.api.list<GitHubComment>(`/repos/${repo}/pulls/${number}/comments`),
     ])
-    return [...conversation.map(map('comment')), ...inline.map(map('review'))]
+    const all = [...conversation.map(map('comment')), ...inline.map(map('review'))]
+    // only commands are worth a call: who wrote any other comment does not matter
+    const ask = new Set(
+      all
+        .filter((c) => !MAINTAINER_ASSOCIATIONS.has(c.association) && COMMAND.test(c.body))
+        .map((c) => c.author)
+        .filter(Boolean),
+    )
+    const may = new Map<string, boolean>()
+    for (const user of ask) may.set(user, await this.mayPush(repo, user))
+    return all.map((c) => (may.has(c.author) ? { ...c, mayPush: may.get(c.author) } : c))
+  }
+
+  /** The person's permission on the repository allows a push (write, maintain, admin). */
+  async mayPush(repo: string, user: string): Promise<boolean> {
+    const r = await this.api
+      .call<{ permission?: string }>(
+        'GET',
+        `/repos/${repo}/collaborators/${encodeURIComponent(user)}/permission`,
+      )
+      .catch(() => ({ permission: undefined }))
+    return r.permission === 'admin' || r.permission === 'write' || r.permission === 'maintain'
   }
 
   async comment(repo: string, number: number, body: string) {
