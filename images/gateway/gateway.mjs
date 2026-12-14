@@ -38,6 +38,20 @@ const DROPPED = new Set([
   'accept-encoding',
 ])
 
+// a Claude subscription token (`claude setup-token`) is OAuth: a bearer and its beta flag
+const OAUTH_BETA = 'oauth-2025-04-20'
+
+/** headers that carry the factory's credential upstream: an API key, or a subscription token */
+export function credential(key, beta) {
+  if (!key.startsWith('sk-ant-oat')) return { 'x-api-key': key }
+  const betas = String(beta ?? '')
+    .split(',')
+    .map((b) => b.trim())
+    .filter(Boolean)
+  if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA)
+  return { authorization: `Bearer ${key}`, 'anthropic-beta': betas.join(',') }
+}
+
 /** why a /v1/messages body may not pass, or null */
 export function forbidden(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
@@ -429,7 +443,7 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
         headers: {
           ...headers,
           host: target.host,
-          'x-api-key': key,
+          ...credential(key, headers['anthropic-beta']),
           'content-length': body.length,
           'accept-encoding': 'identity',
         },

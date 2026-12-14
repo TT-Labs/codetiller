@@ -7,6 +7,7 @@ import { type ModelPrice, PRICES } from './prices.js'
 // the gateway is a dependency-free script that runs in its own container (images/gateway)
 interface GatewayModule {
   forbidden(body: unknown): string | null
+  credential(key: string, beta?: string): Record<string, string>
   cost(usage: unknown, price: ModelPrice): number
   createGateway(o: {
     upstream: string
@@ -459,4 +460,15 @@ it('over the network a run is administered only with the secret of the factory',
   // no secret configured, or one too short to be one: loopback only, whatever is sent
   expect(gw.withAdminToken(undefined)(from('10.42.0.7', ''))).toBe(false)
   expect(gw.withAdminToken('short')(from('10.42.0.7', 'short'))).toBe(false)
+})
+
+it('sends an API key as x-api-key and a subscription token as a bearer with its beta', () => {
+  expect(gw.credential('sk-ant-api03-x')).toEqual({ 'x-api-key': 'sk-ant-api03-x' })
+  expect(gw.credential('sk-ant-oat01-x', 'some-beta, other')).toEqual({
+    authorization: 'Bearer sk-ant-oat01-x',
+    'anthropic-beta': 'some-beta,other,oauth-2025-04-20',
+  })
+  expect(gw.credential('sk-ant-oat01-x', 'oauth-2025-04-20')['anthropic-beta']).toBe(
+    'oauth-2025-04-20',
+  )
 })

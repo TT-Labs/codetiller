@@ -91,6 +91,7 @@ On a Docker installation these go into `.env` in the working directory. On Kuber
 | Variable | Meaning |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | The model key. On Docker the factory passes it to the model gateway and to nothing else. On Kubernetes only the gateway's pod has it. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | A Claude subscription token from `claude setup-token`, used when `ANTHROPIC_API_KEY` is not set. The gateway holds it like a key. Only for a factory you run for yourself: runs count against your subscription's limits, and a team has to use an API key. |
 | `TILLER_GITHUB_APP_ID` | The ID of the factory's [GitHub App](#github-app). When it is set the factory acts as the app and `TILLER_GITHUB_TOKEN` is not used. |
 | `TILLER_GITHUB_APP_KEY_FILE` | The app's private key (`.pem`). A relative path is read from the working directory. Never given to a sandbox. |
 | `TILLER_GITHUB_TOKEN` | A personal GitHub token, used when no app is set: clone private repositories, push task branches, open pull requests, read issues and CI. Never given to a sandbox. Optional; without a GitHub credential nothing is pushed. |

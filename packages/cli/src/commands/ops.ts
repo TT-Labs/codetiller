@@ -212,7 +212,9 @@ export function register(program: Command) {
         // on Kubernetes the key is the gateway's: it is there when the gateway answers
         modelKey: ON_KUBERNETES
           ? 'held by the model gateway; the factory has none'
-          : Boolean(process.env.ANTHROPIC_API_KEY),
+          : process.env.ANTHROPIC_API_KEY?.startsWith('sk-ant-oat')
+            ? 'a Claude subscription token: for your own use only, a team runs on an API key'
+            : Boolean(process.env.ANTHROPIC_API_KEY),
         forge: github && ('problem' in github ? github : github.kind),
         repos: [
           ...new Set([
