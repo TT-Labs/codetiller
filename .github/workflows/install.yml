@@ -1,0 +1,37 @@
+name: Install
+
+# install.sh on a clean ubuntu runner, the way docs/install-docker.md says, then tiller doctor and
+# the dashboard. No secrets: the model key and the GitHub token stay unconfigured.
+# A release installs its own published images (called from release.yml); started by hand, the
+# given release; a change of deploy/ or images/ builds the images from the checkout.
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "release, e.g. 0.1.1; empty = the latest"
+        type: string
+  push:
+    branches: [main]
+    paths: [deploy/**, images/**, .github/scripts/install-check.sh, .github/workflows/install.yml]
+  pull_request:
+    paths: [deploy/**, images/**, .github/scripts/install-check.sh, .github/workflows/install.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  clean-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: .github/scripts/install-check.sh
+        env:
+          # a release tag calls this with its version: that one is pulled, never built
+          TILLER_BUILD: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')) && '1' || '' }}
+          TILLER_VERSION: ${{ inputs.version }}

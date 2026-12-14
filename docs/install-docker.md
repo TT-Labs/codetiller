@@ -75,6 +75,9 @@ docker compose logs tiller | grep 'tiller ui'
 ```
 
 - `tiller doctor` must end with `ready`. Every failed check names its fix.
+
+> [!NOTE]
+> Right after a release is published, CI installs it this way on a clean ubuntu runner: it downloads the two files, runs `sh install.sh`, then runs `tiller doctor` and opens the dashboard. The runner has no secrets, so only the model key and the GitHub token are reported as missing. The check is `.github/scripts/install-check.sh`. Point it at a Docker host to try a release there first (`DOCKER_CONTEXT=… TILLER_VERSION=… .github/scripts/install-check.sh`).
 - `tiller audit` probes the trust boundary from inside the containers. Run it on every new host, because Docker networking differs between hosts. See [Operations](operations.md#audit).
 - `tiller repo add` onboards a repository. See [Add a repository](repositories.md).
 - The last command prints the link to the UI. The link carries the API token, so treat it like a password.

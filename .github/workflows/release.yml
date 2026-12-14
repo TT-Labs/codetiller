@@ -79,3 +79,10 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes deploy/install.sh deploy/compose.yaml
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # the published release installs on a clean machine
+  install:
+    needs: release
+    uses: ./.github/workflows/install.yml
+    with:
+      version: ${{ github.ref_name }}
