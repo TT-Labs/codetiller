@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -17,6 +17,7 @@ import {
   InClusterApi,
   inClusterNamespace,
   KubernetesSandbox,
+  loadTask,
   type ModelGateway,
   PRICES,
   type PreflightLimits,
@@ -31,7 +32,9 @@ import {
   ServiceGateway,
   ServiceRegistryProxy,
   Store,
+  type Task,
   tokenAuth,
+  UserError,
   type WorkerSandbox,
   WorkItems,
 } from '@codetiller/core'
@@ -274,7 +277,7 @@ export function openFactory(
   log: (m: string) => void = console.log,
   opts: { worker?: boolean } = {},
 ) {
-  const store = new Store(resolve('tiller.db'), resolve('artifacts'))
+  const store = openStore()
   // the worker's containers are marked as its own: see `runWorker`
   const sandbox = dockerSandbox(opts.worker ? workerName() : undefined)
   // on Kubernetes the model key is the gateway's alone: the factory runs agents without it
@@ -300,6 +303,43 @@ export function openFactory(
     log,
   })
   return { store, factory, sandbox }
+}
+
+export const openStore = () => new Store(resolve('tiller.db'), resolve('artifacts'))
+
+/** A command that reads or writes tiller.db: the database is closed whatever the command does. */
+export async function withStore<T>(fn: (store: Store) => T | Promise<T>): Promise<T> {
+  const store = openStore()
+  try {
+    return await fn(store)
+  } finally {
+    store.close()
+  }
+}
+
+/** A command on the factory of this working dir (no worker: nothing starts by itself). */
+export async function withFactory<T>(
+  fn: (factory: Factory, store: Store) => T | Promise<T>,
+): Promise<T> {
+  const { store, factory } = openFactory()
+  try {
+    return await fn(factory, store)
+  } finally {
+    store.close()
+  }
+}
+
+/** The model key of a command that runs an agent itself. */
+export function modelKey(): string {
+  const key = process.env.ANTHROPIC_API_KEY
+  if (!key) throw new UserError('ANTHROPIC_API_KEY not set (.env)')
+  return key
+}
+
+/** The tasks of a dataset dir, by id. */
+export async function datasetTasks(dir: string): Promise<Task[]> {
+  const files = (await readdir(resolve(dir, 'tasks'))).filter((f) => f.endsWith('.yaml')).sort()
+  return Promise.all(files.map((f) => loadTask(resolve(dir, 'tasks', f))))
 }
 
 /**
