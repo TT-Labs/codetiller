@@ -54,7 +54,7 @@ Before the first run, a read-only agent estimates how many files and concepts th
 
 ## What does it need from GitHub?
 
-A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, and read access to checks if the factory should follow the repository's CI. `tiller doctor` says what is missing, per repository. A GitHub App is planned.
+A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, and read access to checks if the factory should follow the repository's CI. Or a [GitHub App](configuration.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
 
 ## How do I improve how the agent works?
 
@@ -62,7 +62,7 @@ With skills: instructions the agent reads before it works, from the factory, the
 
 ## Is it production-ready?
 
-It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in and roles, a GitHub App, published images and other agents are not built yet; every page of these docs ends with what is missing.
+It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in and roles and other agents are not built yet; every page of these docs ends with what is missing.
 
 ## How is it licensed?
 

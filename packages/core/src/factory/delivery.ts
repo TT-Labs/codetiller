@@ -89,7 +89,7 @@ export class Delivery {
     })
     if (!forge) return { pushed: false, note, reading }
     try {
-      await repo.push(forge.remoteUrl(item.repo), item.branch, forge.gitAuth())
+      await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
       const existing = items.pr(item.id)
       if (existing) {
         items.event(item.id, 'factory', 'pr', `pushed ${of.label} to ${existing.url}`, run.id)

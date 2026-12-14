@@ -22,8 +22,8 @@ tiller doctor
 | `database` | The schema version the database is at. |
 | `disk` | Free space in the working directory. A warning under 10 GB. |
 | `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
-| `forge token` | `TILLER_GITHUB_TOKEN` is set. A warning without it: no private repositories, no pushes, no pull requests, no issue intake. |
-| `repo <owner/name>` | For each onboarded repository: the token reaches it, the token's role allows a push, and its CI is readable. |
+| `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. A warning without either: no private repositories, no pushes, no pull requests, no issue intake. A failure when the app's key cannot be read. |
+| `repo <owner/name>` | For each onboarded repository: the credential reaches it (for an app: the app is installed there), it may push, and its CI is readable. |
 
 Each line is `ok`, `warn` or `FAIL`. A warning means the factory works with less; a failure means tasks cannot run. Lines that are not `ok` carry what to do about it:
 

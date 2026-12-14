@@ -91,10 +91,12 @@ On a Docker installation these go into `.env` in the working directory. On Kuber
 | Variable | Meaning |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | The model key. On Docker the factory passes it to the model gateway and to nothing else. On Kubernetes only the gateway's pod has it. |
-| `TILLER_GITHUB_TOKEN` | The GitHub token: clone private repositories, push task branches, open pull requests, read issues and CI. Never given to a sandbox. Optional; without it nothing is pushed. |
+| `TILLER_GITHUB_APP_ID` | The ID of the factory's [GitHub App](#github-app). When it is set the factory acts as the app and `TILLER_GITHUB_TOKEN` is not used. |
+| `TILLER_GITHUB_APP_KEY_FILE` | The app's private key (`.pem`). A relative path is read from the working directory. Never given to a sandbox. |
+| `TILLER_GITHUB_TOKEN` | A personal GitHub token, used when no app is set: clone private repositories, push task branches, open pull requests, read issues and CI. Never given to a sandbox. Optional; without a GitHub credential nothing is pushed. |
 | `TILLER_GATEWAY_ADMIN_TOKEN` | Kubernetes only. The secret the factory and the gateway share, at least 32 characters. |
 
-Permissions the GitHub token needs, as a fine-grained personal access token limited to the repositories the factory works on:
+Permissions the factory needs on GitHub, for the app or for a fine-grained personal access token limited to the repositories the factory works on:
 
 | Permission | For |
 | --- | --- |
@@ -103,6 +105,34 @@ Permissions the GitHub token needs, as a fine-grained personal access token limi
 | `Issues: read` | Importing labelled issues. |
 | `Checks: read`, `Commit statuses: read` | Following the repository's CI. |
 | `Actions: read` | The logs of failing CI jobs. |
+
+### GitHub App
+
+With a GitHub App the factory has its own identity. Pull requests and comments appear as `<app>[bot]`, not as the person who owns a token. The factory sees only the repositories the app is installed on. It never stores a long-lived token: for each repository it signs a request with the app's private key and gets an installation token that expires within an hour. The factory makes a new one before the old one expires.
+
+Create the app once per installation. Each factory has its own app and its own key; nothing is shared between installations.
+
+1. On GitHub open **Settings → Developer settings → GitHub Apps → New GitHub App**, in the organization that owns the repositories.
+2. Give it a name and a homepage URL. Leave the callback URL empty and turn the webhook off: the factory polls.
+3. Under **Repository permissions** set `Contents`, `Pull requests` and `Issues` to read and write, and `Checks`, `Commit statuses` and `Actions` to read-only.
+4. Let it be installed only on this account, and create it.
+5. Note the **App ID** and generate a **private key**. GitHub downloads it as a `.pem` file.
+6. **Install App** on the repositories the factory works on.
+
+Put the key into the working directory, readable only by the factory:
+
+```bash
+install -m 600 -o 1000 -g 1000 app.private-key.pem /var/lib/tiller/github-app.pem
+```
+
+Then put this in `.env` and restart the factory:
+
+```bash
+TILLER_GITHUB_APP_ID=123456
+TILLER_GITHUB_APP_KEY_FILE=github-app.pem
+```
+
+`tiller doctor` shows `forge  GitHub App` and, for each repository, whether the app is installed there and may push. When a repository has no installation, the check says where to install the app.
 
 ### Where things run
 

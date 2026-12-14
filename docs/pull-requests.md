@@ -5,7 +5,7 @@ description: What the factory pushes, how review comments reach the agent, and w
 
 A verified change becomes a draft pull request. From then on, review happens on GitHub, the way your team already reviews. This page describes what the factory does around that pull request.
 
-All of it needs `TILLER_GITHUB_TOKEN`. The token stays with the factory and is never given to an agent's container. Without a token nothing is pushed: finished tasks stop at `REVIEW`.
+All of it needs a GitHub credential: a [GitHub App](configuration.md#github-app) or `TILLER_GITHUB_TOKEN`. It stays with the factory and is never given to an agent's container. Without a credential nothing is pushed: finished tasks stop at `REVIEW`.
 
 ## The draft pull request
 
@@ -101,6 +101,7 @@ The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` 
 ## Limits
 
 - GitHub only.
-- The factory authenticates with a personal access token, so pull requests and comments appear under that token's account. A GitHub App with its own identity is planned.
+- With a personal access token, pull requests and comments appear under that token's account. With a [GitHub App](configuration.md#github-app) they appear as the app's bot. Commits on the task branch are authored by `tiller` either way.
+- The GitHub App is created by hand.
 - Pull requests are opened as drafts; marking one ready for review is up to you.
 - Review comments reach the agent only through `/tiller`. A regular review without the command is for humans.

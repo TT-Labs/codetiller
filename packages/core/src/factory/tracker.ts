@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { GitHubApi } from './github.js'
+import type { GitHubAuth } from './github-auth.js'
 import { PreflightOverrideSchema } from './preflight.js'
 
 /** tiller.yaml `factory.projects`: which repo to watch and how to run its tasks. */
@@ -42,8 +43,8 @@ interface GitHubIssue {
 export class GitHubIssues implements Tracker {
   private readonly api: GitHubApi
 
-  constructor(token: string, fetcher: typeof fetch = fetch, base?: string) {
-    this.api = new GitHubApi(token, fetcher, base)
+  constructor(auth: GitHubAuth | string, fetcher: typeof fetch = fetch, base?: string) {
+    this.api = new GitHubApi(auth, fetcher, base)
   }
 
   async ready(repo: string, label: string): Promise<TrackerIssue[]> {

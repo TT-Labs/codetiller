@@ -1,0 +1,103 @@
+import { createVerify, generateKeyPairSync } from 'node:crypto'
+import { expect, it } from 'vitest'
+import { GitHubForge } from './forge.js'
+import { GitHubAppAuth, repoOfPath } from './github-auth.js'
+
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+
+function fakeGitHub(opts: { installed?: string[]; ttlMs?: number; now: () => number }) {
+  const calls: { method: string; path: string; auth: string }[] = []
+  let minted = 0
+  const fetcher = (async (url: string, init: RequestInit) => {
+    const path = url.replace('https://api.github.com', '')
+    const auth = (init.headers as Record<string, string>).authorization ?? ''
+    const method = init.method ?? 'GET'
+    calls.push({ method, path, auth })
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+    if (path === '/app') return json({ slug: 'tiller-bot' })
+    const inst = /^\/repos\/(.+)\/installation$/.exec(path)
+    if (inst)
+      return (opts.installed ?? []).includes(inst[1] as string)
+        ? json({ id: 42 })
+        : json({ message: 'Not Found' }, 404)
+    if (path === '/app/installations/42/access_tokens') {
+      minted++
+      return json({
+        token: `ghs_${minted}`,
+        expires_at: new Date(opts.now() + (opts.ttlMs ?? 3_600_000)).toISOString(),
+        permissions: { contents: 'write', pull_requests: 'write', issues: 'read' },
+      })
+    }
+    if (path === '/repos/o/r') return json({ default_branch: 'main' })
+    return json({ message: 'unexpected' }, 500)
+  }) as typeof fetch
+  return { fetcher, calls }
+}
+
+it('signs a JWT the public key verifies, issued a minute back', () => {
+  const now = Date.UTC(2026, 11, 14, 12)
+  const jwt = new GitHubAppAuth({ appId: '123', privateKey: pem, now: () => now }).jwt()
+  const [head, claims, sig] = jwt.split('.') as [string, string, string]
+  const ok = createVerify('RSA-SHA256')
+    .update(`${head}.${claims}`)
+    .verify(publicKey, Buffer.from(sig, 'base64url'))
+  expect(ok).toBe(true)
+  expect(JSON.parse(Buffer.from(claims, 'base64url').toString())).toEqual({
+    iat: now / 1000 - 60,
+    exp: now / 1000 + 540,
+    iss: '123',
+  })
+})
+
+it('mints an installation token per repository, cached until shortly before it expires', async () => {
+  let now = Date.UTC(2026, 11, 14, 12)
+  const gh = fakeGitHub({ installed: ['o/r'], now: () => now })
+  const auth = new GitHubAppAuth({
+    appId: '1',
+    privateKey: pem,
+    fetcher: gh.fetcher,
+    now: () => now,
+  })
+  expect(await auth.token('o/r')).toBe('ghs_1')
+  expect(await auth.token('o/r')).toBe('ghs_1')
+  now += 49 * 60_000
+  expect(await auth.token('o/r')).toBe('ghs_1')
+  // ten minutes before it expires a new one is minted
+  now += 2 * 60_000
+  expect(await auth.token('o/r')).toBe('ghs_2')
+  expect(gh.calls.filter((c) => c.path.endsWith('/installation'))).toHaveLength(1)
+  expect(gh.calls.every((c) => c.auth.startsWith('Bearer ey'))).toBe(true)
+  expect(await auth.permissions('o/r')).toMatchObject({ contents: 'write' })
+})
+
+it('says where to install the app when a repository has none, and asks again later', async () => {
+  const installed: string[] = []
+  const gh = fakeGitHub({ installed, now: Date.now })
+  const auth = new GitHubAppAuth({ appId: '1', privateKey: pem, fetcher: gh.fetcher })
+  await expect(auth.token('o/x')).rejects.toThrow(
+    'not installed on o/x: install it there (https://github.com/apps/tiller-bot/installations/new)',
+  )
+  installed.push('o/x')
+  expect(await auth.token('o/x')).toBe('ghs_1')
+  await expect(auth.token()).rejects.toThrow(/names none/)
+})
+
+it('the forge calls and pushes with the token of the repository', async () => {
+  const gh = fakeGitHub({ installed: ['o/r'], now: Date.now })
+  const app = new GitHubAppAuth({ appId: '1', privateKey: pem, fetcher: gh.fetcher })
+  const forge = new GitHubForge(app, gh.fetcher)
+  const header = await forge.gitAuth('o/r')
+  expect(Buffer.from(header.replace('Authorization: Basic ', ''), 'base64').toString()).toBe(
+    'x-access-token:ghs_1',
+  )
+  await forge.status('o/r', 1).catch(() => {})
+  expect(gh.calls.find((c) => c.path === '/repos/o/r/pulls/1')?.auth).toBe('Bearer ghs_1')
+})
+
+it('finds the repository of a REST path', () => {
+  expect(repoOfPath('/repos/o/r/pulls/1')).toBe('o/r')
+  expect(repoOfPath('/repos/o/r?x=1')).toBe('o/r')
+  expect(repoOfPath('/repos/o/r')).toBe('o/r')
+  expect(repoOfPath('/app')).toBeUndefined()
+})

@@ -179,7 +179,7 @@ function withPr(
   const live = { comments, status }
   const forge: Forge = {
     remoteUrl: () => '',
-    gitAuth: () => '',
+    gitAuth: async () => '',
     openDraft: async () => ({ number: 0, url: '' }),
     status: async () => live.status,
     comments: async () => live.comments,
@@ -728,7 +728,7 @@ async function taskWithPr(answer = 'unused') {
   const comments: string[] = []
   internals.deps.forge = {
     remoteUrl: () => join(root, 'nowhere'),
-    gitAuth: () => '',
+    gitAuth: async () => '',
     openDraft: async () => ({ number: 7, url: '' }),
     status: async () => ({ state: 'open', merged: false, conflict: false }),
     comments: async () => [],

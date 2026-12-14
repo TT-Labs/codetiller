@@ -54,6 +54,7 @@ export { runTask } from './evals/run.js'
 export { DEFAULT_IMAGE, LOCAL_IMAGE } from './factory/detect.js'
 export { Factory } from './factory/factory.js'
 export { GitHubForge } from './factory/forge.js'
+export { GitHubAppAuth, type GitHubAuth, tokenAuth } from './factory/github-auth.js'
 export {
   type PrSyncState,
   WorkItems,

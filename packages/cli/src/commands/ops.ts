@@ -26,6 +26,7 @@ import type { Command } from 'commander'
 
 import {
   dockerSandbox,
+  githubAuth,
   KUBE,
   kube,
   loadFactoryConfig,
@@ -194,8 +195,13 @@ export function register(program: Command) {
   /** The checks of `tiller doctor` on this working dir; opens the database (and so migrates it). */
   async function checkInstallation() {
     const store = new Store(resolve('tiller.db'), resolve('artifacts'))
-    const token = process.env.TILLER_GITHUB_TOKEN
-    const forge = token ? new GitHubForge(token) : undefined
+    let github: ReturnType<typeof githubAuth> | { problem: string }
+    try {
+      github = githubAuth()
+    } catch (e) {
+      github = { problem: (e as Error).message }
+    }
+    const forge = github && 'token' in github ? new GitHubForge(github) : undefined
     try {
       return await doctor({
         home: resolve('.'),
@@ -207,7 +213,7 @@ export function register(program: Command) {
         modelKey: ON_KUBERNETES
           ? 'held by the model gateway; the factory has none'
           : Boolean(process.env.ANTHROPIC_API_KEY),
-        forgeToken: Boolean(token),
+        forge: github && ('problem' in github ? github : github.kind),
         repos: [
           ...new Set([
             ...new WorkItems(store).repos().map((r) => r.repo),
@@ -344,7 +350,9 @@ export function register(program: Command) {
       const { store, factory, sandbox } = openFactory(console.log, { worker: true })
       if (!factory.canRun) console.log('ANTHROPIC_API_KEY not set: tasks can be queued, not run')
       if (!factory.canImport)
-        console.log('intake off: needs TILLER_GITHUB_TOKEN and factory.projects in tiller.yaml')
+        console.log(
+          'intake off: needs a GitHub credential (app or TILLER_GITHUB_TOKEN) and factory.projects in tiller.yaml',
+        )
       const stopWorker = await runWorker(factory, sandbox)
       console.log('tiller daemon running (ctrl-c to stop)')
       const stop = async () => {

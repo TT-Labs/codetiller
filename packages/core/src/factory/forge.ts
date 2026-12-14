@@ -1,4 +1,5 @@
 import { GitHubApi } from './github.js'
+import type { GitHubAuth } from './github-auth.js'
 
 export interface PullRequest {
   number: number
@@ -52,14 +53,13 @@ export interface PrComment {
 }
 
 /**
- * The factory owns forge credentials; the agent container never sees them.
- * Token today = fine-grained PAT / installation token from the environment; minting short-lived
- * GitHub App installation tokens goes behind this same interface.
+ * The factory owns forge credentials; the agent container never sees them: a personal token,
+ * or short-lived installation tokens of a GitHub App minted per repository.
  */
 export interface Forge {
   remoteUrl(repo: string): string
-  /** HTTP header for git push (kept out of argv) */
-  gitAuth(): string
+  /** HTTP header for git calls about `repo` (kept out of argv) */
+  gitAuth(repo: string): Promise<string>
   openDraft(pr: NewPullRequest): Promise<PullRequest>
   status(repo: string, number: number): Promise<PrStatus>
   /** conversation and inline comments of a PR, oldest first within each kind */
@@ -107,20 +107,21 @@ interface GitHubComment {
 export class GitHubForge implements Forge {
   private readonly api: GitHubApi
 
-  constructor(
-    private readonly token: string,
-    fetcher: typeof fetch = fetch,
-    base?: string,
-  ) {
-    this.api = new GitHubApi(token, fetcher, base)
+  constructor(auth: GitHubAuth | string, fetcher: typeof fetch = fetch, base?: string) {
+    this.api = new GitHubApi(auth, fetcher, base)
+  }
+
+  get auth(): GitHubAuth {
+    return this.api.auth
   }
 
   remoteUrl(repo: string) {
     return `https://github.com/${repo}.git`
   }
 
-  gitAuth() {
-    const basic = Buffer.from(`x-access-token:${this.token}`).toString('base64')
+  async gitAuth(repo: string) {
+    const token = await this.api.auth.token(repo)
+    const basic = Buffer.from(`x-access-token:${token}`).toString('base64')
     return `Authorization: Basic ${basic}`
   }
 
@@ -171,7 +172,12 @@ export class GitHubForge implements Forge {
       () => true as const,
       (e: Error) => (/: (40\d) /.exec(e.message)?.[1] ?? e.message.slice(0, 80)) as string,
     )
-    return { push: r.permissions?.push === true, ci }
+    // an installation token says what the app may do; the repository's role answers for a person
+    const perms = await this.api.auth.permissions?.(repo)
+    const push = perms
+      ? perms.contents === 'write' && perms.pull_requests === 'write'
+      : r.permissions?.push === true
+    return { push, ci }
   }
 
   /** Check runs (GitHub Actions and other apps) and commit statuses (older CI services) together. */

@@ -27,7 +27,7 @@ it('opens a draft PR against the default branch; token only in headers', async (
   })
   expect(calls.every((c) => !c.url.includes('tok'))).toBe(true)
   expect(forge.remoteUrl('o/r')).toBe('https://github.com/o/r.git')
-  expect(forge.gitAuth()).toMatch(/^Authorization: Basic /)
+  expect(await forge.gitAuth('o/r')).toMatch(/^Authorization: Basic /)
 })
 
 it('surfaces API errors', async () => {

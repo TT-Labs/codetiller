@@ -57,6 +57,8 @@ ANTHROPIC_API_KEY=...
 TILLER_GITHUB_TOKEN=...
 ```
 
+To have the factory act as its own GitHub App instead of a personal token, see [GitHub App](configuration.md#github-app).
+
 Then restart the factory so it reads them:
 
 ```bash

@@ -33,7 +33,7 @@ Open issues that carry the repository's label (`tiller` by default, set at [onbo
 
 Import never queues a run. An imported task waits in `IMPORTED` until a human queues it. Its pull request will say `Closes #N` for the issue it came from.
 
-Intake needs `TILLER_GITHUB_TOKEN` with `Issues: read`.
+Intake needs a GitHub credential (the app or `TILLER_GITHUB_TOKEN`) with `Issues: read`.
 
 ## Queue a run
 

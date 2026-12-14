@@ -34,7 +34,7 @@ Works today:
 Not built yet:
 
 - Sign-in and roles: access is by one API token
-- A GitHub App identity: a personal access token today
+- Creating the GitHub App from the CLI, and webhooks (the app is set up by hand, and the factory polls)
 - Other agents: Codex, OpenCode, local models
 - Published images and a Helm chart
 - Runs spread over several cluster nodes

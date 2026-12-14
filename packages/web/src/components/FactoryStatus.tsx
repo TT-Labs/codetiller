@@ -120,7 +120,7 @@ export function FactoryStatus() {
           </Row>
           <Row label="GitHub" tone={github ? 'ok' : 'off'}>
             {!github
-              ? 'TILLER_GITHUB_TOKEN not set: no PRs, no issue import'
+              ? 'no GitHub credential (app or TILLER_GITHUB_TOKEN): no PRs, no issue import'
               : data.projects.length
                 ? data.projects.map((p) => `${p.repo} (label "${p.label}")`).join(', ')
                 : 'no projects in tiller.yaml: issues are not imported'}

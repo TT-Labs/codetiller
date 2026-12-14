@@ -42,7 +42,7 @@ const input = async (over: Partial<DoctorInput> = {}): Promise<DoctorInput> => (
   git: async () => 'git version 2.47.0\n',
   uid: 1000,
   modelKey: true,
-  forgeToken: true,
+  forge: 'token',
   repos: ['o/r'],
   repoAccess: async () => ({ push: true, ci: true }),
   schema: 1,
@@ -63,7 +63,7 @@ it('an installation with everything in place is ready', async () => {
     database: 'ok',
     disk: 'ok',
     'model key': 'ok',
-    'forge token': 'ok',
+    forge: 'ok',
     'repo o/r': 'ok',
   })
   expect(doctorOk(checks)).toBe(true)
@@ -133,8 +133,11 @@ it('missing credentials and thin permissions: what works without them, what does
   expect(text).toContain('CI is not readable (403)')
   expect(text.split('\n').at(-1)).toBe('3 checks failed')
 
-  const none = await doctor(await input({ forgeToken: false }))
-  expect(by(none)['forge token']).toBe('warn')
+  const none = await doctor(await input({ forge: undefined }))
+  expect(by(none).forge).toBe('warn')
+  const broken = await doctor(await input({ forge: { problem: 'no key file' } }))
+  expect(by(broken).forge).toBe('FAIL')
+  expect(by(await doctor(await input({ forge: 'app' }))).forge).toBe('ok')
   // nothing to ask the forge with
   expect(by(none)['repo o/r']).toBeUndefined()
   expect(renderDoctor(none).split('\n').at(-1)).toBe('ready (1 warning)')

@@ -58,7 +58,7 @@ ok   workspaces     /home/you/codetiller: the same files for tiller and a contai
 ok   database       schema version 1
 ok   disk           212.4 GB free in /home/you/codetiller
 ok   model key      ANTHROPIC_API_KEY is set
-ok   forge token    TILLER_GITHUB_TOKEN is set
+ok   forge          personal token (TILLER_GITHUB_TOKEN)
 
 ready
 ```

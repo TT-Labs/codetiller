@@ -41,7 +41,8 @@ export interface DoctorInput {
   uid: number
   /** is the model key set (a text = where it is, when not with the factory); never the value */
   modelKey: boolean | string
-  forgeToken: boolean
+  /** who the factory is on GitHub: a GitHub App, a personal token, none, or why it cannot be read */
+  forge?: 'app' | 'token' | { problem: string }
   /** onboarded repositories, and what the forge token may do in one */
   repos: string[]
   repoAccess?: (repo: string) => Promise<RepoAccess>
@@ -217,18 +218,32 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
           fix: `put it into ${join(input.home, '.env')}`,
         },
   )
+  const forge = input.forge
   add(
-    input.forgeToken
-      ? { name: 'forge token', status: 'ok', detail: 'TILLER_GITHUB_TOKEN is set' }
-      : {
-          name: 'forge token',
-          status: 'warn',
-          detail:
-            'TILLER_GITHUB_TOKEN is not set: no private repositories, no pushes, no pull requests, no issue intake',
-          fix: `put it into ${join(input.home, '.env')}`,
-        },
+    forge === 'app'
+      ? {
+          name: 'forge',
+          status: 'ok',
+          detail: 'GitHub App (TILLER_GITHUB_APP_ID): a token per repository',
+        }
+      : forge === 'token'
+        ? { name: 'forge', status: 'ok', detail: 'personal token (TILLER_GITHUB_TOKEN)' }
+        : forge
+          ? {
+              name: 'forge',
+              status: 'FAIL',
+              detail: forge.problem,
+              fix: `check TILLER_GITHUB_APP_ID and TILLER_GITHUB_APP_KEY_FILE in ${join(input.home, '.env')}`,
+            }
+          : {
+              name: 'forge',
+              status: 'warn',
+              detail:
+                'no GitHub credential: no private repositories, no pushes, no pull requests, no issue intake',
+              fix: `set up a GitHub App or put TILLER_GITHUB_TOKEN into ${join(input.home, '.env')}`,
+            },
   )
-  if (input.forgeToken && input.repoAccess)
+  if ((forge === 'app' || forge === 'token') && input.repoAccess)
     for (const repo of input.repos) {
       const name = `repo ${repo}`
       add(
@@ -238,9 +253,11 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
               ? {
                   name,
                   status: 'FAIL',
-                  detail:
-                    'readable, and the role of the token does not allow a push: no branch, no pull request',
-                  fix: 'give the token Contents: write and Pull requests: write on this repository',
+                  detail: 'readable, and the credential may not push: no branch, no pull request',
+                  fix:
+                    forge === 'app'
+                      ? 'give the app Contents: write and Pull requests: write'
+                      : 'give the token Contents: write and Pull requests: write on this repository',
                 }
               : a.ci === true
                 ? { name, status: 'ok', detail: 'readable, role allows a push, CI readable' }
@@ -254,7 +271,10 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
             name,
             status: 'FAIL',
             detail: `the token does not reach it: ${message(e)}`,
-            fix: 'add the repository to what the token may access',
+            fix:
+              forge === 'app'
+                ? 'install the app on this repository'
+                : 'add the repository to what the token may access',
           }),
         ),
       )

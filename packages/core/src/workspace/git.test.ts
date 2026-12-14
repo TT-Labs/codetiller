@@ -66,7 +66,9 @@ it('fetch brings what the remote has now into the cache', async () => {
   writeFileSync(join(origin, 'a.txt'), '1')
   g(origin, 'add', '-A')
   g(origin, 'commit', '-qm', 'one')
-  const ws = new GitWorkspaces(join(root, 'cache'), { auth: 'Authorization: Basic abc' })
+  const ws = new GitWorkspaces(join(root, 'cache'), {
+    auth: async () => 'Authorization: Basic abc',
+  })
   execFileSync('mkdir', ['-p', join(root, 'cache', 'repos')])
   g(root, 'clone', '-q', origin, ws.repoCache('o/r'))
   writeFileSync(join(origin, 'a.txt'), '2')

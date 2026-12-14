@@ -9,6 +9,8 @@ import {
   DockerRegistryProxy,
   DockerSandbox,
   Factory,
+  GitHubAppAuth,
+  type GitHubAuth,
   GitHubForge,
   GitHubIssues,
   GitWorkspaces,
@@ -27,6 +29,7 @@ import {
   ServiceGateway,
   ServiceRegistryProxy,
   Store,
+  tokenAuth,
   type WorkerSandbox,
   WorkItems,
 } from '@codetiller/core'
@@ -242,8 +245,27 @@ export function loadFactoryConfig(): {
 }
 
 /**
- * Factory over tiller.db; agents run only when ANTHROPIC_API_KEY is set. With
- * TILLER_GITHUB_TOKEN (never passed to the agent) branches are pushed, draft PRs opened and
+ * Who the factory is on GitHub: a GitHub App (TILLER_GITHUB_APP_ID + TILLER_GITHUB_APP_KEY_FILE,
+ * the app's private key; a relative path is in the working dir), else a personal token
+ * (TILLER_GITHUB_TOKEN), else nobody. The app wins when both are set.
+ */
+export function githubAuth(): GitHubAuth | undefined {
+  const appId = process.env.TILLER_GITHUB_APP_ID
+  if (appId) {
+    const file = process.env.TILLER_GITHUB_APP_KEY_FILE
+    if (!file)
+      throw new Error(
+        'TILLER_GITHUB_APP_ID is set and TILLER_GITHUB_APP_KEY_FILE is not: the app needs its private key',
+      )
+    return new GitHubAppAuth({ appId, privateKey: readFileSync(resolve(file), 'utf8') })
+  }
+  const token = process.env.TILLER_GITHUB_TOKEN
+  return token ? tokenAuth(token) : undefined
+}
+
+/**
+ * Factory over tiller.db; agents run only when ANTHROPIC_API_KEY is set. With a GitHub
+ * credential (`githubAuth`, never passed to the agent) branches are pushed, draft PRs opened and
  * labelled issues of the tiller.yaml projects imported.
  */
 export function openFactory(
@@ -255,20 +277,22 @@ export function openFactory(
   const sandbox = dockerSandbox(opts.worker ? workerName() : undefined)
   // on Kubernetes the model key is the gateway's alone: the factory runs agents without it
   const key = process.env.ANTHROPIC_API_KEY ?? (ON_KUBERNETES ? '' : undefined)
-  const githubToken = process.env.TILLER_GITHUB_TOKEN
-  const forge = githubToken ? new GitHubForge(githubToken) : undefined
+  const github = githubAuth()
+  const forge = github ? new GitHubForge(github) : undefined
   const factory = new Factory({
     items: new WorkItems(store),
     sandbox,
     // clones and fetches as the factory, not as whoever's git is configured on this machine
-    workspaces: new GitWorkspaces(resolve('.cache'), { auth: forge?.gitAuth() }),
+    workspaces: new GitWorkspaces(resolve('.cache'), {
+      auth: forge && ((repo) => forge.gitAuth(repo)),
+    }),
     root: resolve('.'),
     defaults: DEFAULTS,
     env: key === undefined ? undefined : key ? { ANTHROPIC_API_KEY: key } : {},
     gateway: key === undefined ? undefined : modelGateway(key),
     prices: loadPrices(),
     forge,
-    tracker: githubToken ? new GitHubIssues(githubToken) : undefined,
+    tracker: github ? new GitHubIssues(github) : undefined,
     ...loadFactoryConfig(),
     maxConcurrent: 2,
     log,

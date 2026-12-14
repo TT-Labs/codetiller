@@ -1,24 +1,36 @@
+import { type GitHubAuth, repoOfPath, tokenAuth } from './github-auth.js'
+
 const PAGE = 100
 const MAX_PAGES = 10
 
 /** Minimal GitHub REST client shared by the forge and tracker adapters; the token never leaves the host. */
 export class GitHubApi {
+  readonly auth: GitHubAuth
+
+  /** `auth`: a personal token, or a GitHub App whose token is picked by the repository of the path */
   constructor(
-    private readonly token: string,
+    auth: GitHubAuth | string,
     private readonly fetcher: typeof fetch = fetch,
     private readonly base = 'https://api.github.com',
-  ) {}
+  ) {
+    this.auth = typeof auth === 'string' ? tokenAuth(auth) : auth
+  }
+
+  private headers(token: string, json: boolean): Record<string, string> {
+    return {
+      authorization: `Bearer ${token}`,
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
+      ...(json ? { 'content-type': 'application/json' } : {}),
+    }
+  }
 
   async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const token = await this.auth.token(repoOfPath(path))
     const send = () =>
       this.fetcher(`${this.base}${path}`, {
         method,
-        headers: {
-          authorization: `Bearer ${this.token}`,
-          accept: 'application/vnd.github+json',
-          'x-github-api-version': '2022-11-28',
-          ...(body ? { 'content-type': 'application/json' } : {}),
-        },
+        headers: this.headers(token, Boolean(body)),
         body: body ? JSON.stringify(body) : undefined,
       })
     // A request can fail on the network without GitHub having said anything ("fetch failed":
@@ -37,14 +49,8 @@ export class GitHubApi {
 
   /** A read whose answer is text (a job log: GitHub redirects to where it is stored). */
   async text(path: string): Promise<string> {
-    const send = () =>
-      this.fetcher(`${this.base}${path}`, {
-        headers: {
-          authorization: `Bearer ${this.token}`,
-          accept: 'application/vnd.github+json',
-          'x-github-api-version': '2022-11-28',
-        },
-      })
+    const token = await this.auth.token(repoOfPath(path))
+    const send = () => this.fetcher(`${this.base}${path}`, { headers: this.headers(token, false) })
     const res = await send().catch(() => send())
     if (!res.ok) throw new Error(`GitHub GET ${path}: ${res.status}`)
     return res.text()

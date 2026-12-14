@@ -39,18 +39,18 @@ const exists = (p: string) =>
  */
 export class GitWorkspaces {
   /**
-   * `auth`: the factory's own credential as an HTTP header (`Forge.gitAuth()`). Without it git
-   * falls back to whatever the machine has configured, which is fine for public repositories and
-   * for a developer's laptop, and nothing a server install can rely on.
+   * `auth`: the factory's own credential for a repository as an HTTP header (`Forge.gitAuth`).
+   * Without it git falls back to whatever the machine has configured, which is fine for public
+   * repositories and for a developer's laptop, and nothing a server install can rely on.
    */
   constructor(
     readonly cacheDir: string,
-    private readonly remote: { auth?: string } = {},
+    private readonly remote: { auth?: (repo: string) => Promise<string> } = {},
   ) {}
 
   /** Environment of a git call that talks to the forge: never a prompt, the header for it only. */
-  private net(): NodeJS.ProcessEnv {
-    return { ...process.env, ...forgeAuth(this.remote.auth) }
+  private async net(repo: string): Promise<NodeJS.ProcessEnv> {
+    return { ...process.env, ...forgeAuth(await this.remote.auth?.(repo)) }
   }
 
   repoCache(repo: string) {
@@ -61,14 +61,20 @@ export class GitWorkspaces {
     const dir = this.repoCache(repo)
     if (!(await exists(dir))) {
       await mkdir(join(this.cacheDir, 'repos'), { recursive: true })
-      await exec('git', ['clone', '--quiet', `${FORGE}${repo}.git`, dir], { env: this.net() })
+      await exec('git', ['clone', '--quiet', `${FORGE}${repo}.git`, dir], {
+        env: await this.net(repo),
+      })
     }
     for (const c of commits) {
       const ok = await git(dir, 'cat-file', '-e', `${c}^{commit}`).then(
         () => true,
         () => false,
       )
-      if (!ok) await exec('git', ['fetch', '--quiet', 'origin', c], { cwd: dir, env: this.net() })
+      if (!ok)
+        await exec('git', ['fetch', '--quiet', 'origin', c], {
+          cwd: dir,
+          env: await this.net(repo),
+        })
     }
     return dir
   }
@@ -77,7 +83,7 @@ export class GitWorkspaces {
   async fetch(repo: string) {
     await exec('git', ['fetch', '--quiet', 'origin'], {
       cwd: this.repoCache(repo),
-      env: this.net(),
+      env: await this.net(repo),
       maxBuffer: 64 * 1024 * 1024,
     })
   }
