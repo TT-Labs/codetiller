@@ -19,9 +19,12 @@ import {
   acceptChecks,
   backsCriterion,
   changedFor,
+  commandDir,
   judge,
   scopeOf,
   sensitivePaths,
+  shellQuote,
+  suiteFiles,
   type TestRecord,
   verificationDetails,
   verificationSummary,
@@ -192,6 +195,7 @@ async function verifyFixture() {
   await repo.init(src, base, 'tiller/t-1')
   const runs: string[] = []
   const files: string[][] = []
+  const cmds: string[] = []
   const sandbox: Sandbox = {
     exec: async (req) => {
       const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
@@ -208,6 +212,7 @@ async function verifyFixture() {
       const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host as string
       const forged = readFileSync(join(tree, 'vitest.config.ts'), 'utf8').includes('forge')
       runs.push(forged ? 'forged' : 'honest')
+      cmds.push(req.cmd.join(' '))
       files.push(
         (req.cmd.join(' ').match(/RUNTESTS \S+ ?(.*)/)?.[1] ?? '').split(' ').filter(Boolean),
       )
@@ -221,10 +226,12 @@ async function verifyFixture() {
         .map(([title, result]) => ({
           ancestorTitles: [],
           title,
+          // reported as failed, although the runner's exit code does not say so
+          soft: result === 'fakefail',
           status:
             forged ||
             result === 'pass' ||
-            (['collect', 'needs', 'liar', 'fileerr'].includes(result ?? '') && feature)
+            (['collect', 'needs', 'liar', 'fileerr', 'fakefail'].includes(result ?? '') && feature)
               ? 'passed'
               : 'failed',
         }))
@@ -244,14 +251,17 @@ async function verifyFixture() {
         JSON.stringify({
           testResults: [
             {
-              name: `/workspace/${existsSync(join(tree, 'report-file')) ? 'other.test.ts' : 'x.test.ts'}`,
+              name: `/workspace/${existsSync(join(tree, 'report-file')) ? readFileSync(join(tree, 'report-file'), 'utf8').trim() || 'other.test.ts' : 'x.test.ts'}`,
               assertionResults: results,
             },
           ],
         }),
       )
       // the exit code is the runner's own: it failed if a test failed
-      return { ...done, exitCode: assertionResults.some((r) => r.status === 'failed') ? 1 : 0 }
+      return {
+        ...done,
+        exitCode: assertionResults.some((r) => r.status === 'failed' && !r.soft) ? 1 : 0,
+      }
     },
   }
   const profile = RepoProfileSchema.parse({
@@ -271,7 +281,7 @@ async function verifyFixture() {
     for (const [f, text] of Object.entries(files)) writeFileSync(join(ws, f), text)
     return (await repo.commitAll('change')) as string
   }
-  return { base, repo, deps, change, runs, files }
+  return { base, repo, deps, change, runs, files, cmds }
 }
 
 it('a change that passes only with the test configuration it wrote itself fails verification', async () => {
@@ -523,7 +533,7 @@ it("runs the added tests against the base code, with only the change's test file
   expect(mark('loads')).toMatchObject({ origin: 'added', failsWithoutChange: 'could_not_run' })
   // base suite, the change, then once more: base tree, only the changed test file run
   expect(runs).toEqual(['honest', 'honest', 'honest'])
-  expect(files).toEqual([[], [], ['x.test.ts']])
+  expect(files).toEqual([[], [], ["'x.test.ts'"]])
   expect(v.seconds?.withoutChange).toEqual(expect.any(Number))
   expect(v.seconds?.main).toEqual(expect.any(Number))
   // the test that passes without the change stays in the result, marked, and cannot back a criterion
@@ -584,19 +594,34 @@ it('only test files of the change reach the base tree: no Go implementation, no 
   expect(v.tests[0]?.fileChanged).toBe(false)
 })
 
-it('a command that changes directory runs its whole suite in the base run', async () => {
-  const { base, deps, change, files } = await verifyFixture()
-  const profile = RepoProfileSchema.parse({
-    ...deps.profile,
-    toolchains: [{ ...deps.profile.toolchains[0], test: 'cd . && RUNTESTS {{out}} {{files}}' }],
-  })
+it('{{files}} holds quoted paths, and the suite runs whole exactly when the command changes directory first', async () => {
+  // one reading of `cd` for the files and for the ids: leading `cd X &&` or `cd X;`
+  expect(commandDir('cd py && pytest {{files}}')).toBe('py')
+  expect(commandDir('cd py; pytest {{files}}')).toBe('py')
+  expect(commandDir('pytest {{files}}')).toBe('')
+  expect(commandDir('cd . && pytest')).toBe('')
+  expect(suiteFiles('cd py; pytest {{files}}', ['py/t.py'])).toEqual([])
+  expect(suiteFiles('cd py && pytest {{files}}', ['py/t.py'])).toEqual([])
+  expect(suiteFiles('pytest {{files}}', ['a b.py'])).toEqual(["'a b.py'"])
+  // whatever the name holds is one word for sh
+  for (const name of ['a b.test.ts', "it's.test.ts", '$(touch pwned).test.ts', 'a;b`c`.ts']) {
+    const dir = mkdtempSync(join(tmpdir(), 'tiller-quote-'))
+    const out = execFileSync('sh', ['-c', `cd "$1" && printf %s ${shellQuote(name)}`, 'sh', dir], {
+      encoding: 'utf8',
+    })
+    expect(out).toBe(name)
+    expect(readdirSync(dir)).toEqual([])
+  }
+  // and the base run passes them that way
+  const { base, deps, change, cmds } = await verifyFixture()
   const head = await change({
-    'x.test.ts': 'adds pass\nsubtracts pass\nneeds needs\n',
-    'feature.txt': 'f',
+    'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n',
+    'my file.test.ts': '',
+    // the report names that file, so its tests map to it
+    'report-file': 'my file.test.ts',
   })
-  const v = await verifyCommit({ ...deps, profile }, base, head)
-  expect(files.at(-1)).toEqual([])
-  expect(v.tests.find((t) => t.id === 'x.test.ts > needs')?.failsWithoutChange).toBe('yes')
+  await verifyCommit(deps, base, head)
+  expect(cmds.at(-1)).toContain("'my file.test.ts'")
 })
 
 it('an added test that never ran at the base is could_not_run, not failing there', async () => {
@@ -709,4 +734,29 @@ it('the time of a base run that failed is still reported', async () => {
   expect(v.log).toContain('could not run: disk full')
   expect(v.seconds?.withoutChange).toEqual(expect.any(Number))
   expect(v.tests.find((t) => t.id === 'x.test.ts > more')?.failsWithoutChange).toBe('could_not_run')
+})
+
+it('the base report must agree with the exit code both ways', async () => {
+  const { base, deps, change } = await verifyFixture()
+  // without the change `hider` shows as failed in the report while the runner exits 0
+  const v = await verifyCommit(
+    deps,
+    base,
+    await change({
+      'x.test.ts': 'adds pass\nsubtracts pass\nhider fakefail\n',
+      'feature.txt': 'f',
+    }),
+  )
+  const mark = (id: string) => v.tests.find((t) => t.id === `x.test.ts > ${id}`)?.failsWithoutChange
+  expect(mark('hider')).toBe('could_not_run')
+})
+
+it("a suite of the profile cannot be called main: the toolchain's own suite is", async () => {
+  const { deps } = await verifyFixture()
+  expect(() =>
+    RepoProfileSchema.parse({
+      ...deps.profile,
+      suites: [{ name: 'main', test: 'x {{out}}', parser: 'vitest-json' }],
+    }),
+  ).toThrow(/main/)
 })

@@ -19,8 +19,10 @@ export interface TestRecord {
   outcome: 'pass' | 'fail'
   /**
    * Added tests only: does it fail against the base code with the change's test files kept?
-   * A test that cannot be compiled or collected there fails there. `could_not_run` = the extra
-   * run itself produced nothing to go by. `no` = it passes without the change: no evidence.
+   * `yes` = the base report has a failing result for exactly this test. `no` = it passes without
+   * the change: no evidence. `could_not_run` = anything else: missing from the report (it cannot
+   * be compiled or collected there, say), an empty or file-level-only report, a report that
+   * disagrees with the exit code, or no run.
    */
   failsWithoutChange?: 'yes' | 'no' | 'could_not_run'
 }
@@ -98,11 +100,22 @@ export interface Scope {
 }
 
 /** the directory a test command `cd`s into first, relative to the repository root */
-function commandDir(command: string): string {
-  const m = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s&;|]+))\s*&&/.exec(command)
+export function commandDir(command: string): string {
+  const m = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s&;|]+))\s*(?:&&|;)/.exec(command)
   const dir = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
   return dir === '.' || dir.startsWith('/') || dir.split('/').includes('..') ? '' : dir
 }
+
+/** One word for `sh`, whatever the path holds (spaces, quotes, `$(…)`). */
+export const shellQuote = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
+
+/**
+ * What goes into `{{files}}`: the quoted paths, which are relative to the repository root. A
+ * command that changes directory first (the same reading as {@link scopeOf}) would not find them
+ * and runs its whole suite.
+ */
+export const suiteFiles = (command: string, files: string[]) =>
+  commandDir(command) ? [] : files.map(shellQuote)
 
 /** The scope of the suite with `command`, in the exported `tree` (its go.mod names the module). */
 export async function scopeOf(command: string, tree: string): Promise<Scope> {
@@ -552,13 +565,12 @@ async function againstBase(
       const runnable = mine.filter((t) => filesOf(t).length > 0)
       for (const t of mine) if (!runnable.includes(t)) mark(t, 'could_not_run')
       if (!runnable.length) continue
-      const suite = deps.profile.suites.find((s) => s.name === name)
+      // `main` is the toolchain's own command, whatever a suite of the profile is called
+      const suite = name === 'main' ? undefined : deps.profile.suites.find((s) => s.name === name)
       const command = suite?.test ?? nm.toolchain.test
-      // paths are relative to the repository root; a command that changes directory first would
-      // not find them, so it runs its whole suite
-      const only = /\bcd\s/.test(command)
-        ? []
-        : [...new Set([...tests.filter((t) => t.suite === name && wanted(t))].flatMap(filesOf))]
+      const only = suiteFiles(command, [
+        ...new Set([...tests.filter((t) => t.suite === name && wanted(t))].flatMap(filesOf)),
+      ])
       const run = await runTests(deps.sandbox, deps.profile, tree, only, {
         deps: nm,
         ...(suite ? { suite } : {}),
@@ -567,8 +579,13 @@ async function againstBase(
         return null
       })
       if (run) log += `=== suite ${name}\n${run.exec.stdout}\n${run.exec.stderr}\n`
-      // a report the change's tests can write is checked against the runner's exit code
-      const disagrees = !!run?.cases && run.exec.exitCode !== 0 && run.cases.every((c) => c.passed)
+      // The change's own tests run in this tree and can write the report: it is checked against
+      // the runner's exit code both ways (failed with no failure reported, passed with one).
+      const disagrees =
+        !!run?.cases &&
+        (run.exec.exitCode !== 0
+          ? run.cases.every((c) => c.passed)
+          : run.cases.some((c) => !c.passed))
       if (!run?.cases || (disagrees && !baselineDisagrees)) {
         for (const t of runnable) mark(t, 'could_not_run')
         continue
