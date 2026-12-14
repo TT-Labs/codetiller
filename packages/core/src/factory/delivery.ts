@@ -22,7 +22,9 @@ import {
   reviewVerdict,
   sendsBack,
 } from './review.js'
-import { type Verification, verificationSummary, verifyCommit } from './verify.js'
+import type { Verification } from './verdict.js'
+import { verifyCommit } from './verify.js'
+import { verificationSummary } from './verify-text.js'
 
 /** how the timeline marks a review round sent back to the agent (and how rounds are counted) */
 const REVIEW_ROUND = 'second reader'

@@ -12,7 +12,8 @@ import type { WorkItems } from './items.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
 import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
 import type { PrSyncState } from './pulls.js'
-import { acceptChecks, acceptRemoved, verificationVerdict } from './verify.js'
+import { acceptChecks, acceptRemoved } from './verify.js'
+import { verificationVerdict } from './verify-text.js'
 
 /** The tracker and the forge: issues in, pull request feedback and CI in, the default branch into a task's branch. */
 export class Sync {

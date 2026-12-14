@@ -29,7 +29,7 @@ import {
   tolerated,
 } from './preflight.js'
 import type { TaskRepo } from './repo.js'
-import { verificationVerdict } from './verify.js'
+import { verificationVerdict } from './verify-text.js'
 
 /** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 export class Runs {

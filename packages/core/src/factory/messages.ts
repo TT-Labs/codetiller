@@ -1,7 +1,8 @@
 import type { CiCheck } from './forge.js'
 import { forgeSafe } from './forge-text.js'
 import type { WorkItem } from './model.js'
-import { type Verification, verificationSummary } from './verify.js'
+import type { Verification } from './verdict.js'
+import { verificationSummary } from './verify-text.js'
 
 /** Normalized task context for the agent: text only, never tracker credentials. */
 export function issueText(item: WorkItem, messages: string[], questions: string[] = []): string {

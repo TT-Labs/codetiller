@@ -85,7 +85,7 @@ export {
 export {
   verificationDetails,
   verificationVerdict,
-} from './factory/verify.js'
+} from './factory/verify-text.js'
 export { auditSandbox } from './ops/audit.js'
 export {
   doctor,
