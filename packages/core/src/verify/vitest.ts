@@ -3,7 +3,7 @@ import { relative } from 'node:path'
 export interface TestCase {
   id: string // '<file> > <describe…> > <title>'
   passed: boolean
-  errored?: boolean // junit <error> (setup, fixture, collection), not a <failure>
+  errored?: boolean // an error outside the test's call (setup, teardown, collection)
   message?: string // first failure message (failed tests only)
 }
 

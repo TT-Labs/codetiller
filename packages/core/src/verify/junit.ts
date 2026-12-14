@@ -18,6 +18,13 @@ function attrs(tag: string): Record<string, string> {
 }
 
 /**
+ * pytest's messages for an error outside the test's call: setup (a fixture), teardown and
+ * collection. Any other `<error>` (xmlrunner, surefire: an exception in the test) is a failure.
+ */
+const SETUP_ERROR =
+  /^(failed on (setup|teardown)\b|test (setup|teardown) failure\b|collection failure\b)/
+
+/**
  * Parse a JUnit XML report (pytest `--junitxml`, `node --test --test-reporter=junit`, gotestsum,
  * most other runners). Ids are '<classname> > <name>', the shape the vitest and go parsers give.
  * Skipped tests are left out, as there: a test that did not run has no result.
@@ -36,7 +43,11 @@ export function parseJUnitXml(xml: string): TestCase[] {
     const a = attrs(m[2] ?? '')
     const body = m[4] ?? ''
     if (/<skipped[\s/>]/.test(body)) continue
-    const failure = /<(failure|error)\b([^>]*?)(\/>|>([\s\S]*?)<\/\1>)/.exec(body)
+    const child = (tag: string) =>
+      new RegExp(`<(${tag})\\b([^>]*?)(\\/>|>([\\s\\S]*?)<\\/${tag}>)`).exec(body)
+    const error = child('error')
+    // a <failure> next to an <error> (a failing call, then a teardown error) is a failure
+    const failure = child('failure') ?? error
     const id = [a.classname || suite, a.name ?? ''].filter(Boolean).join(' > ')
     if (!id) continue
     const text = failure
@@ -51,7 +62,9 @@ export function parseJUnitXml(xml: string): TestCase[] {
     cases.push({
       id,
       passed: !failure,
-      ...(failure?.[1] === 'error' ? { errored: true } : {}),
+      ...(failure === error && error && SETUP_ERROR.test(attrs(error[2] ?? '').message ?? '')
+        ? { errored: true }
+        : {}),
       ...(failure ? { message: text.slice(0, 2000) } : {}),
     })
   }
