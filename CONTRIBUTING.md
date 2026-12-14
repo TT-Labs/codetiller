@@ -3,6 +3,31 @@
 Issues and pull requests are welcome. For anything larger than a fix, open an issue first so the
 approach can be agreed before the work.
 
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Finding something to work on
+
+Open issues carry labels that say what kind of work they are:
+
+| Label                                                                                   | Meaning                                                                                  |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [`good first issue`](https://github.com/TT-Labs/codetiller/labels/good%20first%20issue) | Small, described in full, little knowledge of the codebase needed. Start here.           |
+| [`help wanted`](https://github.com/TT-Labs/codetiller/labels/help%20wanted)             | Scoped and agreed: the issue says what "done" means, and a pull request is welcome.      |
+| `epic`                                                                                  | An umbrella issue that tracks smaller ones. Pick one of its sub-issues, not the epic.    |
+| `size:S` / `size:M` / `size:L`                                                          | Rough effort: up to a day / a few days / a week or more.                                 |
+| `area:*`                                                                                | Part of the system: `install`, `pipeline`, `agents`, `github`, `jira`, `access`, `docs`. |
+| `bug`, `enhancement`, `documentation`                                                   | Kind of change.                                                                          |
+| `tiller`                                                                                | Small enough that the factory solves it itself; leave these to it unless asked.          |
+
+Before you start:
+
+1. Comment on the issue that you are taking it. An issue someone already took is theirs until they
+   say otherwise or go quiet for two weeks.
+2. If the issue leaves a choice open (it often says "either … or …"), say in the comment which way
+   you go. A short answer saves a rewritten pull request.
+3. Issues without `good first issue` or `help wanted` may still need a decision: ask in the issue
+   before writing code.
+
 ## Setup
 
 Node ≥ 22, pnpm, Docker.
@@ -14,7 +39,25 @@ pnpm typecheck
 pnpm lint          # Biome; `pnpm format` fixes what it can
 ```
 
-The documentation is the Markdown in `docs/`; codetiller.ai renders it from there.
+`pnpm test` needs neither Docker nor a model key: unit tests run without either, as in CI. Docker
+is needed to run the factory itself (`pnpm tiller …`), and an agent run needs `ANTHROPIC_API_KEY`:
+use a key of your own with a spend limit. Most issues can be done and tested without an agent run.
+
+The documentation is the Markdown in `docs/`; codetiller.ai renders it from there. Links between
+pages are `page.md#section`, callouts are `> [!NOTE]` / `> [!WARNING]`.
+
+## Layout
+
+```text
+packages/core     engine: factory/ (tasks, runs, pull requests), sandbox/, verify/, store/, evals/
+packages/cli      the `tiller` CLI
+packages/server   HTTP API (Hono)
+packages/web      dashboard (React + Vite)
+images/           sandbox image, model gateway and registry proxy, the factory image
+deploy/           compose file, install script, Kubernetes manifests
+defaults/         what an installation starts with: agent configs, prompts, skills
+docs/             the documentation
+```
 
 ## Rules of the codebase
 
@@ -33,11 +76,22 @@ The documentation is the Markdown in `docs/`; codetiller.ai renders it from ther
 
 ## Pull requests
 
+- Fork, branch from `main`, open the pull request against `main`. Write `Fixes #<issue>` in the
+  description so the issue closes on merge.
 - One change per pull request, with tests for the behaviour it changes.
-- `pnpm lint`, `pnpm typecheck` and `pnpm test` pass.
+- `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` pass (CI runs the same).
+- A changed command, flag, limit or configuration key changes its page in `docs/` in the same pull request.
+- Commit messages: a short summary line in the imperative or as `area: what changed`, then why, if it
+  is not obvious. History is squashed on merge, so do not worry about tidy intermediate commits.
+- A draft pull request is fine for early feedback; mark it ready when the checklist holds.
 - Your first pull request asks you to sign the [contributor licence agreement](CLA.md): a bot comments
   with the sentence to post, once, and it covers your later pull requests. You keep the copyright; the
   agreement lets the maintainer distribute your contribution, including under other licence terms.
+
+## Questions
+
+Ask in the issue you work on. For a question that belongs to no issue, open one with the
+`question` label.
 
 ## Releases
 
