@@ -86,5 +86,3 @@ export interface ModelChoice {
   /** `task` = chosen for this task; `default` = the factory's default model; `config` = the task's config file */
   source: 'task' | 'default' | 'config'
 }
-
-/** settings key: the model tasks run on unless one is chosen for the task */

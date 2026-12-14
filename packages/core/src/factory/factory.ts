@@ -161,7 +161,7 @@ export class Factory {
     return {
       datasets: datasets.sort(),
       configs: configs.sort(),
-      ...this.base.modelSettings(),
+      ...this.base.models.settings(),
       canRun: this.canRun,
       canImport: this.canImport,
       projects: this.base.projects().map((p) => ({ repo: p.repo, label: p.label })),
@@ -177,7 +177,7 @@ export class Factory {
       throw new UserError('bad dataset/config')
     if (input.ref && !REF.test(input.ref)) throw new UserError('bad ref')
     await loadConfig(await this.base.configPath(input.config))
-    if (input.model) this.base.checkModel(input.model)
+    if (input.model) this.base.models.check(input.model)
     const cache = await this.deps.workspaces.ensureRepo(input.repo, [])
     await this.deps.workspaces.fetch(input.repo)
     const ref = input.ref ? `origin/${input.ref}` : 'origin/HEAD'
@@ -213,7 +213,7 @@ export class Factory {
   ) {
     const item = this.base.mustGet(id)
     if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
-    if (opts.model !== undefined) this.base.setModel(id, opts.model)
+    if (opts.model !== undefined) this.base.models.set(item, opts.model)
     if (opts.outOfOrder && this.waitsFor(id)) {
       const before = this.items.order(id)?.after_id
       this.items.clearAfter(id)
@@ -424,19 +424,19 @@ export class Factory {
   // ---- parts: what the API, the CLI and the UI call, done elsewhere ---------------------------
 
   modelSettings() {
-    return this.base.modelSettings()
+    return this.base.models.settings()
   }
 
   setDefaultModel(model: string | null) {
-    return this.base.setDefaultModel(model)
+    return this.base.models.setDefault(model)
   }
 
   setModel(id: string, model: string | null) {
-    return this.base.setModel(id, model)
+    return this.base.models.set(this.base.mustGet(id), model)
   }
 
   modelChoice(itemId: string, configModel: string) {
-    return this.base.modelChoice(itemId, configModel)
+    return this.base.models.choice(itemId, configModel)
   }
 
   modelOf(id: string) {

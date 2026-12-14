@@ -9,7 +9,6 @@ import type { ResolvedSkill } from '../context/resolve.js'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import type { GatewayUsage, ModelAccess } from '../sandbox/gateway.js'
 import { currentImage } from '../sandbox/image.js'
-import { priceFor } from '../sandbox/prices.js'
 import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import { git } from '../workspace/git.js'
@@ -17,12 +16,12 @@ import type { FactoryDeps, ModelChoice } from './deps.js'
 import type { WorkItems } from './items.js'
 import { type RunManifest, writeManifest } from './manifest.js'
 import type { WorkItem } from './model.js'
+import { Models } from './models.js'
 import { type ProfileSource, repoSandbox } from './onboard.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { TaskRepo } from './repo.js'
 import type { Project } from './tracker.js'
 
-const DEFAULT_MODEL = 'default_model'
 // the assessment reads, it does not build: a fraction of a write run's budget
 export const PREFLIGHT_RUN = { max_turns: 30, timeout_s: 600 }
 export const exists = (p: string) =>
@@ -42,8 +41,11 @@ export class FactoryBase {
   /** start what is queued; set by the `Factory` that owns the queue */
   kick: () => void = () => {}
 
+  readonly models: Models
+
   constructor(readonly deps: FactoryDeps) {
     this.items = deps.items
+    this.models = new Models(deps)
   }
 
   /** Where a factory skill `name@N` is looked for: the working dir, then what ships. */
@@ -148,59 +150,14 @@ export class FactoryBase {
     return (await this.profileOf(item.repo, item.base_commit, item.dataset)).profile
   }
 
-  /** Models a human may choose from (tiller.yaml `factory.models`), and the default if one is set. */
-  modelSettings(): { models: string[]; default_model: string | null } {
-    return {
-      models: this.deps.models ?? [],
-      default_model: this.items.settings.get(DEFAULT_MODEL) ?? null,
-    }
-  }
-
-  /** A model outside the offered list is refused here, before anything is queued. */
-  checkModel(model: string) {
-    if (!(this.deps.models ?? []).includes(model))
-      throw new UserError(
-        `model ${model.slice(0, 80)} is not offered: add it to factory.models in tiller.yaml`,
-      )
-    if (!priceFor(model, this.deps.prices))
-      throw new UserError(`model ${model} has no price: add it under prices in tiller.yaml`)
-  }
-
-  /** The model tasks run on unless one is chosen for the task; null = each task's config decides. */
-  setDefaultModel(model: string | null) {
-    if (model !== null) this.checkModel(model)
-    this.items.settings.set(DEFAULT_MODEL, model)
-    return this.modelSettings()
-  }
-
-  /** Choose the model of one task; applies from its next run. null = back to the default. */
-  setModel(id: string, model: string | null) {
-    const item = this.mustGet(id)
-    if (model !== null) this.checkModel(model)
-    if ((this.items.model(id) ?? null) === model) return item
-    this.items.setModel(id, model)
-    const text = model ? `model for the next runs: ${model}` : 'model for the next runs: default'
-    this.items.event(id, 'human', 'state', text)
-    return item
-  }
-
-  /** Task's choice, then the factory default, then the config file. */
-  modelChoice(itemId: string, configModel: string): ModelChoice {
-    const own = this.items.model(itemId)
-    if (own) return { model: own, source: 'task' }
-    const standard = this.items.settings.get(DEFAULT_MODEL)
-    if (standard) return { model: standard, source: 'default' }
-    return { model: configModel, source: 'config' }
-  }
-
   /** What the task page shows: the model of the next run, and what it is without an own choice. */
   async modelOf(id: string): Promise<ModelChoice & { chosen: string | null; fallback: string }> {
     const item = this.mustGet(id)
     const config = await loadConfig(await this.configPath(item.config))
     return {
-      ...this.modelChoice(id, config.model),
+      ...this.models.choice(id, config.model),
       chosen: this.items.model(id) ?? null,
-      fallback: this.items.settings.get(DEFAULT_MODEL) ?? config.model,
+      fallback: this.models.standard() ?? config.model,
     }
   }
 
@@ -210,9 +167,9 @@ export class FactoryBase {
    */
   async configFor(item: WorkItem): Promise<Config> {
     const config = await loadConfig(await this.configPath(item.config))
-    const { model, source } = this.modelChoice(item.id, config.model)
+    const { model, source } = this.models.choice(item.id, config.model)
     // a choice made earlier must still be on offer when the run starts
-    if (source !== 'config') this.checkModel(model)
+    if (source !== 'config') this.models.check(model)
     return { ...config, model }
   }
 

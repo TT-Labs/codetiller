@@ -38,7 +38,7 @@ export {
   leakWarnings,
   sanitizeSkill,
 } from './evals/improve/improve.js'
-export { compareRuns } from './evals/report/compare.js'
+export { compareRuns, compareSolvable } from './evals/report/compare.js'
 export {
   gateVerdict,
   renderEvidence,

@@ -173,3 +173,18 @@ export function compareRuns(aRows: RunRow[], bRows: RunRow[], seed = 1): Compari
     reason,
   }
 }
+
+/**
+ * The comparison of all paired tasks, and the same without the tasks labelled underspecified
+ * (the hidden tests cannot be met from the issue); `solvable` is null when no paired task is.
+ */
+export function compareSolvable(
+  aRows: RunRow[],
+  bRows: RunRow[],
+  underspecified: Record<string, unknown>,
+): { all: Comparison; solvable: Comparison | null } {
+  const all = compareRuns(aRows, bRows)
+  const keep = (r: RunRow) => !(r.task_id in underspecified)
+  const rest = compareRuns(aRows.filter(keep), bRows.filter(keep))
+  return { all, solvable: rest.tasks < all.tasks ? rest : null }
+}

@@ -9,6 +9,8 @@ const g = (cwd: string, ...a: string[]) =>
   execFileSync('git', a, {
     cwd,
     encoding: 'utf8',
+    // a command that is expected to fail does not write into the test output
+    stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
       GIT_AUTHOR_NAME: 't',

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import {
-  compareRuns,
+  compareSolvable,
   detectableDelta,
   gateVerdict,
   loadLabels,
@@ -42,10 +42,8 @@ async function loadComparison(store: Store, a: string, b: string, split: string)
   const ra = await rows(A.id)
   const rb = await rows(B.id)
   const { underspecified } = await loadLabels(dir)
-  const all = compareRuns(ra, rb)
-  const solvable = (r: { task_id: string }) => !(r.task_id in underspecified)
-  const rest = compareRuns(ra.filter(solvable), rb.filter(solvable))
-  return { A, B, all, sub: rest.tasks < all.tasks ? rest : null }
+  const { all, solvable } = compareSolvable(ra, rb, underspecified)
+  return { A, B, all, sub: solvable }
 }
 
 /** `tiller compare | gate | noise`: what two benchmarks say, and how sure that is. */
