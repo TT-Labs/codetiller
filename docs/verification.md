@@ -40,7 +40,7 @@ A test the change added says nothing about the change if it passes without it. S
 
 - `yes`: the test failed at the base.
 - `no`: it passes without the change. It stays in the result, marked, and cannot back a criterion as evidence.
-- `could_not_run`: nothing was seen of the test. It is missing from the report (it imports a helper the change added, say), the report is empty (a runner that found no files exits 0 and reports nothing), only a file-level or collection error is there, the report disagrees with the runner's exit code (failed with no failure reported, or passed with one), its file cannot be told from its id, or the run did not happen.
+- `could_not_run`: nothing was seen of the test. It is missing from the report (it imports a helper the change added, say), the report is empty (a runner that found no files exits 0 and reports nothing), only a package- or file-level result is there (such results are not recorded as tests), the result is a pytest/JUnit `<error>` (setup, fixture or collection; a `<failure>` stays a failure), the report disagrees with the runner's exit code (failed with no failure reported, or passed with one), its file cannot be told from its id, or the run did not happen.
 
 The time of this run is reported apart from the main verification, also when the run failed.
 

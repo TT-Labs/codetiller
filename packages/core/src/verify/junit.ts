@@ -48,7 +48,12 @@ export function parseJUnitXml(xml: string): TestCase[] {
           .join('\n')
           .trim()
       : ''
-    cases.push({ id, passed: !failure, ...(failure ? { message: text.slice(0, 2000) } : {}) })
+    cases.push({
+      id,
+      passed: !failure,
+      ...(failure?.[1] === 'error' ? { errored: true } : {}),
+      ...(failure ? { message: text.slice(0, 2000) } : {}),
+    })
   }
   return cases
 }

@@ -73,8 +73,8 @@ export async function runTests(
   await mkdir(outRoot, { recursive: true })
   const out = await mkdtemp(join(outRoot, 'run-'))
   const test = (opts.suite?.test ?? opts.deps.toolchain.test)
-    .replace('{{out}}', `${OUT}/report.json`)
-    .replace('{{files}}', files.join(' '))
+    .replace('{{out}}', () => `${OUT}/report.json`)
+    .replace('{{files}}', () => files.join(' '))
   const exec = await sandbox.exec({
     image: profile.image,
     cmd: ['sh', '-c', test],

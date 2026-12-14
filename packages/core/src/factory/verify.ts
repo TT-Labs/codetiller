@@ -127,7 +127,7 @@ export async function scopeOf(command: string, tree: string): Promise<Scope> {
 
 /** a file that holds tests, by name: what the base tree may take from the change */
 const TEST_FILE =
-  /(\.(test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]*\.py|_test\.py)$|(^|\/)(__tests__|tests?|spec)\//
+  /(\.(test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]*\.py|_test\.py|_test\.go)$|(^|\/)(__tests__|tests?|spec)\//
 
 /**
  * Does the file part of a test id (`src/a.test.ts`, a go package `example.com/m/pkg`, a python
@@ -135,7 +135,9 @@ const TEST_FILE =
  * directory, which is what go packages and python classnames are relative to.
  */
 function denotes(idFile: string, path: string, rel: string, module?: string): boolean {
-  if (idFile === path || idFile === rel) return true
+  // an id naming the path exactly is that file, if it is a test file: with in-source tests the
+  // id names the implementation, which must not be copied into the base tree
+  if (idFile === path || idFile === rel) return TEST_FILE.test(path)
   // go: only a *_test.go file is a test file, and its package is the module path plus its
   // directory exactly
   if (rel.endsWith('.go')) {
@@ -169,21 +171,26 @@ export interface SuiteCases {
   scope?: Scope
 }
 
+/** package- or file-level placeholder results: errors that are not a test */
+const PLACEHOLDER = / > \((package|file)\)$/
+
 /** Origin and outcome of every test that ran. */
 function recordTests(suites: SuiteCases[], baseline: Baseline, changed: string[]): TestRecord[] {
   const known = new Set([...baseline.passing, ...baseline.failing])
   return suites.flatMap((s) =>
-    s.cases.map((c): TestRecord => {
-      const outcome = c.passed ? 'pass' : 'fail'
-      if (!known.has(c.id)) return { suite: s.name, id: c.id, origin: 'added', outcome }
-      return {
-        suite: s.name,
-        id: c.id,
-        origin: 'original',
-        fileChanged: changedFor(fileOf(c.id), changed, s.scope).length > 0,
-        outcome,
-      }
-    }),
+    s.cases
+      .filter((c) => !PLACEHOLDER.test(c.id))
+      .map((c): TestRecord => {
+        const outcome = c.passed ? 'pass' : 'fail'
+        if (!known.has(c.id)) return { suite: s.name, id: c.id, origin: 'added', outcome }
+        return {
+          suite: s.name,
+          id: c.id,
+          origin: 'original',
+          fileChanged: changedFor(fileOf(c.id), changed, s.scope).length > 0,
+          outcome,
+        }
+      }),
   )
 }
 
@@ -590,7 +597,8 @@ async function againstBase(
         for (const t of runnable) mark(t, 'could_not_run')
         continue
       }
-      const at = new Map(run.cases.map((c) => [c.id, c.passed]))
+      // an error (setup, fixture, collection) is no result: the test was not seen failing
+      const at = new Map(run.cases.filter((c) => !c.errored).map((c) => [c.id, c.passed]))
       // `yes` only for a result for exactly this test that is a failure. Missing from the report
       // (an import that needs the change, a runner that found no file), or only a file-level
       // error: nothing was seen of the test, which is not the same as failing.

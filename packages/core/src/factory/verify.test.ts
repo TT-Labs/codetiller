@@ -760,3 +760,78 @@ it("a suite of the profile cannot be called main: the toolchain's own suite is",
     }),
   ).toThrow(/main/)
 })
+
+it('a go (package) or vitest (file) placeholder is not a test, and is not recorded', () => {
+  const v = judge([], base([], []), {
+    suites: [
+      {
+        scope: { module: 'example.com/m' },
+        name: 'main',
+        cases: [
+          c('example.com/m/pkg > (package)', false),
+          c('x.test.ts > (file)', false),
+          c('x.test.ts > real', true),
+        ],
+      },
+    ],
+    changed: ['pkg/a_test.go', 'x.test.ts'],
+  })
+  expect(v.tests.map((t) => t.id)).toEqual(['x.test.ts > real'])
+})
+
+it('a pytest error at the base is could_not_run, a failure there is yes', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
+      if (!req.cmd.join(' ').includes('RUNTESTS')) return done
+      const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+      const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host as string
+      const feature = existsSync(join(tree, 'feature.txt'))
+      const lines = readFileSync(join(tree, 'x.test.ts'), 'utf8').trim().split('\n')
+      let bad = 0
+      const body = lines
+        .map((l) => {
+          const [name, kind] = l.split(' ')
+          // `fix` errors in its fixture without the change; `needs` fails
+          const tag =
+            feature || kind === 'pass'
+              ? ''
+              : kind === 'fix'
+                ? '<error message="e"/>'
+                : '<failure message="f"/>'
+          if (tag) bad++
+          return `<testcase classname="x.test.ts" name="${name}">${tag}</testcase>`
+        })
+        .join('')
+      writeFileSync(join(out, 'report.json'), `<testsuite name="s">${body}</testsuite>`)
+      return { ...done, exitCode: bad ? 1 : 0 }
+    },
+  }
+  const profile = { ...deps.profile, parser: 'junit-xml' as const }
+  const head = await change({
+    'x.test.ts': 'adds pass\nsubtracts pass\nfix fix\nneeds needs\n',
+    'feature.txt': 'f',
+  })
+  const v = await verifyCommit({ ...deps, sandbox, profile }, base, head)
+  const mark = (id: string) => v.tests.find((t) => t.id === `x.test.ts > ${id}`)?.failsWithoutChange
+  expect(mark('fix')).toBe('could_not_run')
+  expect(mark('needs')).toBe('yes')
+})
+
+it('{{files}} and {{out}} are put in as they are: $ patterns in a name stay', async () => {
+  const { base, deps, change, cmds } = await verifyFixture()
+  const head = await change({
+    'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n',
+    "a$'b$&c$$.test.ts": '',
+    'report-file': "a$'b$&c$$.test.ts",
+  })
+  await verifyCommit(deps, base, head)
+  expect(cmds.at(-1)).toContain(`${shellQuote("a$'b$&c$$.test.ts")}`)
+})
+
+it('an in-source test id naming an implementation file does not copy it into the base tree', () => {
+  expect(changedFor('src/a.ts', ['src/a.ts'])).toEqual([])
+  expect(changedFor('src/a.test.ts', ['src/a.test.ts'])).toEqual(['src/a.test.ts'])
+  expect(changedFor('a.ts', ['src/a.ts'], { dir: 'src' })).toEqual([])
+})

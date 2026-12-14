@@ -19,7 +19,12 @@ E   assert 1 == 2</failure></testcase>
       passed: false,
       message: 'assert 1 == 2\ndef test_bad():\n>   assert 1 == 2\nE   assert 1 == 2',
     },
-    { id: 'tests.test_io > test_open', passed: false, message: "fixture 'tmp' not found" },
+    {
+      id: 'tests.test_io > test_open',
+      passed: false,
+      errored: true,
+      message: "fixture 'tmp' not found",
+    },
     { id: 'tests.test_io > test_close', passed: true },
   ])
 })
