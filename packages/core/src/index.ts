@@ -54,10 +54,7 @@ export { runTask } from './evals/run.js'
 export { Factory } from './factory/factory.js'
 export { GitHubForge } from './factory/forge.js'
 export { GitHubAppAuth, type GitHubAuth, tokenAuth } from './factory/github-auth.js'
-export {
-  type PrSyncState,
-  WorkItems,
-} from './factory/items.js'
+export { WorkItems } from './factory/items.js'
 export type {
   Actor,
   AgentSignal,
@@ -74,6 +71,7 @@ export {
   type PreflightVerdict,
   type ResolvedLimits,
 } from './factory/preflight.js'
+export type { PrSyncState } from './factory/pulls.js'
 export {
   type ReviewSettings,
   type ReviewVerdict,

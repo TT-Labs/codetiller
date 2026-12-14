@@ -7,9 +7,10 @@ import type { Delivery } from './delivery.js'
 import type { CreateWorkItem, FactoryDeps, Intake, PrSync } from './deps.js'
 import { feedbackMessage } from './feedback.js'
 import type { CiStatus, PrComment } from './forge.js'
-import type { PrSyncState, WorkItems } from './items.js'
+import type { WorkItems } from './items.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
 import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
+import type { PrSyncState } from './pulls.js'
 import { acceptChecks, acceptRemoved, verificationVerdict } from './verify.js'
 
 /** The tracker and the forge: issues in, pull request feedback and CI in, the default branch into a task's branch. */
@@ -94,7 +95,7 @@ export class Sync {
     if (!forge) throw new Error('no forge configured (TILLER_GITHUB_TOKEN)')
     const out: PrSync = { queued: [], closed: [], errors: [] }
     const heads = new Map<string, string>()
-    for (const { item, pr } of this.items.withPr()) {
+    for (const { item, pr } of this.items.pulls.open()) {
       // a running item is picked up on the next pass: its comments stay unseen until then
       if (item.state === 'RUNNING') continue
       try {
@@ -115,7 +116,7 @@ export class Sync {
         // merged; conflict = the forge can no longer merge it
         // a failed fetch must not keep the human's comments from being read
         const head = await this.defaultHead(item.repo, heads).catch(() => undefined)
-        const before = this.items.prState(item.id)?.sync
+        const before = this.items.pulls.state(item.id)?.sync
         const sync: PrSyncState | undefined = status.conflict
           ? 'conflict'
           : head === undefined
@@ -123,7 +124,7 @@ export class Sync {
             : head !== item.base_commit
               ? 'behind'
               : 'current'
-        if (sync) this.items.setPrState(item.id, sync)
+        if (sync) this.items.pulls.setState(item.id, sync)
         if (sync === 'conflict' && before !== 'conflict')
           this.items.event(
             item.id,
@@ -146,10 +147,11 @@ export class Sync {
         }
         for (const comment of await forge.comments(item.repo, pr.number)) {
           const message = feedbackMessage(comment)
-          if (!message || this.items.feedbackSeen(item.id, comment.source, comment.id)) continue
+          if (!message || this.items.pulls.feedbackSeen(item.id, comment.source, comment.id))
+            continue
           // `/tiller ci`: hand the failing CI checks to the agent
           if (/^(fix\s+)?ci\b[.!]?\s*(—.*)?$/is.test(message)) {
-            this.items.recordFeedback(item.id, comment.source, comment.id)
+            this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
             await forge.acknowledge(item.repo, comment).catch(() => {})
             await this.fixCi(item.id, 'human')
             this.base.log(`${item.id}: /tiller ci from ${comment.author}`)
@@ -158,7 +160,7 @@ export class Sync {
           }
           // `/tiller update`: bring the default branch in, resolve what collides
           if (/^update\b[.!]?\s*(—.*)?$/is.test(message)) {
-            this.items.recordFeedback(item.id, comment.source, comment.id)
+            this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
             await forge.acknowledge(item.repo, comment).catch(() => {})
             const { result } = await this.update(item.id)
             this.base.log(`${item.id}: /tiller update from ${comment.author} → ${result}`)
@@ -205,8 +207,8 @@ export class Sync {
       } else this.base.log(`${item.id}: CI not read: ${(e as Error).message}`)
       return false
     }
-    const before = this.items.ci(item.id)
-    this.items.setCi(item.id, { head, ...ci })
+    const before = this.items.pulls.ci(item.id)
+    this.items.pulls.setCi(item.id, { head, ...ci })
     if (before?.head !== head || before.state !== ci.state) {
       const at = head.slice(0, 7)
       if (ci.state === 'failed')
@@ -219,7 +221,7 @@ export class Sync {
       else if (ci.state === 'passed')
         this.items.event(item.id, 'factory', 'pr', `CI passed on PR #${number} at ${at}`)
     }
-    return ci.state === 'failed' && this.items.ci(item.id)?.sent_head !== head
+    return ci.state === 'failed' && this.items.pulls.ci(item.id)?.sent_head !== head
   }
 
   /**
@@ -232,7 +234,7 @@ export class Sync {
   async fixCi(id: string, by: 'human' | 'factory'): Promise<boolean> {
     const item = this.base.mustGet(id)
     const { forge } = this.deps
-    const ci = this.items.ci(id)
+    const ci = this.items.pulls.ci(id)
     if (ci?.state !== 'failed') {
       if (by === 'human') throw new Error('CI has not failed on this task (sync first?)')
       return false
@@ -241,7 +243,7 @@ export class Sync {
     if (by === 'factory' && ci.attempts >= max) {
       if (ci.sent_head !== ci.head) {
         // said once per commit: the cap was reached, a human decides from here
-        this.items.ciSent(id, ci.head)
+        this.items.pulls.ciSent(id, ci.head)
         this.items.event(
           id,
           'factory',
@@ -263,7 +265,7 @@ export class Sync {
     )
     if (!this.items.transition(id, ['PR_OPEN', 'REVIEW'], 'QUEUED'))
       throw new Error(`can't queue a ${item.state} task`)
-    this.items.ciSent(id, ci.head)
+    this.items.pulls.ciSent(id, ci.head)
     this.items.event(id, 'factory', 'message', ciMessage(ci.head, logs))
     this.items.event(id, by, 'enqueued', 'CI failed on the pull request')
     this.base.kick()
@@ -301,7 +303,7 @@ export class Sync {
       throw new Error('the task has not run yet: there is nothing to update')
     const head = await this.defaultHead(item.repo)
     if (head === item.base_commit) {
-      this.items.setPrState(id, 'current')
+      this.items.pulls.setState(id, 'current')
       return { result: 'current', done: Promise.resolve() }
     }
     if (!this.items.transition(id, UPDATABLE, 'RUNNING'))
@@ -368,8 +370,8 @@ export class Sync {
       this.items.event(item.id, 'human', 'enqueued', 'update from the default branch')
       this.base.kick()
     } else this.items.transition(item.id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
-    if (d.pushed) this.items.setPrState(item.id, 'current')
-    const pr = this.items.pr(item.id)
+    if (d.pushed) this.items.pulls.setState(item.id, 'current')
+    const pr = this.items.pulls.pr(item.id)
     const next = broken
       ? 'The agent is queued to make the change work on the new default branch.'
       : 'Comment `/tiller <instructions>` to have the agent look at it.'
@@ -440,7 +442,7 @@ export class Sync {
         this.base.log(`${id}: ${m}`),
       )
       this.items.transition(id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
-      const pr = this.items.pr(id)
+      const pr = this.items.pulls.pr(id)
       if (pr)
         await this.delivery.reply(
           item,
@@ -473,7 +475,7 @@ export class Sync {
       if (state !== 'QUEUED') {
         if (!this.items.transition(id, QUEUEABLE, 'QUEUED')) return false
       }
-      this.items.recordFeedback(id, comment.source, comment.id)
+      this.items.pulls.recordFeedback(id, comment.source, comment.id)
       this.items.event(id, 'human', 'message', message)
       // an already queued run simply gets one more message
       if (state !== 'QUEUED')

@@ -206,7 +206,7 @@ function withPr(
     source: 'manual',
     external_url: null,
   })
-  items.setPr(item.id, { number: 7, url: 'https://github.com/o/r/pull/7' })
+  items.pulls.setPr(item.id, { number: 7, url: 'https://github.com/o/r/pull/7' })
   items.transition(item.id, ['IMPORTED'], 'PR_OPEN')
   return { items, factory, item, calls, live }
 }
@@ -283,7 +283,7 @@ it('a merged PR completes the task, a closed one cancels it', async () => {
 it('PR sync reports a failing PR and keeps going', async () => {
   const { items, factory, item } = withPr([prComment(1, '/tiller go')])
   const second = items.create({ ...item, title: 'Second' })
-  items.setPr(second.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
+  items.pulls.setPr(second.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
   items.transition(second.id, ['IMPORTED'], 'REVIEW')
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
   const status = forge.status
@@ -723,7 +723,7 @@ async function taskWithPr(answer = 'unused') {
   const { ws, repo } = await internals.runs.workspace(item)
   writeFileSync(join(ws, 'a.txt'), 'task version\n')
   await repo.commitAll('tiller: run 1')
-  items.setPr(item.id, { number: 7, url: 'https://github.com/o/r/pull/7' })
+  items.pulls.setPr(item.id, { number: 7, url: 'https://github.com/o/r/pull/7' })
   items.transition(item.id, ['IMPORTED'], 'PR_OPEN')
   const comments: string[] = []
   internals.deps.forge = {
@@ -744,7 +744,7 @@ it('update: nothing to do while the default branch has not moved', async () => {
   const { items, factory, item } = await taskWithPr()
   expect((await factory.update(item.id)).result).toBe('current')
   expect(items.get(item.id)?.state).toBe('PR_OPEN')
-  expect(items.prState(item.id)?.sync).toBe('current')
+  expect(items.pulls.state(item.id)?.sync).toBe('current')
 })
 
 it('update: a clean merge moves the base and goes through verification without an agent run', async () => {
@@ -790,14 +790,14 @@ it('sync records how a PR stands against the default branch and says once when i
   const { items, factory, item, push } = await taskWithPr()
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
   await factory.syncPrs()
-  expect(items.prState(item.id)?.sync).toBe('current')
+  expect(items.pulls.state(item.id)?.sync).toBe('current')
   push('other.txt', 'x\n')
   await factory.syncPrs()
-  expect(items.prState(item.id)?.sync).toBe('behind')
+  expect(items.pulls.state(item.id)?.sync).toBe('behind')
   forge.status = async () => ({ state: 'open', merged: false, conflict: true })
   await factory.syncPrs()
   await factory.syncPrs()
-  expect(items.prState(item.id)?.sync).toBe('conflict')
+  expect(items.pulls.state(item.id)?.sync).toBe('conflict')
   expect(
     items.events(item.id).filter((e) => e.text?.includes('conflicts with the default branch')),
   ).toHaveLength(1)
@@ -812,7 +812,7 @@ it('/tiller update on the PR runs the update instead of sending the word to the 
   expect(items.get(item.id)?.state).toBe('QUEUED')
   expect(items.pendingMessages(item.id)).toHaveLength(1)
   expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
-  expect(items.feedbackSeen(item.id, 'comment', 21)).toBe(true)
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(true)
 })
 
 it('a task runs on its own model, else the default, else its config; the choice is checked first', async () => {
@@ -1070,7 +1070,7 @@ it("a task's sandbox comes from its repository, then from onboarding, then from 
     toolchains: [{ lockfile: 'go.sum', setup: 's', test: 't', deps: ['/m'] }],
     parser: 'go-test-json',
   })
-  items.setRepo({ repo: 'o/r', profile: proposed, config: 'c', label: 'tiller', checked: null })
+  items.repos.set({ repo: 'o/r', profile: proposed, config: 'c', label: 'tiller', checked: null })
   expect(await factory.profileOf('o/r', item.base_commit, '')).toMatchObject({
     source: 'onboarding',
     profile: { image: 'onboarded' },
@@ -1121,7 +1121,7 @@ it('onboarding proposes a profile from what is in the repository, runs it once a
   expect(cmds.some((c) => c.includes('jest --json --outputFile=/tiller-out/report.json'))).toBe(
     true,
   )
-  expect(items.repo('o/r')).toMatchObject({
+  expect(items.repos.get('o/r')).toMatchObject({
     config: 'c',
     label: 'tiller',
     profile: { parser: 'jest-json' },
@@ -1137,7 +1137,7 @@ it('onboarding proposes a profile from what is in the repository, runs it once a
   })
   const own = await factory.onboard('o/r', { config: 'c', label: null, check: false })
   expect(own).toMatchObject({ source: 'repository', check: null })
-  expect(items.repo('o/r')).toMatchObject({ profile: null, label: null, checked: null })
+  expect(items.repos.get('o/r')).toMatchObject({ profile: null, label: null, checked: null })
   expect(factory.projects()).toEqual([])
   await expect(factory.onboard('o/r', { config: 'nope' })).rejects.toThrow()
 })
@@ -1165,7 +1165,7 @@ it('follows CI on the pull request; a human sends a failure to the agent with th
   const { items, factory, item, repo } = await taskWithPr()
   const live = withCi(factory, await repo.head())
   await factory.syncPrs()
-  expect(items.ci(item.id)).toMatchObject({ state: 'pending', attempts: 0, sent_head: null })
+  expect(items.pulls.ci(item.id)).toMatchObject({ state: 'pending', attempts: 0, sent_head: null })
   await expect(factory.fixCi(item.id, 'human')).rejects.toThrow('CI has not failed')
   live.ci = FAILED_CI
   await factory.syncPrs()
@@ -1186,7 +1186,7 @@ it('follows CI on the pull request; a human sends a failure to the agent with th
     '### web: the end of its log\n\n```\nsrc/a.ts(3,7): error TS2322 in web\n```',
   )
   expect(message).toContain('### ci/legacy\n\nIts log is not available here (https://ci.example/1)')
-  expect(items.ci(item.id)).toMatchObject({ attempts: 1 })
+  expect(items.pulls.ci(item.id)).toMatchObject({ attempts: 1 })
   // the factory's own message is not a human stepping in
   expect(factory.metrics().total.interventions).toBe(0)
 })
@@ -1220,7 +1220,7 @@ it('with ci.fix auto the factory sends a failure itself, at most max_attempts ti
   deps.ci = { fix: 'off', max_attempts: 1 }
   live.ci = { state: 'passed', failing: [], total: 2 }
   await factory.syncPrs()
-  expect(items.ci(item.id)?.state).toBe('failed')
+  expect(items.pulls.ci(item.id)?.state).toBe('failed')
 })
 
 it('/tiller ci on the pull request sends the failing checks to the agent', async () => {
@@ -1250,5 +1250,5 @@ it('a token that may not read CI does not stop the sync: comments on the PR are 
   items.transition(item.id, ['QUEUED'], 'PR_OPEN')
   await factory.syncPrs()
   expect(asked).toBe(1)
-  expect(items.ci(item.id)).toBeUndefined()
+  expect(items.pulls.ci(item.id)).toBeUndefined()
 })

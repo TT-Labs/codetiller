@@ -5,6 +5,7 @@ import type { Config } from '../config/config.js'
 import type { CheckResult } from '../score/score.js'
 import { sha256 } from '../util/hash.js'
 
+import { Db } from './db.js'
 import { type Migrated, migrate } from './migrate.js'
 
 /** What the store keeps of a benchmark task; the task file holds the rest. */
@@ -78,6 +79,8 @@ export interface ConfigRecord {
 
 export class Store {
   readonly db: Database.Database
+  /** typed queries on `db` */
+  readonly sql: Db
   /** schema version found and reached when this store was opened */
   readonly migrated: Migrated
 
@@ -89,6 +92,7 @@ export class Store {
     this.db.pragma('journal_mode = WAL')
     this.db.pragma('foreign_keys = ON')
     this.migrated = migrate(this.db, dbPath)
+    this.sql = new Db(this.db)
   }
 
   async runDir(runId: string): Promise<string> {

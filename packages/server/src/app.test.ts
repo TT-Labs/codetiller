@@ -215,7 +215,7 @@ describe('tasks', () => {
     expect(empty).toMatchObject({ pr: null, verification: null, preflight: null })
 
     const items = new WorkItems(store)
-    items.setPr('T-1', { number: 7, url: 'https://github.com/o/r/pull/7' })
+    items.pulls.setPr('T-1', { number: 7, url: 'https://github.com/o/r/pull/7' })
     items.event(
       'T-1',
       'factory',

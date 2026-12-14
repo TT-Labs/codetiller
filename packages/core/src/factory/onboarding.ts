@@ -89,12 +89,12 @@ export async function onboardRepo(
     }
   }
   const ok = onboardingOk(out)
-  base.items.setRepo({
+  base.items.repos.set({
     repo,
     // a repository that carries its own profile needs none remembered here
     profile: own ? null : profile,
     config: opts.config,
-    label: opts.label === undefined ? (base.items.repo(repo)?.label ?? 'tiller') : opts.label,
+    label: opts.label === undefined ? (base.items.repos.get(repo)?.label ?? 'tiller') : opts.label,
     checked: out.check
       ? {
           at: new Date().toISOString(),

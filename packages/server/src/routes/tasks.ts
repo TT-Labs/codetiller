@@ -143,9 +143,9 @@ export const taskRoutes = (ctx: ServerContext) => {
           item,
           runs,
           events,
-          pr: factory().items.pr(id) ?? null,
+          pr: factory().items.pulls.pr(id) ?? null,
           /** how the PR stands against the default branch at the last sync: current, behind, conflict */
-          prState: factory().items.prState(id) ?? null,
+          prState: factory().items.pulls.state(id) ?? null,
           /** the factory's latest verdict on the branch; null = never verified */
           verification: verified
             ? {
@@ -158,10 +158,10 @@ export const taskRoutes = (ctx: ServerContext) => {
               }
             : null,
           /** the repository's own CI on the pull request, as last seen; null = never looked at */
-          ci: factory().items.ci(id) ?? null,
+          ci: factory().items.pulls.ci(id) ?? null,
           /** the second reader's latest reading of the change (advisory); null = none */
-          review: factory().items.review(id) ?? null,
-          reviewCost: factory().items.reviewCost(id),
+          review: factory().items.pulls.review(id) ?? null,
+          reviewCost: factory().items.pulls.reviewCost(id),
           /** assessment before the first run: verdict, estimates, proposed split; null = none yet */
           preflight: factory().items.preflight(id) ?? null,
           preflightLimits: factory().preflightLimits ?? null,

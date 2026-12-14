@@ -68,7 +68,7 @@ export function register(program: Command) {
     .description('onboarded repositories and how their last baseline check went')
     .action(() => {
       const { store, factory } = openFactory()
-      for (const r of factory.items.repos()) {
+      for (const r of factory.items.repos.list()) {
         const check = r.checked
           ? `${r.checked.ok ? 'ok' : 'FAILS'} at ${r.checked.head.slice(0, 8)}: ${r.checked.summary}`
           : 'not checked'
@@ -82,7 +82,7 @@ export function register(program: Command) {
     .description('forget an onboarded repository (its tasks stay)')
     .action((repo: string) => {
       const { store, factory } = openFactory()
-      factory.items.removeRepo(repo)
+      factory.items.repos.remove(repo)
       store.close()
     })
 
@@ -277,7 +277,7 @@ export function register(program: Command) {
       const { store, factory } = openFactory()
       try {
         await factory.syncPrs()
-        const ci = factory.items.ci(id)
+        const ci = factory.items.pulls.ci(id)
         if (!ci) return console.log('no CI seen for this task (no pull request, or no token)')
         const failing = ci.failing.map((c) => c.name).join(', ')
         console.log(

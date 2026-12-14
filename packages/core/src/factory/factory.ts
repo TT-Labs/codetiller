@@ -126,8 +126,8 @@ export class Factory {
             model: store.getConfig(runs.at(-1)?.config_id ?? '')?.model,
             events: this.items.events(item.id),
             preflight: this.items.preflight(item.id),
-            reviewCost: this.items.reviewCost(item.id),
-            pr: this.items.pr(item.id),
+            reviewCost: this.items.pulls.reviewCost(item.id),
+            pr: this.items.pulls.pr(item.id),
           }
         }),
       // tasks marked as experiments are in no figure; how many there are is said

@@ -99,8 +99,8 @@ export class FactoryBase {
    * ones listed in tiller.yaml; an onboarded entry wins.
    */
   projects(): Project[] {
-    const onboarded = this.items
-      .repos()
+    const onboarded = this.items.repos
+      .list()
       .filter((r) => r.label)
       .map((r) => ({ repo: r.repo, profile: '', config: r.config, label: r.label as string }))
     const listed = (this.deps.projects ?? []).filter(
@@ -124,7 +124,7 @@ export class FactoryBase {
     const file = await git(cache, 'show', `${commit}:${REPO_FACTORY_FILE}`).catch(() => undefined)
     const own = repoSandbox(file)
     if (own) return { profile: own, source: 'repository' }
-    const onboarded = this.items.repo(repo)?.profile
+    const onboarded = this.items.repos.get(repo)?.profile
     if (onboarded)
       return {
         profile: { ...onboarded, image: currentImage(onboarded.image) },
@@ -151,7 +151,7 @@ export class FactoryBase {
   modelSettings(): { models: string[]; default_model: string | null } {
     return {
       models: this.deps.models ?? [],
-      default_model: this.items.setting(DEFAULT_MODEL) ?? null,
+      default_model: this.items.settings.get(DEFAULT_MODEL) ?? null,
     }
   }
 
@@ -168,7 +168,7 @@ export class FactoryBase {
   /** The model tasks run on unless one is chosen for the task; null = each task's config decides. */
   setDefaultModel(model: string | null) {
     if (model !== null) this.checkModel(model)
-    this.items.setSetting(DEFAULT_MODEL, model)
+    this.items.settings.set(DEFAULT_MODEL, model)
     return this.modelSettings()
   }
 
@@ -187,7 +187,7 @@ export class FactoryBase {
   modelChoice(itemId: string, configModel: string): ModelChoice {
     const own = this.items.model(itemId)
     if (own) return { model: own, source: 'task' }
-    const standard = this.items.setting(DEFAULT_MODEL)
+    const standard = this.items.settings.get(DEFAULT_MODEL)
     if (standard) return { model: standard, source: 'default' }
     return { model: configModel, source: 'config' }
   }
@@ -199,7 +199,7 @@ export class FactoryBase {
     return {
       ...this.modelChoice(id, config.model),
       chosen: this.items.model(id) ?? null,
-      fallback: this.items.setting(DEFAULT_MODEL) ?? config.model,
+      fallback: this.items.settings.get(DEFAULT_MODEL) ?? config.model,
     }
   }
 

@@ -103,7 +103,7 @@ export class Delivery {
       read?.report &&
       sendsBack(settings, read.verdict, {
         agentRun: Boolean(of.run),
-        prOpen: Boolean(items.pr(item.id)),
+        prOpen: Boolean(items.pulls.pr(item.id)),
         rounds,
       })
     ) {
@@ -131,7 +131,7 @@ export class Delivery {
     if (!forge) return { pushed: false, note, reading }
     try {
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
-      const existing = items.pr(item.id)
+      const existing = items.pulls.pr(item.id)
       if (existing) {
         items.event(item.id, 'factory', 'pr', `pushed ${of.label} to ${existing.url}`, run.id)
         // a push does not bring the default branch in: the PR is current only if the task's base
@@ -145,7 +145,7 @@ export class Delivery {
           (out) => out.trim(),
           () => undefined,
         )
-        if (seen === item.base_commit) items.setPrState(item.id, 'current')
+        if (seen === item.base_commit) items.pulls.setState(item.id, 'current')
         return { pushed: true, note, reading }
       }
       const pr = await forge.openDraft({
@@ -154,7 +154,7 @@ export class Delivery {
         title: item.title,
         body: prBody(item, summary, v, reading),
       })
-      items.setPr(item.id, pr)
+      items.pulls.setPr(item.id, pr)
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
       log(`draft PR ${pr.url}`)
       return { pushed: true, note, reading }
@@ -180,11 +180,11 @@ export class Delivery {
     const env = this.deps.env
     if (!settings.enabled || !env) return undefined
     const { items } = this.deps
-    const last = items.review(item.id)
+    const last = items.pulls.review(item.id)
     if (last?.head === head && last.report)
       return { text: renderReview(last.report), verdict: last.verdict, report: last.report }
     const result = await this.readChange(item, item.base_commit, head, { model: settings.model })
-    items.addReview({ item_id: item.id, head, ...result.stored })
+    items.pulls.addReview({ item_id: item.id, head, ...result.stored })
     items.event(item.id, 'factory', 'review', result.text, result.stored.run_id)
     log(`second reader: ${result.stored.verdict}`)
     return { text: result.text, verdict: result.stored.verdict, report: result.report }

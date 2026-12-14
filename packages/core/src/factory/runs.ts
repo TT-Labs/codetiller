@@ -294,7 +294,7 @@ export class Runs {
 
     const before = await repo.head()
     // a PR that exists before the run hears about its outcome; the run that opens it does not
-    const openPr = items.pr(item.id)
+    const openPr = items.pulls.pr(item.id)
     // context pack (skills) as untracked overlay, taken back before committing. Symlink-safe: a
     // `CLAUDE.md -> AGENTS.md` link is kept, an agent-planted one is never followed
     const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
