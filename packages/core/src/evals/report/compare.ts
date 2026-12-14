@@ -184,7 +184,7 @@ export function compareSolvable(
   underspecified: Record<string, unknown>,
 ): { all: Comparison; solvable: Comparison | null } {
   const all = compareRuns(aRows, bRows)
-  const keep = (r: RunRow) => !(r.task_id in underspecified)
+  const keep = (r: RunRow) => !Object.hasOwn(underspecified, r.task_id)
   const rest = compareRuns(aRows.filter(keep), bRows.filter(keep))
   return { all, solvable: rest.tasks < all.tasks ? rest : null }
 }

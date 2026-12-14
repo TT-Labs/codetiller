@@ -71,6 +71,7 @@ export {
   type PreflightVerdict,
   type ResolvedLimits,
 } from './factory/preflight.js'
+// named by the inferred types of the API routes
 export type { PrSyncState } from './factory/pulls.js'
 export {
   type ReviewSettings,

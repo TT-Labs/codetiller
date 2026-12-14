@@ -176,12 +176,25 @@ export class Factory {
     if ((input.dataset && !NAME.test(input.dataset)) || !NAME.test(input.config))
       throw new UserError('bad dataset/config')
     if (input.ref && !REF.test(input.ref)) throw new UserError('bad ref')
-    await loadConfig(await this.base.configPath(input.config))
+    // a config, repository or branch that is not there is the caller's to put right
+    const mistake = (what: string) => (e: unknown) => {
+      const why = e instanceof Error ? e.message.replace(/\s+/g, ' ').slice(0, 300) : String(e)
+      throw new UserError(`${what}: ${why}`)
+    }
+    await loadConfig(await this.base.configPath(input.config)).catch(
+      mistake(`config ${input.config}`),
+    )
     if (input.model) this.base.models.check(input.model)
-    const cache = await this.deps.workspaces.ensureRepo(input.repo, [])
-    await this.deps.workspaces.fetch(input.repo)
+    const cache = await this.deps.workspaces
+      .ensureRepo(input.repo, [])
+      .catch(mistake(`repository ${input.repo}`))
+    await this.deps.workspaces.fetch(input.repo).catch(mistake(`repository ${input.repo}`))
     const ref = input.ref ? `origin/${input.ref}` : 'origin/HEAD'
-    const base = (await git(cache, 'rev-parse', '--verify', `${ref}^{commit}`)).trim()
+    const base = (
+      await git(cache, 'rev-parse', '--verify', `${ref}^{commit}`).catch(
+        mistake(`no branch ${input.ref ?? '(default)'} in ${input.repo}`),
+      )
+    ).trim()
     // a task without a sandbox to run in is refused here, not when its first run starts
     await this.base.profileOf(input.repo, base, input.dataset)
     const item = this.items.create({

@@ -1,5 +1,6 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
+import { UserError } from '../util/errors.js'
 
 /** tiller.yaml `factory.preflight`: the gate is these numbers, not the agent's opinion. */
 export const PreflightLimitsSchema = z.object({
@@ -57,7 +58,7 @@ export function resolveLimits(
     try {
       repo = RepoFactorySchema.parse(parse(repoFile) ?? {}).preflight
     } catch (e) {
-      throw new Error(
+      throw new UserError(
         `${REPO_FACTORY_FILE}: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
       )
     }

@@ -51,6 +51,11 @@ export async function launchAgent(
 ): Promise<{ agent: AgentResult; usage: GatewayUsage | undefined }> {
   const { sandbox, env, gateway, prices, label, dir, onAccess, cleanup, ...input } = l
   const transcript = dir ? createWriteStream(join(dir, 'transcript.jsonl')) : undefined
+  // a transcript that cannot be written (disk full) must not take the process down with it
+  let unwritten = false
+  transcript?.on('error', () => {
+    unwritten = true
+  })
   try {
     const access = await modelAccess(env, gateway, { label, config: input.config, prices })
     const { agent, usage } = await runAccounted(access, async () => {
@@ -64,10 +69,13 @@ export async function launchAgent(
         onStdout: transcript && ((c) => transcript.write(c)),
       })
     })
+    if (transcript) await new Promise((r) => transcript.end(r))
+    // the agent's result holds all of it: written again whole, and this time a failure is the run's
+    if (dir && unwritten) await writeFile(join(dir, 'transcript.jsonl'), agent.transcript)
     if (dir && agent.stderr) await writeFile(join(dir, 'agent.stderr.log'), agent.stderr)
     return { agent, usage }
   } finally {
-    if (transcript) await new Promise((r) => transcript.end(r))
+    if (transcript && !transcript.writableEnded) await new Promise((r) => transcript.end(r))
     await cleanup?.()
   }
 }

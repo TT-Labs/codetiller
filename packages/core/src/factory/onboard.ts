@@ -1,6 +1,7 @@
 import { parse, stringify } from 'yaml'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { currentImage, DEFAULT_IMAGE } from '../sandbox/image.js'
+import { UserError } from '../util/errors.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 
 /**
@@ -15,7 +16,7 @@ export function repoSandbox(file: string | undefined): RepoProfile | undefined {
   try {
     raw = (parse(file) as { sandbox?: unknown } | null)?.sandbox
   } catch (e) {
-    throw new Error(`${REPO_FACTORY_FILE}: ${(e as Error).message.slice(0, 300)}`)
+    throw new UserError(`${REPO_FACTORY_FILE}: ${(e as Error).message.slice(0, 300)}`)
   }
   if (raw === undefined || raw === null) return undefined
   // no `image:` (or an empty one) = the sandbox image of this factory, whatever release it is
@@ -27,7 +28,7 @@ export function repoSandbox(file: string | undefined): RepoProfile | undefined {
       : raw
   const parsed = RepoProfileSchema.safeParse(withImage)
   if (!parsed.success)
-    throw new Error(
+    throw new UserError(
       `${REPO_FACTORY_FILE} sandbox: ${parsed.error.issues
         .map((i) => `${i.path.join('.')}: ${i.message}`)
         .join('; ')

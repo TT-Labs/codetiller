@@ -281,25 +281,33 @@ export class Runs {
 
     const runId = runIdFor(item.id)
     const dir = await store.runDir(runId)
-    const run = items.startRun({
-      id: runId,
-      item_id: item.id,
-      config_id: configId,
-      session_id: resume ?? null,
-    })
+    const before = await repo.head()
+    // a PR that exists before the run hears about its outcome; the run that opens it does not
+    const openPr = items.pulls.pr(item.id)
+    // context pack (skills) as untracked overlay, taken back before committing. Symlink-safe: a
+    // `CLAUDE.md -> AGENTS.md` link is kept, an agent-planted one is never followed. Written
+    // before the run is recorded: a run that could not be set up leaves no run behind, and the
+    // messages it would have carried stay pending
+    const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
+    const rendered = overlay.rendered
+    let run: WorkRun
+    try {
+      if (rendered) await writeFile(join(dir, 'context.md'), rendered)
+      run = items.startRun({
+        id: runId,
+        item_id: item.id,
+        config_id: configId,
+        session_id: resume ?? null,
+      })
+    } catch (e) {
+      await overlay.restore()
+      throw e
+    }
     items.event(item.id, 'factory', 'run_started', `run ${run.seq}`, runId)
     this.base.log(
       `${item.id}: run ${run.seq} (${config.harness} ${config.model}${resume ? ', resumed' : ''})`,
     )
 
-    const before = await repo.head()
-    // a PR that exists before the run hears about its outcome; the run that opens it does not
-    const openPr = items.pulls.pr(item.id)
-    // context pack (skills) as untracked overlay, taken back before committing. Symlink-safe: a
-    // `CLAUDE.md -> AGENTS.md` link is kept, an agent-planted one is never followed
-    const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
-    const rendered = overlay.rendered
-    if (rendered) await writeFile(join(dir, 'context.md'), rendered)
     const { agent, usage, record } = await this.base.launch(item, {
       id: runId,
       dir,
