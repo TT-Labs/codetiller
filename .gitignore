@@ -9,3 +9,4 @@ tiller.db*
 .claude/worktrees/
 CLAUDE.local.md
 tiller.yaml
+coverage/

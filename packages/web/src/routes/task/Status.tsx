@@ -113,6 +113,9 @@ const MODEL_SOURCE: Record<string, string> = {
 // states in which the branch can be verified again without an agent run
 const VERIFIABLE = ['REVIEW', 'PR_OPEN', 'FAILED']
 
+/** how many names of one list are shown; the rest is a count */
+const SHOWN = 25
+
 /** tests or files named by the verification, under what they mean */
 function Named({
   title,
@@ -140,11 +143,12 @@ function Named({
         {children}
       </div>
       <ul className="space-y-0.5 font-mono text-fg-muted text-xs">
-        {items.map((f) => (
+        {items.slice(0, SHOWN).map((f) => (
           <li key={f} className="break-all">
             {f}
           </li>
         ))}
+        {items.length > SHOWN ? <li>… {items.length - SHOWN} more</li> : null}
       </ul>
     </div>
   )
@@ -176,7 +180,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
   const experiment = useSetExperiment(data.item.id)
   const fixCi = useFixCi(data.item.id)
   const ci = pr ? data.ci : null
-  // first line is the verdict; the lists under it arrive parsed
+  // first line is the verdict in words; the lists under it come from the stored verdict
   const verdictLine = (verification?.text ?? '').split('\n')[0]
   const canVerify = VERIFIABLE.includes(data.item.state)
   return (

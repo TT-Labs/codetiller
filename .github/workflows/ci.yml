@@ -25,7 +25,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
-      - run: pnpm test
+      # the same tests as `pnpm test`, with the share of the code they reach printed at the end
+      - run: pnpm test:coverage
       - run: pnpm build
 
   # the factory image still builds: what it copies from the repository is listed by hand

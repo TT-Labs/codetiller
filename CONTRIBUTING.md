@@ -34,7 +34,8 @@ Node ≥ 22, pnpm, Docker.
 
 ```bash
 pnpm install
-pnpm test          # Vitest, tests sit next to the source (*.test.ts)
+pnpm test          # Vitest, tests sit next to the source (*.test.ts, *.test.tsx in the dashboard)
+pnpm test:coverage # the same, and what the tests reach: a summary, and coverage/index.html
 pnpm typecheck
 pnpm lint          # Biome; `pnpm format` fixes what it can
 ```
