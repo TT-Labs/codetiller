@@ -134,8 +134,14 @@ const TEST_FILE =
  * module `tests.test_a`) denote the changed path `path`? `rel` = the path from the suite's
  * directory, which is what go packages and python classnames are relative to.
  */
-function denotes(idFile: string, path: string, rel: string, module?: string): boolean {
-  if (idFile === path || idFile === rel) return true
+function denotes(
+  idFile: string,
+  path: string,
+  rel: string,
+  module: string | undefined,
+  exact: (path: string) => boolean,
+): boolean {
+  if (idFile === path || idFile === rel) return exact(path)
   // go: only a *_test.go file is a test file, and its package is the module path plus its
   // directory exactly
   if (rel.endsWith('.go')) {
@@ -152,15 +158,38 @@ function denotes(idFile: string, path: string, rel: string, module?: string): bo
 }
 
 /**
- * Changed files (repository paths) `idFile` denotes. An id naming a path exactly is that file,
- * a test file by definition.
+ * Changed files (repository paths) `idFile` denotes. An id naming a path exactly is that file;
+ * `exact` decides whether such a file counts (default: always, which is right for asking whether
+ * a test's file changed). For the base tree pass {@link testFileAtBase}: an exact path may be an
+ * implementation file with in-source tests (`if (import.meta.vitest)` in `src/a.ts`).
  */
-export function changedFor(idFile: string, changed: string[], scope: Scope = {}): string[] {
+export function changedFor(
+  idFile: string,
+  changed: string[],
+  scope: Scope = {},
+  exact: (path: string) => boolean = () => true,
+): string[] {
   const dir = scope.dir ? `${scope.dir}/` : ''
   return changed.filter(
-    (p) => p.startsWith(dir) && denotes(idFile, p, p.slice(dir.length), scope.module),
+    (p) => p.startsWith(dir) && denotes(idFile, p, p.slice(dir.length), scope.module, exact),
   )
 }
+
+/**
+ * Whether a changed file an id names exactly may go into the base tree: it is a test file by
+ * name (`TEST_FILE`), or it had no tests at the base, so it is not an implementation file with
+ * in-source tests (`src/a_test.ts`, `*.e2e.ts` and other names `TEST_FILE` does not know stay
+ * usable). `atBase` = the file parts of the base commit's test ids; `dir` = the suite's directory.
+ */
+export function testFileAtBase(atBase: Set<string>, scope: Scope = {}) {
+  const dir = scope.dir ? `${scope.dir}/` : ''
+  return (path: string) =>
+    TEST_FILE.test(path) ||
+    !(atBase.has(path) || (path.startsWith(dir) && atBase.has(path.slice(dir.length))))
+}
+
+/** in-source vitest tests: the file is implementation, whatever its tests at the base */
+const IN_SOURCE = /\bimport\.meta\.vitest\b/
 
 /** A suite's cases, as it reported them. */
 export interface SuiteCases {
@@ -169,21 +198,26 @@ export interface SuiteCases {
   scope?: Scope
 }
 
+/** package- or file-level placeholder results: errors that are not a test */
+const PLACEHOLDER = / > \((package|file)\)$/
+
 /** Origin and outcome of every test that ran. */
 function recordTests(suites: SuiteCases[], baseline: Baseline, changed: string[]): TestRecord[] {
   const known = new Set([...baseline.passing, ...baseline.failing])
   return suites.flatMap((s) =>
-    s.cases.map((c): TestRecord => {
-      const outcome = c.passed ? 'pass' : 'fail'
-      if (!known.has(c.id)) return { suite: s.name, id: c.id, origin: 'added', outcome }
-      return {
-        suite: s.name,
-        id: c.id,
-        origin: 'original',
-        fileChanged: changedFor(fileOf(c.id), changed, s.scope).length > 0,
-        outcome,
-      }
-    }),
+    s.cases
+      .filter((c) => !PLACEHOLDER.test(c.id))
+      .map((c): TestRecord => {
+        const outcome = c.passed ? 'pass' : 'fail'
+        if (!known.has(c.id)) return { suite: s.name, id: c.id, origin: 'added', outcome }
+        return {
+          suite: s.name,
+          id: c.id,
+          origin: 'original',
+          fileChanged: changedFor(fileOf(c.id), changed, s.scope).length > 0,
+          outcome,
+        }
+      }),
   )
 }
 
@@ -530,9 +564,16 @@ async function againstBase(
   changed: string[],
   tests: TestRecord[],
   suites: SuiteCases[],
-  baselineDisagrees: boolean,
+  baseline: Baseline,
 ): Promise<{ seconds: number; log: string }> {
+  const baselineDisagrees = !!baseline.disagrees
   const scopeOfSuite = (name: string) => suites.find((s) => s.name === name)?.scope
+  const atBase = new Set([...baseline.passing, ...baseline.failing].map(fileOf))
+  // the base tree takes no implementation file, also not one an id names exactly
+  const filesFor = (t: TestRecord) => {
+    const scope = scopeOfSuite(t.suite)
+    return changedFor(fileOf(t.id), changed, scope, testFileAtBase(atBase, scope))
+  }
   const started = Date.now()
   let log = ''
   const added = tests.filter((t) => t.origin === 'added')
@@ -544,11 +585,11 @@ async function againstBase(
   try {
     // the change's version of its test files in the base tree, nothing else of it
     const put = new Set<string>()
-    for (const f of new Set(
-      tests.filter(wanted).flatMap((t) => changedFor(fileOf(t.id), changed, scopeOfSuite(t.suite))),
-    )) {
+    for (const f of new Set(tests.filter(wanted).flatMap(filesFor))) {
       const text = await deps.repo.git(['show', `${commit}:${f}`]).catch(() => null)
       if (text === null) continue
+      // a new file with in-source tests is the change's implementation all the same
+      if (!TEST_FILE.test(f) && IN_SOURCE.test(text)) continue
       const target = join(tree, f)
       if (!(await inside(tree, target))) throw new Error(`${f} leads outside the tree`)
       await rm(target, { recursive: true, force: true })
@@ -556,8 +597,7 @@ async function againstBase(
       await writeFile(target, text)
       put.add(f)
     }
-    const filesOf = (t: TestRecord) =>
-      changedFor(fileOf(t.id), changed, scopeOfSuite(t.suite)).filter((f) => put.has(f))
+    const filesOf = (t: TestRecord) => filesFor(t).filter((f) => put.has(f))
     const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
     for (const name of new Set(added.map((t) => t.suite))) {
       const mine = added.filter((t) => t.suite === name)
@@ -590,7 +630,8 @@ async function againstBase(
         for (const t of runnable) mark(t, 'could_not_run')
         continue
       }
-      const at = new Map(run.cases.map((c) => [c.id, c.passed]))
+      // an error (setup, fixture, collection) is no result: the test was not seen failing
+      const at = new Map(run.cases.filter((c) => !c.errored).map((c) => [c.id, c.passed]))
       // `yes` only for a result for exactly this test that is a failure. Missing from the report
       // (an import that needs the change, a runner that found no file), or only a file-level
       // error: nothing was seen of the test, which is not the same as failing.
@@ -769,15 +810,7 @@ export async function verifyCommit(
     deps.log?.('verify: added tests once more against the base code')
     const extra = Date.now()
     try {
-      const again = await againstBase(
-        deps,
-        base,
-        commit,
-        changed,
-        v.tests,
-        r.suites,
-        !!baseline.disagrees,
-      )
+      const again = await againstBase(deps, base, commit, changed, v.tests, r.suites, baseline)
       v.seconds.withoutChange = again.seconds
       v.log = `${v.log}\n\n=== added tests against the base code\n${again.log}`
     } catch (e) {

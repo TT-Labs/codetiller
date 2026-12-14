@@ -26,6 +26,7 @@ import {
   shellQuote,
   suiteFiles,
   type TestRecord,
+  testFileAtBase,
   verificationDetails,
   verificationSummary,
   verificationVerdict,
@@ -759,4 +760,134 @@ it("a suite of the profile cannot be called main: the toolchain's own suite is",
       suites: [{ name: 'main', test: 'x {{out}}', parser: 'vitest-json' }],
     }),
   ).toThrow(/main/)
+})
+
+it('a go (package) or vitest (file) placeholder is not a test, and is not recorded', () => {
+  const v = judge([], base([], []), {
+    suites: [
+      {
+        scope: { module: 'example.com/m' },
+        name: 'main',
+        cases: [
+          c('example.com/m/pkg > (package)', false),
+          c('x.test.ts > (file)', false),
+          c('x.test.ts > real', true),
+        ],
+      },
+    ],
+    changed: ['pkg/a_test.go', 'x.test.ts'],
+  })
+  expect(v.tests.map((t) => t.id)).toEqual(['x.test.ts > real'])
+})
+
+it('a pytest error at the base is could_not_run, a failure there is yes', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
+      if (!req.cmd.join(' ').includes('RUNTESTS')) return done
+      const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+      const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host as string
+      const feature = existsSync(join(tree, 'feature.txt'))
+      const lines = readFileSync(join(tree, 'x.test.ts'), 'utf8').trim().split('\n')
+      let bad = 0
+      const body = lines
+        .map((l) => {
+          const [name, kind] = l.split(' ')
+          // `fix` errors in its fixture without the change; `needs` fails
+          const tag =
+            feature || kind === 'pass'
+              ? ''
+              : kind === 'fix'
+                ? '<error message="failed on setup with &quot;fixture db not found&quot;"/>'
+                : kind === 'attr'
+                  ? '<error type="AttributeError" message="no attribute f"/>'
+                  : '<failure message="f"/>'
+          if (tag) bad++
+          return `<testcase classname="x.test.ts" name="${name}">${tag}</testcase>`
+        })
+        .join('')
+      writeFileSync(join(out, 'report.json'), `<testsuite name="s">${body}</testsuite>`)
+      return { ...done, exitCode: bad ? 1 : 0 }
+    },
+  }
+  const profile = { ...deps.profile, parser: 'junit-xml' as const }
+  const head = await change({
+    'x.test.ts': 'adds pass\nsubtracts pass\nfix fix\nneeds needs\nattr attr\n',
+    'feature.txt': 'f',
+  })
+  const v = await verifyCommit({ ...deps, sandbox, profile }, base, head)
+  const mark = (id: string) => v.tests.find((t) => t.id === `x.test.ts > ${id}`)?.failsWithoutChange
+  expect(mark('fix')).toBe('could_not_run')
+  expect(mark('needs')).toBe('yes')
+  // an <error> in the test itself (the function is not there at the base) is a failure
+  expect(mark('attr')).toBe('yes')
+})
+
+it('{{files}} and {{out}} are put in as they are: $ patterns in a name stay', async () => {
+  const { base, deps, change, cmds } = await verifyFixture()
+  const head = await change({
+    'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n',
+    "a$'b$&c$$.test.ts": '',
+    'report-file': "a$'b$&c$$.test.ts",
+  })
+  await verifyCommit(deps, base, head)
+  expect(cmds.at(-1)).toContain(`${shellQuote("a$'b$&c$$.test.ts")}`)
+})
+
+it('an id naming a path exactly goes into the base tree unless it is implementation with in-source tests', () => {
+  // by default (is the test's file changed?) an exact path is that file, whatever its name
+  expect(changedFor('src/a.ts', ['src/a.ts'])).toEqual(['src/a.ts'])
+  // for the base tree: `src/a.ts` had tests at the base, so it is in-source tests, i.e. implementation
+  const atBase = new Set(['src/a.ts', 'src/b.test.ts'])
+  const exact = testFileAtBase(atBase)
+  expect(changedFor('src/a.ts', ['src/a.ts'], {}, exact)).toEqual([])
+  // a test file by name stays one, tests at the base or not
+  expect(changedFor('src/b.test.ts', ['src/b.test.ts'], {}, exact)).toEqual(['src/b.test.ts'])
+  // names TEST_FILE does not know, new with the change: test files
+  for (const f of ['src/a_test.ts', 'src/a.tests.ts', 'e2e/login.e2e.ts'])
+    expect(changedFor(f, [f], {}, exact)).toEqual([f])
+  // ids relative to the suite's directory
+  const scope = { dir: 'web' }
+  const inDir = testFileAtBase(new Set(['a.ts']), scope)
+  expect(changedFor('a.ts', ['web/a.ts'], scope, inDir)).toEqual([])
+  expect(changedFor('a_test.ts', ['web/a_test.ts'], scope, inDir)).toEqual(['web/a_test.ts'])
+})
+
+it('an original in-source test whose file the change edited has fileChanged', () => {
+  const v = judge([c('src/a.ts > adds', true)], base([], ['src/a.ts > adds']), {
+    changed: ['src/a.ts'],
+  })
+  expect(v.tests[0]).toMatchObject({ origin: 'original', fileChanged: true })
+})
+
+it('the base tree takes an added test file of an unusual name, but no new file with in-source tests', async () => {
+  const { base, deps, change, files, runs } = await verifyFixture()
+  // `x.test.ts` drives the fake runner; the report names the file the tests are in
+  await verifyCommit(
+    deps,
+    base,
+    await change({
+      'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n',
+      'login.e2e.ts': 'tests',
+      'report-file': 'login.e2e.ts',
+    }),
+  )
+  // base suite, the change, then the base tree with the e2e file put in and run
+  expect(runs).toHaveLength(3)
+  expect(files.at(-1)).toEqual(["'login.e2e.ts'"])
+  const inSource = await verifyCommit(
+    deps,
+    base,
+    await change({
+      'calc.ts': 'export const f = 1\nif (import.meta.vitest) { it("more") }\n',
+      'report-file': 'calc.ts',
+    }),
+  )
+  // the baseline is cached: only the change ran; the implementation is not put in the base tree,
+  // so nothing runs there
+  expect(runs).toHaveLength(4)
+  expect(inSource.tests.find((t) => t.id === 'calc.ts > more')?.failsWithoutChange).toBe(
+    'could_not_run',
+  )
 })

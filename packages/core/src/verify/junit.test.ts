@@ -9,7 +9,7 @@ it('reads a pytest report: passed, failed with its message, error; skipped tests
 &gt;   assert 1 == 2
 E   assert 1 == 2</failure></testcase>
 <testcase classname="tests.test_signer.TestTimed" name="test_later" time="0.1"><skipped type="pytest.skip" message="later">x</skipped></testcase>
-<testcase classname="tests.test_io" name="test_open"><error message="fixture 'tmp' not found"/></testcase>
+<testcase classname="tests.test_io" name="test_open"><error message="failed on setup with &quot;fixture 'tmp' not found&quot;"/></testcase>
 <testcase classname="tests.test_io" name="test_close" time="0.0"></testcase>
 </testsuite></testsuites>`
   expect(parseJUnitXml(xml)).toEqual([
@@ -19,7 +19,12 @@ E   assert 1 == 2</failure></testcase>
       passed: false,
       message: 'assert 1 == 2\ndef test_bad():\n>   assert 1 == 2\nE   assert 1 == 2',
     },
-    { id: 'tests.test_io > test_open', passed: false, message: "fixture 'tmp' not found" },
+    {
+      id: 'tests.test_io > test_open',
+      passed: false,
+      errored: true,
+      message: `failed on setup with "fixture 'tmp' not found"`,
+    },
     { id: 'tests.test_io > test_close', passed: true },
   ])
 })
@@ -32,4 +37,27 @@ it('names a case by its suite when it has no classname; refuses what is not a re
   ])
   expect(() => parseJUnitXml('{"testResults":[]}')).toThrow('not a JUnit XML report')
   expect(parseJUnitXml('<testsuites></testsuites>')).toEqual([])
+})
+
+it('an <error> is errored only outside the call: setup, teardown, collection; else a failure', () => {
+  const xml = `<testsuite name="s">
+<testcase classname="t" name="attr"><error type="AttributeError" message="module 'm' has no attribute 'f'">tb</error></testcase>
+<testcase classname="t" name="down"><error message="failed on teardown with &quot;boom&quot;"/></testcase>
+<testcase classname="t" name="old"><error message="test setup failure"/></testcase>
+<testcase classname="" name="tests.test_x"><error message="collection failure">ImportError</error></testcase>
+<testcase classname="t" name="both"><error message="failed on teardown with &quot;x&quot;"/><failure message="assert 1 == 2"/></testcase>
+</testsuite>`
+  const cases = parseJUnitXml(xml)
+  const of = (id: string) => cases.find((c) => c.id === id)
+  // xmlrunner, surefire: an exception in the test is a failure like any other
+  expect(of('t > attr')).toEqual({
+    id: 't > attr',
+    passed: false,
+    message: "module 'm' has no attribute 'f'\ntb",
+  })
+  expect(of('t > down')?.errored).toBe(true)
+  expect(of('t > old')?.errored).toBe(true)
+  expect(of('s > tests.test_x')?.errored).toBe(true)
+  // a failing call next to a teardown error: the failure decides, whatever comes first
+  expect(of('t > both')).toEqual({ id: 't > both', passed: false, message: 'assert 1 == 2' })
 })
