@@ -1,12 +1,11 @@
 import { mkdir, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stringify } from 'yaml'
-import { runAccounted } from '../agents/accounted.js'
-import { adapterFor } from '../agents/index.js'
+import { launchAgent } from '../agents/launch.js'
 import type { Config } from '../config/config.js'
 import type { RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
-import { type ModelGateway, modelAccess } from '../sandbox/gateway.js'
+import type { ModelGateway } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { sha256 } from '../util/hash.js'
@@ -59,26 +58,20 @@ export async function generateSkill(
   try {
     const nm = await ensureDeps(sandbox, spec.profile, ws, spec.repo, log)
     log(`generating ${spec.name} v${version} at ${spec.commit.slice(0, 7)} (${spec.config.model})`)
-    const access = await modelAccess(deps.env, deps.gateway, {
-      label: `skill ${spec.name} v${version}`,
-      config: spec.config,
+    const { agent: res } = await launchAgent({
+      sandbox,
+      env: deps.env,
+      gateway: deps.gateway,
       prices: deps.prices,
+      label: `skill ${spec.name} v${version}`,
+      dir: runDir,
+      image: spec.profile.image,
+      workspace: ws,
+      promptFile,
+      volumes: nm.volumes,
+      tmpfs: nm.scratch,
+      config: spec.config,
     })
-    const { agent: res } = await runAccounted(access, () =>
-      adapterFor(spec.config.harness).run({
-        sandbox,
-        image: spec.profile.image,
-        workspace: ws,
-        promptFile,
-        volumes: nm.volumes,
-        tmpfs: nm.scratch,
-        config: spec.config,
-        env: access.env,
-        network: access.network,
-        offline: access.offline,
-      }),
-    )
-    await writeFile(join(runDir, 'transcript.jsonl'), res.transcript)
     const body = res.finalText?.trim()
     if (res.exit !== 'ok' || !body) throw new Error(`generation failed: exit ${res.exit}`)
     const tokens = estimateTokens(body)

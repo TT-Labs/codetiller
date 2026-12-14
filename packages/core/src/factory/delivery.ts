@@ -1,17 +1,11 @@
-import { randomUUID } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { runAccounted } from '../agents/accounted.js'
-import type { AgentResult } from '../agents/agent.js'
-import { adapterFor } from '../agents/index.js'
 import { configHash } from '../config/config.js'
-import { type GatewayUsage, modelAccess } from '../sandbox/gateway.js'
+import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
-import { costOf, type FactoryBase, PREFLIGHT_RUN } from './base.js'
+import { type FactoryBase, PREFLIGHT_RUN } from './base.js'
 import type { FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
-import { writeManifest } from './manifest.js'
 import { issueText, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
@@ -233,9 +227,8 @@ export class Delivery {
      */
     opts: { messages?: boolean; model?: string } = {},
   ) {
-    const env = this.deps.env
-    if (!env) throw new Error('no model credentials (ANTHROPIC_API_KEY)')
-    const { sandbox, items } = this.deps
+    this.base.modelEnv()
+    const { items } = this.deps
     const profile = await this.base.profile(item)
     const config = await this.base.configFor(item)
     const read = {
@@ -256,55 +249,29 @@ export class Delivery {
     const text = (await this.base.prompt('review.md'))
       .replace('{{issue}}', () => issue)
       .replace('{{diff}}', () => diffForPrompt(diff))
-    const runId = `${item.id}-review-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`
+    const runId = runIdFor(`${item.id}-review`)
     const dir = await items.store.runDir(runId)
-    const promptFile = join(dir, 'prompt.md')
-    await writeFile(promptFile, text)
     await writeFile(join(dir, 'diff.patch'), diff)
-    const access = await modelAccess(env, this.deps.gateway, {
-      label: `${item.id} review`,
-      config: read,
-      prices: this.deps.prices,
-    })
     const tree = await repo.exportTree(head)
-    const manifest = await this.base.manifest(item, read, [], {
+    const { agent, record } = await this.base.launch(item, {
       id: runId,
+      dir,
       kind: 'review',
       seq: null,
       head,
+      label: `${item.id} review`,
+      config: read,
       configId: configHash(read, text, ''),
+      skills: [],
       image: profile.image,
-      access,
+      workspace: tree,
       template: 'review.md',
       prompt: text,
       context: '',
       resumed: null,
       messages: [],
+      cleanup: () => rm(tree, { recursive: true, force: true }),
     })
-    await writeManifest(dir, manifest)
-    const transcript = createWriteStream(join(dir, 'transcript.jsonl'))
-    let agent: AgentResult
-    let usage: GatewayUsage | undefined
-    try {
-      ;({ agent, usage } = await runAccounted(access, () =>
-        adapterFor(config.harness).run({
-          sandbox,
-          image: profile.image,
-          workspace: tree,
-          promptFile,
-          readOnly: true,
-          config: read,
-          env: access.env,
-          network: access.network,
-          offline: access.offline,
-          onStdout: (c) => transcript.write(c),
-        }),
-      ))
-    } finally {
-      await new Promise((r) => transcript.end(r))
-      await rm(tree, { recursive: true, force: true })
-    }
-    if (agent.stderr) await writeFile(join(dir, 'agent.stderr.log'), agent.stderr)
     let report: ReviewReport | null = null
     let verdict: ReviewVerdict
     let word: string
@@ -317,18 +284,7 @@ export class Delivery {
       verdict = 'error'
       word = `second reader failed: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`
     }
-    await writeManifest(dir, {
-      ...manifest,
-      result: {
-        exit: agent.exit,
-        signal: null,
-        ...costOf(agent, usage),
-        turns: agent.turns ?? null,
-        duration_s: agent.duration_s,
-        commit: null,
-        verification: null,
-      },
-    })
+    await record({ signal: null, commit: null, verification: null })
     return {
       text: word,
       report,

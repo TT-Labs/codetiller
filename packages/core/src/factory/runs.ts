@@ -1,25 +1,20 @@
-import { randomUUID } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { runAccounted } from '../agents/accounted.js'
-import type { AgentResult } from '../agents/agent.js'
-import { adapterFor } from '../agents/index.js'
 import { type Config, configHash } from '../config/config.js'
 import { renderContext } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
 import { REPO_SKILLS_DIR, resolveSkills } from '../context/resolve.js'
 import { contextFileFor } from '../context/skills.js'
 import { ensureDeps } from '../sandbox/deps.js'
-import { type GatewayUsage, modelAccess } from '../sandbox/gateway.js'
+import type { GatewayUsage } from '../sandbox/gateway.js'
 import { missingCommands } from '../transcript/missing.js'
+import { runIdFor } from '../util/ids.js'
 import { diffStats, git } from '../workspace/git.js'
-import { costOf, type FactoryBase, NO_PREFLIGHT, PREFLIGHT_RUN } from './base.js'
+import { type FactoryBase, NO_PREFLIGHT, PREFLIGHT_RUN } from './base.js'
 import type { Delivery } from './delivery.js'
 import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
 import type { Preflight, WorkItems } from './items.js'
-import { writeManifest } from './manifest.js'
 import { checks, issueText } from './messages.js'
 import { parseSignal, type WorkItem } from './model.js'
 import {
@@ -148,9 +143,8 @@ export class Runs {
    * through, the first such task was a 32-file change the limits exist to catch.
    */
   private async preflight(queued: WorkItem, defaults: PreflightLimits): Promise<boolean> {
-    const env = this.deps.env
-    if (!env) throw new Error('no model credentials (ANTHROPIC_API_KEY)')
-    const { sandbox, items } = this.deps
+    this.base.modelEnv()
+    const { items } = this.deps
     const profile = await this.base.profile(queued)
     const config = await this.base.configFor(queued)
     const { ws, repo, item } = await this.workspace(queued)
@@ -177,57 +171,31 @@ export class Runs {
       .replaceAll('{{max_files}}', String(tolerated(limits).files))
       .replaceAll('{{max_concepts}}', String(tolerated(limits).concepts))
       .replace('{{issue}}', () => issue)
-    const runId = `${item.id}-preflight-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`
+    const runId = runIdFor(`${item.id}-preflight`)
     const dir = await items.store.runDir(runId)
-    const promptFile = join(dir, 'prompt.md')
-    await writeFile(promptFile, prompt)
     this.base.log(`${item.id}: preflight (${config.harness} ${config.model})`)
 
     const assess = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
-    const access = await modelAccess(env, this.deps.gateway, {
-      label: `${item.id} preflight`,
-      config: assess,
-      prices: this.deps.prices,
-    })
     const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
-    const manifest = await this.base.manifest(item, assess, skills, {
+    const { agent, usage, record } = await this.base.launch(item, {
       id: runId,
+      dir,
       kind: 'preflight',
       seq: null,
       head: await repo.head(),
+      label: `${item.id} preflight`,
+      config: assess,
       configId: configHash(assess, prompt, skills.length ? renderContext(undefined, skills) : ''),
+      skills,
       image: profile.image,
-      access,
+      workspace: ws,
       template: 'preflight.md',
       prompt,
       context: overlay.rendered,
       resumed: null,
       messages: messages.map((m) => m.id),
+      cleanup: overlay.restore,
     })
-    await writeManifest(dir, manifest)
-    const transcript = createWriteStream(join(dir, 'transcript.jsonl'))
-    let agent: AgentResult
-    let usage: GatewayUsage | undefined
-    try {
-      ;({ agent, usage } = await runAccounted(access, () =>
-        adapterFor(config.harness).run({
-          sandbox,
-          image: profile.image,
-          workspace: ws,
-          promptFile,
-          readOnly: true,
-          config: assess,
-          env: access.env,
-          network: access.network,
-          offline: access.offline,
-          onStdout: (c) => transcript.write(c),
-        }),
-      ))
-    } finally {
-      await new Promise((r) => transcript.end(r))
-      await overlay.restore()
-    }
-    if (agent.stderr) await writeFile(join(dir, 'agent.stderr.log'), agent.stderr)
     this.noteGateway(item.id, runId, usage)
     const spent = {
       run_id: runId,
@@ -250,25 +218,13 @@ export class Runs {
     }
     items.setPreflight(item.id, { verdict, report, limits, ...spent })
     items.event(item.id, 'factory', 'preflight', text, runId)
-    await writeManifest(dir, {
-      ...manifest,
-      result: {
-        exit: agent.exit,
-        signal: null,
-        ...costOf(agent, usage),
-        turns: agent.turns ?? null,
-        duration_s: agent.duration_s,
-        commit: null,
-        verification: null,
-      },
-    })
+    await record({ signal: null, commit: null, verification: null })
     this.base.log(`${item.id}: preflight ${verdict}`)
     return verdict === 'pass'
   }
 
   private async runAgent(queued: WorkItem) {
-    const env = this.deps.env
-    if (!env) throw new Error('no model credentials (ANTHROPIC_API_KEY)')
+    this.base.modelEnv()
     const { sandbox, items } = this.deps
     const store = items.store
     const profile = await this.base.profile(queued)
@@ -318,10 +274,8 @@ export class Runs {
     const configId = configHash(config, implement, context)
     store.upsertConfig(configId, config, implement)
 
-    const runId = `${item.id}-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`
+    const runId = runIdFor(item.id)
     const dir = await store.runDir(runId)
-    const promptFile = join(dir, 'prompt.md')
-    await writeFile(promptFile, prompt)
     if (rendered) await writeFile(join(dir, 'context.md'), rendered)
     const run = items.startRun({
       id: runId,
@@ -335,54 +289,30 @@ export class Runs {
     )
 
     const before = await repo.head()
-    const access = await modelAccess(env, this.deps.gateway, {
-      label: `${item.id} run ${run.seq}`,
-      config,
-      prices: this.deps.prices,
-    })
-    const manifest = await this.base.manifest(item, config, skills, {
+    // a PR that exists before the run hears about its outcome; the run that opens it does not
+    const openPr = items.pr(item.id)
+    const { agent, usage, record } = await this.base.launch(item, {
       id: runId,
+      dir,
       kind: 'run',
       seq: run.seq,
       head: before,
+      label: `${item.id} run ${run.seq}`,
+      config,
       configId,
+      skills,
       image: profile.image,
-      access,
+      workspace: ws,
       template: resume ? 'continue.md' : 'implement.md',
       prompt,
       context: rendered,
       resumed: resume ?? null,
       messages: pending.map((m) => m.id),
+      volumes: nm.volumes,
+      tmpfs: nm.scratch,
+      stateDir,
+      cleanup: overlay.restore,
     })
-    await writeManifest(dir, manifest)
-    // a PR that exists before the run hears about its outcome; the run that opens it does not
-    const openPr = items.pr(item.id)
-    const transcript = createWriteStream(join(dir, 'transcript.jsonl'))
-    let agent: AgentResult
-    let usage: GatewayUsage | undefined
-    try {
-      ;({ agent, usage } = await runAccounted(access, () =>
-        adapterFor(config.harness).run({
-          sandbox,
-          image: profile.image,
-          workspace: ws,
-          promptFile,
-          volumes: nm.volumes,
-          tmpfs: nm.scratch,
-          config,
-          env: access.env,
-          network: access.network,
-          offline: access.offline,
-          stateDir,
-          resumeSession: resume,
-          onStdout: (c) => transcript.write(c),
-        }),
-      ))
-    } finally {
-      await new Promise((r) => transcript.end(r))
-      await overlay.restore()
-    }
-    if (agent.stderr) await writeFile(join(dir, 'agent.stderr.log'), agent.stderr)
     this.noteGateway(item.id, runId, usage)
     // a tool the image lacks costs the agent turns: surface it as a sandbox defect
     const missing = missingCommands(agent.transcript)
@@ -461,19 +391,12 @@ export class Runs {
         ...(d.pushed || d.requeued ? [] : ['Comment `/tiller <instructions>` to continue.']),
       ].join('\n\n')
     }
-    await writeManifest(dir, {
-      ...manifest,
-      result: {
-        exit: agent.exit,
-        signal,
-        ...costOf(agent, usage),
-        turns: agent.turns ?? null,
-        duration_s: agent.duration_s,
-        commit: after ?? null,
-        verification:
-          items.events(item.id).findLast((e) => e.kind === 'verification' && e.run_id === runId)
-            ?.text ?? null,
-      },
+    await record({
+      signal,
+      commit: after ?? null,
+      verification:
+        items.events(item.id).findLast((e) => e.kind === 'verification' && e.run_id === runId)
+          ?.text ?? null,
     })
     if (openPr)
       await this.delivery.reply(item, openPr.number, `${reply}\n\n— codetiller · ${item.id}`, runId)

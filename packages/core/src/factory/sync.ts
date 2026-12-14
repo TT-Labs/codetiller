@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
 import { exists, type FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
@@ -354,10 +354,7 @@ export class Sync {
 
   /** A clean merge of the default branch: verify the result, push it, tell the PR. No agent run. */
   private async publishUpdate(item: WorkItem, base: string) {
-    const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
-    const dir = await this.items.store.runDir(
-      `${item.id}-update-${stamp}-${randomUUID().slice(0, 6)}`,
-    )
+    const dir = await this.items.store.runDir(runIdFor(`${item.id}-update`))
     const what = `update to ${base.slice(0, 8)}`
     const d = await this.delivery.deliver(item, { label: what, dir }, '', (m) =>
       this.base.log(`${item.id}: ${m}`),
@@ -438,8 +435,7 @@ export class Sync {
     }
     this.base.active.add(id)
     const done = (async () => {
-      const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
-      const dir = await this.items.store.runDir(`${id}-verify-${stamp}-${randomUUID().slice(0, 6)}`)
+      const dir = await this.items.store.runDir(runIdFor(`${id}-verify`))
       const d = await this.delivery.deliver(item, { label: 'verified branch', dir }, '', (m) =>
         this.base.log(`${id}: ${m}`),
       )
