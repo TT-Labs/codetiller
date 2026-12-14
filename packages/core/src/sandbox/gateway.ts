@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import type { AgentResult } from '../agents/agent.js'
 import type { Config } from '../config/config.js'
+import { DEFAULT_IMAGE } from '../factory/detect.js'
 import { sha256 } from '../util/hash.js'
 import { type ModelPrice, PRICES, type Prices, priceFor } from './prices.js'
 
@@ -85,7 +86,7 @@ export interface DockerGatewayOptions {
   key: string
   /** host path of `images/gateway/gateway.mjs` */
   script: string
-  /** any image with node; the gateway has no dependencies */
+  /** any image with node; the gateway has no dependencies. Default: the sandbox image of this factory, which `tiller setup` put on the host */
   image?: string
   name?: string
   network?: string
@@ -236,7 +237,7 @@ export class DockerGateway implements ModelGateway {
   constructor(private readonly opts: DockerGatewayOptions) {
     this.name = opts.name ?? 'tiller-gateway'
     this.network = opts.network ?? AGENTS_NETWORK
-    this.image = opts.image ?? 'codetiller/base:dev'
+    this.image = opts.image ?? DEFAULT_IMAGE
   }
 
   private docker(args: string[], env?: Record<string, string>) {

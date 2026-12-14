@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
+import { DEFAULT_IMAGE } from '../factory/detect.js'
 import { sha256 } from '../util/hash.js'
 
 const exec = promisify(execFile)
@@ -28,7 +29,7 @@ export interface DockerRegistryProxyOptions {
   script: string
   /** name → upstream URL, served at `/<name>/`; default: npm, the Go module proxy and PyPI */
   registries?: Record<string, string>
-  /** any image with node; the proxy has no dependencies */
+  /** any image with node; the proxy has no dependencies. Default: the sandbox image of this factory, which `tiller setup` put on the host */
   image?: string
   name?: string
   network?: string
@@ -95,7 +96,7 @@ export class DockerRegistryProxy implements RegistryProxy {
   constructor(private readonly opts: DockerRegistryProxyOptions) {
     this.name = opts.name ?? 'tiller-registry'
     this.network = opts.network ?? INSTALL_NETWORK
-    this.image = opts.image ?? 'codetiller/base:dev'
+    this.image = opts.image ?? DEFAULT_IMAGE
   }
 
   private docker(args: string[], env?: Record<string, string>) {
