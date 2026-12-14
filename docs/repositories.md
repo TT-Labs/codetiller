@@ -98,7 +98,7 @@ preflight:
 | `toolchains[].test` | The test command. `{{out}}` is the path the report must be written to; `{{files}}` is replaced by test files when only some are run. |
 | `toolchains[].cache` | A volume for the package manager's cache, so a reinstall downloads little. |
 | `parser` | The format of the report: `vitest-json`, `jest-json`, `go-test-json` or `junit-xml`. |
-| `suites` | Further test commands, each with its own `parser`, and its own install when it has a `lockfile` and a `setup`. |
+| `suites` | Further test commands, each with its own `parser`, and its own install when it has a `lockfile` and a `setup`. A suite cannot be named `main`: that is the toolchain's own test command. |
 | `checks` | Commands that must exit 0 for a change to pass verification, beyond the tests: a type check, a linter, a build. |
 | `sensitive_paths` | Regular expressions over changed paths: files of this repository that decide how a change is checked, on top of the built-in list. A change to one is flagged for review. |
 

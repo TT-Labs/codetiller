@@ -57,7 +57,13 @@ export const RepoProfileSchema = z.object({
   lint: z.string().optional(),
   parser: ParserSchema,
   /** run in addition to the toolchain's test command when the factory verifies a commit */
-  suites: z.array(SuiteSchema).default([]),
+  suites: z
+    .array(SuiteSchema)
+    .default([])
+    // `main` is what verification calls the toolchain's own test command
+    .refine((all) => !all.some((x) => x.name === 'main'), {
+      message: "a suite cannot be named 'main': that is the toolchain's own test command",
+    }),
   /**
    * Commands that must exit 0 for a change to pass verification, beyond the tests: a type check,
    * a linter, a build. What the repository's CI would otherwise be the first to say. One that
