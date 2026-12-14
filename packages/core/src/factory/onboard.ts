@@ -18,9 +18,11 @@ export function repoSandbox(file: string | undefined): RepoProfile | undefined {
     throw new Error(`${REPO_FACTORY_FILE}: ${(e as Error).message.slice(0, 300)}`)
   }
   if (raw === undefined || raw === null) return undefined
-  // no `image:` = the sandbox image of this factory, whatever release it is
+  // no `image:` (or an empty one) = the sandbox image of this factory, whatever release it is
   const withImage =
-    typeof raw === 'object' && !Array.isArray(raw) && !('image' in raw)
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    ((raw as { image?: unknown }).image ?? null) === null
       ? { ...raw, image: DEFAULT_IMAGE }
       : raw
   const parsed = RepoProfileSchema.safeParse(withImage)
@@ -31,7 +33,8 @@ export function repoSandbox(file: string | undefined): RepoProfile | undefined {
         .join('; ')
         .slice(0, 400)}`,
     )
-  return parsed.data
+  // a factory image named by an earlier proposal is the image of this release; any other stays
+  return { ...parsed.data, image: currentImage(parsed.data.image) }
 }
 
 /** where the profile a task runs with came from */

@@ -28,3 +28,18 @@ it("keeps an image of the repository's own", () => {
 it('runs a repository without image in the factory sandbox image', () => {
   expect(repoSandbox(JSON.stringify({ sandbox }))?.image).toBe(DEFAULT_IMAGE)
 })
+
+it('treats an empty image like a missing one', () => {
+  expect(
+    repoSandbox(
+      'sandbox:\n  image:\n  parser: vitest-json\n  toolchains:\n    - lockfile: pnpm-lock.yaml\n      setup: pnpm install\n      test: pnpm test\n',
+    )?.image,
+  ).toBe(DEFAULT_IMAGE)
+})
+
+it('runs a committed factory image of an earlier release in the image of this one', () => {
+  for (const image of [LOCAL_IMAGE, 'ghcr.io/tt-labs/codetiller-base:0.1.2'])
+    expect(repoSandbox(JSON.stringify({ sandbox: { ...sandbox, image } }))?.image).toBe(
+      DEFAULT_IMAGE,
+    )
+})
