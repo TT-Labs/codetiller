@@ -212,7 +212,7 @@ export function stringList(v: unknown, what: string): string[] {
 function attemptsMax(raw: unknown): number {
   if (raw === undefined) return 1
   if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 10)
-    throw new Error('tiller.yaml factory.attempts.max: a whole number from 1 to 10')
+    throw new UserError('tiller.yaml factory.attempts.max: a whole number from 1 to 10')
   return raw
 }
 
