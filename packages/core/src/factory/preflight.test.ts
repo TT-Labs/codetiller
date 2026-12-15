@@ -158,3 +158,18 @@ it('says where non-default limits came from', () => {
     renderPreflight(r, 'unclear', { ...limits, source: 'default' }).split('\n')[0],
   ).not.toContain('limits set')
 })
+
+it('warns up front when the change is expected to touch GitHub workflows', () => {
+  const touches = renderPreflight(
+    report({ files: ['src/a.ts', '.github/workflows/release.yml — add the k8s job'] }),
+    'pass',
+    limits,
+  )
+  expect(touches).toContain('Workflows: the change is expected to touch .github/workflows/')
+  expect(touches).toContain('.github/workflows/release.yml — add the k8s job')
+  expect(touches).toContain('Workflows permission')
+  expect(touches).toContain('tiller task diff')
+  expect(
+    renderPreflight(report({ files: ['.github/dependabot.yml'] }), 'pass', limits),
+  ).not.toContain('Workflows:')
+})

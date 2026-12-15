@@ -160,6 +160,14 @@ export function register(program: Command) {
       })
     })
   task
+    .command('diff <id>')
+    .description('the patch of the task branch against its base (git apply)')
+    .action((id: string) => {
+      return withFactory(async (factory) => {
+        process.stdout.write(await factory.diff(id))
+      })
+    })
+  task
     .command('enqueue <id> [message...]')
     .description('queue a run; the message (answer / feedback) goes to the agent')
     .option('--no-preflight', 'start the first run without the read-only assessment')

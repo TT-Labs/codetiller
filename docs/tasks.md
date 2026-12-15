@@ -108,6 +108,7 @@ Every run is bounded by the limits of its agent config: turns, time and budget. 
 ```bash
 tiller task list
 tiller task show T-1               # timeline: human messages, agent questions and summaries, runs
+tiller task diff T-1               # the change against its base, as a patch
 tiller task manifest <runId>       # what a run was made of
 tiller task manifest <runId> --check
 ```
