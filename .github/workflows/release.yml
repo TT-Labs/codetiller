@@ -1,7 +1,7 @@
 name: Release
 
 # A tag vX.Y.Z publishes the two images (linux/amd64 and linux/arm64) as X.Y.Z, X.Y and latest,
-# and a GitHub release with the install script. Started by hand it only builds: nothing is pushed.
+# and a GitHub release with the install script, the compose file and the Kubernetes manifests. Started by hand it only builds: nothing is pushed.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -76,7 +76,15 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           sed -i "s/^version=.*/version=\${TILLER_VERSION:-$version}/" deploy/install.sh
           grep -q "^version=\${TILLER_VERSION:-$version}$" deploy/install.sh
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes deploy/install.sh deploy/compose.yaml
+      # the manifests of a release run that release's image
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          sed -i "s/^\( *\)newTag: .*/\1newTag: \"$version\"/" deploy/kubernetes/kustomization.yaml
+          test "$(grep -c '^ *newTag: ' deploy/kubernetes/kustomization.yaml)" = 1
+          grep -q "^ *newTag: \"$version\"$" deploy/kubernetes/kustomization.yaml
+          tar -czf kubernetes.tar.gz -C deploy kubernetes
+          tar -xzOf kubernetes.tar.gz kubernetes/kustomization.yaml | grep -q "^ *newTag: \"$version\"$"
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes deploy/install.sh deploy/compose.yaml kubernetes.tar.gz
         env:
           GH_TOKEN: ${{ github.token }}
 
