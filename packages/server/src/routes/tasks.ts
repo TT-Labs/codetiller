@@ -174,6 +174,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           preflightLimits: factory().preflightLimits ?? null,
           /** a part of a split: its place in the series and the part it waits for; null = not a part */
           order: factory().orderOf(id),
+          attempts: factory().attemptsOf(id),
           /** run to try the factory itself: left out of the metrics */
           experiment: factory().items.experiments().has(id),
           /** the model of the next run, where it comes from, and what a human may choose */
@@ -246,6 +247,30 @@ export const taskRoutes = (ctx: ServerContext) => {
         try {
           const created = await factory().split(c.req.param('id'))
           return c.json({ ok: true as const, created: created.map((i) => i.id) })
+        } catch (e) {
+          return failed(c, e)
+        }
+      })
+      .post('/:id/attempts', async (c) => {
+        try {
+          const body = (await c.req.json().catch(() => ({}))) as {
+            models?: unknown
+            count?: unknown
+          }
+          const models = Array.isArray(body.models)
+            ? body.models.filter((m): m is string => typeof m === 'string')
+            : undefined
+          const count = typeof body.count === 'number' ? body.count : undefined
+          const group = await factory().attempts(c.req.param('id'), { models, count })
+          return c.json({ ok: true as const, attempts: group.map((i) => i.id) })
+        } catch (e) {
+          return failed(c, e)
+        }
+      })
+      .post('/:id/pick', async (c) => {
+        try {
+          const t = await factory().pick(c.req.param('id'))
+          return c.json({ ok: true as const, picked: t.id })
         } catch (e) {
           return failed(c, e)
         }

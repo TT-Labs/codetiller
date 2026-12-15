@@ -74,6 +74,8 @@ export interface Forge {
   /** conversation and inline comments of a PR, oldest first within each kind */
   comments(repo: string, number: number): Promise<PrComment[]>
   comment(repo: string, number: number, body: string): Promise<void>
+  /** close a pull request without merging it */
+  close?(repo: string, number: number): Promise<void>
   /** show the author their comment was picked up */
   acknowledge(repo: string, comment: PrComment): Promise<void>
   /** the repository's CI on a commit; absent = this forge cannot say */
@@ -302,6 +304,10 @@ export class GitHubForge implements Forge {
 
   async comment(repo: string, number: number, body: string) {
     await this.api.call('POST', `/repos/${repo}/issues/${number}/comments`, { body })
+  }
+
+  async close(repo: string, number: number) {
+    await this.api.call('PATCH', `/repos/${repo}/pulls/${number}`, { state: 'closed' })
   }
 
   async acknowledge(repo: string, comment: PrComment) {

@@ -188,6 +188,14 @@ CREATE TABLE IF NOT EXISTS work_order (
   total INTEGER NOT NULL
 );
 
+-- Attempts: tasks that try the same work side by side, a human picks one. `group_id` = the task
+-- they were made from (itself position 1); `position` in the group.
+CREATE TABLE IF NOT EXISTS work_attempts (
+  item_id TEXT PRIMARY KEY REFERENCES work_items(id),
+  group_id TEXT NOT NULL REFERENCES work_items(id),
+  position INTEGER NOT NULL
+);
+
 -- Tasks run to try the factory itself, not to deliver work: left out of the metrics.
 CREATE TABLE IF NOT EXISTS work_experiments (
   item_id TEXT PRIMARY KEY REFERENCES work_items(id),

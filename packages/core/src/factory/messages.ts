@@ -57,14 +57,39 @@ export function checks(d: { note: string; reading?: string }): string {
   ].join('\n\n')
 }
 
-export function prBody(item: WorkItem, summary: string, v: Verification, reading?: string): string {
+export function prBody(
+  item: WorkItem,
+  summary: string,
+  v: Verification,
+  reading?: string,
+  attempt?: string,
+): string {
   return [
+    ...(attempt ? [attempt] : []),
     forgeSafe(summary) || '(agent gave no summary)',
     checks({ note: verificationSummary(v), reading }),
     // what the verdict is worth: the suite ran the agent's own code and tests
     "Verification ran the repository's tests on this change in a sandbox, against the tests that passed before it. It says the tests still run and pass, not that the change is right: the diff is what you review.",
     `Opened by codetiller for ${item.id}; merge is a human decision.${issueRef(item)}`,
   ].join('\n\n')
+}
+
+/**
+ * For a pull request of one of several attempts: which one it is, on which model, and the others,
+ * so whoever reviews compares them and picks one.
+ */
+export function attemptNote(
+  id: string,
+  group: { id: string; position: number; model: string | null; pr: number | null }[],
+): string | undefined {
+  if (group.length < 2) return undefined
+  const me = group.find((a) => a.id === id)
+  if (!me) return undefined
+  const model = (m: string | null) => m ?? 'the default model'
+  const others = group
+    .filter((a) => a.id !== id)
+    .map((a) => `${a.id} on ${model(a.model)}${a.pr ? ` (#${a.pr})` : ''}`)
+  return `> [!NOTE]\n> Attempt ${me.position} of ${group.length}, on ${model(me.model)}. The others: ${others.join(', ')}. Compare them and pick one with \`tiller task pick <id>\`; merge only that one.`
 }
 
 /** `Closes #N` for an issue of the same repo (GitHub links and closes it on merge), else a link. */

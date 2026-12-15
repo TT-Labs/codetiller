@@ -153,6 +153,8 @@ Options of `tiller task review`:
 | `tiller task model <model>` | Sets the default. `none`: each task's config decides. |
 | `tiller task model <id> <model>` | Sets the model of one task, from its next run. `default`: no own choice. |
 | `tiller task experiment <ids...>` | Marks tasks as experiments, left out of the metrics. `--off` unmarks them. |
+| `tiller task attempts <id>` | Tries a task that has not run more than once, side by side: `--models a,b` (one per model) or `--count N`. Needs `factory.attempts.max` above 1. See [Attempts](tasks.md#attempts-try-a-task-more-than-once). |
+| `tiller task pick <id>` | This attempt is the one: the other attempts are cancelled and their pull requests closed. |
 
 ## Evals
 
