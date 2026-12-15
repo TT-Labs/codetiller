@@ -51,6 +51,7 @@ export {
   taskNoise,
 } from './evals/report/noise.js'
 export { runTask } from './evals/run.js'
+export { maxConcurrentSetting } from './factory/deps.js'
 export { Factory } from './factory/factory.js'
 export { GitHubForge } from './factory/forge.js'
 export { GitHubAppAuth, type GitHubAuth, tokenAuth } from './factory/github-auth.js'

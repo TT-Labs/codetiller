@@ -21,6 +21,7 @@ tiller doctor
 | `workspaces` | A real sandbox is started on a scratch directory: it sees the file the factory wrote, can write its own, and the factory can read and remove what it wrote. |
 | `database` | The schema version the database is at. |
 | `disk` | Free space in the working directory. A warning under 10 GB. |
+| `concurrency` | How many tasks run at once: [`factory.max_concurrent`](configuration.md#factorymax_concurrent). |
 | `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
 | `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. A warning without either: no private repositories, no pushes, no pull requests, no issue intake. A failure when the app's key cannot be read. |
 | `repo <owner/name>` | For each onboarded repository: the credential reaches it (for an app: the app is installed there), it may push, and its CI is readable. |
@@ -109,7 +110,7 @@ On a Docker host, `tiller gateway stop` removes the model gateway and registry p
 
 ## One worker at a time
 
-Runs are executed by one worker process: `tiller ui`, `tiller daemon` (the worker, issue intake and pull request sync without the UI) or `tiller task run` (the queue, in the foreground, until it is empty). Do not start two of them on one working directory.
+Runs are executed by one worker process: `tiller ui`, `tiller daemon` (the worker, issue intake and pull request sync without the UI) or `tiller task run` (the queue, in the foreground, until it is empty). Do not start two of them on one working directory. The worker runs at most [`factory.max_concurrent`](configuration.md#factorymax_concurrent) tasks at once, 2 by default; the others wait in the queue.
 
 ## What to back up
 

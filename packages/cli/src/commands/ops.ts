@@ -194,6 +194,8 @@ export function register(program: Command) {
 
   /** The checks of `tiller doctor` on this working dir; opens the database (and so migrates it). */
   async function checkInstallation() {
+    // a broken tiller.yaml stops here, before the database is opened
+    const config = loadFactoryConfig()
     const store = new Store(resolve('tiller.db'), resolve('artifacts'))
     let github: ReturnType<typeof githubAuth> | { problem: string }
     try {
@@ -219,12 +221,13 @@ export function register(program: Command) {
         repos: [
           ...new Set([
             ...new WorkItems(store).repos.list().map((r) => r.repo),
-            ...loadFactoryConfig().projects.map((p) => p.repo),
+            ...config.projects.map((p) => p.repo),
           ]),
         ],
         repoAccess: forge ? (repo) => forge.access(repo) : undefined,
         schema: store.migrated.to,
         freeBytes: freeBytesOf(resolve('.')),
+        maxConcurrent: config.maxConcurrent,
       })
     } finally {
       store.close()

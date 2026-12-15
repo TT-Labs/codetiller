@@ -50,6 +50,8 @@ export interface DoctorInput {
   schema: number
   /** free bytes on the filesystem of the working dir */
   freeBytes?: () => Promise<number>
+  /** how many tasks run at once (tiller.yaml `factory.max_concurrent`) */
+  maxConcurrent?: number
 }
 
 /** uid of the user every sandbox container runs as (`node` in the base image) */
@@ -203,6 +205,13 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
         detail: `${(free / GB).toFixed(1)} GB free in ${input.home}${free < MIN_FREE_GB * GB ? `: repositories, workspaces and transcripts live here (under ${MIN_FREE_GB} GB)` : ''}`,
       })
   }
+
+  if (input.maxConcurrent !== undefined)
+    add({
+      name: 'concurrency',
+      status: 'ok',
+      detail: `at most ${input.maxConcurrent} task${input.maxConcurrent === 1 ? '' : 's'} at once (factory.max_concurrent)`,
+    })
 
   add(
     input.modelKey

@@ -7,6 +7,9 @@
 prices: {}
 # intake: issues with `label` in these repos are imported as tasks (IMPORTED, never queued)
 factory:
+  # how many tasks run at once: a positive integer. Lower it on a small host or a rate-limited
+  # (subscription) token, raise it on a strong one.
+  max_concurrent: 2
   # read-only assessment before a task's first run; over a limit = stop and ask the human
   # tolerance: share of a limit an estimate may exceed and still pass (0.2: 10 files tolerate 12).
   # Per repository: `preflight:` in a project entry below, or `.factory/factory.yaml` in the repo

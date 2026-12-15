@@ -19,6 +19,9 @@ Every key is optional. A complete example with the defaults:
 
 ```yaml
 factory:
+  # how many tasks run at once
+  max_concurrent: 2
+
   # read-only assessment before a task's first run
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2 }
 
@@ -48,6 +51,10 @@ factory:
 # USD per 1M tokens, per model id
 prices: {}
 ```
+
+### factory.max_concurrent
+
+How many tasks the factory runs at once, a positive integer. Default `2`. Each run is a sandbox with its own agent session, so the right number depends on the host's CPUs and memory and on the model API's rate limits. A small host or a Claude subscription token may need `1`; a strong host can take more. Any other value is an error when `tiller.yaml` is read. `tiller doctor` shows the value in use.
 
 ### factory.preflight
 

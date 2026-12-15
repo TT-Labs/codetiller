@@ -19,6 +19,7 @@ import {
   KubernetesSandbox,
   loadTask,
   type ModelGateway,
+  maxConcurrentSetting,
   type NamingSettings,
   namingSettings,
   PRICES,
@@ -205,7 +206,8 @@ export function stringList(v: unknown, what: string): string[] {
 
 /**
  * tiller.yaml `factory`: `projects` (intake; none = no intake) and `preflight` limits (defaults
- * apply without the section; `enabled: false` turns the assessment off).
+ * apply without the section; `enabled: false` turns the assessment off), `max_concurrent` (tasks
+ * at once). A broken value is an error here, when the file is read.
  */
 export function loadFactoryConfig(): {
   projects: Project[]
@@ -215,6 +217,7 @@ export function loadFactoryConfig(): {
   review: ReviewSettings
   naming: NamingSettings
   ci: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
+  maxConcurrent: number
 } {
   let raw = ''
   try {
@@ -230,6 +233,7 @@ export function loadFactoryConfig(): {
         review?: unknown
         git?: unknown
         ci?: { fix?: unknown; max_attempts?: unknown }
+        max_concurrent?: unknown
       }
     } | null
   )?.factory
@@ -252,6 +256,8 @@ export function loadFactoryConfig(): {
           ? Math.floor(factory.ci.max_attempts)
           : 2,
     },
+    // how many tasks run at once: fewer on a small host or a rate-limited token
+    maxConcurrent: maxConcurrentSetting(factory?.max_concurrent),
   }
 }
 
@@ -305,7 +311,6 @@ export function openFactory(
     forge,
     tracker: github ? new GitHubIssues(github) : undefined,
     ...loadFactoryConfig(),
-    maxConcurrent: 2,
     log,
   })
   return { store, factory, sandbox }
