@@ -32,3 +32,21 @@ it('a package that does not compile is a failing case', () => {
     { id: 'm/b > (package)', passed: false, message: './x.go:3:1: syntax error\n' },
   ])
 })
+
+it('a package whose build failed carries the compiler output from the report (Go 1.24+)', () => {
+  const path = 'm/c [m/c.test]'
+  const out = [
+    ev({ ImportPath: path, Action: 'build-output', Output: '# m/c [m/c.test]\n' }),
+    ev({ ImportPath: path, Action: 'build-output', Output: './c_test.go:7:9: undefined: Total\n' }),
+    ev({ ImportPath: path, Action: 'build-fail' }),
+    ev({ Action: 'output', Package: 'm/c', Output: 'FAIL\tm/c [build failed]\n' }),
+    ev({ Action: 'fail', Package: 'm/c', FailedBuild: path }),
+  ].join('\n')
+  expect(parseGoTestJson(out)).toEqual([
+    {
+      id: 'm/c > (package)',
+      passed: false,
+      message: '# m/c [m/c.test]\n./c_test.go:7:9: undefined: Total\nFAIL\tm/c [build failed]\n',
+    },
+  ])
+})
