@@ -31,8 +31,12 @@ interface Check {
   run: string
 }
 
-/** package scripts that check without changing anything, by the names repositories give them */
-const CHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'lint']
+/**
+ * package scripts that check the change, by the names repositories give them; `build` too: a
+ * bundle or a package that does not compile with its own tsconfig is something a typecheck misses
+ * (checks run in an exported tree in the sandbox, so what a build writes goes nowhere)
+ */
+const CHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'lint', 'build']
 
 /** The checking scripts of a package.json, run with npm (it only runs the script: no install, no network). */
 function scriptChecks(pkg: PackageJson, dir: string): Check[] {

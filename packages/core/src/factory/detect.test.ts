@@ -47,15 +47,33 @@ it('a pnpm workspace with a vitest package and a Go module: one install each, tw
       },
     ],
   })
-  // checks beyond the tests: the package's own checking scripts (not its build), and go vet
+  // checks beyond the tests: the package's own checking scripts, its build, and go vet
   expect(profile?.checks).toEqual([
     { name: 'typecheck (apps/web)', run: 'cd apps/web && npm run --silent typecheck' },
+    { name: 'build (apps/web)', run: 'cd apps/web && npm run --silent build' },
     { name: 'go vet (apps/api)', run: 'cd apps/api && go vet ./...' },
   ])
   expect(notes).toEqual([
     'JS: pnpm (pnpm-lock.yaml), workspace with 1 packages',
     'Go: module at apps/api',
-    'checks: typecheck (apps/web), go vet (apps/api)',
+    'checks: typecheck (apps/web), build (apps/web), go vet (apps/api)',
+  ])
+})
+
+it("the root's build script is a check too, after its typecheck and lint", async () => {
+  const { profile } = await detectProfile(
+    repo({
+      'package.json': pkg({
+        devDependencies: { vitest: '^4' },
+        scripts: { build: 'tsc -b', lint: 'biome check', typecheck: 'tsc --noEmit' },
+      }),
+      'package-lock.json': '',
+    }),
+  )
+  expect(profile?.checks).toEqual([
+    { name: 'typecheck', run: 'npm run --silent typecheck' },
+    { name: 'lint', run: 'npm run --silent lint' },
+    { name: 'build', run: 'npm run --silent build' },
   ])
 })
 

@@ -50,7 +50,7 @@ The command exits with code 2 when the profile does not run: the install failed,
 | Go | Go modules | `go test` |
 | Python | uv (`uv.lock`), pip (`requirements.txt`), a `pyproject.toml` alone | pytest |
 
-Several of them in one repository work: a web app next to a Go service becomes one profile with two suites. Checking scripts are picked up by name — the package scripts `typecheck`, `type-check`, `tsc` and `lint`, and `go vet` for Go modules.
+Several of them in one repository work: a web app next to a Go service becomes one profile with two suites. Checking scripts are picked up by name — the package scripts `typecheck`, `type-check`, `tsc`, `lint` and `build`, and `go vet` for Go modules. A `build` script is run as a check, so a change that breaks the build (a bundle, a package that does not compile with its own tsconfig) fails verification. Like every check it also runs at the base commit, so a build lengthens verification; and checks run offline, so a build that needs the network fails at the base as well and checks nothing.
 
 Detection says what it could not work out instead of guessing. A JavaScript package without a lockfile, or one whose test runner is not recognised, is named in the notes, and you complete the file by hand.
 
