@@ -1,9 +1,10 @@
 import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
-import type { RepoProfile } from '../profile/profile.js'
+import type { Parser, RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { type CheckRun, runCheck, runTests, type TestRun } from '../verify/tests.js'
+import { goBuildNotes } from './gobuild.js'
 import type { TaskRepo } from './repo.js'
 import {
   type Baseline,
@@ -12,6 +13,7 @@ import {
   fileOf,
   IN_SOURCE,
   judge,
+  PLACEHOLDER,
   type Scope,
   type SuiteCases,
   sensitivePaths,
@@ -23,12 +25,15 @@ import {
   withBaseChecks,
 } from './verdict.js'
 
-/** The scope of the suite with `command`, in the exported `tree` (its go.mod names the module). */
-export async function scopeOf(command: string, tree: string): Promise<Scope> {
+/**
+ * The scope of the suite with `command` and report format `parser`, in the exported `tree` (its
+ * go.mod names the module).
+ */
+export async function scopeOf(command: string, tree: string, parser?: Parser): Promise<Scope> {
   const dir = commandDir(command)
   const mod = await readFile(join(tree, dir, 'go.mod'), 'utf8').catch(() => '')
   const module = /^module\s+("?)(\S+?)\1\s*$/m.exec(mod)?.[2]
-  return { ...(dir ? { dir } : {}), ...(module ? { module } : {}) }
+  return { ...(dir ? { dir } : {}), ...(module ? { module } : {}), ...(parser ? { parser } : {}) }
 }
 
 export interface VerifyDeps {
@@ -101,16 +106,17 @@ async function suite(
     const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
     // main toolchain suite, then the profile's extra suites (polyglot repos); any suite without a
     // report makes the whole result unknown
-    const runs: { name: string; command: string; t: TestRun }[] = [
+    const runs: { name: string; command: string; parser: Parser; t: TestRun }[] = [
       {
         name: 'main',
         command: nm.toolchain.test,
+        parser: deps.profile.parser,
         t: await runTests(deps.sandbox, deps.profile, tree, [], { deps: nm }),
       },
     ]
     for (const s of deps.profile.suites) {
       const t = await runTests(deps.sandbox, deps.profile, tree, [], { deps: nm, suite: s })
-      runs.push({ name: s.name, command: s.test, t })
+      runs.push({ name: s.name, command: s.test, parser: s.parser, t })
     }
     const missing = runs.filter((r) => !r.t.cases).map((r) => r.name)
     // The runner's exit code is decided by the runner; the report is a file the tests can
@@ -142,7 +148,7 @@ async function suite(
           async (r): Promise<SuiteCases> => ({
             name: r.name,
             cases: r.t.cases ?? [],
-            scope: await scopeOf(r.command, tree),
+            scope: await scopeOf(r.command, tree, r.parser),
           }),
         ),
       ),
@@ -159,6 +165,8 @@ async function suite(
  * The added tests once more against the base code: the base commit's tree with only the change's
  * test files (those of added tests and of original tests the change touched) put in, and only
  * those files run. Sets `failsWithoutChange` on every added test. Returns the seconds it took.
+ * A Go package that does not build there gets its compiler errors told apart in the log: a symbol
+ * the change adds, or anything else. Its tests are `could_not_run` either way.
  */
 async function againstBase(
   deps: VerifyDeps,
@@ -186,20 +194,20 @@ async function againstBase(
   const wanted = (t: TestRecord) => t.origin === 'added' || t.fileChanged
   const tree = await deps.repo.exportTree(base)
   try {
-    // the change's version of its test files in the base tree, nothing else of it
-    const put = new Set<string>()
+    // the change's version of its test files in the base tree, nothing else of it: as git has
+    // them, bytes and mode (a fixture may be binary, a helper script executable)
+    const take: string[] = []
     for (const f of new Set(tests.filter(wanted).flatMap(filesFor))) {
-      const text = await deps.repo.git(['show', `${commit}:${f}`]).catch(() => null)
-      if (text === null) continue
-      // a new file with in-source tests is the change's implementation all the same
-      if (!TEST_FILE.test(f) && IN_SOURCE.test(text)) continue
+      if (!TEST_FILE.test(f)) {
+        // a new file with in-source tests is the change's implementation all the same
+        const text = await deps.repo.git(['show', `${commit}:${f}`]).catch(() => null)
+        if (text === null || IN_SOURCE.test(text)) continue
+      }
       const target = join(tree, f)
       if (!(await inside(tree, target))) throw new Error(`${f} leads outside the tree`)
-      await rm(target, { recursive: true, force: true })
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, text)
-      put.add(f)
+      take.push(f)
     }
+    const put = new Set(await deps.repo.checkoutInto(commit, tree, take))
     const filesOf = (t: TestRecord) => filesFor(t).filter((f) => put.has(f))
     const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
     for (const name of new Set(added.map((t) => t.suite))) {
@@ -222,6 +230,10 @@ async function againstBase(
         return null
       })
       if (run) log += `=== suite ${name}\n${run.exec.stdout}\n${run.exec.stderr}\n`
+      if (run && (suite?.parser ?? deps.profile.parser) === 'go-test-json') {
+        const notes = await goNotes(deps, commit, changed, run)
+        if (notes.length) log += `${notes.join('\n')}\n`
+      }
       // The change's own tests run in this tree and can write the report: it is checked against
       // the runner's exit code both ways (failed with no failure reported, passed with one).
       const disagrees =
@@ -247,6 +259,31 @@ async function againstBase(
     await rm(tree, { recursive: true, force: true })
   }
   return { seconds: (Date.now() - started) / 1000, log }
+}
+
+/**
+ * What stopped Go packages from building against the base code (`go test` prints it to stderr
+ * before 1.24, into the report's package result since): each error, and whether the symbol it
+ * misses is one the change adds.
+ */
+async function goNotes(
+  deps: VerifyDeps,
+  commit: string,
+  changed: string[],
+  run: TestRun,
+): Promise<string[]> {
+  const broken = (run.cases ?? []).filter((c) => PLACEHOLDER.test(c.id) && !c.passed)
+  const output = [run.exec.stdout, run.exec.stderr, ...broken.map((c) => c.message ?? '')].join(
+    '\n',
+  )
+  if (!/\.go:\d+/.test(output)) return []
+  const sources = changed.filter((f) => f.endsWith('.go') && !f.endsWith('_test.go'))
+  const added: string[] = []
+  for (const f of sources) {
+    const now = await deps.repo.git(['show', `${commit}:${f}`]).catch(() => null)
+    if (now !== null) added.push(now)
+  }
+  return goBuildNotes(output, added)
 }
 
 /** `renames: false` lists a renamed file under both its paths, as the test-file mapping needs */
@@ -409,7 +446,8 @@ export async function verifyCommit(
   }
   const main = (Date.now() - started) / 1000
   v.seconds = { main, withoutChange: null }
-  if (v.status !== 'error' && v.tests.some((t) => t.origin === 'added')) {
+  // only a change that passed is worth the extra run: a failing one is sent back either way
+  if (v.status === 'pass' && v.tests.some((t) => t.origin === 'added')) {
     deps.log?.('verify: added tests once more against the base code')
     const extra = Date.now()
     try {

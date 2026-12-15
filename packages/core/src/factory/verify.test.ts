@@ -312,7 +312,14 @@ async function verifyFixture() {
     for (const [f, text] of Object.entries(files)) writeFileSync(join(ws, f), text)
     return (await repo.commitAll('change')) as string
   }
-  return { base, repo, deps, change, runs, files, cmds }
+  // a report naming another file leaves the base's `x.test.ts` tests unrun: accepted, so the
+  // change can pass and its added tests run against the base code
+  const acceptBaseTests = () =>
+    writeFileSync(
+      join(repo.holder, 'accepted-removed.json'),
+      JSON.stringify(['x.test.ts > adds', 'x.test.ts > subtracts']),
+    )
+  return { base, repo, deps, change, runs, files, cmds, acceptBaseTests }
 }
 
 it('a change that passes only with the test configuration it wrote itself fails verification', async () => {
@@ -532,6 +539,7 @@ it('records the tests of every suite of the profile, files told from go packages
       },
       {
         name: 'api',
+        scope: { parser: 'junit-xml' },
         cases: [c('tests.test_a.TestX > test_old', true), c('tests.test_b > test_new', false)],
       },
     ],
@@ -582,6 +590,22 @@ it("runs the added tests against the base code, with only the change's test file
   ).toHaveLength(5)
 })
 
+it('the added tests run against the base code only after the change passed', async () => {
+  const { base, deps, change, runs } = await verifyFixture()
+  const v = await verifyCommit(
+    deps,
+    base,
+    await change({ 'x.test.ts': 'adds pass\nsubtracts fail\nmore needs\n' }),
+  )
+  expect(v.status).toBe('fail')
+  // base suite and the change: nothing more for a change that goes back anyway
+  expect(runs).toHaveLength(2)
+  expect(v.seconds?.withoutChange).toBeNull()
+  expect(v.tests.find((t) => t.id === 'x.test.ts > more')).toMatchObject({ origin: 'added' })
+  expect(v.tests.find((t) => t.id === 'x.test.ts > more')?.failsWithoutChange).toBeUndefined()
+  expect(v.log).not.toContain('=== added tests against the base code')
+})
+
 it('no added tests: no extra run; an extra run that yields no report is "could not run"', async () => {
   const { base, deps, change, runs } = await verifyFixture()
   const same = await change({ 'src.ts': 'x' })
@@ -620,9 +644,17 @@ it('only test files of the change reach the base tree: no Go implementation, no 
   const root = ['index.ts', 'index.test.ts', 'lib/mod.py', 'tests/test_mod.py']
   expect(changedFor('index.test.ts', root)).toEqual(['index.test.ts'])
   expect(changedFor('index', root)).toEqual([])
-  expect(changedFor('tests.test_mod.TestX', root)).toEqual(['tests/test_mod.py'])
+  const py = { parser: 'junit-xml' } as const
+  expect(changedFor('tests.test_mod.TestX', root, py)).toEqual(['tests/test_mod.py'])
   // a python module's own source is not a test file
-  expect(changedFor('lib.mod', root)).toEqual([])
+  expect(changedFor('lib.mod', root, py)).toEqual([])
+  // a vitest file at the root is not the python module of the same stem: dotted ids are a
+  // junit (python) suite's only
+  const stem = ['test_x.py', 'test_x.spec.ts']
+  expect(changedFor('test_x.spec.ts', stem)).toEqual(['test_x.spec.ts'])
+  expect(changedFor('test_x.spec.ts', stem, { parser: 'vitest-json' })).toEqual(['test_x.spec.ts'])
+  expect(changedFor('test_x.TestA', stem, py)).toEqual(['test_x.py'])
+  expect(changedFor('test_x.TestA', stem)).toEqual([])
   // original tests of a root-level source are not marked changed because `index.ts` changed
   const v = judge([c('index.test.ts > works', true)], base([], ['index.test.ts > works']), {
     changed: ['index.ts'],
@@ -639,6 +671,26 @@ it('{{files}} holds quoted paths, and the suite runs whole exactly when the comm
   expect(suiteFiles('cd py; pytest {{files}}', ['py/t.py'])).toEqual([])
   expect(suiteFiles('cd py && pytest {{files}}', ['py/t.py'])).toEqual([])
   expect(suiteFiles('pytest {{files}}', ['a b.py'])).toEqual(["'a b.py'"])
+  // other ways of running in a directory that tell which one
+  expect(commandDir('(cd py && pytest {{files}})')).toBe('py')
+  expect(commandDir('pnpm -C web test -- {{files}}')).toBe('web')
+  expect(commandDir('pnpm --dir=web vitest run')).toBe('web')
+  expect(commandDir('npm --prefix "web app" test')).toBe('web app')
+  expect(commandDir('yarn --cwd web test')).toBe('web')
+  expect(commandDir('go -C svc test -json ./...')).toBe('svc')
+  for (const cmd of ['(cd py && pytest {{files}})', 'pnpm -C web test {{files}}'])
+    expect(suiteFiles(cmd, ['web/a.test.ts'])).toEqual([])
+  // ones that do not: the directory cannot be told, so the whole suite runs
+  for (const cmd of [
+    'FOO=1 cd web && vitest {{files}}',
+    'pnpm --filter web -C "$(pwd)/web" test {{files}}',
+    'make test && cd e2e && pytest {{files}}',
+    'sh -c "cd web; vitest {{files}}"',
+    'pushd web && vitest {{files}}',
+  ])
+    expect(suiteFiles(cmd, ['web/a.test.ts'])).toEqual([])
+  // a flag that only looks alike changes nothing
+  expect(suiteFiles('vitest run --coverage {{files}}', ['a.test.ts'])).toEqual(["'a.test.ts'"])
   // whatever the name holds is one word for sh
   for (const name of ['a b.test.ts', "it's.test.ts", '$(touch pwned).test.ts', 'a;b`c`.ts']) {
     const dir = mkdtempSync(join(tmpdir(), 'tiller-quote-'))
@@ -649,7 +701,8 @@ it('{{files}} holds quoted paths, and the suite runs whole exactly when the comm
     expect(readdirSync(dir)).toEqual([])
   }
   // and the base run passes them that way
-  const { base, deps, change, cmds } = await verifyFixture()
+  const { base, deps, change, cmds, acceptBaseTests } = await verifyFixture()
+  acceptBaseTests()
   const head = await change({
     'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n',
     'my file.test.ts': '',
@@ -661,7 +714,8 @@ it('{{files}} holds quoted paths, and the suite runs whole exactly when the comm
 })
 
 it('an added test that never ran at the base is could_not_run, not failing there', async () => {
-  const { base, deps, change, runs } = await verifyFixture()
+  const { base, deps, change, runs, acceptBaseTests } = await verifyFixture()
+  acceptBaseTests()
   // the report names a file the change did not touch: its tests cannot be put in the base tree
   const head = await change({
     'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n',
@@ -701,7 +755,10 @@ it('a renamed file keeps being one for the check files; only the test mapping li
 it('ids are relative to the directory of the toolchain, changed paths to the repository root', async () => {
   // pytest classnames and go packages of `cd py && pytest` / `cd go && go test ./...`
   expect(
-    changedFor('tests.test_a', ['py/tests/test_a.py', 'tests/test_a.py'], { dir: 'py' }),
+    changedFor('tests.test_a', ['py/tests/test_a.py', 'tests/test_a.py'], {
+      dir: 'py',
+      parser: 'junit-xml',
+    }),
   ).toEqual(['py/tests/test_a.py'])
   expect(
     changedFor('example.com/m/pkg', ['go/pkg/a_test.go', 'pkg/a_test.go'], {
@@ -813,6 +870,11 @@ it('a go (package) or vitest (file) placeholder is not a test, and is not record
     changed: ['pkg/a_test.go', 'x.test.ts'],
   })
   expect(v.tests.map((t) => t.id)).toEqual(['x.test.ts > real'])
+  // the verdict line counts what `tests` records
+  const cases = [c('example.com/m/pkg > (package)', true), c('x.test.ts > real', true)]
+  const ok = judge(cases, base([], []))
+  expect(ok.total).toBe(ok.tests.length)
+  expect(verificationSummary(ok)).toBe('verification passed: 1 tests')
 })
 
 it('a pytest error at the base is could_not_run, a failure there is yes', async () => {
@@ -860,7 +922,8 @@ it('a pytest error at the base is could_not_run, a failure there is yes', async 
 })
 
 it('{{files}} and {{out}} are put in as they are: $ patterns in a name stay', async () => {
-  const { base, deps, change, cmds } = await verifyFixture()
+  const { base, deps, change, cmds, acceptBaseTests } = await verifyFixture()
+  acceptBaseTests()
   const head = await change({
     'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n',
     "a$'b$&c$$.test.ts": '',
@@ -897,7 +960,8 @@ it('an original in-source test whose file the change edited has fileChanged', ()
 })
 
 it('the base tree takes an added test file of an unusual name, but no new file with in-source tests', async () => {
-  const { base, deps, change, files, runs } = await verifyFixture()
+  const { base, deps, change, files, runs, acceptBaseTests } = await verifyFixture()
+  acceptBaseTests()
   // `x.test.ts` drives the fake runner; the report names the file the tests are in
   await verifyCommit(
     deps,
@@ -924,5 +988,61 @@ it('the base tree takes an added test file of an unusual name, but no new file w
   expect(runs).toHaveLength(4)
   expect(inSource.tests.find((t) => t.id === 'calc.ts > more')?.failsWithoutChange).toBe(
     'could_not_run',
+  )
+})
+
+it('a go test calling a function the change adds does not build at the base: could_not_run, cause logged', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const ev = (o: object) => `${JSON.stringify(o)}\n`
+  // a go suite next to the main one: `cart` builds only with `cart/cart.go`, which the change adds
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      const cmd = req.cmd.join(' ')
+      if (!cmd.includes('GOTEST')) return deps.sandbox.exec(req)
+      const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
+      const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+      const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host as string
+      let report = ev({ Action: 'pass', Package: 'example.com/m' })
+      let result = done
+      if (existsSync(join(tree, 'cart', 'cart_test.go'))) {
+        if (existsSync(join(tree, 'cart', 'cart.go'))) {
+          report += ev({ Action: 'pass', Package: 'example.com/m/cart', Test: 'TestTotal' })
+          report += ev({ Action: 'pass', Package: 'example.com/m/cart' })
+        } else {
+          report += ev({ Action: 'fail', Package: 'example.com/m/cart' })
+          result = {
+            ...done,
+            exitCode: 1,
+            stderr:
+              '# example.com/m/cart [example.com/m/cart.test]\n./cart_test.go:6:5: undefined: Total\n./cart_test.go:9:2: undefined: Helper\n',
+          }
+        }
+      }
+      writeFileSync(join(out, 'report.json'), report)
+      return result
+    },
+  }
+  const profile = RepoProfileSchema.parse({
+    ...deps.profile,
+    suites: [{ name: 'go', test: 'GOTEST {{out}} {{files}}', parser: 'go-test-json' }],
+  })
+  mkdirSync(join(deps.repo.workTree, 'cart'))
+  const head = await change({
+    'go.mod': 'module example.com/m\n\ngo 1.22\n',
+    'cart/cart.go': 'package cart\n\nfunc Total(xs []int) int { return 0 }\n',
+    'cart/cart_test.go': 'package cart\n',
+  })
+  const v = await verifyCommit({ ...deps, sandbox, profile }, base, head)
+  expect(v.status).toBe('pass')
+  expect(v.tests.find((t) => t.id === 'example.com/m/cart > TestTotal')).toMatchObject({
+    suite: 'go',
+    origin: 'added',
+    failsWithoutChange: 'could_not_run',
+  })
+  expect(v.log).toContain(
+    'build at the base: cart_test.go: undefined: Total (Total is added by the change)',
+  )
+  expect(v.log).toContain(
+    'build at the base: cart_test.go: undefined: Helper (not a symbol the change adds)',
   )
 })

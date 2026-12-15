@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { Parser } from '../profile/profile.js'
 import type { CheckRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
 
@@ -22,12 +23,16 @@ export interface TestRecord {
    * `yes` = the base report has a failing result for exactly this test. `no` = it passes without
    * the change: no evidence. `could_not_run` = anything else: missing from the report (it cannot
    * be compiled or collected there, say), an empty or file-level-only report, a report that
-   * disagrees with the exit code, or no run.
+   * disagrees with the exit code, or a run that failed. Absent when there was no such run: it
+   * happens only after the change passed verification.
    */
   failsWithoutChange?: 'yes' | 'no' | 'could_not_run'
 }
 
-/** An added test that passes without the change says nothing about the change. */
+/**
+ * An added test that passes without the change says nothing about the change: the verdict lists
+ * it as no evidence ({@link unproven}).
+ */
 export const backsCriterion = (t: TestRecord) =>
   !(t.origin === 'added' && t.failsWithoutChange === 'no')
 
@@ -92,30 +97,52 @@ export const fileOf = (id: string) => id.split(' > ')[0] ?? id
 
 /**
  * Where a suite's ids are rooted: the directory its command changes into first (ids are relative
- * to it, changed paths to the repository root) and, for Go, the module path of that directory.
+ * to it, changed paths to the repository root), for Go the module path of that directory, and
+ * the suite's report format (dotted ids are Python modules only in a `junit-xml` report).
  */
 export interface Scope {
   dir?: string
   module?: string
+  parser?: Parser
 }
 
-/** the directory a test command `cd`s into first, relative to the repository root */
+const WORD = `(?:"([^"]+)"|'([^']+)'|([^\\s&;|()]+))`
+/** the ways a command can start in another directory that tell which one */
+const DIR_FORMS = [
+  // `cd X && …`, `cd X; …`, `(cd X && …)`
+  new RegExp(`^\\s*\\(?\\s*cd\\s+${WORD}\\s*(?:&&|;)`),
+  // `pnpm -C X …`, `pnpm --dir X …`, `make -C X …`, `go -C X …`
+  new RegExp(`^\\s*(?:pnpm|make|go)\\s+(?:-C\\s*|--dir(?:=|\\s+))${WORD}(?=\\s|$)`),
+  // `npm --prefix X …`, `npm -C X …`
+  new RegExp(`^\\s*npm\\s+(?:--prefix(?:=|\\s+)|-C\\s+)${WORD}(?=\\s|$)`),
+  // `yarn --cwd X …`
+  new RegExp(`^\\s*yarn\\s+--cwd(?:=|\\s+)${WORD}(?=\\s|$)`),
+]
+
+/** the directory a test command runs in, relative to the repository root ('' = the root, or untold) */
 export function commandDir(command: string): string {
-  const m = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s&;|]+))\s*(?:&&|;)/.exec(command)
+  const m = DIR_FORMS.map((re) => re.exec(command)).find(Boolean)
   const dir = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
   return dir === '.' || dir.startsWith('/') || dir.split('/').includes('..') ? '' : dir
 }
+
+/**
+ * Might the command run (part of) its tests in another directory, whether or not
+ * {@link commandDir} can tell which: a `cd`/`pushd` anywhere, or a flag that sets a tool's
+ * working directory.
+ */
+const MOVES = /(^|[\s;&|("'`])(cd|pushd)\s|(^|\s)(-C|--prefix|--cwd|--dir)(\s|=|$)/
 
 /** One word for `sh`, whatever the path holds (spaces, quotes, `$(…)`). */
 export const shellQuote = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
 
 /**
  * What goes into `{{files}}`: the quoted paths, which are relative to the repository root. A
- * command that changes directory first (the same reading as {@link scopeOf}) would not find them
- * and runs its whole suite.
+ * command that runs in another directory would not find them and runs its whole suite; so does
+ * one where the directory cannot be told.
  */
 export const suiteFiles = (command: string, files: string[]) =>
-  commandDir(command) ? [] : files.map(shellQuote)
+  commandDir(command) || MOVES.test(command) ? [] : files.map(shellQuote)
 
 /** a file that holds tests, by name: what the base tree may take from the change */
 export const TEST_FILE =
@@ -130,9 +157,10 @@ function denotes(
   idFile: string,
   path: string,
   rel: string,
-  module: string | undefined,
+  scope: Scope,
   exact: (path: string) => boolean,
 ): boolean {
+  const { module } = scope
   if (idFile === path || idFile === rel) return exact(path)
   // go: only a *_test.go file is a test file, and its package is the module path plus its
   // directory exactly
@@ -141,8 +169,14 @@ function denotes(
     const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
     return idFile === (dir ? `${module}/${dir}` : module)
   }
-  // python (junit classname): tests.test_a or tests.test_a.TestX → tests/test_a.py
-  if (rel.endsWith('.py') && !idFile.includes('/') && TEST_FILE.test(rel)) {
+  // python (junit classname): tests.test_a or tests.test_a.TestX → tests/test_a.py. Only in a
+  // junit report: `test_x.spec.ts` of a vitest suite is not module `test_x`
+  if (
+    scope.parser === 'junit-xml' &&
+    rel.endsWith('.py') &&
+    !idFile.includes('/') &&
+    TEST_FILE.test(rel)
+  ) {
     const dotted = rel.slice(0, -'.py'.length).replaceAll('/', '.')
     return idFile === dotted || idFile.startsWith(`${dotted}.`)
   }
@@ -163,7 +197,7 @@ export function changedFor(
 ): string[] {
   const dir = scope.dir ? `${scope.dir}/` : ''
   return changed.filter(
-    (p) => p.startsWith(dir) && denotes(idFile, p, p.slice(dir.length), scope.module, exact),
+    (p) => p.startsWith(dir) && denotes(idFile, p, p.slice(dir.length), scope, exact),
   )
 }
 
@@ -191,7 +225,7 @@ export interface SuiteCases {
 }
 
 /** package- or file-level placeholder results: errors that are not a test */
-const PLACEHOLDER = / > \((package|file)\)$/
+export const PLACEHOLDER = / > \((package|file)\)$/
 
 /** Origin and outcome of every test that ran. */
 function recordTests(suites: SuiteCases[], baseline: Baseline, changed: string[]): TestRecord[] {
@@ -270,7 +304,8 @@ export function judge(
   const removed = missing.filter((id) => shrank(id) && !accepted.has(id))
   return {
     status: failed.length || removed.length || checks.length ? 'fail' : 'pass',
-    total: cases.length,
+    // the tests, as `tests` records them: a placeholder is not one
+    total: cases.filter((c) => !PLACEHOLDER.test(c.id)).length,
     failed,
     known: failing.length - failed.length,
     removed,

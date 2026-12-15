@@ -207,6 +207,40 @@ export class TaskRepo {
     return dir
   }
 
+  /**
+   * Write `paths` as they are at `commit` into `dir` (an exported tree), byte for byte and with
+   * their mode (the executable bit). The caller checks that the paths stay inside `dir`. Returns the paths written: regular files only, a path the
+   * commit does not have or that is a link or a submodule there is left out.
+   */
+  async checkoutInto(commit: string, dir: string, paths: string[]): Promise<string[]> {
+    if (!paths.length) return []
+    // paths are names, not patterns; from the top of the tree, whatever the cwd
+    const listed = await this.git(['ls-tree', '-z', '--full-tree', commit, '--', ...paths], {
+      GIT_LITERAL_PATHSPECS: '1',
+    })
+    const files = listed
+      .split('\0')
+      .filter(Boolean)
+      .map((entry) => {
+        const tab = entry.indexOf('\t')
+        return { mode: entry.slice(0, 6), path: entry.slice(tab + 1) }
+      })
+      .filter((e) => e.mode === '100644' || e.mode === '100755')
+      .map((e) => e.path)
+    if (!files.length) return []
+    // what is in the way (a directory, a link) is replaced, never written through
+    for (const f of files) await rm(join(dir, f), { recursive: true, force: true })
+    const tmp = await mkdtemp(join(dirname(this.holder), 'index-'))
+    const env = { GIT_INDEX_FILE: join(tmp, 'index') }
+    try {
+      await this.git(['read-tree', commit], env)
+      await this.git(['checkout-index', '-f', `--prefix=${dir}/`, '--', ...files], env)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+    return files
+  }
+
   /** Remove the git dir and the workspace. */
   async dispose() {
     await rm(this.workTree, { recursive: true, force: true })

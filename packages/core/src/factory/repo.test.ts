@@ -1,5 +1,14 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -253,4 +262,31 @@ it('concludes an open merge even when the resolution keeps the branch as it was'
   expect(await repo.merging()).toBe(false)
   expect(g(src, 'rev-parse', 'HEAD')).toBe(main)
   expect(await repo.git(['rev-list', '--parents', '-n', '1', head as string])).toContain(main)
+})
+
+it('writes files of a commit into a tree byte for byte and with their mode, no links', async () => {
+  const { root, src, base } = source()
+  const ws = join(root, 'task-T-1')
+  const repo = new TaskRepo(join(root, 'task-T-1.repo'), ws)
+  await repo.init(src, base, 'tiller/t-1')
+  mkdirSync(join(ws, 'tests', 'fixtures'), { recursive: true })
+  // not UTF-8: read as text it would come out changed
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x0a])
+  writeFileSync(join(ws, 'tests', 'fixtures', 'img.png'), bytes)
+  writeFileSync(join(ws, 'tests', 'run.sh'), '#!/bin/sh\nexit 0\n')
+  chmodSync(join(ws, 'tests', 'run.sh'), 0o755)
+  writeFileSync(join(ws, 'my file.test.ts'), 'x')
+  symlinkSync('/etc/passwd', join(ws, 'tests', 'link'))
+  const head = (await repo.commitAll('fixtures')) as string
+  const tree = mkdtempSync(join(tmpdir(), 'tiller-tree-'))
+  const paths = ['tests/fixtures/img.png', 'tests/run.sh', 'my file.test.ts', 'tests/link', 'gone']
+  expect((await repo.checkoutInto(head, tree, paths)).sort()).toEqual(
+    ['my file.test.ts', 'tests/fixtures/img.png', 'tests/run.sh'].sort(),
+  )
+  expect(readFileSync(join(tree, 'tests', 'fixtures', 'img.png'))).toEqual(bytes)
+  expect(statSync(join(tree, 'tests', 'run.sh')).mode & 0o111).not.toBe(0)
+  expect(statSync(join(tree, 'tests', 'fixtures', 'img.png')).mode & 0o111).toBe(0)
+  expect(existsSync(join(tree, 'tests', 'link'))).toBe(false)
+  // nothing else of the commit comes along
+  expect(existsSync(join(tree, 'a.txt'))).toBe(false)
 })
