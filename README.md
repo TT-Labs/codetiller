@@ -26,6 +26,9 @@ Works today:
 
 - A task from issue to draft pull request, with Claude Code
 - GitHub: issue intake, review comments, following the repository's CI
+- The factory as its own GitHub App: pull requests, comments and commits by its bot
+- A second reader, with an optional review round before the pull request opens
+- Several attempts at one task side by side, on different models; a human picks one
 - JS/TS, Go and Python repositories, onboarded with one command
 - Docker on Linux, and Kubernetes on one node
 - Benchmarks, paired comparison and the eval gate
@@ -36,7 +39,7 @@ Not built yet:
 - Sign-in and roles: access is by one API token
 - Creating the GitHub App from the CLI, and webhooks (the app is set up by hand, and the factory polls)
 - Other agents: Codex, OpenCode, local models
-- Published images and a Helm chart
+- A Helm chart
 - Runs spread over several cluster nodes
 - Services for tests (databases), private registries, JVM
 - Skills shared across an organization

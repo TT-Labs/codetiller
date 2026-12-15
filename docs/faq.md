@@ -14,7 +14,7 @@ An agent in your terminal works with your credentials, on your network, and deci
 
 ## Which coding agents does it run?
 
-Claude Code, with an Anthropic API key. The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex and OpenCode are planned and not built.
+Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token). The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex and OpenCode are planned and not built.
 
 ## Which languages and repositories work?
 
@@ -30,7 +30,7 @@ Nowhere new. Code reaches the model API through the gateway, as it does when an 
 
 ## Can the agent read my API key or GitHub token?
 
-No. The model API key lives only in the model gateway, which adds it to the calls it forwards. The GitHub token stays in the factory, which pushes branches and opens pull requests itself. `tiller audit` probes this from inside the containers on your own host. See [Trust boundary](trust-boundary.md).
+No. The model API key lives only in the model gateway, which adds it to the calls it forwards. The GitHub credential (the app's key, or a token) stays in the factory, which pushes branches and opens pull requests itself. `tiller audit` probes this from inside the containers on your own host. See [Trust boundary](trust-boundary.md).
 
 ## How does it know a change is correct?
 
@@ -51,6 +51,10 @@ What the model API charges for it, capped by the budget of the run (`budget_usd`
 ## What happens when a task is too large or unclear?
 
 Before the first run, a read-only agent estimates how many files and concepts the work touches and lists blocking questions. Over the limits, the task stops and waits for a human, who can answer, split it into the proposed parts, or run it anyway. See [Tasks](tasks.md#preflight).
+
+## Can it try a task with several models?
+
+Yes, side by side: `tiller task attempts T-1 --models claude-opus-5-5,claude-sonnet-5-5` turns a task that has not run into attempts of its own, each with a branch, a verification and a draft pull request. You compare them and keep one with `tiller task pick`. It is off until `factory.attempts.max` in `tiller.yaml` allows it. See [Attempts](tasks.md#attempts-try-a-task-more-than-once).
 
 ## What does it need from GitHub?
 
