@@ -1,4 +1,5 @@
 import { createSign } from 'node:crypto'
+import type { GitIdentity } from './repo.js'
 
 /**
  * Who the factory is on GitHub. A personal token is one credential for every repository; a
@@ -12,6 +13,8 @@ export interface GitHubAuth {
   token(repo?: string): Promise<string>
   /** what the credential may do in `repo`, when the token itself says it (installation tokens) */
   permissions?(repo: string): Promise<Record<string, string>>
+  /** who commits made with this credential are by, when the forge has an account for it */
+  identity?(): Promise<GitIdentity>
 }
 
 export const tokenAuth = (token: string): GitHubAuth => ({
@@ -53,6 +56,7 @@ export class GitHubAppAuth implements GitHubAuth {
   private readonly installations = new Map<string, Promise<number>>()
   private readonly tokens = new Map<number, Promise<Minted>>()
   private slug?: Promise<string>
+  private who?: Promise<GitIdentity>
 
   constructor(private readonly opts: GitHubAppOptions) {
     this.fetcher = opts.fetcher ?? fetch
@@ -94,6 +98,28 @@ export class GitHubAppAuth implements GitHubAuth {
       this.slug = undefined
     })
     return this.slug
+  }
+
+  /**
+   * The app's bot as a git author: GitHub ties a commit to the bot account by its noreply address
+   * (`<id>+<slug>[bot]@users.noreply.github.com`), so the commit shows as the bot's, the way
+   * a contributor licence check or a branch rule sees it.
+   */
+  identity(): Promise<GitIdentity> {
+    this.who ??= this.appSlug().then(async (slug) => {
+      const login = `${slug}[bot]`
+      // a public lookup: the app's JWT may only ask about the app itself
+      const res = await this.fetcher(`${this.base}/users/${encodeURIComponent(login)}`, {
+        headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
+      })
+      if (!res.ok) throw new Error(`GitHub user ${login}: ${res.status}`)
+      const { id } = (await res.json()) as { id: number }
+      return { name: login, email: `${id}+${login}@users.noreply.github.com` }
+    })
+    this.who.catch(() => {
+      this.who = undefined
+    })
+    return this.who
   }
 
   private installation(repo: string): Promise<number> {

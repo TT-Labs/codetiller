@@ -10,6 +10,7 @@ import { NAMING_DEFAULTS, type NamingSettings, resolveNaming } from './naming.js
 import { Paths } from './paths.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { Profiles } from './profiles.js'
+import { FACTORY_IDENTITY, type GitIdentity } from './repo.js'
 import type { Project } from './tracker.js'
 
 // the assessment reads, it does not build: a fraction of a write run's budget
@@ -69,6 +70,15 @@ export class FactoryBase {
       this.log(`${repo}: ${(e as Error).message}; the factory's naming is used`)
       return factory
     }
+  }
+
+  /** who the factory's commits are by: the GitHub App's bot when there is one, else `tiller` */
+  async author(): Promise<GitIdentity> {
+    const who = await this.deps.forge?.identity?.().catch((e: Error) => {
+      this.log(`commit author: ${e.message}; committing as ${FACTORY_IDENTITY.name}`)
+      return undefined
+    })
+    return who ?? FACTORY_IDENTITY
   }
 
   mustGet(id: string): WorkItem {

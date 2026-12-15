@@ -339,6 +339,7 @@ export class Runs {
     // factory commits from the trusted git dir; push happens from here too
     const { signal, text, subject } = parseSignal(agent.finalText)
     const naming = await this.base.naming(item.repo, item.base_commit)
+    repo.author = await this.base.author()
     const after = await repo.commitAll(commitMessage(naming, item, subject, run.seq))
     const patch = after ? await repo.diff(before, after) : ''
     await writeFile(join(dir, 'diff.patch'), patch)

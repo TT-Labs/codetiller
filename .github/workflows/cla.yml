@@ -39,5 +39,5 @@ jobs:
           path-to-document: https://github.com/TT-Labs/codetiller/blob/main/CLA.md
           path-to-signatures: signatures/v1/cla.json
           branch: cla-signatures
-          allowlist: JanSmrcka,dependabot[bot],github-actions[bot]
+          allowlist: JanSmrcka,codetiller-tt-labs[bot],dependabot[bot],github-actions[bot]
           lock-pullrequest-aftermerge: false

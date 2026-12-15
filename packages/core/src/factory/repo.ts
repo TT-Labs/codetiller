@@ -13,7 +13,17 @@ const exists = (p: string) =>
     () => false,
   )
 
-const IDENT = ['-c', 'user.name=tiller', '-c', 'user.email=tiller@localhost']
+/** a git author and committer */
+export interface GitIdentity {
+  name: string
+  email: string
+}
+
+/** who the factory commits as when the forge names no one: a personal token, no forge */
+export const FACTORY_IDENTITY: GitIdentity = { name: 'tiller', email: 'tiller@localhost' }
+
+const ident = (who: GitIdentity) => ['-c', `user.name=${who.name}`, '-c', `user.email=${who.email}`]
+const IDENT = ident(FACTORY_IDENTITY)
 
 /**
  * Trusted host-side git for one work item. The git dir lives in `<holder>/.git`,
@@ -24,6 +34,9 @@ const IDENT = ['-c', 'user.name=tiller', '-c', 'user.email=tiller@localhost']
  */
 export class TaskRepo {
   private readonly gitDir: string
+
+  /** who the task's commits are by: a GitHub App's bot, so the forge ties them to its account */
+  author: GitIdentity = FACTORY_IDENTITY
 
   constructor(
     readonly holder: string,
@@ -108,7 +121,7 @@ export class TaskRepo {
   ): Promise<{ head: string } | { conflicts: string[] }> {
     const args = ['merge', '--no-ff', '--no-edit', '--no-verify', '--no-gpg-sign', '-m', message]
     try {
-      await this.git([...IDENT, ...args, commit])
+      await this.git([...ident(this.author), ...args, commit])
       return { head: await this.head() }
     } catch (e) {
       const unmerged = await this.git(['diff', '--name-only', '--diff-filter=U'])
@@ -136,7 +149,15 @@ export class TaskRepo {
     // an open merge is concluded even when the resolution equals what the branch already had
     const changed = (await this.git(['diff', '--cached', '--name-only'])).trim()
     if (!changed && !(await this.merging())) return undefined
-    await this.git([...IDENT, 'commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', message])
+    await this.git([
+      ...ident(this.author),
+      'commit',
+      '--quiet',
+      '--no-verify',
+      '--no-gpg-sign',
+      '-m',
+      message,
+    ])
     return this.head()
   }
 

@@ -315,6 +315,7 @@ export class Sync {
     try {
       // anything left uncommitted in the workspace would make git refuse the merge
       const naming = await this.base.naming(item.repo, item.base_commit)
+      repo.author = await this.base.author()
       await repo.commitAll(
         commitMessage(naming, item, 'Keep the work in progress before the update'),
       )

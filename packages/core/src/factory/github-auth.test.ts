@@ -16,6 +16,7 @@ function fakeGitHub(opts: { installed?: string[]; ttlMs?: number; now: () => num
     calls.push({ method, path, auth })
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
     if (path === '/app') return json({ slug: 'tiller-bot' })
+    if (path === '/users/tiller-bot%5Bbot%5D') return json({ id: 77, login: 'tiller-bot[bot]' })
     const inst = /^\/repos\/(.+)\/installation$/.exec(path)
     if (inst)
       return (opts.installed ?? []).includes(inst[1] as string)
@@ -127,4 +128,20 @@ it('asks who may push only for commands from authors the association does not vo
     ['bob', undefined],
     ['own', undefined],
   ])
+})
+
+it("commits are by the app's bot, at the address GitHub ties to its account", async () => {
+  const gh = fakeGitHub({ now: Date.now })
+  const app = new GitHubAppAuth({ appId: '1', privateKey: pem, fetcher: gh.fetcher })
+  const forge = new GitHubForge(app, gh.fetcher)
+  expect(await forge.identity()).toEqual({
+    name: 'tiller-bot[bot]',
+    email: '77+tiller-bot[bot]@users.noreply.github.com',
+  })
+  await forge.identity()
+  // asked once; the user lookup is public, it carries no app token
+  const lookups = gh.calls.filter((c) => c.path.startsWith('/users/'))
+  expect(lookups).toEqual([{ method: 'GET', path: '/users/tiller-bot%5Bbot%5D', auth: '' }])
+  // a personal token names no one: the factory's own name is used
+  expect(await new GitHubForge('t', gh.fetcher).identity()).toBeUndefined()
 })

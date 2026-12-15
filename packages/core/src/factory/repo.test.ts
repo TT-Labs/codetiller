@@ -51,6 +51,18 @@ it('commits workspace changes from a git dir outside the workspace', async () =>
   expect(diff).toContain('new.txt')
   expect(diff).not.toContain('.git/')
 
+  // by `tiller` unless told otherwise; then by whom it was told
+  const gitDir = join(root, 'task-T-1.repo', '.git')
+  expect(g(gitDir, 'log', '-1', '--format=%an <%ae> / %cn <%ce>')).toBe(
+    'tiller <tiller@localhost> / tiller <tiller@localhost>',
+  )
+  repo.author = { name: 'bot[bot]', email: '7+bot[bot]@users.noreply.github.com' }
+  writeFileSync(join(ws, 'a.txt'), 'again')
+  await repo.commitAll('second')
+  expect(g(gitDir, 'log', '-1', '--format=%an <%ae> / %cn <%ce>')).toBe(
+    'bot[bot] <7+bot[bot]@users.noreply.github.com> / bot[bot] <7+bot[bot]@users.noreply.github.com>',
+  )
+
   const tree = await repo.exportTree(head as string)
   expect(readFileSync(join(tree, 'new.txt'), 'utf8')).toBe('new')
   expect(existsSync(join(tree, '.git'))).toBe(false)

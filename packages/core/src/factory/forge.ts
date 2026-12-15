@@ -1,6 +1,7 @@
 import { COMMAND, MAINTAINER_ASSOCIATIONS } from './feedback.js'
 import { GitHubApi } from './github.js'
 import type { GitHubAuth } from './github-auth.js'
+import type { GitIdentity } from './repo.js'
 
 export interface PullRequest {
   number: number
@@ -66,6 +67,8 @@ export interface Forge {
   remoteUrl(repo: string): string
   /** HTTP header for git calls about `repo` (kept out of argv) */
   gitAuth(repo: string): Promise<string>
+  /** who the factory's commits are by, when the forge has an account for the factory */
+  identity?(): Promise<GitIdentity | undefined>
   openDraft(pr: NewPullRequest): Promise<PullRequest>
   status(repo: string, number: number): Promise<PrStatus>
   /** conversation and inline comments of a PR, oldest first within each kind */
@@ -123,6 +126,10 @@ export class GitHubForge implements Forge {
 
   remoteUrl(repo: string) {
     return `https://github.com/${repo}.git`
+  }
+
+  async identity() {
+    return this.api.auth.identity?.()
   }
 
   async gitAuth(repo: string) {
