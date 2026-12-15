@@ -47,15 +47,16 @@ it('a pnpm workspace with a vitest package and a Go module: one install each, tw
       },
     ],
   })
-  // checks beyond the tests: the package's own checking scripts (not its build), and go vet
+  // checks beyond the tests: the package's own checking scripts, its build, and go vet
   expect(profile?.checks).toEqual([
     { name: 'typecheck (apps/web)', run: 'cd apps/web && npm run --silent typecheck' },
+    { name: 'build (apps/web)', run: 'cd apps/web && npm run --silent build' },
     { name: 'go vet (apps/api)', run: 'cd apps/api && go vet ./...' },
   ])
   expect(notes).toEqual([
     'JS: pnpm (pnpm-lock.yaml), workspace with 1 packages',
     'Go: module at apps/api',
-    'checks: typecheck (apps/web), go vet (apps/api)',
+    'checks: typecheck (apps/web), build (apps/web), go vet (apps/api)',
   ])
 })
 
