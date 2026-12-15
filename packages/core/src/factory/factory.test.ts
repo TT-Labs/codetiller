@@ -10,6 +10,7 @@ import { DockerSandbox, type ExecRequest, type Sandbox } from '../sandbox/sandbo
 import { Store } from '../store/store.js'
 import { sha256 } from '../util/hash.js'
 import { GitWorkspaces } from '../workspace/git.js'
+import { MAX_CONCURRENT, maxConcurrentSetting } from './deps.js'
 import { Factory } from './factory.js'
 import type { CiStatus, Forge, PrComment, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
@@ -110,6 +111,39 @@ it('queue is human-built: enqueue only from queueable states, messages feed the 
   ])
   factory.cancel(item.id)
   expect(items.get(item.id)?.state).toBe('CANCELLED')
+})
+
+it('factory.max_concurrent is a positive integer, 2 when absent', () => {
+  expect(maxConcurrentSetting(undefined)).toBe(MAX_CONCURRENT)
+  expect(MAX_CONCURRENT).toBe(2)
+  expect(maxConcurrentSetting(1)).toBe(1)
+  expect(maxConcurrentSetting(8)).toBe(8)
+  for (const bad of [0, -1, 1.5, '2', true, [2], {}])
+    expect(() => maxConcurrentSetting(bad)).toThrow(/factory.max_concurrent must be a positive/)
+})
+
+it('kick() starts no more runs than maxConcurrent, and the next one when a run ends', async () => {
+  for (const limit of [1, 3, undefined]) {
+    const { items, factory, item } = setup({ K: 'v' })
+    ;(factory as unknown as { deps: { maxConcurrent?: number } }).deps.maxConcurrent = limit
+    for (let i = 0; i < 4; i++) items.create({ ...item, title: `More ${i}` })
+    for (const i of items.list()) factory.enqueue(i.id)
+    const ends = new Map<string, () => void>()
+    // a run leaves QUEUED when it starts, as a real one does
+    factory.execute = async (id: string) => {
+      items.transition(id, ['QUEUED'], 'RUNNING')
+      await new Promise<void>((done) => ends.set(id, done))
+    }
+    ;(factory as unknown as { working: boolean }).working = true
+    factory.kick()
+    factory.kick()
+    const max = limit ?? 2
+    expect(ends.size).toBe(max)
+    ends.values().next().value?.()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(ends.size).toBe(max + 1)
+    ;(factory as unknown as { working: boolean }).working = false
+  }
 })
 
 it('marks runs interrupted by a restart as failed', () => {

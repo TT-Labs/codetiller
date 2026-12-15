@@ -7,7 +7,7 @@ import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import { Delivery } from './delivery.js'
-import type { CreateWorkItem, FactoryDeps } from './deps.js'
+import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT } from './deps.js'
 import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
@@ -414,7 +414,7 @@ export class Factory {
   /** Start queued runs up to maxConcurrent. Never creates work: only executes what a human queued. */
   kick() {
     if (!this.canRun || !this.working) return
-    const max = this.deps.maxConcurrent ?? 2
+    const max = this.deps.maxConcurrent ?? MAX_CONCURRENT
     for (const item of this.items.queued()) {
       if (this.base.active.size >= max) return
       if (this.base.active.has(item.id)) continue

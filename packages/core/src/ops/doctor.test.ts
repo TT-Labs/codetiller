@@ -47,6 +47,7 @@ const input = async (over: Partial<DoctorInput> = {}): Promise<DoctorInput> => (
   repoAccess: async () => ({ push: true, ci: true }),
   schema: 1,
   freeBytes: async () => 50 * 1024 ** 3,
+  maxConcurrent: 2,
   ...over,
 })
 
@@ -62,10 +63,14 @@ it('an installation with everything in place is ready', async () => {
     workspaces: 'ok',
     database: 'ok',
     disk: 'ok',
+    concurrency: 'ok',
     'model key': 'ok',
     forge: 'ok',
     'repo o/r': 'ok',
   })
+  expect(checks.find((c) => c.name === 'concurrency')?.detail).toBe(
+    'at most 2 tasks at once (factory.max_concurrent)',
+  )
   expect(doctorOk(checks)).toBe(true)
   expect(renderDoctor(checks).split('\n').at(-1)).toBe('ready')
 })

@@ -1,6 +1,7 @@
 import type { ModelGateway } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { UserError } from '../util/errors.js'
 import type { GitWorkspaces } from '../workspace/git.js'
 import type { Forge } from './forge.js'
 import type { WorkItems } from './items.js'
@@ -9,6 +10,19 @@ import type { NamingSettings } from './naming.js'
 import type { PreflightLimits } from './preflight.js'
 import type { ReviewSettings } from './review.js'
 import type { Project, Tracker } from './tracker.js'
+
+/** How many tasks run at once unless tiller.yaml `factory.max_concurrent` says otherwise. */
+export const MAX_CONCURRENT = 2
+
+/** tiller.yaml `factory.max_concurrent`: a positive integer; absent = `MAX_CONCURRENT`. */
+export function maxConcurrentSetting(raw: unknown): number {
+  if (raw === undefined || raw === null) return MAX_CONCURRENT
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1)
+    throw new UserError(
+      `tiller.yaml factory.max_concurrent must be a positive integer, not ${JSON.stringify(raw)}`,
+    )
+  return raw
+}
 
 export interface FactoryDeps {
   items: WorkItems
@@ -51,6 +65,7 @@ export interface FactoryDeps {
    * the agent; `auto` = the factory does, at most `max_attempts` times per task; `off` = not read.
    */
   ci?: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
+  /** how many tasks run at once (tiller.yaml `factory.max_concurrent`); default `MAX_CONCURRENT` */
   maxConcurrent?: number
   log?: (m: string) => void
 }
