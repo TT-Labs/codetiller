@@ -29,7 +29,7 @@ Only a human queues a run. Only a human merges. Importing an issue never starts 
 | | |
 | --- | --- |
 | Where it runs | One Linux machine with Docker, or a Kubernetes cluster. A laptop with Docker for trying it. |
-| Agent | Claude Code, with an Anthropic API key. |
+| Agent | Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token). |
 | Code host | GitHub. |
 | Repositories | JavaScript and TypeScript (npm, pnpm, yarn, bun; vitest, jest, `node --test`), Go modules, Python (uv, pip; pytest). Several of them in one repository work. |
 | License | Apache-2.0. The source is at [github.com/TT-Labs/codetiller](https://github.com/TT-Labs/codetiller). |
