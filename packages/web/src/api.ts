@@ -4,7 +4,7 @@ import { hc, type InferResponseType } from 'hono/client'
 import { authHeaders } from './token'
 
 /** Typed client generated from the server's route types: no hand-written DTOs to drift. */
-const api = hc<AppType>('/', { headers: authHeaders }).api
+export const api = hc<AppType>('/', { headers: authHeaders }).api
 
 export type Benchmark = InferResponseType<typeof api.benchmarks.$get, 200>[number]
 export type BenchmarkDetail = InferResponseType<(typeof api.benchmarks)[':id']['$get'], 200>
@@ -211,8 +211,14 @@ async function write(res: Promise<Response>): Promise<TaskDetail['item']> {
   if (!body.ok) throw new Error(body.error)
   return body.item
 }
-const json = (body: unknown) => ({
-  init: { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } },
+/**
+ * A JSON body for a write. The content type goes with the request's `headers`, which hono merges
+ * with the client's (the API token); `init.headers` would replace them, and the write would go
+ * without the token.
+ */
+export const json = (body: unknown) => ({
+  headers: { 'content-type': 'application/json' },
+  init: { body: JSON.stringify(body) },
 })
 
 function useTaskMutation<V>(fn: (v: V) => Promise<TaskDetail['item']>) {
