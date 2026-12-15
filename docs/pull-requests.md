@@ -9,7 +9,7 @@ All of it needs a GitHub credential: a [GitHub App](configuration.md#github-app)
 
 ## The draft pull request
 
-After a run passes [verification](verification.md), the factory pushes the task branch `tiller/<id>` and opens a draft pull request. Later runs of the same task push to the same pull request.
+After a run passes [verification](verification.md), the factory pushes the task branch `tiller/<id>-<title>` and opens a draft pull request. Later runs of the same task push to the same pull request.
 
 The pull request carries:
 

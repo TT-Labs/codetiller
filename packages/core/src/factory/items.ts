@@ -84,7 +84,7 @@ export class WorkItems {
          session_id, source, external_url, created_at, updated_at)
        VALUES (@id, @title, @body, @repo, @dataset, @config, @base_commit, @branch, 'IMPORTED',
          NULL, @source, @external_url, @at, @at)`,
-      { ...item, id, branch: `tiller/${id.toLowerCase()}`, at: this.db.now() },
+      { ...item, id, branch: taskBranch(id, item.title), at: this.db.now() },
     )
     this.event(id, 'human', 'created', null)
     return this.must(id)
@@ -388,4 +388,24 @@ export class WorkItems {
     }
     return stuck.map((s) => s.id)
   }
+}
+
+/**
+ * `tiller/<id>-<words of the title>`: what the branch is about shows in a list of branches. Set
+ * once when the task is created; a later title change keeps it.
+ */
+export function taskBranch(id: string, title: string): string {
+  const words = title
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  let slug = ''
+  for (const w of words) {
+    const next = slug ? `${slug}-${w}` : w
+    if (next.length > 40) break
+    slug = next
+  }
+  return `tiller/${id.toLowerCase()}${slug ? `-${slug}` : ''}`
 }

@@ -93,7 +93,11 @@ function setup(env?: Record<string, string>) {
 
 it('creates items with sequential ids and a branch', () => {
   const { items, item } = setup()
-  expect(item).toMatchObject({ id: 'T-1', branch: 'tiller/t-1', state: 'IMPORTED' })
+  expect(item).toMatchObject({
+    id: 'T-1',
+    branch: expect.stringMatching(/^tiller\/t-1\b/),
+    state: 'IMPORTED',
+  })
   const second = items.create({ ...item, title: 'Second' })
   expect(second.id).toBe('T-2')
 })
