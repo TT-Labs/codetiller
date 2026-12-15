@@ -18,7 +18,17 @@ The pull request carries:
 - the findings of the [second reader](verification.md#second-reader), when it is enabled,
 - `Closes #N` when the task came from an issue.
 
-Text written by the agent is neutralized before it is posted: images, raw HTML, mentions and issue references are removed, because each of them could carry data out or notify people.
+Each run is one commit on the branch. Its subject is the one the agent proposes for its change, or the task's title when it proposes none; trailers tie it to the task, the run and the issue:
+
+```text
+Propose a package's build script as a check
+
+Tiller-Task: T-10
+Tiller-Run: 1
+Refs: #74
+```
+
+Text written by the agent is neutralized before it is posted: images, raw HTML, mentions and issue references are removed, because each of them could carry data out or notify people. The same goes for the commit subject.
 
 The task's state tells you where the verified work is:
 

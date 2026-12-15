@@ -10,7 +10,7 @@ import { feedbackMessage } from './feedback.js'
 import type { CiStatus, PrComment } from './forge.js'
 import type { WorkItems } from './items.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
-import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
+import { CLOSABLE, commitMessage, QUEUEABLE, type WorkItem } from './model.js'
 import { exists } from './paths.js'
 import type { PrSyncState } from './pulls.js'
 import { acceptChecks, acceptRemoved } from './verify.js'
@@ -313,9 +313,9 @@ export class Sync {
     const from = `${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
     try {
       // anything left uncommitted in the workspace would make git refuse the merge
-      await repo.commitAll(`tiller: ${id} before update`)
+      await repo.commitAll(commitMessage(item, 'Keep the work in progress before the update'))
       await repo.fetch(this.deps.workspaces.repoCache(item.repo), head)
-      const merged = await repo.merge(head, `tiller: ${id} update from the default branch`)
+      const merged = await repo.merge(head, commitMessage(item, 'Merge the default branch'))
       // from here the branch is measured against the new base: diff, verification baseline, PR state
       this.items.setBase(id, head)
       await rm(join(repo.holder, 'baseline.json'), { force: true })

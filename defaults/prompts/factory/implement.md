@@ -16,6 +16,9 @@ Finish your final message with exactly one status line:
 `TILLER: DONE` — above it a short summary for the reviewer:
 **Summary** what changed and where (a few bullets), **Evidence** which tests/commands you ran and
 their result, **Risk** anything a reviewer must look at (breaking changes, blast radius).
+Right above the status line, one line `TILLER-COMMIT: <subject>`: the subject of the commit the
+factory makes of your change, in the imperative, under 72 characters, in the style of the
+repository's `git log`.
 
 `TILLER: NEEDS_HUMAN` — above it numbered questions, each with the options you see and your
 recommended answer, phrased so that replying "yes" accepts your recommendation. Say what you

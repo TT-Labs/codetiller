@@ -15,7 +15,7 @@ import type { CiStatus, Forge, PrComment, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
 import { readManifest } from './manifest.js'
 import { issueRef } from './messages.js'
-import { parseSignal, type WorkItem } from './model.js'
+import { commitMessage, parseSignal, type WorkItem } from './model.js'
 import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
 import type { TaskRepo } from './repo.js'
@@ -32,6 +32,40 @@ it('parses the agent status line', () => {
   )
   expect(parseSignal('no status')).toEqual({ signal: 'none', text: 'no status' })
   expect(parseSignal(undefined).signal).toBe('none')
+})
+
+it('takes the commit subject from the agent, out of the text the reviewer reads', () => {
+  expect(parseSignal('Changed x.\n\nTILLER-COMMIT: Propose a build check\nTILLER: DONE')).toEqual({
+    signal: 'done',
+    text: 'Changed x.',
+    subject: 'Propose a build check',
+  })
+  // quotes go, an empty one is none, a long one is cut
+  expect(parseSignal('TILLER-COMMIT: `Fix y`\nTILLER: DONE').subject).toBe('Fix y')
+  expect(parseSignal('x\nTILLER-COMMIT:\nTILLER: DONE')).toEqual({ signal: 'done', text: 'x' })
+  expect(parseSignal(`TILLER-COMMIT: ${'a'.repeat(150)}\nTILLER: DONE`).subject).toHaveLength(100)
+  // references and mentions would link, notify or close on merge
+  expect(parseSignal('TILLER-COMMIT: Fix #12 for @eve, closes o/r#3\nTILLER: DONE').subject).toBe(
+    'Fix 12 for eve, closes o/r3',
+  )
+})
+
+it('a commit message: the subject, else the title, and trailers for the task, run and issue', () => {
+  const item = {
+    id: 'T-10',
+    title: 'Onboarding: propose a build check',
+    repo: 'o/r',
+    external_url: 'https://github.com/o/r/issues/74',
+  }
+  expect(commitMessage(item, 'Propose a build check', 2)).toBe(
+    'Propose a build check\n\nTiller-Task: T-10\nTiller-Run: 2\nRefs: #74',
+  )
+  expect(commitMessage({ ...item, external_url: null }, undefined)).toBe(
+    'Onboarding: propose a build check\n\nTiller-Task: T-10',
+  )
+  expect(commitMessage({ ...item, external_url: 'https://jira.x/browse/A-1' }, 'S', 1)).toBe(
+    'S\n\nTiller-Task: T-10\nTiller-Run: 1\nRefs: https://jira.x/browse/A-1',
+  )
 })
 
 function setup(env?: Record<string, string>) {

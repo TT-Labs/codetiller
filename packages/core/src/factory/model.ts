@@ -103,13 +103,63 @@ export interface WorkEvent {
 export type AgentSignal = 'done' | 'needs_human' | 'none'
 
 const SIGNAL = /^\s*TILLER:\s*(DONE|NEEDS_HUMAN)\s*$/m
+const SUBJECT = /^\s*TILLER-COMMIT:[ \t]*(.*?)\s*$/m
 
-/** Agent ends its final message with `TILLER: DONE` or `TILLER: NEEDS_HUMAN` (prompts/factory). */
-export function parseSignal(finalText: string | undefined): { signal: AgentSignal; text: string } {
-  const text = finalText?.trim() ?? ''
+/**
+ * Agent ends its final message with `TILLER: DONE` or `TILLER: NEEDS_HUMAN` (prompts/factory),
+ * after a done one with a `TILLER-COMMIT: <subject>` line: the subject of the run's commit.
+ */
+export function parseSignal(finalText: string | undefined): {
+  signal: AgentSignal
+  text: string
+  subject?: string
+} {
+  let text = finalText?.trim() ?? ''
+  // the last subject line counts; it is the factory's, not the reviewer's, so it leaves the text
+  const subjects = [...text.matchAll(new RegExp(SUBJECT, 'gm'))]
+  const sub = subjects.at(-1)
+  let subject: string | undefined
+  if (sub && sub.index !== undefined) {
+    subject = oneLine(sub[1] ?? '')
+    text = (text.slice(0, sub.index) + text.slice(sub.index + sub[0].length)).trim()
+  }
+  const extra = subject ? { subject } : {}
   const all = [...text.matchAll(new RegExp(SIGNAL, 'gm'))]
   const last = all.at(-1)
-  if (!last || last.index === undefined) return { signal: 'none', text }
+  if (!last || last.index === undefined) return { signal: 'none', text, ...extra }
   const message = (text.slice(0, last.index) + text.slice(last.index + last[0].length)).trim()
-  return { signal: last[1] === 'DONE' ? 'done' : 'needs_human', text: message }
+  return { signal: last[1] === 'DONE' ? 'done' : 'needs_human', text: message, ...extra }
+}
+
+/**
+ * a subject as git shows it: one line, no surrounding quotes, at most 100 characters. The forge
+ * links `#123` and `@login` in commit messages and a squash merge carries them to the default
+ * branch, where a closing keyword closes the issue: they lose their `#` and `@`.
+ */
+function oneLine(s: string): string | undefined {
+  const t = s
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/(^|[^\w&])((?:[\w.-]+\/[\w.-]+)?)#(\d+)\b/g, '$1$2$3')
+    .replace(/(^|[^\w/.])@(?=[A-Za-z0-9])/g, '$1')
+    .trim()
+  if (!t) return undefined
+  return t.length > 100 ? `${t.slice(0, 99).trimEnd()}…` : t
+}
+
+/**
+ * The message of a run's commit: the agent's subject (else the task's title), and trailers that
+ * tie the commit to the task, the run and the issue.
+ */
+export function commitMessage(
+  item: Pick<WorkItem, 'id' | 'title' | 'repo' | 'external_url'>,
+  subject: string | undefined,
+  run?: number,
+): string {
+  const own = item.external_url?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)$/)
+  const refs = !item.external_url
+    ? []
+    : [`Refs: ${own && own[1] === item.repo ? `#${own[2]}` : item.external_url}`]
+  const head = subject || oneLine(item.title) || item.id
+  const runs = run === undefined ? [] : [`Tiller-Run: ${run}`]
+  return [head, '', `Tiller-Task: ${item.id}`, ...runs, ...refs].join('\n')
 }
