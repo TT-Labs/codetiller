@@ -3,7 +3,7 @@ title: Install on Kubernetes
 description: The same factory in one namespace of a cluster, with a pod in place of every sandbox container.
 ---
 
-On Kubernetes the factory runs as a Deployment and creates a pod for every agent run, dependency install and test run. Everything lives in one namespace, `tiller`, and is installed from the manifests in `deploy/kubernetes`.
+On Kubernetes the factory runs as a Deployment and creates a pod for every agent run, dependency install and test run. Everything lives in one namespace, `tiller`, and is installed from the manifests that come with every release as `kubernetes.tar.gz`.
 
 If you know the Docker installation, the [mapping table](#what-runs-in-the-namespace) below translates each piece.
 
@@ -18,12 +18,12 @@ If you know the Docker installation, the [mapping table](#what-runs-in-the-names
 ## 1. Get the manifests
 
 ```bash
-git clone --branch v0.1.12 https://github.com/TT-Labs/codetiller && cd codetiller
+curl -fsSL https://github.com/TT-Labs/codetiller/releases/latest/download/kubernetes.tar.gz | tar xz
 ```
 
-Use the tag of the [release](https://github.com/TT-Labs/codetiller/releases) you install.
+This unpacks the manifests of the latest [release](https://github.com/TT-Labs/codetiller/releases) into a directory `kubernetes`. They already name that release's image; there is no version to fill in. For a given release, take its archive instead: `https://github.com/TT-Labs/codetiller/releases/download/vX.Y.Z/kubernetes.tar.gz`.
 
-## 2. Choose the release and the address
+## 2. Check the images and the address
 
 Two images are published with every release, for x86_64 and arm64:
 
@@ -32,16 +32,16 @@ Two images are published with every release, for x86_64 and arm64:
 | `ghcr.io/tt-labs/codetiller-factory` | The factory itself. It also runs the model gateway and the registry proxy. |
 | `ghcr.io/tt-labs/codetiller-base` | The sandbox image every agent run and test run uses. |
 
-In `deploy/kubernetes/kustomization.yaml` → `images`, set `newTag` to the release, for example `"0.1.0"`. The factory uses the sandbox image with the same tag; nothing else names it.
+`kubernetes/kustomization.yaml` → `images` → `newTag` is the release the archive came from; leave it. The factory uses the sandbox image with the same tag; nothing else names it.
 
-If the cluster cannot pull from `ghcr.io`, copy both images to your registry (or build them: `images/factory/Dockerfile` from the repository root, `images/base`). Then set `newName` in `kustomization.yaml` to your factory image, and the environment variable `TILLER_BASE_IMAGE` in `deploy/kubernetes/tiller.yaml` to your sandbox image.
+If the cluster cannot pull from `ghcr.io`, copy both images to your registry (or build them from the repository at the release's tag: `images/factory/Dockerfile` from the repository root, `images/base`). Then set `newName` in `kustomization.yaml` to your factory image, and the environment variable `TILLER_BASE_IMAGE` in `kubernetes/tiller.yaml` to your sandbox image.
 
 In `tiller.yaml`, the `--url` argument is the address people will open the UI at. Leave `http://127.0.0.1:4317` if you will use a port-forward; set your ingress address otherwise. The server answers only to the address it was told.
 
 ## 3. Create the namespace and the secret
 
 ```bash
-kubectl apply -f deploy/kubernetes/namespace.yaml
+kubectl apply -f kubernetes/namespace.yaml
 kubectl -n tiller create secret generic tiller-secrets \
   --from-literal=ANTHROPIC_API_KEY=... \
   --from-literal=TILLER_GITHUB_TOKEN=... \
@@ -53,7 +53,7 @@ kubectl -n tiller create secret generic tiller-secrets \
 ## 4. Apply and check
 
 ```bash
-kubectl apply -k deploy/kubernetes
+kubectl apply -k kubernetes
 kubectl -n tiller get pods                      # tiller, tiller-gateway, tiller-registry
 kubectl -n tiller exec deploy/tiller -- tiller doctor
 kubectl -n tiller exec deploy/tiller -- tiller audit
@@ -119,7 +119,7 @@ Sandbox pods mount parts of the factory's claim. They are therefore scheduled on
 
 ## Upgrade
 
-Check out the tag of the new release, set `newTag` in `kustomization.yaml` to it (and `TILLER_BASE_IMAGE`, if you set one), and apply again. Repositories onboarded without an image of their own move to the new sandbox image. The database is migrated when the new factory opens it: see [Operations](operations.md#upgrades-and-the-database).
+Download the archive of the new release as in [step 1](#1-get-the-manifests) (it overwrites the files in `kubernetes`, so keep your edits elsewhere first), carry over what you changed in your copy (`--url`, `newName`, `TILLER_BASE_IMAGE`, if you set them; for a copied sandbox image use the new release's tag), and apply again. Repositories onboarded without an image of their own move to the new sandbox image. The database is migrated when the new factory opens it: see [Operations](operations.md#upgrades-and-the-database).
 
 The gateway and the registry proxy are Deployments of the factory image; restart them with `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`.
 
