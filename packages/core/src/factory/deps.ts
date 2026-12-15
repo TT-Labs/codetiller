@@ -67,6 +67,8 @@ export interface FactoryDeps {
   ci?: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
   /** how many tasks run at once (tiller.yaml `factory.max_concurrent`); default `MAX_CONCURRENT` */
   maxConcurrent?: number
+  /** `max` attempts one task may have side by side (`tiller task attempts`); 1 = off */
+  attempts?: { max: number }
   log?: (m: string) => void
 }
 

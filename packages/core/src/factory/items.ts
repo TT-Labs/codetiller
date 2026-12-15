@@ -299,6 +299,25 @@ export class WorkItems {
     this.db.run('UPDATE work_order SET after_id = NULL WHERE item_id = ?', itemId)
   }
 
+  /** The attempts of the group this task belongs to, in order; empty = not an attempt. */
+  attempts(itemId: string): { item_id: string; position: number }[] {
+    return this.db.all<{ item_id: string; position: number }>(
+      `SELECT item_id, position FROM work_attempts
+       WHERE group_id = (SELECT group_id FROM work_attempts WHERE item_id = ?)
+       ORDER BY position`,
+      itemId,
+    )
+  }
+
+  addAttempt(itemId: string, groupId: string, position: number) {
+    this.db.run(
+      'INSERT OR REPLACE INTO work_attempts (item_id, group_id, position) VALUES (?, ?, ?)',
+      itemId,
+      groupId,
+      position,
+    )
+  }
+
   /** Tasks run to try the factory itself: left out of the metrics. */
   experiments(): Set<string> {
     return new Set(

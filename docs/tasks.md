@@ -128,6 +128,28 @@ tiller task model T-1 claude-opus-5-5    # one task, from its next run; `default
 
 The models on offer are the list `factory.models` in `tiller.yaml`. The config still supplies the agent, the skills and the limits; the model that actually ran is what the run records. A follow-up run on another model continues the same session.
 
+## Attempts: try a task more than once
+
+To compare models or configs on real work, a task that has not run yet can be tried several times side by side. Each attempt is a task of its own, with its own workspace, branch, verification and draft pull request, so nothing else in the pipeline changes. A human compares the pull requests and picks one.
+
+```yaml
+# tiller.yaml
+factory:
+  attempts: { max: 3 }   # attempts one task may have, itself included; 1 (default) = off
+```
+
+```bash
+tiller task attempts T-1 --models claude-opus-5-5,claude-sonnet-5-5   # one per model; T-1 takes the first
+tiller task attempts T-1 --count 3                                     # three on the task's model
+tiller task enqueue T-1 && tiller task enqueue T-2                     # nothing is queued for you
+tiller task pick T-2                                                   # this one; the others are cancelled
+```
+
+- All attempts are [experiments](#experiments): left out of the metrics. The picked one counts again.
+- Each pull request says which attempt it is, on which model, and names the others.
+- `pick` cancels the other attempts and closes their open pull requests with a comment that names the picked one. Merge only the picked one: every attempt of an issue carries its `Closes #N`.
+- They run side by side up to the factory's limit of runs at once.
+
 ## Close a task
 
 A merged pull request completes its task and a closed one cancels it; the worker notices both. By hand:

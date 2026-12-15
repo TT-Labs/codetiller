@@ -209,6 +209,13 @@ export function stringList(v: unknown, what: string): string[] {
  * apply without the section; `enabled: false` turns the assessment off), `max_concurrent` (tasks
  * at once). A broken value is an error here, when the file is read.
  */
+function attemptsMax(raw: unknown): number {
+  if (raw === undefined) return 1
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 10)
+    throw new Error('tiller.yaml factory.attempts.max: a whole number from 1 to 10')
+  return raw
+}
+
 export function loadFactoryConfig(): {
   projects: Project[]
   preflight: PreflightLimits
@@ -216,6 +223,7 @@ export function loadFactoryConfig(): {
   models: string[]
   review: ReviewSettings
   naming: NamingSettings
+  attempts: { max: number }
   ci: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
   maxConcurrent: number
 } {
@@ -232,6 +240,7 @@ export function loadFactoryConfig(): {
         models?: unknown
         review?: unknown
         git?: unknown
+        attempts?: { max?: unknown }
         ci?: { fix?: unknown; max_attempts?: unknown }
         max_concurrent?: unknown
       }
@@ -248,6 +257,8 @@ export function loadFactoryConfig(): {
     review: reviewSettings(factory?.review),
     // masks for branches, commits and pull request titles
     naming: namingSettings(factory?.git),
+    // how many attempts one task may have side by side; 1 = off
+    attempts: { max: attemptsMax(factory?.attempts?.max) },
     // what to do when the repository's CI fails on a task's PR; a human decides unless told otherwise
     ci: {
       fix: factory?.ci?.fix === 'auto' || factory?.ci?.fix === 'off' ? factory.ci.fix : 'ask',

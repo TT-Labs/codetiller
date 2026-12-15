@@ -31,6 +31,9 @@ factory:
   # second reader of every verified change. Off unless enabled here.
   review: { enabled: false, fix: off, max_rounds: 1 }
 
+  # attempts one task may have side by side (`tiller task attempts`); 1 = off
+  attempts: { max: 1 }
+
   # how branches, commits and pull requests are named
   git: { branch: "tiller/{id}-{slug}", commit: "{subject}", pr_title: "{title}", author: TLR }
 
@@ -76,6 +79,10 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens. |
 
 A repository overrides any of these in `review:` of its own `.factory/factory.yaml`.
+
+### factory.attempts
+
+`max`: how many attempts one task may have side by side, itself included, from 1 (default, off) to 10. See [Attempts](tasks.md#attempts-try-a-task-more-than-once).
 
 ### factory.git
 

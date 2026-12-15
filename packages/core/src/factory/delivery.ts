@@ -6,7 +6,7 @@ import { git } from '../workspace/git.js'
 import { type FactoryBase, PREFLIGHT_RUN } from './base.js'
 import type { FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
-import { issueText, prBody } from './messages.js'
+import { attemptNote, issueText, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
 import { prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
@@ -163,7 +163,7 @@ export class Delivery {
         repo: item.repo,
         head: item.branch,
         title: prTitle(await this.base.naming(item.repo, item.base_commit), item),
-        body: prBody(item, summary, v, reading),
+        body: prBody(item, summary, v, reading, this.attemptOf(item.id)),
       })
       items.pulls.setPr(item.id, pr)
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
@@ -205,6 +205,17 @@ export class Delivery {
    * The second reader's settings for a task: the repository's `.factory/factory.yaml` at the
    * task's base commit (from git, never the agent's workspace) over tiller.yaml.
    */
+  private attemptOf(id: string): string | undefined {
+    const { items } = this.base
+    const group = items.attempts(id).map((a) => ({
+      id: a.item_id,
+      position: a.position,
+      model: items.model(a.item_id) ?? null,
+      pr: items.pulls.pr(a.item_id)?.number ?? null,
+    }))
+    return attemptNote(id, group)
+  }
+
   private async reviewFor(item: WorkItem): Promise<ReviewSettings> {
     const factory = this.deps.review ?? REVIEW_DEFAULTS
     const repo = this.base.paths.repo(item.id)

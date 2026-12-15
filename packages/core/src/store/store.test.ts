@@ -17,6 +17,7 @@ it('creates schema in memory', () => {
     'runs',
     'settings',
     'tasks',
+    'work_attempts',
     'work_ci',
     'work_events',
     'work_experiments',

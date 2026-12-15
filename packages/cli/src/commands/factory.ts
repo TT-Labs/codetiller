@@ -318,6 +318,39 @@ export function register(program: Command) {
       })
     })
   task
+    .command('attempts <id>')
+    .description(
+      'try a task that has not run more than once, side by side: each attempt is a task with its own branch and pull request; a human picks one (`task pick`). Needs factory.attempts.max above 1',
+    )
+    .option(
+      '--models <list>',
+      'one attempt per model, comma-separated; the task itself takes the first',
+    )
+    .option('--count <n>', "that many attempts on the task's model", (v) => Number(v))
+    .action((id: string, opts: { models?: string; count?: number }) => {
+      return withFactory(async (factory) => {
+        const models = opts.models
+          ?.split(',')
+          .map((m) => m.trim())
+          .filter(Boolean)
+        const group = await factory.attempts(id, { models, count: opts.count })
+        for (const t of group)
+          console.log(`${t.id}  ${t.branch}  ${factory.items.model(t.id) ?? 'default model'}`)
+        console.log(`${group.length} attempts; queue them with \`tiller task enqueue <id>\``)
+      })
+    })
+  task
+    .command('pick <id>')
+    .description(
+      'this attempt is the one: the other attempts of its group are cancelled and their pull requests closed',
+    )
+    .action((id: string) => {
+      return withFactory(async (factory) => {
+        const t = await factory.pick(id)
+        console.log(`${t.id} picked (${t.state}); the other attempts are cancelled`)
+      })
+    })
+  task
     .command('import')
     .description('import labelled issues of the tiller.yaml projects now (IMPORTED, not queued)')
     .action(async () => {

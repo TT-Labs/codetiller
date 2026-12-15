@@ -309,6 +309,127 @@ export class Factory {
     })()
   }
 
+  /**
+   * Try the task more than once, side by side: it gets siblings with the same work, each a task
+   * of its own (workspace, branch, verification, pull request). `models`: one attempt per model,
+   * the task itself takes the first; `count`: that many attempts on the task's model. All of them
+   * are experiments, nothing is queued, and a human picks one ({@link pick}).
+   */
+  async attempts(id: string, opts: { models?: string[]; count?: number }): Promise<WorkItem[]> {
+    const max = this.deps.attempts?.max ?? 1
+    if (max < 2)
+      throw new UserError(
+        'factory.attempts.max is 1: set it higher in tiller.yaml to try a task more than once',
+      )
+    const item = this.base.mustGet(id)
+    if (this.items.runs(id).length > 0 || this.base.active.has(id))
+      throw new UserError('only a task that has not run yet can be tried more than once')
+    if (this.items.attempts(id).length)
+      throw new UserError(`${id} is already one of a group of attempts`)
+    const models = opts.models?.length ? opts.models : undefined
+    const total = models ? models.length : (opts.count ?? 0)
+    if (!Number.isInteger(total) || total < 2)
+      throw new UserError('say how: --models with two or more, or --count of two or more')
+    if (total > max) throw new UserError(`${total} attempts: factory.attempts.max is ${max}`)
+    for (const m of models ?? []) this.base.models.check(m)
+    const naming = await this.base.naming(item.repo, item.base_commit)
+    const own = this.items.model(id) ?? null
+    return this.items.store.db.transaction(() => {
+      const group = [item]
+      for (let i = 1; i < total; i++)
+        group.push(
+          this.items.create(
+            {
+              title: item.title,
+              body: item.body,
+              repo: item.repo,
+              dataset: item.dataset,
+              config: item.config,
+              base_commit: item.base_commit,
+              source: 'attempt',
+              external_url: item.external_url,
+            },
+            (cid) => branchName(naming, { ...item, id: cid }),
+          ),
+        )
+      group.forEach((t, i) => {
+        this.items.addAttempt(t.id, id, i + 1)
+        this.items.setExperiment(t.id, true)
+        this.items.setModel(t.id, models ? (models[i] as string) : own)
+        const others = group.filter((o) => o.id !== t.id).map((o) => o.id)
+        this.items.event(
+          t.id,
+          'human',
+          'state',
+          `attempt ${i + 1} of ${total}${models ? ` on ${models[i]}` : ''}; the others: ${others.join(', ')}`,
+        )
+      })
+      return group.map((t) => this.base.mustGet(t.id))
+    })()
+  }
+
+  /**
+   * This attempt is the one: the other attempts of its group are cancelled and their open pull
+   * requests closed with a comment that names the chosen one.
+   */
+  async pick(id: string): Promise<WorkItem> {
+    const group = this.items.attempts(id)
+    if (!group.length) throw new UserError(`${id} is not one of a group of attempts`)
+    const chosen = this.base.mustGet(id)
+    if (chosen.state === 'CANCELLED') throw new UserError(`${id} is cancelled: pick another`)
+    const pr = this.items.pulls.pr(id)
+    const named = pr ? `${id} (#${pr.number})` : id
+    for (const { item_id } of group) {
+      if (item_id === id) continue
+      const other = this.base.mustGet(item_id)
+      if (this.base.active.has(item_id))
+        throw new UserError(`${item_id} is running: wait for it, then pick`)
+      if (CLOSABLE.includes(other.state)) {
+        this.items.transition(item_id, CLOSABLE, 'CANCELLED')
+        this.items.event(item_id, 'human', 'state', `CANCELLED: attempt ${named} was picked`)
+      }
+      const open = this.items.pulls.pr(item_id)
+      const forge = this.deps.forge
+      if (open && forge?.close)
+        await forge
+          .comment(
+            other.repo,
+            open.number,
+            `Another attempt was picked: ${named}. Closing this one.`,
+          )
+          .then(() => forge.close?.(other.repo, open.number))
+          .catch((e: Error) =>
+            this.items.event(
+              item_id,
+              'factory',
+              'pr',
+              `could not close #${open.number}: ${e.message.slice(0, 200)}`,
+            ),
+          )
+    }
+    // the picked one delivers the work: it counts again
+    this.items.setExperiment(id, false)
+    this.items.event(id, 'human', 'state', 'picked from its attempts')
+    this.kick()
+    return this.base.mustGet(id)
+  }
+
+  /** The attempts of the group this task belongs to, for the task page. */
+  attemptsOf(id: string) {
+    const group = this.items.attempts(id)
+    if (!group.length) return null
+    return group.map((a) => {
+      const t = this.base.mustGet(a.item_id)
+      return {
+        id: t.id,
+        position: a.position,
+        state: t.state,
+        model: this.items.model(t.id) ?? null,
+        pr: this.items.pulls.pr(t.id)?.number ?? null,
+      }
+    })
+  }
+
   complete(id: string) {
     return this.close(id, 'COMPLETED')
   }

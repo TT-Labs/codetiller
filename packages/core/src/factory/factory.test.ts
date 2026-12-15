@@ -15,7 +15,7 @@ import { Factory } from './factory.js'
 import type { CiStatus, Forge, PrComment, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
 import { readManifest } from './manifest.js'
-import { issueRef } from './messages.js'
+import { attemptNote, issueRef } from './messages.js'
 import { parseSignal, type WorkItem } from './model.js'
 import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
@@ -1307,4 +1307,112 @@ it('a token that may not read CI does not stop the sync: comments on the PR are 
   await factory.syncPrs()
   expect(asked).toBe(1)
   expect(items.pulls.ci(item.id)).toBeUndefined()
+})
+
+function attemptsSetup(max: number) {
+  const store = new Store(':memory:', '/tmp/unused')
+  const items = new WorkItems(store)
+  const calls: string[] = []
+  const forge: Forge = {
+    remoteUrl: () => '',
+    gitAuth: async () => '',
+    openDraft: async () => ({ number: 0, url: '' }),
+    status: async () => ({ state: 'open', merged: false, conflict: false }),
+    comments: async () => [],
+    comment: async (_r, n, body) => {
+      calls.push(`comment #${n}: ${body}`)
+    },
+    close: async (_r, n) => {
+      calls.push(`close #${n}`)
+    },
+    acknowledge: async () => {},
+  }
+  const factory = new Factory({
+    items,
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces('/tmp/unused-cache'),
+    root: '/tmp/unused-root',
+    forge,
+    models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+    attempts: { max },
+  })
+  const item = items.create({
+    title: 'Fix it',
+    body: 'details',
+    repo: 'o/r',
+    dataset: 'd',
+    config: 'c',
+    base_commit: 'abc',
+    source: 'github',
+    external_url: 'https://github.com/o/r/issues/5',
+  })
+  return { items, factory, item, calls }
+}
+
+it('attempts: the same work as tasks of their own, one per model, all experiments, none queued', async () => {
+  const { items, factory, item } = attemptsSetup(3)
+  const group = await factory.attempts(item.id, {
+    models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+  })
+  expect(group.map((t) => t.id)).toEqual(['T-1', 'T-2'])
+  const [, second] = group as [WorkItem, WorkItem]
+  expect(second).toMatchObject({
+    title: 'Fix it',
+    body: 'details',
+    base_commit: 'abc',
+    source: 'attempt',
+    external_url: 'https://github.com/o/r/issues/5',
+    state: 'IMPORTED',
+  })
+  expect(second.branch).not.toBe(item.branch)
+  expect(group.map((t) => items.model(t.id))).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5'])
+  expect([...items.experiments()].sort()).toEqual(['T-1', 'T-2'])
+  expect(factory.attemptsOf('T-2')?.map((a) => [a.id, a.position])).toEqual([
+    ['T-1', 1],
+    ['T-2', 2],
+  ])
+  // once is enough; the ceiling and the arguments are checked
+  await expect(factory.attempts(item.id, { count: 2 })).rejects.toThrow(/already one of a group/)
+  const other = items.create({ ...item, title: 'Other' })
+  await expect(factory.attempts(other.id, { count: 4 })).rejects.toThrow(/max is 3/)
+  await expect(factory.attempts(other.id, { count: 1 })).rejects.toThrow(/two or more/)
+  await expect(
+    factory.attempts(other.id, { models: ['gpt-x', 'claude-opus-5-5'] }),
+  ).rejects.toThrow(/not offered/)
+  // off unless tiller.yaml says otherwise
+  const off = attemptsSetup(1)
+  await expect(off.factory.attempts(off.item.id, { count: 2 })).rejects.toThrow(/max is 1/)
+})
+
+it('pick: the other attempts are cancelled and their pull requests closed', async () => {
+  const { items, factory, item, calls } = attemptsSetup(3)
+  await factory.attempts(item.id, { count: 3 })
+  items.pulls.setPr('T-1', { number: 11, url: 'u1' })
+  items.pulls.setPr('T-2', { number: 12, url: 'u2' })
+  items.transition('T-1', ['IMPORTED'], 'PR_OPEN')
+  items.transition('T-2', ['IMPORTED'], 'PR_OPEN')
+  const picked = await factory.pick('T-2')
+  expect(picked.state).toBe('PR_OPEN')
+  expect(items.get('T-1')?.state).toBe('CANCELLED')
+  expect(items.get('T-3')?.state).toBe('CANCELLED')
+  expect(calls).toEqual([
+    'comment #11: Another attempt was picked: T-2 (#12). Closing this one.',
+    'close #11',
+  ])
+  // the picked one counts in the metrics again
+  expect(items.experiments().has('T-2')).toBe(false)
+  await expect(factory.pick('T-1')).rejects.toThrow(/cancelled/)
+  const lone = items.create({ ...item, title: 'Lone' })
+  await expect(factory.pick(lone.id)).rejects.toThrow(/not one of a group/)
+})
+
+it("an attempt's pull request says which one it is and names the others", () => {
+  const group = [
+    { id: 'T-1', position: 1, model: 'claude-opus-5-5', pr: 11 },
+    { id: 'T-2', position: 2, model: null, pr: null },
+  ]
+  expect(attemptNote('T-2', group)).toBe(
+    '> [!NOTE]\n> Attempt 2 of 2, on the default model. The others: T-1 on claude-opus-5-5 (#11). Compare them and pick one with `tiller task pick <id>`; merge only that one.',
+  )
+  expect(attemptNote('T-1', group.slice(0, 1))).toBeUndefined()
 })
