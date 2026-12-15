@@ -60,6 +60,23 @@ it('a pnpm workspace with a vitest package and a Go module: one install each, tw
   ])
 })
 
+it("the root's build script is a check too, after its typecheck and lint", async () => {
+  const { profile } = await detectProfile(
+    repo({
+      'package.json': pkg({
+        devDependencies: { vitest: '^4' },
+        scripts: { build: 'tsc -b', lint: 'biome check', typecheck: 'tsc --noEmit' },
+      }),
+      'package-lock.json': '',
+    }),
+  )
+  expect(profile?.checks).toEqual([
+    { name: 'typecheck', run: 'npm run --silent typecheck' },
+    { name: 'lint', run: 'npm run --silent lint' },
+    { name: 'build', run: 'npm run --silent build' },
+  ])
+})
+
 it('npm with jest, yarn berry, bun, and the built-in node test runner', async () => {
   const jest = await detectProfile(
     repo({ 'package.json': pkg({ devDependencies: { jest: '^29' } }), 'package-lock.json': '' }),
