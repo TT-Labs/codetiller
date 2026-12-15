@@ -18,7 +18,7 @@ If you know the Docker installation, the [mapping table](#what-runs-in-the-names
 ## 1. Get the manifests
 
 ```bash
-git clone --branch v0.1.0 https://github.com/TT-Labs/codetiller && cd codetiller
+git clone --branch v0.1.12 https://github.com/TT-Labs/codetiller && cd codetiller
 ```
 
 Use the tag of the [release](https://github.com/TT-Labs/codetiller/releases) you install.
