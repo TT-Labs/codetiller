@@ -1,10 +1,13 @@
 /**
- * A push the remote refused, with the remote's reason. git's error message starts with the
- * command line (git dir, work tree, URL, refspec), which is long enough to hide the reason
- * behind any cut; this keeps what the remote said and leaves the command line out.
+ * A failed push, with what git said on stderr. git's error message starts with the command line
+ * (git dir, work tree, URL, refspec), which is long enough to hide the reason behind any cut; this
+ * keeps git's output and leaves the command line out. `refused`: the remote answered and said no
+ * (a rejected ref, `remote:` lines), as opposed to a push that never got that far (no access, no
+ * credentials, the network).
  */
-export class PushRefused extends Error {
-  override name = 'PushRefused'
+export class PushFailed extends Error {
+  override name = 'PushFailed'
+  readonly refused: boolean
   /** workflow files the forge refused to let this credential create or change */
   readonly workflows: string[]
   /** who the forge says pushed: `a GitHub App`, `an OAuth App`, `a Personal Access Token`, … */
@@ -12,6 +15,7 @@ export class PushRefused extends Error {
 
   constructor(readonly reason: string) {
     super(reason)
+    this.refused = refusedByRemote(reason)
     const refusal = workflowRefusal(reason)
     this.workflows = refusal?.files ?? []
     this.pusher = refusal?.pusher
@@ -22,7 +26,7 @@ export class PushRefused extends Error {
 const MAX_REASON = 2000
 
 /**
- * What the remote said, from git's stderr: `remote:` lines, the refused refs with their reason in
+ * git's stderr without the noise: `remote:` lines, the refused refs with their reason in
  * parentheses, git's own `error:` / `fatal:` lines. Progress (`To <url>`, `hint:`) is left out.
  * Empty stderr gives an empty string.
  */
@@ -33,6 +37,11 @@ export function pushReason(stderr: string): string {
     .filter((l) => l.trim() && !/^To \S+$/.test(l) && !/^hint:/.test(l))
   const text = lines.join('\n').trim()
   return text.length > MAX_REASON ? `${text.slice(0, MAX_REASON)}\n…` : text
+}
+
+/** whether git's output says the remote refused: a `! [remote rejected]` / `! [rejected]` ref or `remote:` lines */
+export function refusedByRemote(text: string): boolean {
+  return /^\s*! \[(?:remote )?rejected\]/m.test(text) || /^remote:/m.test(text)
 }
 
 /**
@@ -55,10 +64,12 @@ export function workflowRefusal(text: string): { pusher: string; files: string[]
 export const WORKFLOWS_DIR = '.github/workflows/'
 
 /**
- * Timeline text for a refused push. A workflow refusal is said in words with what to do next;
- * any other refusal is the remote's reason as it gave it.
+ * Timeline text for a failed push. A workflow refusal is said in words with what to do next; any
+ * other refusal is the remote's reason as it gave it, and a push that never reached a verdict of
+ * the remote (no access, no credentials, the network) is git's own output.
  */
-export function pushRefusedText(e: PushRefused, taskId: string): string {
+export function pushFailedText(e: PushFailed, taskId: string): string {
+  if (!e.refused) return `push failed:\n${e.reason}`
   if (!e.workflows.length) return `push refused by the remote:\n${e.reason}`
   const files = e.workflows.map((f) => `\`${f}\``).join(', ')
   const app = /GitHub App/i.test(e.pusher ?? '')

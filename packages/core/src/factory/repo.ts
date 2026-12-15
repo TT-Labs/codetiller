@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { forgeAuth } from '../workspace/git.js'
-import { PushRefused, pushReason } from './push-text.js'
+import { PushFailed, pushReason } from './push-text.js'
 
 const exec = promisify(execFile)
 
@@ -250,7 +250,7 @@ export class TaskRepo {
 
   /**
    * Push the task branch; `auth` is an HTTP header kept out of argv and of the stored config.
-   * A refusal throws `PushRefused` with what the remote said, not git's command line.
+   * A failure throws `PushFailed` with git's output, not git's command line.
    */
   async push(url: string, branch: string, auth?: string) {
     try {
@@ -260,7 +260,7 @@ export class TaskRepo {
       )
     } catch (e) {
       const reason = pushReason(String((e as { stderr?: unknown }).stderr ?? ''))
-      if (reason) throw new PushRefused(reason)
+      if (reason) throw new PushFailed(reason)
       throw e
     }
   }

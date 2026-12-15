@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { PushRefused } from './push-text.js'
+import { PushFailed } from './push-text.js'
 import { TaskRepo } from './repo.js'
 
 const g = (cwd: string, ...a: string[]) =>
@@ -182,12 +182,30 @@ it('a refused push throws what the remote said, not the git command line', async
     () => undefined,
     (err: unknown) => err,
   )
-  expect(e).toBeInstanceOf(PushRefused)
+  expect(e).toBeInstanceOf(PushFailed)
+  expect((e as PushFailed).refused).toBe(true)
   const message = (e as Error).message
   expect(message).toContain('remote: branch protected by policy')
   expect(message).toContain('[remote rejected]')
   expect(message).not.toContain('--git-dir')
   expect(message).not.toContain('Command failed')
+})
+
+it('a push that cannot reach the remote is a failure with the output of git, not a refusal', async () => {
+  const { root, src, base } = source()
+  const ws = join(root, 'task-T-6')
+  const repo = new TaskRepo(join(root, 'task-T-6.repo'), ws)
+  await repo.init(src, base, 'tiller/t-6')
+  writeFileSync(join(ws, 'a.txt'), 'changed')
+  await repo.commitAll('run')
+  const e = await repo.push(join(root, 'nowhere'), 'tiller/t-6').then(
+    () => undefined,
+    (err: unknown) => err,
+  )
+  expect(e).toBeInstanceOf(PushFailed)
+  expect((e as PushFailed).refused).toBe(false)
+  expect((e as Error).message).toMatch(/^fatal: /)
+  expect((e as Error).message).not.toContain('--git-dir')
 })
 
 it('reads repository files at a commit from the git dir, not from the workspace', async () => {
