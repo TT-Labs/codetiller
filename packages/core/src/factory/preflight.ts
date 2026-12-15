@@ -1,6 +1,7 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { UserError } from '../util/errors.js'
+import { WORKFLOWS_DIR } from './push-text.js'
 
 /** tiller.yaml `factory.preflight`: the gate is these numbers, not the agent's opinion. */
 export const PreflightLimitsSchema = z.object({
@@ -179,6 +180,8 @@ export function renderPreflight(
   if (r.files.length) parts.push(`Files:\n${listed(r.files)}`)
   if (r.dependencies.length) parts.push(`New dependencies: ${r.dependencies.join(', ')}`)
   if (r.risks.length) parts.push(`Risks:\n${r.risks.map((x) => `- ${x}`).join('\n')}`)
+  const workflows = workflowFiles(r.files)
+  if (workflows.length) parts.push(workflowWarning(workflows))
   if (r.questions.length) parts.push(`Questions:\n${numbered(r.questions)}`)
   if (verdict === 'too_large' && r.subtasks.length)
     parts.push(`Proposed split:\n${numbered(r.subtasks.map((s) => s.title))}`)
@@ -191,3 +194,19 @@ export function renderPreflight(
   if (verdict === 'unclear') parts.push('Next: enqueue with your answers, or cancel.')
   return parts.filter(Boolean).join('\n\n')
 }
+
+/**
+ * The estimated files under `.github/workflows/`. An entry is the agent's text (`path — why`), so
+ * the path is found in it rather than taken as the whole entry.
+ */
+export function workflowFiles(files: string[]): string[] {
+  return files.filter((f) => f.includes(WORKFLOWS_DIR))
+}
+
+/** said up front: a push of these is refused unless the factory's credential may change workflows */
+const workflowWarning = (files: string[]) =>
+  [
+    `Workflows: the change is expected to touch ${WORKFLOWS_DIR} (${files.length === 1 ? files[0] : `${files.length} files`}).`,
+    "GitHub refuses that push unless the factory's GitHub App has the Workflows permission (a token: the `workflow` scope), which it lacks by default on purpose: a changed workflow runs on its pull request with the repository's secrets before anyone reviewed it.",
+    'The run can go ahead; the branch then stays unpushed and you apply the patch yourself (`tiller task diff <id>`).',
+  ].join(' ')

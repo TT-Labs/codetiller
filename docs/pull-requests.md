@@ -113,5 +113,6 @@ The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` 
 - GitHub only.
 - With a personal access token, pull requests and comments appear under that token's account. With a [GitHub App](configuration.md#github-app) they appear as the app's bot. Commits on the task branch are by the app's bot with a GitHub App (`<app>[bot]`, at the address GitHub ties to the bot's account, so a contributor licence check or a branch rule sees the bot), and by `tiller <tiller@localhost>` with a personal token.
 - The GitHub App is created by hand.
+- A change under `.github/workflows/` is not pushed: the factory's credential has no `Workflows` permission, on purpose. The task stops at `REVIEW` with GitHub's reason and what to do next. See [Secrets](configuration.md#secrets) for the permissions.
 - Pull requests are opened as drafts; marking one ready for review is up to you.
 - Review comments reach the agent only through `/tiller`. A regular review without the command is for humans.

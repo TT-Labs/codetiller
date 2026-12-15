@@ -170,6 +170,9 @@ Permissions the factory needs on GitHub, for the app or for a fine-grained perso
 | `Checks: read`, `Commit statuses: read` | Following the repository's CI. |
 | `Actions: read` | The logs of failing CI jobs. |
 
+> [!WARNING]
+> Leave out `Workflows`. With it, a task could create or change files under `.github/workflows/`, and a workflow changed on a branch runs on its pull request with the repository's secrets before anyone has reviewed it. Without it GitHub refuses to push such a change. The task then stops at `REVIEW` and its timeline says so. Apply the patch yourself (`tiller task diff <id>`), or grant the permission (a classic token: the `workflow` scope) knowing that it lets every task change what CI runs with those secrets. Then `tiller task verify <id>` pushes again. Preflight warns ahead of time when it expects a task to touch `.github/workflows/`.
+
 ### GitHub App
 
 With a GitHub App the factory has its own identity. Pull requests and comments appear as `<app>[bot]`, not as the person who owns a token. The factory sees only the repositories the app is installed on. It never stores a long-lived token: for each repository it signs a request with the app's private key and gets an installation token that expires within an hour. The factory makes a new one before the old one expires.

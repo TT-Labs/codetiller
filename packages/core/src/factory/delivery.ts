@@ -10,6 +10,7 @@ import { attemptNote, issueText, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
 import { prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
+import { PushRefused, pushRefusedText } from './push-text.js'
 import {
   concernsMessage,
   diffForPrompt,
@@ -170,7 +171,11 @@ export class Delivery {
       log(`draft PR ${pr.url}`)
       return { pushed: true, note, status, reading }
     } catch (e) {
-      const message = `push / PR failed: ${(e as Error).message.slice(0, 500)}`
+      // a refused push keeps the remote's reason whole: it is the part a human needs
+      const message =
+        e instanceof PushRefused
+          ? pushRefusedText(e, item.id)
+          : `push / PR failed: ${(e as Error).message.slice(0, 500)}`
       items.event(item.id, 'factory', 'pr', message, run.id)
       return { pushed: false, note: `${note}\n\n${message}`, status, reading }
     }
