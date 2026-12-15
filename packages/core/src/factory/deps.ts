@@ -5,6 +5,7 @@ import type { GitWorkspaces } from '../workspace/git.js'
 import type { Forge } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { WorkItem } from './model.js'
+import type { NamingSettings } from './naming.js'
 import type { PreflightLimits } from './preflight.js'
 import type { ReviewSettings } from './review.js'
 import type { Project, Tracker } from './tracker.js'
@@ -43,6 +44,8 @@ export interface FactoryDeps {
    * sends its concerns back to the agent before the PR opens; a repository may override it all.
    */
   review?: ReviewSettings
+  /** masks for the task's branch, its commits and its pull request's title; a repository may override them */
+  naming?: NamingSettings
   /**
    * When the repository's CI fails on a task's PR: `ask` (default) = shown, a human sends it to
    * the agent; `auto` = the factory does, at most `max_attempts` times per task; `off` = not read.

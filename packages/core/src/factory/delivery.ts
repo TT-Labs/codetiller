@@ -8,6 +8,7 @@ import type { FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
 import { issueText, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
+import { prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import {
   concernsMessage,
@@ -161,7 +162,7 @@ export class Delivery {
       const pr = await forge.openDraft({
         repo: item.repo,
         head: item.branch,
-        title: item.title,
+        title: prTitle(await this.base.naming(item.repo, item.base_commit), item),
         body: prBody(item, summary, v, reading),
       })
       items.pulls.setPr(item.id, pr)

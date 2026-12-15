@@ -1,11 +1,14 @@
 import { type Config, loadConfig } from '../config/config.js'
 import { UserError } from '../util/errors.js'
+import { git } from '../workspace/git.js'
 import type { FactoryDeps, ModelChoice } from './deps.js'
 import type { WorkItems } from './items.js'
 import { Launcher } from './launcher.js'
 import type { WorkItem } from './model.js'
 import { Models } from './models.js'
+import { NAMING_DEFAULTS, type NamingSettings, resolveNaming } from './naming.js'
 import { Paths } from './paths.js'
+import { REPO_FACTORY_FILE } from './preflight.js'
 import { Profiles } from './profiles.js'
 import type { Project } from './tracker.js'
 
@@ -41,6 +44,31 @@ export class FactoryBase {
 
   log(m: string) {
     this.deps.log?.(m)
+  }
+
+  /**
+   * How a task's branch, commits and pull request are named: tiller.yaml `factory.git`, and the
+   * repository's `.factory/factory.yaml` `git:` over it, read from git at the task's base commit.
+   * `strict` (creating a task): a mask the repository got wrong is an error. Otherwise (a run is
+   * being committed) the factory's masks are used and the problem is logged.
+   */
+  async naming(repo: string, base: string, strict = false): Promise<NamingSettings> {
+    const factory = this.deps.naming ?? NAMING_DEFAULTS
+    const file = await git(
+      this.deps.workspaces.repoCache(repo),
+      'show',
+      `${base}:${REPO_FACTORY_FILE}`,
+    ).then(
+      (text) => text,
+      () => undefined,
+    )
+    try {
+      return resolveNaming(factory, file)
+    } catch (e) {
+      if (strict) throw e
+      this.log(`${repo}: ${(e as Error).message}; the factory's naming is used`)
+      return factory
+    }
   }
 
   mustGet(id: string): WorkItem {

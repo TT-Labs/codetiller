@@ -28,6 +28,9 @@ factory:
   # second reader of every verified change. Off unless enabled here.
   review: { enabled: false, fix: off, max_rounds: 1 }
 
+  # how branches, commits and pull requests are named
+  git: { branch: "tiller/{id}-{slug}", commit: "{subject}", pr_title: "{title}", author: TLR }
+
   # the repository's CI on a task's pull request: ask | auto | off
   ci: { fix: ask, max_attempts: 2 }
 
@@ -66,6 +69,43 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens. |
 
 A repository overrides any of these in `review:` of its own `.factory/factory.yaml`.
+
+### factory.git
+
+Masks for what the factory names: the task's branch, the subject of each run's commit and the pull request's title. A team that links its tracker by key, Jira for example, puts the key where its convention wants it.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `branch` | `tiller/{id}-{slug}` | The task's branch, named once when the task is created. Must contain `{id}` or `{key}`. |
+| `commit` | `{subject}` | The subject line of a run's commit. |
+| `pr_title` | `{title}` | The title of the draft pull request. |
+| `author` | `TLR` | What `{author}` stands for: letters, digits, `.`, `_`, `-`, at most 16. |
+
+| Placeholder | Value |
+| --- | --- |
+| `{id}` | The task, `T-10` (`t-10` in a branch). |
+| `{key}` | The issue the task came from: `ABC-123` for Jira, `#74` for an issue of the same repository, `owner/name#74` for another one. Without an issue, the task's id. |
+| `{slug}` | The first words of the title, lowercase, joined by `-`, at most 40 characters. |
+| `{title}` | The task's title (its slug in a branch). |
+| `{subject}` | `commit` only: the subject the agent proposes for its change, else the title. |
+| `{author}` | The `author` setting. |
+
+For example, the Jira key first everywhere:
+
+```yaml
+factory:
+  git:
+    branch: "feature/{key}-{slug}"            # feature/ABC-123-add-a-build-check
+    commit: "[{key}][{author}] {subject}"     # [ABC-123][JSM] Propose a build check
+    pr_title: "[{key}] {title}"
+    author: JSM
+```
+
+A branch name is always one git takes. In a branch, every value is reduced to letters, digits, `-` and `_` (diacritics and spaces go). The fixed text of the mask is checked when the file is read: a space, `[ ] ~ ^ : ? * \`, `..`, `@{`, an empty part between slashes, or a part that starts with `.` or ends with `.lock` is refused with the reason.
+
+Whatever the commit mask, the trailers `Tiller-Task`, `Tiller-Run` and `Refs` follow the subject and tie the commit to the task, the run and the issue.
+
+A repository overrides any of these in `git:` of its own `.factory/factory.yaml`, read at the task's base commit. When a task is created a broken mask there is an error; later it is logged and the factory's masks are used.
 
 ### factory.ci
 

@@ -15,7 +15,7 @@ import type { CiStatus, Forge, PrComment, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
 import { readManifest } from './manifest.js'
 import { issueRef } from './messages.js'
-import { commitMessage, parseSignal, type WorkItem } from './model.js'
+import { parseSignal, type WorkItem } from './model.js'
 import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
 import type { TaskRepo } from './repo.js'
@@ -47,24 +47,6 @@ it('takes the commit subject from the agent, out of the text the reviewer reads'
   // references and mentions would link, notify or close on merge
   expect(parseSignal('TILLER-COMMIT: Fix #12 for @eve, closes o/r#3\nTILLER: DONE').subject).toBe(
     'Fix 12 for eve, closes o/r3',
-  )
-})
-
-it('a commit message: the subject, else the title, and trailers for the task, run and issue', () => {
-  const item = {
-    id: 'T-10',
-    title: 'Onboarding: propose a build check',
-    repo: 'o/r',
-    external_url: 'https://github.com/o/r/issues/74',
-  }
-  expect(commitMessage(item, 'Propose a build check', 2)).toBe(
-    'Propose a build check\n\nTiller-Task: T-10\nTiller-Run: 2\nRefs: #74',
-  )
-  expect(commitMessage({ ...item, external_url: null }, undefined)).toBe(
-    'Onboarding: propose a build check\n\nTiller-Task: T-10',
-  )
-  expect(commitMessage({ ...item, external_url: 'https://jira.x/browse/A-1' }, 'S', 1)).toBe(
-    'S\n\nTiller-Task: T-10\nTiller-Run: 1\nRefs: https://jira.x/browse/A-1',
   )
 })
 
@@ -458,7 +440,7 @@ it('preflight blocks an oversized task with a proposed split; the agent only rea
   expect(items.totals().get(item.id)).toEqual({ runs: 0, cost_usd: 0.04 })
 
   // human gate: the split creates tasks, never queues them, and cancels the original
-  const parts = factory.split(item.id)
+  const parts = await factory.split(item.id)
   expect(parts.map((p) => [p.title, p.state, p.source, p.external_url])).toEqual([
     ['Accounts and sessions', 'IMPORTED', 'split', null],
     ['Private shelves', 'IMPORTED', 'split', null],
@@ -468,7 +450,7 @@ it('preflight blocks an oversized task with a proposed split; the agent only rea
   )
   expect(items.get(item.id)?.state).toBe('CANCELLED')
   expect(items.events(item.id).at(-1)?.text).toBe(`split into ${parts.map((p) => p.id).join(', ')}`)
-  expect(() => factory.split(item.id)).toThrow(/CANCELLED/)
+  await expect(factory.split(item.id)).rejects.toThrow(/CANCELLED/)
 })
 
 it('preflight stops an unclear task with its questions; no split to offer', async () => {
@@ -485,7 +467,7 @@ it('preflight stops an unclear task with its questions; no split to offer', asyn
   expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
   expect(items.preflight(item.id)?.verdict).toBe('unclear')
   expect(items.events(item.id).at(-1)?.text).toContain('Questions:\n1. By date or title?')
-  expect(() => factory.split(item.id)).toThrow(/no split/)
+  await expect(factory.split(item.id)).rejects.toThrow(/no split/)
   // the human's answer queues the write run; the task is not assessed twice
   expect(factory.enqueue(item.id, 'by date').state).toBe('QUEUED')
   expect(
@@ -934,7 +916,7 @@ it('parts of a split run in order: a part queued early starts when the one befor
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
   items.transition(item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
-  const [first, second] = factory.split(item.id) as [WorkItem, WorkItem]
+  const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
   expect(factory.orderOf(first.id)).toMatchObject({ position: 1, total: 2, waitsFor: null })
   expect(factory.orderOf(second.id)).toMatchObject({
     parent: item.id,
@@ -970,7 +952,7 @@ it('a part can be started out of order when a human says so; experiments stay ou
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
   items.transition(item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
-  const [first, second] = factory.split(item.id) as [WorkItem, WorkItem]
+  const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
   factory.enqueue(second.id, undefined, { skipPreflight: true, outOfOrder: true })
   expect(factory.waitsFor(second.id)).toBeUndefined()
   expect(items.events(second.id).map((e) => e.text)).toContain(
@@ -997,7 +979,7 @@ it('a task only assessed so far starts its first run from the default branch as 
   const { root, items, factory, item } = await preflightFactory(answerWith(BIG))
   items.transition(item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
-  const [part] = factory.split(item.id) as [WorkItem]
+  const [part] = (await factory.split(item.id)) as [WorkItem]
   // assessed (workspace created at the base of that moment), stopped at the human gate
   factory.enqueue(part.id)
   await factory.execute(part.id)

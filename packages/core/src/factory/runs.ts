@@ -17,13 +17,8 @@ import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
 import type { Preflight, WorkItems } from './items.js'
 import { checks, issueText } from './messages.js'
-import {
-  type AgentSignal,
-  commitMessage,
-  parseSignal,
-  type WorkItem,
-  type WorkRun,
-} from './model.js'
+import { type AgentSignal, parseSignal, type WorkItem, type WorkRun } from './model.js'
+import { commitMessage } from './naming.js'
 import {
   gate,
   type PreflightLimits,
@@ -343,7 +338,8 @@ export class Runs {
 
     // factory commits from the trusted git dir; push happens from here too
     const { signal, text, subject } = parseSignal(agent.finalText)
-    const after = await repo.commitAll(commitMessage(item, subject, run.seq))
+    const naming = await this.base.naming(item.repo, item.base_commit)
+    const after = await repo.commitAll(commitMessage(naming, item, subject, run.seq))
     const patch = after ? await repo.diff(before, after) : ''
     await writeFile(join(dir, 'diff.patch'), patch)
     const stats = diffStats(patch)

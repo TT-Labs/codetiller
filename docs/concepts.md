@@ -48,7 +48,7 @@ What a sandbox needs to know about a repository is its **profile**: which image 
 
 ## Workspace
 
-Each task has a persistent **workspace**: a checkout of the repository on the task's branch `tiller/<id>-<title>` (the id and the first words of the title, `tiller/t-10-onboarding-propose-a-build-check`), mounted into the agent's container. The factory commits after each run from a git directory the agent cannot reach, and never runs git inside a directory the agent could write to. The agent's own session state is kept next to the workspace, which is how a follow-up run resumes the conversation.
+Each task has a persistent **workspace**: a checkout of the repository on the task's branch, `tiller/<id>-<title>` by default (`tiller/t-10-onboarding-propose-a-build-check`; see [`factory.git`](configuration.md#factorygit)), mounted into the agent's container. The factory commits after each run from a git directory the agent cannot reach, and never runs git inside a directory the agent could write to. The agent's own session state is kept next to the workspace, which is how a follow-up run resumes the conversation.
 
 ## Gateway and registry proxy
 

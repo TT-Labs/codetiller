@@ -9,7 +9,7 @@ All of it needs a GitHub credential: a [GitHub App](configuration.md#github-app)
 
 ## The draft pull request
 
-After a run passes [verification](verification.md), the factory pushes the task branch `tiller/<id>-<title>` and opens a draft pull request. Later runs of the same task push to the same pull request.
+After a run passes [verification](verification.md), the factory pushes the task branch (`tiller/<id>-<title>`, or what [`factory.git`](configuration.md#factorygit) says) and opens a draft pull request. Later runs of the same task push to the same pull request.
 
 The pull request carries:
 
@@ -18,7 +18,7 @@ The pull request carries:
 - the findings of the [second reader](verification.md#second-reader), when it is enabled,
 - `Closes #N` when the task came from an issue.
 
-Each run is one commit on the branch. Its subject is the one the agent proposes for its change, or the task's title when it proposes none; trailers tie it to the task, the run and the issue:
+Each run is one commit on the branch. Its subject is the one the agent proposes for its change, or the task's title when it proposes none, put into the [`commit` mask](configuration.md#factorygit); trailers tie it to the task, the run and the issue:
 
 ```text
 Propose a package's build script as a check

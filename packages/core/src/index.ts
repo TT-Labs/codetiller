@@ -60,6 +60,7 @@ export type {
   AgentSignal,
   WorkEventKind,
 } from './factory/model.js'
+export { type NamingSettings, namingSettings } from './factory/naming.js'
 export {
   type Onboarding,
   onboardingOk,

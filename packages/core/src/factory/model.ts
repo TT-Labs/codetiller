@@ -145,21 +145,3 @@ function oneLine(s: string): string | undefined {
   if (!t) return undefined
   return t.length > 100 ? `${t.slice(0, 99).trimEnd()}…` : t
 }
-
-/**
- * The message of a run's commit: the agent's subject (else the task's title), and trailers that
- * tie the commit to the task, the run and the issue.
- */
-export function commitMessage(
-  item: Pick<WorkItem, 'id' | 'title' | 'repo' | 'external_url'>,
-  subject: string | undefined,
-  run?: number,
-): string {
-  const own = item.external_url?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)$/)
-  const refs = !item.external_url
-    ? []
-    : [`Refs: ${own && own[1] === item.repo ? `#${own[2]}` : item.external_url}`]
-  const head = subject || oneLine(item.title) || item.id
-  const runs = run === undefined ? [] : [`Tiller-Run: ${run}`]
-  return [head, '', `Tiller-Task: ${item.id}`, ...runs, ...refs].join('\n')
-}

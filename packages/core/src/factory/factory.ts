@@ -12,6 +12,7 @@ import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
 import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
+import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { exists } from './paths.js'
 import { Runs } from './runs.js'
@@ -198,16 +199,22 @@ export class Factory {
     ).trim()
     // a task without a sandbox to run in is refused here, not when its first run starts
     await this.base.profiles.of(input.repo, base, input.dataset)
-    const item = this.items.create({
-      title,
-      body: input.body.trim(),
-      repo: input.repo,
-      dataset: input.dataset,
-      config: input.config,
-      base_commit: base,
-      source: input.source ?? 'manual',
-      external_url: input.external_url ?? null,
-    })
+    // a mask the repository got wrong is said here, before there is a task
+    const naming = await this.base.naming(input.repo, base, true)
+    const external_url = input.external_url ?? null
+    const item = this.items.create(
+      {
+        title,
+        body: input.body.trim(),
+        repo: input.repo,
+        dataset: input.dataset,
+        config: input.config,
+        base_commit: base,
+        source: input.source ?? 'manual',
+        external_url,
+      },
+      (id) => branchName(naming, { id, title, repo: input.repo, external_url }),
+    )
     if (input.model) this.items.setModel(item.id, input.model)
     return item
   }
@@ -255,11 +262,12 @@ export class Factory {
    * Human approves the split the preflight proposed (the factory never creates tasks
    * on its own). The parts become tasks, not queued; the original is cancelled.
    */
-  split(id: string): WorkItem[] {
+  async split(id: string): Promise<WorkItem[]> {
     const item = this.base.mustGet(id)
     const parts = this.items.preflight(id)?.report?.subtasks ?? []
     if (parts.length === 0) throw new UserError('the preflight proposed no split for this task')
     if (this.items.runs(id).length > 0) throw new UserError("can't split a task that already ran")
+    const naming = await this.base.naming(item.repo, item.base_commit)
     return this.items.store.db.transaction(() => {
       if (!this.items.transition(id, CLOSABLE, 'CANCELLED'))
         throw new UserError(`can't split a ${item.state} task`)
@@ -269,17 +277,21 @@ export class Factory {
           i > 0 ? 'The earlier parts are expected to be merged before this one starts.' : '',
           item.external_url ? `Original issue: ${item.external_url}` : '',
         ]
-        const child = this.items.create({
-          title: part.title,
-          body: `${part.body.trim()}\n\n${context.filter(Boolean).join(' ')}`,
-          repo: item.repo,
-          dataset: item.dataset,
-          config: item.config,
-          base_commit: item.base_commit,
-          source: 'split',
-          // the parts must not each close the original issue with their PR
-          external_url: null,
-        })
+        const child = this.items.create(
+          {
+            title: part.title,
+            body: `${part.body.trim()}\n\n${context.filter(Boolean).join(' ')}`,
+            repo: item.repo,
+            dataset: item.dataset,
+            config: item.config,
+            base_commit: item.base_commit,
+            source: 'split',
+            // the parts must not each close the original issue with their PR
+            external_url: null,
+          },
+          (cid) =>
+            branchName(naming, { id: cid, title: part.title, repo: item.repo, external_url: null }),
+        )
         this.items.event(child.id, 'factory', 'state', `part ${i + 1} of ${item.id}`)
         return child
       })

@@ -314,7 +314,7 @@ export function register(program: Command) {
     )
     .action((id: string) => {
       return withFactory(async (factory) => {
-        for (const t of factory.split(id)) console.log(`${t.id}  ${t.state}  ${t.title}`)
+        for (const t of await factory.split(id)) console.log(`${t.id}  ${t.state}  ${t.title}`)
       })
     })
   task

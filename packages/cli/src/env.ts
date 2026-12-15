@@ -19,6 +19,8 @@ import {
   KubernetesSandbox,
   loadTask,
   type ModelGateway,
+  type NamingSettings,
+  namingSettings,
   PRICES,
   type PreflightLimits,
   PreflightLimitsSchema,
@@ -211,6 +213,7 @@ export function loadFactoryConfig(): {
   skills: string[]
   models: string[]
   review: ReviewSettings
+  naming: NamingSettings
   ci: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
 } {
   let raw = ''
@@ -225,6 +228,7 @@ export function loadFactoryConfig(): {
         skills?: unknown
         models?: unknown
         review?: unknown
+        git?: unknown
         ci?: { fix?: unknown; max_attempts?: unknown }
       }
     } | null
@@ -238,6 +242,8 @@ export function loadFactoryConfig(): {
     models: stringList(factory?.models ?? [], 'factory.models'),
     // second reader of every verified change; off unless tiller.yaml turns it on
     review: reviewSettings(factory?.review),
+    // masks for branches, commits and pull request titles
+    naming: namingSettings(factory?.git),
     // what to do when the repository's CI fails on a task's PR; a human decides unless told otherwise
     ci: {
       fix: factory?.ci?.fix === 'auto' || factory?.ci?.fix === 'off' ? factory.ci.fix : 'ask',

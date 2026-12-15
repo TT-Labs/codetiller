@@ -242,9 +242,9 @@ export const taskRoutes = (ctx: ServerContext) => {
           return failed(c, e)
         }
       })
-      .post('/:id/split', (c) => {
+      .post('/:id/split', async (c) => {
         try {
-          const created = factory().split(c.req.param('id'))
+          const created = await factory().split(c.req.param('id'))
           return c.json({ ok: true as const, created: created.map((i) => i.id) })
         } catch (e) {
           return failed(c, e)

@@ -1,7 +1,7 @@
 import { afterAll, expect, it } from 'vitest'
 import { onUnreadable } from '../store/db.js'
 import { Store } from '../store/store.js'
-import { taskBranch, WorkItems } from './items.js'
+import { WorkItems } from './items.js'
 
 const notes: string[] = []
 const restore = onUnreadable((m) => notes.push(m))
@@ -187,18 +187,4 @@ it('an entry without a stored verdict is read as the build that wrote it meant i
     id,
   )
   expect(items.lastVerified(id)?.verdict).toMatchObject({ status: 'error', failing: [], more: {} })
-})
-
-it('names the branch by the id and the first words of the title', () => {
-  expect(taskBranch('T-10', 'Onboarding: propose a build check')).toBe(
-    'tiller/t-10-onboarding-propose-a-build-check',
-  )
-  expect(taskBranch('T-3', 'Příliš žluťoučký kůň: `úpěl` ďábelské ódy!')).toBe(
-    'tiller/t-3-prilis-zlutoucky-kun-upel-dabelske-ody',
-  )
-  // whole words up to 40 characters; nothing usable leaves the id alone
-  expect(taskBranch('T-4', 'a'.repeat(30) + ' second word that does not fit')).toBe(
-    `tiller/t-4-${'a'.repeat(30)}-second`,
-  )
-  expect(taskBranch('T-5', '!!! ???')).toBe('tiller/t-5')
 })
