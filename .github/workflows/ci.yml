@@ -22,6 +22,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # a workflow on pull_request_target never runs the pull request's code (see cla.yml)
+      - run: node .github/scripts/check-pr-target.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
