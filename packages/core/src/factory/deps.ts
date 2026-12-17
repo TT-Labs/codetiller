@@ -51,8 +51,8 @@ export interface FactoryDeps {
   tracker?: Tracker
   projects?: Project[]
   /**
-   * tiller.yaml `factory.repos`: what the operator sets per repository (`security`). A key must
-   * name a repository the factory knows: onboarded or in `projects`.
+   * tiller.yaml `factory.repos`: what the operator sets per repository (`security`). An entry for
+   * a repository the factory does not know yet applies once it is onboarded or in `projects`.
    */
   repos?: Record<string, RepoSettings>
   /** read-only assessment before a task's first run; undefined / disabled = runs start directly */

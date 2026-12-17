@@ -80,7 +80,12 @@ export {
   type ReviewVerdict,
   reviewSettings,
 } from './factory/review.js'
-export { type RepoSettings, repoSettings } from './factory/security.js'
+export {
+  pendingRepoWarning,
+  type RepoSettings,
+  repoSettings,
+  unknownRepos,
+} from './factory/security.js'
 export {
   GitHubIssues,
   type Project,

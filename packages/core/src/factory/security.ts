@@ -70,8 +70,9 @@ const valueAt = (o: unknown, path: PropertyKey[]) =>
 
 /**
  * tiller.yaml `factory.repos`, checked: a map of `owner/name` to its settings. A broken value is
- * an error that names the repository. Whether the repository is one the factory knows is checked
- * by `unknownRepos` once the onboarded ones are known.
+ * an error that names the repository. An entry for a repository the factory does not know is
+ * not: it applies once the repository is onboarded or listed (`unknownRepos` names them for a
+ * warning).
  */
 export function repoSettings(raw: unknown): Record<string, RepoSettings> {
   if (raw === undefined || raw === null) return {}
@@ -88,11 +89,15 @@ export function repoSettings(raw: unknown): Record<string, RepoSettings> {
   return out
 }
 
-/** the repositories in `factory.repos` the factory does not know (neither onboarded nor a project) */
+/** the repositories in `factory.repos` the factory does not know yet (neither onboarded nor a project) */
 export const unknownRepos = (settings: Record<string, RepoSettings>, known: Iterable<string>) => {
   const k = new Set(known)
   return Object.keys(settings).filter((r) => !k.has(r))
 }
+
+/** what `tiller repo list` and `tiller doctor` say about such an entry */
+export const pendingRepoWarning = (repo: string) =>
+  `tiller.yaml factory.repos.${repo}: not a repository of the factory yet; its settings apply once it is onboarded (tiller repo add) or listed in factory.projects`
 
 /**
  * A repository cannot grant itself autonomy: a `security:` block in its own

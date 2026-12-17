@@ -7,6 +7,7 @@ import { Factory } from './factory.js'
 import { WorkItems } from './items.js'
 import { repoSandbox } from './onboard.js'
 import {
+  pendingRepoWarning,
   rejectRepoSecurity,
   repoSettings,
   SECURITY_OFF,
@@ -115,17 +116,29 @@ function factoryWith(deps: Partial<FactoryDeps>) {
   return { items, make }
 }
 
-it('refuses settings for a repository the factory does not know, by name', () => {
-  const repos = repoSettings({ 'o/listed': {}, 'o/onboarded': {}, 'o/typo': {} })
+// not a load error: `tiller repo add` must still work with the entry already in tiller.yaml
+it('keeps settings for a repository the factory does not know yet, and applies them once it does', () => {
+  const repos = repoSettings({
+    'o/listed': {},
+    'o/later': { security: { sources: ['dependabot'] } },
+    'o/typo': {},
+  })
   const { items, make } = factoryWith({
     repos,
     projects: [{ repo: 'o/listed', profile: 'p', config: 'c', label: 'tiller' }],
   })
-  expect(() => make()).toThrow(/factory\.repos: o\/onboarded, o\/typo is not a repository/)
-  items.repos.set({ repo: 'o/onboarded', profile: null, config: 'c', label: null, checked: null })
-  expect(() => make()).toThrow(/factory\.repos: o\/typo is not a repository/)
-  items.repos.set({ repo: 'o/typo', profile: null, config: 'c', label: 'tiller', checked: null })
-  expect(() => make()).not.toThrow()
+  const factory = make()
+  expect(factory.pendingRepoSettings()).toEqual(['o/later', 'o/typo'])
+  expect(factory.repositories().map((r) => r.repo)).toEqual(['o/listed'])
+  expect(pendingRepoWarning('o/typo')).toMatch(
+    /factory\.repos\.o\/typo: not a repository of the factory yet/,
+  )
+  // onboarded later: the entry applies, no restart of the settings needed
+  items.repos.set({ repo: 'o/later', profile: null, config: 'c', label: null, checked: null })
+  expect(factory.pendingRepoSettings()).toEqual(['o/typo'])
+  expect(factory.repositories().find((r) => r.repo === 'o/later')?.on).toEqual([
+    'sources dependabot',
+  ])
 })
 
 it('lists every known repository with what is switched on', () => {
@@ -143,17 +156,4 @@ it('lists every known repository with what is switched on', () => {
     ['o/added', 'onboarded', null, []],
     ['o/listed', 'tiller.yaml', 'deps', ['sources dependabot', 'merge only patch']],
   ])
-})
-
-it('keeps an onboarded repository with settings from being forgotten', () => {
-  const { items, make } = factoryWith({ repos: repoSettings({ 'o/r': {} }) })
-  items.repos.set({ repo: 'o/r', profile: null, config: 'c', label: null, checked: null })
-  items.repos.set({ repo: 'o/plain', profile: null, config: 'c', label: null, checked: null })
-  const factory = make()
-  expect(() => factory.removeRepo('o/r')).toThrow(
-    /o\/r has settings in tiller\.yaml factory\.repos/,
-  )
-  expect(items.repos.get('o/r')).toBeDefined()
-  factory.removeRepo('o/plain')
-  expect(items.repos.get('o/plain')).toBeUndefined()
 })

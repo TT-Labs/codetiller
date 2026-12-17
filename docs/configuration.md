@@ -140,7 +140,7 @@ Repositories whose sandbox profile is kept in the factory's working directory (`
 
 ### factory.repos
 
-Settings the factory's operator grants per repository, keyed by `owner/name`. Each key must name a repository the factory knows: one onboarded with `tiller repo add` or listed under `factory.projects`. Any other key is an error that names it, and `tiller repo remove` refuses a repository that still has an entry here.
+Settings the factory's operator grants per repository, keyed by `owner/name`. They apply to a repository the factory knows: one onboarded with `tiller repo add` or listed under `factory.projects`. An entry for any other repository is not an error: its settings apply once the repository is onboarded or listed, so an entry can be written before `tiller repo add`. Until then `tiller repo list` and `tiller doctor` show it as a warning that names the repository, which also catches a typo in the name.
 
 #### security
 
@@ -168,7 +168,7 @@ factory:
         max_cost_usd_per_day: 20
 ```
 
-The block is checked when `tiller.yaml` is read: an unknown key, source or value is an error that names the repository. `tiller repo list` and the dashboard's Settings page show what is switched on for each repository.
+The block is checked when `tiller.yaml` is read: an unknown key, source or value is an error that names the repository, whether the factory knows the repository or not. `tiller repo list` and the dashboard's Settings page show what is switched on for each repository.
 
 > [!WARNING]
 > Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.

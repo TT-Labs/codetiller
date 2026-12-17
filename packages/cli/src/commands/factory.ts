@@ -1,6 +1,12 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { type Factory, type Onboarding, onboardingOk, sandboxYaml } from '@codetiller/core'
+import {
+  type Factory,
+  type Onboarding,
+  onboardingOk,
+  pendingRepoWarning,
+  sandboxYaml,
+} from '@codetiller/core'
 import type { Command } from 'commander'
 
 import { withFactory } from '../env.js'
@@ -82,6 +88,8 @@ export function register(program: Command) {
           console.log(`${k.repo.padEnd(32)} ${source.padEnd(26)} label ${k.label ?? '—'}${check}`)
           console.log(`${''.padEnd(32)} security: ${k.on.length ? k.on.join(' · ') : 'off'}`)
         }
+        for (const repo of factory.pendingRepoSettings())
+          console.log(`warn ${pendingRepoWarning(repo)}`)
       })
     })
   repoCmd
@@ -89,7 +97,7 @@ export function register(program: Command) {
     .description('forget an onboarded repository (its tasks stay)')
     .action((repo: string) => {
       return withFactory(async (factory) => {
-        factory.removeRepo(repo)
+        factory.items.repos.remove(repo)
       })
     })
 

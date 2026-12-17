@@ -50,15 +50,6 @@ export class Factory {
     this.delivery = new Delivery(this.base)
     this.runs = new Runs(this.base, this.delivery)
     this.sync = new Sync(this.base, this.delivery, (input) => this.create(input))
-    // settings for a repository the factory does not know are a typo or a leftover: say which
-    const unknown = unknownRepos(
-      deps.repos ?? {},
-      this.base.repositories().map((r) => r.repo),
-    )
-    if (unknown.length)
-      throw new UserError(
-        `tiller.yaml factory.repos: ${unknown.join(', ')} is not a repository of the factory (onboard it with \`tiller repo add\` or list it in factory.projects)`,
-      )
   }
 
   get canRun() {
@@ -618,16 +609,14 @@ export class Factory {
   }
 
   /**
-   * Forget an onboarded repository (its tasks stay). Refused while tiller.yaml `factory.repos`
-   * sets something for it and no project lists it: the next start would fail on that entry.
+   * tiller.yaml `factory.repos` entries for repositories the factory does not know (yet): not an
+   * error, their settings apply once the repository is onboarded or listed in `factory.projects`.
    */
-  removeRepo(repo: string) {
-    const listed = (this.deps.projects ?? []).some((p) => p.repo === repo)
-    if (this.deps.repos?.[repo] && !listed)
-      throw new UserError(
-        `${repo} has settings in tiller.yaml factory.repos: remove them there first, then the repository`,
-      )
-    this.items.repos.remove(repo)
+  pendingRepoSettings() {
+    return unknownRepos(
+      this.deps.repos ?? {},
+      this.base.repositories().map((r) => r.repo),
+    )
   }
 
   importIssues() {

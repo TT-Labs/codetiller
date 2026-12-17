@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, statfs, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pendingRepoWarning } from '../factory/security.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 
 /**
@@ -46,6 +47,8 @@ export interface DoctorInput {
   /** onboarded repositories, and what the forge token may do in one */
   repos: string[]
   repoAccess?: (repo: string) => Promise<RepoAccess>
+  /** tiller.yaml `factory.repos` entries for repositories the factory does not know yet */
+  pendingRepoSettings?: string[]
   /** schema version of the database */
   schema: number
   /** free bytes on the filesystem of the working dir */
@@ -252,6 +255,13 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
               fix: `set up a GitHub App or put TILLER_GITHUB_TOKEN into ${join(input.home, '.env')}`,
             },
   )
+  for (const repo of input.pendingRepoSettings ?? [])
+    add({
+      name: `factory.repos ${repo}`,
+      status: 'warn',
+      detail: pendingRepoWarning(repo),
+      fix: `tiller repo add ${repo}, or remove the entry from tiller.yaml if it is a typo`,
+    })
   if ((forge === 'app' || forge === 'token') && input.repoAccess)
     for (const repo of input.repos) {
       const name = `repo ${repo}`
