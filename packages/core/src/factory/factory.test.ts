@@ -622,6 +622,51 @@ it('an imported task starts from the current default branch, reads the repositor
   expect(items.get(manual.id)?.base_commit).toBe(manual.base_commit)
 })
 
+it('a run on the shipped codex config stops as not runnable, before the gateway is asked', async () => {
+  for (const withGateway of [true, false]) {
+    const { root, items, factory, requests } = await preflightFactory('unused')
+    // the configs as they ship: codex extends default
+    for (const name of ['default.yaml', 'codex.yaml'])
+      writeFileSync(
+        join(root, 'configs', name),
+        readFileSync(new URL(`../../../../defaults/configs/${name}`, import.meta.url), 'utf8'),
+      )
+    const deps = (factory as unknown as { deps: { gateway?: ModelGateway } }).deps
+    let opened = 0
+    if (withGateway)
+      deps.gateway = {
+        open: async () => {
+          opened++
+          throw new Error('the gateway must not be asked')
+        },
+        stop: async () => {},
+      }
+    const task = await factory.create({
+      title: 'On codex',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'p',
+      config: 'codex',
+    })
+    items.transition(task.id, ['IMPORTED'], 'QUEUED')
+    const before = requests.length
+    await expect(factory.execute(task.id)).rejects.toThrow(
+      'the codex harness is not runnable yet (no adapter): run the task with a claude-code config',
+    )
+    expect(opened).toBe(0)
+    // no agent container was started
+    expect(requests.slice(before).filter((r) => r.cmd.join(' ').includes('prompt'))).toEqual([])
+    expect(items.get(task.id)?.state).toBe('FAILED')
+    expect(items.events(task.id).at(-1)?.text).toContain('the codex harness is not runnable yet')
+    expect(
+      items
+        .events(task.id)
+        .map((e) => e.text)
+        .join('\n'),
+    ).not.toContain('no price')
+  }
+})
+
 it('with a gateway the agent container gets no credential and only the gateway network', async () => {
   const { root, items, factory, item, requests } = await preflightFactory(
     answerWith({ summary: 's', files: ['a.txt'], concepts: ['x'], questions: ['A or B?'] }),
