@@ -19,7 +19,9 @@ import {
   KubernetesSandbox,
   loadTask,
   type ModelGateway,
+  type ModelsByHarness,
   maxConcurrentSetting,
+  modelsByHarness,
   type NamingSettings,
   namingSettings,
   PRICES,
@@ -220,7 +222,7 @@ export function loadFactoryConfig(): {
   projects: Project[]
   preflight: PreflightLimits
   skills: string[]
-  models: string[]
+  models: ModelsByHarness
   review: ReviewSettings
   naming: NamingSettings
   attempts: { max: number }
@@ -251,8 +253,9 @@ export function loadFactoryConfig(): {
     preflight: PreflightLimitsSchema.parse(factory?.preflight ?? {}),
     // factory skills every task gets; empty until one has passed the eval gate
     skills: stringList(factory?.skills ?? [], 'factory.skills'),
-    // models a human may choose for a task or as the default, in place of a config's own
-    models: stringList(factory?.models ?? [], 'factory.models'),
+    // models a human may choose for a task or as the default, in place of a config's own, per
+    // harness; the older flat list is the models of claude-code
+    models: modelsByHarness(factory?.models),
     // second reader of every verified change; off unless tiller.yaml turns it on
     review: reviewSettings(factory?.review),
     // masks for branches, commits and pull request titles

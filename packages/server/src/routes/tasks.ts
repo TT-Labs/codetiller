@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { type Config, parseTranscript, UserError } from '@codetiller/core'
+import { type Config, HARNESSES, parseTranscript, UserError } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
 import { failed, isSafeId, type ServerContext } from '../context.js'
 import { RUN_FILES, type RunFile } from './runs.js'
@@ -65,14 +65,18 @@ export const taskRoutes = (ctx: ServerContext) => {
       })
       .get('/options', async (c) => c.json(await factory().options()))
       .get('/status', (c) => c.json(factory().status()))
-      // factory settings a human changes from the UI: the default model
+      // factory settings a human changes from the UI: the default model of each harness
       .get('/settings', (c) => c.json(factory().modelSettings()))
       .put('/settings', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         try {
           const model = b.default_model === null ? null : str(b.default_model, 120)
           if (model === undefined) throw new UserError('default_model must be a model id or null')
-          return c.json({ ok: true as const, ...factory().setDefaultModel(model) })
+          // absent: the harness that offers the model (claude-code for null)
+          const harness = HARNESSES.find((h) => h === b.harness)
+          if (b.harness !== undefined && !harness)
+            throw new UserError(`harness must be one of ${HARNESSES.join(', ')}`)
+          return c.json({ ok: true as const, ...factory().setDefaultModel(model, harness) })
         } catch (e) {
           return failed(c, e)
         }
@@ -179,7 +183,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           experiment: factory().items.experiments().has(id),
           /** the model of the next run, where it comes from, and what a human may choose */
           model,
-          models: factory().modelSettings().models,
+          models: model ? factory().modelSettings().models[model.harness] : [],
           canRun: factory().canRun,
         })
       })

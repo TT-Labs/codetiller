@@ -1,6 +1,13 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { type Factory, type Onboarding, onboardingOk, sandboxYaml } from '@codetiller/core'
+import {
+  type Factory,
+  HARNESSES,
+  type Onboarding,
+  onboardingOk,
+  sandboxYaml,
+  UserError,
+} from '@codetiller/core'
 import type { Command } from 'commander'
 
 import { withFactory } from '../env.js'
@@ -98,7 +105,10 @@ export function register(program: Command) {
     )
     .option('--config <name>', 'configs/<name>.yaml', 'default')
     .option('--ref <ref>', 'branch to start from (default: remote default branch)')
-    .option('--model <id>', 'run on this model instead of the default (one of factory.models)')
+    .option(
+      '--model <id>',
+      "run on this model instead of the default (one of factory.models for the config's harness)",
+    )
     .option('--enqueue', 'queue the first run right away')
     .action(
       async (opts: {
@@ -115,7 +125,7 @@ export function register(program: Command) {
         await withFactory(async (factory) => {
           const body = opts.bodyFile ? await readFile(resolve(opts.bodyFile), 'utf8') : opts.body
           let item = await factory.create({ ...opts, body })
-          if (opts.enqueue) item = factory.enqueue(item.id)
+          if (opts.enqueue) item = await factory.enqueue(item.id)
           console.log(
             `${item.id}  ${item.state}  ${item.repo}@${item.base_commit.slice(0, 8)}  ${item.branch}`,
           )
@@ -181,7 +191,7 @@ export function register(program: Command) {
       ) => {
         return withFactory(async (factory) => {
           const model = opts.model === 'default' ? null : opts.model
-          const item = factory.enqueue(id, message.join(' '), {
+          const item = await factory.enqueue(id, message.join(' '), {
             skipPreflight: !opts.preflight,
             model,
             outOfOrder: opts.outOfOrder,
@@ -208,22 +218,39 @@ export function register(program: Command) {
   task
     .command('model [id] [model]')
     .description(
-      'the model tasks run on. No arguments: the default and the models on offer. `<model>`: set the default (`none` = each config decides). `<task> <model>`: for one task (`default` = no own choice)',
+      "the model tasks run on, per harness. No arguments: the defaults and the models on offer. `<model>`: set the default of the harness that offers it (`none` = each config decides). `<task> <model>`: for one task, one of its config's harness (`default` = no own choice)",
     )
-    .action(async (first?: string, second?: string) => {
-      await withFactory(async (factory) => {
-        if (first && second) {
-          factory.setModel(first, second === 'default' ? null : second)
-          const m = await factory.modelOf(first)
-          console.log(`${first}: next run on ${m.model} (${m.source})`)
-          return
-        }
-        if (first) factory.setDefaultModel(first === 'none' ? null : first)
-        const s = factory.modelSettings()
-        console.log(`default model: ${s.default_model ?? "none (each task's config decides)"}`)
-        console.log(`on offer (tiller.yaml factory.models): ${s.models.join(', ') || 'none'}`)
-      })
-    })
+    .option(
+      '--harness <name>',
+      `whose default to set: ${HARNESSES.join(', ')}; default: the harness that offers the model (claude-code for none)`,
+    )
+    .action(
+      async (first: string | undefined, second: string | undefined, opts: { harness?: string }) => {
+        await withFactory(async (factory) => {
+          if (first && second) {
+            await factory.setModel(first, second === 'default' ? null : second)
+            const m = await factory.modelOf(first)
+            console.log(`${first}: next run on ${m.model} (${m.source}, ${m.harness})`)
+            return
+          }
+          const harness = HARNESSES.find((h) => h === opts.harness)
+          if (opts.harness !== undefined && !harness)
+            throw new UserError(`--harness must be one of ${HARNESSES.join(', ')}`)
+          if (first) factory.setDefaultModel(first === 'none' ? null : first, harness)
+          const s = factory.modelSettings()
+          for (const h of HARNESSES) {
+            const note = h === 'codex' ? ' (not runnable yet)' : ''
+            console.log(`${h}${note}`)
+            console.log(
+              `  default model: ${s.default_model[h] ?? "none (each task's config decides)"}`,
+            )
+            console.log(
+              `  on offer (tiller.yaml factory.models.${h}): ${s.models[h].join(', ') || 'none'}`,
+            )
+          }
+        })
+      },
+    )
   task
     .command('review <id>')
     .description(

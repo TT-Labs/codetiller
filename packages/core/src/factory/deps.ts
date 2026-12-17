@@ -6,6 +6,7 @@ import type { GitWorkspaces } from '../workspace/git.js'
 import type { Forge } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { WorkItem } from './model.js'
+import type { ModelsByHarness } from './models.js'
 import type { NamingSettings } from './naming.js'
 import type { PreflightLimits } from './preflight.js'
 import type { ReviewSettings } from './review.js'
@@ -40,8 +41,8 @@ export interface FactoryDeps {
   env?: Record<string, string>
   /** Agents reach the model through this and nothing else; without it they get `env` and the open network */
   gateway?: ModelGateway
-  /** models a human may choose in place of a config's own (tiller.yaml `factory.models`) */
-  models?: string[]
+  /** models a human may choose in place of a config's own, per harness (tiller.yaml `factory.models`) */
+  models?: ModelsByHarness
   /** model prices the gateway budgets with; default: the built-in list */
   prices?: Prices
   /** forge credentials stay here, on the host; undefined = no push / PR, human reviews locally */

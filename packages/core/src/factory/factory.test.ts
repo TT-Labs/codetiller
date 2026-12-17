@@ -17,6 +17,7 @@ import { WorkItems } from './items.js'
 import { readManifest } from './manifest.js'
 import { attemptNote, issueRef } from './messages.js'
 import { parseSignal, type WorkItem } from './model.js'
+import type { ModelsByHarness } from './models.js'
 import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
 import type { TaskRepo } from './repo.js'
@@ -85,11 +86,11 @@ it('creates items with sequential ids and a branch', () => {
   expect(second.id).toBe('T-2')
 })
 
-it('queue is human-built: enqueue only from queueable states, messages feed the next run', () => {
+it('queue is human-built: enqueue only from queueable states, messages feed the next run', async () => {
   const { items, factory, item } = setup() // no env: worker never starts a run
-  factory.enqueue(item.id, 'use the existing hook')
+  await factory.enqueue(item.id, 'use the existing hook')
   expect(items.get(item.id)?.state).toBe('QUEUED')
-  expect(() => factory.enqueue(item.id)).toThrow(/QUEUED/)
+  await expect(factory.enqueue(item.id)).rejects.toThrow(/QUEUED/)
   expect(items.pendingMessages(item.id)).toEqual(['use the existing hook'])
 
   // a started run consumes pending messages
@@ -99,7 +100,7 @@ it('queue is human-built: enqueue only from queueable states, messages feed the 
   expect(() => factory.cancel(item.id)).toThrow(/RUNNING/)
 
   items.transition(item.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
-  factory.enqueue(item.id, 'yes')
+  await factory.enqueue(item.id, 'yes')
   expect(items.pendingMessages(item.id)).toEqual(['yes'])
   expect(items.events(item.id).map((e) => e.kind)).toEqual([
     'created',
@@ -127,7 +128,7 @@ it('kick() starts no more runs than maxConcurrent, and the next one when a run e
     const { items, factory, item } = setup({ K: 'v' })
     ;(factory as unknown as { deps: { maxConcurrent?: number } }).deps.maxConcurrent = limit
     for (let i = 0; i < 4; i++) items.create({ ...item, title: `More ${i}` })
-    for (const i of items.list()) factory.enqueue(i.id)
+    for (const i of items.list()) await factory.enqueue(i.id)
     const ends = new Map<string, () => void>()
     // a run leaves QUEUED when it starts, as a real one does
     factory.execute = async (id: string) => {
@@ -503,7 +504,7 @@ it('preflight stops an unclear task with its questions; no split to offer', asyn
   expect(items.events(item.id).at(-1)?.text).toContain('Questions:\n1. By date or title?')
   await expect(factory.split(item.id)).rejects.toThrow(/no split/)
   // the human's answer queues the write run; the task is not assessed twice
-  expect(factory.enqueue(item.id, 'by date').state).toBe('QUEUED')
+  expect((await factory.enqueue(item.id, 'by date')).state).toBe('QUEUED')
   expect(
     (factory as unknown as { base: { wantsPreflight(id: string): boolean } }).base.wantsPreflight(
       item.id,
@@ -513,7 +514,7 @@ it('preflight stops an unclear task with its questions; no split to offer', asyn
 
 it('a human can queue without the assessment; a disabled preflight never runs', async () => {
   const skipped = await preflightFactory('unused')
-  skipped.factory.enqueue(skipped.item.id, undefined, { skipPreflight: true })
+  await skipped.factory.enqueue(skipped.item.id, undefined, { skipPreflight: true })
   expect(skipped.items.preflight(skipped.item.id)?.verdict).toBe('skipped')
   expect(skipped.items.events(skipped.item.id).map((e) => e.kind)).toEqual([
     'created',
@@ -521,7 +522,7 @@ it('a human can queue without the assessment; a disabled preflight never runs', 
     'enqueued',
   ])
   const off = await preflightFactory('unused', { enabled: false })
-  off.factory.enqueue(off.item.id)
+  await off.factory.enqueue(off.item.id)
   const wants = (f: Factory, id: string) =>
     (f as unknown as { base: { wantsPreflight(id: string): boolean } }).base.wantsPreflight(id)
   expect(wants(off.factory, off.item.id)).toBe(false)
@@ -545,7 +546,7 @@ it('a preflight that cannot answer keeps the gate closed; enqueueing again runs 
   expect(items.events(item.id).at(-1)?.text).toBe(
     'Preflight failed: no JSON block in the preflight answer\n\nNext: enqueue again to run without it, or cancel.',
   )
-  expect(factory.enqueue(item.id).state).toBe('QUEUED')
+  expect((await factory.enqueue(item.id)).state).toBe('QUEUED')
   expect(
     (factory as unknown as { base: { wantsPreflight(id: string): boolean } }).base.wantsPreflight(
       item.id,
@@ -577,7 +578,7 @@ it('an imported task starts from the current default branch, reads the repositor
   const head = g('rev-parse', 'HEAD')
   expect(item.base_commit).not.toBe(head)
 
-  factory.enqueue(item.id, 'mind the edge cases')
+  await factory.enqueue(item.id, 'mind the edge cases')
   await factory.execute(item.id)
 
   expect(items.get(item.id)?.base_commit).toBe(head)
@@ -875,41 +876,79 @@ it('a task runs on its own model, else the default, else its config; the choice 
   const { items, factory, item, requests } = await preflightFactory(
     answerWith({ summary: 's', files: ['a.txt'], concepts: ['x'], questions: ['A or B?'] }),
   )
-  const deps = (factory as unknown as { deps: { models?: string[]; prices?: Prices } }).deps
+  const deps = (
+    factory as unknown as { deps: { models?: ModelsByHarness; prices?: Prices; root: string } }
+  ).deps
   const price = { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 }
-  deps.models = ['big', 'small', 'unpriced']
-  deps.prices = { big: price, small: price }
+  deps.models = { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'] }
+  deps.prices = { big: price, small: price, 'gpt-x': price }
   // nothing chosen: the config file decides
   expect(await factory.modelOf(item.id)).toEqual({
     model: 'm',
     source: 'config',
     chosen: null,
     fallback: 'm',
+    harness: 'claude-code',
   })
 
   // not offered, or offered without a price: refused before anything changes
   expect(() => factory.setDefaultModel('other')).toThrow('is not offered')
-  expect(() => factory.setModel(item.id, 'unpriced')).toThrow('has no price')
-  expect(() => factory.enqueue(item.id, 'go', { model: 'other' })).toThrow('is not offered')
+  await expect(factory.setModel(item.id, 'unpriced')).rejects.toThrow('has no price')
+  await expect(factory.enqueue(item.id, 'go', { model: 'other' })).rejects.toThrow(
+    'is not offered for claude-code: add it to factory.models.claude-code',
+  )
+  // a model of another harness (another provider) is refused with a message saying so
+  await expect(factory.enqueue(item.id, 'go', { model: 'gpt-x' })).rejects.toThrow(
+    "model gpt-x is a codex model and this task's agent config runs claude-code",
+  )
+  await expect(factory.setModel(item.id, 'gpt-x')).rejects.toThrow('is a codex model')
+  expect(() => factory.setDefaultModel('gpt-x', 'claude-code')).toThrow('is a codex model')
   expect(items.get(item.id)?.state).toBe('IMPORTED')
   expect(items.pendingMessages(item.id)).toEqual([])
 
-  expect(factory.setDefaultModel('small')).toEqual({
-    models: ['big', 'small', 'unpriced'],
-    default_model: 'small',
+  // each harness has a default of its own; without a harness, the one offering the model
+  expect(factory.setDefaultModel('gpt-x')).toEqual({
+    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'] },
+    default_model: { 'claude-code': null, codex: 'gpt-x' },
   })
+  expect(factory.setDefaultModel('small')).toEqual({
+    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'] },
+    default_model: { 'claude-code': 'small', codex: 'gpt-x' },
+  })
+  // the claude-code default is the key a default was stored under before there were harnesses
+  expect(items.settings.get('default_model')).toBe('small')
   expect(await factory.modelOf(item.id)).toEqual({
     model: 'small',
     source: 'default',
     chosen: null,
     fallback: 'small',
+    harness: 'claude-code',
   })
-  factory.enqueue(item.id, undefined, { model: 'big' })
+  // a task whose config runs codex gets the codex default and offers codex models only
+  writeFileSync(
+    join(deps.root, 'configs', 'cx.yaml'),
+    'name: cx\nextends: c\nharness: codex\nmodel: gpt-y\n',
+  )
+  const codexTask = items.create({ ...item, title: 'On codex', config: 'cx' })
+  expect(await factory.modelOf(codexTask.id)).toMatchObject({
+    model: 'gpt-x',
+    source: 'default',
+    harness: 'codex',
+  })
+  await expect(factory.setModel(codexTask.id, 'big')).rejects.toThrow(
+    "model big is a claude-code model and this task's agent config runs codex",
+  )
+  expect((await factory.options()).harnesses).toMatchObject({ c: 'claude-code', cx: 'codex' })
+  factory.setDefaultModel(null, 'codex')
+  expect(factory.modelSettings().default_model).toEqual({ 'claude-code': 'small', codex: null })
+
+  await factory.enqueue(item.id, undefined, { model: 'big' })
   expect(await factory.modelOf(item.id)).toEqual({
     model: 'big',
     source: 'task',
     chosen: 'big',
     fallback: 'small',
+    harness: 'claude-code',
   })
   expect(items.events(item.id).map((e) => e.text)).toContain('model for the next runs: big')
 
@@ -922,10 +961,10 @@ it('a task runs on its own model, else the default, else its config; the choice 
   expect(manifest.agent).toMatchObject({ model: 'big', config: 'c' })
 
   // back to the default; a default that is no longer offered stops the run before a container starts
-  factory.setModel(item.id, null)
+  await factory.setModel(item.id, null)
   expect(await factory.modelOf(item.id)).toMatchObject({ model: 'small', source: 'default' })
-  deps.models = ['big']
-  factory.enqueue(item.id, 'A', { skipPreflight: true })
+  deps.models = { 'claude-code': ['big'] }
+  await factory.enqueue(item.id, 'A', { skipPreflight: true })
   const before = requests.length
   await expect(factory.execute(item.id)).rejects.toThrow('model small is not offered')
   expect(requests.length).toBe(before)
@@ -962,8 +1001,8 @@ it('parts of a split run in order: a part queued early starts when the one befor
   expect(factory.orderOf(item.id)).toBeNull()
 
   // both queued by the human; the worker takes only the one that does not wait
-  factory.enqueue(second.id, undefined, { skipPreflight: true })
-  factory.enqueue(first.id, undefined, { skipPreflight: true })
+  await factory.enqueue(second.id, undefined, { skipPreflight: true })
+  await factory.enqueue(first.id, undefined, { skipPreflight: true })
   expect(items.events(second.id).at(-1)).toMatchObject({
     kind: 'enqueued',
     text: `starts when ${first.id} (the part before it) is merged`,
@@ -987,7 +1026,7 @@ it('a part can be started out of order when a human says so; experiments stay ou
   items.transition(item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
-  factory.enqueue(second.id, undefined, { skipPreflight: true, outOfOrder: true })
+  await factory.enqueue(second.id, undefined, { skipPreflight: true, outOfOrder: true })
   expect(factory.waitsFor(second.id)).toBeUndefined()
   expect(items.events(second.id).map((e) => e.text)).toContain(
     `starts without waiting for ${first.id}`,
@@ -1015,7 +1054,7 @@ it('a task only assessed so far starts its first run from the default branch as 
   await factory.execute(item.id)
   const [part] = (await factory.split(item.id)) as [WorkItem]
   // assessed (workspace created at the base of that moment), stopped at the human gate
-  factory.enqueue(part.id)
+  await factory.enqueue(part.id)
   await factory.execute(part.id)
   expect(items.get(part.id)?.state).toBe('WAITING_FOR_HUMAN')
   const assessedAt = items.get(part.id)?.base_commit
@@ -1026,7 +1065,7 @@ it('a task only assessed so far starts its first run from the default branch as 
   g('add', '-A')
   g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later')
   const head = g('rev-parse', 'HEAD')
-  factory.enqueue(part.id, 'run it anyway')
+  await factory.enqueue(part.id, 'run it anyway')
   await factory.execute(part.id).catch(() => {})
   expect(items.get(part.id)?.base_commit).toBe(head)
   expect(items.events(part.id).map((e) => e.text)).toContain(
@@ -1310,6 +1349,13 @@ it('a token that may not read CI does not stop the sync: comments on the PR are 
 })
 
 function attemptsSetup(max: number) {
+  // the task's config: its harness decides which models the attempts may take
+  const root = mkdtempSync(join(tmpdir(), 'tiller-attempts-'))
+  mkdirSync(join(root, 'configs'))
+  writeFileSync(
+    join(root, 'configs', 'c.yaml'),
+    'name: c\nharness: claude-code\nmodel: m\nskills: []\nprompt_template: p.md\nlimits: { max_turns: 1, timeout_s: 1, budget_usd: 1 }\n',
+  )
   const store = new Store(':memory:', '/tmp/unused')
   const items = new WorkItems(store)
   const calls: string[] = []
@@ -1331,9 +1377,9 @@ function attemptsSetup(max: number) {
     items,
     sandbox: new DockerSandbox(),
     workspaces: new GitWorkspaces('/tmp/unused-cache'),
-    root: '/tmp/unused-root',
+    root,
     forge,
-    models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+    models: { 'claude-code': ['claude-opus-5-5', 'claude-sonnet-5-5'], codex: ['gpt-x'] },
     attempts: { max },
   })
   const item = items.create({
@@ -1378,6 +1424,9 @@ it('attempts: the same work as tasks of their own, one per model, all experiment
   await expect(factory.attempts(other.id, { count: 1 })).rejects.toThrow(/two or more/)
   await expect(
     factory.attempts(other.id, { models: ['gpt-x', 'claude-opus-5-5'] }),
+  ).rejects.toThrow(/gpt-x is a codex model/)
+  await expect(
+    factory.attempts(other.id, { models: ['other', 'claude-opus-5-5'] }),
   ).rejects.toThrow(/not offered/)
   // off unless tiller.yaml says otherwise
   const off = attemptsSetup(1)

@@ -10,10 +10,14 @@ export const LimitsSchema = z.object({
   budget_usd: z.number().positive(),
 })
 
+/** The agents a config can name. Only `claude-code` runs today; `codex` has no adapter yet. */
+export const HARNESSES = ['claude-code', 'codex'] as const
+export type Harness = (typeof HARNESSES)[number]
+
 const RawConfigSchema = z.object({
   name: z.string(),
   extends: z.string().optional(),
-  harness: z.enum(['claude-code', 'codex']).optional(),
+  harness: z.enum(HARNESSES).optional(),
   model: z.string().optional(),
   skills: z.array(z.string()).optional(),
   prompt_template: z.string().optional(),
@@ -22,7 +26,7 @@ const RawConfigSchema = z.object({
 
 export const ConfigSchema = z.object({
   name: z.string(),
-  harness: z.enum(['claude-code', 'codex']),
+  harness: z.enum(HARNESSES),
   model: z.string(),
   skills: z.array(z.string()),
   prompt_template: z.string(),

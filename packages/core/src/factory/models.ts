@@ -1,11 +1,44 @@
+import { HARNESSES, type Harness } from '../config/config.js'
 import { priceFor } from '../sandbox/prices.js'
 import { UserError } from '../util/errors.js'
 import type { FactoryDeps, ModelChoice } from './deps.js'
 import type { WorkItems } from './items.js'
 import type { WorkItem } from './model.js'
 
-/** settings key: the model tasks run on unless one is chosen for the task */
-const DEFAULT_MODEL = 'default_model'
+/** Models on offer, per harness: a harness runs only the models of its own provider. */
+export type ModelsByHarness = Partial<Record<Harness, string[]>>
+
+/**
+ * tiller.yaml `factory.models`: a map from harness to its models, or the older flat list, which
+ * is read as the models of `claude-code`. A broken value is an error when the file is read.
+ */
+export function modelsByHarness(raw: unknown): ModelsByHarness {
+  const list = (v: unknown, what: string) => {
+    if (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))
+      throw new UserError(`tiller.yaml ${what} must be a list of strings`)
+    return v as string[]
+  }
+  if (raw === undefined || raw === null) return {}
+  if (Array.isArray(raw)) return { 'claude-code': list(raw, 'factory.models') }
+  if (typeof raw !== 'object')
+    throw new UserError('tiller.yaml factory.models: a list, or a list per harness')
+  const out: ModelsByHarness = {}
+  for (const [key, v] of Object.entries(raw)) {
+    if (!(HARNESSES as readonly string[]).includes(key))
+      throw new UserError(
+        `tiller.yaml factory.models.${key.slice(0, 40)}: not a harness (${HARNESSES.join(', ')})`,
+      )
+    out[key as Harness] = list(v ?? [], `factory.models.${key}`)
+  }
+  return out
+}
+
+/**
+ * settings key of a harness's default model. `default_model` predates the harnesses and stays
+ * the one of `claude-code`, so a default set before keeps applying.
+ */
+const defaultKey = (harness: Harness) =>
+  harness === 'claude-code' ? 'default_model' : `default_model.${harness}`
 
 /** Which model a task runs on: the task's own choice, the factory default, or its config file. */
 export class Models {
@@ -15,40 +48,75 @@ export class Models {
     return this.deps.items
   }
 
-  /** the factory default; undefined = each task's config decides */
-  standard() {
-    return this.items.settings.get(DEFAULT_MODEL)
+  /** The models a human may choose for tasks of this harness. */
+  offered(harness: Harness): string[] {
+    return this.deps.models?.[harness] ?? []
   }
 
-  /** Models a human may choose from (tiller.yaml `factory.models`), and the default if one is set. */
-  settings(): { models: string[]; default_model: string | null } {
+  /** the factory default of a harness; undefined = each task's config decides */
+  standard(harness: Harness) {
+    return this.items.settings.get(defaultKey(harness))
+  }
+
+  /**
+   * Models a human may choose from (tiller.yaml `factory.models`) and the default if one is set,
+   * per harness. Every harness is listed, with nothing on offer when tiller.yaml names none.
+   */
+  settings(): {
+    models: Record<Harness, string[]>
+    default_model: Record<Harness, string | null>
+  } {
+    const per = <T>(f: (h: Harness) => T) =>
+      Object.fromEntries(HARNESSES.map((h) => [h, f(h)])) as Record<Harness, T>
     return {
-      models: this.deps.models ?? [],
-      default_model: this.standard() ?? null,
+      models: per((h) => this.offered(h)),
+      default_model: per((h) => this.standard(h) ?? null),
     }
   }
 
-  /** A model outside the offered list is refused here, before anything is queued. */
-  check(model: string) {
-    if (!(this.deps.models ?? []).includes(model))
-      throw new UserError(
-        `model ${model.slice(0, 80)} is not offered: add it to factory.models in tiller.yaml`,
-      )
-    if (!priceFor(model, this.deps.prices))
-      throw new UserError(`model ${model} has no price: add it under prices in tiller.yaml`)
+  /** The harness whose list offers the model; undefined = none does. */
+  harnessOf(model: string): Harness | undefined {
+    return HARNESSES.find((h) => this.offered(h).includes(model))
   }
 
-  /** The model tasks run on unless one is chosen for the task; null = each task's config decides. */
-  setDefault(model: string | null) {
-    if (model !== null) this.check(model)
-    this.items.settings.set(DEFAULT_MODEL, model)
+  /**
+   * A model the harness does not offer is refused here, before anything is queued: a model of
+   * another harness (another provider) with a message saying so.
+   */
+  check(model: string, harness: Harness) {
+    const name = model.slice(0, 80)
+    if (!this.offered(harness).includes(model)) {
+      const other = this.harnessOf(model)
+      if (other)
+        throw new UserError(
+          `model ${name} is a ${other} model and this task's agent config runs ${harness}: choose one of factory.models.${harness}, or an agent config with harness ${other}`,
+        )
+      throw new UserError(
+        `model ${name} is not offered for ${harness}: add it to factory.models.${harness} in tiller.yaml`,
+      )
+    }
+    if (!priceFor(model, this.deps.prices))
+      throw new UserError(`model ${name} has no price: add it under prices in tiller.yaml`)
+  }
+
+  /**
+   * The model tasks of a harness run on unless one is chosen for the task; null = each task's
+   * config decides. Without a harness it is the one that offers the model (`claude-code` for null).
+   */
+  setDefault(model: string | null, harness?: Harness) {
+    const h = harness ?? (model === null ? undefined : this.harnessOf(model)) ?? 'claude-code'
+    if (model !== null) this.check(model, h)
+    this.items.settings.set(defaultKey(h), model)
     return this.settings()
   }
 
-  /** Choose the model of one task; applies from its next run. null = back to the default. */
-  set(item: WorkItem, model: string | null) {
+  /**
+   * Choose the model of one task, whose config runs `harness`; applies from its next run.
+   * null = back to the default.
+   */
+  set(item: WorkItem, model: string | null, harness: Harness) {
     const id = item.id
-    if (model !== null) this.check(model)
+    if (model !== null) this.check(model, harness)
     if ((this.items.model(id) ?? null) === model) return item
     this.items.setModel(id, model)
     const text = model ? `model for the next runs: ${model}` : 'model for the next runs: default'
@@ -56,12 +124,12 @@ export class Models {
     return item
   }
 
-  /** Task's choice, then the factory default, then the config file. */
-  choice(itemId: string, configModel: string): ModelChoice {
+  /** Task's choice, then the factory default of the config's harness, then the config file. */
+  choice(itemId: string, config: { model: string; harness: Harness }): ModelChoice {
     const own = this.items.model(itemId)
     if (own) return { model: own, source: 'task' }
-    const standard = this.standard()
+    const standard = this.standard(config.harness)
     if (standard) return { model: standard, source: 'default' }
-    return { model: configModel, source: 'config' }
+    return { model: config.model, source: 'config' }
   }
 }

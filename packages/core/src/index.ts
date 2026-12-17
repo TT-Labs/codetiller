@@ -5,6 +5,8 @@
 export {
   type Config,
   configHash,
+  HARNESSES,
+  type Harness,
   loadConfig,
 } from './config/config.js'
 export { estimateTokens } from './context/context.js'
@@ -61,6 +63,7 @@ export type {
   AgentSignal,
   WorkEventKind,
 } from './factory/model.js'
+export { type ModelsByHarness, modelsByHarness } from './factory/models.js'
 export { type NamingSettings, namingSettings } from './factory/naming.js'
 export {
   type Onboarding,
