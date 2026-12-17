@@ -62,8 +62,8 @@ Options of `tiller audit`:
 | Command | What it does |
 | --- | --- |
 | `tiller repo add <owner/name>` | Onboards a repository: takes its `.factory/factory.yaml` or proposes a sandbox profile, installs its dependencies and runs its tests once. Exit 2 when the profile does not run. |
-| `tiller repo list` | Onboarded repositories and how their last baseline check went. |
-| `tiller repo remove <owner/name>` | Forgets an onboarded repository. Its tasks stay. |
+| `tiller repo list` | Repositories the factory knows (onboarded or in `factory.projects`), how their last baseline check went and what security work is switched on (`factory.repos`). |
+| `tiller repo remove <owner/name>` | Forgets an onboarded repository. Its tasks stay. Refused while `factory.repos` in tiller.yaml has an entry for it. |
 
 Options of `tiller repo add`:
 

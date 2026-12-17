@@ -1,0 +1,126 @@
+import { parse } from 'yaml'
+import { z } from 'zod'
+import { UserError } from '../util/errors.js'
+
+/**
+ * tiller.yaml `factory.repos.<owner/name>.security`: how much the factory may do on a repository
+ * of its own accord (security work, #84). Everything is off by default, and only the factory's
+ * operator grants it: a repository's own `.factory/factory.yaml` may not set any of it.
+ * Nothing acts on these settings yet; they are validated, stored and shown.
+ */
+export const SECURITY_SOURCES = ['dependabot', 'code-scanning', 'issues'] as const
+export const SEMVER_RANGES = ['patch', 'minor', 'major'] as const
+
+export const SecuritySettingsSchema = z
+  .object({
+    /** where security work may come from; none = none */
+    sources: z
+      .array(z.enum(SECURITY_SOURCES))
+      .default([])
+      .refine((s) => new Set(s).size === s.length, 'a source is listed twice'),
+    /** `auto` = such work is queued without a human; `manual` = a human queues it */
+    queue: z.enum(['manual', 'auto']).default('manual'),
+    /** `auto` = its pull requests are merged without a human; `manual` = a human merges */
+    merge: z.enum(['manual', 'auto']).default('manual'),
+    /** dependency bumps that may merge alone, by semver range */
+    merge_only: z
+      .array(z.enum(SEMVER_RANGES))
+      .default([])
+      .refine((s) => new Set(s).size === s.length, 'a range is listed twice'),
+    /** at most this many tasks a day; none = no cap of its own */
+    max_per_day: z.number().int().positive().optional(),
+    /** at most this much spent a day, in USD; none = no cap of its own */
+    max_cost_usd_per_day: z.number().positive().optional(),
+  })
+  .strict()
+
+export type SecuritySettings = z.infer<typeof SecuritySettingsSchema>
+
+export const SECURITY_OFF: SecuritySettings = SecuritySettingsSchema.parse({})
+
+const RepoSettingsSchema = z.object({ security: SecuritySettingsSchema.optional() }).strict()
+
+/** tiller.yaml `factory.repos.<owner/name>`: what the operator sets for one repository. */
+export interface RepoSettings {
+  security: SecuritySettings
+}
+
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+
+/** the issues in words; an unknown value is quoted, so the line says what to fix */
+const why = (e: z.ZodError, value: unknown) =>
+  e.issues
+    .map((i) => {
+      const at = i.path.join('.')
+      const msg =
+        i.code === 'invalid_value'
+          ? `${JSON.stringify(valueAt(value, i.path))} is not one of ${i.values.join(', ')}`
+          : i.code === 'unrecognized_keys'
+            ? `unknown key ${i.keys.join(', ')}`
+            : i.message
+      return at ? `${at}: ${msg}` : msg
+    })
+    .join('; ')
+
+const valueAt = (o: unknown, path: PropertyKey[]) =>
+  path.reduce<unknown>(
+    (v, k) => (v && typeof v === 'object' ? (v as Record<PropertyKey, unknown>)[k] : undefined),
+    o,
+  )
+
+/**
+ * tiller.yaml `factory.repos`, checked: a map of `owner/name` to its settings. A broken value is
+ * an error that names the repository. Whether the repository is one the factory knows is checked
+ * by `unknownRepos` once the onboarded ones are known.
+ */
+export function repoSettings(raw: unknown): Record<string, RepoSettings> {
+  if (raw === undefined || raw === null) return {}
+  if (typeof raw !== 'object' || Array.isArray(raw))
+    throw new UserError('tiller.yaml factory.repos: a map of owner/name to its settings')
+  const out: Record<string, RepoSettings> = {}
+  for (const [repo, value] of Object.entries(raw)) {
+    const where = `tiller.yaml factory.repos.${repo}`
+    if (!REPO.test(repo)) throw new UserError(`${where}: the key must be owner/name`)
+    const r = RepoSettingsSchema.safeParse(value ?? {})
+    if (!r.success) throw new UserError(`${where}: ${why(r.error, value)}`)
+    out[repo] = { security: r.data.security ?? SECURITY_OFF }
+  }
+  return out
+}
+
+/** the repositories in `factory.repos` the factory does not know (neither onboarded nor a project) */
+export const unknownRepos = (settings: Record<string, RepoSettings>, known: Iterable<string>) => {
+  const k = new Set(known)
+  return Object.keys(settings).filter((r) => !k.has(r))
+}
+
+/**
+ * A repository cannot grant itself autonomy: a `security:` block in its own
+ * `.factory/factory.yaml` is an error, not ignored, so no one thinks it took effect.
+ */
+export function rejectRepoSecurity(file: string | undefined, where: string) {
+  if (file === undefined) return
+  let raw: unknown
+  try {
+    raw = parse(file)
+  } catch {
+    // a broken file is reported by whoever reads it for what it needs
+    return
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'security' in raw)
+    throw new UserError(
+      `${where}: \`security:\` is not allowed in a repository; the factory's operator sets it in tiller.yaml factory.repos`,
+    )
+}
+
+/** What is switched on, one phrase each; empty = everything off. */
+export function securitySummary(s: SecuritySettings): string[] {
+  const on: string[] = []
+  if (s.sources.length) on.push(`sources ${s.sources.join(', ')}`)
+  if (s.queue === 'auto') on.push('queue auto')
+  if (s.merge === 'auto') on.push('merge auto')
+  if (s.merge_only.length) on.push(`merge only ${s.merge_only.join(', ')}`)
+  if (s.max_per_day !== undefined) on.push(`max ${s.max_per_day}/day`)
+  if (s.max_cost_usd_per_day !== undefined) on.push(`max $${s.max_cost_usd_per_day}/day`)
+  return on
+}

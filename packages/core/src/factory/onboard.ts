@@ -3,15 +3,19 @@ import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { currentImage, DEFAULT_IMAGE } from '../sandbox/image.js'
 import { UserError } from '../util/errors.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
+import { rejectRepoSecurity } from './security.js'
 
 /**
  * What the factory needs to know about a repository lives in the repository, in
  * `.factory/factory.yaml` → `sandbox:` (image, how dependencies are installed, how tests run).
  * The factory reads it from git at the task's base commit, so an agent cannot change the sandbox
  * it runs in. Until a repository carries the file, the profile proposed at onboarding is used.
+ * Every task and every onboarding reads the file here, so a `security:` block in it (autonomy
+ * only the factory's operator grants) is refused here too.
  */
 export function repoSandbox(file: string | undefined): RepoProfile | undefined {
   if (file === undefined) return undefined
+  rejectRepoSecurity(file, REPO_FACTORY_FILE)
   let raw: unknown
   try {
     raw = (parse(file) as { sandbox?: unknown } | null)?.sandbox

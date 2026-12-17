@@ -80,6 +80,7 @@ export {
   type ReviewVerdict,
   reviewSettings,
 } from './factory/review.js'
+export { type RepoSettings, repoSettings } from './factory/security.js'
 export {
   GitHubIssues,
   type Project,

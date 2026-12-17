@@ -16,6 +16,7 @@ import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { exists } from './paths.js'
 import { Runs } from './runs.js'
+import { unknownRepos } from './security.js'
 import { Sync } from './sync.js'
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,80}$/
@@ -49,6 +50,15 @@ export class Factory {
     this.delivery = new Delivery(this.base)
     this.runs = new Runs(this.base, this.delivery)
     this.sync = new Sync(this.base, this.delivery, (input) => this.create(input))
+    // settings for a repository the factory does not know are a typo or a leftover: say which
+    const unknown = unknownRepos(
+      deps.repos ?? {},
+      this.base.repositories().map((r) => r.repo),
+    )
+    if (unknown.length)
+      throw new UserError(
+        `tiller.yaml factory.repos: ${unknown.join(', ')} is not a repository of the factory (onboard it with \`tiller repo add\` or list it in factory.projects)`,
+      )
   }
 
   get canRun() {
@@ -600,6 +610,24 @@ export class Factory {
 
   projects() {
     return this.base.projects()
+  }
+
+  /** every repository the factory knows, with what is switched on for it */
+  repositories() {
+    return this.base.repositories()
+  }
+
+  /**
+   * Forget an onboarded repository (its tasks stay). Refused while tiller.yaml `factory.repos`
+   * sets something for it and no project lists it: the next start would fail on that entry.
+   */
+  removeRepo(repo: string) {
+    const listed = (this.deps.projects ?? []).some((p) => p.repo === repo)
+    if (this.deps.repos?.[repo] && !listed)
+      throw new UserError(
+        `${repo} has settings in tiller.yaml factory.repos: remove them there first, then the repository`,
+      )
+    this.items.repos.remove(repo)
   }
 
   importIssues() {

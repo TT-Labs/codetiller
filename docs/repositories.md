@@ -40,7 +40,7 @@ The command exits with code 2 when the profile does not run: the install failed,
 | `--label <label>` | Open issues carrying this label are imported as tasks. Default `tiller`; `none` turns intake off. |
 | `--no-check` | Do not install and run the tests. |
 
-`tiller repo list` shows the onboarded repositories and how their last baseline check went. `tiller repo remove <owner/name>` forgets a repository; its tasks stay.
+`tiller repo list` shows the repositories the factory knows (onboarded, or listed under `factory.projects`), how their last baseline check went and what [security work](configuration.md#security) is switched on for them. `tiller repo remove <owner/name>` forgets a repository; its tasks stay.
 
 ## What is recognised
 
@@ -103,6 +103,8 @@ preflight:
 | `sensitive_paths` | Regular expressions over changed paths: files of this repository that decide how a change is checked, on top of the built-in list. A change to one is flagged for review. |
 
 The same file carries the repository's [preflight limits](tasks.md#limits-per-repository) under `preflight:`, its [second reader settings](verification.md#a-review-round-before-the-pull-request) under `review:`, and the directory `.factory/skills/` holds the repository's [skills](skills.md).
+
+A `security:` section is refused: what the factory may do on a repository of its own accord is granted by the factory's operator in [tiller.yaml](configuration.md#security), not by the repository.
 
 A report in JUnit XML is what most test runners can write, so a runner the detection does not know can usually be added by hand with `parser: junit-xml`.
 

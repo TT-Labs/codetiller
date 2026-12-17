@@ -1,0 +1,159 @@
+import { expect, it } from 'vitest'
+import { DockerSandbox } from '../sandbox/sandbox.js'
+import { Store } from '../store/store.js'
+import { GitWorkspaces } from '../workspace/git.js'
+import type { FactoryDeps } from './deps.js'
+import { Factory } from './factory.js'
+import { WorkItems } from './items.js'
+import { repoSandbox } from './onboard.js'
+import {
+  rejectRepoSecurity,
+  repoSettings,
+  SECURITY_OFF,
+  securitySummary,
+  unknownRepos,
+} from './security.js'
+
+it('is all off without a block, and a missing block changes nothing', () => {
+  expect(repoSettings(undefined)).toEqual({})
+  expect(repoSettings(null)).toEqual({})
+  expect(SECURITY_OFF).toEqual({ sources: [], queue: 'manual', merge: 'manual', merge_only: [] })
+  expect(repoSettings({ 'o/r': {} })).toEqual({ 'o/r': { security: SECURITY_OFF } })
+  expect(repoSettings({ 'o/r': null })).toEqual({ 'o/r': { security: SECURITY_OFF } })
+  expect(securitySummary(SECURITY_OFF)).toEqual([])
+})
+
+it('reads every key of the block', () => {
+  const s = repoSettings({
+    'acme/shop': {
+      security: {
+        sources: ['dependabot', 'code-scanning', 'issues'],
+        queue: 'auto',
+        merge: 'auto',
+        merge_only: ['patch', 'minor'],
+        max_per_day: 5,
+        max_cost_usd_per_day: 12.5,
+      },
+    },
+  })['acme/shop']?.security
+  expect(s).toEqual({
+    sources: ['dependabot', 'code-scanning', 'issues'],
+    queue: 'auto',
+    merge: 'auto',
+    merge_only: ['patch', 'minor'],
+    max_per_day: 5,
+    max_cost_usd_per_day: 12.5,
+  })
+  expect(securitySummary(s ?? SECURITY_OFF)).toEqual([
+    'sources dependabot, code-scanning, issues',
+    'queue auto',
+    'merge auto',
+    'merge only patch, minor',
+    'max 5/day',
+    'max $12.5/day',
+  ])
+})
+
+it('refuses an unknown source or value, naming the repository and what is wrong', () => {
+  const bad = (security: unknown) => () => repoSettings({ 'acme/shop': { security } })
+  expect(bad({ sources: ['dependabot', 'snyk'] })).toThrow(
+    /tiller\.yaml factory\.repos\.acme\/shop: security\.sources\.1: "snyk" is not one of dependabot, code-scanning, issues/,
+  )
+  expect(bad({ queue: 'yes' })).toThrow(
+    /acme\/shop: security\.queue: "yes" is not one of manual, auto/,
+  )
+  expect(bad({ merge: true })).toThrow(/acme\/shop: security\.merge: true is not one of/)
+  expect(bad({ merge_only: ['patch', 'huge'] })).toThrow(
+    /acme\/shop: security\.merge_only\.1: "huge" is not one of patch, minor, major/,
+  )
+  expect(bad({ sources: ['issues', 'issues'] })).toThrow(/acme\/shop: security\.sources: .*twice/)
+  for (const n of [0, -1, '3'])
+    expect(bad({ max_cost_usd_per_day: n })).toThrow(/acme\/shop: security\.max_cost_usd_per_day/)
+  for (const n of [0, 1.5])
+    expect(bad({ max_per_day: n })).toThrow(/acme\/shop: security\.max_per_day/)
+  expect(bad({ auto_merge: true })).toThrow(/acme\/shop: security: unknown key auto_merge/)
+  expect(() => repoSettings({ 'acme/shop': { secuirty: {} } })).toThrow(
+    /acme\/shop: unknown key secuirty/,
+  )
+  expect(() => repoSettings({ shop: {} })).toThrow(
+    /factory\.repos\.shop: the key must be owner\/name/,
+  )
+  expect(() => repoSettings(['acme/shop'])).toThrow(/factory\.repos: a map/)
+})
+
+it('names repositories the factory does not know', () => {
+  const s = repoSettings({ 'o/known': {}, 'o/typo': {} })
+  expect(unknownRepos(s, ['o/known', 'o/other'])).toEqual(['o/typo'])
+})
+
+// autonomy is granted by the factory's operator only, never by the repository it is about
+it('refuses a security block in the repository .factory/factory.yaml', () => {
+  const file = 'sandbox:\n  toolchains: []\nsecurity:\n  queue: auto\n'
+  expect(() => rejectRepoSecurity(file, '.factory/factory.yaml')).toThrow(
+    /\.factory\/factory\.yaml: `security:` is not allowed in a repository/,
+  )
+  // every task and every onboarding read the file through here
+  expect(() => repoSandbox(file)).toThrow(/`security:` is not allowed in a repository/)
+  expect(() => repoSandbox('security: {}\n')).toThrow(/not allowed/)
+  // even empty: no one should think it took effect
+  expect(() => repoSandbox('security:\n')).toThrow(/not allowed/)
+  expect(() => rejectRepoSecurity('preflight: { max_files: 3 }\n', 'x')).not.toThrow()
+  expect(() => rejectRepoSecurity(undefined, 'x')).not.toThrow()
+})
+
+function factoryWith(deps: Partial<FactoryDeps>) {
+  const items = new WorkItems(new Store(':memory:', '/tmp/unused'))
+  const make = (more: Partial<FactoryDeps> = {}) =>
+    new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces('/tmp/unused-cache'),
+      root: '/tmp/unused-root',
+      ...deps,
+      ...more,
+    })
+  return { items, make }
+}
+
+it('refuses settings for a repository the factory does not know, by name', () => {
+  const repos = repoSettings({ 'o/listed': {}, 'o/onboarded': {}, 'o/typo': {} })
+  const { items, make } = factoryWith({
+    repos,
+    projects: [{ repo: 'o/listed', profile: 'p', config: 'c', label: 'tiller' }],
+  })
+  expect(() => make()).toThrow(/factory\.repos: o\/onboarded, o\/typo is not a repository/)
+  items.repos.set({ repo: 'o/onboarded', profile: null, config: 'c', label: null, checked: null })
+  expect(() => make()).toThrow(/factory\.repos: o\/typo is not a repository/)
+  items.repos.set({ repo: 'o/typo', profile: null, config: 'c', label: 'tiller', checked: null })
+  expect(() => make()).not.toThrow()
+})
+
+it('lists every known repository with what is switched on', () => {
+  const { items, make } = factoryWith({
+    repos: repoSettings({
+      'o/listed': { security: { sources: ['dependabot'], merge_only: ['patch'] } },
+    }),
+    projects: [{ repo: 'o/listed', profile: 'p', config: 'c', label: 'deps' }],
+  })
+  items.repos.set({ repo: 'o/added', profile: null, config: 'c', label: null, checked: null })
+  const factory = make()
+  expect(
+    factory.repositories().map(({ repo, source, label, on }) => [repo, source, label, on]),
+  ).toEqual([
+    ['o/added', 'onboarded', null, []],
+    ['o/listed', 'tiller.yaml', 'deps', ['sources dependabot', 'merge only patch']],
+  ])
+})
+
+it('keeps an onboarded repository with settings from being forgotten', () => {
+  const { items, make } = factoryWith({ repos: repoSettings({ 'o/r': {} }) })
+  items.repos.set({ repo: 'o/r', profile: null, config: 'c', label: null, checked: null })
+  items.repos.set({ repo: 'o/plain', profile: null, config: 'c', label: null, checked: null })
+  const factory = make()
+  expect(() => factory.removeRepo('o/r')).toThrow(
+    /o\/r has settings in tiller\.yaml factory\.repos/,
+  )
+  expect(items.repos.get('o/r')).toBeDefined()
+  factory.removeRepo('o/plain')
+  expect(items.repos.get('o/plain')).toBeUndefined()
+})
