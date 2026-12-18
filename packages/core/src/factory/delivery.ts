@@ -6,11 +6,13 @@ import { git } from '../workspace/git.js'
 import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
+import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { attemptNote, issueText, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
-import { prTitle } from './naming.js'
+import { commitMessage, prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { PushFailed, pushFailedText } from './push-text.js'
+import type { TaskRepo } from './repo.js'
 import {
   concernsMessage,
   diffForPrompt,
@@ -64,7 +66,7 @@ export class Delivery {
     const run = { id: of.run?.id }
     const dir = of.dir
     const repo = this.base.paths.repo(item.id)
-    const head = await repo.head()
+    let head = await repo.head()
     if (head === item.base_commit) {
       const note = 'skipped: no changes on the branch'
       items.verified(item.id, note, null, run.id)
@@ -77,6 +79,13 @@ export class Delivery {
       items.verified(item.id, note, bareVerdict('fail'), run.id)
       return { pushed: false, note, status: 'fail' }
     }
+    // a manifest the change edited: the factory writes the lockfile, the agent cannot (no network)
+    const locked = await this.lockfiles(item, of, head, log)
+    if ('fail' in locked) {
+      items.verified(item.id, locked.fail, bareVerdict('fail'), run.id)
+      return { pushed: false, note: locked.fail, status: 'fail' }
+    }
+    head = locked.head
     let v: Verification
     try {
       const profile = await this.base.profiles.forTask(item)
@@ -179,6 +188,83 @@ export class Delivery {
       items.event(item.id, 'factory', 'pr', message, run.id)
       return { pushed: false, note: `${note}\n\n${message}`, status, reading }
     }
+  }
+
+  /**
+   * The lockfile step: run the repository's package manager on the manifests the change touched,
+   * through the registry proxy, and commit the lockfile it wrote onto the task branch. Returns
+   * the head to verify, or why the step failed (a verification failure: the agent fixes the
+   * manifest, the package manager's error in hand).
+   */
+  private async lockfiles(
+    item: WorkItem,
+    of: { run?: WorkRun },
+    head: string,
+    log: (m: string) => void,
+  ): Promise<{ head: string } | { fail: string }> {
+    const repo = this.base.paths.repo(item.id)
+    let r: LockfileResult
+    try {
+      const profile = await this.base.profiles.forTask(item)
+      r = await updateLockfiles(
+        { sandbox: this.deps.sandbox, profile, repo, log },
+        item.base_commit,
+        head,
+      )
+    } catch (e) {
+      r = { status: 'fail', note: `lockfile step failed: ${(e as Error).message.slice(0, 500)}` }
+    }
+    if (r.status === 'none') return { head }
+    if (r.status === 'fail') {
+      // what the step wrote before it failed must not ride along with the agent's next commit
+      if (r.written?.length) await this.restoreLockfiles(repo, r.written, log)
+      log('lockfile step failed')
+      return { fail: r.note }
+    }
+    const ran = r.commands.map((c) => `\`${c}\``).join(', ')
+    if (!r.files.length) {
+      this.items.event(
+        item.id,
+        'factory',
+        'state',
+        `lockfile in step with the manifests (${ran})`,
+        of.run?.id,
+      )
+      return { head }
+    }
+    let after: string | undefined
+    try {
+      const naming = await this.base.naming(item.repo, item.base_commit)
+      repo.author = await this.base.author()
+      const subject = `Update ${r.files.join(', ')}`
+      after = await repo.commitPaths(r.files, commitMessage(naming, item, subject, of.run?.seq))
+    } catch (e) {
+      // a lockfile the repository ignores, say: the step's failure, not the delivery's
+      const why = String((e as { stderr?: unknown }).stderr || (e as Error).message)
+      // nothing of the step stays behind uncommitted for the agent's next commit to take along
+      await this.restoreLockfiles(repo, r.files, log)
+      log('lockfile step failed')
+      return {
+        fail: `lockfile step failed: could not commit ${r.files.join(', ')}: ${why.trim().slice(0, 500)}`,
+      }
+    }
+    if (!after) return { head }
+    this.items.event(
+      item.id,
+      'factory',
+      'state',
+      `lockfile written by the factory through the registry proxy: ${r.files.join(', ')} (${ran}) → ${after.slice(0, 8)}`,
+      of.run?.id,
+    )
+    log(`lockfile: ${r.files.join(', ')} → ${after.slice(0, 8)}`)
+    return { head: after }
+  }
+
+  /** Lockfiles the step wrote but that were not committed, back to what the branch has. */
+  private async restoreLockfiles(repo: TaskRepo, paths: string[], log: (m: string) => void) {
+    await repo
+      .restorePaths(paths)
+      .catch((x: Error) => log(`lockfile: could not restore ${paths.join(', ')}: ${x.message}`))
   }
 
   /**

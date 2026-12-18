@@ -47,6 +47,34 @@ For a repository with `dependabot` in [`security.sources`](configuration.md#secu
 - The task records where it came from: its source is `dependabot` and it keeps the numbers of its alerts. Its link points to the first alert.
 - When every alert of a task is fixed or dismissed and the task has not run yet (`IMPORTED` or `QUEUED`), it is cancelled and its timeline names the alerts. A task that has run is left to a human.
 
+The agent's sandbox has no network but the model gateway, so it cannot resolve a version or learn its integrity hash. The work is split:
+
+- **The agent edits the manifest**: `package.json`, `go.mod`, `pyproject.toml`, or an override there for a package that only a dependency needs. The task's text and the prompts tell it so, and tell it not to write lockfile entries by hand. The dependencies installed in its workspace stay the old ones during the run.
+- **The factory writes the lockfile.** When the branch changes a manifest, the factory runs the repository's package manager on a clean export of the commit, in an install container that reaches only the [registry proxy](trust-boundary.md#dependency-installs), without credentials, like the dependency install of verification. It takes back the lockfile alone (for Go, each changed module's `go.mod` and `go.sum`) as a regular file, refusing any path that runs through a link, turns the proxy's addresses in it back into the registries' own, commits it to the task branch (`Update pnpm-lock.yaml`), and verification runs on that commit: a fresh install from the new lockfile and the full suite.
+- **A failed lockfile step is a failed verification.** The package manager's error is the verdict, and nothing is verified or pushed. Enqueue the task again and the agent gets the error with the rest of the verdict, as after failing tests; it fixes the manifest, not the lockfile.
+
+The command comes from the profile's [`lock`](repositories.md#the-profile). A `.factory/factory.yaml` without one gets a command derived from the lockfile's name:
+
+| Lockfile | Command |
+| --- | --- |
+| `pnpm-lock.yaml` | `pnpm install --lockfile-only --ignore-scripts` |
+| `package-lock.json` | `npm install --package-lock-only --ignore-scripts --no-audit --no-fund` |
+| `yarn.lock` | `yarn install --mode update-lockfile` with a `.yarnrc.yml` (Berry), else `yarn install --ignore-scripts --non-interactive` |
+| `bun.lock` | `bun install --lockfile-only` |
+| `go.sum`, `go.mod` | `go mod tidy` in each module whose `go.mod` changed |
+| `uv.lock` | `uv lock` |
+| `requirements.txt`, `pyproject.toml` without a lockfile | none: the manifest is what installs |
+
+> [!NOTE]
+> Poetry and bun's binary `bun.lockb` are not supported: a change to a manifest they cover fails the step with a message that says so. Update that lockfile outside the factory, move to `bun.lock`, or name a command in `lock` yourself. A lockfile of a toolchain the factory does not know (`Cargo.lock`, say) without a `lock` is left alone: the step skips it with a note in the log, and the delivery goes on to verification.
+
+> [!WARNING]
+> The step runs the repository's package manager, and with it code of the repository: pnpm loads `.pnpmfile.cjs` even with `--ignore-scripts`, Yarn Berry runs the `yarnPath` and plugins of `.yarnrc.yml`, bun's `--lockfile-only` takes no `--ignore-scripts`, and `uv lock` builds source distributions to read their metadata. The exposure is the same as that of verification's dependency install: the install network, which reaches the registry proxy and nothing else, no credentials, and of what the container wrote only the lockfiles are taken back.
+
+uv's index URL is kept in the form the lockfile had (`https://pypi.org/simple`), so a lock changes only the packages that changed.
+
+The step runs on every delivery whose change touches a manifest, so a lockfile that is already in step costs one container and no commit.
+
 Import never queues a run here either, whatever `security.queue` says. The credential needs `Dependabot alerts: read`; [`tiller doctor`](operations.md#doctor) checks it for each such repository.
 
 To switch it on for a repository:

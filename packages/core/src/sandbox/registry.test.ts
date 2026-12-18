@@ -191,3 +191,15 @@ it("points every registry's file URLs back at itself: index pages, a second host
     files.close()
   }
 })
+
+it("the factory's list of registries is the proxy's, and turns proxied URLs back into theirs", async () => {
+  const mod = (await import(/* @vite-ignore */ script)) as { DEFAULT_REGISTRIES: unknown }
+  const { DEFAULT_REGISTRIES, installAccess } = await import('./registry.js')
+  expect(DEFAULT_REGISTRIES).toEqual(mod.DEFAULT_REGISTRIES)
+  expect(installAccess('tiller-registry').upstreams).toEqual({
+    'http://tiller-registry:8081/npm/': 'https://registry.npmjs.org/',
+    'http://tiller-registry:8081/go/': 'https://proxy.golang.org/',
+    'http://tiller-registry:8081/pypi/': 'https://pypi.org/',
+    'http://tiller-registry:8081/pythonhosted/': 'https://files.pythonhosted.org/',
+  })
+})

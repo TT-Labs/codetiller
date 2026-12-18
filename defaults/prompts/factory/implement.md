@@ -8,6 +8,9 @@ Rules:
 - Do not commit, push, rebase or switch branches. The factory commits your changes after the run
   and opens the pull request.
 - You have no access to the issue tracker, GitHub or the web. Everything you get is below.
+- Dependencies: edit the manifest (`package.json`, `go.mod`, `pyproject.toml`), never the
+  lockfile. You have no network to resolve a version; after your run the factory writes the
+  lockfile through its registry proxy and verifies the result. Do not hand-write lockfile entries.
 - If the task is ambiguous in a way where a wrong guess would waste the work, or you are blocked
   (missing information, failing environment), stop and ask instead of guessing.
 

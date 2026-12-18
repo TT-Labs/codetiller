@@ -3,6 +3,7 @@ import { access, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
+import { linkFree } from '../util/links.js'
 import { forgeAuth } from '../workspace/git.js'
 import { PushFailed, pushReason } from './push-text.js'
 
@@ -160,6 +161,54 @@ export class TaskRepo {
       message,
     ])
     return this.head()
+  }
+
+  /**
+   * Commit `paths` of the workspace and nothing else; returns the new head, or undefined when
+   * they did not change.
+   */
+  async commitPaths(paths: string[], message: string): Promise<string | undefined> {
+    if (!paths.length) return undefined
+    const literal = { GIT_LITERAL_PATHSPECS: '1' }
+    await this.git(['add', '-A', '--', ...paths], literal)
+    const changed = (
+      await this.git(['diff', '--cached', '--name-only', '--', ...paths], literal)
+    ).trim()
+    if (!changed) return undefined
+    await this.git(
+      [
+        ...ident(this.author),
+        'commit',
+        '--quiet',
+        '--no-verify',
+        '--no-gpg-sign',
+        '-m',
+        message,
+        '--only',
+        '--',
+        ...paths,
+      ],
+      literal,
+    )
+    return this.head()
+  }
+
+  /**
+   * Put `paths` of the workspace (and the index) back to what they are at HEAD: a path HEAD does
+   * not have is removed. What is in the way (a link) is removed, never followed.
+   */
+  async restorePaths(paths: string[]) {
+    // a path that runs through a link is not the work tree's to touch
+    const plain: string[] = []
+    for (const p of paths) {
+      const dir = dirname(p)
+      if (dir === '.' || (await linkFree(this.workTree, dir))) plain.push(p)
+    }
+    paths = plain
+    if (!paths.length) return
+    await this.git(['reset', '--quiet', 'HEAD', '--', ...paths], { GIT_LITERAL_PATHSPECS: '1' })
+    for (const p of paths) await rm(join(this.workTree, p), { recursive: true, force: true })
+    await this.checkoutInto(await this.head(), this.workTree, paths)
   }
 
   /**

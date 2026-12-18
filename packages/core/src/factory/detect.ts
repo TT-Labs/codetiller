@@ -50,6 +50,8 @@ interface Unit {
   name: string
   lockfile: string
   setup: string
+  /** updates the lockfile from the manifests (the factory runs it after a manifest changed) */
+  lock?: string
   deps: string[]
   test: string | null
   parser: RepoProfile['parser']
@@ -131,6 +133,14 @@ async function jsUnits(files: RepoFiles, notes: string[], checks: Check[]): Prom
     bun: 'bun install --frozen-lockfile',
     npm: 'npm ci',
   }[manager]
+  const lock = {
+    pnpm: 'pnpm install --lockfile-only --ignore-scripts',
+    yarn: has('.yarnrc.yml')
+      ? 'yarn install --mode update-lockfile'
+      : 'yarn install --ignore-scripts --non-interactive',
+    bun: 'bun install --lockfile-only',
+    npm: 'npm install --package-lock-only --ignore-scripts --no-audit --no-fund',
+  }[manager]
   const cache = {
     pnpm: { volume: 'tiller-pnpm-store', path: '/home/node/.pnpm-store' },
     yarn: { volume: 'tiller-yarn-cache', path: '/home/node/.cache/yarn' },
@@ -165,6 +175,7 @@ async function jsUnits(files: RepoFiles, notes: string[], checks: Check[]): Prom
     name: 'js',
     lockfile,
     setup,
+    lock,
     deps: ['node_modules', ...dirs.map((d) => `${d}/node_modules`)],
     cache,
     test: rootTest?.test ?? null,
@@ -256,8 +267,10 @@ async function pythonUnits(files: RepoFiles, notes: string[]): Promise<Unit[]> {
     const project = here('pyproject.toml') || here('setup.py')
     let lockfile: string
     let setup: string
+    let lock: string | undefined
     if (here('uv.lock')) {
       lockfile = at(dir, 'uv.lock')
+      lock = `${cd(dir)}uv lock`
       // the lockfile names files by URL at hosts an install cannot reach: resolve its pins through the index
       setup = `${cd(dir)}uv venv .venv && uv export --frozen --no-hashes --no-emit-project --all-groups --all-extras -o /tmp/requirements.txt && uv pip install --python ${py} -r /tmp/requirements.txt pytest && uv pip install --python ${py} --no-deps -e .`
     } else if (here('requirements.txt')) {
@@ -281,6 +294,7 @@ async function pythonUnits(files: RepoFiles, notes: string[]): Promise<Unit[]> {
       name: unitName(dir, 'python'),
       lockfile,
       setup,
+      ...(lock ? { lock } : {}),
       deps: [at(dir, '.venv')],
       cache: { volume: 'tiller-uv-cache', path: '/home/node/.cache/uv' },
       test: `${cd(dir)}${py} -m pytest -p no:cacheprovider --junitxml={{out}} {{files}}`,
@@ -317,6 +331,7 @@ export async function detectProfile(files: RepoFiles): Promise<Detection> {
       {
         lockfile: main.lockfile,
         setup: main.setup,
+        ...(main.lock ? { lock: main.lock } : {}),
         // no tests in the main unit: an empty report, so the suites decide
         test: main.test ?? `echo '{"testResults":[]}' > {{out}}`,
         deps: main.deps,
@@ -336,6 +351,7 @@ export async function detectProfile(files: RepoFiles): Promise<Detection> {
           ? {
               lockfile: u.lockfile,
               setup: u.setup,
+              ...(u.lock ? { lock: u.lock } : {}),
               deps: u.deps,
               ...(u.cache ? { cache: u.cache } : {}),
             }

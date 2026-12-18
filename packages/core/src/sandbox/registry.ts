@@ -13,6 +13,19 @@ export interface InstallAccess {
   network: string
   /** registry settings of the package managers, pointing at the proxy; no credential */
   env: Record<string, string>
+  /**
+   * proxied URL prefix → the upstream prefix it stands for. A lockfile written through the proxy
+   * names files by the proxy's address; this turns them back into the registries' own.
+   */
+  upstreams?: Record<string, string>
+}
+
+/** What the proxy serves by default, by name: `images/gateway/registry.mjs` has the same list. */
+export const DEFAULT_REGISTRIES: Record<string, string> = {
+  npm: 'https://registry.npmjs.org',
+  go: 'https://proxy.golang.org',
+  pypi: 'https://pypi.org',
+  pythonhosted: 'https://files.pythonhosted.org',
 }
 
 /**
@@ -39,10 +52,21 @@ export interface DockerRegistryProxyOptions {
 export const INSTALL_NETWORK = 'tiller-install'
 
 /** What an install gets to find the proxy at `host`: registry settings, no credential. */
-export function installAccess(host: string, network = INSTALL_NETWORK, port = PORT): InstallAccess {
+export function installAccess(
+  host: string,
+  network = INSTALL_NETWORK,
+  port = PORT,
+  registries: Record<string, string> = DEFAULT_REGISTRIES,
+): InstallAccess {
   const base = `http://${host}:${port}`
   return {
     network,
+    upstreams: Object.fromEntries(
+      Object.entries(registries).map(([name, url]) => [
+        `${base}/${name}/`,
+        `${url.replace(/\/$/, '')}/`,
+      ]),
+    ),
     env: {
       // npm, pnpm (which reads its own prefix, not npm's), bun, yarn (classic reads npm's
       // setting; berry has its own and must be told that plain http is meant) and corepack
@@ -112,7 +136,12 @@ export class DockerRegistryProxy implements RegistryProxy {
   }
 
   private async start(): Promise<InstallAccess> {
-    const access = installAccess(this.name, this.network)
+    const access = installAccess(
+      this.name,
+      this.network,
+      undefined,
+      this.opts.registries ?? DEFAULT_REGISTRIES,
+    )
     const internal = await this.docker([
       'network',
       'inspect',
