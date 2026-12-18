@@ -1,0 +1,932 @@
+{
+ "diagram_type": "architecture",
+ "layout": {
+  "mode": "auto"
+ },
+ "viewBox": [
+  1212,
+  1028
+ ],
+ "components": [
+  {
+   "id": "operator",
+   "type": "external",
+   "label": "Operator",
+   "x": 456,
+   "y": 40,
+   "width": 134,
+   "height": 60,
+   "pos": [
+    456,
+    40
+   ]
+  },
+  {
+   "id": "github",
+   "type": "external",
+   "label": "GitHub",
+   "x": 1000,
+   "y": 440,
+   "width": 172,
+   "height": 60,
+   "pos": [
+    1000,
+    440
+   ]
+  },
+  {
+   "id": "cli",
+   "type": "frontend",
+   "label": "tiller CLI",
+   "x": 280,
+   "y": 180,
+   "width": 166,
+   "height": 60,
+   "pos": [
+    280,
+    180
+   ]
+  },
+  {
+   "id": "server",
+   "type": "frontend",
+   "label": "Server",
+   "x": 623,
+   "y": 180,
+   "width": 120,
+   "height": 60,
+   "pos": [
+    623,
+    180
+   ]
+  },
+  {
+   "id": "store",
+   "type": "database",
+   "label": "Store",
+   "x": 462,
+   "y": 310,
+   "width": 122,
+   "height": 60,
+   "pos": [
+    462,
+    310
+   ]
+  },
+  {
+   "id": "worker",
+   "type": "backend",
+   "label": "Worker",
+   "x": 450,
+   "y": 440,
+   "width": 147,
+   "height": 60,
+   "pos": [
+    450,
+    440
+   ]
+  },
+  {
+   "id": "workspaces",
+   "type": "database",
+   "label": "Repo cache + workspaces",
+   "x": 85,
+   "y": 440,
+   "width": 214,
+   "height": 60,
+   "pos": [
+    85,
+    440
+   ]
+  },
+  {
+   "id": "artifacts",
+   "type": "database",
+   "label": "Artifacts",
+   "x": 90,
+   "y": 310,
+   "width": 204,
+   "height": 60,
+   "pos": [
+    90,
+    310
+   ]
+  },
+  {
+   "id": "ghcred",
+   "type": "security",
+   "label": "GitHub credential",
+   "x": 760,
+   "y": 310,
+   "width": 171,
+   "height": 60,
+   "pos": [
+    760,
+    310
+   ]
+  },
+  {
+   "id": "agent",
+   "type": "backend",
+   "label": "Agent container",
+   "x": 100,
+   "y": 600,
+   "width": 185,
+   "height": 60,
+   "pos": [
+    100,
+    600
+   ]
+  },
+  {
+   "id": "install",
+   "type": "backend",
+   "label": "Install container",
+   "x": 760,
+   "y": 600,
+   "width": 185,
+   "height": 60,
+   "pos": [
+    760,
+    600
+   ]
+  },
+  {
+   "id": "verify",
+   "type": "backend",
+   "label": "Verification container",
+   "x": 420,
+   "y": 600,
+   "width": 207,
+   "height": 60,
+   "pos": [
+    420,
+    600
+   ]
+  },
+  {
+   "id": "gateway",
+   "type": "security",
+   "label": "Model gateway",
+   "x": 121,
+   "y": 760,
+   "width": 142,
+   "height": 60,
+   "pos": [
+    121,
+    760
+   ]
+  },
+  {
+   "id": "registry",
+   "type": "security",
+   "label": "Registry proxy",
+   "x": 771,
+   "y": 760,
+   "width": 149,
+   "height": 60,
+   "pos": [
+    771,
+    760
+   ]
+  },
+  {
+   "id": "anthropic",
+   "type": "cloud",
+   "label": "Anthropic API",
+   "x": 121,
+   "y": 900,
+   "width": 142,
+   "height": 60,
+   "pos": [
+    121,
+    900
+   ]
+  },
+  {
+   "id": "pkgregs",
+   "type": "cloud",
+   "label": "Package registries",
+   "x": 756,
+   "y": 900,
+   "width": 178,
+   "height": 60,
+   "pos": [
+    756,
+    900
+   ]
+  }
+ ],
+ "boundaries": [
+  {
+   "kind": "security-group",
+   "label": "Factory container · trusted · holds GitHub credential",
+   "x": 55,
+   "y": 150,
+   "width": 906,
+   "height": 370,
+   "wraps": [
+    "cli",
+    "server",
+    "store",
+    "worker",
+    "workspaces",
+    "artifacts",
+    "ghcred"
+   ]
+  },
+  {
+   "kind": "region",
+   "label": "Egress proxies · own containers",
+   "x": 91,
+   "y": 730,
+   "width": 859,
+   "height": 110,
+   "wraps": [
+    "gateway",
+    "registry"
+   ]
+  },
+  {
+   "kind": "security-group",
+   "label": "Sandboxes · untrusted code · Docker or k8s pods",
+   "x": 70,
+   "y": 570,
+   "width": 905,
+   "height": 110,
+   "wraps": [
+    "agent",
+    "install",
+    "verify"
+   ]
+  }
+ ],
+ "connections": [
+  {
+   "from": "github",
+   "to": "worker",
+   "label": "polled: issues, alerts, /tiller",
+   "variant": "dashed",
+   "route": "auto",
+   "points": [
+    [
+     1000,
+     477
+    ],
+    [
+     597,
+     477
+    ]
+   ],
+   "labelAt": [
+    799,
+    497
+   ]
+  },
+  {
+   "from": "operator",
+   "to": "server",
+   "label": "dashboard (token)",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     590,
+     84
+    ],
+    [
+     639,
+     84
+    ],
+    [
+     639,
+     180
+    ]
+   ],
+   "labelAt": [
+    639,
+    122
+   ]
+  },
+  {
+   "from": "operator",
+   "to": "cli",
+   "label": "commands",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     456,
+     70
+    ],
+    [
+     363,
+     70
+    ],
+    [
+     363,
+     180
+    ]
+   ],
+   "labelAt": [
+    363,
+    115
+   ]
+  },
+  {
+   "from": "server",
+   "to": "store",
+   "label": "queue runs",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     623,
+     224
+    ],
+    [
+     568,
+     224
+    ],
+    [
+     568,
+     310
+    ]
+   ],
+   "labelAt": [
+    568,
+    257
+   ]
+  },
+  {
+   "from": "cli",
+   "to": "store",
+   "label": "queue runs",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     446,
+     224
+    ],
+    [
+     478,
+     224
+    ],
+    [
+     478,
+     310
+    ]
+   ],
+   "labelAt": [
+    478,
+    257
+   ]
+  },
+  {
+   "from": "worker",
+   "to": "store",
+   "label": "pick queued",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     523.5,
+     440
+    ],
+    [
+     523.5,
+     370
+    ]
+   ],
+   "labelAt": [
+    524,
+    430
+   ]
+  },
+  {
+   "from": "worker",
+   "to": "workspaces",
+   "label": "checkout, commit",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     450,
+     470
+    ],
+    [
+     299,
+     470
+    ]
+   ],
+   "labelAt": [
+    375,
+    473
+   ]
+  },
+  {
+   "from": "worker",
+   "to": "artifacts",
+   "label": "write",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     450,
+     456
+    ],
+    [
+     426,
+     456
+    ],
+    [
+     426,
+     340
+    ],
+    [
+     294,
+     340
+    ]
+   ],
+   "labelAt": [
+    426,
+    388
+   ]
+  },
+  {
+   "from": "worker",
+   "to": "agent",
+   "label": "start run",
+   "variant": "emphasis",
+   "route": "auto",
+   "points": [
+    [
+     509.5,
+     500
+    ],
+    [
+     509.5,
+     550
+    ],
+    [
+     199.5,
+     550
+    ],
+    [
+     199.5,
+     600
+    ]
+   ],
+   "labelAt": [
+    477,
+    528
+   ]
+  },
+  {
+   "from": "agent",
+   "to": "workspaces",
+   "label": "rw run / ro review",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     184.45,
+     600
+    ],
+    [
+     184.45,
+     500
+    ]
+   ],
+   "labelAt": [
+    130,
+    553
+   ]
+  },
+  {
+   "from": "worker",
+   "to": "install",
+   "label": "deps + lockfile step",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     540.65,
+     500
+    ],
+    [
+     540.65,
+     550
+    ],
+    [
+     852.5,
+     550
+    ],
+    [
+     852.5,
+     600
+    ]
+   ],
+   "labelAt": [
+    697,
+    540
+   ]
+  },
+  {
+   "from": "worker",
+   "to": "verify",
+   "label": "verify commit",
+   "variant": "emphasis",
+   "route": "auto",
+   "points": [
+    [
+     525.6,
+     500
+    ],
+    [
+     525.6,
+     600
+    ]
+   ],
+   "labelAt": [
+    483,
+    578
+   ]
+  },
+  {
+   "from": "worker",
+   "to": "gateway",
+   "label": "open run + budget",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     450,
+     484
+    ],
+    [
+     322.9,
+     484
+    ],
+    [
+     322.9,
+     790
+    ],
+    [
+     263,
+     790
+    ]
+   ],
+   "labelAt": [
+    386,
+    504
+   ]
+  },
+  {
+   "from": "agent",
+   "to": "gateway",
+   "label": "model calls",
+   "variant": "security",
+   "route": "auto",
+   "points": [
+    [
+     192.5,
+     660
+    ],
+    [
+     192.5,
+     760
+    ]
+   ],
+   "labelAt": [
+    155,
+    713
+   ]
+  },
+  {
+   "from": "gateway",
+   "to": "anthropic",
+   "label": "adds key",
+   "variant": "security",
+   "route": "auto",
+   "points": [
+    [
+     192,
+     820
+    ],
+    [
+     192,
+     900
+    ]
+   ],
+   "labelAt": [
+    162,
+    863
+   ]
+  },
+  {
+   "from": "install",
+   "to": "registry",
+   "label": "read only",
+   "variant": "security",
+   "route": "auto",
+   "points": [
+    [
+     852.5,
+     660
+    ],
+    [
+     852.5,
+     760
+    ]
+   ],
+   "labelAt": [
+    820,
+    713
+   ]
+  },
+  {
+   "from": "registry",
+   "to": "pkgregs",
+   "label": "GET/HEAD",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     845.5,
+     820
+    ],
+    [
+     845.5,
+     900
+    ]
+   ],
+   "labelAt": [
+    815,
+    863
+   ]
+  },
+  {
+   "from": "worker",
+   "to": "ghcred",
+   "label": "token(repo)",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     597,
+     456
+    ],
+    [
+     776,
+     456
+    ],
+    [
+     776,
+     370
+    ]
+   ],
+   "labelAt": [
+    776,
+    403
+   ]
+  },
+  {
+   "from": "ghcred",
+   "to": "github",
+   "label": "push · draft PR",
+   "variant": "emphasis",
+   "route": "auto",
+   "points": [
+    [
+     915,
+     370
+    ],
+    [
+     915,
+     456
+    ],
+    [
+     1000,
+     456
+    ]
+   ],
+   "labelAt": [
+    868,
+    416
+   ]
+  }
+ ],
+ "labels": [
+  {
+   "text": "polled: issues, alerts, /tiller",
+   "x": 719,
+   "y": 487,
+   "width": 159,
+   "height": 14,
+   "labelAt": [
+    799,
+    497
+   ]
+  },
+  {
+   "text": "dashboard (token)",
+   "x": 593,
+   "y": 112,
+   "width": 92,
+   "height": 14,
+   "labelAt": [
+    639,
+    122
+   ]
+  },
+  {
+   "text": "commands",
+   "x": 339,
+   "y": 105,
+   "width": 48,
+   "height": 14,
+   "labelAt": [
+    363,
+    115
+   ]
+  },
+  {
+   "text": "queue runs",
+   "x": 539,
+   "y": 247,
+   "width": 58,
+   "height": 14,
+   "labelAt": [
+    568,
+    257
+   ]
+  },
+  {
+   "text": "queue runs",
+   "x": 449,
+   "y": 247,
+   "width": 58,
+   "height": 14,
+   "labelAt": [
+    478,
+    257
+   ]
+  },
+  {
+   "text": "pick queued",
+   "x": 492,
+   "y": 420,
+   "width": 63,
+   "height": 14,
+   "labelAt": [
+    524,
+    430
+   ]
+  },
+  {
+   "text": "checkout, commit",
+   "x": 331,
+   "y": 463,
+   "width": 87,
+   "height": 14,
+   "labelAt": [
+    375,
+    473
+   ]
+  },
+  {
+   "text": "write",
+   "x": 409,
+   "y": 378,
+   "width": 34,
+   "height": 14,
+   "labelAt": [
+    426,
+    388
+   ]
+  },
+  {
+   "text": "start run",
+   "x": 450,
+   "y": 518,
+   "width": 53,
+   "height": 14,
+   "labelAt": [
+    477,
+    528
+   ]
+  },
+  {
+   "text": "rw run / ro review",
+   "x": 82,
+   "y": 543,
+   "width": 96,
+   "height": 14,
+   "labelAt": [
+    130,
+    553
+   ]
+  },
+  {
+   "text": "deps + lockfile step",
+   "x": 644,
+   "y": 530,
+   "width": 106,
+   "height": 14,
+   "labelAt": [
+    697,
+    540
+   ]
+  },
+  {
+   "text": "verify commit",
+   "x": 447,
+   "y": 568,
+   "width": 72,
+   "height": 14,
+   "labelAt": [
+    483,
+    578
+   ]
+  },
+  {
+   "text": "open run + budget",
+   "x": 341,
+   "y": 494,
+   "width": 92,
+   "height": 14,
+   "labelAt": [
+    386,
+    504
+   ]
+  },
+  {
+   "text": "model calls",
+   "x": 124,
+   "y": 703,
+   "width": 63,
+   "height": 14,
+   "labelAt": [
+    155,
+    713
+   ]
+  },
+  {
+   "text": "adds key",
+   "x": 138,
+   "y": 853,
+   "width": 48,
+   "height": 14,
+   "labelAt": [
+    162,
+    863
+   ]
+  },
+  {
+   "text": "read only",
+   "x": 793,
+   "y": 703,
+   "width": 53,
+   "height": 14,
+   "labelAt": [
+    820,
+    713
+   ]
+  },
+  {
+   "text": "GET/HEAD",
+   "x": 791,
+   "y": 853,
+   "width": 48,
+   "height": 14,
+   "labelAt": [
+    815,
+    863
+   ]
+  },
+  {
+   "text": "token(repo)",
+   "x": 745,
+   "y": 393,
+   "width": 63,
+   "height": 14,
+   "labelAt": [
+    776,
+    403
+   ]
+  },
+  {
+   "text": "push · draft PR",
+   "x": 827,
+   "y": 406,
+   "width": 82,
+   "height": 14,
+   "labelAt": [
+    868,
+    416
+   ]
+  }
+ ]
+}
