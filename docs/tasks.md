@@ -48,6 +48,23 @@ For a repository with `dependabot` in [`security.sources`](configuration.md#secu
 
 Import never queues a run here either, whatever `security.queue` says. The credential needs `Dependabot alerts: read`; [`tiller doctor`](operations.md#doctor) checks it for each such repository.
 
+To switch it on for a repository:
+
+1. On GitHub, Dependabot alerts are on for the repository: **Settings → Advanced Security** (on older plans **Code security**) → **Dependabot alerts → Enable**.
+2. The credential can read them. For the [GitHub App](configuration.md#github-app): in the app's settings, **Permissions & events → Repository permissions → Dependabot alerts: Read-only**, and save. An app that is already installed does not get the permission until its installation accepts it: open the installation (**Settings → GitHub Apps → Configure** in the organization or account it is installed on), then **Review request → Accept new permissions**. For a personal token: a classic token with `security_events` (`public_repo` reads a public repository's alerts too), or a fine-grained token with `Dependabot alerts: read`.
+3. Set it in `tiller.yaml` and restart the factory, which reads the file when it starts:
+
+   ```yaml
+   factory:
+     repos:
+       acme/shop:
+         security:
+           sources: [dependabot]
+   ```
+
+4. `tiller doctor` shows `ok   dependabot acme/shop  alerts readable`. A warning says which of the steps above is missing. The app's tokens are kept until shortly before they expire, so a permission accepted while the factory runs can take up to an hour to show; a restart picks it up at once.
+5. `tiller task import` imports the open alerts. With none open, it imports nothing, without an error.
+
 ## Queue a run
 
 ```bash
