@@ -1,0 +1,7 @@
+# Codex (OpenAI). Not runnable yet: the codex harness has no adapter, the model gateway forwards to
+# the Anthropic API only and there are no Codex prices. The config loads and its models can be
+# offered under factory.models.codex; a run on it stops before the agent starts.
+name: codex
+extends: default
+harness: codex
+model: gpt-5-codex

@@ -98,7 +98,7 @@ Options of `tiller task create`:
 | `--body-file <file>` | | Read the description from a file. |
 | `--config <name>` | `default` | The agent config. |
 | `--ref <ref>` | the default branch | The branch to start from. |
-| `--model <id>` | | Run on this model instead of the default. One of `factory.models`. |
+| `--model <id>` | | Run on this model instead of the default. One of `factory.models` for the harness of `--config`. |
 | `--enqueue` | | Queue the first run right away. |
 | `--dataset <name>` | | Use the sandbox profile `datasets/<name>/profile.yaml` of the working directory instead of the repository's own. |
 
@@ -150,9 +150,9 @@ Options of `tiller task review`:
 
 | Command | What it does |
 | --- | --- |
-| `tiller task model` | Prints the default model and the models on offer. |
-| `tiller task model <model>` | Sets the default. `none`: each task's config decides. |
-| `tiller task model <id> <model>` | Sets the model of one task, from its next run. `default`: no own choice. |
+| `tiller task model` | Prints, per harness, the default model and the models on offer. |
+| `tiller task model <model>` | Sets the default of the harness that offers the model. `none`: each task's config decides. `--harness <name>` names the harness (without it, `none` clears the default of `claude-code`). |
+| `tiller task model <id> <model>` | Sets the model of one task, from its next run. Only a model of the harness of the task's config. `default`: no own choice. |
 | `tiller task experiment <ids...>` | Marks tasks as experiments, left out of the metrics. `--off` unmarks them. |
 | `tiller task attempts <id>` | Tries a task that has not run more than once, side by side: `--models a,b` (one per model) or `--count N`. Needs `factory.attempts.max` above 1. See [Attempts](tasks.md#attempts-try-a-task-more-than-once). |
 | `tiller task pick <id>` | This attempt is the one: the other attempts are cancelled and their pull requests closed. |

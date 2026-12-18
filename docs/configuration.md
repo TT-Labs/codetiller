@@ -40,8 +40,9 @@ factory:
   # the repository's CI on a task's pull request: ask | auto | off
   ci: { fix: ask, max_attempts: 2 }
 
-  # models a human may choose in the UI or with `tiller task model`
-  models: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
+  # models a human may choose in the UI or with `tiller task model`, per harness
+  models:
+    claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
 
   # repositories whose sandbox profile lives in this working directory
   projects:
@@ -132,7 +133,26 @@ What happens when the repository's CI fails on a task's pull request. `ask`: a h
 
 ### factory.models
 
-The models a human may choose as the default or for one task. Without this list no model is on offer and each task runs on the model of its agent config. A model must have a price, built in or under `prices`, to run.
+The models a human may choose as the default or for one task, listed per harness. A task offers only the models of the harness its [agent config](#agent-configs) runs: Claude Code runs Anthropic models, Codex runs OpenAI models. Choosing a model of another harness for a task, in the UI or with `tiller task model`, is refused with a message that names the harness the model belongs to. Without a list for a harness no model is on offer for it and its tasks run on the model of their agent config. A model must have a price, built in or under `prices`, to run.
+
+```yaml
+factory:
+  models:
+    claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
+    codex: [gpt-5-codex]
+```
+
+Each harness has a default model of its own, set on the settings page or with `tiller task model`. See [Choose the model](tasks.md#choose-the-model).
+
+The older form, one flat list, still works and is read as the list of `claude-code`. A default model set before the lists were per harness stays the default of `claude-code`:
+
+```yaml
+factory:
+  models: [claude-sonnet-5-5, claude-opus-5-5]   # = models: { claude-code: [...] }
+```
+
+> [!NOTE]
+> The `codex` harness is not runnable yet: there is no Codex adapter, the model gateway forwards to the Anthropic API only, and there are no built-in Codex prices. Its models can be listed, but a Codex model without a price is refused, and a run on a `codex` config stops before the agent starts.
 
 ### factory.projects
 
@@ -283,8 +303,8 @@ limits: { max_turns: 60, timeout_s: 1200, budget_usd: 5 }
 | Key | Meaning |
 | --- | --- |
 | `name` | The name tasks and commands refer to. |
-| `harness` | The agent. `claude-code` is the one that runs. |
-| `model` | The model, unless the task or the factory default says otherwise. |
+| `harness` | The agent: `claude-code` or `codex`. `claude-code` is the one that runs; `codex` is [not runnable yet](#shipped-configs). The harness decides which models of [`factory.models`](#factorymodels) a task may choose. |
+| `model` | The model, unless the task or the factory default of its harness says otherwise. |
 | `skills` | Factory skills as `name@N`, rendered after the factory's and the repository's. |
 | `prompt_template` | The prompt file. |
 | `limits.max_turns` | The most turns the agent may take in one run. |
@@ -298,6 +318,19 @@ name: opus
 extends: default
 model: claude-opus-5-5
 ```
+
+### Shipped configs
+
+| Config | Harness | Model | |
+| --- | --- | --- | --- |
+| `default` | `claude-code` | `claude-sonnet-5-5` | The default of every task. |
+| `opus` | `claude-code` | `claude-opus-5-5` | `default` on a larger model. |
+| `codex` | `codex` | `gpt-5-codex` | `default` on Codex. Not runnable yet. |
+
+> [!WARNING]
+> **The codex harness is not runnable yet**
+>
+> `configs/codex.yaml` loads, gets a hash and can be named for a task, but a run on it stops with `the codex harness is not runnable yet`. What is missing: the Codex adapter (`codex exec --json` and its transcript), an OpenAI route in the model gateway, and Codex prices. Until then a task on `codex` cannot run; create tasks with a `claude-code` config.
 
 ### The config hash
 
@@ -313,6 +346,6 @@ A task created with `tiller task create` uses the config named with `--config`, 
 
 ## Limits
 
-- Settings are files and environment variables. The UI's settings page covers the default model; the rest is edited on disk and read at start.
+- Settings are files and environment variables. The UI's settings page covers the default model of each harness; the rest is edited on disk and read at start.
 - One model provider: the Anthropic API.
-- The `codex` harness is accepted by the config schema and not implemented.
+- The `codex` harness has a shipped config and a list in `factory.models` and is not runnable yet: no adapter, no OpenAI route in the gateway, no Codex prices.

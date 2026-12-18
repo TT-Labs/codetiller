@@ -1,4 +1,4 @@
-import { type Config, loadConfig } from '../config/config.js'
+import { type Config, type Harness, loadConfig } from '../config/config.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import type { FactoryDeps, ModelChoice } from './deps.js'
@@ -130,14 +130,25 @@ export class FactoryBase {
     return [...onboarded, ...listed].sort((a, b) => a.repo.localeCompare(b.repo))
   }
 
-  /** What the task page shows: the model of the next run, and what it is without an own choice. */
-  async modelOf(id: string): Promise<ModelChoice & { chosen: string | null; fallback: string }> {
+  /** The harness the task's config runs: what decides which models it may choose. */
+  async harnessOf(item: WorkItem): Promise<Harness> {
+    return (await loadConfig(await this.paths.configPath(item.config))).harness
+  }
+
+  /**
+   * What the task page shows: the model of the next run, what it is without an own choice, and
+   * the harness of the task's config, whose models are the ones on offer for it.
+   */
+  async modelOf(
+    id: string,
+  ): Promise<ModelChoice & { chosen: string | null; fallback: string; harness: Harness }> {
     const item = this.mustGet(id)
     const config = await loadConfig(await this.paths.configPath(item.config))
     return {
-      ...this.models.choice(id, config.model),
+      ...this.models.choice(id, config),
       chosen: this.items.model(id) ?? null,
-      fallback: this.models.standard() ?? config.model,
+      fallback: this.models.standard(config.harness) ?? config.model,
+      harness: config.harness,
     }
   }
 
@@ -147,9 +158,9 @@ export class FactoryBase {
    */
   async configFor(item: WorkItem): Promise<Config> {
     const config = await loadConfig(await this.paths.configPath(item.config))
-    const { model, source } = this.models.choice(item.id, config.model)
-    // a choice made earlier must still be on offer when the run starts
-    if (source !== 'config') this.models.check(model)
+    const { model, source } = this.models.choice(item.id, config)
+    // a choice made earlier must still be on offer, for this harness, when the run starts
+    if (source !== 'config') this.models.check(model, config.harness)
     return { ...config, model }
   }
 

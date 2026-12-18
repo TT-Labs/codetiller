@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { loadConfig } from '../config/config.js'
+import { type Harness, loadConfig } from '../config/config.js'
 import { repoSkill } from '../context/resolve.js'
 import { loadSkill } from '../context/skills.js'
 import { UserError } from '../util/errors.js'
@@ -144,7 +144,10 @@ export class Factory {
     return this.deps.preflight?.enabled ? this.deps.preflight : undefined
   }
 
-  /** Options for a "new task" form: datasets with a sandbox profile, and configs. */
+  /**
+   * Options for a "new task" form: datasets with a sandbox profile, configs with the harness each
+   * runs (a config that does not load has none), and the models on offer per harness.
+   */
   async options() {
     const { readdir } = await import('node:fs/promises')
     const datasets: string[] = []
@@ -161,9 +164,18 @@ export class Factory {
           .map((f) => f.replace(/\.yaml$/, '')),
       ),
     ]
+    const harnesses: Record<string, Harness> = {}
+    for (const name of configs) {
+      const config = await this.base.paths
+        .configPath(name)
+        .then(loadConfig)
+        .catch(() => undefined)
+      if (config) harnesses[name] = config.harness
+    }
     return {
       datasets: datasets.sort(),
       configs: configs.sort(),
+      harnesses,
       ...this.base.models.settings(),
       canRun: this.canRun,
       canImport: this.canImport,
@@ -184,10 +196,10 @@ export class Factory {
       const why = e instanceof Error ? e.message.replace(/\s+/g, ' ').slice(0, 300) : String(e)
       throw new UserError(`${what}: ${why}`)
     }
-    await loadConfig(await this.base.paths.configPath(input.config)).catch(
+    const config = await loadConfig(await this.base.paths.configPath(input.config)).catch(
       mistake(`config ${input.config}`),
     )
-    if (input.model) this.base.models.check(input.model)
+    if (input.model) this.base.models.check(input.model, config.harness)
     const cache = await this.deps.workspaces
       .ensureRepo(input.repo, [])
       .catch(mistake(`repository ${input.repo}`))
@@ -224,7 +236,7 @@ export class Factory {
    * Human queues a run, optionally with a message (answer, review feedback, extra instructions).
    * `skipPreflight`: start the first run without the assessment.
    */
-  enqueue(
+  async enqueue(
     id: string,
     message?: string,
     /**
@@ -235,7 +247,8 @@ export class Factory {
   ) {
     const item = this.base.mustGet(id)
     if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
-    if (opts.model !== undefined) this.base.models.set(item, opts.model)
+    if (opts.model !== undefined)
+      this.base.models.set(item, opts.model, await this.base.harnessOf(item))
     if (opts.outOfOrder && this.waitsFor(id)) {
       const before = this.items.order(id)?.after_id
       this.items.clearAfter(id)
@@ -332,7 +345,10 @@ export class Factory {
     if (!Number.isInteger(total) || total < 2)
       throw new UserError('say how: --models with two or more, or --count of two or more')
     if (total > max) throw new UserError(`${total} attempts: factory.attempts.max is ${max}`)
-    for (const m of models ?? []) this.base.models.check(m)
+    if (models) {
+      const harness = await this.base.harnessOf(item)
+      for (const m of models) this.base.models.check(m, harness)
+    }
     const naming = await this.base.naming(item.repo, item.base_commit)
     const own = this.items.model(id) ?? null
     return this.items.store.db.transaction(() => {
@@ -575,16 +591,19 @@ export class Factory {
     return this.base.models.settings()
   }
 
-  setDefaultModel(model: string | null) {
-    return this.base.models.setDefault(model)
+  /** `harness`: whose default; without it, the harness that offers the model */
+  setDefaultModel(model: string | null, harness?: Harness) {
+    return this.base.models.setDefault(model, harness)
   }
 
-  setModel(id: string, model: string | null) {
-    return this.base.models.set(this.base.mustGet(id), model)
+  /** A model of another harness than the task's config runs is refused. */
+  async setModel(id: string, model: string | null) {
+    const item = this.base.mustGet(id)
+    return this.base.models.set(item, model, await this.base.harnessOf(item))
   }
 
-  modelChoice(itemId: string, configModel: string) {
-    return this.base.models.choice(itemId, configModel)
+  modelChoice(itemId: string, config: { model: string; harness: Harness }) {
+    return this.base.models.choice(itemId, config)
   }
 
   modelOf(id: string) {

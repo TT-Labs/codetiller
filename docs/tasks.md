@@ -23,7 +23,7 @@ The task is created in state `IMPORTED` and gets an id such as `T-1`. Nothing ru
 | `--title`, `--body`, `--body-file <file>` | What to do. Write it as you would for an engineer who has not seen the code. |
 | `--config <name>` | The agent config. Default `default`. |
 | `--ref <ref>` | The branch to start from. Default: the repository's default branch. |
-| `--model <id>` | Run on this model instead of the default. One of `factory.models`. |
+| `--model <id>` | Run on this model instead of the default. One of `factory.models` for the harness of `--config`. |
 | `--enqueue` | Queue the first run right away. |
 | `--dataset <name>` | Use a sandbox profile from `datasets/<name>/profile.yaml` of the working directory instead of the repository's own. |
 
@@ -119,15 +119,16 @@ The UI shows the same, plus each run's full conversation with tool calls paired 
 
 ## Choose the model
 
-The model of a run is, in this order: the task's own choice, the factory default, the `model` of the task's agent config.
+The model of a run is, in this order: the task's own choice, the factory default of the harness the task's agent config runs, the `model` of that config.
 
 ```bash
-tiller task model                        # the default, and the models on offer
-tiller task model claude-opus-5-5        # set the default; `none` = each task's config decides
+tiller task model                        # per harness: the default, and the models on offer
+tiller task model claude-opus-5-5        # set the default of the harness offering it; `none` = each task's config decides
+tiller task model none --harness codex   # the default of one harness (without --harness: claude-code)
 tiller task model T-1 claude-opus-5-5    # one task, from its next run; `default` = no own choice
 ```
 
-The models on offer are the list `factory.models` in `tiller.yaml`. The config still supplies the agent, the skills and the limits; the model that actually ran is what the run records. A follow-up run on another model continues the same session.
+The models on offer are the lists of [`factory.models`](configuration.md#factorymodels) in `tiller.yaml`, one per harness. A task offers only the models of its config's harness: a model of another harness is refused with a message, when it is chosen and again when the run starts. The config still supplies the agent, the skills and the limits; the model that actually ran is what the run records. A follow-up run on another model continues the same session.
 
 ## Attempts: try a task more than once
 

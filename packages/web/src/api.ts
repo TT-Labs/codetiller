@@ -138,7 +138,7 @@ export const useSyncNow = () => {
   })
 }
 
-/** what a human sets for the whole factory: the default model, and the models on offer */
+/** what a human sets for the whole factory: per harness, the default model and the models on offer */
 export const useSettings = () =>
   useQuery({
     queryKey: ['settings'],
@@ -151,13 +151,13 @@ export const useRepos = () =>
     queryFn: async () => ok<{ repos: KnownRepo[] }>(await api.tasks.repos.$get()),
   })
 
-/** null = no default: each task's config decides */
+/** the default of one harness; null = no default: each task's config decides */
 export const useSetDefaultModel = () => {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (model: string | null) => {
+    mutationFn: async ({ harness, model }: { harness: string; model: string | null }) => {
       const body = (await (
-        await api.tasks.settings.$put({}, json({ default_model: model }))
+        await api.tasks.settings.$put({}, json({ harness, default_model: model }))
       ).json()) as ({ ok: true } & FactorySettings) | { ok: false; error: string }
       if (!body.ok) throw new Error(body.error)
       return body

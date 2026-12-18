@@ -27,10 +27,14 @@ factory:
   # sends it to the agent (button, `tiller task ci --fix`, `/tiller ci` on the PR); auto = the
   # factory sends it itself, at most max_attempts times per task; off = CI is not read.
   ci: { fix: ask, max_attempts: 2 }
-  # models a human may choose in the UI (default model, or per task) in place of a config's own.
-  # The gateway forwards only the model a run was started with and stops it at the config's
-  # budget_usd. Default: none.
-  models: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
+  # models a human may choose in the UI (default model, or per task) in place of a config's own,
+  # per harness: a task offers only the models of its config's harness. A flat list is read as
+  # the models of claude-code. codex is not runnable yet (no adapter, no OpenAI route in the
+  # gateway, no Codex prices). The gateway forwards only the model a run was started with and
+  # stops it at the config's budget_usd. Default: none.
+  models:
+    claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
+    # codex: [gpt-5-codex]
   # Repositories are added with `tiller repo add <owner/name>`. An entry here is the older way,
   # for a repository whose sandbox profile lives in this working dir (datasets/<profile>/profile.yaml):
   #   - { repo: acme/shop, profile: shop, config: default, label: tiller }

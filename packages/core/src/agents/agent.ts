@@ -48,5 +48,10 @@ export interface AgentRunInput {
 /** Harness-specific headless invocation + result parsing. */
 export interface AgentAdapter {
   readonly harness: Config['harness']
+  /**
+   * Why no run of this harness can start; undefined = it runs. Checked before model access is
+   * opened, so the run stops with this and not with what the gateway makes of the model.
+   */
+  readonly notRunnable?: string
   run(input: AgentRunInput): Promise<AgentResult>
 }

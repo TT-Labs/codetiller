@@ -9,6 +9,7 @@ import {
 } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { UserError } from '../util/errors.js'
 import { runAccounted } from './accounted.js'
 import type { AgentResult, AgentRunInput } from './agent.js'
 import { adapterFor } from './index.js'
@@ -57,10 +58,13 @@ export async function launchAgent(
     unwritten = true
   })
   try {
+    // a harness that cannot run stops here, before the gateway is asked for its model and price
+    const adapter = adapterFor(input.config.harness)
+    if (adapter.notRunnable) throw new UserError(adapter.notRunnable)
     const access = await modelAccess(env, gateway, { label, config: input.config, prices })
     const { agent, usage } = await runAccounted(access, async () => {
       await onAccess?.(access)
-      return adapterFor(input.config.harness).run({
+      return adapter.run({
         ...input,
         sandbox,
         env: access.env,

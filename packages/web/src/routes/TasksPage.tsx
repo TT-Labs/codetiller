@@ -178,6 +178,10 @@ function NewTaskForm() {
     )
   }
   const o = options.data
+  // a task offers only the models of its config's harness
+  const [config, setConfig] = useState('default')
+  const harness = o?.harnesses[config] ?? 'claude-code'
+  const models = o?.models[harness] ?? []
   return (
     <Card>
       <form onSubmit={submit} aria-labelledby="new-task-title">
@@ -213,17 +217,25 @@ function NewTaskForm() {
               </Select>
             </Field>
             <Field label="Agent config">
-              <Select name="config" required defaultValue="default">
+              <Select
+                name="config"
+                required
+                value={config}
+                onChange={(e) => setConfig(e.target.value)}
+              >
                 {(o?.configs ?? []).map((c) => (
                   <option key={c}>{c}</option>
                 ))}
               </Select>
             </Field>
-            {o?.models.length ? (
+            {o && models.length ? (
               <Field label="Model">
-                <Select name="model" defaultValue="">
-                  <option value="">Default ({o.default_model ?? "the config's own"})</option>
-                  {o.models.map((m) => (
+                {/* keyed by harness: another config's harness starts from its default again */}
+                <Select key={harness} name="model" defaultValue="">
+                  <option value="">
+                    Default ({o.default_model[harness] ?? "the config's own"})
+                  </option>
+                  {models.map((m) => (
                     <option key={m}>{m}</option>
                   ))}
                 </Select>
