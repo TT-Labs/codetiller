@@ -12,6 +12,7 @@ import type { WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { PushFailed, pushFailedText } from './push-text.js'
+import type { TaskRepo } from './repo.js'
 import {
   concernsMessage,
   diffForPrompt,
@@ -215,6 +216,8 @@ export class Delivery {
     }
     if (r.status === 'none') return { head }
     if (r.status === 'fail') {
+      // what the step wrote before it failed must not ride along with the agent's next commit
+      if (r.written?.length) await this.restoreLockfiles(repo, r.written, log)
       log('lockfile step failed')
       return { fail: r.note }
     }
@@ -239,9 +242,7 @@ export class Delivery {
       // a lockfile the repository ignores, say: the step's failure, not the delivery's
       const why = String((e as { stderr?: unknown }).stderr || (e as Error).message)
       // nothing of the step stays behind uncommitted for the agent's next commit to take along
-      await repo
-        .restorePaths(r.files)
-        .catch((x: Error) => log(`lockfile: could not restore ${r.files.join(', ')}: ${x.message}`))
+      await this.restoreLockfiles(repo, r.files, log)
       log('lockfile step failed')
       return {
         fail: `lockfile step failed: could not commit ${r.files.join(', ')}: ${why.trim().slice(0, 500)}`,
@@ -257,6 +258,13 @@ export class Delivery {
     )
     log(`lockfile: ${r.files.join(', ')} → ${after.slice(0, 8)}`)
     return { head: after }
+  }
+
+  /** Lockfiles the step wrote but that were not committed, back to what the branch has. */
+  private async restoreLockfiles(repo: TaskRepo, paths: string[], log: (m: string) => void) {
+    await repo
+      .restorePaths(paths)
+      .catch((x: Error) => log(`lockfile: could not restore ${paths.join(', ')}: ${x.message}`))
   }
 
   /**

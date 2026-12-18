@@ -393,3 +393,34 @@ it('a lockfile of no known toolchain and no `lock` is skipped with a note, never
   const ran = await updateLockfiles({ ...pm, profile: own, repo }, base, head)
   expect(ran).toEqual({ status: 'ok', files: [], commands: ['make lock'] })
 })
+
+it('a failure after a first step wrote its lockfile says what was written', async () => {
+  const profile = RepoProfileSchema.parse({
+    ...PROFILE,
+    suites: [{ name: 'py', test: 't', parser: 'junit-xml', lockfile: 'py/uv.lock', setup: 's' }],
+  })
+  const { ws, repo, base } = await task({
+    'py/pyproject.toml': '[project]\nname = "p"\n',
+    'py/uv.lock': '# uv\n',
+  })
+  writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.18.0"}}\n')
+  writeFileSync(join(ws, 'py', 'pyproject.toml'), '[project]\nname = "p"\nversion = "2"\n')
+  const head = (await repo.commitAll('bump')) as string
+  const requests: ExecRequest[] = []
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      requests.push(req)
+      const tree = req.mounts?.[0]?.host as string
+      if (req.cmd[2]?.includes('uv lock'))
+        return { exitCode: 2, timedOut: false, stdout: '', stderr: 'no solution', duration_s: 1 }
+      writeFileSync(join(tree, 'pnpm-lock.yaml'), 'lodash: 4.18.0\n')
+      return { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 1 }
+    },
+  }
+  const r = await updateLockfiles({ sandbox, profile, repo }, base, head)
+  expect(requests).toHaveLength(2)
+  expect(r).toMatchObject({ status: 'fail', written: ['pnpm-lock.yaml'] })
+  // restored the way delivery does it
+  await repo.restorePaths(r.status === 'fail' ? (r.written ?? []) : [])
+  expect(readFileSync(join(ws, 'pnpm-lock.yaml'), 'utf8')).toBe('lodash: 4.17.20\n')
+})

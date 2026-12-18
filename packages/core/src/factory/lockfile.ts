@@ -173,7 +173,8 @@ export type LockfileResult =
   | { status: 'none' }
   /** `files`: what changed in the workspace (empty: the lockfile was already in step) */
   | { status: 'ok'; files: string[]; commands: string[] }
-  | { status: 'fail'; note: string }
+  /** `written`: what the step had already changed in the workspace, for the caller to restore */
+  | { status: 'fail'; note: string; written?: string[] }
 
 /** one run of a package manager, and the files it may give back */
 interface Step {
@@ -271,9 +272,27 @@ async function lockIn(
     if ((await lstat(join(tree, out)).catch(() => null))?.isFile())
       await chmod(join(tree, out), 0o666)
   }
+  const files: string[] = []
+  let r: LockfileResult
+  try {
+    r = await run(deps, tree, head, steps, files)
+  } catch (e) {
+    r = { status: 'fail', note: `lockfile step failed: ${(e as Error).message.slice(0, 500)}` }
+  }
+  // a failure part of the way: what was written so far goes back with it
+  return r.status === 'fail' ? { ...r, written: files } : r
+}
+
+/** Run the steps; `files` collects every workspace path touched, as it is touched. */
+async function run(
+  deps: LockfileDeps,
+  tree: string,
+  head: string,
+  steps: Step[],
+  files: string[],
+): Promise<LockfileResult> {
   // the same way out as the dependency install of verification: the registry proxy alone
   const access = await deps.sandbox.installAccess?.()
-  const files: string[] = []
   for (const s of steps) {
     deps.log?.(`lockfile: ${s.command}`)
     const res = await deps.sandbox.exec({
@@ -309,12 +328,11 @@ async function lockIn(
       if (basename(out) === 'uv.lock')
         text = Buffer.from(keepIndexForm(text.toString('utf8'), before))
       if (before !== null && Buffer.from(before).equals(text)) continue
-      if (!(await writeInto(deps.repo.workTree, out, text)))
+      if (!(await writeInto(deps.repo.workTree, out, text, files)))
         return {
           status: 'fail',
           note: `lockfile step refused: ${out} runs through a link in the workspace`,
         }
-      if (!files.includes(out)) files.push(out)
     }
   }
   return { status: 'ok', files, commands: steps.map((s) => s.command) }
@@ -324,9 +342,15 @@ async function lockIn(
  * Write `path` of the work tree: a link or directory at the path itself is replaced, never written
  * through; a link on the way to it refuses the write (false).
  */
-async function writeInto(root: string, path: string, content: Buffer): Promise<boolean> {
+async function writeInto(
+  root: string,
+  path: string,
+  content: Buffer,
+  written: string[],
+): Promise<boolean> {
   const dir = dirOf(path)
   if (dir && !(await linkFree(root, dir))) return false
+  if (!written.includes(path)) written.push(path)
   const target = join(root, path)
   await rm(target, { recursive: true, force: true })
   await mkdir(dirname(target), { recursive: true })

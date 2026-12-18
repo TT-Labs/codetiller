@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { forgeAuth } from '../workspace/git.js'
+import { linkFree } from './lockfile.js'
 import { PushFailed, pushReason } from './push-text.js'
 
 const exec = promisify(execFile)
@@ -197,6 +198,13 @@ export class TaskRepo {
    * not have is removed. What is in the way (a link) is removed, never followed.
    */
   async restorePaths(paths: string[]) {
+    // a path that runs through a link is not the work tree's to touch
+    const plain: string[] = []
+    for (const p of paths) {
+      const dir = dirname(p)
+      if (dir === '.' || (await linkFree(this.workTree, dir))) plain.push(p)
+    }
+    paths = plain
     if (!paths.length) return
     await this.git(['reset', '--quiet', 'HEAD', '--', ...paths], { GIT_LITERAL_PATHSPECS: '1' })
     for (const p of paths) await rm(join(this.workTree, p), { recursive: true, force: true })

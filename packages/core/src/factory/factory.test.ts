@@ -1928,6 +1928,8 @@ it("an attempt's pull request says which one it is and names the others", () => 
 async function lockfileTask(
   pm: {
     fail?: string
+    /** only commands that match fail */
+    failOn?: RegExp
     /** more files of the default branch; `null` profile = the repository's own */
     files?: Record<string, string>
     profile?: string | null
@@ -2002,8 +2004,9 @@ async function lockfileTask(
         }
         return { ...ok, stdout: JSON.stringify(result) }
       }
-      if (/--lockfile-only|go mod tidy/.test(req.cmd.join(' '))) {
-        if (pm.fail) return { ...ok, exitCode: 1, stderr: pm.fail }
+      if (/--lockfile-only|go mod tidy|uv lock/.test(req.cmd.join(' '))) {
+        if (pm.fail && (!pm.failOn || pm.failOn.test(req.cmd.join(' '))))
+          return { ...ok, exitCode: 1, stderr: pm.fail }
         if (pm.write) {
           pm.write(workspace(req))
           return ok
@@ -2133,4 +2136,34 @@ it("the lock command is the base commit's: one the agent writes into .factory/fa
   expect(lock.map((r) => r.cmd)).toEqual([
     ['sh', '-c', 'pnpm install --lockfile-only --ignore-scripts'],
   ])
+})
+
+it('a lockfile step that fails part of the way leaves nothing it wrote in the workspace', async () => {
+  const { items, factory, item, requests } = await lockfileTask({
+    files: {
+      'py/pyproject.toml': '[project]\nname = "p"\n',
+      'py/uv.lock': '# uv\n',
+      'py/test_a.py': '',
+    },
+    profile:
+      'image: img\ntoolchains:\n  - { lockfile: pnpm-lock.yaml, setup: pnpm install --frozen-lockfile, test: t }\nparser: vitest-json\nsuites:\n  - { name: py, test: t, parser: junit-xml, lockfile: py/uv.lock, setup: s }\n',
+    agent: (ws) =>
+      writeFileSync(join(ws, 'py', 'pyproject.toml'), '[project]\nname = "p"\nversion = "2"\n'),
+    fail: 'error: no solution for requests==9',
+    failOn: /uv lock/,
+  })
+  // the first step (pnpm) ran and wrote its lockfile, the second (uv) failed
+  const steps = requests.filter((r) => /--lockfile-only|uv lock/.test(r.cmd.join(' ')))
+  expect(steps.map((r) => r.cmd[2])).toEqual([
+    'pnpm install --lockfile-only --ignore-scripts',
+    'cd py && uv lock',
+  ])
+  expect(items.lastVerified(item.id)?.text).toContain('error: no solution for requests==9')
+  // the pnpm lockfile is as the branch has it, staged nowhere: the agent's next commit has none of it
+  const ws = factory.workspaceDir(item.id)
+  expect(readFileSync(join(ws, 'pnpm-lock.yaml'), 'utf8')).toBe('lodash: 4.17.20\n')
+  const repo = (
+    factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths.repo(item.id)
+  expect(await repo.changes()).toBe('')
 })
