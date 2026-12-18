@@ -61,7 +61,7 @@ The command comes from the profile's [`lock`](repositories.md#the-profile). A `.
 | `package-lock.json` | `npm install --package-lock-only --ignore-scripts --no-audit --no-fund` |
 | `yarn.lock` | `yarn install --mode update-lockfile` with a `.yarnrc.yml` (Berry), else `yarn install --ignore-scripts --non-interactive` |
 | `bun.lock` | `bun install --lockfile-only` |
-| `go.sum`, `go.mod` | `go mod tidy` in each module whose `go.mod` changed |
+| `go.sum`, `go.mod` | `go mod tidy` in each module whose `go.mod` changed and is still there at the head |
 | `uv.lock` | `uv lock` |
 | `requirements.txt`, `pyproject.toml` without a lockfile | none: the manifest is what installs |
 
@@ -74,6 +74,8 @@ The command comes from the profile's [`lock`](repositories.md#the-profile). A `.
 uv's index URL is kept in the form the lockfile had (`https://pypi.org/simple`), so a lock changes only the packages that changed.
 
 The step runs on every delivery whose change touches a manifest, so a lockfile that is already in step costs one container and no commit.
+
+A manifest the change deletes or moves away is no module of the head: a deleted Go module is not tidied (the module it moved to is), and a lockfile whose own manifest next to it is gone is not updated. A deleted workspace member's `package.json` still updates the lockfile of its workspace.
 
 Import never queues a run here either, whatever `security.queue` says. The credential needs `Dependabot alerts: read`; [`tiller doctor`](operations.md#doctor) checks it for each such repository.
 
