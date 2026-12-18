@@ -30,8 +30,14 @@ export class GitHubApi {
     return (await res.json()) as T
   }
 
-  private async request(method: string, path: string, body?: unknown): Promise<Response> {
-    const token = await this.auth.token(repoOfPath(path))
+  /** `repo`: whose token to use; default the repository the path names */
+  private async request(
+    method: string,
+    path: string,
+    body?: unknown,
+    repo = repoOfPath(path),
+  ): Promise<Response> {
+    const token = await this.auth.token(repo)
     const send = () =>
       this.fetcher(`${this.base}${path}`, {
         method,
@@ -81,10 +87,13 @@ export class GitHubApi {
     const out: T[] = []
     const sep = path.includes('?') ? '&' : '?'
     let next: string | undefined = `${path}${sep}per_page=${PAGE}`
+    // GitHub's next link names the repository by id (`/repositories/<id>/…`): every page is read
+    // with the token of the repository of the first one (a GitHub App's is per repository)
+    const repo = repoOfPath(path)
     for (let page = 1; next !== undefined; page++) {
       if (page > MAX_PAGES)
         throw new Error(`GitHub GET ${path}: more than ${MAX_PAGES * PAGE} entries`)
-      const res = await this.request('GET', next)
+      const res = await this.request('GET', next, undefined, repo)
       out.push(...((await res.json()) as T[]))
       next = nextLink(res.headers.get('link'), this.base)
     }

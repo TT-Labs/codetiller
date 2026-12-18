@@ -202,3 +202,29 @@ it('follows only a next link to the same API, and stops after 10 pages', async (
   await expect(new GitHubApi('tok', endless).listByCursor('/x')).rejects.toThrow(/more than 1000/)
   expect(calls).toBe(10)
 })
+
+it("reads every page with the token of the alerts' repository, as a GitHub App does", async () => {
+  const tokens: string[] = []
+  // a GitHub App: a token per repository, none for a call about no repository
+  const app = {
+    kind: 'app' as const,
+    token: async (repo?: string) => {
+      if (!repo) throw new Error('no repository: no installation token')
+      return `ghs-${repo}`
+    },
+  }
+  const fetcher = (async (url: string, init: RequestInit) => {
+    tokens.push((init.headers as Record<string, string>).authorization as string)
+    if (!url.includes('after='))
+      return new Response(JSON.stringify([ghAlert(1)]), {
+        status: 200,
+        headers: {
+          link: '<https://api.github.com/repositories/1/dependabot/alerts?state=open&per_page=100&after=YQ>; rel="next"',
+        },
+      })
+    return new Response(JSON.stringify([ghAlert(2)]), { status: 200 })
+  }) as typeof fetch
+  const { alerts } = await new GitHubIssues(app, fetcher).dependabot.open('o/r')
+  expect(alerts.map((a) => a.number)).toEqual([1, 2])
+  expect(tokens).toEqual(['Bearer ghs-o/r', 'Bearer ghs-o/r'])
+})
