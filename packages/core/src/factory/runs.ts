@@ -16,7 +16,7 @@ import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
-import { notImportedText, unimportedPackage } from './import-scan.js'
+import { notImportedText, scanImports } from './import-scan.js'
 import type { Preflight, WorkItems } from './items.js'
 import { checks, issueText } from './messages.js'
 import { type AgentSignal, parseSignal, type WorkItem, type WorkRun } from './model.js'
@@ -134,10 +134,11 @@ export class Runs {
         : ''
     this.items.event(id, 'factory', 'registry', `${describeFacts(result)}${moved}`)
     // a package nothing imports: the tests say nothing about its new version (a note, never a stop)
-    const unused = await unimportedPackage(ws, this.items.alerts.forItem(id)).catch(() => null)
-    if (unused) {
-      this.items.event(id, 'factory', 'registry', notImportedText(unused))
-      if ('facts' in result) result = { facts: { ...result.facts, notImported: unused.dirs } }
+    // (a scan that could not run says nothing)
+    const scan = await scanImports(ws, this.items.alerts.forItem(id))
+    if (scan && !scan.imported) {
+      this.items.event(id, 'factory', 'registry', notImportedText(scan))
+      if ('facts' in result) result = { facts: { ...result.facts, notImported: scan.dirs } }
     }
     if ('none' in result) {
       this.items.registry.set(id, item.base_commit, result.permanent ? 'none' : 'retry', result)

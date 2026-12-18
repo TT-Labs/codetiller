@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { importPattern, importsPackage, unimportedPackage } from './import-scan.js'
+import { importPattern, importsPackage, lastSaidNotImported, scanImports } from './import-scan.js'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -102,11 +102,36 @@ describe('importsPackage', () => {
     symlinkSync(outside, join(root, 'src', 'linked'))
     symlinkSync(join(outside, 'a.ts'), join(root, 'src', 'b.ts'))
     expect(await importsPackage(root, '.', 'lodash')).toBe(false)
-    expect(await importsPackage(join(root, 'src'), '..', 'lodash')).toBe(false)
   })
+
+  it('has no answer when the scan cannot run: never "nothing imports it"', async () => {
+    const root = tree({ 'src/a.ts': 'export {}', pkg: 'a file' })
+    // outside the work tree
+    expect(await importsPackage(join(root, 'src'), '..', 'lodash')).toBeNull()
+    expect(await importsPackage(root, '/etc', 'lodash')).toBeNull()
+    // a directory that is not there, or not a directory
+    expect(await importsPackage(root, 'gone', 'lodash')).toBeNull()
+    expect(await importsPackage(root, 'pkg', 'lodash')).toBeNull()
+    // a name that only starts with dots is inside
+    mkdirSync(join(root, '..x'))
+    expect(await importsPackage(root, '..x', 'lodash')).toBe(false)
+  })
+
+  it.skipIf(process.getuid?.() === 0)(
+    'has no answer when a directory below cannot be read',
+    async () => {
+      const root = tree({ 'src/a.ts': 'export {}', 'lib/b.ts': 'export {}' })
+      chmodSync(join(root, 'lib'), 0)
+      try {
+        expect(await importsPackage(root, '.', 'lodash')).toBeNull()
+      } finally {
+        chmodSync(join(root, 'lib'), 0o755)
+      }
+    },
+  )
 })
 
-describe('unimportedPackage', () => {
+describe('scanImports', () => {
   const alert = (manifest: string, pkg = 'lodash', ecosystem = 'npm') => ({
     ecosystem,
     package: pkg,
@@ -116,14 +141,49 @@ describe('unimportedPackage', () => {
   it('names the package and the directories it looked in when nothing imports it', async () => {
     const root = tree({ 'apps/web/src/a.ts': 'export {}', 'src/b.ts': 'export {}' })
     expect(
-      await unimportedPackage(root, [alert('apps/web/package.json'), alert('pnpm-lock.yaml')]),
-    ).toEqual({ package: 'lodash', dirs: ['.', 'apps/web'] })
+      await scanImports(root, [alert('apps/web/package.json'), alert('pnpm-lock.yaml')]),
+    ).toEqual({ package: 'lodash', dirs: ['.', 'apps/web'], imported: false })
   })
 
-  it('is null when a scanned workspace imports it, or for another ecosystem', async () => {
+  it('says imported when a scanned workspace imports it', async () => {
     const root = tree({ 'apps/web/src/a.ts': "const _ = require('lodash/merge')" })
-    expect(await unimportedPackage(root, [alert('apps/web/package.json')])).toBeNull()
-    expect(await unimportedPackage(root, [alert('go.mod', 'x', 'go')])).toBeNull()
-    expect(await unimportedPackage(root, [])).toBeNull()
+    expect(await scanImports(root, [alert('apps/web/package.json')])).toEqual({
+      package: 'lodash',
+      dirs: ['apps/web'],
+      imported: true,
+    })
+  })
+
+  it('has no answer for another ecosystem, no alerts, or a workspace it cannot scan', async () => {
+    const root = tree({ 'apps/web/src/a.ts': 'export {}' })
+    expect(await scanImports(root, [alert('go.mod', 'x', 'go')])).toBeNull()
+    expect(await scanImports(root, [])).toBeNull()
+    // one workspace scanned without an import, the other not there: no answer, no note
+    expect(
+      await scanImports(root, [alert('apps/web/package.json'), alert('apps/gone/package.json')]),
+    ).toBeNull()
+    expect(await scanImports(root, [alert('../other/package.json')])).toBeNull()
+    // an import found in one is an answer whatever the other
+    writeFileSync(join(root, 'apps/web/src/a.ts'), "import 'lodash'")
+    expect(
+      (await scanImports(root, [alert('apps/web/package.json'), alert('apps/gone/package.json')]))
+        ?.imported,
+    ).toBe(true)
+  })
+})
+
+describe('lastSaidNotImported', () => {
+  const e = (text: string, kind = 'registry') => ({ kind, text })
+  it('reads the last word of the timeline on the package', () => {
+    expect(lastSaidNotImported([], 'lodash')).toBeUndefined()
+    expect(lastSaidNotImported([e('lodash is not imported: x')], 'lodash')).toBe(true)
+    expect(
+      lastSaidNotImported(
+        [e('lodash is not imported: x'), e('lodash is now imported: y')],
+        'lodash',
+      ),
+    ).toBe(false)
+    expect(lastSaidNotImported([e('lodash-es is not imported: x')], 'lodash')).toBeUndefined()
+    expect(lastSaidNotImported([e('lodash is not imported: x', 'state')], 'lodash')).toBeUndefined()
   })
 })

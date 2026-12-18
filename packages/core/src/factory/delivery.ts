@@ -7,7 +7,13 @@ import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { AlertRow } from './dependabot.js'
 import { withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
-import { notImportedNote, unimportedPackage } from './import-scan.js'
+import {
+  lastSaidNotImported,
+  notImportedNote,
+  notImportedText,
+  nowImportedText,
+  scanImports,
+} from './import-scan.js'
 import type { WorkItems } from './items.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { attemptNote, issueText, prBody } from './messages.js'
@@ -169,6 +175,8 @@ export class Delivery {
       read && rounds > 0
         ? `${read.text}\n\n(${rounds} review round${rounds === 1 ? '' : 's'} with the agent before this pull request)`
         : read?.text
+    // what the delivered change imports: the facts, the timeline and the pull request agree
+    const importNote = await this.importsDelivered(item, run.id)
     if (!forge) return { pushed: false, note, status, reading }
     try {
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
@@ -193,7 +201,7 @@ export class Delivery {
         repo: item.repo,
         head: item.branch,
         title: prTitle(await this.base.naming(item.repo, item.base_commit), item),
-        body: prBody(item, summary, v, reading, this.attemptOf(item.id), await this.unused(item)),
+        body: prBody(item, summary, v, reading, this.attemptOf(item.id), importNote),
       })
       items.pulls.setPr(item.id, pr)
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
@@ -394,14 +402,32 @@ export class Delivery {
   }
 
   /**
-   * The note of a dependency task whose package nothing in the delivered work tree imports: the
-   * tests say nothing about the new version. A scan that fails is no note.
+   * The import scan of a dependency task on the delivered work tree; its result goes into the
+   * registry facts and, when it differs from what the timeline last said, onto the timeline. Returns
+   * the pull request's note when nothing imports the package. A scan that could not run is no note
+   * and changes nothing.
    */
-  private async unused(item: WorkItem): Promise<string | undefined> {
+  private async importsDelivered(item: WorkItem, runId: string | undefined) {
     if (item.source !== 'dependabot') return undefined
     const ws = this.base.paths.workspaceDir(item.id)
-    const u = await unimportedPackage(ws, this.items.alerts.forItem(item.id)).catch(() => null)
-    return u ? notImportedNote(u) : undefined
+    const scan = await scanImports(ws, this.items.alerts.forItem(item.id)).catch(() => null)
+    if (!scan) return undefined
+    const said = lastSaidNotImported(this.items.events(item.id), scan.package)
+    if (!scan.imported && said !== true)
+      this.items.event(item.id, 'factory', 'registry', notImportedText(scan), runId)
+    else if (scan.imported && said === true)
+      this.items.event(item.id, 'factory', 'registry', nowImportedText(scan), runId)
+    const last = this.items.registry.get(item.id)
+    if (last?.status === 'facts' && last.facts) {
+      const { notImported, ...rest } = last.facts
+      const facts: RegistryFacts = scan.imported ? rest : { ...rest, notImported: scan.dirs }
+      if (JSON.stringify(notImported) !== JSON.stringify(facts.notImported)) {
+        this.items.registry.set(item.id, last.base, 'facts', { facts })
+        const body = this.items.get(item.id)?.body ?? item.body
+        this.items.setBody(item.id, withRegistryFacts(body, facts))
+      }
+    }
+    return scan.imported ? undefined : notImportedNote(scan)
   }
 
   /** Lockfiles the step wrote but that were not committed, back to what the branch has. */

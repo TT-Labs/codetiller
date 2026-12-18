@@ -1,5 +1,6 @@
+import type { Dirent } from 'node:fs'
 import { lstat, readdir, readFile } from 'node:fs/promises'
-import { isAbsolute, join, posix, relative, resolve } from 'node:path'
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import type { AlertRow } from './dependabot.js'
 
 /**
@@ -15,7 +16,7 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'fixtures', '__fixtur
 const SOURCE = /\.[cm]?[jt]sx?$/
 /** a file larger than this is generated or bundled, not source */
 const MAX_FILE = 2 * 1024 * 1024
-/** a tree larger than this is not scanned to its end: it counts as importing the package */
+/** a tree larger than this is not scanned to its end: no answer */
 const MAX_FILES = 100_000
 
 const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
@@ -28,38 +29,44 @@ export function importPattern(name: string): RegExp {
 }
 
 /**
- * True when a JS/TS source under `dir` (relative to `workTree`; `.` = the whole tree) imports or
- * requires `name`. Links are not followed; a directory outside the work tree is not read.
+ * Whether a JS/TS source under `dir` (relative to `workTree`; `.` = the whole tree) imports or
+ * requires `name`. Null = the scan could not run to its end (a directory outside the work tree, one
+ * that cannot be read, a file that cannot be read, a tree too large): that is not "nothing
+ * imports it". Links are not followed.
  */
 export async function importsPackage(
   workTree: string,
   dir: string,
   name: string,
-): Promise<boolean> {
+): Promise<boolean | null> {
   const root = resolve(workTree, dir)
   const rel = relative(resolve(workTree), root)
-  if (rel.startsWith('..') || isAbsolute(rel)) return false
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null
   const pattern = importPattern(name)
   let seen = 0
-  const walk = async (at: string): Promise<boolean> => {
-    let entries: import('node:fs').Dirent[]
+  const walk = async (at: string): Promise<boolean | null> => {
+    let entries: Dirent[]
     try {
       entries = await readdir(at, { withFileTypes: true })
     } catch {
-      return false
+      return null
     }
     for (const e of entries) {
-      if (++seen > MAX_FILES) return true
+      if (++seen > MAX_FILES) return null
       const path = join(at, e.name)
       if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name) && (await walk(path))) return true
+        if (SKIP_DIRS.has(e.name)) continue
+        const found = await walk(path)
+        if (found !== false) return found
       } else if (e.isFile() && SOURCE.test(e.name)) {
         const size = await lstat(path).then(
           (s) => s.size,
-          () => Infinity,
+          () => null,
         )
+        if (size === null) return null
         if (size > MAX_FILE) continue
-        const text = await readFile(path, 'utf8').catch(() => '')
+        const text = await readFile(path, 'utf8').catch(() => null)
+        if (text === null) return null
         if (pattern.test(text)) return true
       }
     }
@@ -71,20 +78,33 @@ export async function importsPackage(
 /** the workspace of a manifest or lockfile path: its directory, `.` for the root */
 export const manifestDir = (manifest: string) => posix.dirname(manifest)
 
+/** what a scan of a dependency task's work tree found */
+export interface ImportScan {
+  package: string
+  /** the alerts' manifest directories it looked in, sorted */
+  dirs: string[]
+  /** a source under one of them imports the package */
+  imported: boolean
+}
+
 /**
- * The npm package of a dependency task's alerts when no source under any of their manifests'
- * directories imports it, with those directories; null when something imports it or the alerts
- * are not of one npm package.
+ * Scans the alerts' manifest directories for their npm package. Null = no answer: the alerts are
+ * not of one npm package, or a directory could not be scanned and none of the others imports it.
  */
-export async function unimportedPackage(
+export async function scanImports(
   workTree: string,
   alerts: Pick<AlertRow, 'ecosystem' | 'package' | 'manifest'>[],
-): Promise<{ package: string; dirs: string[] } | null> {
+): Promise<ImportScan | null> {
   const name = alerts[0]?.package
   if (!name || alerts.some((a) => a.ecosystem !== 'npm' || a.package !== name)) return null
   const dirs = [...new Set(alerts.map((a) => manifestDir(a.manifest)))].sort()
-  for (const dir of dirs) if (await importsPackage(workTree, dir, name)) return null
-  return { package: name, dirs }
+  let unknown = false
+  for (const dir of dirs) {
+    const found = await importsPackage(workTree, dir, name).catch(() => null)
+    if (found) return { package: name, dirs, imported: true }
+    if (found === null) unknown = true
+  }
+  return unknown ? null : { package: name, dirs, imported: false }
 }
 
 /** where a scan looked, for a human: `.` is the repository root */
@@ -98,3 +118,24 @@ export const notImportedText = (u: { package: string; dirs: string[] }) =>
 /** the pull request's word on it */
 export const notImportedNote = (u: { package: string; dirs: string[] }) =>
   `> [!NOTE]\n> Nothing in the repository imports \`${u.package}\`: no JS/TS source under ${scannedIn(u.dirs)} imports or requires it. The tests say nothing about the new version; check it by its changelog.`
+
+/** the timeline's word on a package a scan finds imported after an earlier one did not */
+export const nowImportedText = (u: { package: string; dirs: string[] }) =>
+  `${u.package} is now imported: a JS/TS source under ${scannedIn(u.dirs)} of the delivered change imports or requires it`
+
+/**
+ * What the timeline last said of the package's imports: true = not imported, false = now
+ * imported, undefined = nothing.
+ */
+export function lastSaidNotImported(
+  events: { kind: string; text: string | null }[],
+  name: string,
+): boolean | undefined {
+  const said = events.findLast(
+    (e) =>
+      e.kind === 'registry' &&
+      (e.text?.startsWith(`${name} is not imported:`) ||
+        e.text?.startsWith(`${name} is now imported:`)),
+  )
+  return said ? said.text?.startsWith(`${name} is not imported:`) : undefined
+}
