@@ -9,6 +9,9 @@ const MARKER = '.tiller-ready-v2'
 // tool caches written at runtime inside node_modules; pre-created so tmpfs can mount over them
 // in the read-only volume
 const SCRATCH = ['.vite-temp', '.vite', '.cache']
+/** exit code of the install step when a volume is not writable by the sandbox user */
+const UNWRITABLE = 97
+const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
 export interface DepsMount {
   /** every volume of installed dependencies: mounted read-only into agent and test containers */
@@ -145,28 +148,40 @@ async function installDeps(
   if (check.exitCode !== 0) {
     log(`deps: ${install.lockfile} → volume ${base} (one-off install)`)
     // fresh volumes are root-owned, the cache's too when the image has no such directory
-    if (sandbox.ownVolumes) await sandbox.ownVolumes([...volumes, ...cache])
-    else
-      await sandbox.exec({
+    const owned = [...volumes, ...cache]
+    if (sandbox.ownVolumes) await sandbox.ownVolumes(owned)
+    else {
+      const chown = await sandbox.exec({
         image: profile.image,
         user: '0:0',
         caps: ['CHOWN'],
-        cmd: ['chown', '1000:1000', ...[...volumes, ...cache].map((v) => v.container)],
+        cmd: ['chown', '1000:1000', ...owned.map((v) => v.container)],
         mounts,
-        volumes: [...volumes, ...cache],
+        volumes: owned,
         network: 'none',
         limits: { timeout_s: 60 },
       })
+      if (chown.exitCode !== 0 || chown.timedOut)
+        throw new Error(
+          `deps: could not hand ${owned.map((v) => `volume ${v.name} (${v.container})`).join(', ')} to uid 1000: chown ${chown.timedOut ? 'timed out' : `exited ${chown.exitCode}`}: ${`${chown.stdout}\n${chown.stderr}`.trim().slice(-500)}`,
+        )
+    }
     const scratch = volumes
       .filter((v) => v.container.endsWith('/node_modules'))
       .flatMap((v) => SCRATCH.map((d) => `${v.container}/${d}`))
+    // a volume the handover did not reach fails here, by name, not as a package manager's
+    // "Permission denied" somewhere inside it
+    const writable = owned.map(
+      (v) =>
+        `{ test -w ${quote(v.container)} || { echo ${quote(`tiller: volume ${v.name} (${v.container}) is not writable by uid 1000; its ownership was not handed over`)} >&2; exit ${UNWRITABLE}; }; }`,
+    )
     const after = [...(scratch.length ? [`mkdir -p ${scratch.join(' ')}`] : []), `touch ${marker}`]
     const res = await sandbox.exec({
       image: profile.image,
       // subshell: a setup that ends with `exit` must not skip the marker
-      cmd: ['sh', '-c', `(${install.setup}) && ${after.join(' && ')}`],
+      cmd: ['sh', '-c', `${writable.join(' && ')} && (${install.setup}) && ${after.join(' && ')}`],
       mounts,
-      volumes: [...volumes, ...cache],
+      volumes: owned,
       workdir: WORKSPACE,
       network: access?.network,
       env: {
@@ -179,6 +194,9 @@ async function installDeps(
       },
       limits: { timeout_s: 1800 },
     })
+    const unwritable = res.stderr.match(/^tiller: volume .*$/m)
+    if (res.exitCode === UNWRITABLE && unwritable)
+      throw new Error(`deps: ${unwritable[0].slice(8)}`)
     if (res.exitCode !== 0)
       throw new Error(`deps install failed: ${`${res.stdout}\n${res.stderr}`.trim().slice(-1500)}`)
   }
