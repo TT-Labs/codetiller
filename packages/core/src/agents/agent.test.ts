@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { agentFailure, stderrTail } from './agent.js'
+import { agentFailure, limitHit, stderrTail } from './agent.js'
 
 const LIMITS = { max_turns: 60, timeout_s: 1200, budget_usd: 5 }
 
@@ -33,4 +33,25 @@ it('a failed run reads as its limit, else its exit and stderr tail', () => {
     'the run hit its time limit of 1200 s (limits.timeout_s)',
   )
   expect(agentFailure({ exit: 'error' }, LIMITS)).toBe('agent error')
+})
+
+it('names the limit by the setting it was read from: the model entry or the agent config', () => {
+  const origin = {
+    model: 'claude-opus-5-5',
+    from: { max_turns: 'model', timeout_s: 'config', budget_usd: 'model' },
+  }
+  expect(limitHit({ exit: 'error', limit: 'max_turns' }, LIMITS, origin)).toBe(
+    `the run hit its turn limit of ${LIMITS.max_turns} turns (factory.model_limits.claude-opus-5-5.max_turns)`,
+  )
+  expect(limitHit({ exit: 'timeout' }, LIMITS, origin)).toBe(
+    `the run hit its time limit of ${LIMITS.timeout_s} s (limits.timeout_s)`,
+  )
+  expect(limitHit({ exit: 'budget' }, LIMITS, origin)).toContain(
+    '(factory.model_limits.claude-opus-5-5.budget_usd)',
+  )
+  // the fixed limits of a read-only run, and no origin at all: the config's name, as before
+  expect(
+    limitHit({ exit: 'timeout' }, LIMITS, { ...origin, from: { timeout_s: 'factory' } }),
+  ).toContain('(limits.timeout_s)')
+  expect(limitHit({ exit: 'budget' }, LIMITS)).toContain('(limits.budget_usd)')
 })

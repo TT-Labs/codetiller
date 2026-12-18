@@ -1676,15 +1676,25 @@ it('the second reader reads a clean read-only export of the change, with the tas
   expect(manifest.sandbox.workspace).toBe('read-only')
 })
 
-it('the second reader can read with a model of its own', async () => {
+it("the second reader can read with a model of its own, and that model's limits", async () => {
   const report = { summary: '', findings: [] }
   const { items, factory, item, repo, requests } = await taskWithPr(answerWith(report))
+  // the task's model `m` and the reader's own have different budgets
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.modelLimits = { m: { budget_usd: 3 }, 'reader-model': { budget_usd: 7, max_turns: 90 } }
   const r = await factory.readChange(item, item.base_commit, await repo.head(), {
     model: 'reader-model',
   })
   expect(r.stored.verdict).toBe('ok')
   const manifest = await readManifest(join(items.store.artifactsDir, r.stored.run_id))
   expect(manifest.agent.model).toBe('reader-model')
+  // the budget is the reader model's; turns and time stay those of a read-only run
+  expect(manifest.agent.limits).toEqual({ max_turns: 30, timeout_s: 600, budget_usd: 7 })
+  expect(manifest.agent.limits_from).toEqual({
+    max_turns: 'factory',
+    timeout_s: 'factory',
+    budget_usd: 'model',
+  })
   expect((requests.at(-1) as ExecRequest).cmd.join(' ')).toContain('reader-model')
 })
 
@@ -2121,7 +2131,7 @@ it("preflight judges the size by the limits of the next run's model, and the run
   expect(run.cmd.join(' ')).toContain('--max-turns 200')
   expect(run.limits.timeout_s).toBe(3600)
   expect(items.events(large.item.id).findLast((e) => e.kind === 'state')?.text).toBe(
-    'the run hit its turn limit of 200 turns (limits.max_turns); enqueue again to retry',
+    'the run hit its turn limit of 200 turns (factory.model_limits.claude-opus-5-5.max_turns); enqueue again to retry',
   )
   const runId = items.runs(large.item.id).at(-1)?.id as string
   const manifest = await readManifest(join(root, 'artifacts', runId))

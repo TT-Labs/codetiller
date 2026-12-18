@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Config } from '../config/config.js'
 import type { ResolvedSkill } from '../context/resolve.js'
 import { sha256 } from '../util/hash.js'
-import type { RunLimitSources } from './model-limits.js'
+import { describeRunLimits, type RunLimitSources } from './model-limits.js'
 
 /**
  * What one run was made of. Written before the agent starts (inputs) and completed
@@ -91,6 +91,31 @@ export async function writeManifest(dir: string, manifest: RunManifest) {
 
 export async function readManifest(dir: string): Promise<RunManifest> {
   return JSON.parse(await readFile(join(dir, MANIFEST_FILE), 'utf8')) as RunManifest
+}
+
+/**
+ * The `limits:` line of a run for `tiller task show`: the limits it ran with and where each came
+ * from. null = the run has no manifest (older runs); a manifest that is there and cannot be read
+ * is said, not skipped.
+ */
+export async function manifestLimitsLine(dir: string): Promise<string | null> {
+  let m: RunManifest
+  try {
+    m = await readManifest(dir)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+    const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 200)
+    return `warning: ${MANIFEST_FILE} cannot be read (${why}); its limits are not shown`
+  }
+  const limits = m?.agent?.limits
+  if (
+    !limits ||
+    typeof limits.max_turns !== 'number' ||
+    typeof limits.timeout_s !== 'number' ||
+    typeof limits.budget_usd !== 'number'
+  )
+    return `warning: ${MANIFEST_FILE} has no readable agent.limits; its limits are not shown`
+  return `limits: ${describeRunLimits(limits, m.agent.limits_from)}`
 }
 
 export interface ManifestCheck {

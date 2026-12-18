@@ -187,11 +187,14 @@ export class FactoryBase {
   /**
    * The task's config with the model its next run uses, and that model's run limits
    * (tiller.yaml `factory.model_limits`) over the config's, field by field. The config file keeps
-   * harness and skills; the result is what gets hashed and recorded.
+   * harness and skills; the result is what gets hashed and recorded. `override` = run on this
+   * model in place of the task's (the second reader's own model), with that model's limits.
    */
-  async configFor(item: WorkItem): Promise<Config> {
+  async configFor(item: WorkItem, override?: string): Promise<Config> {
     const config = await loadConfig(await this.paths.configPath(item.config))
-    const { model, source } = this.models.choice(item.id, config)
+    const { model, source } = override
+      ? { model: override, source: 'config' as const }
+      : this.models.choice(item.id, config)
     // a choice made earlier must still be on offer, for this harness, when the run starts
     if (source !== 'config') this.models.check(model, config.harness)
     return { ...config, model, limits: runLimits(config, this.deps.modelLimits?.[model]) }

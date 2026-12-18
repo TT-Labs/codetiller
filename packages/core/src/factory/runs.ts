@@ -18,6 +18,7 @@ import { forgeSafe } from './forge-text.js'
 import type { Preflight, WorkItems } from './items.js'
 import { checks, issueText } from './messages.js'
 import { type AgentSignal, parseSignal, type WorkItem, type WorkRun } from './model.js'
+import type { RunLimitSources } from './model-limits.js'
 import { commitMessage } from './naming.js'
 import {
   gate,
@@ -190,6 +191,7 @@ export class Runs {
     this.base.log(`${item.id}: preflight (${config.harness} ${config.model})`)
 
     const assess = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
+    const assessFrom = readOnlyLimitsFrom(this.base.limitsFrom(config.model))
     const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
     const { agent, usage, record } = await this.base.launcher.launch(item, {
       id: runId,
@@ -199,7 +201,7 @@ export class Runs {
       head: await repo.head(),
       label: `${item.id} preflight`,
       config: assess,
-      limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model)),
+      limitsFrom: assessFrom,
       configId: configHash(assess, prompt, skills.length ? renderContext(undefined, skills) : ''),
       skills,
       image: profile.image,
@@ -223,7 +225,10 @@ export class Runs {
     let report: Preflight['report'] = null
     try {
       // what the agent left on stderr is the cause (a full disk, a sandbox that did not start)
-      if (agent.exit !== 'ok') throw new AgentFailed(agentFailure(agent, assess.limits))
+      if (agent.exit !== 'ok')
+        throw new AgentFailed(
+          agentFailure(agent, assess.limits, { from: assessFrom, model: config.model }),
+        )
       report = parsePreflight(agent.finalText)
       verdict = gate(report, limits)
       text = renderPreflight(report, verdict, limits)
@@ -295,6 +300,7 @@ export class Runs {
     const configId = configHash(config, implement, context)
     store.upsertConfig(configId, config, implement)
 
+    const limitsFrom = this.base.limitsFrom(config.model)
     const runId = runIdFor(item.id)
     const dir = await store.runDir(runId)
     const before = await repo.head()
@@ -332,7 +338,7 @@ export class Runs {
       head: before,
       label: `${item.id} run ${run.seq}`,
       config,
-      limitsFrom: this.base.limitsFrom(config.model),
+      limitsFrom,
       configId,
       skills,
       image: profile.image,
@@ -393,6 +399,8 @@ export class Runs {
       stderr: agent.stderr,
       limit: agent.limit,
       limits: config.limits,
+      limitsFrom,
+      model: config.model,
       signal,
       text,
       head: after ?? before,
@@ -424,6 +432,9 @@ export class Runs {
       /** set when the run ended at its turn limit */
       limit?: AgentResult['limit']
       limits: Config['limits']
+      /** where each of `limits` came from, and the model whose entry that is */
+      limitsFrom: RunLimitSources
+      model: string
       signal: AgentSignal
       text: string
       /** the branch head after the run */
@@ -436,7 +447,7 @@ export class Runs {
     if (r.exit !== 'ok') {
       items.transition(item.id, ['RUNNING'], 'FAILED')
       // a limit that ended the run is named with its value; otherwise the exit
-      const limit = limitHit(r, r.limits)
+      const limit = limitHit(r, r.limits, { from: r.limitsFrom, model: r.model })
       const why = limit ?? `agent ${r.exit}`
       const tail = !limit && r.exit === 'error' ? stderrTail(r.stderr) : ''
       items.event(

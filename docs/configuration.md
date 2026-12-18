@@ -110,7 +110,9 @@ The preflight's report on the timeline says which model's limits applied, for ex
 1. `factory.model_limits.<model>`, for the model the run runs on.
 2. `limits` of the task's agent config, after `extends`.
 
-A read-only run (the preflight, the second reader) keeps its own fixed limits of 30 turns and 600 s, and takes only its budget from this order.
+A read-only run (the preflight, the second reader) keeps its own fixed limits of 30 turns and 600 s, and takes only its budget from this order. A second reader with a `model` of its own ([`factory.review`](#factoryreview)) takes the budget from that model's entry, not from the task model's.
+
+A run that stops at a limit names the setting it was read from: `factory.model_limits.claude-opus-5-5.max_turns` when the model's entry set it, `limits.max_turns` when the agent config did. The same goes for `timeout_s` and `budget_usd`.
 
 The run limits are part of the config the run records, so they change the [config hash](#the-config-hash). `tiller task show` prints the limits of the preflight and of each run, with where each came from. The run's manifest has them under `agent.limits` and `agent.limits_from` (`model`, `config`, or `factory` for the fixed limits of a read-only run). Records and manifests written before `model_limits` existed have no sources and still read.
 
@@ -127,7 +129,7 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Run the second reader. |
-| `model` | the task's model | The model the reader reads with. It must have a price. |
+| `model` | the task's model | The model the reader reads with. It must have a price. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the reader's budget. |
 | `fix` | `off` | `off`: advisory. `auto`: its concerns go back to the agent before the pull request opens. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
 | `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens. |
 

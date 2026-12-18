@@ -1,14 +1,13 @@
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import {
-  describeRunLimits,
   describeSizeLimits,
   type Factory,
   HARNESSES,
+  manifestLimitsLine,
   type Onboarding,
   onboardingOk,
   pendingRepoWarning,
-  readManifest,
   sandboxYaml,
   UserError,
 } from '@codetiller/core'
@@ -183,9 +182,8 @@ export function register(program: Command) {
             `run ${r.seq}  ${model}  ${r.agent_exit ?? 'running'}  ${cost}  ${r.turns ?? '?'} turns`,
           )
           // the limits it ran with and where each came from; older runs have no manifest
-          const m = await readManifest(join(store.artifactsDir, r.id)).catch(() => null)
-          if (m)
-            console.log(`       limits: ${describeRunLimits(m.agent.limits, m.agent.limits_from)}`)
+          const limits = await manifestLimitsLine(join(store.artifactsDir, r.id))
+          if (limits) console.log(`       ${limits}`)
         }
         if (preflight?.limits || factory.items.runs(id).length) console.log('')
         for (const e of factory.items.events(id)) {

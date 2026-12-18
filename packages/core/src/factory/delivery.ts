@@ -257,12 +257,9 @@ export class Delivery {
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(item)
-    const config = await this.base.configFor(item)
-    const read = {
-      ...config,
-      ...(opts.model ? { model: opts.model } : {}),
-      limits: { ...config.limits, ...PREFLIGHT_RUN },
-    }
+    // a reader with a model of its own runs with that model's limits
+    const config = await this.base.configFor(item, opts.model)
+    const read = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
     const repo = this.base.paths.repo(item.id)
     const said =
       opts.messages === false
