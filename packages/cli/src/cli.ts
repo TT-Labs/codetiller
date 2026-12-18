@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import './dotenv.js'
 
+import { factoryVersion } from '@codetiller/core'
 import { Command } from 'commander'
 import { register as benchmark } from './commands/benchmark.js'
 import { register as compare } from './commands/compare.js'
@@ -12,7 +13,7 @@ import { register as skill } from './commands/skill.js'
 
 const program = new Command('tiller')
   .description('codetiller — coding agent factory')
-  .version(process.env.TILLER_VERSION || 'dev')
+  .version(factoryVersion())
 
 dataset(program)
 skill(program)

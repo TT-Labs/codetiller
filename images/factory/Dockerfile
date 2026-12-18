@@ -45,10 +45,13 @@ COPY images/base /opt/tiller/images/base
 COPY defaults /opt/tiller/defaults
 RUN chmod +x /opt/tiller/packages/cli/dist/cli.js \
   && ln -s /opt/tiller/packages/cli/dist/cli.js /usr/local/bin/tiller
-# set by a release: `tiller --version`, and the tag of the sandbox base image published with it
+# set by a release: `tiller --version`, and the tag of the sandbox base image published with it;
+# the commit it was built from (run manifests record both: the image carries no .git)
 ARG TILLER_VERSION=
+ARG TILLER_COMMIT=
 ENV NODE_ENV=production \
-    TILLER_VERSION=${TILLER_VERSION}
+    TILLER_VERSION=${TILLER_VERSION} \
+    TILLER_COMMIT=${TILLER_COMMIT}
 # uid 1000, the user of every sandbox container: a workspace one of them writes, the other reads
 USER node
 ENTRYPOINT ["tiller"]
