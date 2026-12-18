@@ -215,7 +215,6 @@ function goUnits(files: RepoFiles, notes: string[], checks: Check[]): Unit[] {
   const install = {
     lockfile: files.paths.includes(sum) ? sum : at(first, 'go.mod'),
     setup: mods.map((d) => `(${cd(d)}go mod download)`).join(' && '),
-    lock: `${cd(first)}go mod tidy`,
     deps: ['/home/node/go/pkg/mod'],
   }
   if (mods.length > 1)

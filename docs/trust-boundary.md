@@ -54,7 +54,9 @@ The proxy allows `GET` and `HEAD` to the configured registries — the npm regis
 
 The agent's own container has no access to the registries. It works with the dependencies the install produced, mounted read-only.
 
-A lockfile is written the same way. The agent edits only the manifest. The factory runs the repository's package manager in an install container on an export of the commit, behind the proxy and without credentials. It takes back the lockfile as a regular file, never through a link, and commits it to the task branch. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+A lockfile is written the same way. The agent edits only the manifest. The factory runs the repository's package manager in an install container on an export of the commit, and commits the lockfile to the task branch. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+
+That package manager runs code of the repository, whatever its flags say: pnpm loads `.pnpmfile.cjs` even with `--ignore-scripts`, Yarn Berry runs the `yarnPath` and plugins named in `.yarnrc.yml`, bun's `--lockfile-only` takes no `--ignore-scripts`, and `uv lock` builds source distributions. The exposure is exactly that of the dependency install above: the install network with the registry proxy as its only exit, no credentials, no model key, and of what the container wrote only the lockfiles come back, as regular files reached without a link on the way.
 
 ## Verification runs offline
 

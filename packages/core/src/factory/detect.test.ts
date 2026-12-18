@@ -44,11 +44,12 @@ it('a pnpm workspace with a vitest package and a Go module: one install each, tw
         parser: 'go-test-json',
         lockfile: 'apps/api/go.mod',
         setup: '(cd apps/api && go mod download)',
-        lock: 'cd apps/api && go mod tidy',
         deps: ['/home/node/go/pkg/mod'],
       },
     ],
   })
+  // Go names no lock command: the factory tidies each module whose go.mod changed
+  expect(profile?.suites[0]?.lock).toBeUndefined()
   // checks beyond the tests: the package's own checking scripts, its build, and go vet
   expect(profile?.checks).toEqual([
     { name: 'typecheck (apps/web)', run: 'cd apps/web && npm run --silent typecheck' },

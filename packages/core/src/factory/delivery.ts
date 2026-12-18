@@ -229,10 +229,20 @@ export class Delivery {
       )
       return { head }
     }
-    const naming = await this.base.naming(item.repo, item.base_commit)
-    repo.author = await this.base.author()
-    const subject = `Update ${r.files.join(', ')}`
-    const after = await repo.commitPaths(r.files, commitMessage(naming, item, subject, of.run?.seq))
+    let after: string | undefined
+    try {
+      const naming = await this.base.naming(item.repo, item.base_commit)
+      repo.author = await this.base.author()
+      const subject = `Update ${r.files.join(', ')}`
+      after = await repo.commitPaths(r.files, commitMessage(naming, item, subject, of.run?.seq))
+    } catch (e) {
+      // a lockfile the repository ignores, say: the step's failure, not the delivery's
+      const why = String((e as { stderr?: unknown }).stderr || (e as Error).message)
+      log('lockfile step failed')
+      return {
+        fail: `lockfile step failed: could not commit ${r.files.join(', ')}: ${why.trim().slice(0, 500)}`,
+      }
+    }
     if (!after) return { head }
     this.items.event(
       item.id,

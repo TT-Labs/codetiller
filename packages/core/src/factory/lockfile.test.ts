@@ -1,12 +1,22 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { installAccess } from '../sandbox/registry.js'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
-import { lockCommand, outputsOf, unproxy, updateLockfiles } from './lockfile.js'
+import { keepIndexForm, lockCommand, unproxy, updateLockfiles } from './lockfile.js'
 import { TaskRepo } from './repo.js'
 
 const g = (cwd: string, ...a: string[]) =>
@@ -38,8 +48,10 @@ it('derives the lock command from the lockfile name, in its directory', () => {
   expect(lockCommand('Cargo.lock')).toEqual({
     unsupported: expect.stringContaining('Name one in `lock`'),
   })
-  expect(outputsOf('api/go.sum')).toEqual(['api/go.mod', 'api/go.sum'])
-  expect(outputsOf('pnpm-lock.yaml')).toEqual(['pnpm-lock.yaml'])
+  // bun's binary lockfile is not rewritten by guesswork: said
+  expect(lockCommand('bun.lockb')).toEqual({
+    unsupported: expect.stringContaining("does not update bun's binary lockfile"),
+  })
 })
 
 it("turns the proxy's addresses back into the registries' and refuses any left over", () => {
@@ -57,6 +69,26 @@ it("turns the proxy's addresses back into the registries' and refuses any left o
   )
   // without a proxy (open network) there is nothing to turn back
   expect(unproxy(written, undefined)).toEqual(written)
+  // a binary lockfile is left byte for byte; one that names the proxy is refused all the same
+  const binary = Buffer.from([0x62, 0x75, 0x6e, 0x00, 0xff, 0xfe, 0x01])
+  expect(unproxy(binary, access)).toEqual(binary)
+  const named = Buffer.concat([binary, Buffer.from('http://tiller-registry:8081/npm/x')])
+  expect(() => unproxy(named, access)).toThrow(/names the registry proxy/)
+})
+
+it("keeps uv.lock's index in the form the lockfile had", () => {
+  const before = '[[package]]\nname = "a"\nsource = { registry = "https://pypi.org/simple" }\n'
+  const after =
+    '[[package]]\nname = "a"\nsource = { registry = "https://pypi.org/simple/" }\n' +
+    '[[package]]\nname = "b"\nsource = { registry = "https://pypi.org/simple/" }\n'
+  expect(keepIndexForm(after, before)).toBe(
+    '[[package]]\nname = "a"\nsource = { registry = "https://pypi.org/simple" }\n' +
+      '[[package]]\nname = "b"\nsource = { registry = "https://pypi.org/simple" }\n',
+  )
+  // a lockfile that had the slash keeps it
+  expect(keepIndexForm('registry = "https://x/simple"', 'registry = "https://x/simple/"')).toBe(
+    'registry = "https://x/simple/"',
+  )
 })
 
 const PROFILE: RepoProfile = RepoProfileSchema.parse({
@@ -76,7 +108,10 @@ async function task(files: Record<string, string> = {}) {
     'a.txt': 'a',
     ...files,
   }
-  for (const [p, t] of Object.entries(base)) writeFileSync(join(src, p), t)
+  for (const [p, t] of Object.entries(base)) {
+    mkdirSync(dirname(join(src, p)), { recursive: true })
+    writeFileSync(join(src, p), t)
+  }
   g(src, 'add', '-A')
   g(src, 'commit', '-qm', 'base')
   const baseCommit = g(src, 'rev-parse', 'HEAD')
@@ -204,7 +239,6 @@ it('never reads through a link the package manager planted, nor writes through o
   writeFileSync(secret, 'host secret')
   writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.18.0"}}\n')
   const head = (await repo.commitAll('bump')) as string
-  const { rmSync } = await import('node:fs')
   const planted = packageManager((tree) => {
     rmSync(join(tree, 'pnpm-lock.yaml'))
     symlinkSync(secret, join(tree, 'pnpm-lock.yaml'))
@@ -223,4 +257,109 @@ it('never reads through a link the package manager planted, nor writes through o
   await updateLockfiles({ ...pm, profile: PROFILE, repo }, base, head)
   expect(readFileSync(secret, 'utf8')).toBe('host secret')
   expect(readFileSync(join(ws, 'pnpm-lock.yaml'), 'utf8')).toBe('lodash: 4.18.0\n')
+})
+
+it('touches nothing of a lockfile whose directory the change made a link to a host path', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tiller-host-'))
+  const host = join(root, 'pnpm-lock.yaml')
+  writeFileSync(host, 'host file\n')
+  chmodSync(host, 0o600)
+  const profile = RepoProfileSchema.parse({
+    ...PROFILE,
+    toolchains: [{ ...PROFILE.toolchains[0], lockfile: 'packages/web/pnpm-lock.yaml' }],
+  })
+  const { ws, repo, base } = await task({
+    'packages/web/package.json': '{"dependencies":{"lodash":"4.17.20"}}\n',
+    'packages/web/pnpm-lock.yaml': 'lodash: 4.17.20\n',
+  })
+  // the change: packages/web becomes a link to a host directory with a package.json
+  writeFileSync(join(root, 'package.json'), '{"dependencies":{"lodash":"4.18.0"}}\n')
+  rmSync(join(ws, 'packages', 'web'), { recursive: true })
+  symlinkSync(root, join(ws, 'packages', 'web'))
+  const head = (await repo.commitAll('link')) as string
+  const pm = packageManager(() => {})
+  const r = await updateLockfiles({ ...pm, profile, repo }, base, head)
+  expect(r).toMatchObject({ status: 'fail' })
+  // the host file keeps its mode and content; no container ran
+  expect(statSync(host).mode & 0o777).toBe(0o600)
+  expect(readFileSync(host, 'utf8')).toBe('host file\n')
+  expect(pm.requests).toHaveLength(0)
+})
+
+it('Go: tidies each module whose go.mod changed and takes back its go.mod and go.sum', async () => {
+  const profile = RepoProfileSchema.parse({
+    image: 'img',
+    toolchains: [{ lockfile: 'go.sum', setup: 'go mod download', test: 't' }],
+    parser: 'go-test-json',
+  })
+  const { ws, repo, base } = await task({
+    'go.mod': 'module a\n',
+    'go.sum': '',
+    'tools/go.mod': 'module a/tools\n',
+    'tools/go.sum': '',
+    'other/go.mod': 'module a/other\n',
+  })
+  writeFileSync(join(ws, 'go.mod'), 'module a\nrequire x v1.1.0\n')
+  writeFileSync(join(ws, 'tools', 'go.mod'), 'module a/tools\nrequire y v2.0.0\n')
+  const head = (await repo.commitAll('bump')) as string
+  const pm = packageManager((tree) => {
+    writeFileSync(join(tree, 'go.sum'), 'x v1.1.0 h1:abc=\n')
+    writeFileSync(join(tree, 'tools', 'go.sum'), 'y v2.0.0 h1:def=\n')
+    // not a module of the change: not taken back
+    writeFileSync(join(tree, 'other', 'go.sum'), 'z\n')
+  })
+  const r = await updateLockfiles({ ...pm, profile, repo }, base, head)
+  expect(pm.requests[0]?.cmd).toEqual(['sh', '-c', '(go mod tidy) && (cd tools && go mod tidy)'])
+  expect(r).toMatchObject({ status: 'ok', files: ['go.sum', 'tools/go.sum'] })
+  expect(readFileSync(join(ws, 'tools', 'go.sum'), 'utf8')).toBe('y v2.0.0 h1:def=\n')
+  expect(existsSync(join(ws, 'other', 'go.sum'))).toBe(false)
+})
+
+it('uv: an existing uv.lock keeps its index URL as it was written', async () => {
+  const profile = RepoProfileSchema.parse({
+    image: 'img',
+    toolchains: [{ lockfile: 'uv.lock', setup: 's', test: 't' }],
+    parser: 'junit-xml',
+  })
+  const lock = (v: string, index: string) =>
+    `[[package]]\nname = "requests"\nversion = "${v}"\nsource = { registry = "${index}" }\nsdist = { url = "${index === 'https://pypi.org/simple' ? 'https://files.pythonhosted.org' : 'http://tiller-registry:8081/pythonhosted'}/packages/r-${v}.tar.gz" }\n`
+  const { ws, repo, base } = await task({
+    'pyproject.toml': '[project]\nname = "x"\ndependencies = ["requests==2.0"]\n',
+    'uv.lock': lock('2.0', 'https://pypi.org/simple'),
+  })
+  writeFileSync(
+    join(ws, 'pyproject.toml'),
+    '[project]\nname = "x"\ndependencies = ["requests==2.1"]\n',
+  )
+  const head = (await repo.commitAll('bump')) as string
+  const pm = packageManager((tree) =>
+    writeFileSync(join(tree, 'uv.lock'), lock('2.1', 'http://tiller-registry:8081/pypi/simple/')),
+  )
+  const r = await updateLockfiles({ ...pm, profile, repo }, base, head)
+  expect(r).toMatchObject({ status: 'ok', files: ['uv.lock'] })
+  expect(readFileSync(join(ws, 'uv.lock'), 'utf8')).toBe(lock('2.1', 'https://pypi.org/simple'))
+})
+
+it("a tree the host cannot remove (the container's files) does not replace the result", async () => {
+  const { ws, repo, base } = await task()
+  writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.18.0"}}\n')
+  const head = (await repo.commitAll('bump')) as string
+  let locked = ''
+  const pm = packageManager((tree) => {
+    writeFileSync(join(tree, 'pnpm-lock.yaml'), 'lodash: 4.18.0\n')
+    // what the container leaves behind: a directory the host may not empty
+    mkdirSync(join(tree, 'node_modules', '.pnpm'), { recursive: true })
+    writeFileSync(join(tree, 'node_modules', '.pnpm', 'x'), '')
+    chmodSync(join(tree, 'node_modules', '.pnpm'), 0o555)
+    locked = join(tree, 'node_modules', '.pnpm')
+  })
+  const logs: string[] = []
+  const r = await updateLockfiles(
+    { ...pm, profile: PROFILE, repo, log: (m) => logs.push(m) },
+    base,
+    head,
+  )
+  expect(r).toMatchObject({ status: 'ok', files: ['pnpm-lock.yaml'] })
+  if (process.getuid?.() !== 0) expect(logs.some((m) => m.includes('could not remove'))).toBe(true)
+  chmodSync(locked, 0o755)
 })
