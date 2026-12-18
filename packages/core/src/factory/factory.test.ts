@@ -760,6 +760,33 @@ it('a preflight that cannot answer keeps the gate closed; enqueueing again runs 
   ).toBe(false)
 })
 
+it('a Dependabot task starts from the current default branch; a manual one from where it was made', async () => {
+  const { root, items, factory } = await preflightFactory(
+    answerWith({ summary: 'small', files: ['a.txt'], concepts: ['x'], questions: ['A or B?'] }),
+  )
+  const make = (source: string) =>
+    factory.create({ title: source, body: 'b', repo: 'o/r', dataset: 'p', config: 'c', source })
+  const alert = await make('dependabot')
+  const manual = await make('manual')
+  // the default branch moves on after the import: its lockfile is newer
+  const remote = join(root, 'remote')
+  writeFileSync(join(remote, 'lock.txt'), 'newer\n')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  g('add', '-A')
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'newer lockfile')
+  const head = g('rev-parse', 'HEAD')
+
+  for (const item of [alert, manual]) {
+    await factory.enqueue(item.id)
+    await factory.execute(item.id)
+  }
+  expect(items.get(alert.id)?.base_commit).toBe(head)
+  expect(items.events(alert.id).find((e) => e.kind === 'state')?.text).toBe(
+    `base moved to the current default branch: ${alert.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`,
+  )
+  expect(items.get(manual.id)?.base_commit).toBe(manual.base_commit)
+})
+
 it('an imported task starts from the current default branch, reads the repository skills there and records a manifest', async () => {
   const { root, items, factory, prompts } = await preflightFactory(
     answerWith({ summary: 'small', files: ['a.txt'], concepts: ['x'], questions: ['A or B?'] }),

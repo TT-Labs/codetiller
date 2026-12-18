@@ -470,6 +470,7 @@ export function register(program: Command) {
       await withFactory(async (factory) => {
         const { queued, closed, errors } = await factory.syncPrs()
         if (errors.length) process.exitCode = 1
+        for (const e of errors) console.error(e)
         console.log(`${queued.length} queued${queued.length ? ` (${queued.join(', ')})` : ''}`)
         console.log(`${closed.length} closed${closed.length ? ` (${closed.join(', ')})` : ''}`)
       })

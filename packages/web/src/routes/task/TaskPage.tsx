@@ -7,6 +7,7 @@ import { ExternalLink } from '../../components/ui/icons'
 import { ExternalA, MetaList, PageHeader } from '../../components/ui/layout'
 import { EmptyState, ErrorBox, Loading } from '../../components/ui/states'
 import { Tabs } from '../../components/ui/Tabs'
+import { sourceLinkLabel } from '../../format'
 import { usePageTitle } from '../../title'
 import { useTabParam } from '../../useTabParam'
 import { Composer } from './Composer'
@@ -63,7 +64,9 @@ export function TaskPage() {
               },
               { label: 'Profile', value: item.dataset, mono: true },
               item.external_url && {
-                value: <ExternalA href={item.external_url}>Issue</ExternalA>,
+                value: (
+                  <ExternalA href={item.external_url}>{sourceLinkLabel(item.source)}</ExternalA>
+                ),
               },
             ]}
           />
