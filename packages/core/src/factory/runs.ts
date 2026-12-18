@@ -16,6 +16,7 @@ import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
+import { notImportedText, unimportedPackage } from './import-scan.js'
 import type { Preflight, WorkItems } from './items.js'
 import { checks, issueText } from './messages.js'
 import { type AgentSignal, parseSignal, type WorkItem, type WorkRun } from './model.js'
@@ -94,7 +95,12 @@ export class Runs {
    * vulnerable version has no allowed version to go to. Whatever goes wrong here is "no registry
    * facts", never a failed run.
    */
-  private async registryGate(item: WorkItem, repo: TaskRepo, image: string): Promise<boolean> {
+  private async registryGate(
+    item: WorkItem,
+    repo: TaskRepo,
+    image: string,
+    ws: string,
+  ): Promise<boolean> {
     if (item.source !== 'dependabot') return true
     const id = item.id
     const last = this.items.registry.get(id)
@@ -127,6 +133,12 @@ export class Runs {
         ? ` (base moved: ${last.base.slice(0, 8)} → ${item.base_commit.slice(0, 8)})`
         : ''
     this.items.event(id, 'factory', 'registry', `${describeFacts(result)}${moved}`)
+    // a package nothing imports: the tests say nothing about its new version (a note, never a stop)
+    const unused = await unimportedPackage(ws, this.items.alerts.forItem(id)).catch(() => null)
+    if (unused) {
+      this.items.event(id, 'factory', 'registry', notImportedText(unused))
+      if ('facts' in result) result = { facts: { ...result.facts, notImported: unused.dirs } }
+    }
     if ('none' in result) {
       this.items.registry.set(id, item.base_commit, result.permanent ? 'none' : 'retry', result)
       // facts of an earlier base are no facts of this one
@@ -239,7 +251,7 @@ export class Runs {
     const config = await this.base.configFor(queued)
     const prepared = await this.workspace(queued)
     const { ws, repo } = prepared
-    if (!(await this.registryGate(prepared.item, repo, profile.image))) return false
+    if (!(await this.registryGate(prepared.item, repo, profile.image, ws))) return false
     // the facts may have gone into the task's text
     const item = this.base.mustGet(queued.id)
     // judged against the model the write run will use: the assessment runs on it too
@@ -369,7 +381,7 @@ export class Runs {
 
     const prepared = await this.workspace(queued)
     const { ws, repo } = prepared
-    if (!(await this.registryGate(prepared.item, repo, profile.image))) {
+    if (!(await this.registryGate(prepared.item, repo, profile.image, ws))) {
       this.items.transition(queued.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
       return
     }

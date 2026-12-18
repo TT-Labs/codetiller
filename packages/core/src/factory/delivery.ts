@@ -7,6 +7,7 @@ import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { AlertRow } from './dependabot.js'
 import { withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
+import { notImportedNote, unimportedPackage } from './import-scan.js'
 import type { WorkItems } from './items.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { attemptNote, issueText, prBody } from './messages.js'
@@ -192,7 +193,7 @@ export class Delivery {
         repo: item.repo,
         head: item.branch,
         title: prTitle(await this.base.naming(item.repo, item.base_commit), item),
-        body: prBody(item, summary, v, reading, this.attemptOf(item.id)),
+        body: prBody(item, summary, v, reading, this.attemptOf(item.id), await this.unused(item)),
       })
       items.pulls.setPr(item.id, pr)
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
@@ -382,11 +383,25 @@ export class Delivery {
       `${describeFacts(result)}\n\nread again for the resolved-version check${was}`,
     )
     if ('facts' in result && !blocked(result.facts).length) {
+      // what the run's scan found stays with the facts read again
+      const notImported = last?.facts?.notImported
+      if (notImported) result.facts = { ...result.facts, notImported }
       this.items.registry.set(item.id, item.base_commit, 'facts', result)
       const body = this.items.get(item.id)?.body ?? item.body
       this.items.setBody(item.id, withRegistryFacts(body, result.facts))
     }
     return 'facts' in result ? result.facts : null
+  }
+
+  /**
+   * The note of a dependency task whose package nothing in the delivered work tree imports: the
+   * tests say nothing about the new version. A scan that fails is no note.
+   */
+  private async unused(item: WorkItem): Promise<string | undefined> {
+    if (item.source !== 'dependabot') return undefined
+    const ws = this.base.paths.workspaceDir(item.id)
+    const u = await unimportedPackage(ws, this.items.alerts.forItem(item.id)).catch(() => null)
+    return u ? notImportedNote(u) : undefined
   }
 
   /** Lockfiles the step wrote but that were not committed, back to what the branch has. */
