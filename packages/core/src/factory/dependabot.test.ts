@@ -100,22 +100,62 @@ it('refuses an alert with a field that does not look like one, and says which', 
   expect(bad({ nope: true })).toMatch(/^a Dependabot alert is not imported/)
 })
 
-it('groups alerts by package and manifest', () => {
+it('groups alerts by package and ecosystem, whatever manifest they name', () => {
   const groups = groupAlerts([
     read(ghAlert(5, { pkg: 'minimist' })),
     read(ghAlert(3)),
     read(ghAlert(9, { manifest: 'web/package.json' })),
     read(ghAlert(4, { ghsa: 'GHSA-p6mc-m468-83gw', cve: 'CVE-2020-8203' })),
     read(ghAlert(6, { ecosystem: 'pip', pkg: 'lodash', manifest: 'package.json' })),
+    read(ghAlert(7, { manifest: 'pnpm-lock.yaml' })),
   ])
   expect(
-    groups.map((g) => [g.package, g.ecosystem, g.manifest, g.alerts.map((a) => a.number)]),
+    groups.map((g) => [g.package, g.ecosystem, g.manifests, g.alerts.map((a) => a.number)]),
   ).toEqual([
-    ['lodash', 'npm', 'package.json', [3, 4]],
-    ['minimist', 'npm', 'package.json', [5]],
-    ['lodash', 'pip', 'package.json', [6]],
-    ['lodash', 'npm', 'web/package.json', [9]],
+    ['lodash', 'npm', ['package.json', 'pnpm-lock.yaml', 'web/package.json'], [3, 4, 7, 9]],
+    ['minimist', 'npm', ['package.json'], [5]],
+    ['lodash', 'pip', ['package.json'], [6]],
   ])
+})
+
+it('tiller-sandbox: an advisory raised for the manifest and the lockfile is one task per package', () => {
+  // as GitHub lists them for a pnpm workspace: each advisory once per file that names the package
+  const raw = [
+    ghAlert(1, { manifest: 'apps/web/package.json' }),
+    ghAlert(2, { manifest: 'pnpm-lock.yaml' }),
+    ghAlert(3, {
+      pkg: 'minimist',
+      manifest: 'apps/web/package.json',
+      ghsa: 'GHSA-xvch-5gv4-984h',
+      cve: 'CVE-2021-44906',
+      severity: 'critical',
+      range: '< 1.2.6',
+      patched: '1.2.6',
+    }),
+    ghAlert(4, {
+      pkg: 'minimist',
+      manifest: 'pnpm-lock.yaml',
+      ghsa: 'GHSA-xvch-5gv4-984h',
+      cve: 'CVE-2021-44906',
+      severity: 'critical',
+      range: '< 1.2.6',
+      patched: '1.2.6',
+    }),
+  ]
+  const tasks = groupAlerts(raw.map(read)).map(alertTask)
+  expect(tasks.map((t) => t.title)).toEqual([
+    'Update vulnerable lodash (npm)',
+    'Update vulnerable minimist (npm)',
+  ])
+  expect(
+    tasks[1]?.body,
+  ).toBe(`Dependabot reports 2 known vulnerabilities in the npm package \`minimist\`, as required by \`apps/web/package.json\` and \`pnpm-lock.yaml\`.
+
+- Alert 3: GHSA-xvch-5gv4-984h (CVE-2021-44906), severity critical, in \`apps/web/package.json\`; vulnerable \`< 1.2.6\`, first patched \`1.2.6\`
+- Alert 4: GHSA-xvch-5gv4-984h (CVE-2021-44906), severity critical, in \`pnpm-lock.yaml\`; vulnerable \`< 1.2.6\`, first patched \`1.2.6\`
+
+Update the package to a version that none of these affect, with the smallest change that does it, and keep the lockfile in step. If no such version exists, or the update breaks the build, stop and say so.`)
+  expect(tasks[0]?.body).toContain('as required by `apps/web/package.json` and `pnpm-lock.yaml`.')
 })
 
 it('renders the task text from the alert fields (pinned)', () => {
@@ -133,7 +173,7 @@ it('renders the task text from the alert fields (pinned)', () => {
   ])
   if (!g) throw new Error('no group')
   expect(alertTask(g)).toEqual({
-    title: 'Update vulnerable lodash (npm) in `package.json`',
+    title: 'Update vulnerable lodash (npm)',
     body: `Dependabot reports 2 known vulnerabilities in the npm package \`lodash\`, as required by \`package.json\`.
 
 - Alert 12: GHSA-35jh-r3h4-6jhm (CVE-2021-23337), severity high; vulnerable \`< 4.17.21\`, first patched \`4.17.21\`

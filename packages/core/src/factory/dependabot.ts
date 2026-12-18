@@ -113,53 +113,65 @@ export class DependabotAlerts {
   }
 }
 
-/** Alerts that go into one task: same package of the same ecosystem in the same manifest. */
+/**
+ * Alerts that go into one task: same package of the same ecosystem in one repository, whatever
+ * manifest or lockfile each was raised for. Dependabot raises an advisory once per file that
+ * names the package (`apps/web/package.json` and `pnpm-lock.yaml`, `go.mod` and `go.sum`); those
+ * files resolve to one lockfile, so one task changes them all and no two pull requests edit it.
+ */
 export interface AlertGroup {
   ecosystem: string
   package: string
-  manifest: string
+  /** every manifest and lockfile path of the alerts, sorted */
+  manifests: string[]
   /** by number */
   alerts: DependabotAlert[]
 }
 
-export const groupKey = (a: Pick<DependabotAlert, 'ecosystem' | 'package' | 'manifest'>) =>
-  JSON.stringify([a.ecosystem, a.package, a.manifest])
+/** What alerts are grouped by; the manifest plays no part (a task from before keeps matching). */
+export const groupKey = (a: Pick<DependabotAlert, 'ecosystem' | 'package'>) =>
+  JSON.stringify([a.ecosystem, a.package])
 
-/** Alerts grouped by package and manifest, groups in the order of their first alert. */
+/** Alerts grouped by package and ecosystem, groups in the order of their first alert. */
 export function groupAlerts(alerts: DependabotAlert[]): AlertGroup[] {
   const groups = new Map<string, AlertGroup>()
   for (const a of [...alerts].sort((x, y) => x.number - y.number)) {
     const key = groupKey(a)
     let g = groups.get(key)
     if (!g) {
-      g = { ecosystem: a.ecosystem, package: a.package, manifest: a.manifest, alerts: [] }
+      g = { ecosystem: a.ecosystem, package: a.package, manifests: [], alerts: [] }
       groups.set(key, g)
     }
     g.alerts.push(a)
+    if (!g.manifests.includes(a.manifest)) g.manifests = [...g.manifests, a.manifest].sort()
   }
   return [...groups.values()]
 }
 
-const alertLine = (a: DependabotAlert) =>
+const alertLine = (a: DependabotAlert, withPath: boolean) =>
   [
-    `- Alert ${a.number}: ${a.ghsa}${a.cve ? ` (${a.cve})` : ''}, severity ${a.severity};`,
+    `- Alert ${a.number}: ${a.ghsa}${a.cve ? ` (${a.cve})` : ''}, severity ${a.severity}${withPath ? `, in \`${a.manifest}\`` : ''};`,
     `vulnerable \`${a.range}\`,`,
     a.patched ? `first patched \`${a.patched}\`` : 'no patched version yet',
   ].join(' ')
 
+const listed = (xs: string[]) =>
+  xs.length < 2 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`
+
 /**
  * The task for a group of alerts: built from their fields alone, never from advisory text. No
  * `#N` in it (an alert's number would link an issue): the title becomes a commit subject and a
- * pull request title.
+ * pull request title. The title names no file: the body lists every manifest and lockfile.
  */
 export function alertTask(g: AlertGroup): { title: string; body: string } {
   const n = g.alerts.length
+  const many = g.manifests.length > 1
   return {
-    title: `Update vulnerable ${g.package} (${g.ecosystem}) in \`${g.manifest}\``,
+    title: `Update vulnerable ${g.package} (${g.ecosystem})`,
     body: [
-      `Dependabot reports ${n === 1 ? 'a known vulnerability' : `${n} known vulnerabilities`} in the ${g.ecosystem} package \`${g.package}\`, as required by \`${g.manifest}\`.`,
+      `Dependabot reports ${n === 1 ? 'a known vulnerability' : `${n} known vulnerabilities`} in the ${g.ecosystem} package \`${g.package}\`, as required by ${listed(g.manifests.map((m) => `\`${m}\``))}.`,
       '',
-      ...g.alerts.map(alertLine),
+      ...g.alerts.map((a) => alertLine(a, many)),
       '',
       'Update the package to a version that none of these affect, with the smallest change that does it, and keep the lockfile in step. If no such version exists, or the update breaks the build, stop and say so.',
     ].join('\n'),
