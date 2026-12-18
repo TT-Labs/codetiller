@@ -1,0 +1,477 @@
+import { readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import {
+  describeSizeLimits,
+  type Factory,
+  HARNESSES,
+  manifestLimitsLine,
+  type Store,
+  UserError,
+} from '@codetiller/core'
+import type { Command } from 'commander'
+
+import { withFactory } from '../env.js'
+
+/** `tiller task`: factory tasks, the agent runs a human queues on them. */
+export function registerTask(program: Command) {
+  const task = program.command('task').description('factory tasks: human-queued agent runs')
+  registerTaskBasics(task)
+  registerTaskChecks(task)
+  registerTaskAttempts(task)
+  registerTaskFactoryCommands(task)
+}
+
+/** create, list, show, diff, enqueue, experiment, model */
+function registerTaskBasics(task: Command) {
+  task
+    .command('create')
+    .description('new task (IMPORTED); nothing runs until you enqueue it')
+    .requiredOption('--repo <owner/name>')
+    .requiredOption('--title <title>')
+    .option('--body <text>', '', '')
+    .option('--body-file <file>')
+    .option(
+      '--dataset <name>',
+      "a sandbox profile of this checkout (datasets/<name>/profile.yaml); default: the repository's own .factory/factory.yaml, or what `tiller repo add` proposed",
+      '',
+    )
+    .option('--config <name>', 'configs/<name>.yaml', 'default')
+    .option('--ref <ref>', 'branch to start from (default: remote default branch)')
+    .option(
+      '--model <id>',
+      "run on this model instead of the default (one of factory.models for the config's harness)",
+    )
+    .option('--enqueue', 'queue the first run right away')
+    .action(taskCreate)
+  task.command('list').action(taskList)
+  task
+    .command('show <id>')
+    .description('timeline: human messages, agent questions/summaries, runs')
+    .action(taskShow)
+  task
+    .command('diff <id>')
+    .description('the patch of the task branch against its base (git apply)')
+    .action(taskDiff)
+  task
+    .command('enqueue <id> [message...]')
+    .description('queue a run; the message (answer / feedback) goes to the agent')
+    .option('--no-preflight', 'start the first run without the read-only assessment')
+    .option('--model <id>', 'run on this model from now on (`default` = back to the default)')
+    .option('--out-of-order', 'a part of a split: start without waiting for the part before it')
+    .action(taskEnqueue)
+  task
+    .command('experiment <ids...>')
+    .description(
+      'mark tasks as experiments (run to try the factory itself): left out of the metrics; --off unmarks',
+    )
+    .option('--off', 'count them in the metrics again')
+    .action(taskExperiment)
+  task
+    .command('model [id] [model]')
+    .description(
+      "the model tasks run on, per harness. No arguments: the defaults and the models on offer. `<model>`: set the default of the harness that offers it (`none` = each config decides). `<task> <model>`: for one task, one of its config's harness (`default` = no own choice)",
+    )
+    .option(
+      '--harness <name>',
+      `whose default to set: ${HARNESSES.join(', ')}; default: the harness that offers the model (claude-code for none)`,
+    )
+    .action(taskModel)
+}
+
+/** review, ci, verify, update */
+function registerTaskChecks(task: Command) {
+  task
+    .command('review <id>')
+    .description(
+      "second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo) and reports what tests cannot say; nothing is recorded on the task",
+    )
+    .option('--base <commit>', "read the change from this commit (default: the task's base)")
+    .option('--head <commit>', 'up to this commit (default: the head of the task branch)')
+    .option('--json', 'print the report as JSON')
+    .option(
+      '--task-only',
+      'give the reader the task text without the human messages that came later',
+    )
+    .action(taskReview)
+  task
+    .command('ci <id>')
+    .description(
+      "what the repository's CI says about the task's pull request; --fix sends the failing checks and the end of their logs to the agent",
+    )
+    .option('--fix', 'queue a run with the failing checks as its message')
+    .action(taskCi)
+  task
+    .command('verify <id>')
+    .description(
+      'verify the task branch again without an agent run (push when it passes); --accept-removed: tests the change removed stop failing it',
+    )
+    .option('--accept-removed', 'the tests the last verification found removed may go')
+    .option(
+      '--accept-checks',
+      'the changed files that decide the checks (test config, scripts) are fine: no second run with the old ones',
+    )
+    .action(taskVerify)
+  task
+    .command('update <id>')
+    .description(
+      'bring the default branch into the task: clean merge → verify and push; conflicts → queued for the agent',
+    )
+    .action(taskUpdate)
+}
+
+/** split, attempts, pick */
+function registerTaskAttempts(task: Command) {
+  task
+    .command('split <id>')
+    .description(
+      'approve the split the preflight proposed: its parts become tasks, the original is cancelled',
+    )
+    .action(taskSplit)
+  task
+    .command('attempts <id>')
+    .description(
+      'try a task that has not run more than once, side by side: each attempt is a task with its own branch and pull request; a human picks one (`task pick`). Needs factory.attempts.max above 1',
+    )
+    .option(
+      '--models <list>',
+      'one attempt per model, comma-separated; the task itself takes the first',
+    )
+    .option('--count <n>', "that many attempts on the task's model", (v) => Number(v))
+    .action(taskAttempts)
+  task
+    .command('pick <id>')
+    .description(
+      'this attempt is the one: the other attempts of its group are cancelled and their pull requests closed',
+    )
+    .action(taskPick)
+}
+
+/** import, manifest, metrics, sync, run, complete, cancel: over all tasks or the factory's runs */
+function registerTaskFactoryCommands(task: Command) {
+  task
+    .command('import')
+    .description(
+      'import labelled issues and Dependabot alerts (security.sources) now (IMPORTED, not queued)',
+    )
+    .action(taskImport)
+  task
+    .command('manifest <runId>')
+    .description(
+      'what a run was made of (repo commit, skills, model, image, prompt); --check: can it still be rebuilt',
+    )
+    .option('--check', 'verify every input is still there and unchanged; exit 1 on drift')
+    .action(taskManifest)
+  task
+    .command('metrics')
+    .description('delivery, first pass, human interventions and cost over all tasks')
+    .action(taskMetrics)
+  task
+    .command('sync')
+    .description(
+      'PR feedback now: queue tasks with a new `/tiller …` PR comment, close merged / closed ones',
+    )
+    .action(taskSync)
+  task
+    .command('run')
+    .description('execute queued runs in the foreground until the queue is empty')
+    .action(taskRun)
+  for (const [name, fn] of [
+    ['complete', (f: Factory, id: string) => f.complete(id)],
+    ['cancel', (f: Factory, id: string) => f.cancel(id)],
+  ] as const) {
+    task.command(`${name} <id>`).action((id: string) => {
+      return withFactory((factory) => console.log(fn(factory, id).state))
+    })
+  }
+}
+
+async function taskCreate(opts: {
+  repo: string
+  title: string
+  body: string
+  bodyFile?: string
+  dataset: string
+  config: string
+  ref?: string
+  model?: string
+  enqueue?: boolean
+}) {
+  await withFactory(async (factory) => {
+    const body = opts.bodyFile ? await readFile(resolve(opts.bodyFile), 'utf8') : opts.body
+    let item = await factory.create({ ...opts, body })
+    if (opts.enqueue) item = await factory.enqueue(item.id)
+    console.log(
+      `${item.id}  ${item.state}  ${item.repo}@${item.base_commit.slice(0, 8)}  ${item.branch}`,
+    )
+  })
+}
+
+function taskList() {
+  return withFactory(async (factory) => {
+    const totals = factory.items.totals()
+    const experiments = factory.items.experiments()
+    for (const i of factory.items.list()) {
+      const t = totals.get(i.id)
+      const mark = experiments.has(i.id) ? '[experiment] ' : ''
+      console.log(
+        `${i.id.padEnd(6)} ${i.state.padEnd(18)} ${String(t?.runs ?? 0).padStart(2)} runs  $${(t?.cost_usd ?? 0).toFixed(2).padStart(6)}  ${mark}${i.title}`,
+      )
+    }
+  })
+}
+
+function taskShow(id: string) {
+  return withFactory(async (factory, store) => {
+    const item = factory.items.get(id)
+    if (!item) throw new Error(`no task ${id}`)
+    console.log(
+      `${item.id} ${item.state} · ${item.repo} · ${item.branch} · ${item.config}\n${item.title}\n`,
+    )
+    const preflight = factory.items.preflight(id)
+    if (preflight?.limits)
+      console.log(
+        `preflight  ${preflight.verdict}  limits: ${describeSizeLimits(preflight.limits)}`,
+      )
+    await printRuns(factory, store, id)
+    if (preflight?.limits || factory.items.runs(id).length) console.log('')
+    for (const e of factory.items.events(id)) {
+      const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}`
+      console.log(e.text ? `${head}\n${e.text.replace(/^/gm, '    ')}` : head)
+    }
+  })
+}
+
+/** The runs of a task in `task show`. */
+async function printRuns(factory: Factory, store: Store, id: string) {
+  for (const r of factory.items.runs(id)) {
+    const cost = r.cost_usd === null ? '?' : `$${r.cost_usd.toFixed(2)}`
+    const model = store.getConfig(r.config_id)?.model ?? '?'
+    console.log(
+      `run ${r.seq}  ${model}  ${r.agent_exit ?? 'running'}  ${cost}  ${r.turns ?? '?'} turns`,
+    )
+    // the limits it ran with and where each came from; older runs have no manifest
+    const limits = await manifestLimitsLine(join(store.artifactsDir, r.id))
+    if (limits) console.log(`       ${limits}`)
+  }
+}
+
+function taskDiff(id: string) {
+  return withFactory(async (factory) => {
+    process.stdout.write(await factory.diff(id))
+  })
+}
+
+function taskEnqueue(
+  id: string,
+  message: string[],
+  opts: { preflight: boolean; model?: string; outOfOrder?: boolean },
+) {
+  return withFactory(async (factory) => {
+    const model = opts.model === 'default' ? null : opts.model
+    const item = await factory.enqueue(id, message.join(' '), {
+      skipPreflight: !opts.preflight,
+      model,
+      outOfOrder: opts.outOfOrder,
+    })
+    const waits = factory.waitsFor(id)
+    console.log(waits ? `${item.state}: starts when ${waits.id} is merged` : item.state)
+  })
+}
+
+function taskExperiment(ids: string[], opts: { off?: boolean }) {
+  return withFactory(async (factory) => {
+    for (const id of ids) factory.setExperiment(id, !opts.off)
+    console.log(
+      `${ids.length} task(s) ${opts.off ? 'count in the metrics again' : 'marked as experiments'}`,
+    )
+  })
+}
+
+async function taskModel(
+  first: string | undefined,
+  second: string | undefined,
+  opts: { harness?: string },
+) {
+  await withFactory(async (factory) => {
+    if (first && second) {
+      await factory.setModel(first, second === 'default' ? null : second)
+      const m = await factory.modelOf(first)
+      console.log(`${first}: next run on ${m.model} (${m.source}, ${m.harness})`)
+      return
+    }
+    const harness = HARNESSES.find((h) => h === opts.harness)
+    if (opts.harness !== undefined && !harness)
+      throw new UserError(`--harness must be one of ${HARNESSES.join(', ')}`)
+    if (first) factory.setDefaultModel(first === 'none' ? null : first, harness)
+    printModelSettings(factory)
+  })
+}
+
+/** The default model and the models on offer, per harness. */
+function printModelSettings(factory: Factory) {
+  const s = factory.modelSettings()
+  for (const h of HARNESSES) {
+    const note = h === 'codex' ? ' (not runnable yet)' : ''
+    console.log(`${h}${note}`)
+    console.log(`  default model: ${s.default_model[h] ?? "none (each task's config decides)"}`)
+    console.log(`  on offer (tiller.yaml factory.models.${h}): ${s.models[h].join(', ') || 'none'}`)
+  }
+}
+
+async function taskReview(
+  id: string,
+  opts: { base?: string; head?: string; json?: boolean; taskOnly?: boolean },
+) {
+  await withFactory(async (factory) => {
+    const item = factory.items.get(id)
+    if (!item) throw new Error(`no task ${id}`)
+    const head = opts.head ?? (await factory.head(id))
+    const r = await factory.readChange(item, opts.base ?? item.base_commit, head, {
+      messages: !opts.taskOnly,
+    })
+    const cost = r.stored.cost_usd === null ? '?' : `$${r.stored.cost_usd.toFixed(3)}`
+    if (opts.json) console.log(JSON.stringify({ ...r.stored, text: r.text }, null, 2))
+    else
+      console.log(
+        `${r.text}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
+      )
+  })
+}
+
+async function taskCi(id: string, opts: { fix?: boolean }) {
+  await withFactory(async (factory) => {
+    await factory.syncPrs()
+    const ci = factory.items.pulls.ci(id)
+    if (!ci) return console.log('no CI seen for this task (no pull request, or no token)')
+    const failing = ci.failing.map((c) => c.name).join(', ')
+    console.log(
+      `CI ${ci.state} at ${ci.head.slice(0, 7)} (${ci.total} checks${failing ? `; failing: ${failing}` : ''}; sent to the agent ${ci.attempts}×)`,
+    )
+    if (opts.fix) {
+      await factory.fixCi(id, 'human')
+      console.log('queued for the agent; run the worker')
+    }
+  })
+}
+
+async function taskVerify(id: string, opts: { acceptRemoved?: boolean; acceptChecks?: boolean }) {
+  await withFactory(async (factory) => {
+    const { accepted, done } = await factory.verifyAgain(id, opts)
+    if (accepted.length) console.log(`accepted: ${accepted.join(', ').slice(0, 400)}`)
+    await done
+    console.log(factory.items.get(id)?.state)
+  })
+}
+
+async function taskUpdate(id: string) {
+  await withFactory(async (factory) => {
+    const { result, done } = await factory.update(id)
+    await done
+    const state = factory.items.get(id)?.state
+    console.log(
+      result === 'current'
+        ? 'already on the current default branch'
+        : result === 'merged'
+          ? `merged without conflicts → ${state}`
+          : `conflicts: queued for the agent (${state}); run the worker`,
+    )
+  })
+}
+
+function taskSplit(id: string) {
+  return withFactory(async (factory) => {
+    for (const t of await factory.split(id)) console.log(`${t.id}  ${t.state}  ${t.title}`)
+  })
+}
+
+function taskAttempts(id: string, opts: { models?: string; count?: number }) {
+  return withFactory(async (factory) => {
+    const models = opts.models
+      ?.split(',')
+      .map((m) => m.trim())
+      .filter(Boolean)
+    const group = await factory.attempts(id, { models, count: opts.count })
+    for (const t of group)
+      console.log(`${t.id}  ${t.branch}  ${factory.items.model(t.id) ?? 'default model'}`)
+    console.log(`${group.length} attempts; queue them with \`tiller task enqueue <id>\``)
+  })
+}
+
+function taskPick(id: string) {
+  return withFactory(async (factory) => {
+    const t = await factory.pick(id)
+    console.log(`${t.id} picked (${t.state}); the other attempts are cancelled`)
+  })
+}
+
+async function taskImport() {
+  await withFactory(async (factory) => {
+    const { created, closed, errors } = await factory.importIssues()
+    if (errors.length) process.exitCode = 1
+    for (const i of created) console.log(`${i.id}  ${i.repo}  ${i.title}  ${i.external_url}`)
+    for (const id of closed) console.log(`${id}  cancelled: its alerts are fixed or dismissed`)
+    console.log(`${created.length} imported${closed.length ? `, ${closed.length} cancelled` : ''}`)
+  })
+}
+
+async function taskManifest(runId: string, opts: { check?: boolean }) {
+  await withFactory(async (factory) => {
+    const { manifest, checks } = await factory.checkRun(runId)
+    if (!opts.check) return console.log(JSON.stringify(manifest, null, 2))
+    for (const c of checks)
+      console.log(`${c.ok ? 'ok   ' : 'DRIFT'}  ${c.what.padEnd(28)}${c.detail}`)
+    const drift = checks.filter((c) => !c.ok).length
+    console.log(
+      drift
+        ? `\n${drift} input(s) differ: a rerun would not be the same run`
+        : '\nall inputs can be rebuilt unchanged',
+    )
+    if (drift) process.exitCode = 1
+  })
+}
+
+type Metrics = ReturnType<Factory['metrics']>
+
+const pct = (x: number | null) => (x === null ? '—' : `${(x * 100).toFixed(0)}%`)
+const usd = (x: number | null) => (x === null ? '—' : `$${x.toFixed(2)}`)
+const num = (x: number | null) => (x === null ? '—' : x.toFixed(2))
+
+/** One row of the `task metrics` table. */
+function metricsRow(key: string, g: Metrics['total']) {
+  return `${key.padEnd(28)}${String(g.tasks).padEnd(7)}${String(g.delivered).padEnd(11)}${pct(g.firstPassRate).padEnd(12)}${num(g.interventionsPerTask).padEnd(15)}${usd(g.costPerDelivered).padEnd(16)}${usd(g.cost_usd)}`
+}
+
+function taskMetrics() {
+  return withFactory(async (factory) => {
+    const m = factory.metrics()
+    if (m.experiments) console.log(`(${m.experiments} tasks marked as experiments are left out)\n`)
+    for (const f of m.funnel) console.log(`${f.stage.padEnd(28)}${f.tasks}`)
+    console.log(
+      `\n${''.padEnd(28)}${'tasks'.padEnd(7)}${'delivered'.padEnd(11)}${'first pass'.padEnd(12)}${'interv./task'.padEnd(15)}${'cost/delivered'.padEnd(16)}cost`,
+    )
+    console.log(metricsRow('all', m.total))
+    for (const g of m.byRepo) console.log(metricsRow(g.key, g))
+    for (const g of m.byConfig) console.log(metricsRow(`config ${g.key}`, g))
+    for (const g of m.byModel) console.log(metricsRow(`model ${g.key}`, g))
+    console.log(`\nreview        ${JSON.stringify(m.review)}`)
+    console.log(`preflight     ${JSON.stringify(m.preflight)}`)
+    console.log(`verification  ${JSON.stringify(m.verification)}`)
+  })
+}
+
+async function taskSync() {
+  await withFactory(async (factory) => {
+    const { queued, closed, errors } = await factory.syncPrs()
+    if (errors.length) process.exitCode = 1
+    for (const e of errors) console.error(e)
+    console.log(`${queued.length} queued${queued.length ? ` (${queued.join(', ')})` : ''}`)
+    console.log(`${closed.length} closed${closed.length ? ` (${closed.join(', ')})` : ''}`)
+  })
+}
+
+async function taskRun() {
+  await withFactory(async (factory) => {
+    if (!factory.canRun) throw new Error('ANTHROPIC_API_KEY not set (.env)')
+    await factory.drain()
+  })
+}

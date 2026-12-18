@@ -1,0 +1,602 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`pins the help of every command 1`] = `
+"$ tiller --help
+Usage: tiller [options] [command]
+
+codetiller — coding agent factory
+
+Options:
+  -V, --version                          output the version number
+  -h, --help                             display help for command
+
+Commands:
+  dataset                                benchmark datasets
+  skill
+  config
+  run [options]                          one task, one config: agent in sandbox → verify → store
+  benchmark [options]                    dataset × config × repeats, parallel, hard budget cap
+  compare [options] <a> <b>              paired per-task comparison of two benchmarks (name = latest
+                                         with that name, or id)
+  gate [options] <baseline> <candidate>  eval gate for a skill / config change: evidence for the PR
+                                         as markdown; exit 2 when the rule says KEEP
+  noise [options]                        rerun noise of a dataset from stored benchmarks: what delta
+                                         a comparison can detect
+  improve [options]                      failed train runs → labelled clusters → proposed learned
+                                         skill (human/agent review before use)
+  ui [options]                           local factory UI: tasks, inbox, run conversations, evals
+                                         (http://127.0.0.1:<port>)
+  tools                                  commands agents tried that the sandbox images lack (scans
+                                         run transcripts)
+  gateway <action>                       model gateway and registry proxy containers: \`stop\` removes
+                                         them (the next run starts fresh ones)
+  doctor                                 check this installation: docker, the sandbox image,
+                                         workspaces shared with the docker daemon, free disk
+                                         (working dir and docker's), credentials, repositories; exit
+                                         1 when a check fails
+  setup [options]                        prepare a docker host for tiller: pull the sandbox base
+                                         image when it is missing (build it, from a checkout), then
+                                         \`tiller doctor\`
+  audit [options]                        Probe the trust boundary inside the containers the factory
+                                         starts (no model call); exit 1 on a failed probe
+  daemon                                 tillerd without the UI: import labelled issues, execute
+                                         runs humans queued
+  repo                                   repositories the factory works on: onboarding, their
+                                         sandbox profile, the baseline check
+  task                                   factory tasks: human-queued agent runs
+  help [command]                         display help for command
+
+$ tiller dataset --help
+Usage: tiller dataset [options] [command]
+
+benchmark datasets
+
+Options:
+  -h, --help                display help for command
+
+Commands:
+  mine [options] <dir>      propose task drafts from merged PRs that close an issue and change tests
+  infer [options] <dir>     drafts → tasks: run hidden tests at base/fix, derive fail_to_pass, keep
+                            valid ones
+  validate [options] <dir>  oracle check per task: hidden tests fail at base, pass at fix
+  split [options] <dir>     seeded train/holdout split → <dir>/split.yaml
+  audit <dir>               curation evidence per task from stored runs (no agent runs): what each
+                            task can tell
+  help [command]            display help for command
+
+$ tiller dataset mine --help
+Usage: tiller dataset mine [options] <dir>
+
+propose task drafts from merged PRs that close an issue and change tests
+
+Options:
+  --repo <repo>
+  --since <date>  merged on/after (default: "2026-07-01")
+  --limit <n>     max PRs to scan (default: "300")
+  -h, --help      display help for command
+
+$ tiller dataset infer --help
+Usage: tiller dataset infer [options] <dir>
+
+drafts → tasks: run hidden tests at base/fix, derive fail_to_pass, keep valid ones
+
+Options:
+  --repeats <n>  determinism repeats (default: "2")
+  --only <id>
+  -h, --help     display help for command
+
+$ tiller dataset validate --help
+Usage: tiller dataset validate [options] <dir>
+
+oracle check per task: hidden tests fail at base, pass at fix
+
+Options:
+  --task <id>    only this task
+  --repeats <n>  determinism repeats (default: "2")
+  -h, --help     display help for command
+
+$ tiller dataset split --help
+Usage: tiller dataset split [options] <dir>
+
+seeded train/holdout split → <dir>/split.yaml
+
+Options:
+  --holdout <ratio>  (default: "0.4")
+  --seed <n>         (default: "1")
+  -h, --help         display help for command
+
+$ tiller dataset audit --help
+Usage: tiller dataset audit [options] <dir>
+
+curation evidence per task from stored runs (no agent runs): what each task can tell
+
+Options:
+  -h, --help  display help for command
+
+$ tiller skill --help
+Usage: tiller skill [options] [command]
+
+Options:
+  -h, --help          display help for command
+
+Commands:
+  generate [options]  agent writes a one-off onboarding skill from the repo at <commit>
+  help [command]      display help for command
+
+$ tiller skill generate --help
+Usage: tiller skill generate [options]
+
+agent writes a one-off onboarding skill from the repo at <commit>
+
+Options:
+  --dataset <name>
+  --at <commit>     older than every base_commit in the dataset
+  --name <name>     skill name, e.g. hono-onboarding
+  --config <name>   harness/model used to generate (default: "default")
+  --prompt <file>   (default: "prompts/onboarding.md")
+  -h, --help        display help for command
+
+$ tiller config --help
+Usage: tiller config [options] [command]
+
+Options:
+  -h, --help      display help for command
+
+Commands:
+  add <file>      resolve config, print content hash
+  help [command]  display help for command
+
+$ tiller config add --help
+Usage: tiller config add [options] <file>
+
+resolve config, print content hash
+
+Options:
+  -h, --help  display help for command
+
+$ tiller run --help
+Usage: tiller run [options]
+
+one task, one config: agent in sandbox → verify → store
+
+Options:
+  --task <id>
+  --config <name>
+  --dataset <name>  dataset dir under datasets/
+  --keep-workspace
+  -h, --help        display help for command
+
+$ tiller benchmark --help
+Usage: tiller benchmark [options]
+
+dataset × config × repeats, parallel, hard budget cap
+
+Options:
+  --dataset <name>
+  --config <name>
+  --split <split>    train | holdout | all (needs datasets/<ds>/split.yaml) (default: "all")
+  --repeats <n>      (default: "1")
+  --concurrency <n>  parallel runs (each 2 CPU / 4 GB) (default: "3")
+  --budget <usd>     stop starting runs once spent (default: "10")
+  --name <name>
+  --only <ids>       comma-separated task ids
+  -h, --help         display help for command
+
+$ tiller compare --help
+Usage: tiller compare [options] <a> <b>
+
+paired per-task comparison of two benchmarks (name = latest with that name, or id)
+
+Options:
+  --split <split>  train | holdout | all (default: "all")
+  -h, --help       display help for command
+
+$ tiller gate --help
+Usage: tiller gate [options] <baseline> <candidate>
+
+eval gate for a skill / config change: evidence for the PR as markdown; exit 2 when the rule says
+KEEP
+
+Options:
+  --split <split>          train | holdout | all (default: "all")
+  --out <file>             write the evidence here instead of stdout
+  --reference <benchmark>  the config from before any promotion: the candidate must not be below it
+                           by more than rerun noise either
+  -h, --help               display help for command
+
+$ tiller noise --help
+Usage: tiller noise [options]
+
+rerun noise of a dataset from stored benchmarks: what delta a comparison can detect
+
+Options:
+  --dataset <name>
+  --metric <name>   success, or a per-run metric of \`tiller compare\` (default: "success")
+  --delta <x>       effect to plan for, in metric units (0.05 = 5 pp) (default: "0.05")
+  -h, --help        display help for command
+
+$ tiller improve --help
+Usage: tiller improve [options]
+
+failed train runs → labelled clusters → proposed learned skill (human/agent review before use)
+
+Options:
+  --benchmark <name>
+  --dataset <name>
+  --skill <name>      learned skill to write, e.g. hono-learned
+  --split <split>     learn only from this split (default: "train")
+  --max-words <n>     (default: "500")
+  -h, --help          display help for command
+
+$ tiller ui --help
+Usage: tiller ui [options]
+
+local factory UI: tasks, inbox, run conversations, evals (http://127.0.0.1:<port>)
+
+Options:
+  --port <port>     (default: "4317")
+  --host <address>  address to listen on; 0.0.0.0 in a container whose port the host publishes
+                    (default: "127.0.0.1")
+  --url <url>       address people open the UI at, when it is not this machine (a reverse proxy, a
+                    server name)
+  --api-only        serve the API only (web dev: pnpm --filter @codetiller/web dev)
+  -h, --help        display help for command
+
+$ tiller tools --help
+Usage: tiller tools [options]
+
+commands agents tried that the sandbox images lack (scans run transcripts)
+
+Options:
+  -h, --help  display help for command
+
+$ tiller gateway --help
+Usage: tiller gateway [options] <action>
+
+model gateway and registry proxy containers: \`stop\` removes them (the next run starts fresh ones)
+
+Options:
+  -h, --help  display help for command
+
+$ tiller doctor --help
+Usage: tiller doctor [options]
+
+check this installation: docker, the sandbox image, workspaces shared with the docker daemon, free
+disk (working dir and docker's), credentials, repositories; exit 1 when a check fails
+
+Options:
+  -h, --help  display help for command
+
+$ tiller setup --help
+Usage: tiller setup [options]
+
+prepare a docker host for tiller: pull the sandbox base image when it is missing (build it, from a
+checkout), then \`tiller doctor\`
+
+Options:
+  --rebuild   build the image from images/base, even when there is one
+  -h, --help  display help for command
+
+$ tiller audit --help
+Usage: tiller audit [options]
+
+Probe the trust boundary inside the containers the factory starts (no model call); exit 1 on a
+failed probe
+
+Options:
+  --image <image>   image that is probed (default: "codetiller/base:dev")
+  --profile <name>  probe the image of this sandbox profile (datasets/<name>) instead
+  --config <name>   (default: "default")
+  --port <port>     where the factory UI/API listens (default: "4317")
+  -h, --help        display help for command
+
+$ tiller daemon --help
+Usage: tiller daemon [options]
+
+tillerd without the UI: import labelled issues, execute runs humans queued
+
+Options:
+  -h, --help  display help for command
+
+$ tiller repo --help
+Usage: tiller repo [options] [command]
+
+repositories the factory works on: onboarding, their sandbox profile, the baseline check
+
+Options:
+  -h, --help                  display help for command
+
+Commands:
+  add [options] <owner/name>  onboard a repository: take its .factory/factory.yaml or propose a
+                              sandbox profile from what is in it, install its dependencies and run
+                              its tests once; exit 2 when the profile does not run
+  list                        repositories the factory knows (onboarded or a tiller.yaml project):
+                              their sandbox profile, the last baseline check and what security work
+                              is switched on (tiller.yaml factory.repos)
+  remove <owner/name>         forget an onboarded repository (its tasks stay)
+  help [command]              display help for command
+
+$ tiller repo add --help
+Usage: tiller repo add [options] <owner/name>
+
+onboard a repository: take its .factory/factory.yaml or propose a sandbox profile from what is in
+it, install its dependencies and run its tests once; exit 2 when the profile does not run
+
+Options:
+  --config <name>  agent config of its tasks (configs/<name>.yaml) (default: "default")
+  --label <label>  issues with this label are imported (\`none\`: no intake) (default: "tiller")
+  --no-check       do not install and run the tests
+  -h, --help       display help for command
+
+$ tiller repo list --help
+Usage: tiller repo list [options]
+
+repositories the factory knows (onboarded or a tiller.yaml project): their sandbox profile, the last
+baseline check and what security work is switched on (tiller.yaml factory.repos)
+
+Options:
+  -h, --help  display help for command
+
+$ tiller repo remove --help
+Usage: tiller repo remove [options] <owner/name>
+
+forget an onboarded repository (its tasks stay)
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task --help
+Usage: tiller task [options] [command]
+
+factory tasks: human-queued agent runs
+
+Options:
+  -h, --help                           display help for command
+
+Commands:
+  create [options]                     new task (IMPORTED); nothing runs until you enqueue it
+  list
+  show <id>                            timeline: human messages, agent questions/summaries, runs
+  diff <id>                            the patch of the task branch against its base (git apply)
+  enqueue [options] <id> [message...]  queue a run; the message (answer / feedback) goes to the
+                                       agent
+  experiment [options] <ids...>        mark tasks as experiments (run to try the factory itself):
+                                       left out of the metrics; --off unmarks
+  model [options] [id] [model]         the model tasks run on, per harness. No arguments: the
+                                       defaults and the models on offer. \`<model>\`: set the default
+                                       of the harness that offers it (\`none\` = each config decides).
+                                       \`<task> <model>\`: for one task, one of its config's harness
+                                       (\`default\` = no own choice)
+  review [options] <id>                second reader on its own: a read-only agent reads the task's
+                                       change (or --base..--head of its repo) and reports what tests
+                                       cannot say; nothing is recorded on the task
+  ci [options] <id>                    what the repository's CI says about the task's pull request;
+                                       --fix sends the failing checks and the end of their logs to
+                                       the agent
+  verify [options] <id>                verify the task branch again without an agent run (push when
+                                       it passes); --accept-removed: tests the change removed stop
+                                       failing it
+  update <id>                          bring the default branch into the task: clean merge → verify
+                                       and push; conflicts → queued for the agent
+  split <id>                           approve the split the preflight proposed: its parts become
+                                       tasks, the original is cancelled
+  attempts [options] <id>              try a task that has not run more than once, side by side:
+                                       each attempt is a task with its own branch and pull request;
+                                       a human picks one (\`task pick\`). Needs factory.attempts.max
+                                       above 1
+  pick <id>                            this attempt is the one: the other attempts of its group are
+                                       cancelled and their pull requests closed
+  import                               import labelled issues and Dependabot alerts
+                                       (security.sources) now (IMPORTED, not queued)
+  manifest [options] <runId>           what a run was made of (repo commit, skills, model, image,
+                                       prompt); --check: can it still be rebuilt
+  metrics                              delivery, first pass, human interventions and cost over all
+                                       tasks
+  sync                                 PR feedback now: queue tasks with a new \`/tiller …\` PR
+                                       comment, close merged / closed ones
+  run                                  execute queued runs in the foreground until the queue is
+                                       empty
+  complete <id>
+  cancel <id>
+  help [command]                       display help for command
+
+$ tiller task create --help
+Usage: tiller task create [options]
+
+new task (IMPORTED); nothing runs until you enqueue it
+
+Options:
+  --repo <owner/name>
+  --title <title>
+  --body <text>        (default: "")
+  --body-file <file>
+  --dataset <name>     a sandbox profile of this checkout (datasets/<name>/profile.yaml); default:
+                       the repository's own .factory/factory.yaml, or what \`tiller repo add\`
+                       proposed (default: "")
+  --config <name>      configs/<name>.yaml (default: "default")
+  --ref <ref>          branch to start from (default: remote default branch)
+  --model <id>         run on this model instead of the default (one of factory.models for the
+                       config's harness)
+  --enqueue            queue the first run right away
+  -h, --help           display help for command
+
+$ tiller task list --help
+Usage: tiller task list [options]
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task show --help
+Usage: tiller task show [options] <id>
+
+timeline: human messages, agent questions/summaries, runs
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task diff --help
+Usage: tiller task diff [options] <id>
+
+the patch of the task branch against its base (git apply)
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task enqueue --help
+Usage: tiller task enqueue [options] <id> [message...]
+
+queue a run; the message (answer / feedback) goes to the agent
+
+Options:
+  --no-preflight  start the first run without the read-only assessment
+  --model <id>    run on this model from now on (\`default\` = back to the default)
+  --out-of-order  a part of a split: start without waiting for the part before it
+  -h, --help      display help for command
+
+$ tiller task experiment --help
+Usage: tiller task experiment [options] <ids...>
+
+mark tasks as experiments (run to try the factory itself): left out of the metrics; --off unmarks
+
+Options:
+  --off       count them in the metrics again
+  -h, --help  display help for command
+
+$ tiller task model --help
+Usage: tiller task model [options] [id] [model]
+
+the model tasks run on, per harness. No arguments: the defaults and the models on offer. \`<model>\`:
+set the default of the harness that offers it (\`none\` = each config decides). \`<task> <model>\`: for
+one task, one of its config's harness (\`default\` = no own choice)
+
+Options:
+  --harness <name>  whose default to set: claude-code, codex; default: the harness that offers the
+                    model (claude-code for none)
+  -h, --help        display help for command
+
+$ tiller task review --help
+Usage: tiller task review [options] <id>
+
+second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo)
+and reports what tests cannot say; nothing is recorded on the task
+
+Options:
+  --base <commit>  read the change from this commit (default: the task's base)
+  --head <commit>  up to this commit (default: the head of the task branch)
+  --json           print the report as JSON
+  --task-only      give the reader the task text without the human messages that came later
+  -h, --help       display help for command
+
+$ tiller task ci --help
+Usage: tiller task ci [options] <id>
+
+what the repository's CI says about the task's pull request; --fix sends the failing checks and the
+end of their logs to the agent
+
+Options:
+  --fix       queue a run with the failing checks as its message
+  -h, --help  display help for command
+
+$ tiller task verify --help
+Usage: tiller task verify [options] <id>
+
+verify the task branch again without an agent run (push when it passes); --accept-removed: tests the
+change removed stop failing it
+
+Options:
+  --accept-removed  the tests the last verification found removed may go
+  --accept-checks   the changed files that decide the checks (test config, scripts) are fine: no
+                    second run with the old ones
+  -h, --help        display help for command
+
+$ tiller task update --help
+Usage: tiller task update [options] <id>
+
+bring the default branch into the task: clean merge → verify and push; conflicts → queued for the
+agent
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task split --help
+Usage: tiller task split [options] <id>
+
+approve the split the preflight proposed: its parts become tasks, the original is cancelled
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task attempts --help
+Usage: tiller task attempts [options] <id>
+
+try a task that has not run more than once, side by side: each attempt is a task with its own branch
+and pull request; a human picks one (\`task pick\`). Needs factory.attempts.max above 1
+
+Options:
+  --models <list>  one attempt per model, comma-separated; the task itself takes the first
+  --count <n>      that many attempts on the task's model
+  -h, --help       display help for command
+
+$ tiller task pick --help
+Usage: tiller task pick [options] <id>
+
+this attempt is the one: the other attempts of its group are cancelled and their pull requests
+closed
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task import --help
+Usage: tiller task import [options]
+
+import labelled issues and Dependabot alerts (security.sources) now (IMPORTED, not queued)
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task manifest --help
+Usage: tiller task manifest [options] <runId>
+
+what a run was made of (repo commit, skills, model, image, prompt); --check: can it still be rebuilt
+
+Options:
+  --check     verify every input is still there and unchanged; exit 1 on drift
+  -h, --help  display help for command
+
+$ tiller task metrics --help
+Usage: tiller task metrics [options]
+
+delivery, first pass, human interventions and cost over all tasks
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task sync --help
+Usage: tiller task sync [options]
+
+PR feedback now: queue tasks with a new \`/tiller …\` PR comment, close merged / closed ones
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task run --help
+Usage: tiller task run [options]
+
+execute queued runs in the foreground until the queue is empty
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task complete --help
+Usage: tiller task complete [options] <id>
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task cancel --help
+Usage: tiller task cancel [options] <id>
+
+Options:
+  -h, --help  display help for command
+"
+`;
