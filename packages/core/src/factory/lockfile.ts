@@ -172,8 +172,17 @@ interface Step {
 
 const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s)
 
-/** The steps for the installs whose manifests `changed` touched; a string = why there can be none. */
-function plan(installs: Install[], changed: string[], log?: (m: string) => void): Step[] | string {
+/**
+ * The steps for the installs whose manifests `changed` touched; a string = why there can be none.
+ * `present`: is there anything at this path at the head? A manifest the change deleted or moved away is in
+ * `changed` too: no step runs in a directory it left behind.
+ */
+async function plan(
+  installs: Install[],
+  changed: string[],
+  present: (path: string) => Promise<boolean>,
+  log?: (m: string) => void,
+): Promise<Step[] | string> {
   const steps: Step[] = []
   for (const install of installs) {
     // a lockfile whose toolchain is not known (Cargo.lock) and no `lock`: none of these
@@ -187,12 +196,25 @@ function plan(installs: Install[], changed: string[], log?: (m: string) => void)
     const touched = changed.filter((p) => concerns(install, p))
     if (!touched.length) continue
     if (isGo(install.lockfile)) {
-      // each module whose go.mod changed is tidied, and gives back its go.mod and go.sum
-      const modules = [...new Set(touched.map(dirOf))].sort()
+      // each module whose go.mod changed is tidied, and gives back its go.mod and go.sum; a
+      // module the change removed (its go.mod gone at the head) has nothing left to tidy
+      const dirs = new Set<string>()
+      for (const p of touched)
+        if (await present(p)) dirs.add(dirOf(p))
+        else log?.(`lockfile: ${p} is gone at the head: its module is not tidied`)
+      if (!dirs.size) continue
+      const modules = [...dirs].sort()
       steps.push({
         command: install.lock ?? modules.map((d) => `(${cd(d)}${GO_TIDY})`).join(' && '),
         outputs: modules.flatMap((d) => [at(d, 'go.mod'), at(d, 'go.sum')]),
       })
+      continue
+    }
+    // the package manager runs next to the lockfile, from the manifest there: a deleted member's
+    // manifest still changes it (a workspace), but with that manifest gone there is none to run
+    const own = manifestOf(install.lockfile)
+    if (own && !(await present(at(dirOf(install.lockfile), own)))) {
+      log?.(`lockfile: ${install.lockfile} skipped: ${at(dirOf(install.lockfile), own)} is gone`)
       continue
     }
     const how: LockCommand = install.lock
@@ -244,7 +266,10 @@ async function lockIn(
   } catch (e) {
     return { status: 'fail', note: `lockfile step failed: ${(e as Error).message}` }
   }
-  const steps = plan(installs, changed, deps.log)
+  // a path through a link counts as there: it is not looked at, and its step is refused below
+  const present = async (p: string) =>
+    !(await linkFree(tree, p)) || (await lstat(join(tree, p)).catch(() => null)) !== null
+  const steps = await plan(installs, changed, present, deps.log)
   if (typeof steps === 'string')
     return { status: 'fail', note: `lockfile step not possible: ${steps}` }
   if (!steps.length) return { status: 'none' }

@@ -465,3 +465,65 @@ it('Go: a module directory with a space or a `;` is one quoted word, not shell',
   )
   expect(shown.trim().split('\n')).toEqual([join(ws, 'a;b'), join(ws, 'my mod')])
 })
+
+it('Go: a module the change deleted or moved is not tidied; the one it moved to is', async () => {
+  const profile = RepoProfileSchema.parse({
+    image: 'img',
+    toolchains: [{ lockfile: 'go.sum', setup: 'go mod download', test: 't' }],
+    parser: 'go-test-json',
+  })
+  const { ws, repo, base } = await task({
+    'go.mod': 'module a\n',
+    'go.sum': '',
+    'gone/go.mod': 'module a/gone\n',
+    'gone/go.sum': 'g\n',
+    'old/go.mod': 'module a/m\n',
+    'old/main.go': 'package m\n',
+  })
+  rmSync(join(ws, 'gone'), { recursive: true })
+  execFileSync('git', ['mv', 'old', 'new'], { cwd: ws })
+  const head = (await repo.commitAll('drop and move')) as string
+  const pm = packageManager((tree) => writeFileSync(join(tree, 'new', 'go.sum'), 'n\n'))
+  const logs: string[] = []
+  const r = await updateLockfiles({ ...pm, profile, repo, log: (m) => logs.push(m) }, base, head)
+  expect(pm.requests.map((q) => q.cmd)).toEqual([['sh', '-c', '(cd new && go mod tidy)']])
+  expect(r).toMatchObject({ status: 'ok', files: ['new/go.sum'] })
+  expect(existsSync(join(ws, 'gone'))).toBe(false)
+  expect(logs).toContain('lockfile: gone/go.mod is gone at the head: its module is not tidied')
+
+  // only a deleted module: nothing to do, no container
+  const {
+    ws: ws2,
+    repo: repo2,
+    base: base2,
+  } = await task({
+    'go.mod': 'module a\n',
+    'go.sum': '',
+    'gone/go.mod': 'module a/gone\n',
+  })
+  rmSync(join(ws2, 'gone'), { recursive: true })
+  const head2 = (await repo2.commitAll('drop')) as string
+  const none = packageManager(() => {})
+  expect(await updateLockfiles({ ...none, profile, repo: repo2 }, base2, head2)).toEqual({
+    status: 'none',
+  })
+  expect(none.requests).toEqual([])
+})
+
+it("JS: a deleted member's package.json still updates the lockfile; a deleted root one does not", async () => {
+  const member = await task({ 'packages/x/package.json': '{"name":"x"}\n' })
+  rmSync(join(member.ws, 'packages'), { recursive: true })
+  const head = (await member.repo.commitAll('drop x')) as string
+  const pm = packageManager((tree) => writeFileSync(join(tree, 'pnpm-lock.yaml'), 'no x\n'))
+  const r = await updateLockfiles({ ...pm, profile: PROFILE, repo: member.repo }, member.base, head)
+  expect(r).toMatchObject({ status: 'ok', files: ['pnpm-lock.yaml'] })
+
+  const root = await task()
+  rmSync(join(root.ws, 'package.json'))
+  const head2 = (await root.repo.commitAll('drop js')) as string
+  const none = packageManager(() => {})
+  expect(
+    await updateLockfiles({ ...none, profile: PROFILE, repo: root.repo }, root.base, head2),
+  ).toEqual({ status: 'none' })
+  expect(none.requests).toEqual([])
+})

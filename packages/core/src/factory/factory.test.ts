@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -2339,6 +2339,26 @@ it('a lockfile the factory cannot commit (ignored by the repository) is a lockfi
   expect(readFileSync(join(factory.workspaceDir(item.id), 'go.mod'), 'utf8')).toBe(
     'module a\nrequire x v1.1.0\n',
   )
+})
+
+it('a change that deletes a nested Go module goes on to verification: nothing tidies a gone directory', async () => {
+  const { items, item, requests } = await lockfileTask({
+    files: {
+      'go.mod': 'module a\n',
+      'go.sum': '',
+      'sub/go.mod': 'module a/sub\n',
+      'sub/go.sum': 's\n',
+      'sub/main.go': 'package sub\n',
+    },
+    profile:
+      'image: img\ntoolchains:\n  - { lockfile: go.sum, setup: go mod download, test: t }\nparser: go-test-json\n',
+    agent: (ws) => rmSync(join(ws, 'sub'), { recursive: true }),
+  })
+  expect(requests.some((r) => r.cmd.join(' ').includes('go mod tidy'))).toBe(false)
+  // verification ran on the change: its test container started
+  expect(requests.some((r) => r.cmd.join(' ') === 'sh -c t')).toBe(true)
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.text ?? '').not.toContain('lockfile step')
 })
 
 it("the lock command is the base commit's: one the agent writes into .factory/factory.yaml is ignored", async () => {
