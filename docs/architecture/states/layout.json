@@ -1,0 +1,518 @@
+{
+ "diagram_type": "lifecycle",
+ "contract": "archify-lifecycle-layout-v1",
+ "viewBox": [
+  1351,
+  530
+ ],
+ "nodes": [
+  {
+   "id": "imported",
+   "label": "IMPORTED",
+   "kind": "start",
+   "x": 56,
+   "y": 118,
+   "width": 147,
+   "height": 64
+  },
+  {
+   "id": "queued",
+   "label": "QUEUED",
+   "kind": "waiting",
+   "x": 283,
+   "y": 118,
+   "width": 140,
+   "height": 64
+  },
+  {
+   "id": "preflight",
+   "label": "PREFLIGHT",
+   "kind": "decision",
+   "x": 515,
+   "y": 118,
+   "width": 140,
+   "height": 64
+  },
+  {
+   "id": "running",
+   "label": "RUNNING",
+   "kind": "active",
+   "x": 727,
+   "y": 118,
+   "width": 140,
+   "height": 64
+  },
+  {
+   "id": "waiting",
+   "label": "WAITING_FOR_HUMAN",
+   "kind": "waiting",
+   "x": 620.1458333333334,
+   "y": 346,
+   "width": 188,
+   "height": 64
+  },
+  {
+   "id": "review",
+   "label": "REVIEW",
+   "kind": "waiting",
+   "x": 436.14583333333337,
+   "y": 346,
+   "width": 140,
+   "height": 64
+  },
+  {
+   "id": "pr_open",
+   "label": "PR_OPEN",
+   "kind": "waiting",
+   "x": 941,
+   "y": 118,
+   "width": 140,
+   "height": 64
+  },
+  {
+   "id": "completed",
+   "label": "COMPLETED",
+   "kind": "success",
+   "x": 1155,
+   "y": 118,
+   "width": 140,
+   "height": 64
+  },
+  {
+   "id": "failed",
+   "label": "FAILED",
+   "kind": "failure",
+   "x": 852.1458333333334,
+   "y": 346,
+   "width": 174,
+   "height": 64
+  },
+  {
+   "id": "cancelled",
+   "label": "CANCELLED",
+   "kind": "neutral",
+   "x": 250.14583333333337,
+   "y": 346,
+   "width": 142,
+   "height": 64
+  }
+ ],
+ "edges": [
+  {
+   "id": "t-enqueue",
+   "from": "imported",
+   "to": "queued",
+   "label": "enqueue",
+   "points": [
+    [
+     203,
+     150
+    ],
+    [
+     283,
+     150
+    ]
+   ]
+  },
+  {
+   "id": "t-pick",
+   "from": "queued",
+   "to": "preflight",
+   "label": "first run",
+   "points": [
+    [
+     423,
+     150
+    ],
+    [
+     515,
+     150
+    ]
+   ]
+  },
+  {
+   "id": "t-pass",
+   "from": "preflight",
+   "to": "running",
+   "label": "pass",
+   "points": [
+    [
+     655,
+     150
+    ],
+    [
+     727,
+     150
+    ]
+   ]
+  },
+  {
+   "id": "t-pushed",
+   "from": "running",
+   "to": "pr_open",
+   "label": "pushed",
+   "points": [
+    [
+     867,
+     150
+    ],
+    [
+     941,
+     150
+    ]
+   ]
+  },
+  {
+   "id": "t-merged",
+   "from": "pr_open",
+   "to": "completed",
+   "label": "merged",
+   "points": [
+    [
+     1081,
+     150
+    ],
+    [
+     1155,
+     150
+    ]
+   ]
+  },
+  {
+   "id": "t-direct",
+   "from": "queued",
+   "to": "running",
+   "label": "later run",
+   "points": [
+    [
+     379,
+     118
+    ],
+    [
+     379,
+     88
+    ],
+    [
+     784,
+     88
+    ],
+    [
+     784,
+     118
+    ]
+   ]
+  },
+  {
+   "id": "t-stop",
+   "from": "preflight",
+   "to": "waiting",
+   "label": "stop",
+   "points": [
+    [
+     585,
+     182
+    ],
+    [
+     585,
+     234
+    ],
+    [
+     714.1,
+     234
+    ],
+    [
+     714.1,
+     346
+    ]
+   ]
+  },
+  {
+   "id": "t-pfail",
+   "from": "preflight",
+   "to": "failed",
+   "label": "error",
+   "points": [
+    [
+     861,
+     192
+    ],
+    [
+     861,
+     216
+    ],
+    [
+     952.1,
+     216
+    ],
+    [
+     952.1,
+     346
+    ]
+   ]
+  },
+  {
+   "id": "t-question",
+   "from": "running",
+   "to": "waiting",
+   "label": "question",
+   "points": [
+    [
+     810,
+     182
+    ],
+    [
+     810,
+     234
+    ],
+    [
+     740.1,
+     234
+    ],
+    [
+     740.1,
+     346
+    ]
+   ]
+  },
+  {
+   "id": "t-notpushed",
+   "from": "running",
+   "to": "review",
+   "label": "not pushed",
+   "points": [
+    [
+     784,
+     182
+    ],
+    [
+     784,
+     216
+    ],
+    [
+     519.1,
+     216
+    ],
+    [
+     519.1,
+     346
+    ]
+   ]
+  },
+  {
+   "id": "t-error",
+   "from": "running",
+   "to": "failed",
+   "label": "error",
+   "points": [
+    [
+     861,
+     192
+    ],
+    [
+     861,
+     216
+    ],
+    [
+     952.1,
+     216
+    ],
+    [
+     952.1,
+     346
+    ]
+   ]
+  },
+  {
+   "id": "t-concerns",
+   "from": "running",
+   "to": "queued",
+   "label": "sent back",
+   "points": [
+    [
+     810,
+     118
+    ],
+    [
+     810,
+     64
+    ],
+    [
+     353,
+     64
+    ],
+    [
+     353,
+     118
+    ]
+   ]
+  },
+  {
+   "id": "t-answer",
+   "from": "waiting",
+   "to": "queued",
+   "label": "answer",
+   "points": [
+    [
+     688.1,
+     346
+    ],
+    [
+     688.1,
+     288
+    ],
+    [
+     353,
+     288
+    ],
+    [
+     353,
+     182
+    ]
+   ]
+  },
+  {
+   "id": "t-review-queue",
+   "from": "review",
+   "to": "queued",
+   "label": "enqueue",
+   "points": [
+    [
+     493.1,
+     346
+    ],
+    [
+     493.1,
+     216
+    ],
+    [
+     327,
+     216
+    ],
+    [
+     327,
+     182
+    ]
+   ]
+  },
+  {
+   "id": "t-retry",
+   "from": "failed",
+   "to": "queued",
+   "label": "retry",
+   "points": [
+    [
+     926.1,
+     346
+    ],
+    [
+     926.1,
+     270
+    ],
+    [
+     379,
+     270
+    ],
+    [
+     379,
+     182
+    ]
+   ]
+  },
+  {
+   "id": "t-tiller",
+   "from": "pr_open",
+   "to": "queued",
+   "label": "/tiller",
+   "points": [
+    [
+     1011,
+     118
+    ],
+    [
+     1011,
+     40
+    ],
+    [
+     327,
+     40
+    ],
+    [
+     327,
+     118
+    ]
+   ]
+  },
+  {
+   "id": "t-closed",
+   "from": "pr_open",
+   "to": "cancelled",
+   "label": "PR closed",
+   "points": [
+    [
+     1011,
+     182
+    ],
+    [
+     1011,
+     252
+    ],
+    [
+     334.1,
+     252
+    ],
+    [
+     334.1,
+     346
+    ]
+   ]
+  },
+  {
+   "id": "t-cancel",
+   "from": "waiting",
+   "to": "cancelled",
+   "label": "cancel",
+   "points": [
+    [
+     714.1,
+     410
+    ],
+    [
+     714.1,
+     444
+    ],
+    [
+     321.1,
+     444
+    ],
+    [
+     321.1,
+     410
+    ]
+   ]
+  },
+  {
+   "id": "t-alert",
+   "from": "imported",
+   "to": "cancelled",
+   "label": "alert fixed",
+   "points": [
+    [
+     129.5,
+     182
+    ],
+    [
+     129.5,
+     216
+    ],
+    [
+     308.1,
+     216
+    ],
+    [
+     308.1,
+     346
+    ]
+   ]
+  }
+ ]
+}
