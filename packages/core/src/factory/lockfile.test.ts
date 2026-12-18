@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -454,16 +455,18 @@ it('Go: a module directory with a space or a `;` is one quoted word, not shell',
     "(cd 'a;b' && go mod tidy) && (cd 'my mod' && go mod tidy)",
   ])
   expect(r).toMatchObject({ status: 'ok', files: ['a;b/go.sum', 'my mod/go.sum'] })
-  // what sh makes of it: two cds into the two directories, nothing else run
+  // what sh makes of it: two cds into the two directories, nothing else run.
+  // sh prints the physical path (macOS: /var/folders → /private/var/folders), so compare real paths
+  const real = realpathSync(ws)
   const shown = execFileSync(
     'sh',
     ['-c', String(pm.requests[0]?.cmd[2]).replaceAll('go mod tidy', 'pwd')],
     {
-      cwd: ws,
+      cwd: real,
       encoding: 'utf8',
     },
   )
-  expect(shown.trim().split('\n')).toEqual([join(ws, 'a;b'), join(ws, 'my mod')])
+  expect(shown.trim().split('\n')).toEqual([join(real, 'a;b'), join(real, 'my mod')])
 })
 
 it('Go: a module the change deleted or moved is not tidied; the one it moved to is', async () => {
