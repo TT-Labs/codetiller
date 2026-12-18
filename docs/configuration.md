@@ -298,7 +298,7 @@ harness: claude-code
 model: claude-sonnet-5-5
 skills: []
 prompt_template: prompts/default.md
-limits: { max_turns: 60, timeout_s: 1200, budget_usd: 5 }
+limits: { max_turns: 150, timeout_s: 1800, budget_usd: 5 }
 ```
 
 | Key | Meaning |
@@ -308,9 +308,9 @@ limits: { max_turns: 60, timeout_s: 1200, budget_usd: 5 }
 | `model` | The model, unless the task or the factory default of its harness says otherwise. |
 | `skills` | Factory skills as `name@N`, rendered after the factory's and the repository's. |
 | `prompt_template` | The prompt file. |
-| `limits.max_turns` | The most turns the agent may take in one run. |
-| `limits.timeout_s` | The longest a run may take. |
-| `limits.budget_usd` | The most a run may spend. Enforced by the model gateway. |
+| `limits.max_turns` | The most turns the agent may take in one run. A backstop against a loop, set high: a turn costs nothing by itself. |
+| `limits.timeout_s` | The longest a run may take, in seconds. |
+| `limits.budget_usd` | The most a run may spend. Enforced by the model gateway. With `timeout_s` it is the limit that should stop a run. |
 
 A config can build on another with `extends`. Only what differs is written; limits merge key by key:
 
