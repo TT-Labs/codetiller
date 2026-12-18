@@ -31,10 +31,10 @@ import {
 } from './preflight.js'
 import type { TaskRepo } from './repo.js'
 
-/** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 /** Tasks whose first run starts from the default branch as it is then, not as it was at creation. */
 const MOVES_TO_HEAD = ['github', 'split', 'dependabot']
 
+/** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 export class Runs {
   private readonly deps: FactoryDeps
   private readonly items: WorkItems

@@ -226,42 +226,37 @@ it('intake imports each labelled issue once and never queues it', async () => {
   expect(items.list()).toHaveLength(2)
 })
 
-it('dependabot intake: one task per package and manifest, each alert once, never queued', async () => {
+/** an open alert of o/r, as `DependabotAlerts.open` reads it */
+const alertOf = (number: number, pkg: string): DependabotAlert => ({
+  number,
+  state: 'open',
+  ecosystem: 'npm',
+  package: pkg,
+  manifest: 'package.json',
+  range: '< 2.0.0',
+  patched: '2.0.0',
+  ghsa: 'GHSA-aaaa-bbbb-cccc',
+  cve: null,
+  severity: 'high',
+  url: `https://github.com/o/r/security/dependabot/${number}`,
+})
+
+/**
+ * A factory whose o/r (onboarded without an issue label) takes Dependabot alerts: `live` is what
+ * GitHub says, `stated` the alerts asked one by one, `onState` runs on each such question.
+ */
+function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
   const { root } = intakeRoot()
   const store = new Store(':memory:', join(root, 'artifacts'))
   const items = new WorkItems(store)
-  // onboarded without an issue label: the alerts come in all the same
   const profile = RepoProfileSchema.parse({
     image: 'i',
     toolchains: [{ lockfile: 'l', setup: 's', test: 't', cache: { volume: 'v', path: '/p' } }],
     parser: 'vitest-json',
   })
   items.repos.set({ repo: 'o/r', profile, config: 'c', label: null, checked: null })
-  const alert = (number: number, pkg: string): DependabotAlert => ({
-    number,
-    state: 'open',
-    ecosystem: 'npm',
-    package: pkg,
-    manifest: 'package.json',
-    range: '< 2.0.0',
-    patched: '2.0.0',
-    ghsa: 'GHSA-aaaa-bbbb-cccc',
-    cve: null,
-    severity: 'high',
-    url: `https://github.com/o/r/security/dependabot/${number}`,
-  })
   const live: { open: DependabotAlert[]; problems: string[]; states: Record<number, AlertState> } =
-    {
-      open: [
-        alert(1, 'lodash'),
-        alert(2, 'minimist'),
-        alert(3, 'lodash'),
-        alert(5, 'qs'),
-        alert(6, 'qs'),
-      ],
-      problems: ['Dependabot alert 9 is not imported: unexpected dependency.package.name'],
-      states: {},
-    }
+    { open, problems: [], states: {} }
   const asked: string[] = []
   const opened: string[] = []
   const stated: number[] = []
@@ -282,6 +277,7 @@ it('dependabot intake: one task per package and manifest, each alert once, never
         },
         state: async (_repo, n) => {
           stated.push(n)
+          onState?.(n)
           return live.states[n] ?? 'open'
         },
       },
@@ -293,8 +289,30 @@ it('dependabot intake: one task per package and manifest, each alert once, never
       'o/other': {},
     }),
   })
-  expect(factory.canImport).toBe(true)
   const numbers = (id: string) => items.alerts.forItem(id).map((r) => r.number)
+  // a run of the task, as the worker records it
+  const ran = (id: string) => {
+    if (!store.getConfig('cfg'))
+      store.sql.run(
+        `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+         VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+      )
+    items.startRun({ id: `run-${id}`, item_id: id, config_id: 'cfg', session_id: null })
+  }
+  return { store, items, factory, live, asked, opened, stated, numbers, ran }
+}
+
+it('dependabot intake: one task per package and manifest, each alert once, never queued', async () => {
+  const alert = alertOf
+  const { items, factory, live, asked, opened, stated, numbers, ran } = alertIntake([
+    alert(1, 'lodash'),
+    alert(2, 'minimist'),
+    alert(3, 'lodash'),
+    alert(5, 'qs'),
+    alert(6, 'qs'),
+  ])
+  live.problems = ['Dependabot alert 9 is not imported: unexpected dependency.package.name']
+  expect(factory.canImport).toBe(true)
 
   const first = await factory.importIssues()
   expect(asked).toEqual(['o/other:tiller'])
@@ -306,21 +324,21 @@ it('dependabot intake: one task per package and manifest, each alert once, never
   expect(first.created.map((i) => [i.id, i.title, i.state, i.source, i.external_url])).toEqual([
     [
       'T-1',
-      'Update vulnerable lodash (npm) in package.json',
+      'Update vulnerable lodash (npm) in `package.json`',
       'IMPORTED',
       'dependabot',
       'https://github.com/o/r/security/dependabot/1',
     ],
     [
       'T-2',
-      'Update vulnerable minimist (npm) in package.json',
+      'Update vulnerable minimist (npm) in `package.json`',
       'IMPORTED',
       'dependabot',
       'https://github.com/o/r/security/dependabot/2',
     ],
     [
       'T-3',
-      'Update vulnerable qs (npm) in package.json',
+      'Update vulnerable qs (npm) in `package.json`',
       'IMPORTED',
       'dependabot',
       'https://github.com/o/r/security/dependabot/5',
@@ -344,12 +362,8 @@ it('dependabot intake: one task per package and manifest, each alert once, never
   expect(items.events('T-1').at(-1)?.text).toBe('Dependabot alert 4 added to this task')
 
   // T-1 has run, T-2 is queued and has not: only T-2 is cancelled when its alert is gone
-  store.sql.run(
-    `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
-     VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
-  )
   items.transition('T-1', ['IMPORTED'], 'QUEUED')
-  items.startRun({ id: 'r1', item_id: 'T-1', config_id: 'cfg', session_id: null })
+  ran('T-1')
   items.transition('T-2', ['IMPORTED'], 'QUEUED')
   live.open = [alert(6, 'qs')]
   live.states = { 1: 'fixed', 2: 'dismissed', 3: 'fixed', 4: 'fixed', 5: 'fixed' }
@@ -379,6 +393,79 @@ it('dependabot intake: one task per package and manifest, each alert once, never
     ['T-4', 'IMPORTED'],
   ])
   expect(numbers('T-4')).toEqual([7])
+})
+
+it('dependabot intake: an alert that just joined a task keeps it from being cancelled', async () => {
+  const { items, factory, live, numbers } = alertIntake([alertOf(1, 'lodash')])
+  await factory.importIssues()
+  // in one pass: alert 1 is fixed and alert 4 of the same package and manifest comes in
+  live.open = [alertOf(4, 'lodash')]
+  live.states = { 1: 'fixed' }
+  expect((await factory.importIssues()).closed).toEqual([])
+  expect(numbers('T-1')).toEqual([1, 4])
+  expect(items.get('T-1')?.state).toBe('IMPORTED')
+})
+
+it('dependabot intake: an open alert whose task was cancelled or failed comes in again', async () => {
+  const { items, factory, numbers } = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')])
+  await factory.importIssues()
+  factory.cancel('T-1')
+  items.transition('T-2', ['IMPORTED'], 'FAILED')
+  const again = await factory.importIssues()
+  expect(again.created.map((i) => [i.id, i.title, i.state])).toEqual([
+    ['T-3', 'Update vulnerable lodash (npm) in `package.json`', 'IMPORTED'],
+    ['T-4', 'Update vulnerable qs (npm) in `package.json`', 'IMPORTED'],
+  ])
+  expect([numbers('T-3'), numbers('T-4')]).toEqual([[1], [2]])
+  // and once only
+  expect((await factory.importIssues()).created).toEqual([])
+})
+
+it('dependabot intake: while the task of a package is queued or further, a new alert waits for it to end', async () => {
+  const { items, factory, live, numbers } = alertIntake([alertOf(1, 'lodash')])
+  await factory.importIssues()
+  for (const state of ['QUEUED', 'RUNNING', 'PR_OPEN'] as const) {
+    items.transition('T-1', ['IMPORTED', 'QUEUED', 'RUNNING'], state)
+    live.open = [alertOf(1, 'lodash'), alertOf(4, 'lodash')]
+    expect((await factory.importIssues()).created).toEqual([])
+    expect(items.list()).toHaveLength(1)
+    // not part of T-1 either: its text and its run stay as they were
+    expect(numbers('T-1')).toEqual([1])
+  }
+  // merged: alert 1 is fixed by it, alert 4 is still open and becomes a task of its own
+  items.transition('T-1', ['PR_OPEN'], 'COMPLETED')
+  live.open = [alertOf(4, 'lodash')]
+  expect((await factory.importIssues()).created.map((i) => i.id)).toEqual(['T-2'])
+  expect(numbers('T-2')).toEqual([4])
+})
+
+it('dependabot intake: a task and its alerts are written together or not at all', async () => {
+  const { items, factory, numbers } = alertIntake([alertOf(1, 'lodash')])
+  const add = items.alerts.add.bind(items.alerts)
+  items.alerts.add = () => {
+    throw new Error('disk full')
+  }
+  expect((await factory.importIssues()).errors).toEqual(['o/r: Dependabot alerts: disk full'])
+  expect(items.list()).toEqual([])
+  items.alerts.add = add
+  expect((await factory.importIssues()).created).toHaveLength(1)
+  expect(items.list()).toHaveLength(1)
+  expect(numbers(items.list()[0]?.id as string)).toEqual([1])
+})
+
+it('dependabot intake: a task that ran while its alerts were asked about is not cancelled', async () => {
+  let ranMeanwhile = () => {}
+  const { items, factory, live, ran } = alertIntake([alertOf(1, 'lodash')], () => ranMeanwhile())
+  await factory.importIssues()
+  items.transition('T-1', ['IMPORTED'], 'QUEUED')
+  // while GitHub is asked, the worker runs T-1 and a human queues it again
+  ranMeanwhile = () => {
+    if (!items.runs('T-1').length) ran('T-1')
+  }
+  live.open = []
+  live.states = { 1: 'fixed' }
+  expect((await factory.importIssues()).closed).toEqual([])
+  expect(items.get('T-1')?.state).toBe('QUEUED')
 })
 
 it('dependabot intake is off without the source, whatever the label', async () => {

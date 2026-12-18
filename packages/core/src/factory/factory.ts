@@ -220,21 +220,24 @@ export class Factory {
     // a mask the repository got wrong is said here, before there is a task
     const naming = await this.base.naming(input.repo, base, true)
     const external_url = input.external_url ?? null
-    const item = this.items.create(
-      {
-        title,
-        body: input.body.trim(),
-        repo: input.repo,
-        dataset: input.dataset,
-        config: input.config,
-        base_commit: base,
-        source: input.source ?? 'manual',
-        external_url,
-      },
-      (id) => branchName(naming, { id, title, repo: input.repo, external_url }),
-    )
-    if (input.model) this.items.setModel(item.id, input.model)
-    return item
+    return this.items.store.db.transaction(() => {
+      const item = this.items.create(
+        {
+          title,
+          body: input.body.trim(),
+          repo: input.repo,
+          dataset: input.dataset,
+          config: input.config,
+          base_commit: base,
+          source: input.source ?? 'manual',
+          external_url,
+        },
+        (id) => branchName(naming, { id, title, repo: input.repo, external_url }),
+      )
+      if (input.model) this.items.setModel(item.id, input.model)
+      input.record?.(item)
+      return item
+    })()
   }
 
   /**

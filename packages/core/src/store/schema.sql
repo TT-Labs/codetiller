@@ -244,7 +244,8 @@ CREATE TABLE IF NOT EXISTS work_ci (
 );
 
 -- Where a task from a structured source came from, so it is told apart from an issue: the
--- Dependabot alerts (`source` = dependabot) it was made of, each alert in at most one task.
+-- Dependabot alerts (`source` = dependabot) it was made of. An alert is in one open task at most;
+-- a later task may take it again once the earlier one was cancelled or failed.
 -- `ecosystem`, `package` and `manifest` are what alerts are grouped into one task by.
 CREATE TABLE IF NOT EXISTS work_alerts (
   repo TEXT NOT NULL,
@@ -255,5 +256,5 @@ CREATE TABLE IF NOT EXISTS work_alerts (
   package TEXT NOT NULL,
   manifest TEXT NOT NULL,
   at TEXT NOT NULL,
-  PRIMARY KEY (repo, source, number)
+  PRIMARY KEY (repo, source, number, item_id)
 );

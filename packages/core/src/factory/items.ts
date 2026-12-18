@@ -138,6 +138,24 @@ export class WorkItems {
     )
   }
 
+  /**
+   * `transition`, and only while the task has no run: what was checked before an await (a task
+   * that has not run) still holds when it moves.
+   */
+  transitionUnrun(id: string, from: readonly WorkState[], to: WorkState): boolean {
+    const marks = from.map(() => '?').join(', ')
+    return (
+      this.db.run(
+        `UPDATE work_items SET state = ?, updated_at = ? WHERE id = ? AND state IN (${marks})
+           AND NOT EXISTS (SELECT 1 FROM work_runs WHERE item_id = work_items.id)`,
+        to,
+        this.db.now(),
+        id,
+        ...from,
+      ) === 1
+    )
+  }
+
   /** A task that has not started yet moves to a newer base (the default branch moved on). */
   setBase(id: string, commit: string) {
     this.db.run(

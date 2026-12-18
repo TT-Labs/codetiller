@@ -155,7 +155,7 @@ const alertLine = (a: DependabotAlert) =>
 export function alertTask(g: AlertGroup): { title: string; body: string } {
   const n = g.alerts.length
   return {
-    title: `Update vulnerable ${g.package} (${g.ecosystem}) in ${g.manifest}`,
+    title: `Update vulnerable ${g.package} (${g.ecosystem}) in \`${g.manifest}\``,
     body: [
       `Dependabot reports ${n === 1 ? 'a known vulnerability' : `${n} known vulnerabilities`} in the ${g.ecosystem} package \`${g.package}\`, as required by \`${g.manifest}\`.`,
       '',
@@ -177,7 +177,10 @@ export interface AlertRow {
   at: string
 }
 
-/** Which alerts (by repository and number) became which task: each alert at most one. */
+/**
+ * Which alerts (by repository and number) became which task: one open task per alert at most, a
+ * later one once the earlier task was cancelled or failed.
+ */
 export class Alerts {
   constructor(private readonly db: Db) {}
 

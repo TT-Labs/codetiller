@@ -133,7 +133,7 @@ it('renders the task text from the alert fields (pinned)', () => {
   ])
   if (!g) throw new Error('no group')
   expect(alertTask(g)).toEqual({
-    title: 'Update vulnerable lodash (npm) in package.json',
+    title: 'Update vulnerable lodash (npm) in `package.json`',
     body: `Dependabot reports 2 known vulnerabilities in the npm package \`lodash\`, as required by \`package.json\`.
 
 - Alert 12: GHSA-35jh-r3h4-6jhm (CVE-2021-23337), severity high; vulnerable \`< 4.17.21\`, first patched \`4.17.21\`

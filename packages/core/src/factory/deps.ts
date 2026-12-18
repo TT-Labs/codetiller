@@ -112,6 +112,11 @@ export interface CreateWorkItem {
   external_url?: string
   /** run this task on this model instead of the default */
   model?: string
+  /**
+   * written in the same transaction as the task (where it came from, e.g. its Dependabot
+   * alerts): when it throws, there is no task either
+   */
+  record?: (item: WorkItem) => void
 }
 
 /** Which model a task's next run uses and where that comes from. */

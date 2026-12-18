@@ -237,7 +237,7 @@ describe('tasks', () => {
     const items = new WorkItems(own)
     items.repos.set({ repo: 'o/r', profile: null, config: 'c0', label: null, checked: null })
     const task = items.create({
-      title: 'Update vulnerable lodash (npm) in package.json',
+      title: 'Update vulnerable lodash (npm) in `package.json`',
       body: 'b',
       repo: 'o/r',
       dataset: '',
