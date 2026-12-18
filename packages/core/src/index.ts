@@ -100,6 +100,7 @@ export {
   doctor,
   doctorOk,
   freeBytesOf,
+  olderImages,
   renderDoctor,
 } from './ops/doctor.js'
 export { RepoProfileSchema } from './profile/profile.js'

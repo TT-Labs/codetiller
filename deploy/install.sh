@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or upgrade tiller on a Linux docker host: pull the factory image, prepare its working
-# dir, start it, pull the sandbox image, check the installation. Safe to run again. Needs only
-# compose.yaml next to it.
+# dir, start it, pull the sandbox image, check the installation, remove the images of releases
+# older than the one before. Safe to run again. Needs only compose.yaml next to it.
 #   TILLER_VERSION  release to install, e.g. 0.1.0 (default: the latest)
 #   TILLER_BUILD=1  build the images from this checkout instead of pulling them
 #   TILLER_HOME   working dir on the host (default /var/lib/tiller)
@@ -58,8 +58,36 @@ TILLER_IMAGE=$image
 DOCKER_GID=$gid
 VARS
 
+# A release's images are ~3 GB on docker's disk, and every upgrade would leave its predecessor's
+# behind. Removed: codetiller images of releases older than the one before this one (kept: a
+# rollback then needs no pull), and only those no container uses (docker refuses the others).
+prune_older_releases() {
+  case "$1" in [0-9]*.[0-9]*.[0-9]*) ;; *) return 0 ;; esac
+  for repo in ghcr.io/tt-labs/codetiller-base ghcr.io/tt-labs/codetiller-factory; do
+    docker image ls --format '{{.Tag}}' "$repo" \
+      | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+      | sort -u -t. -k1,1n -k2,2n -k3,3n \
+      | awk -F. -v cur="$1" 'BEGIN { split(cur, c, ".") }
+          $1 + 0 < c[1] + 0 || ($1 == c[1] && ($2 + 0 < c[2] + 0 || ($2 == c[2] && $3 + 0 < c[3] + 0)))' \
+      | sed '$d' \
+      | while read -r tag; do
+          if [ -n "$(docker ps -aq --filter "ancestor=$repo:$tag")" ]; then
+            echo "kept $repo:$tag: a container uses it"
+          elif docker image rm "$repo:$tag" >/dev/null; then
+            echo "removed $repo:$tag"
+          fi
+        done
+  done
+}
+
 echo "== start"
 docker compose -f "$here/compose.yaml" up -d --no-build
+# before the new sandbox image is pulled: it needs the room, and doctor then sees what is left
+if [ "${TILLER_BUILD:-}" != 1 ]; then
+  echo "== images of older releases"
+  release=$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image" | sed -n 's/^TILLER_VERSION=//p')
+  prune_older_releases "$release"
+fi
 echo "== sandbox image and checks"
 docker compose -f "$here/compose.yaml" exec -T tiller tiller setup || true
 echo

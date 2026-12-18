@@ -10,7 +10,7 @@ This installation puts the factory on one Linux machine. The factory itself runs
 - A Linux machine (x86_64 or arm64) with Docker and `docker compose` v2.
 - A machine of its own. The factory's container holds the Docker socket, which is equal to root on that host. See [What the machine is trusted with](#what-the-machine-is-trusted-with).
 - An Anthropic API key and a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
-- Disk for repositories, workspaces, dependency volumes and transcripts. `tiller doctor` warns under 10 GB free; the sandbox image alone is a few gigabytes.
+- Disk for repositories, workspaces and transcripts in the working directory. `tiller doctor` warns under 10 GB free there. Docker's own disk (`/var/lib/docker`, or the VM's disk on Colima or Docker Desktop) holds the images, about 3 GB per release, and the dependency volumes. `doctor` warns under 15 GB free there.
 
 ## Install
 
@@ -44,7 +44,8 @@ What the script does, in order:
 1. Pulls the factory image `ghcr.io/tt-labs/codetiller-factory`.
 2. Creates the working directory, owned by uid 1000, with an empty `.env` (mode 600).
 3. Writes its settings to `.env` next to itself and starts the factory with `compose.yaml`.
-4. Runs `tiller setup` inside the container: pulls the sandbox image `ghcr.io/tt-labs/codetiller-base` of the same release (a few gigabytes) and runs `tiller doctor`.
+4. Removes the images of releases older than the previous one ([Upgrade](#upgrade)).
+5. Runs `tiller setup` inside the container: pulls the sandbox image `ghcr.io/tt-labs/codetiller-base` of the same release (a few gigabytes) and runs `tiller doctor`.
 
 It does everything through the Docker daemon and installs nothing else on the machine. Running it again is safe: that is also how you [upgrade](#upgrade).
 
@@ -131,7 +132,12 @@ sh install.sh
 
 The script pulls the images of that release and restarts the factory; runs in flight are recorded as failed and can be queued again. The database is migrated when the new factory opens it, after a copy is put next to it. Details and how to go back: [Operations](operations.md#upgrades-and-the-database).
 
-Repositories onboarded without an image of their own move to the sandbox image of the new release with it. The images of the old release stay on the host until you remove them (`docker image prune -a`).
+Repositories onboarded without an image of their own move to the sandbox image of the new release with it.
+
+Before it pulls the new sandbox image, the script removes the `codetiller-factory` and `codetiller-base` images of older releases, about 3 GB each. It keeps the images of the release before the new one, so going back to it needs no pull, and it keeps any image that a container still uses. Without this, every upgrade would leave its images on Docker's disk until it ran full. `tiller doctor` checks that disk: [Operations](operations.md#disk). Nothing is removed in a [build from source](#build-from-source).
+
+> [!WARNING]
+> The images are removed for the whole Docker host, not for one installation. If a second installation of an older release runs on the same host (another `TILLER_HOME`, for example a test instance), upgrading the first one can remove the second one's sandbox image. That happens when no task of the second installation is running, because then no container uses the image. Its next task then waits while the image is pulled again, or fails when it cannot be pulled; `tiller setup` in that installation gets it back. To avoid this, keep all installations on one host at the same release, or upgrade them together.
 
 ## Build from source
 

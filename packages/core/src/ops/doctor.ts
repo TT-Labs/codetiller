@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, statfs, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pendingRepoWarning } from '../factory/security.js'
+import { RELEASE_REPOS } from '../sandbox/image.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 
 /**
@@ -62,12 +63,45 @@ export interface DoctorInput {
   freeBytes?: () => Promise<number>
   /** how many tasks run at once (tiller.yaml `factory.max_concurrent`) */
   maxConcurrent?: number
+  /**
+   * where the docker daemon keeps images and containers, asked of the daemon (the factory does
+   * not see that path; on Colima or Docker Desktop it is in a VM); absent = not a docker host
+   */
+  dockerDisk?: DockerDaemonDisk
+  /** how long `docker system df` may take (it sizes every volume); default 20 s */
+  systemDfTimeoutMs?: number
+}
+
+/**
+ * The questions the docker daemon is asked about its own disk, each on its own: one that fails
+ * or stalls takes nothing away from what the others answer.
+ */
+export interface DockerDaemonDisk {
+  /** `docker info` DockerRootDir */
+  root: () => Promise<string>
+  /** `docker system df --format '{{json .}}'` */
+  systemDf: () => Promise<string>
+  /** codetiller images of releases older than the one before this one (`olderImages`) */
+  older: () => Promise<DockerDisk['olderImages']>
+}
+
+/** What the docker daemon says about its own disk. */
+export interface DockerDisk {
+  /** `docker system df`: what `docker ... prune` could take back, by kind, largest first */
+  reclaimable: { type: string; bytes: number }[]
+  /** codetiller images of releases older than the one before this one, and their sizes */
+  olderImages: { ref: string; bytes: number }[]
 }
 
 /** uid of the user every sandbox container runs as (`node` in the base image) */
 export const SANDBOX_UID = 1000
 const GB = 1024 ** 3
 const MIN_FREE_GB = 10
+/**
+ * Below this, docker's disk is short: a release's images are ~3 GB, a task's dependency volume
+ * and container write layer a few more, and an agent that hits ENOSPC fails as `agent error`.
+ */
+export const MIN_DOCKER_FREE_GB = 15
 
 const message = (e: unknown) =>
   (e instanceof Error ? e.message : String(e)).trim().split('\n').pop()?.slice(0, 300) ?? ''
@@ -158,6 +192,207 @@ async function workspaceCheck(input: DoctorInput): Promise<DoctorCheck> {
   }
 }
 
+const gb = (bytes: number) => `${(bytes / GB).toFixed(1)} GB`
+
+const SYSTEM_DF_TIMEOUT_MS = 20_000
+
+/** `p`, or a rejection naming `what` once `ms` have passed */
+function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not answer within ${ms / 1000} s`)), ms)
+  })
+  return Promise.race([p, late]).finally(() => clearTimeout(timer))
+}
+
+/** a container that cannot start on a full disk says so; that is a measurement too */
+const NO_SPACE = /no space left on device/i
+
+type Free = { free: number } | { full: string } | { problem: string }
+
+/**
+ * Free bytes of docker's disk: a container's root filesystem is an overlay on it, so `df /` in
+ * one reports that disk, wherever the daemon runs (a Colima or Docker Desktop VM included).
+ */
+async function dockerFree(input: DoctorInput): Promise<Free> {
+  let why: string
+  try {
+    const res = await input.sandbox.exec({
+      image: input.image,
+      cmd: ['df', '-Pk', '/'],
+      network: 'none',
+      limits: { timeout_s: 60 },
+    })
+    const measured = res.exitCode === 0 ? parseDf(res.stdout) : null
+    if (measured) return { free: measured.free }
+    why = res.stderr.trim() || `df: exit ${res.exitCode}`
+  } catch (e) {
+    why = e instanceof Error ? e.message : String(e)
+  }
+  const line = why.split('\n').find((l) => NO_SPACE.test(l))
+  return line ? { full: line.trim().slice(0, 300) } : { problem: message(why) }
+}
+
+/**
+ * Free space where docker keeps images and containers, and what could be taken back. What the
+ * daemon knows is reported even when the measurement fails: on a full disk the measuring
+ * container may not start, and that is when the reclaimable sizes matter.
+ */
+async function dockerDiskCheck(input: DoctorInput, daemon: DockerDaemonDisk): Promise<DoctorCheck> {
+  const name = 'docker disk'
+  const timeout = input.systemDfTimeoutMs ?? SYSTEM_DF_TIMEOUT_MS
+  const [root, df, olderImages, free] = await Promise.all([
+    daemon.root().then(
+      (r) => r.trim() || "docker's root dir",
+      () => "docker's root dir",
+    ),
+    within(daemon.systemDf(), timeout, 'docker system df').then(
+      (out) => ({ reclaimable: parseSystemDf(out) }),
+      (e: unknown) => ({ problem: message(e) }),
+    ),
+    daemon.older().catch(() => [] as DockerDisk['olderImages']),
+    dockerFree(input),
+  ])
+  const where = `${root} (docker's images, containers and volumes)`
+  const low = 'full' in free || ('free' in free && free.free < MIN_DOCKER_FREE_GB * GB)
+  const measured = 'free' in free
+  const reclaim = 'reclaimable' in df ? df.reclaimable.filter((r) => r.bytes >= 0.1 * GB) : []
+  const older = olderImages.reduce((n, i) => n + i.bytes, 0)
+  const olderText = `${olderImages.length} image${olderImages.length === 1 ? '' : 's'} of older tiller releases (${gb(older)})`
+  // docker's "Images" counts every image no container uses: the older releases are part of it
+  const parts = reclaim.map((r) =>
+    r.type === 'Images' && olderImages.length
+      ? `images ${gb(r.bytes)}, of which ${olderText}`
+      : `${r.type.toLowerCase()} ${gb(r.bytes)}`,
+  )
+  if (olderImages.length && !reclaim.some((r) => r.type === 'Images')) parts.unshift(olderText)
+
+  const head =
+    'free' in free
+      ? `${gb(free.free)} free in ${where}`
+      : 'full' in free
+        ? `no space left in ${where}: a container could not start (${free.full})`
+        : `free space in ${where} not measured: ${free.problem}`
+  const notes = [
+    ...('free' in free && low
+      ? [`under ${MIN_DOCKER_FREE_GB} GB, agents fail when it runs out`]
+      : []),
+    ...('problem' in df ? [`reclaimable space not measured: ${df.problem}`] : []),
+    // what can be taken back matters when the disk is short or its free space is unknown
+    ...((low || !measured) && parts.length ? [`reclaimable: ${parts.join(', ')}`] : []),
+  ]
+  const detail = `${head}${notes.length ? `${'free' in free ? ': ' : '; '}${notes.join('; ')}` : ''}`
+  if (!low && measured && !('problem' in df)) return { name, status: 'ok', detail }
+
+  const unusedImages = reclaim.find((r) => r.type === 'Images')
+  const fixes = [
+    ...(olderImages.length
+      ? [
+          `run deploy/install.sh again: it removes the ${olderText}, keeping the release before this one (or docker image rm ${olderImages.map((i) => i.ref).join(' ')})`,
+        ]
+      : []),
+    ...(reclaim.some((r) => r.type === 'Build Cache') ? ['docker builder prune'] : []),
+    ...(reclaim.some((r) => r.type === 'Containers') ? ['docker container prune'] : []),
+    // the broad option last, with what it costs
+    ...(unusedImages && unusedImages.bytes > older + 0.1 * GB
+      ? [
+          'docker image prune -a frees the rest, but removes every image no container uses: the sandbox image too while no task runs (tiller setup pulls it again)',
+        ]
+      : []),
+  ]
+  const fix =
+    (low || !measured) && fixes.length
+      ? `free space: ${fixes.join('; ')}`
+      : low && !('problem' in df)
+        ? `nothing of docker's to reclaim: give the docker host (its VM on Colima or Docker Desktop) a larger disk`
+        : 'problem' in df
+          ? 'run docker system df on the docker host to see what can be reclaimed'
+          : undefined
+  return { name, status: 'warn', detail, ...(fix ? { fix } : {}) }
+}
+
+/** `df -Pk` output: free and total bytes of the one filesystem asked for; null when unreadable */
+export function parseDf(out: string): { free: number; total: number } | null {
+  const line = out.trim().split('\n').at(-1)?.trim().split(/\s+/) ?? []
+  const total = Number(line[1])
+  const free = Number(line[3])
+  if (line.length < 6 || !Number.isFinite(total) || !Number.isFinite(free)) return null
+  return { free: free * 1024, total: total * 1024 }
+}
+
+const UNITS: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }
+
+/** a size as docker prints it (`2.3GB`, `512.4MB`, `0B`, `1.2kB (40%)`); NaN when it is none */
+export function parseDockerSize(text: string): number {
+  const m = /^\s*([\d.]+)\s*([kKMGT]?B)/.exec(text)
+  return m ? Number(m[1]) * (UNITS[(m[2] ?? '').toUpperCase()] ?? Number.NaN) : Number.NaN
+}
+
+/** `docker system df --format '{{json .}}'`: reclaimable bytes by kind, largest first */
+export function parseSystemDf(out: string): DockerDisk['reclaimable'] {
+  return out
+    .split('\n')
+    .filter((l) => l.trim().startsWith('{'))
+    .map((l) => JSON.parse(l) as { Type?: string; Reclaimable?: string })
+    .map((r) => ({ type: r.Type ?? '?', bytes: parseDockerSize(r.Reclaimable ?? '') }))
+    .filter((r) => Number.isFinite(r.bytes) && r.bytes > 0)
+    .sort((a, b) => b.bytes - a.bytes)
+}
+
+const release = (tag: string) => {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tag)
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+}
+const before = (a: number[], b: number[]) => {
+  for (let i = 0; i < 3; i++) {
+    const [x, y] = [a[i] ?? 0, b[i] ?? 0]
+    if (x !== y) return x < y
+  }
+  return false
+}
+
+/**
+ * `docker image ls --format '{{json .}}'`: the codetiller images of releases older than the one
+ * before `version`. The current release and the one before it (a rollback needs no pull) stay,
+ * as do newer ones and tags that are not a release; deploy/install.sh removes the same ones.
+ */
+export function olderImages(
+  out: string,
+  version: string | undefined,
+  repos: readonly string[] = RELEASE_REPOS,
+): DockerDisk['olderImages'] {
+  const current = version ? release(version) : null
+  if (!current) return []
+  const images = out
+    .split('\n')
+    .filter((l) => l.trim().startsWith('{'))
+    .map((l) => JSON.parse(l) as { Repository?: string; Tag?: string; Size?: string })
+    .flatMap((i) => {
+      const v = release(i.Tag ?? '')
+      return v && repos.includes(i.Repository ?? '')
+        ? [
+            {
+              repo: i.Repository as string,
+              tag: i.Tag as string,
+              v,
+              bytes: parseDockerSize(i.Size ?? ''),
+            },
+          ]
+        : []
+    })
+  return repos.flatMap((repo) => {
+    const mine = images.filter((i) => i.repo === repo && before(i.v, current))
+    const kept = mine.reduce<(typeof mine)[number] | undefined>(
+      (best, i) => (!best || before(best.v, i.v) ? i : best),
+      undefined,
+    )
+    return mine
+      .filter((i) => i !== kept)
+      .sort((a, b) => (before(a.v, b.v) ? -1 : 1))
+      .map((i) => ({ ref: `${repo}:${i.tag}`, bytes: Number.isFinite(i.bytes) ? i.bytes : 0 }))
+  })
+}
+
 export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = []
   const add = (c: DoctorCheck) => checks.push(c)
@@ -203,6 +438,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
           },
     )
   if (daemon.ok && (image || !input.imageFix)) add(await workspaceCheck(input))
+  if (daemon.ok && image && input.dockerDisk) add(await dockerDiskCheck(input, input.dockerDisk))
 
   add({ name: 'database', status: 'ok', detail: `schema version ${input.schema}` })
 

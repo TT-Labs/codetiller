@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AgentResult } from '../agents/agent.js'
+import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
 import { renderContext } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
@@ -33,6 +33,9 @@ import type { TaskRepo } from './repo.js'
 
 /** Tasks whose first run starts from the default branch as it is then, not as it was at creation. */
 const MOVES_TO_HEAD = ['github', 'split', 'dependabot']
+
+/** an agent that did not finish: its message is already what the timeline shows */
+class AgentFailed extends Error {}
 
 /** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 export class Runs {
@@ -212,13 +215,17 @@ export class Runs {
     let text: string
     let report: Preflight['report'] = null
     try {
-      if (agent.exit !== 'ok') throw new Error(`agent ${agent.exit}`)
+      // what the agent left on stderr is the cause (a full disk, a sandbox that did not start)
+      if (agent.exit !== 'ok') throw new AgentFailed(agentFailure(agent, assess.limits))
       report = parsePreflight(agent.finalText)
       verdict = gate(report, limits)
       text = renderPreflight(report, verdict, limits)
     } catch (e) {
       verdict = 'error'
-      const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
+      const why =
+        e instanceof AgentFailed
+          ? e.message
+          : (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
       text = `Preflight failed: ${why}\n\nNext: enqueue again to run without it, or cancel.`
     }
     items.setPreflight(item.id, { verdict, report, limits, ...spent })
@@ -375,7 +382,9 @@ export class Runs {
       run,
       dir,
       exit: agent.exit,
-      budget_usd: config.limits.budget_usd,
+      stderr: agent.stderr,
+      limit: agent.limit,
+      limits: config.limits,
       signal,
       text,
       head: after ?? before,
@@ -402,7 +411,11 @@ export class Runs {
       run: WorkRun
       dir: string
       exit: AgentResult['exit']
-      budget_usd: number
+      /** what the agent wrote to stderr (`agent.stderr.log`) */
+      stderr?: string
+      /** set when the run ended at its turn limit */
+      limit?: AgentResult['limit']
+      limits: Config['limits']
       signal: AgentSignal
       text: string
       /** the branch head after the run */
@@ -414,11 +427,17 @@ export class Runs {
     const runId = run.id
     if (r.exit !== 'ok') {
       items.transition(item.id, ['RUNNING'], 'FAILED')
-      const why =
-        r.exit === 'budget'
-          ? `the run spent its budget of $${r.budget_usd.toFixed(2)}`
-          : `agent ${r.exit}`
-      items.event(item.id, 'factory', 'state', `${why}; enqueue again to retry`, runId)
+      // a limit that ended the run is named with its value; otherwise the exit
+      const limit = limitHit(r, r.limits)
+      const why = limit ?? `agent ${r.exit}`
+      const tail = !limit && r.exit === 'error' ? stderrTail(r.stderr) : ''
+      items.event(
+        item.id,
+        'factory',
+        'state',
+        `${why}; enqueue again to retry${tail ? `\nagent.stderr.log ends with:\n${tail}` : ''}`,
+        runId,
+      )
       return `**Run ${run.seq} failed** (${why}). Comment \`/tiller\` to retry.`
     }
     if (signal === 'needs_human') {

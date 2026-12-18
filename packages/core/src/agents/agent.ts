@@ -18,6 +18,8 @@ export interface AgentResult {
   transcript: string // raw JSONL
   finalText?: string // agent's final message
   stderr?: string
+  /** the run ended at its turn limit (`limits.max_turns`); its exit stays `error` */
+  limit?: 'max_turns'
   session_id?: string // harness session, for resuming later (factory)
 }
 
@@ -54,4 +56,55 @@ export interface AgentAdapter {
    */
   readonly notRunnable?: string
   run(input: AgentRunInput): Promise<AgentResult>
+}
+
+/**
+ * The last lines a failed agent left on stderr (`agent.stderr.log`), for the task timeline: the
+ * cause of an `error` exit (`No space left on device`, a container that did not start) is
+ * there, not in the transcript. Empty when there is none.
+ */
+export function stderrTail(stderr: string | undefined, lines = 6, max = 800): string {
+  const text = (stderr ?? '')
+    // terminal colours and other control characters say nothing on a timeline
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim())
+    .slice(-lines)
+    .join('\n')
+  return text.length > max ? `…${text.slice(-max)}` : text
+}
+
+/**
+ * Which of its limits ended a run, with the value: the timeline says so in place of
+ * `agent error`. Undefined when no limit did.
+ */
+export function limitHit(
+  agent: Pick<AgentResult, 'exit' | 'limit'>,
+  limits: Config['limits'],
+): string | undefined {
+  if (agent.exit === 'budget')
+    return `the run spent its budget of $${limits.budget_usd.toFixed(2)} (limits.budget_usd)`
+  if (agent.exit === 'timeout')
+    return `the run hit its time limit of ${limits.timeout_s} s (limits.timeout_s)`
+  if (agent.limit === 'max_turns')
+    return `the run hit its turn limit of ${limits.max_turns} turns (limits.max_turns)`
+  return undefined
+}
+
+/**
+ * How a failed agent run reads on the timeline: the limit that ended it, else its exit and, for
+ * an error, what stderr ends with.
+ */
+export function agentFailure(
+  agent: Pick<AgentResult, 'exit' | 'stderr' | 'limit'>,
+  limits: Config['limits'],
+): string {
+  const limit = limitHit(agent, limits)
+  if (limit) return limit
+  const tail = agent.exit === 'error' ? stderrTail(agent.stderr) : ''
+  return tail ? `agent ${agent.exit}; agent.stderr.log ends with:\n${tail}` : `agent ${agent.exit}`
 }

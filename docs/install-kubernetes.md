@@ -123,6 +123,8 @@ Download the archive of the new release as in [step 1](#1-get-the-manifests) (it
 
 The gateway and the registry proxy are Deployments of the factory image; restart them with `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`.
 
+Nothing removes the images of the old release from the nodes: the kubelet does that. Its image garbage collection deletes unused images, least recently used first, once a node's image filesystem is more than `imageGCHighThresholdPercent` full (85 % by default). It stops when usage is below `imageGCLowThresholdPercent` (80 %). The old images are about 3 GB per release. On nodes with small disks, lower these thresholds in the kubelet configuration, or let the node pressure eviction of your provider handle it. A sandbox pod that runs out of space while the kubelet catches up fails with `No space left on device`. The task's timeline shows that line: see [Operations](operations.md#disk). `tiller doctor` does not check node disks; `kubectl describe node` shows `DiskPressure`.
+
 ## Limits
 
 - Runs on several nodes are not built. Spreading them needs `ReadWriteMany` storage.

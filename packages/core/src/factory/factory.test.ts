@@ -6,7 +6,12 @@ import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { ModelGateway, RunGrant } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
-import { DockerSandbox, type ExecRequest, type Sandbox } from '../sandbox/sandbox.js'
+import {
+  DockerSandbox,
+  type ExecRequest,
+  type ExecResult,
+  type Sandbox,
+} from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
 import { sha256 } from '../util/hash.js'
 import { GitWorkspaces } from '../workspace/git.js'
@@ -769,7 +774,15 @@ function fixtureRoot() {
 }
 
 /** A factory whose "agent" answers the preflight with `answer` (a Claude Code result event). */
-async function preflightFactory(answer: string, limits: Partial<PreflightLimits> = {}) {
+async function preflightFactory(
+  answer: string,
+  limits: Partial<PreflightLimits> = {},
+  /**
+   * agent containers fail: a text = exit 1 with it on stderr, as on a full disk; else what the
+   * container ends with (a result event at a limit, a timeout)
+   */
+  fail?: string | Partial<ExecResult>,
+) {
   const root = fixtureRoot()
   const requests: ExecRequest[] = []
   const prompts: string[] = []
@@ -779,6 +792,15 @@ async function preflightFactory(answer: string, limits: Partial<PreflightLimits>
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
       // only agent containers carry a prompt; installs and test runs do not
       if (promptFile) prompts.push(readFileSync(promptFile, 'utf8'))
+      if (promptFile && fail !== undefined)
+        return {
+          exitCode: 1,
+          timedOut: false,
+          stdout: '',
+          stderr: '',
+          duration_s: 2,
+          ...(typeof fail === 'string' ? { stderr: fail } : fail),
+        }
       const result = {
         type: 'result',
         subtype: 'success',
@@ -935,6 +957,90 @@ it('a preflight that cannot answer keeps the gate closed; enqueueing again runs 
       item.id,
     ),
   ).toBe(false)
+})
+
+const ENOSPC = [
+  '\x1b[33mwarn\x1b[0m: something earlier',
+  ...Array.from({ length: 10 }, (_, i) => `noise ${i}`),
+  "Error: ENOSPC: no space left on device, mkdtemp '/tmp/claude-XXXXXX'",
+  '',
+].join('\n')
+
+/** A write run (no preflight) whose agent container ends with `fail`: the timeline's last state line. */
+async function failedWriteRun(fail: string | Partial<ExecResult>) {
+  const run = await preflightFactory('unused', {}, fail)
+  // dependencies first (a.txt as the lockfile), then the implement prompt
+  const profile = join(run.root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
+  writeFileSync(join(run.root, 'prompts', 'factory', 'implement.md'), readFileSync(implement))
+  await run.factory.enqueue(run.item.id, undefined, { skipPreflight: true })
+  await run.factory.execute(run.item.id)
+  expect(run.items.get(run.item.id)?.state).toBe('FAILED')
+  return run.items.events(run.item.id).findLast((e) => e.kind === 'state')?.text ?? ''
+}
+
+it('a run ended by a limit names the limit and its value, not agent error', async () => {
+  const maxTurns = JSON.stringify({
+    type: 'result',
+    subtype: 'error_max_turns',
+    is_error: true,
+    num_turns: 61,
+    total_cost_usd: 0.9,
+  })
+  // what stderr holds then is not the cause: it is not shown
+  expect(await failedWriteRun({ stdout: maxTurns, stderr: 'some noise' })).toBe(
+    'the run hit its turn limit of 60 turns (limits.max_turns); enqueue again to retry',
+  )
+  expect(await failedWriteRun({ exitCode: null, timedOut: true })).toBe(
+    'the run hit its time limit of 1200 s (limits.timeout_s); enqueue again to retry',
+  )
+  const budget = JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true })
+  expect(await failedWriteRun({ stdout: budget })).toBe(
+    'the run spent its budget of $1.00 (limits.budget_usd); enqueue again to retry',
+  )
+
+  // the assessment runs with its own, lower limits
+  const pre = await preflightFactory('unused', {}, { stdout: maxTurns })
+  pre.items.transition(pre.item.id, ['IMPORTED'], 'QUEUED')
+  await pre.factory.execute(pre.item.id)
+  expect(pre.items.events(pre.item.id).at(-1)?.text).toBe(
+    'Preflight failed: the run hit its turn limit of 30 turns (limits.max_turns)\n\nNext: enqueue again to run without it, or cancel.',
+  )
+})
+
+it('an agent that fails on the sandbox shows the end of its stderr on the timeline', async () => {
+  const pre = await preflightFactory('unused', {}, ENOSPC)
+  pre.items.transition(pre.item.id, ['IMPORTED'], 'QUEUED')
+  await pre.factory.execute(pre.item.id)
+  expect(pre.items.preflight(pre.item.id)?.verdict).toBe('error')
+  const text = pre.items.events(pre.item.id).at(-1)?.text ?? ''
+  expect(text).toBe(
+    [
+      'Preflight failed: agent error; agent.stderr.log ends with:',
+      'noise 5',
+      'noise 6',
+      'noise 7',
+      'noise 8',
+      'noise 9',
+      "Error: ENOSPC: no space left on device, mkdtemp '/tmp/claude-XXXXXX'",
+      '',
+      'Next: enqueue again to run without it, or cancel.',
+    ].join('\n'),
+  )
+
+  const state = await failedWriteRun(ENOSPC)
+  expect(state.split('\n')[0]).toBe('agent error; enqueue again to retry')
+  expect(state).toMatch(/agent.stderr.log ends with:\n(.|\n)*ENOSPC: no space left on device/)
+  expect(state).not.toContain('\x1b')
+
+  // nothing on stderr: the exit alone, as before
+  const quiet = await preflightFactory('unused', {}, '')
+  quiet.items.transition(quiet.item.id, ['IMPORTED'], 'QUEUED')
+  await quiet.factory.execute(quiet.item.id)
+  expect(quiet.items.events(quiet.item.id).at(-1)?.text).toMatch(
+    /^Preflight failed: agent error\n\nNext:/,
+  )
 })
 
 it('a Dependabot task starts from the current default branch; a manual one from where it was made', async () => {

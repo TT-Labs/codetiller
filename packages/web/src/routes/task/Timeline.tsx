@@ -197,7 +197,8 @@ function TimelineEvent({
             className="absolute top-1 left-2 size-2 rounded-full border-2 border-canvas bg-line-strong box-content"
           />
           <span className="shrink-0 tabular-nums">{time}</span>
-          <span className="min-w-0 break-words">
+          {/* pre-wrap: a failed run carries the last lines of its stderr */}
+          <span className="min-w-0 whitespace-pre-wrap break-words">
             <span className="font-medium text-fg-muted">{e.kind}</span>
             {e.text ? (
               <>
