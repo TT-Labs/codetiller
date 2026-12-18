@@ -1,19 +1,20 @@
 import type { AlertRow } from './dependabot.js'
 import { compareVersions, githubRangeToSemver, inVulnerableRange } from './npm-versions.js'
-import { looksFixed, type RegistryFacts } from './registry-facts.js'
+import { looksFixed, type RegistryFacts, type ResolvedReading } from './registry-facts.js'
 import { RESOLVED } from './verify-text.js'
 
 /**
  * The resolved-version check of a dependency task (#138): after the lockfile step, the version(s)
  * the lockfile at the new head resolves the package to, against the alerts' vulnerable ranges and
- * the registry facts read before the run. A deprecated version, or one inside a vulnerable range,
- * fails verification; an allowed version other than the target passes with a note. Pure: the
- * caller reads the lockfiles and the stored rows.
+ * the registry facts read at the task's base. It fails closed: a version inside a vulnerable
+ * range, a deprecated version the change brought in, an alert whose range cannot be read, and a
+ * lockfile that cannot be read each fail verification. An allowed version other than the target
+ * passes with a note. Pure: the caller reads the lockfiles and the stored rows.
  */
 export interface ResolvedCheck {
-  /** `skipped` = nothing could be checked (the lines say why) */
+  /** `skipped` = not a task the check can say anything about (the line says why) */
   status: 'pass' | 'fail' | 'skipped'
-  /** the result in words, one line per resolved version or skipped part */
+  /** the result in words, one line per resolved version, alert or file it concerns */
   lines: string[]
   /** a failure: what the agent (and the human) is told; its first line is the verdict */
   message?: string
@@ -28,37 +29,39 @@ const skipped = (why: string): ResolvedCheck => ({
   lines: [`resolved-version check skipped: ${why}`],
 })
 
-export function checkResolved(
-  alerts: AlertRow[],
-  /** the registry facts recorded for the task; null = none (deprecation is then not known) */
-  facts: RegistryFacts | null,
-  /** the versions the lockfile(s) at the new head resolve the package to, and where */
-  found: { version: string; from: string }[],
-): ResolvedCheck {
+const READS = 'pnpm-lock.yaml, package-lock.json (v2/v3), yarn.lock and bun.lock'
+
+export function checkResolved(input: {
+  /** the task's alerts, their ranges fetched again where the stored one was missing or unreadable */
+  alerts: AlertRow[]
+  /** the registry facts read at the task's current base; null = none */
+  facts: RegistryFacts | null
+  /** the lockfiles at the new head */
+  head: ResolvedReading
+  /** the versions the base commit resolves the package to, and where */
+  base: { version: string; from: string }[]
+}): ResolvedCheck {
+  const { alerts, facts, head, base } = input
   const first = alerts[0]
   if (!first) return skipped('the task names no Dependabot alert')
   const name = first.package
   if (alerts.some((a) => a.package !== name))
     return skipped('the alerts of the task are of more than one package')
-  const ranged = alerts.filter(
-    (a): a is AlertRow & { vulnerable_range: string } =>
-      a.vulnerable_range !== null && githubRangeToSemver(a.vulnerable_range) !== null,
-  )
-  const why = (a: AlertRow) =>
+  const readable = (a: AlertRow): a is AlertRow & { vulnerable_range: string } =>
+    a.vulnerable_range !== null && githubRangeToSemver(a.vulnerable_range) !== null
+  const ranged = alerts.filter(readable)
+  // an alert whose range is not known holds every version: a human decides
+  const unranged = alerts.filter((a) => !readable(a))
+  const unrangedText = (a: AlertRow) =>
     a.vulnerable_range === null
-      ? 'no stored vulnerable range'
-      : `its vulnerable range cannot be read: ${a.vulnerable_range}`
-  const unranged = alerts.filter((a) => !ranged.some((r) => r === a))
-  if (!ranged.length)
-    return skipped(unranged.map((a) => `alert #${a.number}: ${why(a)}`).join('; '))
-  const manifests = [...new Set(alerts.map((a) => a.manifest))].sort()
-  const versions = [...new Set(found.map((f) => f.version))].sort(compareVersions)
-  if (!versions.length)
-    return skipped(`no version of ${name} found at the new head in ${manifests.join(', ')}`)
+      ? `the vulnerable range of alert #${a.number} is not stored and could not be fetched again`
+      : `the vulnerable range of alert #${a.number} cannot be read: ${a.vulnerable_range}`
 
   const targets = (facts?.targets ?? []).flatMap((t) => (t.target ? [t.target.version] : []))
-  // the full set the registry named; facts recorded before it was kept have the listed ones only
+  // every deprecated version from the lowest the base resolved; facts recorded before that set
+  // was kept have the listed ones only
   const deprecated = new Set(facts?.allDeprecated ?? facts?.deprecated ?? [])
+  const covered = facts?.resolved[0]
   const unknown = !facts
     ? 'no registry facts, so not checked for deprecation'
     : !facts.allDeprecated && looksFixed(facts)
@@ -68,37 +71,100 @@ export function checkResolved(
     facts && !facts.allDeprecated && !looksFixed(facts)
       ? ' (deprecation checked against the listed deprecated versions only: registry facts from before the full list was kept)'
       : ''
+  const atBase = new Set(base.map((b) => `${b.version}\0${b.from}`))
+
+  const lines: string[] = []
   const bad: string[] = []
-  const lines = versions.map((v) => {
+  const versions = [...new Set(head.found.map((f) => f.version))].sort(compareVersions)
+  for (const v of versions) {
+    // a deprecated copy counts only where the change brought it in
+    const introduced = head.found.some(
+      (f) => f.version === v && !atBase.has(`${f.version}\0${f.from}`),
+    )
+    const isDeprecated = deprecated.has(v)
     const reasons = [
-      ...(deprecated.has(v) ? ['deprecated on the registry'] : []),
+      ...(isDeprecated && introduced ? ['deprecated on the registry'] : []),
       ...ranged
         .filter((a) => inVulnerableRange(v, a.vulnerable_range))
         .map((a) => `inside the vulnerable range ${a.vulnerable_range} of alert #${a.number}`),
+      ...unranged.map((a) => `the vulnerable range of alert #${a.number} cannot be read`),
     ]
     if (reasons.length) {
       bad.push(v)
-      return `resolved ${name} ${v}: not allowed (${reasons.join('; ')})`
+      lines.push(`resolved ${name} ${v}: not allowed (${reasons.join('; ')})`)
+      continue
     }
-    if (unknown) return `resolved ${name} ${v}: allowed (outside the vulnerable ranges; ${unknown})`
-    if (targets.includes(v)) return `resolved ${name} ${v}: allowed (target)${partial}`
-    if (!targets.length) return `resolved ${name} ${v}: allowed${partial}`
-    return `resolved ${name} ${v}: allowed, not the target (target: ${targets.join(', ')})${partial}`
-  })
-  lines.push(
-    ...unranged.map((a) => `resolved-version check of alert #${a.number} skipped: ${why(a)}`),
-  )
-  if (!bad.length) return { status: 'pass', lines }
+    const notes = [
+      ...(isDeprecated
+        ? ['deprecated on the registry, but the base commit already resolved it there']
+        : []),
+      ...(unknown ? [`outside the vulnerable ranges; ${unknown}`] : []),
+      ...(!unknown && covered && compareVersions(v, covered) < 0
+        ? ['below the versions the registry facts cover, so not checked for deprecation']
+        : []),
+    ]
+    const what = targets.includes(v)
+      ? 'allowed (target)'
+      : targets.length
+        ? `allowed, not the target (target: ${targets.join(', ')})`
+        : 'allowed'
+    lines.push(
+      `resolved ${name} ${v}: ${what}${notes.length ? ` (${notes.join('; ')})` : ''}${partial}`,
+    )
+  }
+  if (!versions.length && head.read.length && !head.unreadable.length)
+    lines.push(`${name} is in none of ${head.read.join(', ')}: removed`)
+  const unlocked = !versions.length && !head.read.length && !head.unreadable.length
+  const manifests = [...new Set(alerts.map((a) => a.manifest))].sort()
+  if (unlocked)
+    lines.push(
+      `no lockfile at the new head was read for ${manifests.join(', ')} and none pins ${name}: which version resolves cannot be told`,
+    )
+  lines.push(...head.unreadable.map((u) => `cannot read ${u.path}: ${u.why}`))
+  lines.push(...unranged.map((a) => `${unrangedText(a)}: every version counts as vulnerable`))
+
+  if (!bad.length && !unranged.length && !head.unreadable.length && !unlocked)
+    return { status: 'pass', lines }
+  const headline = [
+    ...(unranged.length
+      ? [
+          `cannot read the vulnerable range of alert ${unranged.map((a) => `#${a.number}`).join(', ')}; a human decides`,
+        ]
+      : []),
+    ...(head.unreadable.length
+      ? [`cannot read ${head.unreadable.map((u) => u.path).join(', ')}`]
+      : []),
+    ...(unlocked ? [`no lockfile tells which version of ${name} resolves`] : []),
+    ...(bad.length && !unranged.length
+      ? [`${name} resolved to ${bad.join(', ')}, which is not allowed`]
+      : []),
+  ].join('; ')
   const to = targets.length
     ? `the target (${targets.join(', ')}) or another allowed version from the task's registry facts`
     : 'a version that is neither deprecated nor inside a vulnerable range of the alerts'
+  const advice = [
+    ...(unranged.length
+      ? [
+          `The vulnerable range of ${unranged.map((a) => `alert #${a.number}`).join(', ')} is not known, so no version of ${name} can be shown to be outside it. A human decides: check the alert on GitHub, then verify again or accept the change.`,
+        ]
+      : []),
+    ...(head.unreadable.length || unlocked
+      ? [
+          `The factory reads ${READS}. A lockfile it cannot read cannot show which version of ${name} resolves, so the change cannot pass this check.`,
+        ]
+      : []),
+    ...(bad.length && !unranged.length
+      ? [
+          `A version inside a vulnerable range of the alerts, or a deprecated version the change brings in, is not allowed. Change what the manifest asks for so that ${name} resolves to ${to}; the factory writes the lockfile again after your next commit.`,
+        ]
+      : []),
+  ]
   const message = [
-    `verification failed: ${name} resolved to ${bad.join(', ')}, which is not allowed`,
+    `verification failed: ${headline}`,
     '',
     RESOLVED,
     ...lines.map((l) => `- ${l}`),
-    '',
-    `A deprecated version, or one inside a vulnerable range of the alerts, is not allowed. Change what the manifest asks for so that ${name} resolves to ${to}; the factory writes the lockfile again after your next commit.`,
+    ...advice.flatMap((a) => ['', a]),
   ].join('\n')
   return { status: 'fail', lines, message }
 }

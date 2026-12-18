@@ -446,3 +446,22 @@ it('a name that is not an npm package name never reaches a container', async () 
   })
   expect(requests).toEqual([])
 })
+
+it('keeps every deprecated version from the lowest resolved one up, for the check after the lockfile step', async () => {
+  const doc = {
+    ...LODASH,
+    versions: {
+      ...LODASH.versions,
+      // below 3.10.1, the lowest the lockfile has: cannot matter
+      '3.0.0': { name: 'lodash', version: '3.0.0', deprecated: 'old' },
+      // below the vulnerable one, a prerelease, and one that is vulnerable: all kept
+      '4.17.19': { name: 'lodash', version: '4.17.19', deprecated: 'old' },
+      '5.0.0-beta.1': { name: 'lodash', version: '5.0.0-beta.1', deprecated: 'beta' },
+    },
+  }
+  const r = await registryFacts(deps(fake(doc).sandbox), [row({ vulnerable_range: V4 })])
+  if (!('facts' in r)) throw new Error('no facts')
+  expect(r.facts.allDeprecated).toEqual(['4.17.19', '4.18.0', '5.0.0-beta.1'])
+  // the task's section is as before: the deprecated versions that would otherwise be allowed
+  expect(r.facts.deprecated).toEqual(['4.18.0'])
+})

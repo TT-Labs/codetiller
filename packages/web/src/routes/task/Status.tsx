@@ -120,6 +120,10 @@ const VERIFIABLE = ['REVIEW', 'PR_OPEN', 'FAILED']
  */
 const RESOLVED = 'Resolved version, checked against the alerts and the registry facts:'
 
+/** a line of the check that fails it: a version not allowed, a range or lockfile not read */
+const FAILS_CHECK =
+  /: not allowed \(|^cannot read |every version counts as vulnerable$|^no lockfile at the new head|^resolved-version check could not run/
+
 /** the lines under the resolved-version heading of a verification note */
 export function resolvedLines(text: string): string[] {
   const lines = text.split('\n')
@@ -424,7 +428,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
               <li
                 key={l}
                 className={
-                  /: not allowed \(/.test(l)
+                  FAILS_CHECK.test(l)
                     ? 'text-danger'
                     : /not the target/.test(l)
                       ? 'text-warning'

@@ -237,6 +237,7 @@ it('a dependency task shows the resolved-version check of its verification', () 
           '',
           'Resolved version, checked against the alerts and the registry facts:',
           '- resolved lodash 4.18.0: not allowed (deprecated on the registry)',
+          '- cannot read b/bun.lockb: bun.lockb is binary',
           '',
           'A deprecated version, or one inside a vulnerable range of the alerts, is not allowed.',
         ].join('\n'),
@@ -247,6 +248,9 @@ it('a dependency task shows the resolved-version check of its verification', () 
   expect(
     screen.getByText('resolved lodash 4.18.0: not allowed (deprecated on the registry)').className,
   ).toContain('text-danger')
+  expect(screen.getByText('cannot read b/bun.lockb: bun.lockb is binary').className).toContain(
+    'text-danger',
+  )
 })
 
 it('a task without a resolved-version check shows none', () => {
