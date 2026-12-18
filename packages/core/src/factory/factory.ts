@@ -57,7 +57,12 @@ export class Factory {
   }
 
   get canImport() {
-    return Boolean(this.deps.tracker && this.base.projects().length)
+    const { tracker } = this.deps
+    return Boolean(
+      tracker &&
+        (this.base.projects().length ||
+          (tracker.dependabot && this.base.sourceProjects('dependabot').length)),
+    )
   }
 
   get canSync() {

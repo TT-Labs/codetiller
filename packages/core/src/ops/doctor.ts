@@ -22,6 +22,11 @@ export interface RepoAccess {
   push: boolean
   /** the repository's CI is readable; a string = why not */
   ci: true | string
+  /**
+   * its Dependabot alerts are readable; a string = why not; absent = not asked (the repository
+   * takes no work from them)
+   */
+  dependabot?: true | string
 }
 
 export interface DoctorInput {
@@ -46,7 +51,9 @@ export interface DoctorInput {
   forge?: 'app' | 'token' | { problem: string }
   /** onboarded repositories, and what the forge token may do in one */
   repos: string[]
-  repoAccess?: (repo: string) => Promise<RepoAccess>
+  /** of those, the ones with `security.sources: [dependabot]`: their alerts must be readable */
+  dependabotRepos?: string[]
+  repoAccess?: (repo: string, opts: { dependabot: boolean }) => Promise<RepoAccess>
   /** tiller.yaml `factory.repos` entries for repositories the factory does not know yet */
   pendingRepoSettings?: string[]
   /** schema version of the database */
@@ -265,38 +272,55 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
   if ((forge === 'app' || forge === 'token') && input.repoAccess)
     for (const repo of input.repos) {
       const name = `repo ${repo}`
+      const dependabot = input.dependabotRepos?.includes(repo) ?? false
+      const access = await input.repoAccess(repo, { dependabot }).catch((e: unknown) => {
+        add({
+          name,
+          status: 'FAIL',
+          detail: `the token does not reach it: ${message(e)}`,
+          fix:
+            forge === 'app'
+              ? 'install the app on this repository'
+              : 'add the repository to what the token may access',
+        })
+        return undefined
+      })
+      if (!access) continue
       add(
-        await input.repoAccess(repo).then(
-          (a): DoctorCheck =>
-            !a.push
-              ? {
-                  name,
-                  status: 'FAIL',
-                  detail: 'readable, and the credential may not push: no branch, no pull request',
-                  fix:
-                    forge === 'app'
-                      ? 'give the app Contents: write and Pull requests: write'
-                      : 'give the token Contents: write and Pull requests: write on this repository',
-                }
-              : a.ci === true
-                ? { name, status: 'ok', detail: 'readable, role allows a push, CI readable' }
-                : {
-                    name,
-                    status: 'warn',
-                    detail: `readable, role allows a push; CI is not readable (${a.ci}): the factory will not see failed checks on its pull requests`,
-                    fix: 'give the token Checks, Commit statuses and Actions: read',
-                  },
-          (e): DoctorCheck => ({
-            name,
-            status: 'FAIL',
-            detail: `the token does not reach it: ${message(e)}`,
-            fix:
-              forge === 'app'
-                ? 'install the app on this repository'
-                : 'add the repository to what the token may access',
-          }),
-        ),
+        !access.push
+          ? {
+              name,
+              status: 'FAIL',
+              detail: 'readable, and the credential may not push: no branch, no pull request',
+              fix:
+                forge === 'app'
+                  ? 'give the app Contents: write and Pull requests: write'
+                  : 'give the token Contents: write and Pull requests: write on this repository',
+            }
+          : access.ci === true
+            ? { name, status: 'ok', detail: 'readable, role allows a push, CI readable' }
+            : {
+                name,
+                status: 'warn',
+                detail: `readable, role allows a push; CI is not readable (${access.ci}): the factory will not see failed checks on its pull requests`,
+                fix: 'give the token Checks, Commit statuses and Actions: read',
+              },
       )
+      // asked only where tiller.yaml factory.repos.<repo>.security.sources has dependabot
+      if (dependabot)
+        add(
+          access.dependabot === true
+            ? { name: `dependabot ${repo}`, status: 'ok', detail: 'alerts readable' }
+            : {
+                name: `dependabot ${repo}`,
+                status: 'warn',
+                detail: `security.sources has dependabot, and the alerts are not readable (${access.dependabot ?? 'not checked'}): no task comes from them`,
+                fix:
+                  forge === 'app'
+                    ? 'give the app Dependabot alerts: read, then accept the new permission on its installation'
+                    : 'give the token Dependabot alerts: read on this repository',
+              },
+        )
     }
   return checks
 }

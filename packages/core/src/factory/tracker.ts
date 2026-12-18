@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DependabotAlerts } from './dependabot.js'
 import { GitHubApi } from './github.js'
 import type { GitHubAuth } from './github-auth.js'
 import { PreflightOverrideSchema } from './preflight.js'
@@ -30,6 +31,8 @@ export interface TrackerIssue {
 export interface Tracker {
   /** open issues marked for the factory */
   ready(repo: string, label: string): Promise<TrackerIssue[]>
+  /** Dependabot alerts, for repositories with `security.sources: [dependabot]`; absent = none read */
+  dependabot?: Pick<DependabotAlerts, 'open' | 'state'>
 }
 
 interface GitHubIssue {
@@ -42,9 +45,11 @@ interface GitHubIssue {
 
 export class GitHubIssues implements Tracker {
   private readonly api: GitHubApi
+  readonly dependabot: DependabotAlerts
 
   constructor(auth: GitHubAuth | string, fetcher: typeof fetch = fetch, base?: string) {
     this.api = new GitHubApi(auth, fetcher, base)
+    this.dependabot = new DependabotAlerts(this.api)
   }
 
   async ready(repo: string, label: string): Promise<TrackerIssue[]> {

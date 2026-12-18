@@ -1,0 +1,216 @@
+import { z } from 'zod'
+import type { Db } from '../store/db.js'
+import type { GitHubApi } from './github.js'
+
+/**
+ * Dependabot alerts as a task source (#84). A task is made from the alert's fields alone:
+ * package, ecosystem, manifest path, vulnerable range, first patched version, advisory ids and
+ * severity. The advisory's summary and description are free text anyone can write, so they never
+ * reach a task. Each field is checked against what such a value looks like; an alert with one
+ * that does not is not imported, and the intake says why.
+ */
+export const ALERT_STATES = ['open', 'dismissed', 'fixed', 'auto_dismissed'] as const
+export type AlertState = (typeof ALERT_STATES)[number]
+
+export interface DependabotAlert {
+  number: number
+  state: AlertState
+  ecosystem: string
+  package: string
+  manifest: string
+  /** e.g. `>= 4.0.0, < 4.17.21` */
+  range: string
+  /** null = no patched version yet */
+  patched: string | null
+  ghsa: string
+  cve: string | null
+  severity: 'low' | 'medium' | 'high' | 'critical'
+  /** the alert on GitHub; null when GitHub sent none of the expected form */
+  url: string | null
+}
+
+const field = (re: RegExp) => z.string().regex(re)
+
+/** The fields read from GitHub's answer, each to the shape it has; everything else is dropped. */
+const AlertSchema = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(ALERT_STATES),
+  html_url: z.string().nullish(),
+  dependency: z.object({
+    package: z.object({
+      ecosystem: field(/^[a-z][a-z0-9_-]{0,31}$/),
+      name: field(/^[A-Za-z0-9@_][A-Za-z0-9@/._:+~-]{0,213}$/),
+    }),
+    manifest_path: field(/^[A-Za-z0-9_.@+-][A-Za-z0-9_.@+/ -]{0,299}$/),
+  }),
+  security_advisory: z.object({
+    ghsa_id: field(/^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/),
+    cve_id: field(/^CVE-\d{4}-\d{4,7}$/).nullish(),
+  }),
+  security_vulnerability: z.object({
+    severity: z.enum(['low', 'medium', 'high', 'critical']),
+    vulnerable_version_range: field(/^[A-Za-z0-9 <>=!~^*|,.+_()[\]-]{1,200}$/),
+    first_patched_version: z.object({ identifier: field(/^[A-Za-z0-9.+_~-]{1,100}$/) }).nullish(),
+  }),
+})
+
+const ALERT_URL =
+  /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/security\/dependabot\/\d+$/
+
+/** One alert as GitHub sends it, read by field; a string = why it is not used. */
+export function readAlert(raw: unknown): DependabotAlert | string {
+  const r = AlertSchema.safeParse(raw)
+  const number = (raw as { number?: unknown } | null)?.number
+  const which = typeof number === 'number' ? `Dependabot alert ${number}` : 'a Dependabot alert'
+  if (!r.success) {
+    const where = [...new Set(r.error.issues.map((i) => i.path.join('.')))].join(', ')
+    return `${which} is not imported: unexpected ${where}`
+  }
+  const a = r.data
+  const url = a.html_url && ALERT_URL.test(a.html_url) ? a.html_url : null
+  return {
+    number: a.number,
+    state: a.state,
+    ecosystem: a.dependency.package.ecosystem,
+    package: a.dependency.package.name,
+    manifest: a.dependency.manifest_path,
+    range: a.security_vulnerability.vulnerable_version_range,
+    patched: a.security_vulnerability.first_patched_version?.identifier ?? null,
+    ghsa: a.security_advisory.ghsa_id,
+    cve: a.security_advisory.cve_id ?? null,
+    severity: a.security_vulnerability.severity,
+    url,
+  }
+}
+
+/** Reads the alerts of a repository (the factory's credential, on the host). */
+export class DependabotAlerts {
+  constructor(private readonly api: GitHubApi) {}
+
+  /** the open alerts; one that cannot be read is in `problems`, not in `alerts` */
+  async open(repo: string): Promise<{ alerts: DependabotAlert[]; problems: string[] }> {
+    // this endpoint pages by cursor only: `page=` is refused
+    const raw = await this.api.listByCursor<unknown>(`/repos/${repo}/dependabot/alerts?state=open`)
+    const alerts: DependabotAlert[] = []
+    const problems: string[] = []
+    for (const r of raw) {
+      const a = readAlert(r)
+      if (typeof a === 'string') problems.push(a)
+      else if (a.state === 'open') alerts.push(a)
+    }
+    return { alerts: alerts.sort((a, b) => a.number - b.number), problems }
+  }
+
+  /** the state of one alert, whatever it is now */
+  async state(repo: string, number: number): Promise<AlertState> {
+    const r = await this.api.call<{ state?: unknown }>(
+      'GET',
+      `/repos/${repo}/dependabot/alerts/${number}`,
+    )
+    const s = z.enum(ALERT_STATES).safeParse(r.state)
+    if (!s.success) throw new Error(`Dependabot alert ${number}: unknown state`)
+    return s.data
+  }
+}
+
+/** Alerts that go into one task: same package of the same ecosystem in the same manifest. */
+export interface AlertGroup {
+  ecosystem: string
+  package: string
+  manifest: string
+  /** by number */
+  alerts: DependabotAlert[]
+}
+
+export const groupKey = (a: Pick<DependabotAlert, 'ecosystem' | 'package' | 'manifest'>) =>
+  JSON.stringify([a.ecosystem, a.package, a.manifest])
+
+/** Alerts grouped by package and manifest, groups in the order of their first alert. */
+export function groupAlerts(alerts: DependabotAlert[]): AlertGroup[] {
+  const groups = new Map<string, AlertGroup>()
+  for (const a of [...alerts].sort((x, y) => x.number - y.number)) {
+    const key = groupKey(a)
+    let g = groups.get(key)
+    if (!g) {
+      g = { ecosystem: a.ecosystem, package: a.package, manifest: a.manifest, alerts: [] }
+      groups.set(key, g)
+    }
+    g.alerts.push(a)
+  }
+  return [...groups.values()]
+}
+
+const alertLine = (a: DependabotAlert) =>
+  [
+    `- Alert ${a.number}: ${a.ghsa}${a.cve ? ` (${a.cve})` : ''}, severity ${a.severity};`,
+    `vulnerable \`${a.range}\`,`,
+    a.patched ? `first patched \`${a.patched}\`` : 'no patched version yet',
+  ].join(' ')
+
+/**
+ * The task for a group of alerts: built from their fields alone, never from advisory text. No
+ * `#N` in it (an alert's number would link an issue): the title becomes a commit subject and a
+ * pull request title.
+ */
+export function alertTask(g: AlertGroup): { title: string; body: string } {
+  const n = g.alerts.length
+  return {
+    title: `Update vulnerable ${g.package} (${g.ecosystem}) in ${g.manifest}`,
+    body: [
+      `Dependabot reports ${n === 1 ? 'a known vulnerability' : `${n} known vulnerabilities`} in the ${g.ecosystem} package \`${g.package}\`, as required by \`${g.manifest}\`.`,
+      '',
+      ...g.alerts.map(alertLine),
+      '',
+      'Update the package to a version that none of these affect, with the smallest change that does it, and keep the lockfile in step. If no such version exists, or the update breaks the build, stop and say so.',
+    ].join('\n'),
+  }
+}
+
+export interface AlertRow {
+  repo: string
+  source: string
+  number: number
+  item_id: string
+  ecosystem: string
+  package: string
+  manifest: string
+  at: string
+}
+
+/** Which alerts (by repository and number) became which task: each alert at most one. */
+export class Alerts {
+  constructor(private readonly db: Db) {}
+
+  /** every alert of `source` in the repository that is part of a task */
+  of(repo: string, source: string): AlertRow[] {
+    return this.db.all<AlertRow>(
+      'SELECT * FROM work_alerts WHERE repo = ? AND source = ? ORDER BY number',
+      repo,
+      source,
+    )
+  }
+
+  /** the alerts a task was made of, by number */
+  forItem(itemId: string): AlertRow[] {
+    return this.db.all<AlertRow>(
+      'SELECT * FROM work_alerts WHERE item_id = ? ORDER BY number',
+      itemId,
+    )
+  }
+
+  add(itemId: string, repo: string, source: string, alerts: DependabotAlert[]) {
+    for (const a of alerts)
+      this.db.run(
+        `INSERT INTO work_alerts (repo, source, number, item_id, ecosystem, package, manifest, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        repo,
+        source,
+        a.number,
+        itemId,
+        a.ecosystem,
+        a.package,
+        a.manifest,
+        this.db.now(),
+      )
+  }
+}

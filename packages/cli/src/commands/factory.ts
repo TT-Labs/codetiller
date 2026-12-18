@@ -400,13 +400,18 @@ export function register(program: Command) {
     })
   task
     .command('import')
-    .description('import labelled issues of the tiller.yaml projects now (IMPORTED, not queued)')
+    .description(
+      'import labelled issues and Dependabot alerts (security.sources) now (IMPORTED, not queued)',
+    )
     .action(async () => {
       await withFactory(async (factory) => {
-        const { created, errors } = await factory.importIssues()
+        const { created, closed, errors } = await factory.importIssues()
         if (errors.length) process.exitCode = 1
         for (const i of created) console.log(`${i.id}  ${i.repo}  ${i.title}  ${i.external_url}`)
-        console.log(`${created.length} imported`)
+        for (const id of closed) console.log(`${id}  cancelled: its alerts are fixed or dismissed`)
+        console.log(
+          `${created.length} imported${closed.length ? `, ${closed.length} cancelled` : ''}`,
+        )
       })
     })
   task
@@ -465,7 +470,6 @@ export function register(program: Command) {
       await withFactory(async (factory) => {
         const { queued, closed, errors } = await factory.syncPrs()
         if (errors.length) process.exitCode = 1
-        for (const e of errors) console.error(e)
         console.log(`${queued.length} queued${queued.length ? ` (${queued.join(', ')})` : ''}`)
         console.log(`${closed.length} closed${closed.length ? ` (${closed.join(', ')})` : ''}`)
       })

@@ -168,7 +168,7 @@ How much security work the factory may do on the repository without a human. Eve
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. |
+| `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. `dependabot` imports the repository's open [Dependabot alerts](tasks.md#from-dependabot-alerts) as tasks, whatever its issue label. |
 | `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues it. |
 | `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory may merge them. |
 | `merge_only` | `[]` | Dependency bumps that may merge on their own, by semver range: any of `patch`, `minor`, `major`. |
@@ -194,7 +194,7 @@ The block is checked when `tiller.yaml` is read: an unknown key, source or value
 > Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.
 
 > [!NOTE]
-> These settings are read and shown, but nothing acts on them yet.
+> Of these settings only `sources: [dependabot]` acts yet: it [imports Dependabot alerts](tasks.md#from-dependabot-alerts). The others are read and shown, and nothing acts on them yet. An imported alert is never queued, whatever `queue` says.
 
 ### prices
 
@@ -230,6 +230,7 @@ Permissions the factory needs on GitHub, for the app or for a fine-grained perso
 | `Contents: read and write` | Cloning, pushing task branches. |
 | `Pull requests: read and write` | Opening draft pull requests, reading and answering comments. |
 | `Issues: read` | Importing labelled issues. |
+| `Dependabot alerts: read` | Importing [Dependabot alerts](tasks.md#from-dependabot-alerts), for a repository with `dependabot` in [`security.sources`](#security). `tiller doctor` checks it for such a repository. |
 | `Checks: read`, `Commit statuses: read` | Following the repository's CI. |
 | `Actions: read` | The logs of failing CI jobs. |
 
@@ -244,7 +245,7 @@ Create the app once per installation. Each factory has its own app and its own k
 
 1. On GitHub open **Settings → Developer settings → GitHub Apps → New GitHub App**, in the organization that owns the repositories.
 2. Give it a name and a homepage URL. Leave the callback URL empty and turn the webhook off: the factory polls.
-3. Under **Repository permissions** set `Contents`, `Pull requests` and `Issues` to read and write, and `Checks`, `Commit statuses` and `Actions` to read-only.
+3. Under **Repository permissions** set `Contents`, `Pull requests` and `Issues` to read and write, and `Checks`, `Commit statuses` and `Actions` to read-only. Add `Dependabot alerts` read-only if a repository takes work from them (`security.sources: [dependabot]`). An app that is already installed gets a new permission only once its installation accepts it.
 4. Let it be installed only on this account, and create it.
 5. Note the **App ID** and generate a **private key**. GitHub downloads it as a `.pem` file.
 6. **Install App** on the repositories the factory works on.

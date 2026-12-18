@@ -203,3 +203,46 @@ it('a token that may read only one kind of CI result still gives an answer; none
   denied.add('check-runs')
   await expect(forge.ci('o/r', 'abc')).rejects.toThrow('CI is not readable with this token')
 })
+
+it('says whether the Dependabot alerts are readable, only when asked', async () => {
+  const paths: string[] = []
+  const gh = (alerts: number) =>
+    (async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname
+      paths.push(path)
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+      if (path === '/repos/o/r')
+        return json({ default_branch: 'main', permissions: { push: true } })
+      if (path === '/repos/o/r/commits/main') return json({ sha: 'abc' })
+      if (path.endsWith('/check-runs')) return json({ check_runs: [] })
+      if (path.endsWith('/status')) return json({ statuses: [] })
+      if (path === '/repos/o/r/dependabot/alerts')
+        return alerts === 200 ? json([]) : json({ message: 'Resource not accessible' }, alerts)
+      return json({ message: 'unexpected' }, 500)
+    }) as typeof fetch
+  // a person's token: tried
+  expect(await new GitHubForge('t', gh(200)).access('o/r')).toEqual({ push: true, ci: true })
+  expect(paths.some((p) => p.includes('dependabot'))).toBe(false)
+  expect(await new GitHubForge('t', gh(200)).access('o/r', { dependabot: true })).toMatchObject({
+    dependabot: true,
+  })
+  expect(await new GitHubForge('t', gh(403)).access('o/r', { dependabot: true })).toMatchObject({
+    dependabot: '403',
+  })
+  // an app: what it was granted
+  const app = (perms: Record<string, string>) => ({
+    kind: 'app' as const,
+    token: async () => 'ghs',
+    permissions: async () => ({ contents: 'write', pull_requests: 'write', ...perms }),
+  })
+  const granted = new GitHubForge(app({ vulnerability_alerts: 'read' }), gh(500))
+  expect(await granted.access('o/r', { dependabot: true })).toEqual({
+    push: true,
+    ci: true,
+    dependabot: true,
+  })
+  const thin = new GitHubForge(app({}), gh(500))
+  expect((await thin.access('o/r', { dependabot: true })).dependabot).toBe(
+    'the app has no Dependabot alerts: read',
+  )
+})

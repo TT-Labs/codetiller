@@ -227,7 +227,10 @@ export function register(program: Command) {
         forge: github && ('problem' in github ? github : github.kind),
         repos,
         pendingRepoSettings: unknownRepos(config.repos, repos),
-        repoAccess: forge ? (repo) => forge.access(repo) : undefined,
+        dependabotRepos: repos.filter((r) =>
+          config.repos[r]?.security.sources.includes('dependabot'),
+        ),
+        repoAccess: forge ? (repo, opts) => forge.access(repo, opts) : undefined,
         schema: store.migrated.to,
         freeBytes: freeBytesOf(resolve('.')),
         maxConcurrent: config.maxConcurrent,

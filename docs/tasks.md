@@ -35,6 +35,18 @@ Import never queues a run. An imported task waits in `IMPORTED` until a human qu
 
 Intake needs a GitHub credential (the app or `TILLER_GITHUB_TOKEN`) with `Issues: read`.
 
+### From Dependabot alerts
+
+For a repository with `dependabot` in [`security.sources`](configuration.md#security), the open Dependabot alerts are imported next to the labelled issues, by the same poll and by `tiller task import`. The issue label plays no part: a repository onboarded with `--label none` gets its alerts all the same.
+
+- Alerts for the same package in the same manifest (`lodash` in `package.json`, say) make one task. Each alert goes into one task, once.
+- A new alert for a package whose task is still `IMPORTED` joins that task, and the task's text is written again. Once the task is queued, a new alert makes a task of its own.
+- The task's text is made only from the alert's fields: package, ecosystem, manifest path, vulnerable range, first patched version, GHSA and CVE id, severity. The advisory's summary and description are text anyone can write, and never reach the agent. An alert with a field that does not look like one (a package name over several lines, say) is not imported; the import names it.
+- The task records where it came from: its source is `dependabot` and it keeps the numbers of its alerts. Its link points to the first alert.
+- When every alert of a task is fixed or dismissed and the task has not run yet (`IMPORTED` or `QUEUED`), it is cancelled and its timeline names the alerts. A task that has run is left to a human.
+
+Import never queues a run here either, whatever `security.queue` says. The credential needs `Dependabot alerts: read`; [`tiller doctor`](operations.md#doctor) checks it for each such repository.
+
 ## Queue a run
 
 ```bash
