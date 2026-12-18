@@ -94,6 +94,7 @@ export {
   type Project,
   ProjectSchema,
 } from './factory/tracker.js'
+export { factoryVersion } from './factory/version.js'
 export { auditSandbox } from './ops/audit.js'
 export {
   doctor,

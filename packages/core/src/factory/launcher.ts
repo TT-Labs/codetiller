@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentResult, AgentRunInput } from '../agents/agent.js'
@@ -12,31 +12,26 @@ import { git } from '../workspace/git.js'
 import type { FactoryDeps } from './deps.js'
 import { type RunManifest, writeManifest } from './manifest.js'
 import type { WorkItem } from './model.js'
+import { factoryBuild } from './version.js'
 
 /** Starts the factory's agents (write runs, assessments, readings) and records what each ran on. */
 export class Launcher {
   constructor(private readonly deps: Pick<FactoryDeps, 'sandbox' | 'env' | 'gateway' | 'prices'>) {}
 
   /**
-   * The codetiller code doing the work (run manifest): version and git commit of this package's
-   * checkout, not of the working dir, which only holds datasets and configs. Resolved once.
+   * The codetiller code doing the work (run manifest): the version `tiller --version` prints and
+   * the release's stamped commit, else the git commit of this package's checkout, not of the
+   * working dir, which only holds datasets and configs. Resolved once.
    */
   private checkout: Promise<RunManifest['factory']> | undefined
   private factoryInfo() {
-    this.checkout ??= (async () => {
+    this.checkout ??= factoryBuild(async () => {
       // src/factory or dist/factory → the package root
       const pkgDir = fileURLToPath(new URL('../..', import.meta.url))
-      const commit = await git(pkgDir, 'rev-parse', 'HEAD').then(
-        (s) => s.trim(),
-        () => null,
-      )
-      const dirty = commit ? Boolean((await git(pkgDir, 'status', '--porcelain')).trim()) : false
-      const pkg = await readFile(join(pkgDir, 'package.json'), 'utf8').then(
-        (s) => JSON.parse(s) as { version?: string },
-        () => ({}) as { version?: string },
-      )
-      return { version: pkg.version ?? 'unknown', commit, dirty }
-    })()
+      const commit = (await git(pkgDir, 'rev-parse', 'HEAD')).trim()
+      const dirty = Boolean((await git(pkgDir, 'status', '--porcelain')).trim())
+      return { commit, dirty }
+    })
     return this.checkout
   }
 
