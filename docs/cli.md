@@ -12,7 +12,7 @@ The docs write `tiller …`. What you type depends on the installation:
 | Installation | Command |
 | --- | --- |
 | From a clone | `pnpm tiller …` |
-| Docker on a server | `docker compose -f deploy/compose.yaml exec tiller tiller …` |
+| Docker on a server | `docker compose exec tiller tiller …`, in the directory of `compose.yaml`. A [build from source](install-docker.md#build-from-source) adds `-f deploy/compose.yaml`. |
 | Kubernetes | `kubectl -n tiller exec deploy/tiller -- tiller …` |
 
 Commands act on the working directory they run in: its `tiller.db`, `artifacts/`, `.cache/`, `.env` and `tiller.yaml`. In a container installation that is already set.
@@ -42,6 +42,7 @@ Options of `tiller ui`:
 
 | Command | What it does |
 | --- | --- |
+| `tiller --version` | Prints the release of this installation (`-V` for short). A clone prints `dev`. |
 | `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, free space in the working directory and on Docker's disk, credentials, repositories (and their Dependabot alerts, where `security.sources` has `dependabot`). Warns about a `factory.repos` entry for a repository the factory does not know. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
 | `tiller setup` | Docker hosts: gets the sandbox image when it is missing, then runs `doctor`. A release pulls the published image, a clone builds it. `--rebuild` builds it from `images/base` even when there is one. |
 | `tiller audit` | Probes the trust boundary inside the containers the factory starts, without a model call. Exit 1 on a failed probe. See [Operations](operations.md#audit). |

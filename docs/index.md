@@ -12,7 +12,7 @@ issue → preflight → queue → sandbox + workspace → agent
 
 ## What it does
 
-- **Takes tasks from GitHub issues** (a label marks an issue for the factory) or from the command line.
+- **Takes tasks from GitHub issues** (a label marks an issue for the factory), from Dependabot alerts (`security.sources: [dependabot]`), grouped per package (see [From Dependabot alerts](tasks.md#from-dependabot-alerts)), or from the command line.
 - **Assesses a task before any code is written.** A read-only agent estimates the size of the work and lists blocking questions. Work that is too large or unclear stops and asks a human.
 - **Runs the agent in a container with no credentials and no route to the internet.** Its only way out is a gateway that forwards calls to the model API and enforces the model and the budget of the run.
 - **Verifies the result itself.** The full test suite and the repository's checks run on a clean copy of the commit, in a fresh container without network. A test that passed before the change and no longer runs fails verification.
@@ -41,11 +41,12 @@ codetiller is early. The path from a task to a verified draft pull request works
 - Access to the UI is by one API token. Sign-in through GitHub and roles do not exist yet.
 - The GitHub App is set up by hand, and the factory polls GitHub: it does not receive webhooks yet.
 - Tests that need a service (a database), private package registries and JVM projects are not covered.
-- Claude Code is the only agent that runs. A Codex adapter exists as a stub.
+- Claude Code is the only agent that runs. Codex has a shipped config, but its adapter refuses to run. OpenCode and local models are planned.
 
 ## Where to start
 
 - [Quickstart](quickstart.md): run the factory from a clone on your machine and take one task to a pull request.
 - [Concepts](concepts.md): tasks, runs, states and who decides what.
+- [Architecture](https://codetiller.ai/architecture): diagrams of the parts of the factory, the pipeline a task goes through and its states.
 - [Install on a Linux server](install-docker.md) or [on Kubernetes](install-kubernetes.md) for a team.
 - [Trust boundary](trust-boundary.md): what an agent can and cannot reach, and how to measure it on your own host.

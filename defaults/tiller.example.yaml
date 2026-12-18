@@ -5,7 +5,8 @@
 # replaces one or adds a model. A model without a price cannot run behind the gateway.
 #   claude-sonnet-5-5: { input: 2, output: 10, cache_read: 0.1, cache_write_5m: 2.5, cache_write_1h: 4 }
 prices: {}
-# intake: issues with `label` in these repos are imported as tasks (IMPORTED, never queued)
+# intake: issues with `label` in these repos are imported as tasks (IMPORTED, never queued); open
+# Dependabot alerts too, one task per package, where factory.repos.<repo>.security.sources has dependabot
 factory:
   # how many tasks run at once: a positive integer. Lower it on a small host or a rate-limited
   # (subscription) token, raise it on a strong one.

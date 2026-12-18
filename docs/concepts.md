@@ -3,9 +3,11 @@ title: Concepts
 description: The few terms the rest of the docs rely on — task, run, states, workspace, sandbox, verification, manifest.
 ---
 
+The [architecture diagrams](https://codetiller.ai/architecture) show the parts named here and how a task moves through them.
+
 ## Task and run
 
-A **task** is a piece of work: a title, a description, a repository. It comes from a GitHub issue or from `tiller task create`, and it is identified as `T-1`, `T-2`, and so on.
+A **task** is a piece of work: a title, a description, a repository. It comes from a GitHub issue, from Dependabot alerts (`security.sources: [dependabot]`), grouped per package (see [From Dependabot alerts](tasks.md#from-dependabot-alerts)), or from `tiller task create`, and it is identified as `T-1`, `T-2`, and so on.
 
 A **run** is one execution of the agent on a task. A task usually has several: the first attempt, then one for each answer or review comment a human sends back. A task survives its runs. It keeps its workspace, its branch, its pull request and the agent's session, so a follow-up run continues where the last one stopped instead of starting over.
 

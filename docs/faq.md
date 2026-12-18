@@ -14,7 +14,7 @@ An agent in your terminal works with your credentials, on your network, and deci
 
 ## Which coding agents does it run?
 
-Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token). The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex and OpenCode are planned and not built.
+Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token). It is the only agent that runs. The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex has a shipped config, but its adapter refuses to run. OpenCode and local models are planned.
 
 ## Which languages and repositories work?
 
@@ -46,7 +46,7 @@ Comment on the task's pull request with a line that starts with `/tiller`, follo
 
 ## What does a run cost?
 
-What the model API charges for it, capped by the budget of the run (`budget_usd` in the agent config, 5 USD by default). The gateway counts the spend from the API's answers and stops the run at the budget. codetiller itself is free. See [Configuration](configuration.md#agent-configs).
+What the model API charges for it, capped by the budget of the run (`budget_usd` in the agent config, 5 USD by default). `factory.model_limits.<model>.budget_usd` in `tiller.yaml` overrides it for runs on that model. The gateway counts the spend from the API's answers and stops the run at the budget. codetiller itself is free. See [Configuration](configuration.md#agent-configs) and [Recommended settings](configuration.md#recommended-settings).
 
 ## What happens when a task is too large or unclear?
 
@@ -58,7 +58,7 @@ Yes, side by side: `tiller task attempts T-1 --models claude-opus-5-5,claude-son
 
 ## What does it need from GitHub?
 
-A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, and read access to checks if the factory should follow the repository's CI. Or a [GitHub App](configuration.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
+A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, read access to checks if the factory should follow the repository's CI, and `Dependabot alerts` read, needed only for a repository that takes work from its alerts. Or a [GitHub App](configuration.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
 
 ## How do I improve how the agent works?
 
@@ -66,7 +66,7 @@ With skills: instructions the agent reads before it works, from the factory, the
 
 ## Is it production-ready?
 
-It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in and roles and other agents are not built yet; every page of these docs ends with what is missing.
+It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in and roles are not built yet, and Claude Code is the only agent that runs; every page of these docs ends with what is missing.
 
 ## How is it licensed?
 

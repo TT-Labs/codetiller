@@ -55,8 +55,10 @@ ok   docker         daemon 29.1.3 linux/amd64
 ok   git            git version 2.51.0
 ok   sandbox image  codetiller/base:dev (3f9a1c2b7d10)
 ok   workspaces     /home/you/codetiller: the same files for tiller and a container, written by both
+ok   docker disk    48.2 GB free in /var/lib/docker (docker's images, containers and volumes)
 ok   database       schema version 3
 ok   disk           212.4 GB free in /home/you/codetiller
+ok   concurrency    at most 2 tasks at once (factory.max_concurrent)
 ok   model key      ANTHROPIC_API_KEY is set
 ok   forge          personal token (TILLER_GITHUB_TOKEN)
 
@@ -126,5 +128,5 @@ The rest of the docs write `tiller …`. How that is typed depends on the instal
 | Installation | Command |
 | --- | --- |
 | From a clone | `pnpm tiller …` |
-| Docker on a server | `docker compose -f deploy/compose.yaml exec tiller tiller …` |
+| Docker on a server | `docker compose exec tiller tiller …`, in the directory of `compose.yaml`. A [build from source](install-docker.md#build-from-source) adds `-f deploy/compose.yaml`. |
 | Kubernetes | `kubectl -n tiller exec deploy/tiller -- tiller …` |
