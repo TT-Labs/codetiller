@@ -32,7 +32,7 @@ export interface Tracker {
   /** open issues marked for the factory */
   ready(repo: string, label: string): Promise<TrackerIssue[]>
   /** Dependabot alerts, for repositories with `security.sources: [dependabot]`; absent = none read */
-  dependabot?: Pick<DependabotAlerts, 'open' | 'state'>
+  dependabot?: Pick<DependabotAlerts, 'open' | 'state'> & Partial<Pick<DependabotAlerts, 'alert'>>
 }
 
 interface GitHubIssue {

@@ -157,7 +157,7 @@ const quantity = (memory: string) => {
  * What a pod wrote, read as data. The pod owns the directory: a symlink (to a file of the
  * factory) or a pipe in place of the file is not followed and not waited on.
  */
-async function readOutput(path: string, offset: number): Promise<Buffer> {
+async function readOutput(path: string, offset: number, max = MAX_OUTPUT): Promise<Buffer> {
   const fh = await open(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -166,7 +166,7 @@ async function readOutput(path: string, offset: number): Promise<Buffer> {
   try {
     const st = await fh.stat()
     if (!st.isFile()) return Buffer.alloc(0)
-    const length = Math.min(st.size, MAX_OUTPUT) - offset
+    const length = Math.min(st.size, max) - offset
     if (length <= 0) return Buffer.alloc(0)
     const buf = Buffer.alloc(length)
     const { bytesRead } = await fh.read(buf, 0, length, offset)
@@ -370,16 +370,23 @@ export class KubernetesSandbox implements WorkerSandbox {
       const decoder = new StringDecoder('utf8')
       let stdout = ''
       let read = 0
+      const max = req.maxOutput
+      // one byte past the request's limit is enough to know it was passed
+      const readMax = max === undefined ? MAX_OUTPUT : Math.min(MAX_OUTPUT, max + 1)
       const pump = async () => {
-        const chunk = await readOutput(join(io, 'stdout'), read)
+        const chunk = await readOutput(join(io, 'stdout'), read, readMax)
         if (!chunk.length) return
         read += chunk.length
+        if (max !== undefined && read > max) return
         const text = decoder.write(chunk)
         stdout += text
         if (text) req.onStdout?.(text)
       }
+      const overflowed = () => max !== undefined && read > max
       const finish = async (exitCode: number | null, timedOut: boolean, note = '') => {
         await pump()
+        // past the limit: what came before it, and the pod is stopped (below, as every pod is)
+        if (overflowed()) return { ...done(137, false, stdout, ''), overflow: true }
         stdout += decoder.end()
         const stderr = (await readOutput(join(io, 'stderr'), 0)).toString('utf8')
         return done(
@@ -394,6 +401,7 @@ export class KubernetesSandbox implements WorkerSandbox {
       for (;;) {
         await new Promise((r) => setTimeout(r, this.opts.poll_ms ?? 400))
         await pump()
+        if (overflowed()) return finish(137, false)
         const res = await this.opts.api.call('GET', `${this.pods}/${name}`).catch(() => null)
         // the API not answering for a moment says nothing about the pod
         if (!res || res.status >= 500) {

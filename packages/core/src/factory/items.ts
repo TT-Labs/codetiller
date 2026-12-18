@@ -15,6 +15,7 @@ import {
 } from './preflight.js'
 import { Pulls } from './pulls.js'
 import { Repos, Settings } from './registry.js'
+import { FactsRecords } from './registry-facts.js'
 import { type Verdict, VerdictSchema } from './verdict.js'
 
 const SourceSchema = z.enum(LIMITS_SOURCES)
@@ -84,10 +85,13 @@ export class WorkItems {
   readonly settings: Settings
   /** the alerts a task from a structured source (Dependabot) was made of */
   readonly alerts: Alerts
+  /** the registry facts of a dependency task, the last time they were read */
+  readonly registry: FactsRecords
 
   constructor(readonly store: Store) {
     this.db = store.sql
     this.alerts = new Alerts(this.db)
+    this.registry = new FactsRecords(this.db)
     this.pulls = new Pulls(this.db)
     this.repos = new Repos(this.db)
     this.settings = new Settings(this.db)

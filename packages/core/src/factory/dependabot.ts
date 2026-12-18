@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { Db } from '../store/db.js'
 import type { GitHubApi } from './github.js'
+import type { RegistryFacts } from './registry-facts.js'
 
 /**
  * Dependabot alerts as a task source (#84). A task is made from the alert's fields alone:
@@ -101,6 +102,15 @@ export class DependabotAlerts {
     return { alerts: alerts.sort((a, b) => a.number - b.number), problems }
   }
 
+  /** one alert as it is now, whatever its state; throws when it cannot be read */
+  async alert(repo: string, number: number): Promise<DependabotAlert> {
+    const raw = await this.api.call<unknown>('GET', `/repos/${repo}/dependabot/alerts/${number}`)
+    const a = readAlert(raw)
+    if (typeof a === 'string') throw new Error(a)
+    if (a.number !== number) throw new Error(`Dependabot alert ${number}: GitHub sent another`)
+    return a
+  }
+
   /** the state of one alert, whatever it is now */
   async state(repo: string, number: number): Promise<AlertState> {
     const r = await this.api.call<{ state?: unknown }>(
@@ -178,6 +188,62 @@ export function alertTask(g: AlertGroup): { title: string; body: string } {
   }
 }
 
+/** heading of the registry facts in a task's text; everything from it on is the factory's */
+export const REGISTRY_FACTS_HEADING = '## Registry facts'
+
+/**
+ * The registry facts as lines of the task: version strings the factory checked and a deprecated
+ * flag, never text from the registry.
+ */
+export function registryFactsSection(f: RegistryFacts): string {
+  const v = (x: string) => `\`${x}\``
+  const head = [
+    REGISTRY_FACTS_HEADING,
+    '',
+    'The factory read these from the repository and the npm registry before the run (you have no network to check them):',
+    '',
+    `- package: ${v(f.package)}`,
+    `- resolved at the base commit: ${f.resolved.map(v).join(', ')}`,
+  ]
+  if (!f.targets.length)
+    return [
+      ...head,
+      '',
+      `None of these versions is inside a vulnerable range of the alerts: they look fixed already. Do not upgrade anything. Stop and report it: say which versions are resolved, and end with \`TILLER: NEEDS_HUMAN\`.`,
+    ].join('\n')
+  const line = (t: RegistryFacts['targets'][number]) =>
+    `- current version: ${v(t.current)} (resolved in ${t.from.map(v).join(', ')}) → ${
+      t.target
+        ? `target: ${v(t.target.version)}, major bump: ${t.target.majorBump ? "yes (it leaves the current major; check the package's breaking changes)" : 'no'}`
+        : 'target: none (no allowed version above it)'
+    }`
+  return [
+    ...head,
+    ...f.targets.map(line),
+    `- other allowed versions: ${f.alternatives.length ? f.alternatives.map(v).join(', ') : 'none'}`,
+    ...(f.deprecated.length ? [`- deprecated, do not use: ${f.deprecated.map(v).join(', ')}`] : []),
+    '',
+    'Allowed means released, not a prerelease, not deprecated and outside every vulnerable range above. Move each current version to its own target.',
+    ...(f.targets.length > 1
+      ? [
+          'The package is resolved at more than one vulnerable version: each one is required by different dependents, so move each within its own line as listed (an override per version range, say). Do not move them all to one version.',
+        ]
+      : []),
+    'Take another allowed version only if a target breaks the build, and say why; never a version that is not listed as allowed.',
+  ].join('\n')
+}
+
+/** `body` without its registry facts section */
+export function withoutRegistryFacts(body: string): string {
+  const at = body.indexOf(`\n\n${REGISTRY_FACTS_HEADING}\n`)
+  return at < 0 ? body : body.slice(0, at)
+}
+
+/** `body` with its registry facts section (made again if there was one) */
+export function withRegistryFacts(body: string, f: RegistryFacts): string {
+  return `${withoutRegistryFacts(body)}\n\n${registryFactsSection(f)}`
+}
+
 export interface AlertRow {
   repo: string
   source: string
@@ -187,6 +253,10 @@ export interface AlertRow {
   package: string
   manifest: string
   at: string
+  /** GitHub's vulnerable range; null = a row from before it was kept */
+  vulnerable_range: string | null
+  /** null = no patched version, or a row from before it was kept */
+  first_patched: string | null
 }
 
 /**
@@ -216,8 +286,9 @@ export class Alerts {
   add(itemId: string, repo: string, source: string, alerts: DependabotAlert[]) {
     for (const a of alerts)
       this.db.run(
-        `INSERT INTO work_alerts (repo, source, number, item_id, ecosystem, package, manifest, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work_alerts (repo, source, number, item_id, ecosystem, package, manifest, at,
+           vulnerable_range, first_patched)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         repo,
         source,
         a.number,
@@ -226,6 +297,21 @@ export class Alerts {
         a.package,
         a.manifest,
         this.db.now(),
+        a.range,
+        a.patched,
       )
+  }
+
+  /** the range and first patched version of an alert read again (a row from before they were kept) */
+  setRange(repo: string, source: string, a: Pick<DependabotAlert, 'number' | 'range' | 'patched'>) {
+    this.db.run(
+      `UPDATE work_alerts SET vulnerable_range = ?, first_patched = ?
+       WHERE repo = ? AND source = ? AND number = ?`,
+      a.range,
+      a.patched,
+      repo,
+      source,
+      a.number,
+    )
   }
 }

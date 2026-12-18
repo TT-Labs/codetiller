@@ -1,6 +1,17 @@
 import { expect, it } from 'vitest'
-import { alertTask, type DependabotAlert, groupAlerts, readAlert } from './dependabot.js'
+import { Store } from '../store/store.js'
+import {
+  alertTask,
+  type DependabotAlert,
+  groupAlerts,
+  readAlert,
+  registryFactsSection,
+  withoutRegistryFacts,
+  withRegistryFacts,
+} from './dependabot.js'
 import { GitHubApi, nextLink } from './github.js'
+import { WorkItems } from './items.js'
+import type { RegistryFacts } from './registry-facts.js'
 import { GitHubIssues } from './tracker.js'
 
 /** an alert as GitHub's REST API sends it, advisory free text included */
@@ -267,4 +278,144 @@ it("reads every page with the token of the alerts' repository, as a GitHub App d
   const { alerts } = await new GitHubIssues(app, fetcher).dependabot.open('o/r')
   expect(alerts.map((a) => a.number)).toEqual([1, 2])
   expect(tokens).toEqual(['Bearer ghs-o/r', 'Bearer ghs-o/r'])
+})
+
+it('asks one alert again for its range and first patched version; one it cannot read throws', async () => {
+  let answer: unknown = ghAlert(4, { range: '>= 4.0.0, < 4.17.21' })
+  const fetcher = (async () =>
+    new Response(JSON.stringify(answer), { status: 200 })) as unknown as typeof fetch
+  const api = new GitHubIssues('tok', fetcher).dependabot
+  expect(await api.alert('o/r', 4)).toMatchObject({
+    number: 4,
+    range: '>= 4.0.0, < 4.17.21',
+    patched: '4.17.21',
+  })
+  answer = ghAlert(4, { pkg: 'bad\nname' })
+  await expect(api.alert('o/r', 4)).rejects.toThrow(/unexpected dependency.package.name/)
+  answer = ghAlert(5)
+  await expect(api.alert('o/r', 4)).rejects.toThrow(/another/)
+})
+
+it('keeps the range and first patched version of each alert of a task', () => {
+  const items = new WorkItems(new Store(':memory:', '/tmp/unused'))
+  const item = items.create({
+    title: 't',
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'd',
+    config: 'c',
+    base_commit: 'abc',
+    source: 'dependabot',
+    external_url: null,
+  })
+  items.alerts.add(item.id, 'o/r', 'dependabot', [
+    read(ghAlert(1, { range: '>= 4.0.0, < 4.17.21' })),
+    read(ghAlert(2, { range: '< 4.17.12', patched: null })),
+  ])
+  expect(
+    items.alerts.forItem(item.id).map((r) => [r.number, r.vulnerable_range, r.first_patched]),
+  ).toEqual([
+    [1, '>= 4.0.0, < 4.17.21', '4.17.21'],
+    [2, '< 4.17.12', null],
+  ])
+  items.alerts.setRange('o/r', 'dependabot', { number: 2, range: '< 4.17.13', patched: '4.17.13' })
+  expect(items.alerts.forItem(item.id)[1]).toMatchObject({
+    vulnerable_range: '< 4.17.13',
+    first_patched: '4.17.13',
+  })
+})
+
+const FACTS: RegistryFacts = {
+  ecosystem: 'npm',
+  package: 'lodash',
+  resolved: ['4.17.20'],
+  targets: [
+    {
+      current: '4.17.20',
+      from: ['pnpm-lock.yaml'],
+      target: { version: '4.17.21', majorBump: false },
+    },
+  ],
+  alternatives: ['4.17.23', '5.0.1'],
+  deprecated: ['4.18.0'],
+}
+
+it('the registry facts reach the task as lines of versions and flags, made again when present', () => {
+  expect(registryFactsSection(FACTS)).toBe(`## Registry facts
+
+The factory read these from the repository and the npm registry before the run (you have no network to check them):
+
+- package: \`lodash\`
+- resolved at the base commit: \`4.17.20\`
+- current version: \`4.17.20\` (resolved in \`pnpm-lock.yaml\`) → target: \`4.17.21\`, major bump: no
+- other allowed versions: \`4.17.23\`, \`5.0.1\`
+- deprecated, do not use: \`4.18.0\`
+
+Allowed means released, not a prerelease, not deprecated and outside every vulnerable range above. Move each current version to its own target.
+Take another allowed version only if a target breaks the build, and say why; never a version that is not listed as allowed.`)
+  const major = registryFactsSection({
+    ...FACTS,
+    targets: [
+      {
+        current: '4.17.20',
+        from: ['package-lock.json'],
+        target: { version: '5.0.0', majorBump: true },
+      },
+    ],
+    alternatives: [],
+    deprecated: [],
+  })
+  expect(major).toContain(
+    "→ target: `5.0.0`, major bump: yes (it leaves the current major; check the package's breaking changes)",
+  )
+  expect(major).toContain('- other allowed versions: none')
+  expect(major).not.toContain('deprecated, do not use')
+  expect(major).not.toContain('more than one vulnerable version')
+
+  const body = withRegistryFacts('Dependabot reports a known vulnerability.', FACTS)
+  expect(body.startsWith('Dependabot reports a known vulnerability.\n\n## Registry facts\n')).toBe(
+    true,
+  )
+  // once: a second write replaces the section, and it can be taken out again
+  const again = withRegistryFacts(body, { ...FACTS, resolved: ['4.17.19'] })
+  expect(again.match(/## Registry facts/g)).toHaveLength(1)
+  expect(again).toContain('resolved at the base commit: `4.17.19`')
+  expect(withoutRegistryFacts(again)).toBe('Dependabot reports a known vulnerability.')
+})
+
+it('several vulnerable versions each get their own line and target, and are not moved to one', () => {
+  const two = registryFactsSection({
+    ...FACTS,
+    resolved: ['3.10.1', '4.17.20'],
+    targets: [
+      {
+        current: '3.10.1',
+        from: ['pnpm-lock.yaml'],
+        target: { version: '3.10.2', majorBump: false },
+      },
+      {
+        current: '4.17.20',
+        from: ['pnpm-lock.yaml'],
+        target: { version: '4.17.21', majorBump: false },
+      },
+    ],
+  })
+  expect(two).toContain(
+    '- current version: `3.10.1` (resolved in `pnpm-lock.yaml`) → target: `3.10.2`, major bump: no\n- current version: `4.17.20` (resolved in `pnpm-lock.yaml`) → target: `4.17.21`, major bump: no',
+  )
+  expect(two).toContain('Do not move them all to one version.')
+})
+
+it('alerts whose resolved versions are all outside their ranges: the agent is told to stop, not upgrade', () => {
+  const fixed = registryFactsSection({
+    ...FACTS,
+    resolved: ['4.17.21'],
+    targets: [],
+    alternatives: [],
+    deprecated: [],
+  })
+  expect(fixed).toContain('- resolved at the base commit: `4.17.21`')
+  expect(fixed).toContain('they look fixed already. Do not upgrade anything.')
+  expect(fixed).toContain('`TILLER: NEEDS_HUMAN`')
+  expect(fixed).not.toContain('target')
 })

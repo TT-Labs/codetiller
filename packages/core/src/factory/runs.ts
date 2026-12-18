@@ -13,6 +13,7 @@ import { runIdFor } from '../util/ids.js'
 import { diffStats, git } from '../workspace/git.js'
 import { type FactoryBase, NO_PREFLIGHT, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { Delivery } from './delivery.js'
+import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
 import type { Preflight, WorkItems } from './items.js'
@@ -30,6 +31,12 @@ import {
   resolveLimits,
   tolerated,
 } from './preflight.js'
+import {
+  blocked,
+  describeFacts,
+  type RegistryFactsResult,
+  registryFacts,
+} from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 
 /** Tasks whose first run starts from the default branch as it is then, not as it was at creation. */
@@ -77,6 +84,75 @@ export class Runs {
       fail(e)
       throw e
     }
+  }
+
+  /**
+   * Registry facts of a dependency task, read at the base the run is about to use: call it once
+   * the workspace is set up (that may have moved the base). Read before the first run (and its
+   * preflight), again when the base moved before that run, and again before any later run while
+   * the last attempt failed in a way that may pass. False = the task waits for a human: a
+   * vulnerable version has no allowed version to go to. Whatever goes wrong here is "no registry
+   * facts", never a failed run.
+   */
+  private async registryGate(item: WorkItem, repo: TaskRepo, image: string): Promise<boolean> {
+    if (item.source !== 'dependabot') return true
+    const id = item.id
+    const last = this.items.registry.get(id)
+    const first = this.items.runs(id).length === 0
+    // a human was asked and queued the task again: it runs as it is
+    if (last?.status === 'none' || last?.status === 'waiting') return true
+    if (last?.status === 'facts' && (last.base === item.base_commit || !first)) return true
+    // a task that ran before there were registry facts goes on without them
+    if (!last && !first) return true
+    let result: RegistryFactsResult
+    try {
+      const api = this.deps.tracker?.dependabot
+      const alert = api?.alert?.bind(api)
+      result = await registryFacts(
+        {
+          sandbox: this.deps.sandbox,
+          image,
+          read: (path) => repo.git(['show', `${item.base_commit}:${path}`]).catch(() => null),
+          alert: alert && ((n) => alert(item.repo, n)),
+          refreshed: (a) => this.items.alerts.setRange(item.repo, item.source, a),
+          log: (m) => this.base.log(`${id}: ${m}`),
+        },
+        this.items.alerts.forItem(id),
+      )
+    } catch (e) {
+      result = { none: (e as Error).message.replace(/\s+/g, ' ').slice(0, 300), permanent: false }
+    }
+    const moved =
+      last?.status === 'facts'
+        ? ` (base moved: ${last.base.slice(0, 8)} → ${item.base_commit.slice(0, 8)})`
+        : ''
+    this.items.event(id, 'factory', 'registry', `${describeFacts(result)}${moved}`)
+    if ('none' in result) {
+      this.items.registry.set(id, item.base_commit, result.permanent ? 'none' : 'retry', result)
+      // facts of an earlier base are no facts of this one
+      if (last?.status === 'facts') this.items.setBody(id, withoutRegistryFacts(item.body))
+      return true
+    }
+    const { facts } = result
+    const stuck = blocked(facts)
+    if (stuck.length) {
+      this.items.registry.set(id, item.base_commit, 'waiting', result)
+      this.items.setBody(id, withoutRegistryFacts(item.body))
+      const versions = stuck.map((t) => t.current).join(', ')
+      this.items.event(
+        id,
+        'factory',
+        'state',
+        `no allowed version of ${facts.package} above ${versions}: every released version above it is deprecated, a prerelease or inside a vulnerable range of the alerts. The agent did not run.\n\nNext: enqueue again to run the agent anyway (without a target), or cancel.`,
+      )
+      this.base.log(`${id}: no allowed version → WAITING_FOR_HUMAN`)
+      return false
+    }
+    this.items.registry.set(id, item.base_commit, 'facts', result)
+    this.items.setBody(id, withRegistryFacts(item.body, facts))
+    // a resumed session does not read the task again: the facts reach it as a message
+    if (item.session_id) this.items.event(id, 'factory', 'message', registryFactsSection(facts))
+    return true
   }
 
   /**
@@ -161,7 +237,11 @@ export class Runs {
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(queued)
     const config = await this.base.configFor(queued)
-    const { ws, repo, item } = await this.workspace(queued)
+    const prepared = await this.workspace(queued)
+    const { ws, repo } = prepared
+    if (!(await this.registryGate(prepared.item, repo, profile.image))) return false
+    // the facts may have gone into the task's text
+    const item = this.base.mustGet(queued.id)
     // judged against the model the write run will use: the assessment runs on it too
     const limits = await this.limitsFor(item, repo, defaults, config.model)
     if (!limits.enabled) {
@@ -287,7 +367,14 @@ export class Runs {
     const profile = await this.base.profiles.forTask(queued)
     const config = await this.base.configFor(queued)
 
-    const { ws, repo, item } = await this.workspace(queued)
+    const prepared = await this.workspace(queued)
+    const { ws, repo } = prepared
+    if (!(await this.registryGate(prepared.item, repo, profile.image))) {
+      this.items.transition(queued.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+      return
+    }
+    // the facts may have gone into the task's text
+    const item = this.base.mustGet(queued.id)
     const skills = await this.skillsFor(item, config, repo)
     const stateDir = this.base.paths.stateDir(item.id)
     await mkdir(stateDir, { recursive: true })
