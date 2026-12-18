@@ -11,7 +11,12 @@ import { Paths } from './paths.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { Profiles } from './profiles.js'
 import { FACTORY_IDENTITY, type GitIdentity } from './repo.js'
-import { SECURITY_OFF, type SecuritySettings, securitySummary } from './security.js'
+import {
+  SECURITY_OFF,
+  type SECURITY_SOURCES,
+  type SecuritySettings,
+  securitySummary,
+} from './security.js'
 import type { Project } from './tracker.js'
 
 // the assessment reads, it does not build: a fraction of a write run's budget
@@ -114,6 +119,26 @@ export class FactoryBase {
       (p) => !onboarded.some((o) => o.repo === p.repo),
     )
     return [...onboarded, ...listed]
+  }
+
+  /**
+   * Repositories whose operator switched `source` on (tiller.yaml
+   * `factory.repos.<repo>.security.sources`), with what their tasks run with. The issue label has
+   * no say: a repository without one still gets its alerts.
+   */
+  sourceProjects(
+    source: (typeof SECURITY_SOURCES)[number],
+  ): Pick<Project, 'repo' | 'profile' | 'config'>[] {
+    const settings = this.deps.repos ?? {}
+    const onboarded = this.items.repos
+      .list()
+      .map((r) => ({ repo: r.repo, profile: '', config: r.config }))
+    const listed = (this.deps.projects ?? [])
+      .filter((p) => !onboarded.some((o) => o.repo === p.repo))
+      .map((p) => ({ repo: p.repo, profile: p.profile, config: p.config }))
+    return [...onboarded, ...listed].filter((p) =>
+      settings[p.repo]?.security.sources.includes(source),
+    )
   }
 
   /** Every repository the factory knows (onboarded or a tiller.yaml project), by name. */

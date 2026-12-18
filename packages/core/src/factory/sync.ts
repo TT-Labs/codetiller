@@ -5,16 +5,25 @@ import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
 import type { FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
+import { type AlertGroup, alertTask, groupAlerts, groupKey } from './dependabot.js'
 import type { CreateWorkItem, FactoryDeps, Intake, PrSync } from './deps.js'
 import { feedbackMessage } from './feedback.js'
 import type { CiStatus, PrComment } from './forge.js'
 import type { WorkItems } from './items.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
-import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
+import { CLOSABLE, QUEUEABLE, type WorkItem, type WorkState } from './model.js'
 import { commitMessage } from './naming.js'
 import { exists } from './paths.js'
 import type { PrSyncState } from './pulls.js'
+import type { Project } from './tracker.js'
 import { acceptChecks, acceptRemoved } from './verify.js'
+
+/** What intake may cancel on its own: a task nobody has run yet. */
+const NOT_STARTED: readonly WorkState[] = ['IMPORTED', 'QUEUED']
+/** A task in none of these is open: one at a time per package and manifest of a repository. */
+const ENDED: readonly WorkState[] = ['COMPLETED', 'CANCELLED', 'FAILED']
+/** Ended and changed nothing: its alerts, still open, come in again as a new task. */
+const ENDED_WITHOUT_CHANGE: readonly WorkState[] = ['CANCELLED', 'FAILED']
 
 /** The tracker and the forge: issues in, pull request feedback and CI in, the default branch into a task's branch. */
 export class Sync {
@@ -37,7 +46,8 @@ export class Sync {
   }
 
   /**
-   * Intake: labelled tracker issues become IMPORTED items, once each. Importing never
+   * Intake: labelled tracker issues become IMPORTED items, once each, and so do the open
+   * Dependabot alerts of repositories with `security.sources: [dependabot]`. Importing never
    * queues a run: a human does that. One failing project doesn't block the others.
    */
   importIssues(): Promise<Intake> {
@@ -50,12 +60,12 @@ export class Sync {
   private async doImport(): Promise<Intake> {
     const { tracker } = this.deps
     const projects = this.base.projects()
-    if (!tracker || !projects.length)
+    const alerting = tracker?.dependabot ? this.base.sourceProjects('dependabot') : []
+    if (!tracker || (!projects.length && !alerting.length))
       throw new UserError(
         'no tracker configured (a token, and a repository added with `tiller repo add`)',
       )
-    const created: WorkItem[] = []
-    const errors: string[] = []
+    const out: Intake = { created: [], closed: [], errors: [] }
     for (const p of projects) {
       try {
         for (const issue of await tracker.ready(p.repo, p.label)) {
@@ -70,15 +80,120 @@ export class Sync {
             external_url: issue.url,
           })
           this.base.log(`${item.id}: imported ${p.repo}#${issue.number}`)
-          created.push(item)
+          out.created.push(item)
         }
       } catch (e) {
-        errors.push(`${p.repo}: ${(e as Error).message}`)
+        out.errors.push(`${p.repo}: ${(e as Error).message}`)
         this.base.log(`intake ${p.repo}: ${(e as Error).message}`)
       }
     }
-    this.lastIntake = { at: new Date().toISOString(), errors }
-    return { created, errors }
+    for (const p of alerting) {
+      try {
+        await this.importAlerts(p, out)
+      } catch (e) {
+        out.errors.push(`${p.repo}: Dependabot alerts: ${(e as Error).message}`)
+        this.base.log(`intake ${p.repo}: Dependabot alerts: ${(e as Error).message}`)
+      }
+    }
+    this.lastIntake = { at: new Date().toISOString(), errors: out.errors }
+    return out
+  }
+
+  /**
+   * The open Dependabot alerts of one repository; one open task per package and manifest at a
+   * time, so no two pull requests edit the same lockfile.
+   * - An alert in no task, or only in tasks that were cancelled or failed, is new.
+   * - New alerts join the open task of their package and manifest while it is only imported (its
+   *   text is made again). While that task is queued, running or in review they wait: they come
+   *   in once it has ended, as a task of their own if they are still open then.
+   * - Otherwise the new alerts of a package and manifest become one task.
+   * - A task that has not run yet and whose alerts are all fixed or dismissed is cancelled.
+   */
+  private async importAlerts(p: Pick<Project, 'repo' | 'profile' | 'config'>, out: Intake) {
+    const source = 'dependabot'
+    const api = this.deps.tracker?.dependabot
+    if (!api) return
+    const { alerts, problems } = await api.open(p.repo)
+    for (const m of problems) {
+      out.errors.push(`${p.repo}: ${m}`)
+      this.base.log(`intake ${p.repo}: ${m}`)
+    }
+    const stateOf = (id: string) => this.items.get(id)?.state
+    const isIn = (id: string, states: readonly WorkState[]) => {
+      const state = stateOf(id)
+      return state !== undefined && states.includes(state)
+    }
+    const known = this.items.alerts.of(p.repo, source)
+    // an alert whose tasks all ended without a change (cancelled, failed) may come in again
+    const seen = new Set(
+      known.filter((r) => !isIn(r.item_id, ENDED_WITHOUT_CHANGE)).map((r) => r.number),
+    )
+    for (const g of groupAlerts(alerts.filter((a) => !seen.has(a.number)))) {
+      const key = groupKey(g)
+      const numbers = g.alerts.map((a) => a.number).join(', ')
+      const open = known.find(
+        (r) => groupKey(r) === key && stateOf(r.item_id) !== undefined && !isIn(r.item_id, ENDED),
+      )
+      if (open && stateOf(open.item_id) !== 'IMPORTED') continue
+      if (open) {
+        // still only imported: nobody has queued it with the text it has now
+        const id = open.item_id
+        const had = new Set(this.items.alerts.forItem(id).map((r) => r.number))
+        const all: AlertGroup = {
+          ...g,
+          alerts: alerts.filter(
+            (a) => groupKey(a) === key && (had.has(a.number) || g.alerts.includes(a)),
+          ),
+        }
+        this.items.store.db.transaction(() => {
+          this.items.alerts.add(id, p.repo, source, g.alerts)
+          this.items.setBody(id, alertTask(all).body)
+          this.items.event(id, 'factory', 'state', `Dependabot alert ${numbers} added to this task`)
+        })()
+        this.base.log(`${id}: Dependabot alert ${numbers} of ${p.repo} added`)
+        continue
+      }
+      const { title, body } = alertTask(g)
+      const item = await this.create({
+        title,
+        body,
+        repo: p.repo,
+        dataset: p.profile,
+        config: p.config,
+        source,
+        external_url: g.alerts[0]?.url ?? undefined,
+        // with the task or not at all: a task without its alerts would be imported again
+        record: (created) => this.items.alerts.add(created.id, p.repo, source, g.alerts),
+      })
+      this.base.log(`${item.id}: imported Dependabot alert ${numbers} of ${p.repo}`)
+      out.created.push(item)
+    }
+
+    // a task whose alerts are all gone from the open ones: asked one by one, then cancelled.
+    // Read after the joins above: an alert that just joined a task keeps it.
+    const open = new Set(alerts.map((a) => a.number))
+    const byItem = new Map<string, number[]>()
+    for (const r of this.items.alerts.of(p.repo, source))
+      byItem.set(r.item_id, [...(byItem.get(r.item_id) ?? []), r.number])
+    for (const [id, nums] of byItem) {
+      if (nums.some((n) => open.has(n))) continue
+      if (!isIn(id, NOT_STARTED) || this.items.runs(id).length) continue
+      try {
+        const states: [number, string][] = []
+        for (const n of nums) states.push([n, await api.state(p.repo, n)])
+        if (states.some(([, s]) => s === 'open')) continue
+        // the asking took a while: only a task that still has not run is cancelled
+        if (!this.items.transitionUnrun(id, NOT_STARTED, 'CANCELLED')) continue
+        const why = states.map(([n, s]) => `${n} ${s.replace('_', ' ')}`).join(', ')
+        this.items.event(id, 'factory', 'state', `Dependabot alert ${why} → CANCELLED`)
+        this.base.log(`${id}: Dependabot alert ${why} → CANCELLED`)
+        out.closed.push(id)
+        // a part queued behind this one may start now
+        this.base.kick()
+      } catch (e) {
+        out.errors.push(`${p.repo}: ${id}: ${(e as Error).message}`)
+      }
+    }
   }
 
   /**

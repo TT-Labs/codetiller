@@ -26,7 +26,18 @@ export class GitHubApi {
   }
 
   async call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const token = await this.auth.token(repoOfPath(path))
+    const res = await this.request(method, path, body)
+    return (await res.json()) as T
+  }
+
+  /** `repo`: whose token to use; default the repository the path names */
+  private async request(
+    method: string,
+    path: string,
+    body?: unknown,
+    repo = repoOfPath(path),
+  ): Promise<Response> {
+    const token = await this.auth.token(repo)
     const send = () =>
       this.fetcher(`${this.base}${path}`, {
         method,
@@ -44,7 +55,7 @@ export class GitHubApi {
       const text = await res.text().catch(() => '')
       throw new Error(`GitHub ${method} ${path}: ${res.status} ${text.slice(0, 300)}`)
     }
-    return (await res.json()) as T
+    return res
   }
 
   /** A read whose answer is text (a job log: GitHub redirects to where it is stored). */
@@ -67,4 +78,36 @@ export class GitHubApi {
     }
     return out
   }
+
+  /**
+   * Every item of a list endpoint that pages by cursor (`before`/`after`, no `page`): the next
+   * page is the `rel="next"` link GitHub sends, 100 per page, at most 10 pages.
+   */
+  async listByCursor<T>(path: string): Promise<T[]> {
+    const out: T[] = []
+    const sep = path.includes('?') ? '&' : '?'
+    let next: string | undefined = `${path}${sep}per_page=${PAGE}`
+    // GitHub's next link names the repository by id (`/repositories/<id>/…`): every page is read
+    // with the token of the repository of the first one (a GitHub App's is per repository)
+    const repo = repoOfPath(path)
+    for (let page = 1; next !== undefined; page++) {
+      if (page > MAX_PAGES)
+        throw new Error(`GitHub GET ${path}: more than ${MAX_PAGES * PAGE} entries`)
+      const res = await this.request('GET', next, undefined, repo)
+      out.push(...((await res.json()) as T[]))
+      next = nextLink(res.headers.get('link'), this.base)
+    }
+    return out
+  }
+}
+
+/** The path of the `rel="next"` link of a `Link` header; a link to elsewhere than `base` is refused. */
+export function nextLink(header: string | null, base: string): string | undefined {
+  if (!header) return undefined
+  for (const [, url, rel] of header.matchAll(/<([^>]*)>\s*;\s*rel="([^"]*)"/g)) {
+    if (!rel?.split(/\s+/).includes('next') || url === undefined) continue
+    if (!url.startsWith(`${base}/`)) throw new Error(`GitHub: a next page outside ${base}: ${url}`)
+    return url.slice(base.length)
+  }
+  return undefined
 }

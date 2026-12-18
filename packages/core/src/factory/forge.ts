@@ -172,9 +172,13 @@ export class GitHubForge implements Forge {
   /**
    * What the token may do in a repository, for `tiller doctor`: reads only. `push` is the role
    * GitHub reports; whether a fine-grained token also carries the write permission is not
-   * readable from the API and shows on the first push.
+   * readable from the API and shows on the first push. `dependabot`: also whether its Dependabot
+   * alerts are readable (`Dependabot alerts: read`), for a repository that takes work from them.
    */
-  async access(repo: string): Promise<{ push: boolean; ci: true | string }> {
+  async access(
+    repo: string,
+    opts: { dependabot?: boolean } = {},
+  ): Promise<{ push: boolean; ci: true | string; dependabot?: true | string }> {
     const r = await this.api.call<{ default_branch: string; permissions?: { push?: boolean } }>(
       'GET',
       `/repos/${repo}`,
@@ -192,7 +196,17 @@ export class GitHubForge implements Forge {
     const push = perms
       ? perms.contents === 'write' && perms.pull_requests === 'write'
       : r.permissions?.push === true
-    return { push, ci }
+    if (!opts.dependabot) return { push, ci }
+    // an app says what it was granted; a person's token answers only by trying
+    const dependabot = perms
+      ? perms.vulnerability_alerts === 'read' || perms.vulnerability_alerts === 'write'
+        ? (true as const)
+        : 'the app has no Dependabot alerts: read'
+      : await this.api.call('GET', `/repos/${repo}/dependabot/alerts?per_page=1`).then(
+          () => true as const,
+          (e: Error) => (/: (4\d\d) /.exec(e.message)?.[1] ?? e.message.slice(0, 80)) as string,
+        )
+    return { push, ci, dependabot }
   }
 
   /** Check runs (GitHub Actions and other apps) and commit statuses (older CI services) together. */

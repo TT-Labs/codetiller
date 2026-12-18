@@ -31,6 +31,9 @@ import {
 } from './preflight.js'
 import type { TaskRepo } from './repo.js'
 
+/** Tasks whose first run starts from the default branch as it is then, not as it was at creation. */
+const MOVES_TO_HEAD = ['github', 'split', 'dependabot']
+
 /** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 export class Runs {
   private readonly deps: FactoryDeps
@@ -74,7 +77,7 @@ export class Runs {
 
   /**
    * Persistent workspace: the first use clones + branches, later ones reuse it. A task that came
-   * from the tracker or from a split starts from where the default branch is now, not where it
+   * from the tracker (an issue, a Dependabot alert) or from a split starts from where the default branch is now, not where it
    * was at import: weeks may have passed, and the earlier parts of a split have been merged.
    */
   private async workspace(item: WorkItem) {
@@ -88,7 +91,8 @@ export class Runs {
       made && this.items.runs(item.id).length === 0 && (await repo.head()) === item.base_commit
     if (!made || untouched) {
       const cache = await this.deps.workspaces.ensureRepo(item.repo, [item.base_commit])
-      if (item.source === 'github' || item.source === 'split') {
+      // a dependency bump on an old base would update a stale lockfile
+      if (MOVES_TO_HEAD.includes(item.source)) {
         await this.deps.workspaces.fetch(item.repo)
         const head = (await git(cache, 'rev-parse', '--verify', 'origin/HEAD^{commit}')).trim()
         if (head !== item.base_commit) {

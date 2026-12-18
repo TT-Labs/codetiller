@@ -6,7 +6,8 @@ import { UserError } from '../util/errors.js'
  * tiller.yaml `factory.repos.<owner/name>.security`: how much the factory may do on a repository
  * of its own accord (security work, #84). Everything is off by default, and only the factory's
  * operator grants it: a repository's own `.factory/factory.yaml` may not set any of it.
- * Nothing acts on these settings yet; they are validated, stored and shown.
+ * Of these settings only `sources: [dependabot]` acts yet (intake of Dependabot alerts, see
+ * `dependabot.ts`); the rest are validated, stored and shown.
  */
 export const SECURITY_SOURCES = ['dependabot', 'code-scanning', 'issues'] as const
 export const SEMVER_RANGES = ['patch', 'minor', 'major'] as const

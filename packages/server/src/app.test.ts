@@ -1,7 +1,14 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DockerSandbox, Factory, GitWorkspaces, Store, WorkItems } from '@codetiller/core'
+import {
+  DockerSandbox,
+  Factory,
+  GitWorkspaces,
+  repoSettings,
+  Store,
+  WorkItems,
+} from '@codetiller/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApi } from './app.js'
 
@@ -223,6 +230,58 @@ describe('tasks', () => {
     expect(((await r.json()) as { error: string }).error).toMatch(/no tracker configured/)
     const o = (await (await api.request('/api/tasks/options')).json()) as { canImport: boolean }
     expect(o.canImport).toBe(false)
+  })
+
+  it('import answers with the tasks it cancelled because their alerts are gone', async () => {
+    const own = new Store(':memory:', join(root, 'artifacts'))
+    const items = new WorkItems(own)
+    items.repos.set({ repo: 'o/r', profile: null, config: 'c0', label: null, checked: null })
+    const task = items.create({
+      title: 'Update vulnerable lodash (npm) in `package.json`',
+      body: 'b',
+      repo: 'o/r',
+      dataset: '',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'dependabot',
+      external_url: 'https://github.com/o/r/security/dependabot/1',
+    })
+    items.alerts.add(task.id, 'o/r', 'dependabot', [
+      {
+        number: 1,
+        state: 'open',
+        ecosystem: 'npm',
+        package: 'lodash',
+        manifest: 'package.json',
+        range: '< 2.0.0',
+        patched: '2.0.0',
+        ghsa: 'GHSA-aaaa-bbbb-cccc',
+        cve: null,
+        severity: 'high',
+        url: null,
+      },
+    ])
+    const factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+      tracker: {
+        ready: async () => [],
+        dependabot: {
+          open: async () => ({ alerts: [], problems: [] }),
+          state: async () => 'fixed',
+        },
+      },
+      repos: repoSettings({ 'o/r': { security: { sources: ['dependabot'] } } }),
+    })
+    const r = await createApi({ store: own, root, factory }).request('/api/tasks/import', {
+      method: 'POST',
+      body: '{}',
+      headers: { 'content-type': 'application/json', host: 'localhost' },
+    })
+    expect(await r.json()).toEqual({ ok: true, imported: [], closed: [task.id], errors: [] })
+    own.close()
   })
 
   it('rejects cross-origin and non-JSON writes', async () => {

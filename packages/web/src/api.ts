@@ -257,10 +257,10 @@ export const useImportIssues = () => {
   return useMutation({
     mutationFn: async () => {
       const body = (await (await api.tasks.import.$post({}, json({}))).json()) as
-        | { ok: true; imported: string[]; errors: string[] }
+        | { ok: true; imported: string[]; closed: string[]; errors: string[] }
         | { ok: false; error: string }
       if (!body.ok) throw new Error(body.error)
-      return { imported: body.imported, errors: body.errors }
+      return { imported: body.imported, closed: body.closed, errors: body.errors }
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['tasks'] }),
   })

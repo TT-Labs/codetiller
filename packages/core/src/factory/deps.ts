@@ -48,7 +48,10 @@ export interface FactoryDeps {
   prices?: Prices
   /** forge credentials stay here, on the host; undefined = no push / PR, human reviews locally */
   forge?: Forge
-  /** intake: issues labelled for the factory in `projects` become IMPORTED work items */
+  /**
+   * intake: issues labelled for the factory in `projects` become IMPORTED work items, and the
+   * Dependabot alerts of repositories with `security.sources: [dependabot]`
+   */
   tracker?: Tracker
   projects?: Project[]
   /**
@@ -79,9 +82,13 @@ export interface FactoryDeps {
   log?: (m: string) => void
 }
 
-/** Result of one intake pass: new items, plus per-project errors (a bad token, a missing repo). */
+/**
+ * Result of one intake pass: new items, items cancelled because their source is gone (a fixed or
+ * dismissed Dependabot alert), plus per-project errors (a bad token, a missing repo).
+ */
 export interface Intake {
   created: WorkItem[]
+  closed: string[]
   errors: string[]
 }
 
@@ -105,6 +112,11 @@ export interface CreateWorkItem {
   external_url?: string
   /** run this task on this model instead of the default */
   model?: string
+  /**
+   * written in the same transaction as the task (where it came from, e.g. its Dependabot
+   * alerts): when it throws, there is no task either
+   */
+  record?: (item: WorkItem) => void
 }
 
 /** Which model a task's next run uses and where that comes from. */

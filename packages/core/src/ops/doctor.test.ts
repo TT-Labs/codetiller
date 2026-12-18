@@ -187,3 +187,30 @@ it('warns about tiller.yaml factory.repos entries for repositories the factory d
   expect(doctorOk(checks)).toBe(true)
   expect((await doctor(await input())).some((x) => x.name.startsWith('factory.repos'))).toBe(false)
 })
+
+it('checks that the alerts of a repository with dependabot in its sources are readable', async () => {
+  const asked: string[] = []
+  const checks = await doctor(
+    await input({
+      forge: 'app',
+      repos: ['o/r', 'o/alerts', 'o/blind'],
+      dependabotRepos: ['o/alerts', 'o/blind'],
+      repoAccess: async (repo, opts) => {
+        if (opts.dependabot) asked.push(repo)
+        return {
+          push: true,
+          ci: true,
+          ...(opts.dependabot
+            ? { dependabot: repo === 'o/blind' ? 'the app has no Dependabot alerts: read' : true }
+            : {}),
+        }
+      },
+    }),
+  )
+  expect(asked).toEqual(['o/alerts', 'o/blind'])
+  expect(by(checks)).toMatchObject({ 'dependabot o/alerts': 'ok', 'dependabot o/blind': 'warn' })
+  expect(by(checks)['dependabot o/r']).toBeUndefined()
+  const blind = checks.find((c) => c.name === 'dependabot o/blind')
+  expect(blind?.detail).toContain('(the app has no Dependabot alerts: read)')
+  expect(blind?.fix).toMatch(/give the app Dependabot alerts: read/)
+})

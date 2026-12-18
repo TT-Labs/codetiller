@@ -42,7 +42,7 @@ Options of `tiller ui`:
 
 | Command | What it does |
 | --- | --- |
-| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, credentials, repositories. Warns about a `factory.repos` entry for a repository the factory does not know. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
+| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, credentials, repositories (and their Dependabot alerts, where `security.sources` has `dependabot`). Warns about a `factory.repos` entry for a repository the factory does not know. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
 | `tiller setup` | Docker hosts: gets the sandbox image when it is missing, then runs `doctor`. A release pulls the published image, a clone builds it. `--rebuild` builds it from `images/base` even when there is one. |
 | `tiller audit` | Probes the trust boundary inside the containers the factory starts, without a model call. Exit 1 on a failed probe. See [Operations](operations.md#audit). |
 | `tiller gateway stop` | Docker hosts: removes the model gateway and registry proxy containers. The next run starts fresh ones. |
@@ -82,7 +82,7 @@ See [Add a repository](repositories.md).
 | Command | What it does |
 | --- | --- |
 | `tiller task create --repo <owner/name> --title <title>` | Creates a task in state `IMPORTED`. Nothing runs until it is queued. |
-| `tiller task import` | Imports labelled issues now. Imported tasks are not queued. |
+| `tiller task import` | Imports labelled issues, and the Dependabot alerts of repositories with `dependabot` in [`security.sources`](configuration.md#security), now. Imported tasks are not queued. A task made from alerts that are all fixed or dismissed, and that has not run, is cancelled. |
 | `tiller task enqueue <id> [message...]` | Queues a run. The message — an answer, feedback — goes to the agent. |
 | `tiller task split <id>` | Approves the split the preflight proposed: its parts become tasks, the original is cancelled. |
 | `tiller task complete <id>` | Marks a task completed. |

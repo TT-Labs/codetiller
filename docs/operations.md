@@ -26,6 +26,7 @@ tiller doctor
 | `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. A warning without either: no private repositories, no pushes, no pull requests, no issue intake. A failure when the app's key cannot be read. |
 | `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
 | `repo <owner/name>` | For each onboarded repository: the credential reaches it (for an app: the app is installed there), it may push, and its CI is readable. |
+| `dependabot <owner/name>` | For each repository with `dependabot` in [`security.sources`](configuration.md#security): its Dependabot alerts are readable. For an app: it was granted `Dependabot alerts: read`. For a personal token: reading the alerts works. A warning when not: no task comes from them. |
 
 Each line is `ok`, `warn` or `FAIL`. A warning means the factory works with less; a failure means tasks cannot run. Lines that are not `ok` carry what to do about it:
 

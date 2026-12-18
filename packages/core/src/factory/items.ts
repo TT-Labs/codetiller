@@ -3,6 +3,7 @@ import { type Db, fromJson, toJson } from '../store/db.js'
 import { verdictOfText } from '../store/migrate-verdicts.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
+import { Alerts } from './dependabot.js'
 import type { Actor, WorkEvent, WorkEventKind, WorkItem, WorkRun, WorkState } from './model.js'
 import {
   PreflightLimitsSchema,
@@ -69,9 +70,12 @@ export class WorkItems {
   readonly pulls: Pulls
   readonly repos: Repos
   readonly settings: Settings
+  /** the alerts a task from a structured source (Dependabot) was made of */
+  readonly alerts: Alerts
 
   constructor(readonly store: Store) {
     this.db = store.sql
+    this.alerts = new Alerts(this.db)
     this.pulls = new Pulls(this.db)
     this.repos = new Repos(this.db)
     this.settings = new Settings(this.db)
@@ -134,11 +138,39 @@ export class WorkItems {
     )
   }
 
+  /**
+   * `transition`, and only while the task has no run: what was checked before an await (a task
+   * that has not run) still holds when it moves.
+   */
+  transitionUnrun(id: string, from: readonly WorkState[], to: WorkState): boolean {
+    const marks = from.map(() => '?').join(', ')
+    return (
+      this.db.run(
+        `UPDATE work_items SET state = ?, updated_at = ? WHERE id = ? AND state IN (${marks})
+           AND NOT EXISTS (SELECT 1 FROM work_runs WHERE item_id = work_items.id)`,
+        to,
+        this.db.now(),
+        id,
+        ...from,
+      ) === 1
+    )
+  }
+
   /** A task that has not started yet moves to a newer base (the default branch moved on). */
   setBase(id: string, commit: string) {
     this.db.run(
       'UPDATE work_items SET base_commit = ?, updated_at = ? WHERE id = ?',
       commit,
+      this.db.now(),
+      id,
+    )
+  }
+
+  /** The text of a task that has not started yet, made again from its source. */
+  setBody(id: string, body: string) {
+    this.db.run(
+      'UPDATE work_items SET body = ?, updated_at = ? WHERE id = ?',
+      body,
       this.db.now(),
       id,
     )

@@ -17,7 +17,7 @@ import { Download, Plus } from '../components/ui/icons'
 import { Card, PageHeader, Section } from '../components/ui/layout'
 import { Code, EmptyState, ErrorBox, Loading, Notice } from '../components/ui/states'
 import { Table, Td, Th } from '../components/ui/Table'
-import { date, usd } from '../format'
+import { date, importNotice, usd } from '../format'
 import { usePageTitle } from '../title'
 
 const GROUPS: { title: string; hint: string; states: readonly TaskState[] }[] = [
@@ -73,13 +73,7 @@ export function TasksPage() {
         {importIssues.error || importIssues.data ? (
           <div className="space-y-2">
             {importIssues.error ? <ErrorBox error={importIssues.error} /> : null}
-            {importIssues.data ? (
-              <Notice>
-                {importIssues.data.imported.length
-                  ? `Imported ${importIssues.data.imported.join(', ')}.`
-                  : 'No new labelled issues.'}
-              </Notice>
-            ) : null}
+            {importIssues.data ? <Notice>{importNotice(importIssues.data)}</Notice> : null}
             {importIssues.data?.errors.length ? (
               <ErrorBox error={importIssues.data.errors.join('\n')} />
             ) : null}

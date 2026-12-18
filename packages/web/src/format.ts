@@ -44,3 +44,17 @@ const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[\\d;]*m`, 'g')
 export const stripAnsi = (text: string) => text.replace(ANSI, '')
 
 export const benchmarkLabel = (b: { name: string | null; id: string }) => b.name ?? b.id
+
+/** what an import did: the tasks it made, and those it cancelled because their alerts are gone */
+export function importNotice(r: { imported: string[]; closed: string[] }): string {
+  const parts = [
+    r.imported.length ? `Imported ${r.imported.join(', ')}.` : 'Nothing new to import.',
+    r.closed.length
+      ? `Cancelled ${r.closed.join(', ')}: their Dependabot alerts are fixed or dismissed.`
+      : '',
+  ]
+  return parts.filter(Boolean).join(' ')
+}
+
+/** what a task's external link points to, by where the task came from */
+export const sourceLinkLabel = (source: string) => (source === 'dependabot' ? 'Alert' : 'Issue')

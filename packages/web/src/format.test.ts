@@ -1,5 +1,17 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { ago, benchmarkLabel, duration, pct, pp, signedPct, stripAnsi, usd, when } from './format'
+import {
+  ago,
+  benchmarkLabel,
+  duration,
+  importNotice,
+  pct,
+  pp,
+  signedPct,
+  sourceLinkLabel,
+  stripAnsi,
+  usd,
+  when,
+} from './format'
 
 afterEach(() => vi.useRealTimers())
 
@@ -48,4 +60,20 @@ it('strips terminal colours, keeps the text', () => {
 it('a benchmark is called by its name, else by its id', () => {
   expect(benchmarkLabel({ name: 'base', id: 'base-1a2b' })).toBe('base')
   expect(benchmarkLabel({ name: null, id: 'base-1a2b' })).toBe('base-1a2b')
+})
+
+it('says what an import made and what it cancelled', () => {
+  expect(importNotice({ imported: [], closed: [] })).toBe('Nothing new to import.')
+  expect(importNotice({ imported: ['T-4', 'T-5'], closed: [] })).toBe('Imported T-4, T-5.')
+  expect(importNotice({ imported: [], closed: ['T-2'] })).toBe(
+    'Nothing new to import. Cancelled T-2: their Dependabot alerts are fixed or dismissed.',
+  )
+  expect(importNotice({ imported: ['T-4'], closed: ['T-2', 'T-3'] })).toBe(
+    'Imported T-4. Cancelled T-2, T-3: their Dependabot alerts are fixed or dismissed.',
+  )
+})
+
+it("labels a task's external link by its source", () => {
+  expect(sourceLinkLabel('dependabot')).toBe('Alert')
+  expect(sourceLinkLabel('github')).toBe('Issue')
 })
