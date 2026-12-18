@@ -123,6 +123,8 @@ A report in JUnit XML is what most test runners can write, so a runner the detec
 
 With a GitHub token that can read issues, the factory imports open issues that carry the repository's label (`tiller` unless you chose another) as tasks, once each. Import never queues a run: the task appears as `IMPORTED` and waits for a human. See [Tasks](tasks.md#from-github-issues).
 
+With `security.sources: [dependabot]` in the repository's [`factory.repos` entry](configuration.md#security), it also imports the repository's open Dependabot alerts, grouped per package, one task each. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+
 ## Limits
 
 - **Services for tests.** A suite that needs a database or another service next to it cannot run yet.

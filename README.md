@@ -34,6 +34,9 @@ Works today:
 
 - A task from issue to draft pull request, with Claude Code
 - GitHub: issue intake, review comments, following the repository's CI
+- Dependabot alerts as a task source, one task per package
+- Lockfiles written by the factory through the registry proxy, after the agent edits a manifest
+- Per-model limits (`factory.model_limits`): task size, turns, time and budget
 - The factory as its own GitHub App: pull requests, comments and commits by its bot
 - A second reader, with an optional review round before the pull request opens
 - Several attempts at one task side by side, on different models; a human picks one
@@ -46,7 +49,7 @@ Not built yet:
 
 - Sign-in and roles: access is by one API token
 - Creating the GitHub App from the CLI, and webhooks (the app is set up by hand, and the factory polls)
-- Other agents: Codex, OpenCode, local models
+- Other agents: Codex has a shipped config, but its adapter refuses to run; OpenCode and local models are planned
 - A Helm chart
 - Runs spread over several cluster nodes
 - Services for tests (databases), private registries, JVM
