@@ -52,6 +52,11 @@ factory:
       label: tiller          # issues with this label are imported
       preflight: { max_files: 20 }
 
+  # what the factory may do on a repository of its own accord; all off without an entry
+  repos:
+    acme/shop:
+      security: { sources: [], queue: manual, merge: manual, merge_only: [] }
+
 # USD per 1M tokens, per model id
 prices: {}
 ```
@@ -152,6 +157,44 @@ factory:
 ### factory.projects
 
 Repositories whose sandbox profile is kept in the factory's working directory (`datasets/<profile>/profile.yaml`) instead of in the repository. Most installations do not need this: `tiller repo add` onboards a repository without an entry here. An entry also sets the issue label and may carry preflight limits for that repository.
+
+### factory.repos
+
+Settings the factory's operator grants per repository, keyed by `owner/name`. They apply to a repository the factory knows: one onboarded with `tiller repo add` or listed under `factory.projects`. An entry for any other repository is not an error: its settings apply once the repository is onboarded or listed, so an entry can be written before `tiller repo add`. Until then `tiller repo list` and `tiller doctor` show it as a warning that names the repository, which also catches a typo in the name.
+
+#### security
+
+How much security work the factory may do on the repository without a human. Everything is off by default: a repository without an entry, or an entry without `security`, behaves as before.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. |
+| `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues it. |
+| `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory may merge them. |
+| `merge_only` | `[]` | Dependency bumps that may merge on their own, by semver range: any of `patch`, `minor`, `major`. |
+| `max_per_day` | none | At most this many tasks a day, a positive whole number. |
+| `max_cost_usd_per_day` | none | At most this much spent a day, in USD, a positive number. |
+
+```yaml
+factory:
+  repos:
+    acme/shop:
+      security:
+        sources: [dependabot, code-scanning]
+        queue: auto
+        merge: auto
+        merge_only: [patch, minor]
+        max_per_day: 5
+        max_cost_usd_per_day: 20
+```
+
+The block is checked when `tiller.yaml` is read: an unknown key, source or value is an error that names the repository, whether the factory knows the repository or not. `tiller repo list` and the dashboard's Settings page show what is switched on for each repository.
+
+> [!WARNING]
+> Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.
+
+> [!NOTE]
+> These settings are read and shown, but nothing acts on them yet.
 
 ### prices
 

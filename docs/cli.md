@@ -42,7 +42,7 @@ Options of `tiller ui`:
 
 | Command | What it does |
 | --- | --- |
-| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, credentials, repositories. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
+| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, credentials, repositories. Warns about a `factory.repos` entry for a repository the factory does not know. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
 | `tiller setup` | Docker hosts: gets the sandbox image when it is missing, then runs `doctor`. A release pulls the published image, a clone builds it. `--rebuild` builds it from `images/base` even when there is one. |
 | `tiller audit` | Probes the trust boundary inside the containers the factory starts, without a model call. Exit 1 on a failed probe. See [Operations](operations.md#audit). |
 | `tiller gateway stop` | Docker hosts: removes the model gateway and registry proxy containers. The next run starts fresh ones. |
@@ -62,7 +62,7 @@ Options of `tiller audit`:
 | Command | What it does |
 | --- | --- |
 | `tiller repo add <owner/name>` | Onboards a repository: takes its `.factory/factory.yaml` or proposes a sandbox profile, installs its dependencies and runs its tests once. Exit 2 when the profile does not run. |
-| `tiller repo list` | Onboarded repositories and how their last baseline check went. |
+| `tiller repo list` | Repositories the factory knows (onboarded or in `factory.projects`), how their last baseline check went and what security work is switched on (`factory.repos`). Warns about a `factory.repos` entry for a repository the factory does not know. |
 | `tiller repo remove <owner/name>` | Forgets an onboarded repository. Its tasks stay. |
 
 Options of `tiller repo add`:

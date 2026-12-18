@@ -24,6 +24,7 @@ tiller doctor
 | `concurrency` | How many tasks run at once: [`factory.max_concurrent`](configuration.md#factorymax_concurrent). |
 | `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
 | `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. A warning without either: no private repositories, no pushes, no pull requests, no issue intake. A failure when the app's key cannot be read. |
+| `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
 | `repo <owner/name>` | For each onboarded repository: the credential reaches it (for an app: the app is installed there), it may push, and its CI is readable. |
 
 Each line is `ok`, `warn` or `FAIL`. A warning means the factory works with less; a failure means tasks cannot run. Lines that are not `ok` carry what to do about it:

@@ -5,6 +5,7 @@ import {
   HARNESSES,
   type Onboarding,
   onboardingOk,
+  pendingRepoWarning,
   sandboxYaml,
   UserError,
 } from '@codetiller/core'
@@ -69,16 +70,28 @@ export function register(program: Command) {
     })
   repoCmd
     .command('list')
-    .description('onboarded repositories and how their last baseline check went')
+    .description(
+      'repositories the factory knows (onboarded or a tiller.yaml project): their sandbox profile, the last baseline check and what security work is switched on (tiller.yaml factory.repos)',
+    )
     .action(() => {
       return withFactory(async (factory) => {
-        for (const r of factory.items.repos.list()) {
-          const check = r.checked
-            ? `${r.checked.ok ? 'ok' : 'FAILS'} at ${r.checked.head.slice(0, 8)}: ${r.checked.summary}`
-            : 'not checked'
-          const source = r.profile ? 'onboarding profile' : 'own .factory/factory.yaml'
-          console.log(`${r.repo.padEnd(32)} ${source.padEnd(26)} label ${r.label ?? '—'}  ${check}`)
+        for (const k of factory.repositories()) {
+          const r = factory.items.repos.get(k.repo)
+          const check = !r
+            ? ''
+            : r.checked
+              ? `  ${r.checked.ok ? 'ok' : 'FAILS'} at ${r.checked.head.slice(0, 8)}: ${r.checked.summary}`
+              : '  not checked'
+          const source = !r
+            ? 'tiller.yaml project'
+            : r.profile
+              ? 'onboarding profile'
+              : 'own .factory/factory.yaml'
+          console.log(`${k.repo.padEnd(32)} ${source.padEnd(26)} label ${k.label ?? '—'}${check}`)
+          console.log(`${''.padEnd(32)} security: ${k.on.length ? k.on.join(' · ') : 'off'}`)
         }
+        for (const repo of factory.pendingRepoSettings())
+          console.log(`warn ${pendingRepoWarning(repo)}`)
       })
     })
   repoCmd

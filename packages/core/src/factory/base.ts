@@ -11,10 +11,24 @@ import { Paths } from './paths.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { Profiles } from './profiles.js'
 import { FACTORY_IDENTITY, type GitIdentity } from './repo.js'
+import { SECURITY_OFF, type SecuritySettings, securitySummary } from './security.js'
 import type { Project } from './tracker.js'
 
 // the assessment reads, it does not build: a fraction of a write run's budget
 export const PREFLIGHT_RUN = { max_turns: 30, timeout_s: 600 }
+
+/** A repository the factory knows, and what the operator switched on for it. */
+export interface KnownRepo {
+  repo: string
+  /** `onboarded` = `tiller repo add`; `tiller.yaml` = listed in `factory.projects` only */
+  source: 'onboarded' | 'tiller.yaml'
+  /** issues with this label are imported; null = no intake */
+  label: string | null
+  /** tiller.yaml `factory.repos.<repo>.security`; all off without it */
+  security: SecuritySettings
+  /** what of `security` is on, one phrase each; empty = all off */
+  on: string[]
+}
 
 /**
  * What the parts of the factory share: its dependencies and the tasks, and by name the things
@@ -100,6 +114,20 @@ export class FactoryBase {
       (p) => !onboarded.some((o) => o.repo === p.repo),
     )
     return [...onboarded, ...listed]
+  }
+
+  /** Every repository the factory knows (onboarded or a tiller.yaml project), by name. */
+  repositories(): KnownRepo[] {
+    const settings = this.deps.repos ?? {}
+    const entry = (repo: string, source: KnownRepo['source'], label: string | null) => {
+      const security = settings[repo]?.security ?? SECURITY_OFF
+      return { repo, source, label, security, on: securitySummary(security) }
+    }
+    const onboarded = this.items.repos.list().map((r) => entry(r.repo, 'onboarded', r.label))
+    const listed = (this.deps.projects ?? [])
+      .filter((p) => !onboarded.some((o) => o.repo === p.repo))
+      .map((p) => entry(p.repo, 'tiller.yaml', p.label))
+    return [...onboarded, ...listed].sort((a, b) => a.repo.localeCompare(b.repo))
   }
 
   /** The harness the task's config runs: what decides which models it may choose. */

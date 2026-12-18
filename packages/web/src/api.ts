@@ -25,6 +25,7 @@ export type TaskOptions = InferResponseType<typeof api.tasks.options.$get, 200>
 export type FactoryStatus = InferResponseType<typeof api.tasks.status.$get, 200>
 export type FactoryMetrics = InferResponseType<typeof api.tasks.metrics.$get, 200>
 export type FactorySettings = InferResponseType<typeof api.tasks.settings.$get, 200>
+export type KnownRepo = InferResponseType<typeof api.tasks.repos.$get, 200>['repos'][number]
 
 async function ok<T>(res: Response & { json(): Promise<unknown> }): Promise<T> {
   if (!res.ok) {
@@ -142,6 +143,12 @@ export const useSettings = () =>
   useQuery({
     queryKey: ['settings'],
     queryFn: async () => ok<FactorySettings>(await api.tasks.settings.$get()),
+  })
+
+export const useRepos = () =>
+  useQuery({
+    queryKey: ['repos'],
+    queryFn: async () => ok<{ repos: KnownRepo[] }>(await api.tasks.repos.$get()),
   })
 
 /** the default of one harness; null = no default: each task's config decides */

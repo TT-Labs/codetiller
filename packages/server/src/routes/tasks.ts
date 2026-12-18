@@ -81,6 +81,8 @@ export const taskRoutes = (ctx: ServerContext) => {
           return failed(c, e)
         }
       })
+      // repositories the factory knows and what tiller.yaml factory.repos switches on for each
+      .get('/repos', (c) => c.json({ repos: factory().repositories() }))
       .get('/metrics', (c) => c.json(factory().metrics()))
       .post('/sync', async (c) => {
         try {

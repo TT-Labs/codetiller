@@ -32,7 +32,9 @@ import {
   type Project,
   ProjectSchema,
   RepoProfileSchema,
+  type RepoSettings,
   type ReviewSettings,
+  repoSettings,
   reviewSettings,
   ServiceGateway,
   ServiceRegistryProxy,
@@ -209,7 +211,8 @@ export function stringList(v: unknown, what: string): string[] {
 /**
  * tiller.yaml `factory`: `projects` (intake; none = no intake) and `preflight` limits (defaults
  * apply without the section; `enabled: false` turns the assessment off), `max_concurrent` (tasks
- * at once). A broken value is an error here, when the file is read.
+ * at once), `repos` (per repository: `security`). A broken value is an error here, when the
+ * file is read.
  */
 function attemptsMax(raw: unknown): number {
   if (raw === undefined) return 1
@@ -228,6 +231,7 @@ export function loadFactoryConfig(): {
   attempts: { max: number }
   ci: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
   maxConcurrent: number
+  repos: Record<string, RepoSettings>
 } {
   let raw = ''
   try {
@@ -245,6 +249,7 @@ export function loadFactoryConfig(): {
         attempts?: { max?: unknown }
         ci?: { fix?: unknown; max_attempts?: unknown }
         max_concurrent?: unknown
+        repos?: unknown
       }
     } | null
   )?.factory
@@ -272,6 +277,8 @@ export function loadFactoryConfig(): {
     },
     // how many tasks run at once: fewer on a small host or a rate-limited token
     maxConcurrent: maxConcurrentSetting(factory?.max_concurrent),
+    // what the operator grants per repository (security work); all off without an entry
+    repos: repoSettings(factory?.repos),
   }
 }
 

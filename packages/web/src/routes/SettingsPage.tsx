@@ -1,4 +1,5 @@
-import { type FactorySettings, useSetDefaultModel, useSettings } from '../api'
+import { type FactorySettings, useRepos, useSetDefaultModel, useSettings } from '../api'
+import { Badge } from '../components/ui/Badge'
 import { Field, Select } from '../components/ui/form'
 import { Card, PageHeader } from '../components/ui/layout'
 import { ErrorBox, Loading } from '../components/ui/states'
@@ -84,6 +85,55 @@ export function SettingsPage() {
           </div>
         </Card>
       )}
+      <Repositories />
     </>
+  )
+}
+
+/**
+ * What security work each repository may do on its own. Read-only here: the factory's operator
+ * grants it in tiller.yaml `factory.repos`, never the repository or the UI.
+ */
+function Repositories() {
+  const repos = useRepos()
+  return (
+    <Card className="mt-4 max-w-xl">
+      <div className="space-y-3 px-5 py-4">
+        <div>
+          <h2 className="font-medium text-13 text-fg">Repositories</h2>
+          <p className="text-fg-subtle text-xs leading-relaxed">
+            Security work switched on per repository. Set in tiller.yaml under factory.repos; off
+            unless set there.
+          </p>
+        </div>
+        {repos.error ? <ErrorBox error={repos.error} /> : null}
+        {!repos.data ? (
+          repos.error ? null : (
+            <Loading what="repositories" />
+          )
+        ) : repos.data.repos.length ? (
+          <ul className="divide-y divide-line">
+            {repos.data.repos.map((r) => (
+              <li key={r.repo} className="flex flex-wrap items-center gap-2 py-2">
+                <span className="font-mono text-13 text-fg">{r.repo}</span>
+                {r.on.length ? (
+                  r.on.map((o) => (
+                    <Badge key={o} tone="warning">
+                      {o}
+                    </Badge>
+                  ))
+                ) : (
+                  <Badge>security off</Badge>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-fg-muted text-xs">
+            No repositories: onboard one with `tiller repo add` or list it in factory.projects.
+          </p>
+        )}
+      </div>
+    </Card>
   )
 }
