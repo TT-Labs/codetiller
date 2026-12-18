@@ -19,8 +19,10 @@ import {
   KubernetesSandbox,
   loadTask,
   type ModelGateway,
+  type ModelLimitsByModel,
   type ModelsByHarness,
   maxConcurrentSetting,
+  modelLimitsSetting,
   modelsByHarness,
   type NamingSettings,
   namingSettings,
@@ -224,6 +226,7 @@ function attemptsMax(raw: unknown): number {
 export function loadFactoryConfig(): {
   projects: Project[]
   preflight: PreflightLimits
+  modelLimits: ModelLimitsByModel
   skills: string[]
   models: ModelsByHarness
   review: ReviewSettings
@@ -242,6 +245,7 @@ export function loadFactoryConfig(): {
       factory?: {
         projects?: unknown
         preflight?: unknown
+        model_limits?: unknown
         skills?: unknown
         models?: unknown
         review?: unknown
@@ -256,6 +260,8 @@ export function loadFactoryConfig(): {
   return {
     projects: ProjectSchema.array().parse(factory?.projects ?? []),
     preflight: PreflightLimitsSchema.parse(factory?.preflight ?? {}),
+    // task size and run limits per model, for whichever model a run runs on; none = per config
+    modelLimits: modelLimitsSetting(factory?.model_limits),
     // factory skills every task gets; empty until one has passed the eval gate
     skills: stringList(factory?.skills ?? [], 'factory.skills'),
     // models a human may choose for a task or as the default, in place of a config's own, per

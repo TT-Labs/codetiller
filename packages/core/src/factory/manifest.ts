@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Config } from '../config/config.js'
 import type { ResolvedSkill } from '../context/resolve.js'
 import { sha256 } from '../util/hash.js'
+import type { RunLimitSources } from './model-limits.js'
 
 /**
  * What one run was made of. Written before the agent starts (inputs) and completed
@@ -35,6 +36,11 @@ export interface RunManifest {
     /** hash over the resolved config, prompt template and rendered skills */
     config_id: string
     limits: Config['limits']
+    /**
+     * where each limit came from: `model` = tiller.yaml `factory.model_limits` of `model`,
+     * `config` = the agent config, `factory` = fixed for a read-only run. Absent on older manifests.
+     */
+    limits_from?: RunLimitSources
     /** follow-up runs continue the agent's session; its earlier turns are part of the input */
     resumed_session: string | null
   }

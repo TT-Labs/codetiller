@@ -11,7 +11,7 @@ import type { GatewayUsage } from '../sandbox/gateway.js'
 import { missingCommands } from '../transcript/missing.js'
 import { runIdFor } from '../util/ids.js'
 import { diffStats, git } from '../workspace/git.js'
-import { type FactoryBase, NO_PREFLIGHT, PREFLIGHT_RUN } from './base.js'
+import { type FactoryBase, NO_PREFLIGHT, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { Delivery } from './delivery.js'
 import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
@@ -130,18 +130,23 @@ export class Runs {
 
   /**
    * The preflight limits for one task: the repository's `.factory/factory.yaml` at the base
-   * commit (from git, like its skills), over the project entry in tiller.yaml, over the default.
+   * commit (from git, like its skills), over the project entry in tiller.yaml, over the entry of
+   * `model` (the one the task's next run uses) in `factory.model_limits`, over the default.
    */
   private async limitsFor(
     item: WorkItem,
     repo: TaskRepo,
     defaults: PreflightLimits,
+    model: string,
   ): Promise<ResolvedLimits> {
     const file = (await repo.files(item.base_commit, '.factory')).find(
       (f) => f.path === REPO_FACTORY_FILE,
     )
     const project = this.base.projects().find((p) => p.repo === item.repo)?.preflight
-    return resolveLimits(defaults, project, file?.text)
+    return resolveLimits(defaults, project, file?.text, {
+      name: model,
+      limits: this.deps.modelLimits?.[model],
+    })
   }
 
   /**
@@ -156,7 +161,8 @@ export class Runs {
     const profile = await this.base.profiles.forTask(queued)
     const config = await this.base.configFor(queued)
     const { ws, repo, item } = await this.workspace(queued)
-    const limits = await this.limitsFor(item, repo, defaults)
+    // judged against the model the write run will use: the assessment runs on it too
+    const limits = await this.limitsFor(item, repo, defaults, config.model)
     if (!limits.enabled) {
       items.setPreflight(item.id, { ...NO_PREFLIGHT, verdict: 'skipped', limits })
       const where = limits.source === 'repository' ? REPO_FACTORY_FILE : 'tiller.yaml'
@@ -193,6 +199,7 @@ export class Runs {
       head: await repo.head(),
       label: `${item.id} preflight`,
       config: assess,
+      limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model)),
       configId: configHash(assess, prompt, skills.length ? renderContext(undefined, skills) : ''),
       skills,
       image: profile.image,
@@ -325,6 +332,7 @@ export class Runs {
       head: before,
       label: `${item.id} run ${run.seq}`,
       config,
+      limitsFrom: this.base.limitsFrom(config.model),
       configId,
       skills,
       image: profile.image,

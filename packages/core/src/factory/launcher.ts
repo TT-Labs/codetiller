@@ -12,6 +12,7 @@ import { git } from '../workspace/git.js'
 import type { FactoryDeps } from './deps.js'
 import { type RunManifest, writeManifest } from './manifest.js'
 import type { WorkItem } from './model.js'
+import type { RunLimitSources } from './model-limits.js'
 import { factoryBuild } from './version.js'
 
 /** Starts the factory's agents (write runs, assessments, readings) and records what each ran on. */
@@ -115,6 +116,7 @@ export class Launcher {
         config: config.name,
         config_id: r.configId,
         limits: config.limits,
+        ...(r.limitsFrom ? { limits_from: r.limitsFrom } : {}),
         resumed_session: r.resumed,
       },
       sandbox: {
@@ -154,6 +156,8 @@ export interface FactoryRun {
   head: string
   label: string
   config: Config
+  /** where each of `config.limits` came from (manifest `agent.limits_from`) */
+  limitsFrom?: RunLimitSources
   configId: string
   skills: ResolvedSkill[]
   image: string

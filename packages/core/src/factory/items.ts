@@ -6,6 +6,7 @@ import { UserError } from '../util/errors.js'
 import { Alerts } from './dependabot.js'
 import type { Actor, WorkEvent, WorkEventKind, WorkItem, WorkRun, WorkState } from './model.js'
 import {
+  LIMITS_SOURCES,
   PreflightLimitsSchema,
   type PreflightReport,
   PreflightReportSchema,
@@ -16,8 +17,19 @@ import { Pulls } from './pulls.js'
 import { Repos, Settings } from './registry.js'
 import { type Verdict, VerdictSchema } from './verdict.js'
 
+const SourceSchema = z.enum(LIMITS_SOURCES)
+// records from before per-model limits have no `model` and no `from`, and a narrower `source`
 const LimitsSchema = PreflightLimitsSchema.extend({
-  source: z.enum(['repository', 'project', 'default']),
+  source: SourceSchema,
+  model: z.string().nullable().optional(),
+  from: z
+    .object({
+      enabled: SourceSchema,
+      max_files: SourceSchema,
+      max_concepts: SourceSchema,
+      tolerance: SourceSchema,
+    })
+    .optional(),
 })
 /**
  * The column holds `{ report, limits }`; records from before per-repository limits hold the

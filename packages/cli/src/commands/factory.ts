@@ -1,11 +1,14 @@
 import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
+  describeRunLimits,
+  describeSizeLimits,
   type Factory,
   HARNESSES,
   type Onboarding,
   onboardingOk,
   pendingRepoWarning,
+  readManifest,
   sandboxYaml,
   UserError,
 } from '@codetiller/core'
@@ -168,14 +171,23 @@ export function register(program: Command) {
         console.log(
           `${item.id} ${item.state} · ${item.repo} · ${item.branch} · ${item.config}\n${item.title}\n`,
         )
+        const preflight = factory.items.preflight(id)
+        if (preflight?.limits)
+          console.log(
+            `preflight  ${preflight.verdict}  limits: ${describeSizeLimits(preflight.limits)}`,
+          )
         for (const r of factory.items.runs(id)) {
           const cost = r.cost_usd === null ? '?' : `$${r.cost_usd.toFixed(2)}`
           const model = store.getConfig(r.config_id)?.model ?? '?'
           console.log(
             `run ${r.seq}  ${model}  ${r.agent_exit ?? 'running'}  ${cost}  ${r.turns ?? '?'} turns`,
           )
+          // the limits it ran with and where each came from; older runs have no manifest
+          const m = await readManifest(join(store.artifactsDir, r.id)).catch(() => null)
+          if (m)
+            console.log(`       limits: ${describeRunLimits(m.agent.limits, m.agent.limits_from)}`)
         }
-        if (factory.items.runs(id).length) console.log('')
+        if (preflight?.limits || factory.items.runs(id).length) console.log('')
         for (const e of factory.items.events(id)) {
           const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}`
           console.log(e.text ? `${head}\n${e.text.replace(/^/gm, '    ')}` : head)

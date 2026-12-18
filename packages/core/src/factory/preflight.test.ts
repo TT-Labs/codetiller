@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import {
+  describeSizeLimits,
   gate,
   PreflightLimitsSchema,
   type PreflightReport,
@@ -116,8 +117,8 @@ it('renders the verdict with its numbers and the next steps', () => {
 })
 
 it('resolves limits per repository: repo file over project entry over default, field by field', () => {
-  expect(resolveLimits(limits)).toEqual({ ...limits, source: 'default' })
-  expect(resolveLimits(limits, { max_files: 15 })).toEqual({
+  expect(resolveLimits(limits)).toMatchObject({ ...limits, source: 'default', model: null })
+  expect(resolveLimits(limits, { max_files: 15 })).toMatchObject({
     enabled: true,
     max_files: 15,
     max_concepts: 3,
@@ -127,7 +128,19 @@ it('resolves limits per repository: repo file over project entry over default, f
   // the repository sets one number: the other still comes from the project
   expect(
     resolveLimits(limits, { max_files: 15, max_concepts: 5 }, 'preflight:\n  max_files: 25\n'),
-  ).toEqual({ enabled: true, max_files: 25, max_concepts: 5, tolerance: 0.2, source: 'repository' })
+  ).toMatchObject({
+    enabled: true,
+    max_files: 25,
+    max_concepts: 5,
+    tolerance: 0.2,
+    source: 'repository',
+    from: {
+      enabled: 'default',
+      max_files: 'repository',
+      max_concepts: 'project',
+      tolerance: 'default',
+    },
+  })
   // tolerance is set per level like the limits
   expect(resolveLimits(limits, { tolerance: 0.5 }, 'preflight: { tolerance: 0 }').tolerance).toBe(0)
   expect(resolveLimits(limits, { tolerance: 0.5 }).tolerance).toBe(0.5)
@@ -135,6 +148,46 @@ it('resolves limits per repository: repo file over project entry over default, f
   // a file without a preflight section, or an empty one, changes nothing
   expect(resolveLimits(limits, { max_files: 15 }, 'other: 1\n').source).toBe('project')
   expect(resolveLimits(limits, undefined, '').source).toBe('default')
+})
+
+it('resolves size limits: repository > project > model > factory.preflight, field by field', () => {
+  const opus = {
+    name: 'claude-opus-5-5',
+    limits: { max_files: 20, max_concepts: 5, max_turns: 200 },
+  }
+  // the model's entry over factory.preflight
+  expect(resolveLimits(limits, undefined, undefined, opus)).toEqual({
+    enabled: true,
+    max_files: 20,
+    max_concepts: 5,
+    tolerance: 0.2,
+    source: 'model',
+    model: 'claude-opus-5-5',
+    from: { enabled: 'default', max_files: 'model', max_concepts: 'model', tolerance: 'default' },
+  })
+  // the project's entry over the model's; what it leaves out still comes from the model
+  expect(resolveLimits(limits, { max_files: 12 }, undefined, opus)).toMatchObject({
+    max_files: 12,
+    max_concepts: 5,
+    source: 'project',
+    from: { max_files: 'project', max_concepts: 'model' },
+  })
+  // the repository's own file over everything
+  expect(
+    resolveLimits(limits, { max_files: 12 }, 'preflight: { max_concepts: 2 }', opus),
+  ).toMatchObject({
+    max_files: 12,
+    max_concepts: 2,
+    source: 'repository',
+    from: { max_files: 'project', max_concepts: 'repository' },
+  })
+  // a model without an entry (or one with run limits only) keeps today's behaviour
+  for (const model of [{ name: 'local-7b' }, { name: 'm', limits: { max_turns: 60 } }])
+    expect(resolveLimits(limits, undefined, undefined, model)).toMatchObject({
+      ...limits,
+      source: 'default',
+      model: model.name,
+    })
 })
 
 it('a broken repository config is an error that names the file, not a silent default', () => {
@@ -157,6 +210,35 @@ it('says where non-default limits came from', () => {
   expect(
     renderPreflight(r, 'unclear', { ...limits, source: 'default' }).split('\n')[0],
   ).not.toContain('limits set')
+})
+
+it("says which model's limits the size was judged by", () => {
+  const r = report({ files: Array.from({ length: 15 }, (_, i) => `f${i}.ts`) })
+  const opus = resolveLimits(limits, undefined, undefined, {
+    name: 'claude-opus-5-5',
+    limits: { max_files: 20 },
+  })
+  expect(renderPreflight(r, gate(r, opus), opus).split('\n')[0]).toBe(
+    'Preflight passed · 15 files (limit 20) · 1 concepts (limit 3) · limits of claude-opus-5-5 (factory.model_limits)',
+  )
+  // the repository's limit wins over the model's: only what the model set is said to be its
+  const mixed = resolveLimits(limits, undefined, 'preflight: { max_files: 30 }', {
+    name: 'claude-opus-5-5',
+    limits: { max_files: 20, max_concepts: 5 },
+  })
+  expect(renderPreflight(r, 'pass', mixed).split('\n')[0]).toContain(
+    'limits set by the repository (.factory/factory.yaml) · limits of claude-opus-5-5',
+  )
+  // no entry for the model: nothing said, as before
+  const none = resolveLimits(limits, undefined, undefined, { name: 'local-7b' })
+  expect(renderPreflight(report(), 'pass', none).split('\n')[0]).not.toContain('limits')
+  expect(describeSizeLimits(opus)).toBe(
+    '20 files (model claude-opus-5-5) · 3 concepts (default) · tolerance 0.2 (default) · judged for claude-opus-5-5',
+  )
+  // an older record: no sources, no model
+  expect(describeSizeLimits({ ...limits, source: 'project' })).toBe(
+    '10 files · 3 concepts · tolerance 0.2',
+  )
 })
 
 it('warns up front when the change is expected to touch GitHub workflows', () => {

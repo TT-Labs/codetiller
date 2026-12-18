@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { configHash } from '../config/config.js'
 import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
-import { type FactoryBase, PREFLIGHT_RUN } from './base.js'
+import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
 import { attemptNote, issueText, prBody } from './messages.js'
@@ -288,6 +288,7 @@ export class Delivery {
       head,
       label: `${item.id} review`,
       config: read,
+      limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model)),
       configId: configHash(read, text, ''),
       skills: [],
       image: profile.image,

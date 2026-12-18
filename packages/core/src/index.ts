@@ -58,11 +58,17 @@ export { Factory } from './factory/factory.js'
 export { GitHubForge } from './factory/forge.js'
 export { GitHubAppAuth, type GitHubAuth, tokenAuth } from './factory/github-auth.js'
 export { WorkItems } from './factory/items.js'
+export { readManifest } from './factory/manifest.js'
 export type {
   Actor,
   AgentSignal,
   WorkEventKind,
 } from './factory/model.js'
+export {
+  describeRunLimits,
+  type ModelLimitsByModel,
+  modelLimitsSetting,
+} from './factory/model-limits.js'
 export { type ModelsByHarness, modelsByHarness } from './factory/models.js'
 export { type NamingSettings, namingSettings } from './factory/naming.js'
 export {
@@ -71,6 +77,7 @@ export {
   sandboxYaml,
 } from './factory/onboard.js'
 export {
+  describeSizeLimits,
   type PreflightLimits,
   PreflightLimitsSchema,
   type PreflightVerdict,

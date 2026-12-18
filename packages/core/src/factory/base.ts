@@ -5,6 +5,7 @@ import type { FactoryDeps, ModelChoice } from './deps.js'
 import type { WorkItems } from './items.js'
 import { Launcher } from './launcher.js'
 import type { WorkItem } from './model.js'
+import { type RunLimitSources, runLimitSources, runLimits } from './model-limits.js'
 import { Models } from './models.js'
 import { NAMING_DEFAULTS, type NamingSettings, resolveNaming } from './naming.js'
 import { Paths } from './paths.js'
@@ -21,6 +22,12 @@ import type { Project } from './tracker.js'
 
 // the assessment reads, it does not build: a fraction of a write run's budget
 export const PREFLIGHT_RUN = { max_turns: 30, timeout_s: 600 }
+/** where the limits of a read-only run come from: turns and time are `PREFLIGHT_RUN`'s */
+export const readOnlyLimitsFrom = (from: RunLimitSources): RunLimitSources => ({
+  ...from,
+  max_turns: 'factory',
+  timeout_s: 'factory',
+})
 
 /** A repository the factory knows, and what the operator switched on for it. */
 export interface KnownRepo {
@@ -178,15 +185,21 @@ export class FactoryBase {
   }
 
   /**
-   * The task's config with the model its next run uses. The config file keeps harness, skills
-   * and limits; only the model is replaced, and the result is what gets hashed and recorded.
+   * The task's config with the model its next run uses, and that model's run limits
+   * (tiller.yaml `factory.model_limits`) over the config's, field by field. The config file keeps
+   * harness and skills; the result is what gets hashed and recorded.
    */
   async configFor(item: WorkItem): Promise<Config> {
     const config = await loadConfig(await this.paths.configPath(item.config))
     const { model, source } = this.models.choice(item.id, config)
     // a choice made earlier must still be on offer, for this harness, when the run starts
     if (source !== 'config') this.models.check(model, config.harness)
-    return { ...config, model }
+    return { ...config, model, limits: runLimits(config, this.deps.modelLimits?.[model]) }
+  }
+
+  /** Where each run limit of a run on `model` comes from: its `factory.model_limits` entry or the config. */
+  limitsFrom(model: string): RunLimitSources {
+    return runLimitSources(this.deps.modelLimits?.[model])
   }
 
   /** A task is assessed once, before its first write run. */

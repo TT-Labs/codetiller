@@ -6,6 +6,7 @@ import type { GitWorkspaces } from '../workspace/git.js'
 import type { Forge } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { WorkItem } from './model.js'
+import type { ModelLimitsByModel } from './model-limits.js'
 import type { ModelsByHarness } from './models.js'
 import type { NamingSettings } from './naming.js'
 import type { PreflightLimits } from './preflight.js'
@@ -61,6 +62,11 @@ export interface FactoryDeps {
   repos?: Record<string, RepoSettings>
   /** read-only assessment before a task's first run; undefined / disabled = runs start directly */
   preflight?: PreflightLimits
+  /**
+   * tiller.yaml `factory.model_limits`: task size and run limits per model, for whichever model a
+   * run actually runs on. A model without an entry keeps `preflight` and its agent config's limits.
+   */
+  modelLimits?: ModelLimitsByModel
   /** factory skills (`name@N`) every task gets, before the repository's and the config's */
   skills?: string[]
   /**
