@@ -154,7 +154,7 @@ it('tiller-sandbox: an advisory raised for the manifest and the lockfile is one 
 - Alert 3: GHSA-xvch-5gv4-984h (CVE-2021-44906), severity critical, in \`apps/web/package.json\`; vulnerable \`< 1.2.6\`, first patched \`1.2.6\`
 - Alert 4: GHSA-xvch-5gv4-984h (CVE-2021-44906), severity critical, in \`pnpm-lock.yaml\`; vulnerable \`< 1.2.6\`, first patched \`1.2.6\`
 
-Update the package to a version that none of these affect, with the smallest change that does it, and keep the lockfile in step. If no such version exists, or the update breaks the build, stop and say so.`)
+Update the package to a version that none of these affect, with the smallest change that does it. Edit the manifest only (\`package.json\`, \`go.mod\`, \`pyproject.toml\`; for a package that is only a dependency of a dependency, an override there): you have no network, so after your run the factory writes the lockfile through the registry proxy, commits it and verifies the result. Do not write lockfile entries by hand. The dependencies installed in your workspace stay the old ones until then. If no such version exists, or the update breaks the build, stop and say so.`)
   expect(tasks[0]?.body).toContain('as required by `apps/web/package.json` and `pnpm-lock.yaml`.')
 })
 
@@ -179,7 +179,7 @@ it('renders the task text from the alert fields (pinned)', () => {
 - Alert 12: GHSA-35jh-r3h4-6jhm (CVE-2021-23337), severity high; vulnerable \`< 4.17.21\`, first patched \`4.17.21\`
 - Alert 15: GHSA-29mw-wpgm-hmr9, severity medium; vulnerable \`>= 4.0.0, < 4.17.22\`, no patched version yet
 
-Update the package to a version that none of these affect, with the smallest change that does it, and keep the lockfile in step. If no such version exists, or the update breaks the build, stop and say so.`,
+Update the package to a version that none of these affect, with the smallest change that does it. Edit the manifest only (\`package.json\`, \`go.mod\`, \`pyproject.toml\`; for a package that is only a dependency of a dependency, an override there): you have no network, so after your run the factory writes the lockfile through the registry proxy, commits it and verifies the result. Do not write lockfile entries by hand. The dependencies installed in your workspace stay the old ones until then. If no such version exists, or the update breaks the build, stop and say so.`,
   })
   const [one] = groupAlerts([read(ghAlert(3, { pkg: '@babel/traverse' }))])
   if (!one) throw new Error('no group')

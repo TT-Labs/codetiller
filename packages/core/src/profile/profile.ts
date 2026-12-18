@@ -16,10 +16,18 @@ const CacheSchema = z.object({ volume: z.string(), path: z.string() })
  */
 const DepsSchema = z.array(z.string().min(1)).min(1)
 
+/**
+ * The command that brings the lockfile in step with the manifests it was made from (`pnpm install
+ * --lockfile-only`, `go mod tidy`, `uv lock`). The factory runs it on the install network after a
+ * change to a manifest; absent = derived from the lockfile's name.
+ */
+const LockSchema = z.string().min(1)
+
 const ToolchainSchema = z.object({
   /** its content keys the dependency volumes: a changed lockfile is a new install */
   lockfile: z.string(),
   setup: z.string(),
+  lock: LockSchema.optional(),
   test: z.string(),
   deps: DepsSchema.default(['node_modules']),
   cache: CacheSchema.optional(),
@@ -43,6 +51,7 @@ const SuiteSchema = z.object({
   parser: ParserSchema,
   lockfile: z.string().optional(),
   setup: z.string().optional(),
+  lock: LockSchema.optional(),
   deps: DepsSchema.optional(),
   cache: CacheSchema.optional(),
 })

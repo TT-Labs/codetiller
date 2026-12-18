@@ -173,7 +173,7 @@ export function alertTask(g: AlertGroup): { title: string; body: string } {
       '',
       ...g.alerts.map((a) => alertLine(a, many)),
       '',
-      'Update the package to a version that none of these affect, with the smallest change that does it, and keep the lockfile in step. If no such version exists, or the update breaks the build, stop and say so.',
+      'Update the package to a version that none of these affect, with the smallest change that does it. Edit the manifest only (`package.json`, `go.mod`, `pyproject.toml`; for a package that is only a dependency of a dependency, an override there): you have no network, so after your run the factory writes the lockfile through the registry proxy, commits it and verifies the result. Do not write lockfile entries by hand. The dependencies installed in your workspace stay the old ones until then. If no such version exists, or the update breaks the build, stop and say so.',
     ].join('\n'),
   }
 }

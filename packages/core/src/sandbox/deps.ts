@@ -19,11 +19,13 @@ export interface DepsMount {
 }
 
 /** One dependency install: the main toolchain's, or that of a suite with a lockfile of its own. */
-interface Install {
+export interface Install {
   /** what distinguishes it in volume names; '' = the main toolchain */
   label: string
   lockfile: string
   setup: string
+  /** the profile's command that updates the lockfile from the manifests */
+  lock?: string
   deps: string[]
   cache?: { volume: string; path: string }
 }
@@ -40,6 +42,29 @@ export async function resolveToolchain(profile: RepoProfile, ws: string): Promis
   throw new Error(
     `no known lockfile in ${ws} (${profile.toolchains.map((t) => t.lockfile).join(', ')})`,
   )
+}
+
+/**
+ * The dependency installs of `ws`: the main toolchain's, then each suite with a lockfile and a
+ * setup of its own (a second language) whose lockfile is there.
+ */
+export async function installsOf(
+  profile: RepoProfile,
+  ws: string,
+): Promise<{ toolchain: Toolchain; installs: Install[] }> {
+  const toolchain = await resolveToolchain(profile, ws)
+  const installs: Install[] = [{ label: '', ...toolchain }]
+  for (const s of profile.suites)
+    if (s.lockfile && s.setup && (await exists(join(ws, s.lockfile))))
+      installs.push({
+        label: s.name,
+        lockfile: s.lockfile,
+        setup: s.setup,
+        lock: s.lock,
+        deps: s.deps ?? ['node_modules'],
+        cache: s.cache,
+      })
+  return { toolchain, installs }
 }
 
 /** a dependency path of the profile as a path in the container */
@@ -59,19 +84,8 @@ export async function ensureDeps(
   repo: string,
   log: (m: string) => void = () => {},
 ): Promise<DepsMount> {
-  const toolchain = await resolveToolchain(profile, ws)
+  const { toolchain, installs } = await installsOf(profile, ws)
   const slug = repo.replace('/', '-')
-  const installs: Install[] = [{ label: '', ...toolchain }]
-  // a suite with a lockfile and a setup installs its own dependencies (a second language)
-  for (const s of profile.suites)
-    if (s.lockfile && s.setup && (await exists(join(ws, s.lockfile))))
-      installs.push({
-        label: s.name,
-        lockfile: s.lockfile,
-        setup: s.setup,
-        deps: s.deps ?? ['node_modules'],
-        cache: s.cache,
-      })
   const volumes: DepsMount['volumes'] = []
   for (const install of installs) {
     const lock = await readFile(join(ws, install.lockfile), 'utf8')
