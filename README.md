@@ -15,6 +15,14 @@ issue → preflight → queue → ephemeral container + persistent workspace →
   touched.
 - Every run is eval data, and a change to a skill or a config ships only with a measured comparison.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/architecture/architecture-dark.svg" />
+  <img src="docs/architecture/architecture/architecture-light.svg" alt="codetiller architecture: the factory holds the credentials; the agent, install and verification containers run untrusted code and reach only the model gateway, the registry proxy or nothing" width="100%" />
+</picture>
+
+Interactive versions of this and the task pipeline, with the code each part comes from:
+https://codetiller.ai/architecture ([sources](docs/architecture/README.md)).
+
 Documentation: [`docs/`](docs/index.md), published at https://codetiller.ai/docs.
 Start with the [quickstart](docs/quickstart.md), the [concepts](docs/concepts.md) and the [FAQ](docs/faq.md).
 

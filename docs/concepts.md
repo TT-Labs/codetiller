@@ -62,7 +62,7 @@ Both are described in [Trust boundary](trust-boundary.md).
 
 ## Verification and baseline
 
-After the agent says it is done, the factory **verifies** the commit: it exports a clean copy, installs nothing new, and runs the full test suite and the profile's checks in a fresh container without network.
+After the agent says it is done, the factory **verifies** the commit: it exports a clean copy, takes its dependencies from the install container (installed through the registry proxy for the commit's lockfile, which the factory updated if the change touched a manifest), and runs the full test suite and the profile's checks in a fresh container without network.
 
 The **baseline** is the same suite run at the commit the task started from. Only tests that passed at the baseline count, so a test that was already broken is not held against the change — and a test that passed at the baseline and no longer runs is a failure. See [Verification](verification.md).
 

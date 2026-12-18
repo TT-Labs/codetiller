@@ -1,0 +1,419 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "codetiller task states",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "output": "docs/architecture/states/states.html",
+    "repository": {
+      "url": "https://github.com/TT-Labs/codetiller",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "a25a586eee4ddb3bede77dd9c3c46d0d5c52231e"
+    }
+  },
+  "mainPath": [
+    "imported",
+    "queued",
+    "preflight",
+    "running",
+    "pr_open",
+    "completed"
+  ],
+  "states": [
+    {
+      "id": "imported",
+      "type": "start",
+      "label": "IMPORTED",
+      "sublabel": "created, not queued",
+      "explanation": "Every task starts here: a labelled issue, a Dependabot alert group, a split part, or `tiller task create`. Nothing runs until a human enqueues it.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/items.ts",
+          "line": 97,
+          "end_line": 111,
+          "label": "created IMPORTED"
+        },
+        {
+          "path": "packages/core/src/factory/factory.ts",
+          "line": 243,
+          "end_line": 281,
+          "label": "enqueue"
+        },
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 171,
+          "end_line": 195,
+          "label": "Dependabot auto-cancel"
+        }
+      ]
+    },
+    {
+      "id": "queued",
+      "type": "waiting",
+      "label": "QUEUED",
+      "sublabel": "waits for worker",
+      "explanation": "The worker picks queued tasks up to its concurrency limit. A split part stays queued until the part before it is merged or cancelled.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/runs.ts",
+          "line": 54,
+          "end_line": 73
+        },
+        {
+          "path": "packages/core/src/factory/factory.ts",
+          "line": 561,
+          "end_line": 577,
+          "label": "worker pickup"
+        }
+      ]
+    },
+    {
+      "id": "preflight",
+      "type": "decision",
+      "label": "PREFLIGHT",
+      "sublabel": "read-only check",
+      "tag": "first run only",
+      "explanation": "Before the first run only, when preflight is on. The factory's gate compares the estimate with the size limits; too large, open questions or a failed assessment stop at WAITING_FOR_HUMAN.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/runs.ts",
+          "line": 60,
+          "end_line": 72
+        },
+        {
+          "path": "packages/core/src/factory/base.ts",
+          "line": 209,
+          "end_line": 213,
+          "label": "wantsPreflight"
+        },
+        {
+          "path": "packages/core/src/factory/preflight.ts",
+          "line": 167,
+          "end_line": 171,
+          "label": "gate"
+        }
+      ]
+    },
+    {
+      "id": "running",
+      "type": "active",
+      "label": "RUNNING",
+      "sublabel": "run, verify, push",
+      "explanation": "Covers the agent run and everything after it in the same pass: the lockfile step, verification in a fresh container, the optional second reader and the push. There is no separate VERIFYING state. An update or a re-verification also holds the task in RUNNING.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/runs.ts",
+          "line": 424,
+          "end_line": 488,
+          "label": "settle"
+        },
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 414,
+          "end_line": 493,
+          "label": "update"
+        },
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 523,
+          "end_line": 587,
+          "label": "verify again"
+        }
+      ]
+    },
+    {
+      "id": "waiting",
+      "type": "waiting",
+      "label": "WAITING_FOR_HUMAN",
+      "sublabel": "question / stop",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/runs.ts",
+          "line": 462,
+          "end_line": 467
+        },
+        {
+          "path": "packages/core/src/factory/factory.ts",
+          "line": 283,
+          "end_line": 332,
+          "label": "split"
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "type": "waiting",
+      "label": "REVIEW",
+      "sublabel": "nothing pushed",
+      "explanation": "The agent is done but nothing was pushed: the lockfile step or verification failed, there is no forge, or the push failed. A human looks at it locally.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/model.ts",
+          "line": 13,
+          "end_line": 13
+        },
+        {
+          "path": "packages/core/src/factory/delivery.ts",
+          "line": 106,
+          "end_line": 107
+        },
+        {
+          "path": "packages/core/src/factory/delivery.ts",
+          "line": 152,
+          "end_line": 152
+        }
+      ]
+    },
+    {
+      "id": "pr_open",
+      "type": "waiting",
+      "label": "PR_OPEN",
+      "sublabel": "draft PR",
+      "explanation": "The verified head is on a draft PR. A /tiller comment or a failing CI handed back queues another run; the worker watches for merge or close.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 215,
+          "end_line": 231,
+          "label": "merged / closed"
+        },
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 589,
+          "end_line": 606,
+          "label": "/tiller comment"
+        },
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 383,
+          "end_line": 389,
+          "label": "CI fix"
+        }
+      ]
+    },
+    {
+      "id": "completed",
+      "type": "success",
+      "label": "COMPLETED",
+      "sublabel": "PR merged",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 220,
+          "end_line": 224
+        },
+        {
+          "path": "packages/core/src/factory/factory.ts",
+          "line": 458,
+          "end_line": 473,
+          "label": "human complete"
+        }
+      ]
+    },
+    {
+      "id": "failed",
+      "type": "failure",
+      "label": "FAILED",
+      "sublabel": "error · timeout · budget",
+      "explanation": "The run errored, timed out or spent its budget, or the factory restarted mid-run. A human may enqueue it again.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/runs.ts",
+          "line": 54,
+          "end_line": 59
+        },
+        {
+          "path": "packages/core/src/factory/runs.ts",
+          "line": 447,
+          "end_line": 461
+        },
+        {
+          "path": "packages/core/src/factory/items.ts",
+          "line": 447,
+          "end_line": 457,
+          "label": "restart"
+        }
+      ]
+    },
+    {
+      "id": "cancelled",
+      "type": "neutral",
+      "label": "CANCELLED",
+      "sublabel": "closed / cancelled",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/factory.ts",
+          "line": 462,
+          "end_line": 473
+        },
+        {
+          "path": "packages/core/src/factory/model.ts",
+          "line": 29,
+          "end_line": 36,
+          "label": "CLOSABLE"
+        },
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 21,
+          "end_line": 22,
+          "label": "not yet run"
+        }
+      ]
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t-enqueue",
+      "from": "imported",
+      "to": "queued",
+      "label": "enqueue",
+      "variant": "security"
+    },
+    {
+      "id": "t-pick",
+      "from": "queued",
+      "to": "preflight",
+      "label": "first run"
+    },
+    {
+      "id": "t-pass",
+      "from": "preflight",
+      "to": "running",
+      "label": "pass"
+    },
+    {
+      "id": "t-pushed",
+      "from": "running",
+      "to": "pr_open",
+      "label": "pushed",
+      "variant": "emphasis"
+    },
+    {
+      "id": "t-merged",
+      "from": "pr_open",
+      "to": "completed",
+      "label": "merged",
+      "variant": "security"
+    },
+    {
+      "id": "t-direct",
+      "from": "queued",
+      "to": "running",
+      "label": "later run"
+    },
+    {
+      "id": "t-stop",
+      "from": "preflight",
+      "to": "waiting",
+      "label": "stop"
+    },
+    {
+      "id": "t-pfail",
+      "from": "preflight",
+      "to": "failed",
+      "label": "error"
+    },
+    {
+      "id": "t-question",
+      "from": "running",
+      "to": "waiting",
+      "label": "question"
+    },
+    {
+      "id": "t-notpushed",
+      "from": "running",
+      "to": "review",
+      "label": "not pushed"
+    },
+    {
+      "id": "t-error",
+      "from": "running",
+      "to": "failed",
+      "label": "error"
+    },
+    {
+      "id": "t-concerns",
+      "from": "running",
+      "to": "queued",
+      "label": "sent back",
+      "variant": "dashed"
+    },
+    {
+      "id": "t-answer",
+      "from": "waiting",
+      "to": "queued",
+      "label": "answer",
+      "variant": "security"
+    },
+    {
+      "id": "t-review-queue",
+      "from": "review",
+      "to": "queued",
+      "label": "enqueue",
+      "variant": "security"
+    },
+    {
+      "id": "t-retry",
+      "from": "failed",
+      "to": "queued",
+      "label": "retry",
+      "variant": "security"
+    },
+    {
+      "id": "t-tiller",
+      "from": "pr_open",
+      "to": "queued",
+      "label": "/tiller",
+      "variant": "security"
+    },
+    {
+      "id": "t-closed",
+      "from": "pr_open",
+      "to": "cancelled",
+      "label": "PR closed"
+    },
+    {
+      "id": "t-cancel",
+      "from": "waiting",
+      "to": "cancelled",
+      "label": "cancel"
+    },
+    {
+      "id": "t-alert",
+      "from": "imported",
+      "to": "cancelled",
+      "label": "alert fixed",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Humans move it on",
+      "items": [
+        "Enqueue, answer, retry, /tiller: all human",
+        "Only a human merges; open states can be cancelled",
+        "Stop = too large, questions or failed preflight"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Factory moves",
+      "items": [
+        "No VERIFYING: lockfile step, verify, reader, push run in RUNNING",
+        "Sent back = reader concerns (fix: auto) or update conflict",
+        "/tiller includes red CI handed back (ci.fix: auto)",
+        "Update / re-verify: REVIEW, PR_OPEN, FAILED → RUNNING"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Automatic cancel",
+      "items": [
+        "Dependabot task never run (IMPORTED or QUEUED), all alerts fixed or dismissed → CANCELLED"
+      ]
+    }
+  ]
+}
