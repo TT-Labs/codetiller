@@ -317,6 +317,21 @@ it('without a registry proxy, for another ecosystem or a registry that fails: no
     none: 'the registry request failed (exit 4): ECONNREFUSED',
     permanent: false,
   })
+  const noNode = fake(LODASH, { answer: { exitCode: 127, stdout: '', stderr: '' } })
+  expect(await registryFacts(deps(noNode.sandbox), [row()])).toEqual({
+    none: 'the image has no node',
+    permanent: true,
+  })
+  const notFound = fake(LODASH, {
+    answer: { exitCode: 1, stdout: '', stderr: 'sh: node: command not found' },
+  })
+  expect(await registryFacts(deps(notFound.sandbox), [row()])).toEqual({
+    none: 'the image has no node',
+    permanent: true,
+  })
+  expect(describeFacts({ none: 'the image has no node', permanent: true })).toBe(
+    'no registry facts: the image has no node',
+  )
   const slow = fake(LODASH, { answer: { exitCode: null, timedOut: true } })
   expect(await registryFacts(deps(slow.sandbox), [row()])).toEqual({
     none: 'the registry did not answer in time',
