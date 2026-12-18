@@ -54,6 +54,8 @@ The proxy allows `GET` and `HEAD` to the configured registries — the npm regis
 
 The agent's own container has no access to the registries. It works with the dependencies the install produced, mounted read-only.
 
+A lockfile is written the same way. The agent edits only the manifest. The factory runs the repository's package manager in an install container on an export of the commit, behind the proxy and without credentials. It takes back the lockfile as a regular file, never through a link, and commits it to the task branch. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+
 ## Verification runs offline
 
 Tests run the agent's code. The verification container has no network at all and no model key. See [Verification](verification.md).

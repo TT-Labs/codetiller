@@ -163,6 +163,36 @@ export class TaskRepo {
   }
 
   /**
+   * Commit `paths` of the workspace and nothing else; returns the new head, or undefined when
+   * they did not change.
+   */
+  async commitPaths(paths: string[], message: string): Promise<string | undefined> {
+    if (!paths.length) return undefined
+    const literal = { GIT_LITERAL_PATHSPECS: '1' }
+    await this.git(['add', '-A', '--', ...paths], literal)
+    const changed = (
+      await this.git(['diff', '--cached', '--name-only', '--', ...paths], literal)
+    ).trim()
+    if (!changed) return undefined
+    await this.git(
+      [
+        ...ident(this.author),
+        'commit',
+        '--quiet',
+        '--no-verify',
+        '--no-gpg-sign',
+        '-m',
+        message,
+        '--only',
+        '--',
+        ...paths,
+      ],
+      literal,
+    )
+    return this.head()
+  }
+
+  /**
    * Uncommitted workspace changes vs HEAD incl. new files (respects the repo's .gitignore) as a
    * binary-safe patch; `exclude` paths are left out. Stages what it reports.
    */

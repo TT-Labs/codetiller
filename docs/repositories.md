@@ -67,6 +67,7 @@ sandbox:
   toolchains:
     - lockfile: pnpm-lock.yaml
       setup: pnpm install --frozen-lockfile
+      lock: pnpm install --lockfile-only --ignore-scripts
       deps: [node_modules, apps/web/node_modules]
       test: cd apps/web && PATH="$PWD/node_modules/.bin:/workspace/node_modules/.bin:$PATH" vitest run --reporter=json --outputFile={{out}} {{files}}
       cache: { volume: tiller-pnpm-store, path: /home/node/.pnpm-store }
@@ -75,6 +76,7 @@ sandbox:
     - name: apps-api
       lockfile: apps/api/go.mod
       setup: (cd apps/api && go mod download)
+      lock: cd apps/api && go mod tidy
       deps: [/home/node/go/pkg/mod]
       test: cd apps/api && go test -json ./... > {{out}}
       parser: go-test-json
@@ -94,6 +96,7 @@ preflight:
 | `toolchains` | Ways to install and test. The first one whose `lockfile` exists at the checked-out commit is used. |
 | `toolchains[].lockfile` | Its content keys the dependency volumes: a changed lockfile is a new install. |
 | `toolchains[].setup` | The install command. It runs in its own container, with access to the package registries through the proxy and to nothing else. |
+| `toolchains[].lock` | The command that updates the lockfile from the manifests. After a change to a manifest the factory runs it through the registry proxy and commits the lockfile; see [From Dependabot alerts](tasks.md#from-dependabot-alerts). Absent: derived from the lockfile's name. A suite with a `lockfile` takes one too. |
 | `toolchains[].deps` | Where installed dependencies live: paths in the workspace (`node_modules`, `.venv`) or absolute ones (Go's module cache). Each is a volume filled once by `setup` and mounted read-only into agent and test containers. Default `node_modules`. |
 | `toolchains[].test` | The test command. `{{out}}` is the path the report must be written to; `{{files}}` is replaced by test files when only some are run. |
 | `toolchains[].cache` | A volume for the package manager's cache, so a reinstall downloads little. |

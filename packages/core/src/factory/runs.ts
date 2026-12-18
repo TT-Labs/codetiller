@@ -435,9 +435,11 @@ export class Runs {
     // a review round sent back: the next run starts once this one is done (the worker's
     // `active` set keeps the two apart)
     items.transition(item.id, ['RUNNING'], d.requeued ? 'QUEUED' : d.pushed ? 'PR_OPEN' : 'REVIEW')
+    // what was pushed: the factory may have committed a lockfile on top of the run's commit
+    const pushed = d.pushed ? await this.base.paths.repo(item.id).head() : r.head
     return [
       d.pushed
-        ? `**Run ${run.seq} pushed** ${r.head.slice(0, 7)}.`
+        ? `**Run ${run.seq} pushed** ${pushed.slice(0, 7)}.`
         : d.requeued
           ? `**Run ${run.seq} finished; the second reader's concerns went back to the agent.**`
           : `**Run ${run.seq} finished, nothing pushed.**`,

@@ -30,6 +30,7 @@ it('a pnpm workspace with a vitest package and a Go module: one install each, tw
       {
         lockfile: 'pnpm-lock.yaml',
         setup: 'pnpm install --frozen-lockfile',
+        lock: 'pnpm install --lockfile-only --ignore-scripts',
         deps: ['node_modules', 'apps/web/node_modules'],
         test: 'cd apps/web && PATH="$PWD/node_modules/.bin:/workspace/node_modules/.bin:$PATH" vitest run --reporter=json --outputFile={{out}} {{files}}',
         cache: { volume: 'tiller-pnpm-store', path: '/home/node/.pnpm-store' },
@@ -43,6 +44,7 @@ it('a pnpm workspace with a vitest package and a Go module: one install each, tw
         parser: 'go-test-json',
         lockfile: 'apps/api/go.mod',
         setup: '(cd apps/api && go mod download)',
+        lock: 'cd apps/api && go mod tidy',
         deps: ['/home/node/go/pkg/mod'],
       },
     ],
@@ -84,6 +86,7 @@ it('npm with jest, yarn berry, bun, and the built-in node test runner', async ()
   expect(jest.profile?.toolchains[0]).toMatchObject({
     lockfile: 'package-lock.json',
     setup: 'npm ci',
+    lock: 'npm install --package-lock-only --ignore-scripts --no-audit --no-fund',
     deps: ['node_modules'],
     test: 'PATH="$PWD/node_modules/.bin:/workspace/node_modules/.bin:$PATH" jest --json --outputFile={{out}} {{files}}',
   })
@@ -96,11 +99,13 @@ it('npm with jest, yarn berry, bun, and the built-in node test runner', async ()
     }),
   )
   expect(berry.profile?.toolchains[0]?.setup).toBe('yarn install --immutable')
+  expect(berry.profile?.toolchains[0]?.lock).toBe('yarn install --mode update-lockfile')
   const bun = await detectProfile(
     repo({ 'package.json': pkg({ scripts: { test: 'node --test' } }), 'bun.lock': '' }),
   )
   expect(bun.profile?.toolchains[0]).toMatchObject({
     setup: 'bun install --frozen-lockfile',
+    lock: 'bun install --lockfile-only',
     test: 'node --test --test-reporter=junit --test-reporter-destination={{out}} {{files}}',
   })
   expect(bun.profile?.parser).toBe('junit-xml')
@@ -114,6 +119,7 @@ it('Python: a uv lockfile, a requirements file, or the project alone', async () 
     toolchains: [
       {
         lockfile: 'uv.lock',
+        lock: 'uv lock',
         deps: ['.venv'],
         test: '.venv/bin/python -m pytest -p no:cacheprovider --junitxml={{out}} {{files}}',
         cache: { volume: 'tiller-uv-cache', path: '/home/node/.cache/uv' },
@@ -137,6 +143,8 @@ it('Python: a uv lockfile, a requirements file, or the project alone', async () 
     test: 'cd services/api && .venv/bin/python -m pytest -p no:cacheprovider --junitxml={{out}} {{files}}',
   })
   expect(plain.notes.join('\n')).toContain('no lockfile: dependencies are resolved at install time')
+  // nothing to write after a change to the manifest: it is what installs
+  expect(plain.profile?.toolchains[0]?.lock).toBeUndefined()
   // a Python project without tests is not picked up
   expect(
     (await detectProfile(repo({ 'pyproject.toml': '[project]\n', 'src/a.py': '' }))).profile,

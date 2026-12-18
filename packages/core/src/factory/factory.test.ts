@@ -1920,3 +1920,158 @@ it("an attempt's pull request says which one it is and names the others", () => 
   )
   expect(attemptNote('T-1', group.slice(0, 1))).toBeUndefined()
 })
+
+/**
+ * A run on a JS repository with a pnpm lockfile, behind the model gateway and the registry proxy.
+ * The "agent" bumps lodash in package.json; the "package manager" writes the lockfile, or fails.
+ */
+async function lockfileTask(pm: { fail?: string } = {}) {
+  const fx = await preflightFactory('unused')
+  const { root, factory } = fx
+  for (const name of ['implement.md', 'continue.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  const remote = join(root, 'remote')
+  writeFileSync(join(remote, 'package.json'), '{"dependencies":{"lodash":"4.17.20"}}\n')
+  writeFileSync(join(remote, 'pnpm-lock.yaml'), 'lodash: 4.17.20\n')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  g('add', '-A')
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'js')
+  writeFileSync(
+    join(root, 'datasets', 'p', 'profile.yaml'),
+    'image: img\ntoolchains:\n  - { lockfile: pnpm-lock.yaml, setup: pnpm install --frozen-lockfile, test: t }\nparser: vitest-json\n',
+  )
+  const deps = (
+    factory as unknown as { deps: { gateway?: ModelGateway; sandbox: Sandbox; prices?: Prices } }
+  ).deps
+  deps.prices = {
+    m: { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 },
+  }
+  deps.gateway = {
+    open: async () => ({
+      network: 'tiller-agents',
+      env: { ANTHROPIC_BASE_URL: 'http://tiller-gateway:8080', ANTHROPIC_API_KEY: 'run-key' },
+      close: async () => undefined,
+    }),
+    stop: async () => {},
+  }
+  const requests: ExecRequest[] = []
+  const workspace = (req: ExecRequest) =>
+    req.mounts?.find((m) => m.container === '/workspace')?.host as string
+  deps.sandbox = {
+    installAccess: async () => ({
+      network: 'tiller-install',
+      env: { npm_config_registry: 'http://tiller-registry:8081/npm/' },
+      upstreams: { 'http://tiller-registry:8081/npm/': 'https://registry.npmjs.org/' },
+    }),
+    exec: async (req) => {
+      requests.push(req)
+      const ok = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 1 }
+      if (req.mounts?.some((m) => m.container === '/tiller/prompt.md')) {
+        writeFileSync(
+          join(workspace(req), 'package.json'),
+          '{"dependencies":{"lodash":"4.18.0"}}\n',
+        )
+        const result = {
+          type: 'result',
+          subtype: 'success',
+          result:
+            'Bumped lodash in package.json.\n\nTILLER-COMMIT: Update lodash to 4.18.0\nTILLER: DONE',
+          session_id: 'sess-1',
+          total_cost_usd: 0.04,
+          num_turns: 5,
+        }
+        return { ...ok, stdout: JSON.stringify(result) }
+      }
+      if (req.cmd.join(' ').includes('--lockfile-only')) {
+        if (pm.fail) return { ...ok, exitCode: 1, stderr: pm.fail }
+        writeFileSync(
+          join(workspace(req), 'pnpm-lock.yaml'),
+          'lodash: 4.18.0\nresolved: http://tiller-registry:8081/npm/lodash/-/lodash-4.18.0.tgz\n',
+        )
+        return ok
+      }
+      // `test -f <marker>`: the dependency volume is empty, an install follows
+      return { ...ok, exitCode: req.cmd[0] === 'test' ? 1 : 0 }
+    },
+  }
+  const item = await factory.create({
+    title: 'Update vulnerable lodash (npm)',
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    source: 'dependabot',
+  })
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  return { ...fx, item, requests, repo: factory.workspaceDir(item.id) }
+}
+
+it('the factory writes the lockfile of a manifest the agent changed, on the install network only', async () => {
+  const { items, factory, item, requests } = await lockfileTask()
+  const agent = requests.filter((r) => r.mounts?.some((m) => m.container === '/tiller/prompt.md'))
+  expect(agent).toHaveLength(1)
+  // the agent: the gateway's network and nothing else
+  expect(agent.every((r) => r.network === 'tiller-agents')).toBe(true)
+  const lock = requests.filter((r) => r.cmd.join(' ').includes('--lockfile-only'))
+  expect(lock).toHaveLength(1)
+  const step = lock[0] as ExecRequest
+  // the lockfile step: the registry proxy's network and settings; no model key, no volumes
+  expect(step.network).toBe('tiller-install')
+  expect(step.env).toEqual({ npm_config_registry: 'http://tiller-registry:8081/npm/' })
+  expect(JSON.stringify(step)).not.toContain('run-key')
+  expect(step.cmd).toEqual(['sh', '-c', 'pnpm install --lockfile-only --ignore-scripts'])
+  // it ran on an export, never on the agent's workspace
+  expect(step.mounts?.[0]?.host).not.toBe(factory.workspaceDir(item.id))
+  // verification came after it: its install and test containers start later
+  // verification came after it, on the committed lockfile: its test containers start later
+  const at = requests.indexOf(step)
+  expect(requests.slice(at + 1).some((r) => r.cmd.join(' ') === 'sh -c t')).toBe(true)
+
+  const repo = (
+    factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths.repo(item.id)
+  const head = await repo.head()
+  expect(await repo.git(['show', `${head}:pnpm-lock.yaml`])).toBe(
+    'lodash: 4.18.0\nresolved: https://registry.npmjs.org/lodash/-/lodash-4.18.0.tgz\n',
+  )
+  expect(await repo.git(['show', '--name-only', '--format=%s', head])).toBe(
+    'Update pnpm-lock.yaml\n\npnpm-lock.yaml\n',
+  )
+  expect(await repo.git(['show', `${head}~1:package.json`])).toContain('4.18.0')
+  const texts = items.events(item.id).map((e) => e.text ?? '')
+  expect(
+    texts.some((t) =>
+      t.startsWith('lockfile written by the factory through the registry proxy: pnpm-lock.yaml'),
+    ),
+  ).toBe(true)
+})
+
+it('a failed lockfile step goes back to the agent like a failed verification', async () => {
+  const fx = await lockfileTask({ fail: 'ERR_PNPM_NO_MATCHING_VERSION lodash@4.18.0' })
+  const { items, factory, item, requests } = fx
+  // nothing verified, nothing pushed: the human sees the package manager's error
+  expect(items.get(item.id)?.state).toBe('REVIEW')
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('fail')
+  expect(verdict?.text).toContain('`pnpm install --lockfile-only --ignore-scripts` exited 1')
+  expect(verdict?.text).toContain('ERR_PNPM_NO_MATCHING_VERSION lodash@4.18.0')
+  // nothing ran after the failed step: no verification of a lockfile that is not in step
+  const lockAt = requests.findIndex((r) => r.cmd.join(' ').includes('--lockfile-only'))
+  expect(requests.slice(lockAt + 1)).toEqual([])
+  // sent back: the resumed run is told what failed
+  const prompts: string[] = []
+  const sandbox = (factory as unknown as { deps: { sandbox: Sandbox } }).deps.sandbox
+  const exec = sandbox.exec.bind(sandbox)
+  sandbox.exec = async (req) => {
+    const file = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+    if (file) prompts.push(readFileSync(file, 'utf8'))
+    return exec(req)
+  }
+  await factory.enqueue(item.id, 'try again')
+  await factory.execute(item.id)
+  expect(prompts[0]).toContain("The factory's verification of your last commit did not pass")
+  expect(prompts[0]).toContain('ERR_PNPM_NO_MATCHING_VERSION lodash@4.18.0')
+})

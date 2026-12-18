@@ -47,6 +47,29 @@ For a repository with `dependabot` in [`security.sources`](configuration.md#secu
 - The task records where it came from: its source is `dependabot` and it keeps the numbers of its alerts. Its link points to the first alert.
 - When every alert of a task is fixed or dismissed and the task has not run yet (`IMPORTED` or `QUEUED`), it is cancelled and its timeline names the alerts. A task that has run is left to a human.
 
+The agent's sandbox has no network but the model gateway, so it cannot resolve a version or learn its integrity hash. The work is split:
+
+- **The agent edits the manifest**: `package.json`, `go.mod`, `pyproject.toml`, or an override there for a package that only a dependency needs. The task's text and the prompts tell it so, and tell it not to write lockfile entries by hand. The dependencies installed in its workspace stay the old ones during the run.
+- **The factory writes the lockfile.** When the branch changes a manifest, the factory runs the repository's package manager on a clean export of the commit, in an install container that reaches only the [registry proxy](trust-boundary.md#dependency-installs): no credentials, the same as the dependency install of verification. It takes back the lockfile alone (for Go, `go.mod` and `go.sum`), turns the proxy's addresses in it back into the registries' own, commits it to the task branch (`Update pnpm-lock.yaml`), and verification runs on that commit: a fresh install from the new lockfile and the full suite.
+- **A failed lockfile step is a failed verification.** The package manager's error is the verdict, and nothing is verified or pushed. Enqueue the task again and the agent gets the error with the rest of the verdict, as after failing tests; it fixes the manifest, not the lockfile.
+
+The command comes from the profile's [`lock`](repositories.md#the-profile). A `.factory/factory.yaml` without one gets a command derived from the lockfile's name:
+
+| Lockfile | Command |
+| --- | --- |
+| `pnpm-lock.yaml` | `pnpm install --lockfile-only --ignore-scripts` |
+| `package-lock.json` | `npm install --package-lock-only --ignore-scripts --no-audit --no-fund` |
+| `yarn.lock` | `yarn install --mode update-lockfile` with a `.yarnrc.yml` (Berry), else `yarn install --ignore-scripts --non-interactive` |
+| `bun.lock`, `bun.lockb` | `bun install --lockfile-only` |
+| `go.sum`, `go.mod` | `go mod tidy` |
+| `uv.lock` | `uv lock` |
+| `requirements.txt`, `pyproject.toml` without a lockfile | none: the manifest is what installs |
+
+> [!NOTE]
+> Poetry is not supported: a change to the `pyproject.toml` of a repository with a `poetry.lock` fails the step with a message that says so. Update that lockfile outside the factory, or name a command in `lock` yourself. A lockfile of another name without a `lock` fails the same way.
+
+The step runs on every delivery whose change touches a manifest, so a lockfile that is already in step costs one container and no commit.
+
 Import never queues a run here either, whatever `security.queue` says. The credential needs `Dependabot alerts: read`; [`tiller doctor`](operations.md#doctor) checks it for each such repository.
 
 To switch it on for a repository:

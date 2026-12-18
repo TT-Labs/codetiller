@@ -56,6 +56,8 @@ The agent's container can reach exactly one thing: the **model gateway**. The ga
 
 A dependency install runs code the repository chose, so it gets a different single exit: the **registry proxy**, which lets it read from the configured package registries and nothing else.
 
+The agent therefore never resolves a dependency itself. To change one, it edits the manifest (`package.json`, `go.mod`, `pyproject.toml`); the factory then runs the repository's package manager in an install container behind the registry proxy, commits the lockfile it wrote to the task branch, and verifies that commit. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+
 Both are described in [Trust boundary](trust-boundary.md).
 
 ## Verification and baseline
