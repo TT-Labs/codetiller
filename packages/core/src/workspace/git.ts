@@ -34,6 +34,51 @@ const exists = (p: string) =>
   )
 
 /**
+ * Tail of the queue of git calls that write into each repo cache, by its path. Two fetches into
+ * one cache at once make git refuse the second ref update ("cannot lock ref"), so the calls that
+ * clone, fetch or otherwise update refs or objects there run one at a time per repository. Kept
+ * per process, not per {@link GitWorkspaces}, so two instances over one cache share it.
+ */
+const writers = new Map<string, Promise<unknown>>()
+
+/** Run `fn` once every earlier writer of the cache at `dir` has settled. */
+function exclusive<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const run = (writers.get(dir) ?? Promise.resolve()).then(fn, fn)
+  const tail = run.catch(() => {})
+  writers.set(dir, tail)
+  tail.then(() => {
+    if (writers.get(dir) === tail) writers.delete(dir)
+  })
+  return run
+}
+
+/** git refused a ref or index update because another process holds its lock. */
+const lockError = (e: unknown) =>
+  /cannot lock ref|Unable to create '.*\.lock'|unable to update local ref/i.test(
+    `${(e as { stderr?: string }).stderr ?? ''}\n${(e as Error).message ?? ''}`,
+  )
+
+/**
+ * A fetch into a repo cache. The queue keeps this process's fetches apart; a lock error can still
+ * come from a git outside it (a human in the cache, another tiller process), and is retried once.
+ */
+async function fetchInto(dir: string, args: string[], env: NodeJS.ProcessEnv) {
+  const once = () =>
+    exec('git', ['fetch', '--quiet', 'origin', ...args], {
+      cwd: dir,
+      env,
+      maxBuffer: 64 * 1024 * 1024,
+    })
+  try {
+    await once()
+  } catch (e) {
+    if (!lockError(e)) throw e
+    await new Promise((r) => setTimeout(r, 500))
+    await once()
+  }
+}
+
+/**
  * Clone cache per repo + one self-contained local clone per workspace
  * (not a worktree: its .git must resolve inside the container).
  */
@@ -59,6 +104,10 @@ export class GitWorkspaces {
 
   async ensureRepo(repo: string, commits: string[]): Promise<string> {
     const dir = this.repoCache(repo)
+    return exclusive(dir, () => this.ensureRepoNow(repo, dir, commits))
+  }
+
+  private async ensureRepoNow(repo: string, dir: string, commits: string[]): Promise<string> {
     if (!(await exists(dir))) {
       await mkdir(join(this.cacheDir, 'repos'), { recursive: true })
       await exec('git', ['clone', '--quiet', `${FORGE}${repo}.git`, dir], {
@@ -70,22 +119,15 @@ export class GitWorkspaces {
         () => true,
         () => false,
       )
-      if (!ok)
-        await exec('git', ['fetch', '--quiet', 'origin', c], {
-          cwd: dir,
-          env: await this.net(repo),
-        })
+      if (!ok) await fetchInto(dir, [c], await this.net(repo))
     }
     return dir
   }
 
   /** Fetch what the forge has now into the repo's cache (which `ensureRepo` made). */
   async fetch(repo: string) {
-    await exec('git', ['fetch', '--quiet', 'origin'], {
-      cwd: this.repoCache(repo),
-      env: await this.net(repo),
-      maxBuffer: 64 * 1024 * 1024,
-    })
+    const dir = this.repoCache(repo)
+    await exclusive(dir, async () => fetchInto(dir, [], await this.net(repo)))
   }
 
   /** Fresh workspace checked out (detached) at `commit`. */
