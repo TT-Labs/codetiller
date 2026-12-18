@@ -129,14 +129,15 @@ it('dependencies can live anywhere: a venv, a module cache, and a second languag
     container: '/home/node/.cache/pip',
   })
   // the cache volume is given to the node user like the dependency volumes
-  const chown = requests.find((r) => r.cmd[0] === 'chown' && r.cmd.includes('/workspace/api/.venv'))
-  expect(chown?.cmd).toEqual([
-    'chown',
-    '1000:1000',
-    '/workspace/api/.venv',
-    '/workspace/api/.tools',
-    '/home/node/.cache/pip',
+  const chown = requests.find(
+    (r) => r.cmd[0] === 'chown' && r.volumes?.some((v) => v.name === nm.volumes[1]?.name),
+  )
+  expect(chown?.volumes?.map((v) => v.name)).toEqual([
+    nm.volumes[1]?.name,
+    nm.volumes[2]?.name,
+    'tiller-pip-cache-o-r',
   ])
+  expect(chown?.cmd).toEqual(['chown', '1000:1000', '/own/0', '/own/1', '/own/2'])
   // a profile that installs the same lockfile somewhere else gets volumes of its own
   const moved = RepoProfileSchema.parse({
     ...poly,
@@ -165,8 +166,17 @@ it('on docker every fresh volume is handed to uid 1000 by a root container with 
     ...nm.volumes.map(({ name, container }) => ({ name, container })),
     { name: 'tiller-pnpm-store-o-r', container: '/home/node/.pnpm-store' },
   ]
-  expect(chown.volumes).toEqual(fresh)
-  expect(chown.cmd).toEqual(['chown', '1000:1000', ...fresh.map((v) => v.container)])
+  // no workspace: root without DAC_OVERRIDE cannot traverse a 0700 export to the mount points
+  // below it. Each volume at a path of its own, outside /workspace, and chowned there.
+  expect(chown.mounts ?? []).toEqual([])
+  expect(chown.volumes?.map((v) => v.name)).toEqual(fresh.map((v) => v.name))
+  for (const v of chown.volumes ?? []) expect(v.container).not.toMatch(/^\/workspace(\/|$)/)
+  expect(new Set(chown.volumes?.map((v) => v.container)).size).toBe(fresh.length)
+  expect(chown.cmd).toEqual([
+    'chown',
+    '1000:1000',
+    ...(chown.volumes ?? []).map((v) => v.container),
+  ])
   // and the install runs as the sandbox user, after a check that each one is writable
   const install = requests.at(-1) as ExecRequest
   expect(install.user).toBeUndefined()
@@ -176,7 +186,8 @@ it('on docker every fresh volume is handed to uid 1000 by a root container with 
   const args = new DockerSandbox().buildArgs(chown, 'n').join(' ')
   expect(args).toContain('--user 0:0')
   expect(args).toContain('--cap-drop ALL --security-opt no-new-privileges --cap-add CHOWN')
-  for (const v of fresh) expect(args).toContain(`-v ${v.name}:${v.container} `)
+  expect(args).not.toContain(':/workspace')
+  for (const v of chown.volumes ?? []) expect(args).toContain(`-v ${v.name}:${v.container} `)
 })
 
 it('a failing chown stops before the install, naming the volumes', async () => {
@@ -202,11 +213,12 @@ it('a volume still not writable at install time is reported by name, not as the 
         return { exitCode: 1, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
       if (req.cmd[0] === 'chown')
         return { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
-      // run the install's own check against a stand-in for an unwritable volume
+      // run the install's own check, with the first volume not writable
       const script = (req.cmd.at(-1) as string).split(' && (')[0] as string
       const res = spawnSync(
         'sh',
-        ['-c', script.replaceAll("'/workspace/node_modules'", "'/proc/1'")],
+        // `test -w` fails for the first volume, whoever runs the tests
+        ['-c', script.replace('test -w', 'false')],
         {
           encoding: 'utf8',
         },

@@ -11,6 +11,8 @@ const MARKER = '.tiller-ready-v2'
 const SCRATCH = ['.vite-temp', '.vite', '.cache']
 /** exit code of the install step when a volume is not writable by the sandbox user */
 const UNWRITABLE = 97
+/** where the ownership handover mounts the volumes */
+const OWN = '/own'
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
 export interface DepsMount {
@@ -151,13 +153,15 @@ async function installDeps(
     const owned = [...volumes, ...cache]
     if (sandbox.ownVolumes) await sandbox.ownVolumes(owned)
     else {
+      // each volume at a path of its own and no workspace: the workspace can be a directory
+      // root cannot traverse without DAC_OVERRIDE (a verify export is mkdtemp's 0700 of uid
+      // 1000), and then the mount points below it are out of reach
       const chown = await sandbox.exec({
         image: profile.image,
         user: '0:0',
         caps: ['CHOWN'],
-        cmd: ['chown', '1000:1000', ...owned.map((v) => v.container)],
-        mounts,
-        volumes: owned,
+        cmd: ['chown', '1000:1000', ...owned.map((_, i) => `${OWN}/${i}`)],
+        volumes: owned.map((v, i) => ({ name: v.name, container: `${OWN}/${i}` })),
         network: 'none',
         limits: { timeout_s: 60 },
       })
