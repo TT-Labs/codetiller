@@ -37,6 +37,9 @@ it('derives the lock command from the lockfile name, in its directory', () => {
   })
   expect(lockCommand('bun.lock')).toEqual({ command: 'bun install --lockfile-only' })
   expect(lockCommand('api/go.sum')).toEqual({ command: 'cd api && go mod tidy' })
+  expect(lockCommand('my app/pnpm-lock.yaml')).toEqual({
+    command: "cd 'my app' && pnpm install --lockfile-only --ignore-scripts",
+  })
   expect(lockCommand('uv.lock')).toEqual({ command: 'uv lock' })
   // the manifest is what installs: nothing to write
   expect(lockCommand('requirements.txt')).toBeNull()
@@ -423,4 +426,42 @@ it('a failure after a first step wrote its lockfile says what was written', asyn
   // restored the way delivery does it
   await repo.restorePaths(r.status === 'fail' ? (r.written ?? []) : [])
   expect(readFileSync(join(ws, 'pnpm-lock.yaml'), 'utf8')).toBe('lodash: 4.17.20\n')
+})
+
+it('Go: a module directory with a space or a `;` is one quoted word, not shell', async () => {
+  const profile = RepoProfileSchema.parse({
+    image: 'img',
+    toolchains: [{ lockfile: 'go.sum', setup: 'go mod download', test: 't' }],
+    parser: 'go-test-json',
+  })
+  const { ws, repo, base } = await task({
+    'go.mod': 'module a\n',
+    'go.sum': '',
+    'my mod/go.mod': 'module a/m\n',
+    'a;b/go.mod': 'module a/b\n',
+  })
+  writeFileSync(join(ws, 'my mod', 'go.mod'), 'module a/m\nrequire x v1.1.0\n')
+  writeFileSync(join(ws, 'a;b', 'go.mod'), 'module a/b\nrequire y v1.0.0\n')
+  const head = (await repo.commitAll('bump')) as string
+  const pm = packageManager((tree) => {
+    writeFileSync(join(tree, 'my mod', 'go.sum'), 'x v1.1.0 h1:abc=\n')
+    writeFileSync(join(tree, 'a;b', 'go.sum'), 'y v1.0.0 h1:def=\n')
+  })
+  const r = await updateLockfiles({ ...pm, profile, repo }, base, head)
+  expect(pm.requests[0]?.cmd).toEqual([
+    'sh',
+    '-c',
+    "(cd 'a;b' && go mod tidy) && (cd 'my mod' && go mod tidy)",
+  ])
+  expect(r).toMatchObject({ status: 'ok', files: ['a;b/go.sum', 'my mod/go.sum'] })
+  // what sh makes of it: two cds into the two directories, nothing else run
+  const shown = execFileSync(
+    'sh',
+    ['-c', String(pm.requests[0]?.cmd[2]).replaceAll('go mod tidy', 'pwd')],
+    {
+      cwd: ws,
+      encoding: 'utf8',
+    },
+  )
+  expect(shown.trim().split('\n')).toEqual([join(ws, 'a;b'), join(ws, 'my mod')])
 })

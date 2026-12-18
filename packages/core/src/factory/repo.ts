@@ -3,8 +3,8 @@ import { access, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
+import { linkFree } from '../util/links.js'
 import { forgeAuth } from '../workspace/git.js'
-import { linkFree } from './lockfile.js'
 import { PushFailed, pushReason } from './push-text.js'
 
 const exec = promisify(execFile)

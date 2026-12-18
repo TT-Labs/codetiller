@@ -4,7 +4,9 @@ import type { RepoProfile } from '../profile/profile.js'
 import { type Install, installsOf } from '../sandbox/deps.js'
 import type { InstallAccess } from '../sandbox/registry.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { linkFree } from '../util/links.js'
 import type { TaskRepo } from './repo.js'
+import { shellQuote } from './verdict.js'
 
 /**
  * The lockfile step (#84). The agent has no network but the model gateway: it cannot resolve a
@@ -27,7 +29,9 @@ const PY_LOCKFILES = ['uv.lock', 'poetry.lock']
 
 const dirOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
 const at = (dir: string, file: string) => (dir ? `${dir}/${file}` : file)
-const cd = (dir: string) => (dir ? `cd ${dir} && ` : '')
+/** a directory as a shell word: as it is when it is plain, quoted otherwise (a space, a `;`) */
+const word = (dir: string) => (/^[\w./-]+$/.test(dir) ? dir : shellQuote(dir))
+const cd = (dir: string) => (dir ? `cd ${word(dir)} && ` : '')
 const isGo = (lockfile: string) => GO_LOCKFILES.includes(basename(lockfile))
 
 /** The manifest that a lockfile of this name is made from; undefined = any of them. */
@@ -101,22 +105,6 @@ function concerns(install: Pick<Install, 'lockfile' | 'lock'>, path: string): bo
   if (isGo(install.lockfile)) return true
   const dir = dirOf(install.lockfile)
   return dir === '' || path.startsWith(`${dir}/`)
-}
-
-/**
- * Is `path` under `root` free of links, its last part included? Parts that do not exist are no
- * link. A link anywhere on the way could lead a read, a write or a chmod out of `root`.
- */
-export async function linkFree(root: string, path: string): Promise<boolean> {
-  let here = root
-  for (const part of path.split('/')) {
-    if (!part || part === '.' || part === '..') return false
-    here = join(here, part)
-    const st = await lstat(here).catch(() => null)
-    if (!st) return true
-    if (st.isSymbolicLink()) return false
-  }
-  return true
 }
 
 /** A regular file at `path` under `root`, never through a link; null = none there. */
