@@ -99,9 +99,9 @@ When Docker's disk is full, an agent stops with `No space left on device` and it
 
 To free space on Docker's disk:
 
-- Remove the images of older releases. `install.sh` does this on every upgrade, but it keeps the release before the current one ([Upgrade](install-docker.md#upgrade)). `doctor` names the image references to remove.
+- Remove the images of older releases: run `install.sh` again. It removes them on every run but keeps the release before the current one ([Upgrade](install-docker.md#upgrade)). `doctor` says how much of the reclaimable image space these images take and names their references, for removing them by hand with `docker image rm`.
 - `docker builder prune` removes the build cache, for example from building `images/base`.
-- `docker image prune` removes dangling images. Do not run `docker image prune -a` while no task is running: no container uses the sandbox image then, so it would be removed and `tiller setup` would have to pull it again.
+- Docker's reclaimable figure for images counts every image that no container uses, tagged ones included. `docker image prune` frees only dangling (untagged) images, which is usually little of that. `docker image prune -a` frees all of it, but it removes every image that no container uses. While no task is running, that includes the sandbox image, which `tiller setup` then has to pull again.
 - Dependency volumes (`docker volume ls`) are caches keyed by lockfile. A volume of an old lockfile is not used again and can be removed. A removed volume that is still needed is installed again on the next run.
 
 If there is nothing left to reclaim, give Docker a larger disk, for example `colima start --disk <GB>` or Docker Desktop → Settings → Resources.

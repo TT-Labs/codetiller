@@ -214,27 +214,35 @@ async function dockerDiskCheck(
   const low = free < MIN_DOCKER_FREE_GB * GB
   const reclaim = disk.reclaimable.filter((r) => r.bytes >= 0.1 * GB)
   const older = disk.olderImages.reduce((n, i) => n + i.bytes, 0)
-  const parts = [
-    ...(disk.olderImages.length
-      ? [
-          `${disk.olderImages.length} image${disk.olderImages.length === 1 ? '' : 's'} of older tiller releases (${gb(older)})`,
-        ]
-      : []),
-    ...reclaim.map((r) => `${r.type.toLowerCase()} ${gb(r.bytes)}`),
-  ]
+  const olderText = `${disk.olderImages.length} image${disk.olderImages.length === 1 ? '' : 's'} of older tiller releases (${gb(older)})`
+  // docker's "Images" counts every image no container uses: the older releases are part of it
+  const parts = reclaim.map((r) =>
+    r.type === 'Images' && disk.olderImages.length
+      ? `images ${gb(r.bytes)}, of which ${olderText}`
+      : `${r.type.toLowerCase()} ${gb(r.bytes)}`,
+  )
+  if (disk.olderImages.length && !reclaim.some((r) => r.type === 'Images')) parts.unshift(olderText)
   const detail = `${gb(free)} free in ${disk.root} (docker's images, containers and volumes)${
     low
       ? `: under ${MIN_DOCKER_FREE_GB} GB, agents fail when it runs out${parts.length ? `; reclaimable: ${parts.join(', ')}` : ''}`
       : ''
   }`
   if (!low) return { name, status: 'ok', detail }
+  const unusedImages = reclaim.find((r) => r.type === 'Images')
   const fixes = [
     ...(disk.olderImages.length
-      ? [`docker image rm ${disk.olderImages.map((i) => i.ref).join(' ')}`]
+      ? [
+          `run deploy/install.sh again: it removes the ${olderText}, keeping the release before this one (or docker image rm ${disk.olderImages.map((i) => i.ref).join(' ')})`,
+        ]
       : []),
     ...(reclaim.some((r) => r.type === 'Build Cache') ? ['docker builder prune'] : []),
     ...(reclaim.some((r) => r.type === 'Containers') ? ['docker container prune'] : []),
-    ...(reclaim.some((r) => r.type === 'Images') ? ['docker image prune (dangling images)'] : []),
+    // the broad option last, with what it costs
+    ...(unusedImages && unusedImages.bytes > older + 0.1 * GB
+      ? [
+          'docker image prune -a frees the rest, but removes every image no container uses: the sandbox image too while no task runs (tiller setup pulls it again)',
+        ]
+      : []),
   ]
   return {
     name,

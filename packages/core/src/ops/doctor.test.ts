@@ -289,10 +289,27 @@ it("checks the free space of docker's disk, not of the working dir, and says wha
   expect(by(full)).toMatchObject({ disk: 'ok', 'docker disk': 'warn' })
   const c = full.find((x) => x.name === 'docker disk')
   expect(c?.detail).toBe(
-    "1.5 GB free in /var/lib/docker (docker's images, containers and volumes): under 15 GB, agents fail when it runs out; reclaimable: 3 images of older tiller releases (4.9 GB), images 29.7 GB, local volumes 1.1 GB, build cache 0.5 GB",
+    "1.5 GB free in /var/lib/docker (docker's images, containers and volumes): under 15 GB, agents fail when it runs out; reclaimable: images 29.7 GB, of which 3 images of older tiller releases (4.9 GB), local volumes 1.1 GB, build cache 0.5 GB",
   )
+  // docker's "Images" counts every unused tagged image: the old releases go with install.sh,
+  // the rest only with `prune -a`, which is said to take the sandbox image too
   expect(c?.fix).toBe(
-    'free space: docker image rm ghcr.io/tt-labs/codetiller-base:0.1.2 ghcr.io/tt-labs/codetiller-base:0.1.9 ghcr.io/tt-labs/codetiller-factory:0.1.15; docker builder prune; docker image prune (dangling images)',
+    'free space: run deploy/install.sh again: it removes the 3 images of older tiller releases (4.9 GB), keeping the release before this one (or docker image rm ghcr.io/tt-labs/codetiller-base:0.1.2 ghcr.io/tt-labs/codetiller-base:0.1.9 ghcr.io/tt-labs/codetiller-factory:0.1.15); docker builder prune; docker image prune -a frees the rest, but removes every image no container uses: the sandbox image too while no task runs (tiller setup pulls it again)',
+  )
+
+  // all that is unused are the old releases: no broad option
+  const onlyOld = await doctor(
+    await input({
+      dockerDisk: async () => ({
+        root: '/var/lib/docker',
+        reclaimable: [{ type: 'Images', bytes: 3e9 }],
+        olderImages: [{ ref: 'ghcr.io/tt-labs/codetiller-base:0.1.2', bytes: 3e9 }],
+      }),
+      sandbox: host({ freeKb: 1024 ** 2 }),
+    }),
+  )
+  expect(onlyOld.find((x) => x.name === 'docker disk')?.fix).toBe(
+    'free space: run deploy/install.sh again: it removes the 1 image of older tiller releases (2.8 GB), keeping the release before this one (or docker image rm ghcr.io/tt-labs/codetiller-base:0.1.2)',
   )
   // a warning: tasks can still run
   expect(doctorOk(full)).toBe(true)
