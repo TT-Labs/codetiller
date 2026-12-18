@@ -49,6 +49,12 @@ export interface RegistryFacts {
   alternatives: string[]
   /** versions above the lowest vulnerable one that would be allowed but are deprecated, at most 10 */
   deprecated: string[]
+  /**
+   * every version the registry marks deprecated (prereleases too), ascending: what the
+   * resolved-version check after the lockfile step holds a version against. Absent = the registry
+   * was not read (the alerts looked fixed), or facts recorded before it was kept.
+   */
+  allDeprecated?: string[]
 }
 
 /**
@@ -326,7 +332,15 @@ async function factsOf(deps: RegistryFactsDeps, alerts: AlertRow[]): Promise<Reg
     `registry facts: ${targets.map((t) => `${name} ${t.current} → ${t.target?.version ?? 'nothing allowed'}`).join(', ')}`,
   )
   return {
-    facts: { ecosystem: 'npm', package: name, resolved, targets, alternatives, deprecated },
+    facts: {
+      ecosystem: 'npm',
+      package: name,
+      resolved,
+      targets,
+      alternatives,
+      deprecated,
+      allDeprecated: doc.deprecated,
+    },
   }
 }
 

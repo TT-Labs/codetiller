@@ -1,6 +1,6 @@
 import type { AlertRow } from './dependabot.js'
 import { compareVersions, githubRangeToSemver, inVulnerableRange } from './npm-versions.js'
-import type { RegistryFacts } from './registry-facts.js'
+import { looksFixed, type RegistryFacts } from './registry-facts.js'
 import { RESOLVED } from './verify-text.js'
 
 /**
@@ -57,7 +57,17 @@ export function checkResolved(
     return skipped(`no version of ${name} found at the new head in ${manifests.join(', ')}`)
 
   const targets = (facts?.targets ?? []).flatMap((t) => (t.target ? [t.target.version] : []))
-  const deprecated = new Set(facts?.deprecated ?? [])
+  // the full set the registry named; facts recorded before it was kept have the listed ones only
+  const deprecated = new Set(facts?.allDeprecated ?? facts?.deprecated ?? [])
+  const unknown = !facts
+    ? 'no registry facts, so not checked for deprecation'
+    : !facts.allDeprecated && looksFixed(facts)
+      ? 'the registry was not read, so not checked for deprecation'
+      : null
+  const partial =
+    facts && !facts.allDeprecated && !looksFixed(facts)
+      ? ' (deprecation checked against the listed deprecated versions only: registry facts from before the full list was kept)'
+      : ''
   const bad: string[] = []
   const lines = versions.map((v) => {
     const reasons = [
@@ -70,11 +80,10 @@ export function checkResolved(
       bad.push(v)
       return `resolved ${name} ${v}: not allowed (${reasons.join('; ')})`
     }
-    if (!facts)
-      return `resolved ${name} ${v}: allowed (outside the vulnerable ranges; no registry facts, so not checked for deprecation)`
-    if (targets.includes(v)) return `resolved ${name} ${v}: allowed (target)`
-    if (!targets.length) return `resolved ${name} ${v}: allowed`
-    return `resolved ${name} ${v}: allowed, not the target (target: ${targets.join(', ')})`
+    if (unknown) return `resolved ${name} ${v}: allowed (outside the vulnerable ranges; ${unknown})`
+    if (targets.includes(v)) return `resolved ${name} ${v}: allowed (target)${partial}`
+    if (!targets.length) return `resolved ${name} ${v}: allowed${partial}`
+    return `resolved ${name} ${v}: allowed, not the target (target: ${targets.join(', ')})${partial}`
   })
   lines.push(
     ...unranged.map((a) => `resolved-version check of alert #${a.number} skipped: ${why(a)}`),

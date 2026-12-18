@@ -2735,6 +2735,26 @@ it('resolved-version check: the target passes, and is said so', async () => {
   expect(prs[0]).toContain('- resolved lodash 4.18.1: allowed (target)')
 })
 
+it('resolved-version check: a deprecated version outside the listed ones (a prerelease) fails too', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: {
+      ...T22_LODASH,
+      versions: { ...T22_LODASH.versions, '5.1.0-rc.1': { deprecated: 'do not use' } },
+    },
+    write: resolvesTo('5.1.0-rc.1'),
+    passes: true,
+  })
+  // the agent's section names 4.18.0 only; the check knows every deprecated version
+  expect(items.get(item.id)?.body).not.toContain('5.1.0-rc.1')
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('fail')
+  expect(verdict?.text).toContain(
+    '- resolved lodash 5.1.0-rc.1: not allowed (deprecated on the registry)',
+  )
+})
+
 it('resolved-version check: alerts without a stored range are not checked, and the verdict says so', async () => {
   const { items, item } = await lockfileTask({
     files: { 'pnpm-lock.yaml': T22_LOCK },

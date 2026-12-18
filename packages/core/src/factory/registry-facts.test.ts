@@ -124,6 +124,8 @@ it('T-22: lodash moves to the lowest allowed version in its major, never the dep
       // the highest of the next major; an empty deprecation is none
       alternatives: ['5.1.0'],
       deprecated: ['4.18.0'],
+      // every deprecated version, for the resolved-version check after the lockfile step
+      allDeprecated: ['4.18.0'],
     },
   })
   // one container: the task's image, on the install network, told the address and nothing else
