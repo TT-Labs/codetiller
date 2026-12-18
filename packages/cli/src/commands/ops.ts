@@ -19,6 +19,7 @@ import {
   renderDoctor,
   type Sandbox,
   Store,
+  unknownRepos,
   WorkItems,
 } from '@codetiller/core'
 import { startServer } from '@codetiller/server'
@@ -205,6 +206,12 @@ export function register(program: Command) {
     }
     const forge = github && 'token' in github ? new GitHubForge(github) : undefined
     try {
+      const repos = [
+        ...new Set([
+          ...new WorkItems(store).repos.list().map((r) => r.repo),
+          ...config.projects.map((p) => p.repo),
+        ]),
+      ]
       return await doctor({
         home: resolve('.'),
         ...(ON_KUBERNETES ? kubernetesDoctor() : dockerDoctor()),
@@ -218,12 +225,8 @@ export function register(program: Command) {
             ? 'a Claude subscription token: for your own use only, a team runs on an API key'
             : Boolean(process.env.ANTHROPIC_API_KEY),
         forge: github && ('problem' in github ? github : github.kind),
-        repos: [
-          ...new Set([
-            ...new WorkItems(store).repos.list().map((r) => r.repo),
-            ...config.projects.map((p) => p.repo),
-          ]),
-        ],
+        repos,
+        pendingRepoSettings: unknownRepos(config.repos, repos),
         repoAccess: forge ? (repo) => forge.access(repo) : undefined,
         schema: store.migrated.to,
         freeBytes: freeBytesOf(resolve('.')),

@@ -16,6 +16,7 @@ import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { exists } from './paths.js'
 import { Runs } from './runs.js'
+import { unknownRepos } from './security.js'
 import { Sync } from './sync.js'
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,80}$/
@@ -600,6 +601,22 @@ export class Factory {
 
   projects() {
     return this.base.projects()
+  }
+
+  /** every repository the factory knows, with what is switched on for it */
+  repositories() {
+    return this.base.repositories()
+  }
+
+  /**
+   * tiller.yaml `factory.repos` entries for repositories the factory does not know (yet): not an
+   * error, their settings apply once the repository is onboarded or listed in `factory.projects`.
+   */
+  pendingRepoSettings() {
+    return unknownRepos(
+      this.deps.repos ?? {},
+      this.base.repositories().map((r) => r.repo),
+    )
   }
 
   importIssues() {

@@ -174,3 +174,16 @@ it('where an image cannot be asked for up front (Kubernetes), the probe pod says
   expect(ws?.status).toBe('FAIL')
   expect(ws?.detail).toContain('the cluster does not enforce NetworkPolicy')
 })
+
+it('warns about tiller.yaml factory.repos entries for repositories the factory does not know', async () => {
+  const checks = await doctor(await input({ pendingRepoSettings: ['o/typo'] }))
+  const c = checks.find((x) => x.name === 'factory.repos o/typo')
+  expect(c).toMatchObject({
+    status: 'warn',
+    fix: expect.stringContaining('tiller repo add o/typo'),
+  })
+  expect(c?.detail).toMatch(/o\/typo: not a repository of the factory yet/)
+  // a warning: the factory works
+  expect(doctorOk(checks)).toBe(true)
+  expect((await doctor(await input())).some((x) => x.name.startsWith('factory.repos'))).toBe(false)
+})

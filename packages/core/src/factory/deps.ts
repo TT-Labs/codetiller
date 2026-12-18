@@ -9,6 +9,7 @@ import type { WorkItem } from './model.js'
 import type { NamingSettings } from './naming.js'
 import type { PreflightLimits } from './preflight.js'
 import type { ReviewSettings } from './review.js'
+import type { RepoSettings } from './security.js'
 import type { Project, Tracker } from './tracker.js'
 
 /** How many tasks run at once unless tiller.yaml `factory.max_concurrent` says otherwise. */
@@ -49,6 +50,11 @@ export interface FactoryDeps {
   /** intake: issues labelled for the factory in `projects` become IMPORTED work items */
   tracker?: Tracker
   projects?: Project[]
+  /**
+   * tiller.yaml `factory.repos`: what the operator sets per repository (`security`). An entry for
+   * a repository the factory does not know yet applies once it is onboarded or in `projects`.
+   */
+  repos?: Record<string, RepoSettings>
   /** read-only assessment before a task's first run; undefined / disabled = runs start directly */
   preflight?: PreflightLimits
   /** factory skills (`name@N`) every task gets, before the repository's and the config's */

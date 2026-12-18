@@ -35,3 +35,7 @@ factory:
   # for a repository whose sandbox profile lives in this working dir (datasets/<profile>/profile.yaml):
   #   - { repo: acme/shop, profile: shop, config: default, label: tiller }
   projects: []
+  # Per repository (onboarded or in projects): what the factory may do of its own accord. All off
+  # without an entry; only this file grants it, never the repository's .factory/factory.yaml.
+  #   acme/shop: { security: { sources: [dependabot], queue: manual, merge: manual, merge_only: [patch] } }
+  repos: {}
