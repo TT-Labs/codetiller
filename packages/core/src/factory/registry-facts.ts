@@ -56,6 +56,11 @@ export interface RegistryFacts {
    * before it was kept.
    */
   allDeprecated?: string[]
+  /**
+   * set when no JS/TS source under these directories (the alerts' manifests') imports the
+   * package, scanned in the work tree at the start of the run: the tests say nothing about it
+   */
+  notImported?: string[]
 }
 
 /**

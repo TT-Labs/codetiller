@@ -2586,7 +2586,10 @@ it('registry facts follow the base: when the default branch moves after the pref
   expect(prompts[0]).toContain('current version: `4.17.20`')
   expect(prompts[1]).toContain('current version: `4.17.21`')
   expect(prompts[1]).not.toContain('`4.17.20`')
-  const registry = items.events(item.id).filter((e) => e.kind === 'registry')
+  // the facts, each read once (the not-imported note is an entry of its own)
+  const registry = items
+    .events(item.id)
+    .filter((e) => e.kind === 'registry' && !e.text?.includes('is not imported'))
   expect(registry).toHaveLength(2)
   expect(registry[1]?.text).toContain('- 4.17.21 (pnpm-lock.yaml) → 4.18.1')
   expect(registry[1]?.text).toMatch(/\(base moved: [0-9a-f]{8} → [0-9a-f]{8}\)$/)
@@ -2747,6 +2750,91 @@ it('resolved-version check: the target passes, and is said so', async () => {
   expect(verdict?.verdict?.status).toBe('pass')
   expect(verdict?.text).toContain('- resolved lodash 4.18.1: allowed (target)')
   expect(prs[0]).toContain('- resolved lodash 4.18.1: allowed (target)')
+})
+
+it('a dependency nothing imports is noted on the timeline, in the facts and on the pull request, never failed', async () => {
+  const note =
+    '> [!NOTE]\n> Nothing in the repository imports `lodash`: no JS/TS source under the repository root imports or requires it. The tests say nothing about the new version'
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK, 'src/a.ts': "import x from 'lodash-es'\n" },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    prs,
+  })
+  expect(items.lastVerified(item.id)?.verdict?.status).toBe('pass')
+  expect(prs).toHaveLength(1)
+  expect(prs[0]).toContain(note)
+  const events = items.events(item.id).filter((e) => e.kind === 'registry')
+  expect(events.map((e) => e.text)).toContainEqual(
+    'lodash is not imported: no JS/TS source under the repository root imports or requires it, so the tests say nothing about the new version (a note, not a failure)',
+  )
+  // said once: the delivered tree agrees with the scan at the start
+  expect(events.filter((e) => e.text?.includes('lodash is not imported'))).toHaveLength(1)
+  expect(items.get(item.id)?.body).toContain("- imported by the repository's code: no")
+  expect(items.registry.get(item.id)?.facts?.notImported).toEqual(['.'])
+
+  // imported (a subpath, in source the tests load): no note anywhere
+  const used: string[] = []
+  const fx = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK, 'src/a.ts': "import merge from 'lodash/merge'\n" },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    prs: used,
+  })
+  expect(used).toHaveLength(1)
+  expect(used[0]).not.toContain('imports `lodash`')
+  expect(fx.items.get(fx.item.id)?.body).not.toContain('imported by')
+  expect(fx.items.events(fx.item.id).some((e) => e.text?.includes('is not imported'))).toBe(false)
+})
+
+it('the import note follows the delivered tree: an import the agent adds is "now imported", one it removes is noted', async () => {
+  // nothing imports lodash at the start; the agent's change does
+  const prs: string[] = []
+  const added = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK, 'src/a.ts': 'export {}\n' },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    agent: (ws) => writeFileSync(join(ws, 'src', 'a.ts'), "export { merge } from 'lodash'\n"),
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    prs,
+  })
+  const texts = added.items
+    .events(added.item.id)
+    .filter((e) => e.kind === 'registry')
+    .map((e) => e.text ?? '')
+  expect(texts.filter((t) => t.startsWith('lodash is not imported:'))).toHaveLength(1)
+  expect(texts.at(-1)).toBe(
+    'lodash is now imported: a JS/TS source under the repository root of the delivered change imports or requires it',
+  )
+  expect(added.items.registry.get(added.item.id)?.facts?.notImported).toBeUndefined()
+  expect(added.items.get(added.item.id)?.body).not.toContain('imported by')
+  expect(prs).toHaveLength(1)
+  expect(prs[0]).not.toContain('imports `lodash`')
+
+  // imported at the start; the agent's change removes the import
+  const noted: string[] = []
+  const removed = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK, 'src/a.ts': "import 'lodash'\n" },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    agent: (ws) => writeFileSync(join(ws, 'src', 'a.ts'), 'export {}\n'),
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    prs: noted,
+  })
+  const said = removed.items.events(removed.item.id).filter((e) => e.text?.includes('imported'))
+  expect(said.map((e) => e.text?.split(':')[0])).toEqual(['lodash is not imported'])
+  expect(removed.items.registry.get(removed.item.id)?.facts?.notImported).toEqual(['.'])
+  expect(removed.items.get(removed.item.id)?.body).toContain(
+    "- imported by the repository's code: no",
+  )
+  expect(noted[0]).toContain('Nothing in the repository imports `lodash`')
 })
 
 it('resolved-version check: a deprecated version outside the listed ones (a prerelease) fails too', async () => {

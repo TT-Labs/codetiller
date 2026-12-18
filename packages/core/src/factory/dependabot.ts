@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { Db } from '../store/db.js'
 import type { GitHubApi } from './github.js'
+import { scannedIn } from './import-scan.js'
 import type { RegistryFacts } from './registry-facts.js'
 
 /**
@@ -222,6 +223,11 @@ export function registryFactsSection(f: RegistryFacts): string {
     ...f.targets.map(line),
     `- other allowed versions: ${f.alternatives.length ? f.alternatives.map(v).join(', ') : 'none'}`,
     ...(f.deprecated.length ? [`- deprecated, do not use: ${f.deprecated.map(v).join(', ')}`] : []),
+    ...(f.notImported
+      ? [
+          `- imported by the repository's code: no (no JS/TS source under ${scannedIn(f.notImported)} imports or requires it), so its tests say nothing about the new version`,
+        ]
+      : []),
     '',
     'Allowed means released, not a prerelease, not deprecated and outside every vulnerable range above. Move each current version to its own target.',
     ...(f.targets.length > 1
