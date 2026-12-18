@@ -38,6 +38,18 @@ export const MIGRATIONS: Migration[] = [
     name: 'verification entries of the timeline carry their verdict (work_events.verdict)',
     up: verdictColumn,
   },
+  {
+    name: 'Dependabot alerts of a task keep their vulnerable range and first patched version (work_alerts)',
+    // rows from before keep NULL: the factory asks GitHub for the alert again when it needs them
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_alerts)').all() as { name: string }[]
+      ).map((c) => c.name)
+      // `schema.sql` creates the table with the columns when the table was not there at all
+      for (const column of ['vulnerable_range', 'first_patched'])
+        if (!columns.includes(column)) db.exec(`ALTER TABLE work_alerts ADD COLUMN ${column} TEXT`)
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

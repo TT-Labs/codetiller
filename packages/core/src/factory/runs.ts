@@ -13,6 +13,7 @@ import { runIdFor } from '../util/ids.js'
 import { diffStats, git } from '../workspace/git.js'
 import { type FactoryBase, NO_PREFLIGHT, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { Delivery } from './delivery.js'
+import { withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
 import type { Preflight, WorkItems } from './items.js'
@@ -30,6 +31,7 @@ import {
   resolveLimits,
   tolerated,
 } from './preflight.js'
+import { describeFacts, type RegistryFactsResult, registryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 
 /** Tasks whose first run starts from the default branch as it is then, not as it was at creation. */
@@ -59,6 +61,7 @@ export class Runs {
     }
     if (limits && this.base.wantsPreflight(id)) {
       if (!this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
+      if (!(await this.registryGate(id, 'PREFLIGHT'))) return
       let go: boolean
       try {
         go = await this.preflight(this.base.mustGet(id), limits)
@@ -70,13 +73,69 @@ export class Runs {
       // the human gate: enqueue again (with answers / to run anyway), split, or cancel
       if (!this.items.transition(id, ['PREFLIGHT'], go ? 'RUNNING' : 'WAITING_FOR_HUMAN')) return
       if (!go) return this.base.log(`${id}: preflight → WAITING_FOR_HUMAN`)
-    } else if (!this.items.transition(id, ['QUEUED'], 'RUNNING')) return
+    } else {
+      if (!this.items.transition(id, ['QUEUED'], 'RUNNING')) return
+      if (!(await this.registryGate(id, 'RUNNING'))) return
+    }
     try {
       await this.runAgent(this.base.mustGet(id))
     } catch (e) {
       fail(e)
       throw e
     }
+  }
+
+  /**
+   * Registry facts of a dependency task, once, before its first run (and its preflight): the
+   * version it moves to goes into the task's text. False = the task went to the human instead:
+   * no version is allowed. Whatever goes wrong here is "no registry facts", never a failed run.
+   */
+  private async registryGate(id: string, state: 'PREFLIGHT' | 'RUNNING'): Promise<boolean> {
+    const queued = this.base.mustGet(id)
+    if (
+      queued.source !== 'dependabot' ||
+      this.items.runs(id).length > 0 ||
+      this.items.events(id).some((e) => e.kind === 'registry')
+    )
+      return true
+    let result: RegistryFactsResult
+    let item = queued
+    try {
+      const ws = await this.workspace(queued)
+      item = ws.item
+      const profile = await this.base.profiles.forTask(item)
+      const api = this.deps.tracker?.dependabot
+      const alert = api?.alert?.bind(api)
+      result = await registryFacts(
+        {
+          sandbox: this.deps.sandbox,
+          image: profile.image,
+          read: (path) => ws.repo.git(['show', `${item.base_commit}:${path}`]).catch(() => null),
+          alert: alert && ((n) => alert(item.repo, n)),
+          refreshed: (a) => this.items.alerts.setRange(item.repo, item.source, a),
+          log: (m) => this.base.log(`${id}: ${m}`),
+        },
+        this.items.alerts.forItem(id),
+      )
+    } catch (e) {
+      result = { none: (e as Error).message.replace(/\s+/g, ' ').slice(0, 300) }
+    }
+    this.items.event(id, 'factory', 'registry', describeFacts(result))
+    if (!('facts' in result)) return true
+    const { facts } = result
+    if (facts.target) {
+      this.items.setBody(id, withRegistryFacts(item.body, facts))
+      return true
+    }
+    if (!this.items.transition(id, [state], 'WAITING_FOR_HUMAN')) return false
+    this.items.event(
+      id,
+      'factory',
+      'state',
+      `no allowed version of ${facts.package} above ${facts.current}: every released version above it is deprecated, a prerelease or inside a vulnerable range of the alerts. The agent did not run.\n\nNext: enqueue again to run the agent anyway (without a target), or cancel.`,
+    )
+    this.base.log(`${id}: no allowed version → WAITING_FOR_HUMAN`)
+    return false
   }
 
   /**

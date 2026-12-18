@@ -56,7 +56,7 @@ ok   git            git version 2.51.0
 ok   sandbox image  codetiller/base:dev (3f9a1c2b7d10)
 ok   workspaces     /home/you/codetiller: the same files for tiller and a container, written by both
 ok   docker disk    48.2 GB free in /var/lib/docker (docker's images, containers and volumes)
-ok   database       schema version 3
+ok   database       schema version 4
 ok   disk           212.4 GB free in /home/you/codetiller
 ok   concurrency    at most 2 tasks at once (factory.max_concurrent)
 ok   model key      ANTHROPIC_API_KEY is set

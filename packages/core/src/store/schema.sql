@@ -248,6 +248,8 @@ CREATE TABLE IF NOT EXISTS work_ci (
 -- a later task may take it again once the earlier one was cancelled or failed.
 -- `ecosystem` and `package` are what alerts are grouped into one task by (per repository);
 -- `manifest` = the file the alert was raised for, one of the paths the task names.
+-- `vulnerable_range` (GitHub's form, `>= 4.0.0, < 4.17.21`) and `first_patched` (NULL = none yet)
+-- are what the target version is chosen against; NULL range = a row from before they were kept.
 CREATE TABLE IF NOT EXISTS work_alerts (
   repo TEXT NOT NULL,
   source TEXT NOT NULL,
@@ -257,5 +259,7 @@ CREATE TABLE IF NOT EXISTS work_alerts (
   package TEXT NOT NULL,
   manifest TEXT NOT NULL,
   at TEXT NOT NULL,
+  vulnerable_range TEXT,
+  first_patched TEXT,
   PRIMARY KEY (repo, source, number, item_id)
 );
