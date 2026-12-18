@@ -67,16 +67,29 @@ export interface DoctorInput {
    * where the docker daemon keeps images and containers, asked of the daemon (the factory does
    * not see that path; on Colima or Docker Desktop it is in a VM); absent = not a docker host
    */
-  dockerDisk?: () => Promise<DockerDisk>
+  dockerDisk?: DockerDaemonDisk
+  /** how long `docker system df` may take (it sizes every volume); default 20 s */
+  systemDfTimeoutMs?: number
+}
+
+/**
+ * The questions the docker daemon is asked about its own disk, each on its own: one that fails
+ * or stalls takes nothing away from what the others answer.
+ */
+export interface DockerDaemonDisk {
+  /** `docker info` DockerRootDir */
+  root: () => Promise<string>
+  /** `docker system df --format '{{json .}}'` */
+  systemDf: () => Promise<string>
+  /** codetiller images of releases older than the one before this one (`olderImages`) */
+  older: () => Promise<DockerDisk['olderImages']>
 }
 
 /** What the docker daemon says about its own disk. */
 export interface DockerDisk {
-  /** `docker info` DockerRootDir */
-  root: string
   /** `docker system df`: what `docker ... prune` could take back, by kind, largest first */
   reclaimable: { type: string; bytes: number }[]
-  /** codetiller images of other releases than this one, and their sizes */
+  /** codetiller images of releases older than the one before this one, and their sizes */
   olderImages: { ref: string; bytes: number }[]
 }
 
@@ -181,20 +194,29 @@ async function workspaceCheck(input: DoctorInput): Promise<DoctorCheck> {
 
 const gb = (bytes: number) => `${(bytes / GB).toFixed(1)} GB`
 
+const SYSTEM_DF_TIMEOUT_MS = 20_000
+
+/** `p`, or a rejection naming `what` once `ms` have passed */
+function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not answer within ${ms / 1000} s`)), ms)
+  })
+  return Promise.race([p, late]).finally(() => clearTimeout(timer))
+}
+
+/** a container that cannot start on a full disk says so; that is a measurement too */
+const NO_SPACE = /no space left on device/i
+
+type Free = { free: number } | { full: string } | { problem: string }
+
 /**
- * Free space where docker keeps images and containers. A container's root filesystem is an
- * overlay on the daemon's disk, so `df /` in one reports that disk, wherever the daemon runs (a
- * Colima or Docker Desktop VM included); the path the daemon names is for the human.
+ * Free bytes of docker's disk: a container's root filesystem is an overlay on it, so `df /` in
+ * one reports that disk, wherever the daemon runs (a Colima or Docker Desktop VM included).
  */
-async function dockerDiskCheck(
-  input: DoctorInput,
-  ask: () => Promise<DockerDisk>,
-): Promise<DoctorCheck> {
-  const name = 'docker disk'
-  let disk: DockerDisk
-  let free: number
+async function dockerFree(input: DoctorInput): Promise<Free> {
+  let why: string
   try {
-    disk = await ask()
     const res = await input.sandbox.exec({
       image: input.image,
       cmd: ['df', '-Pk', '/'],
@@ -202,37 +224,71 @@ async function dockerDiskCheck(
       limits: { timeout_s: 60 },
     })
     const measured = res.exitCode === 0 ? parseDf(res.stdout) : null
-    if (!measured) throw new Error(message(res.stderr) || `df: exit ${res.exitCode}`)
-    free = measured.free
+    if (measured) return { free: measured.free }
+    why = res.stderr.trim() || `df: exit ${res.exitCode}`
   } catch (e) {
-    return {
-      name,
-      status: 'warn',
-      detail: `free space where docker keeps images and containers not measured: ${message(e)}`,
-    }
+    why = e instanceof Error ? e.message : String(e)
   }
-  const low = free < MIN_DOCKER_FREE_GB * GB
-  const reclaim = disk.reclaimable.filter((r) => r.bytes >= 0.1 * GB)
-  const older = disk.olderImages.reduce((n, i) => n + i.bytes, 0)
-  const olderText = `${disk.olderImages.length} image${disk.olderImages.length === 1 ? '' : 's'} of older tiller releases (${gb(older)})`
+  const line = why.split('\n').find((l) => NO_SPACE.test(l))
+  return line ? { full: line.trim().slice(0, 300) } : { problem: message(why) }
+}
+
+/**
+ * Free space where docker keeps images and containers, and what could be taken back. What the
+ * daemon knows is reported even when the measurement fails: on a full disk the measuring
+ * container may not start, and that is when the reclaimable sizes matter.
+ */
+async function dockerDiskCheck(input: DoctorInput, daemon: DockerDaemonDisk): Promise<DoctorCheck> {
+  const name = 'docker disk'
+  const timeout = input.systemDfTimeoutMs ?? SYSTEM_DF_TIMEOUT_MS
+  const [root, df, olderImages, free] = await Promise.all([
+    daemon.root().then(
+      (r) => r.trim() || "docker's root dir",
+      () => "docker's root dir",
+    ),
+    within(daemon.systemDf(), timeout, 'docker system df').then(
+      (out) => ({ reclaimable: parseSystemDf(out) }),
+      (e: unknown) => ({ problem: message(e) }),
+    ),
+    daemon.older().catch(() => [] as DockerDisk['olderImages']),
+    dockerFree(input),
+  ])
+  const where = `${root} (docker's images, containers and volumes)`
+  const low = 'full' in free || ('free' in free && free.free < MIN_DOCKER_FREE_GB * GB)
+  const measured = 'free' in free
+  const reclaim = 'reclaimable' in df ? df.reclaimable.filter((r) => r.bytes >= 0.1 * GB) : []
+  const older = olderImages.reduce((n, i) => n + i.bytes, 0)
+  const olderText = `${olderImages.length} image${olderImages.length === 1 ? '' : 's'} of older tiller releases (${gb(older)})`
   // docker's "Images" counts every image no container uses: the older releases are part of it
   const parts = reclaim.map((r) =>
-    r.type === 'Images' && disk.olderImages.length
+    r.type === 'Images' && olderImages.length
       ? `images ${gb(r.bytes)}, of which ${olderText}`
       : `${r.type.toLowerCase()} ${gb(r.bytes)}`,
   )
-  if (disk.olderImages.length && !reclaim.some((r) => r.type === 'Images')) parts.unshift(olderText)
-  const detail = `${gb(free)} free in ${disk.root} (docker's images, containers and volumes)${
-    low
-      ? `: under ${MIN_DOCKER_FREE_GB} GB, agents fail when it runs out${parts.length ? `; reclaimable: ${parts.join(', ')}` : ''}`
-      : ''
-  }`
-  if (!low) return { name, status: 'ok', detail }
+  if (olderImages.length && !reclaim.some((r) => r.type === 'Images')) parts.unshift(olderText)
+
+  const head =
+    'free' in free
+      ? `${gb(free.free)} free in ${where}`
+      : 'full' in free
+        ? `no space left in ${where}: a container could not start (${free.full})`
+        : `free space in ${where} not measured: ${free.problem}`
+  const notes = [
+    ...('free' in free && low
+      ? [`under ${MIN_DOCKER_FREE_GB} GB, agents fail when it runs out`]
+      : []),
+    ...('problem' in df ? [`reclaimable space not measured: ${df.problem}`] : []),
+    // what can be taken back matters when the disk is short or its free space is unknown
+    ...((low || !measured) && parts.length ? [`reclaimable: ${parts.join(', ')}`] : []),
+  ]
+  const detail = `${head}${notes.length ? `${'free' in free ? ': ' : '; '}${notes.join('; ')}` : ''}`
+  if (!low && measured && !('problem' in df)) return { name, status: 'ok', detail }
+
   const unusedImages = reclaim.find((r) => r.type === 'Images')
   const fixes = [
-    ...(disk.olderImages.length
+    ...(olderImages.length
       ? [
-          `run deploy/install.sh again: it removes the ${olderText}, keeping the release before this one (or docker image rm ${disk.olderImages.map((i) => i.ref).join(' ')})`,
+          `run deploy/install.sh again: it removes the ${olderText}, keeping the release before this one (or docker image rm ${olderImages.map((i) => i.ref).join(' ')})`,
         ]
       : []),
     ...(reclaim.some((r) => r.type === 'Build Cache') ? ['docker builder prune'] : []),
@@ -244,14 +300,15 @@ async function dockerDiskCheck(
         ]
       : []),
   ]
-  return {
-    name,
-    status: 'warn',
-    detail,
-    fix: fixes.length
+  const fix =
+    (low || !measured) && fixes.length
       ? `free space: ${fixes.join('; ')}`
-      : `nothing of docker's to reclaim: give the docker host (its VM on Colima or Docker Desktop) a larger disk`,
-  }
+      : low && !('problem' in df)
+        ? `nothing of docker's to reclaim: give the docker host (its VM on Colima or Docker Desktop) a larger disk`
+        : 'problem' in df
+          ? 'run docker system df on the docker host to see what can be reclaimed'
+          : undefined
+  return { name, status: 'warn', detail, ...(fix ? { fix } : {}) }
 }
 
 /** `df -Pk` output: free and total bytes of the one filesystem asked for; null when unreadable */

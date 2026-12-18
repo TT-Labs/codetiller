@@ -17,7 +17,6 @@ import {
   missingCommands,
   modelAccess,
   olderImages,
-  parseSystemDf,
   renderDoctor,
   type Sandbox,
   Store,
@@ -146,7 +145,8 @@ export function register(program: Command) {
       .map((a) => (a as { address: string }).address)
 
   const run = promisify(execFile)
-  const docker = (args: string[]) => run('docker', args).then((r) => r.stdout)
+  const docker = (args: string[], timeout = 0) =>
+    run('docker', args, { timeout }).then((r) => r.stdout)
 
   const dockerDoctor = () => ({
     sandbox: new DockerSandbox() as Sandbox,
@@ -160,17 +160,15 @@ export function register(program: Command) {
     },
     imageFix: 'tiller setup',
     // asked of the daemon: its disk may be a VM's (Colima, Docker Desktop), never this one
-    dockerDisk: async () => {
-      const [root, df, images] = await Promise.all([
-        docker(['info', '--format', '{{.DockerRootDir}}']),
-        docker(['system', 'df', '--format', '{{json .}}']),
-        docker(['image', 'ls', '--format', '{{json .}}']),
-      ])
-      return {
-        root: root.trim() || 'docker root dir',
-        reclaimable: parseSystemDf(df),
-        olderImages: olderImages(images, process.env.TILLER_VERSION),
-      }
+    // each asked on its own: one that fails or stalls leaves the others' answers
+    dockerDisk: {
+      root: () => docker(['info', '--format', '{{.DockerRootDir}}'], 30_000),
+      // sizes every volume and can stall: doctor gives up after 20 s, this ends the process
+      systemDf: () => docker(['system', 'df', '--format', '{{json .}}'], 25_000),
+      older: () =>
+        docker(['image', 'ls', '--format', '{{json .}}'], 30_000).then((out) =>
+          olderImages(out, process.env.TILLER_VERSION),
+        ),
     },
     sharedFix: `mount the directory into tiller's container at the path it has on the docker host (${resolve('.')}:${resolve('.')})`,
   })

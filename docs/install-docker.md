@@ -136,6 +136,9 @@ Repositories onboarded without an image of their own move to the sandbox image o
 
 Before it pulls the new sandbox image, the script removes the `codetiller-factory` and `codetiller-base` images of older releases, about 3 GB each. It keeps the images of the release before the new one, so going back to it needs no pull, and it keeps any image that a container still uses. Without this, every upgrade would leave its images on Docker's disk until it ran full. `tiller doctor` checks that disk: [Operations](operations.md#disk). Nothing is removed in a [build from source](#build-from-source).
 
+> [!WARNING]
+> The images are removed for the whole Docker host, not for one installation. If a second installation of an older release runs on the same host (another `TILLER_HOME`, for example a test instance), upgrading the first one can remove the second one's sandbox image. That happens when no task of the second installation is running, because then no container uses the image. Its next task then waits while the image is pulled again, or fails when it cannot be pulled; `tiller setup` in that installation gets it back. To avoid this, keep all installations on one host at the same release, or upgrade them together.
+
 ## Build from source
 
 To run a checkout instead of a release, for example with your own changes:

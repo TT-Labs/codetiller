@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
 import {
+  type DockerDaemonDisk,
   type DoctorInput,
   doctor,
   doctorOk,
@@ -269,13 +270,34 @@ it('reads what the docker daemon says about its disk', () => {
   expect(olderImages(IMAGES, undefined)).toEqual([])
 })
 
+/** a daemon that answers each question as given; `stall` = `docker system df` never does */
+const daemonOf = (
+  over: { systemDf?: string; older?: { ref: string; bytes: number }[]; stall?: boolean } = {},
+): DockerDaemonDisk => ({
+  root: async () => '/var/lib/docker\n',
+  systemDf: () =>
+    over.stall ? new Promise<string>(() => {}) : Promise.resolve(over.systemDf ?? SYSTEM_DF),
+  older: async () => over.older ?? olderImages(IMAGES, '0.1.17'),
+})
+
+/** a docker host whose `df` container does not get to run */
+const failingDf = (fail: Partial<ExecResult> | Error): Sandbox => ({
+  ...host(),
+  exec: async (req) => {
+    if (req.cmd[0] !== 'df') return host().exec(req)
+    if (fail instanceof Error) throw fail
+    return { ...done(''), exitCode: 125, ...fail }
+  },
+})
+
+const OLDER_FIX =
+  'run deploy/install.sh again: it removes the 3 images of older tiller releases (4.9 GB), keeping the release before this one (or docker image rm ghcr.io/tt-labs/codetiller-base:0.1.2 ghcr.io/tt-labs/codetiller-base:0.1.9 ghcr.io/tt-labs/codetiller-factory:0.1.15)'
+const FULL_FIX = `free space: ${OLDER_FIX}; docker builder prune; docker image prune -a frees the rest, but removes every image no container uses: the sandbox image too while no task runs (tiller setup pulls it again)`
+const RECLAIMABLE =
+  'reclaimable: images 29.7 GB, of which 3 images of older tiller releases (4.9 GB), local volumes 1.1 GB, build cache 0.5 GB'
+
 it("checks the free space of docker's disk, not of the working dir, and says what to reclaim", async () => {
-  const daemon = async () => ({
-    root: '/var/lib/docker',
-    reclaimable: parseSystemDf(SYSTEM_DF),
-    olderImages: olderImages(IMAGES, '0.1.17'),
-  })
-  const fine = await doctor(await input({ dockerDisk: daemon }))
+  const fine = await doctor(await input({ dockerDisk: daemonOf() }))
   expect(fine.find((c) => c.name === 'docker disk')).toEqual({
     name: 'docker disk',
     status: 'ok',
@@ -284,26 +306,25 @@ it("checks the free space of docker's disk, not of the working dir, and says wha
 
   // the working dir has room, docker's disk does not
   const full = await doctor(
-    await input({ dockerDisk: daemon, sandbox: host({ freeKb: 1.5 * 1024 ** 2 }) }),
+    await input({ dockerDisk: daemonOf(), sandbox: host({ freeKb: 1.5 * 1024 ** 2 }) }),
   )
   expect(by(full)).toMatchObject({ disk: 'ok', 'docker disk': 'warn' })
   const c = full.find((x) => x.name === 'docker disk')
   expect(c?.detail).toBe(
-    "1.5 GB free in /var/lib/docker (docker's images, containers and volumes): under 15 GB, agents fail when it runs out; reclaimable: images 29.7 GB, of which 3 images of older tiller releases (4.9 GB), local volumes 1.1 GB, build cache 0.5 GB",
+    `1.5 GB free in /var/lib/docker (docker's images, containers and volumes): under 15 GB, agents fail when it runs out; ${RECLAIMABLE}`,
   )
   // docker's "Images" counts every unused tagged image: the old releases go with install.sh,
   // the rest only with `prune -a`, which is said to take the sandbox image too
-  expect(c?.fix).toBe(
-    'free space: run deploy/install.sh again: it removes the 3 images of older tiller releases (4.9 GB), keeping the release before this one (or docker image rm ghcr.io/tt-labs/codetiller-base:0.1.2 ghcr.io/tt-labs/codetiller-base:0.1.9 ghcr.io/tt-labs/codetiller-factory:0.1.15); docker builder prune; docker image prune -a frees the rest, but removes every image no container uses: the sandbox image too while no task runs (tiller setup pulls it again)',
-  )
+  expect(c?.fix).toBe(FULL_FIX)
+  // a warning: tasks can still run
+  expect(doctorOk(full)).toBe(true)
 
   // all that is unused are the old releases: no broad option
   const onlyOld = await doctor(
     await input({
-      dockerDisk: async () => ({
-        root: '/var/lib/docker',
-        reclaimable: [{ type: 'Images', bytes: 3e9 }],
-        olderImages: [{ ref: 'ghcr.io/tt-labs/codetiller-base:0.1.2', bytes: 3e9 }],
+      dockerDisk: daemonOf({
+        systemDf: '{"Type":"Images","Reclaimable":"3GB (50%)"}',
+        older: [{ ref: 'ghcr.io/tt-labs/codetiller-base:0.1.2', bytes: 3e9 }],
       }),
       sandbox: host({ freeKb: 1024 ** 2 }),
     }),
@@ -311,34 +332,81 @@ it("checks the free space of docker's disk, not of the working dir, and says wha
   expect(onlyOld.find((x) => x.name === 'docker disk')?.fix).toBe(
     'free space: run deploy/install.sh again: it removes the 1 image of older tiller releases (2.8 GB), keeping the release before this one (or docker image rm ghcr.io/tt-labs/codetiller-base:0.1.2)',
   )
-  // a warning: tasks can still run
-  expect(doctorOk(full)).toBe(true)
 
   // nothing to reclaim: a bigger disk
   const bare = await doctor(
     await input({
-      dockerDisk: async () => ({ root: '/var/lib/docker', reclaimable: [], olderImages: [] }),
+      dockerDisk: daemonOf({ systemDf: '', older: [] }),
       sandbox: host({ freeKb: 1024 ** 2 }),
     }),
   )
   expect(bare.find((x) => x.name === 'docker disk')?.fix).toMatch(/a larger disk/)
 
-  // a daemon that does not say: a warning, not a failure
-  const mute = await doctor(
-    await input({
-      dockerDisk: async () => {
-        throw new Error('permission denied while trying to connect')
-      },
-    }),
-  )
-  expect(mute.find((x) => x.name === 'docker disk')).toMatchObject({
-    status: 'warn',
-    detail: expect.stringContaining('not measured: permission denied'),
-  })
-
   // no daemon, no image: not asked
   const noImage = await doctor(
-    await input({ dockerDisk: daemon, sandbox: { ...host(), imageId: async () => null } }),
+    await input({ dockerDisk: daemonOf(), sandbox: { ...host(), imageId: async () => null } }),
   )
   expect(by(noImage)['docker disk']).toBeUndefined()
+})
+
+it('a docker disk too full to start the measuring container is low, with what the daemon knows', async () => {
+  const enospc =
+    'docker: Error response from daemon: failed to mount /var/lib/docker/overlay2/3f9a/merged: write /var/lib/docker/overlay2/3f9a/link: no space left on device.'
+  // on stderr of a container that did not start, or in what the sandbox threw: the line that says it
+  const cases: [Sandbox, string][] = [
+    [failingDf({ stderr: `${enospc}\nRun 'docker run --help' for more information\n` }), enospc],
+    [failingDf(new Error(`docker run failed: ${enospc}`)), `docker run failed: ${enospc}`],
+  ]
+  for (const [sandbox, line] of cases) {
+    const checks = await doctor(await input({ dockerDisk: daemonOf(), sandbox }))
+    expect(checks.find((x) => x.name === 'docker disk')).toEqual({
+      name: 'docker disk',
+      status: 'warn',
+      detail: `no space left in /var/lib/docker (docker's images, containers and volumes): a container could not start (${line}); ${RECLAIMABLE}`,
+      fix: FULL_FIX,
+    })
+  }
+
+  // another failure: not measured, and what can be reclaimed is still said
+  const other = await doctor(
+    await input({
+      dockerDisk: daemonOf(),
+      sandbox: failingDf({ stderr: 'docker: Error response from daemon: pull access denied\n' }),
+    }),
+  )
+  expect(other.find((x) => x.name === 'docker disk')).toEqual({
+    name: 'docker disk',
+    status: 'warn',
+    detail: `free space in /var/lib/docker (docker's images, containers and volumes) not measured: docker: Error response from daemon: pull access denied; ${RECLAIMABLE}`,
+    fix: FULL_FIX,
+  })
+})
+
+it('a docker system df that stalls is given up on; the free space is still measured', async () => {
+  const stalled = await doctor(
+    await input({ dockerDisk: daemonOf({ stall: true }), systemDfTimeoutMs: 50 }),
+  )
+  expect(stalled.find((x) => x.name === 'docker disk')).toEqual({
+    name: 'docker disk',
+    status: 'warn',
+    detail:
+      "20.0 GB free in /var/lib/docker (docker's images, containers and volumes): reclaimable space not measured: docker system df did not answer within 0.05 s",
+    fix: 'run docker system df on the docker host to see what can be reclaimed',
+  })
+
+  // short of space as well: what is known of the old releases still says what to do
+  const short = await doctor(
+    await input({
+      dockerDisk: daemonOf({ stall: true }),
+      systemDfTimeoutMs: 50,
+      sandbox: host({ freeKb: 1024 ** 2 }),
+    }),
+  )
+  expect(short.find((x) => x.name === 'docker disk')).toEqual({
+    name: 'docker disk',
+    status: 'warn',
+    detail:
+      "1.0 GB free in /var/lib/docker (docker's images, containers and volumes): under 15 GB, agents fail when it runs out; reclaimable space not measured: docker system df did not answer within 0.05 s; reclaimable: 3 images of older tiller releases (4.9 GB)",
+    fix: `free space: ${OLDER_FIX}`,
+  })
 })
