@@ -263,3 +263,17 @@ CREATE TABLE IF NOT EXISTS work_alerts (
   first_patched TEXT,
   PRIMARY KEY (repo, source, number, item_id)
 );
+
+-- Registry facts of a dependency task (#138), read before its first run. `base` = the commit
+-- they were read at: when the run starts from another one they are read again. `status`:
+-- `facts` (in the task's text; `facts` holds them as JSON), `waiting` (no version allowed, a human
+-- was asked), `retry` (a failure that may pass: read again before the next run) or `none` (a
+-- reason that stays: another ecosystem, no registry proxy). `reason` = why there are none.
+CREATE TABLE IF NOT EXISTS work_registry_facts (
+  item_id TEXT PRIMARY KEY REFERENCES work_items(id),
+  base TEXT NOT NULL,
+  status TEXT NOT NULL,
+  facts TEXT,
+  reason TEXT,
+  at TEXT NOT NULL
+);

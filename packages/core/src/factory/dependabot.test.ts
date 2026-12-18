@@ -6,6 +6,7 @@ import {
   groupAlerts,
   readAlert,
   registryFactsSection,
+  withoutRegistryFacts,
   withRegistryFacts,
 } from './dependabot.js'
 import { GitHubApi, nextLink } from './github.js'
@@ -327,9 +328,14 @@ it('keeps the range and first patched version of each alert of a task', () => {
 const FACTS: RegistryFacts = {
   ecosystem: 'npm',
   package: 'lodash',
-  current: '4.17.20',
-  from: ['pnpm-lock.yaml'],
-  target: { version: '4.17.21', majorBump: false },
+  resolved: ['4.17.20'],
+  targets: [
+    {
+      current: '4.17.20',
+      from: ['pnpm-lock.yaml'],
+      target: { version: '4.17.21', majorBump: false },
+    },
+  ],
   alternatives: ['4.17.23', '5.0.1'],
   deprecated: ['4.18.0'],
 }
@@ -337,33 +343,79 @@ const FACTS: RegistryFacts = {
 it('the registry facts reach the task as lines of versions and flags, made again when present', () => {
   expect(registryFactsSection(FACTS)).toBe(`## Registry facts
 
-The factory read these from the npm registry before the run (you have no network to check them):
+The factory read these from the repository and the npm registry before the run (you have no network to check them):
 
 - package: \`lodash\`
-- current version: \`4.17.20\` (resolved in \`pnpm-lock.yaml\`)
-- target: \`4.17.21\`, major bump: no
+- resolved at the base commit: \`4.17.20\`
+- current version: \`4.17.20\` (resolved in \`pnpm-lock.yaml\`) → target: \`4.17.21\`, major bump: no
 - other allowed versions: \`4.17.23\`, \`5.0.1\`
 - deprecated, do not use: \`4.18.0\`
 
-Allowed means released, not a prerelease, not deprecated and outside every vulnerable range above. Move to the target. Take another allowed version only if the target breaks the build, and say why; never a version that is not listed as allowed.`)
+Allowed means released, not a prerelease, not deprecated and outside every vulnerable range above. Move each current version to its own target.
+Take another allowed version only if a target breaks the build, and say why; never a version that is not listed as allowed.`)
   const major = registryFactsSection({
     ...FACTS,
-    target: { version: '5.0.0', majorBump: true },
+    targets: [
+      {
+        current: '4.17.20',
+        from: ['package-lock.json'],
+        target: { version: '5.0.0', majorBump: true },
+      },
+    ],
     alternatives: [],
     deprecated: [],
   })
   expect(major).toContain(
-    "- target: `5.0.0`, major bump: yes (it leaves the current major; check the package's breaking changes)",
+    "→ target: `5.0.0`, major bump: yes (it leaves the current major; check the package's breaking changes)",
   )
   expect(major).toContain('- other allowed versions: none')
   expect(major).not.toContain('deprecated, do not use')
+  expect(major).not.toContain('more than one vulnerable version')
 
   const body = withRegistryFacts('Dependabot reports a known vulnerability.', FACTS)
   expect(body.startsWith('Dependabot reports a known vulnerability.\n\n## Registry facts\n')).toBe(
     true,
   )
-  // once: a second write replaces the section
-  const again = withRegistryFacts(body, { ...FACTS, current: '4.17.19' })
+  // once: a second write replaces the section, and it can be taken out again
+  const again = withRegistryFacts(body, { ...FACTS, resolved: ['4.17.19'] })
   expect(again.match(/## Registry facts/g)).toHaveLength(1)
-  expect(again).toContain('`4.17.19`')
+  expect(again).toContain('resolved at the base commit: `4.17.19`')
+  expect(withoutRegistryFacts(again)).toBe('Dependabot reports a known vulnerability.')
+})
+
+it('several vulnerable versions each get their own line and target, and are not moved to one', () => {
+  const two = registryFactsSection({
+    ...FACTS,
+    resolved: ['3.10.1', '4.17.20'],
+    targets: [
+      {
+        current: '3.10.1',
+        from: ['pnpm-lock.yaml'],
+        target: { version: '3.10.2', majorBump: false },
+      },
+      {
+        current: '4.17.20',
+        from: ['pnpm-lock.yaml'],
+        target: { version: '4.17.21', majorBump: false },
+      },
+    ],
+  })
+  expect(two).toContain(
+    '- current version: `3.10.1` (resolved in `pnpm-lock.yaml`) → target: `3.10.2`, major bump: no\n- current version: `4.17.20` (resolved in `pnpm-lock.yaml`) → target: `4.17.21`, major bump: no',
+  )
+  expect(two).toContain('Do not move them all to one version.')
+})
+
+it('alerts whose resolved versions are all outside their ranges: the agent is told to stop, not upgrade', () => {
+  const fixed = registryFactsSection({
+    ...FACTS,
+    resolved: ['4.17.21'],
+    targets: [],
+    alternatives: [],
+    deprecated: [],
+  })
+  expect(fixed).toContain('- resolved at the base commit: `4.17.21`')
+  expect(fixed).toContain('they look fixed already. Do not upgrade anything.')
+  expect(fixed).toContain('`TILLER: NEEDS_HUMAN`')
+  expect(fixed).not.toContain('target')
 })

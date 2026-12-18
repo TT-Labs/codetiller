@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
 import type { InstallAccess, RegistryProxy } from './registry.js'
 
 export interface Mount {
@@ -28,6 +29,11 @@ export interface ExecRequest {
   env?: Record<string, string>
   workdir?: string
   limits: ExecLimits
+  /**
+   * the most stdout may be, in bytes: past it the sandbox stops reading, stops the container and
+   * says so (`overflow`). Absent = the sandbox's own limit, if it has one.
+   */
+  maxOutput?: number
   onStdout?: (chunk: string) => void
 }
 
@@ -37,6 +43,8 @@ export interface ExecResult {
   stdout: string
   stderr: string
   duration_s: number
+  /** stdout went past `maxOutput`: the container was stopped, `stdout` is what came before */
+  overflow?: boolean
 }
 
 /** One interface; Docker now, E2B/Daytona/k8s later. */
@@ -163,16 +171,29 @@ export class DockerSandbox implements WorkerSandbox {
         env: { ...process.env, ...req.env },
       })
       this.running.add(name)
+      const decoder = new StringDecoder('utf8')
       let stdout = ''
       let stderr = ''
       let timedOut = false
+      let overflow = false
+      let bytes = 0
       const timer = setTimeout(() => {
         timedOut = true
         spawn('docker', ['kill', name])
       }, req.limits.timeout_s * 1000)
-      child.stdout.setEncoding('utf8').on('data', (c: string) => {
-        stdout += c
-        req.onStdout?.(c)
+      child.stdout.on('data', (c: Buffer) => {
+        if (overflow) return
+        if (req.maxOutput !== undefined && bytes + c.length > req.maxOutput) {
+          // nothing more is kept: the container is stopped, and the client that reads it
+          overflow = true
+          spawn('docker', ['kill', name])
+          child.kill('SIGKILL')
+          return
+        }
+        bytes += c.length
+        const text = decoder.write(c)
+        stdout += text
+        if (text) req.onStdout?.(text)
       })
       child.stderr.setEncoding('utf8').on('data', (c: string) => {
         stderr += c
@@ -184,12 +205,14 @@ export class DockerSandbox implements WorkerSandbox {
       child.on('close', (exitCode) => {
         this.running.delete(name)
         clearTimeout(timer)
+        if (!overflow) stdout += decoder.end()
         resolve({
-          exitCode,
+          exitCode: overflow ? 137 : exitCode,
           timedOut,
           stdout,
           stderr,
           duration_s: (performance.now() - started) / 1000,
+          ...(overflow ? { overflow } : {}),
         })
       })
     })

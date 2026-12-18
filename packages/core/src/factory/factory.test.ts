@@ -2160,8 +2160,10 @@ async function lockfileTask(
     write?: (tree: string) => void
     /** the task's Dependabot alerts */
     alerts?: DependabotAlert[]
-    /** the package document the registry proxy answers with */
-    registry?: unknown
+    /** the package document the registry proxy answers with (asked each time); none = 404 */
+    registry?: unknown | (() => unknown)
+    /** run the preflight first: the assessment answers with `answer`, `during` runs while it is assessed */
+    preflight?: { answer: string; during?: (root: string) => void }
   } = {},
 ) {
   const fx = await preflightFactory('unused')
@@ -2201,6 +2203,7 @@ async function lockfileTask(
     stop: async () => {},
   }
   const requests: ExecRequest[] = []
+  let assessed = false
   const workspace = (req: ExecRequest) =>
     req.mounts?.find((m) => m.container === '/workspace')?.host as string
   deps.sandbox = {
@@ -2212,13 +2215,21 @@ async function lockfileTask(
     exec: async (req) => {
       requests.push(req)
       const ok = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 1 }
-      if (req.env?.TILLER_REGISTRY_URL)
-        return pm.registry === undefined
+      if (req.env?.TILLER_REGISTRY_URL) {
+        const doc = typeof pm.registry === 'function' ? pm.registry() : pm.registry
+        return doc === undefined
           ? { ...ok, exitCode: 3, stderr: 'HTTP 404' }
-          : { ...ok, stdout: JSON.stringify(pm.registry) }
+          : { ...ok, stdout: JSON.stringify(doc) }
+      }
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
       if (promptFile) {
         fx.prompts.push(readFileSync(promptFile, 'utf8'))
+        if (pm.preflight && !assessed) {
+          assessed = true
+          pm.preflight.during?.(root)
+          const answer = { type: 'result', subtype: 'success', result: pm.preflight.answer }
+          return { ...ok, stdout: JSON.stringify(answer) }
+        }
         writeFileSync(
           join(workspace(req), 'package.json'),
           '{"dependencies":{"lodash":"4.18.0"}}\n',
@@ -2261,7 +2272,7 @@ async function lockfileTask(
     source: 'dependabot',
   })
   if (pm.alerts) fx.items.alerts.add(item.id, 'o/r', 'dependabot', pm.alerts)
-  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.enqueue(item.id, undefined, { skipPreflight: !pm.preflight })
   await factory.execute(item.id)
   return { ...fx, item, requests, repo: factory.workspaceDir(item.id) }
 }
@@ -2446,11 +2457,12 @@ it('registry facts: a T-22-like lodash targets a version neither deprecated nor 
     alerts: [t22Alert('< 4.17.22')],
     registry: T22_LODASH,
   })
-  // the registry was read once, before the agent ran, on the install network
+  // the registry was read once, before the agent ran, on the install network, with a size cap
   const asked = requests.filter((r) => r.env?.TILLER_REGISTRY_URL)
   expect(asked).toHaveLength(1)
   expect(asked[0]?.network).toBe('tiller-install')
   expect(asked[0]?.env?.TILLER_REGISTRY_URL).toBe('http://tiller-registry:8081/npm/lodash')
+  expect(asked[0]?.maxOutput).toBeGreaterThan(0)
   const agentAt = requests.findIndex((r) =>
     r.mounts?.some((m) => m.container === '/tiller/prompt.md'),
   )
@@ -2460,22 +2472,26 @@ it('registry facts: a T-22-like lodash targets a version neither deprecated nor 
   expect(events.find((e) => e.kind === 'registry')?.text).toBe(
     [
       'registry facts for lodash (npm):',
-      '- current: 4.17.20 (pnpm-lock.yaml)',
-      '- target: 4.18.1',
+      '- 4.17.20 (pnpm-lock.yaml) → 4.18.1',
       '- also allowed: 5.0.0',
       '- deprecated: 4.18.0',
     ].join('\n'),
   )
   const prompt = prompts.at(-1) ?? ''
   expect(prompt).toContain('## Registry facts')
-  expect(prompt).toContain('- current version: `4.17.20` (resolved in `pnpm-lock.yaml`)')
-  expect(prompt).toContain('- target: `4.18.1`, major bump: no')
+  expect(prompt).toContain(
+    '- current version: `4.17.20` (resolved in `pnpm-lock.yaml`) → target: `4.18.1`, major bump: no',
+  )
   expect(prompt).toContain('- other allowed versions: `5.0.0`')
   expect(prompt).toContain('- deprecated, do not use: `4.18.0`')
   // the flag, never the publisher's words
   expect(prompt).not.toContain('evil')
   expect(JSON.stringify(events)).not.toContain('evil')
-  expect(items.get(item.id)?.body).toContain('- target: `4.18.1`')
+  expect(items.get(item.id)?.body).toContain('target: `4.18.1`')
+  expect(items.registry.get(item.id)).toMatchObject({
+    status: 'facts',
+    base: items.get(item.id)?.base_commit,
+  })
 })
 
 it('registry facts: with nothing allowed the task waits for a human and the agent does not run', async () => {
@@ -2492,7 +2508,7 @@ it('registry facts: with nothing allowed the task waits for a human and the agen
   )
   expect(items.runs(item.id)).toEqual([])
   const events = items.events(item.id)
-  expect(events.find((e) => e.kind === 'registry')?.text).toContain('- target: none')
+  expect(events.find((e) => e.kind === 'registry')?.text).toContain('→ none allowed')
   expect(events.at(-1)?.text).toMatch(
     /^no allowed version of lodash above 4\.17\.20: .*The agent did not run\.\n\nNext: enqueue again/s,
   )
@@ -2505,14 +2521,88 @@ it('registry facts: with nothing allowed the task waits for a human and the agen
   expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(1)
 })
 
-it('registry facts: a registry that cannot be read is noted and the run goes on without them', async () => {
+it('registry facts follow the base: when the default branch moves after the preflight, they are read again for the run', async () => {
   const { items, item, prompts } = await lockfileTask({
     files: { 'pnpm-lock.yaml': T22_LOCK },
     alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    preflight: {
+      answer: answerWith({ summary: 'small', files: ['package.json'], concepts: ['x'] }),
+      // while the task is assessed, the default branch moves on: lodash is at 4.17.21 now
+      during: (root) => {
+        const remote = join(root, 'remote')
+        writeFileSync(join(remote, 'pnpm-lock.yaml'), T22_LOCK.replaceAll('4.17.20', '4.17.21'))
+        const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' })
+        g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'newer lodash')
+      },
+    },
+  })
+  // the assessment saw the facts of the first base, the run those of the base it started from
+  expect(prompts).toHaveLength(2)
+  expect(prompts[0]).toContain('current version: `4.17.20`')
+  expect(prompts[1]).toContain('current version: `4.17.21`')
+  expect(prompts[1]).not.toContain('`4.17.20`')
+  const registry = items.events(item.id).filter((e) => e.kind === 'registry')
+  expect(registry).toHaveLength(2)
+  expect(registry[1]?.text).toContain('- 4.17.21 (pnpm-lock.yaml) → 4.18.1')
+  expect(registry[1]?.text).toMatch(/\(base moved: [0-9a-f]{8} → [0-9a-f]{8}\)$/)
+  expect(items.registry.get(item.id)?.base).toBe(items.get(item.id)?.base_commit)
+})
+
+it('registry facts: a failure that may pass is read again before the next run; one that stays is not', async () => {
+  let up = false
+  const { items, factory, item, requests, prompts } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    // the proxy does not answer the first time
+    registry: () => (up ? T22_LODASH : undefined),
   })
   expect(items.events(item.id).find((e) => e.kind === 'registry')?.text).toBe(
-    'no registry facts: the registry request failed (exit 3): HTTP 404',
+    'no registry facts: the registry request failed (exit 3): HTTP 404 (read again before the next run)',
   )
+  expect(items.registry.get(item.id)?.status).toBe('retry')
   expect(prompts).toHaveLength(1)
   expect(prompts[0]).not.toContain('Registry facts')
+
+  // the next run: read again, and the resumed agent hears of them in its message
+  up = true
+  items.transition(item.id, [items.get(item.id)?.state ?? 'REVIEW'], 'QUEUED')
+  await factory.execute(item.id)
+  expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(2)
+  expect(items.registry.get(item.id)?.status).toBe('facts')
+  expect(prompts).toHaveLength(2)
+  expect(prompts[1]).toContain('## Registry facts')
+  expect(prompts[1]).toContain('→ target: `4.18.1`')
+
+  // facts read: not again
+  items.transition(item.id, [items.get(item.id)?.state ?? 'REVIEW'], 'QUEUED')
+  await factory.execute(item.id)
+  expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(2)
+
+  // a reason that stays (another ecosystem) is not tried again
+  const other = await lockfileTask({
+    alerts: [{ ...t22Alert('< 1.0.0'), ecosystem: 'go', package: 'golang.org/x/net' }],
+  })
+  expect(other.items.registry.get(other.item.id)?.status).toBe('none')
+  other.items.transition(
+    other.item.id,
+    [other.items.get(other.item.id)?.state ?? 'REVIEW'],
+    'QUEUED',
+  )
+  await other.factory.execute(other.item.id)
+  expect(other.items.events(other.item.id).filter((e) => e.kind === 'registry')).toHaveLength(1)
+})
+
+it('registry facts: when no resolved version is vulnerable the agent is told the alert looks fixed and not to upgrade', async () => {
+  const { items, item, requests, prompts } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.0')],
+    registry: T22_LODASH,
+  })
+  expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toEqual([])
+  expect(items.events(item.id).find((e) => e.kind === 'registry')?.text).toContain(
+    'the alerts look fixed already',
+  )
+  expect(prompts[0]).toContain('they look fixed already. Do not upgrade anything.')
+  expect(prompts[0]).not.toContain('→ target')
 })

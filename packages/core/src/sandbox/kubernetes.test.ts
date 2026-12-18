@@ -275,3 +275,34 @@ it('a stopping worker ends its pods and starts no more; the next one removes lef
     'DELETE /pods/left-1?gracePeriodSeconds=0',
   ])
 })
+
+it('stdout past maxOutput stops the pod and says so, without waiting for it to end', async () => {
+  const { api, sandbox } = await setup(async (io) => {
+    await writeFile(join(io, 'stdout'), 'x'.repeat(10_000))
+    await writeFile(join(io, 'stderr'), 'not read')
+    // it would run on for its whole time
+    return [{ phase: 'Running', containerStatuses: [{}] }]
+  })
+  const res = await sandbox.exec({
+    image: 'i',
+    cmd: ['x'],
+    maxOutput: 4096,
+    limits: { timeout_s: 30 },
+  })
+  expect(res).toMatchObject({ exitCode: 137, timedOut: false, overflow: true })
+  expect(res.stdout.length).toBeLessThanOrEqual(4096)
+  expect(api.calls.at(-1)).toMatch(/^DELETE \/pods\/tiller-/)
+
+  const small = await setup(async (io) => {
+    await writeFile(join(io, 'stdout'), 'ok')
+    return [ended(0)]
+  })
+  const fine = await small.sandbox.exec({
+    image: 'i',
+    cmd: ['x'],
+    maxOutput: 4096,
+    limits: { timeout_s: 30 },
+  })
+  expect(fine).toMatchObject({ exitCode: 0, stdout: 'ok' })
+  expect(fine.overflow).toBeUndefined()
+})

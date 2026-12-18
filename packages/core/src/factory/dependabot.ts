@@ -197,29 +197,51 @@ export const REGISTRY_FACTS_HEADING = '## Registry facts'
  */
 export function registryFactsSection(f: RegistryFacts): string {
   const v = (x: string) => `\`${x}\``
-  const target = f.target
-  return [
+  const head = [
     REGISTRY_FACTS_HEADING,
     '',
-    'The factory read these from the npm registry before the run (you have no network to check them):',
+    'The factory read these from the repository and the npm registry before the run (you have no network to check them):',
     '',
     `- package: ${v(f.package)}`,
-    `- current version: ${v(f.current)} (resolved in ${f.from.map(v).join(', ')})`,
-    target
-      ? `- target: ${v(target.version)}${target.majorBump ? ", major bump: yes (it leaves the current major; check the package's breaking changes)" : ', major bump: no'}`
-      : '- target: none',
+    `- resolved at the base commit: ${f.resolved.map(v).join(', ')}`,
+  ]
+  if (!f.targets.length)
+    return [
+      ...head,
+      '',
+      `None of these versions is inside a vulnerable range of the alerts: they look fixed already. Do not upgrade anything. Stop and report it: say which versions are resolved, and end with \`TILLER: NEEDS_HUMAN\`.`,
+    ].join('\n')
+  const line = (t: RegistryFacts['targets'][number]) =>
+    `- current version: ${v(t.current)} (resolved in ${t.from.map(v).join(', ')}) → ${
+      t.target
+        ? `target: ${v(t.target.version)}, major bump: ${t.target.majorBump ? "yes (it leaves the current major; check the package's breaking changes)" : 'no'}`
+        : 'target: none (no allowed version above it)'
+    }`
+  return [
+    ...head,
+    ...f.targets.map(line),
     `- other allowed versions: ${f.alternatives.length ? f.alternatives.map(v).join(', ') : 'none'}`,
     ...(f.deprecated.length ? [`- deprecated, do not use: ${f.deprecated.map(v).join(', ')}`] : []),
     '',
-    'Allowed means released, not a prerelease, not deprecated and outside every vulnerable range above. Move to the target. Take another allowed version only if the target breaks the build, and say why; never a version that is not listed as allowed.',
+    'Allowed means released, not a prerelease, not deprecated and outside every vulnerable range above. Move each current version to its own target.',
+    ...(f.targets.length > 1
+      ? [
+          'The package is resolved at more than one vulnerable version: each one is required by different dependents, so move each within its own line as listed (an override per version range, say). Do not move them all to one version.',
+        ]
+      : []),
+    'Take another allowed version only if a target breaks the build, and say why; never a version that is not listed as allowed.',
   ].join('\n')
+}
+
+/** `body` without its registry facts section */
+export function withoutRegistryFacts(body: string): string {
+  const at = body.indexOf(`\n\n${REGISTRY_FACTS_HEADING}\n`)
+  return at < 0 ? body : body.slice(0, at)
 }
 
 /** `body` with its registry facts section (made again if there was one) */
 export function withRegistryFacts(body: string, f: RegistryFacts): string {
-  const at = body.indexOf(`\n\n${REGISTRY_FACTS_HEADING}\n`)
-  const kept = at < 0 ? body : body.slice(0, at)
-  return `${kept}\n\n${registryFactsSection(f)}`
+  return `${withoutRegistryFacts(body)}\n\n${registryFactsSection(f)}`
 }
 
 export interface AlertRow {

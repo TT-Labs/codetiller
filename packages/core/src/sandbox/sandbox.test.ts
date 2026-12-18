@@ -1,3 +1,6 @@
+import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { DockerSandbox } from './sandbox.js'
 
@@ -60,4 +63,45 @@ it('after it stopped its containers a sandbox starts nothing new', async () => {
   await expect(sandbox.exec({ image: 'i', cmd: ['x'], limits: { timeout_s: 1 } })).rejects.toThrow(
     'the factory is shutting down',
   )
+})
+
+it('stdout past maxOutput stops the container and the client, and says so', async () => {
+  // a `docker` whose container prints without end; `docker kill` is written down
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
+  const killed = join(dir, 'killed')
+  await writeFile(
+    join(dir, 'docker'),
+    `#!/bin/sh\nif [ "$1" = kill ]; then echo "$2" >> "${killed}"; exit 0; fi\nif [ -n "$FAKE_LINES" ]; then seq "$FAKE_LINES"; exit 0; fi\nwhile :; do echo 0123456789abcdef0123456789abcdef; done\n`,
+  )
+  await chmod(join(dir, 'docker'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${dir}:${path}`
+  try {
+    const sandbox = new DockerSandbox()
+    const res = await sandbox.exec({
+      image: 'i',
+      cmd: ['x'],
+      maxOutput: 64 * 1024,
+      limits: { timeout_s: 30 },
+    })
+    expect(res.overflow).toBe(true)
+    expect(res.exitCode).toBe(137)
+    expect(res.timedOut).toBe(false)
+    expect(res.stdout.length).toBeLessThanOrEqual(64 * 1024)
+    // the container is killed by its name
+    await new Promise((r) => setTimeout(r, 200))
+    expect((await readFile(killed, 'utf8')).trim()).toMatch(/^codetiller-/)
+    // below the limit nothing changes
+    const small = await sandbox.exec({
+      image: 'i',
+      cmd: ['x'],
+      env: { FAKE_LINES: '3' },
+      maxOutput: 64 * 1024,
+      limits: { timeout_s: 30 },
+    })
+    expect(small).toMatchObject({ exitCode: 0, stdout: '1\n2\n3\n' })
+    expect(small.overflow).toBeUndefined()
+  } finally {
+    process.env.PATH = path
+  }
 })

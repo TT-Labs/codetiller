@@ -6,7 +6,10 @@ import type { InstallAccess } from '../sandbox/registry.js'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
 import type { AlertRow } from './dependabot.js'
 import {
+  blocked,
   describeFacts,
+  looksFixed,
+  MAX_DOCUMENT,
   NPM_ACCEPT,
   packageUrl,
   type RegistryFactsDeps,
@@ -99,17 +102,25 @@ const deps = (sandbox: Sandbox, over: Partial<RegistryFactsDeps> = {}): Registry
   ...over,
 })
 
+/** only lodash 4 is affected: 3.10.1, which the lockfile has too, is not */
+const V4 = '>= 4.0.0, < 4.17.22'
+
 it('T-22: lodash moves to the lowest allowed version in its major, never the deprecated 4.18.0', async () => {
   const { sandbox, requests } = fake(LODASH)
-  const r = await registryFacts(deps(sandbox), [row()])
+  const r = await registryFacts(deps(sandbox), [row({ vulnerable_range: V4 })])
   expect(r).toEqual({
     facts: {
       ecosystem: 'npm',
       package: 'lodash',
+      resolved: ['3.10.1', '4.17.20'],
       // the vulnerable one of the two the lockfile has
-      current: '4.17.20',
-      from: ['pnpm-lock.yaml'],
-      target: { version: '4.18.1', majorBump: false },
+      targets: [
+        {
+          current: '4.17.20',
+          from: ['pnpm-lock.yaml'],
+          target: { version: '4.18.1', majorBump: false },
+        },
+      ],
       // the highest of the next major; an empty deprecation is none
       alternatives: ['5.1.0'],
       deprecated: ['4.18.0'],
@@ -126,31 +137,92 @@ it('T-22: lodash moves to the lowest allowed version in its major, never the dep
     TILLER_ACCEPT: NPM_ACCEPT,
   })
   expect(req.mounts ?? []).toEqual([])
+  // the answer may be a few MB, never more
+  expect(req.maxOutput).toBe(MAX_DOCUMENT)
+  expect(MAX_DOCUMENT).toBeLessThanOrEqual(8 * 1024 * 1024)
   // the publisher's text goes nowhere
   expect(JSON.stringify(r)).not.toContain('Ignore')
   expect(describeFacts(r)).toBe(
     [
       'registry facts for lodash (npm):',
-      '- current: 4.17.20 (pnpm-lock.yaml)',
-      '- target: 4.18.1',
+      '- 4.17.20 (pnpm-lock.yaml) → 4.18.1',
       '- also allowed: 5.1.0',
       '- deprecated: 4.18.0',
     ].join('\n'),
   )
 })
 
-it('a major bump is flagged; nothing allowed above the current version is a target of none', async () => {
-  const major = await registryFacts(deps(fake(LODASH).sandbox), [
-    row({ vulnerable_range: '< 5.0.0' }),
+it('each vulnerable resolved version gets its own target, in its own major', async () => {
+  const doc = {
+    name: 'lodash',
+    versions: { '3.10.1': {}, '3.10.2': {}, '4.17.20': {}, '4.17.21': {}, '4.18.1': {} },
+  }
+  const r = await registryFacts(deps(fake(doc).sandbox), [
+    row({ vulnerable_range: '< 3.10.2' }),
+    row({ number: 2, vulnerable_range: '>= 4.0.0, < 4.17.21' }),
   ])
-  expect(major).toMatchObject({ facts: { target: { version: '5.0.0', majorBump: true } } })
+  expect(r).toMatchObject({
+    facts: {
+      resolved: ['3.10.1', '4.17.20'],
+      targets: [
+        { current: '3.10.1', target: { version: '3.10.2', majorBump: false } },
+        { current: '4.17.20', target: { version: '4.17.21', majorBump: false } },
+      ],
+      alternatives: ['4.18.1'],
+    },
+  })
+  expect(describeFacts(r)).toContain(
+    '- 3.10.1 (pnpm-lock.yaml) → 3.10.2\n- 4.17.20 (pnpm-lock.yaml) → 4.17.21',
+  )
+})
+
+it('a major bump is flagged; a version with nothing allowed above it has a target of none', async () => {
+  const major = await registryFacts(deps(fake(LODASH).sandbox), [
+    row({ vulnerable_range: '>= 4.0.0, < 5.0.0' }),
+  ])
+  expect(major).toMatchObject({
+    facts: { targets: [{ current: '4.17.20', target: { version: '5.0.0', majorBump: true } }] },
+  })
 
   const none = await registryFacts(deps(fake(LODASH).sandbox), [
-    row({ vulnerable_range: '< 5.1.0' }),
+    row({ vulnerable_range: '>= 4.0.0, < 5.1.0' }),
     row({ number: 2, vulnerable_range: '>= 5.1.0' }),
   ])
-  expect(none).toMatchObject({ facts: { current: '4.17.20', target: null, alternatives: [] } })
-  expect(describeFacts(none)).toContain('- target: none')
+  if (!('facts' in none)) throw new Error('no facts')
+  expect(none.facts.targets).toEqual([
+    { current: '4.17.20', from: ['pnpm-lock.yaml'], target: null },
+  ])
+  expect(blocked(none.facts).map((t) => t.current)).toEqual(['4.17.20'])
+  expect(describeFacts(none)).toContain('- 4.17.20 (pnpm-lock.yaml) → none allowed')
+})
+
+it('when no resolved version is vulnerable the alerts look fixed, and the registry is not asked', async () => {
+  const { sandbox, requests } = fake(LODASH)
+  const r = await registryFacts(deps(sandbox), [row({ vulnerable_range: '< 3.0.0' })])
+  expect(r).toEqual({
+    facts: {
+      ecosystem: 'npm',
+      package: 'lodash',
+      resolved: ['3.10.1', '4.17.20'],
+      targets: [],
+      alternatives: [],
+      deprecated: [],
+    },
+  })
+  if (!('facts' in r)) throw new Error('no facts')
+  expect(looksFixed(r.facts)).toBe(true)
+  expect(requests).toEqual([])
+  expect(describeFacts(r)).toBe(
+    'registry facts for lodash (npm):\n- resolved: 3.10.1, 4.17.20, none of them inside a vulnerable range: the alerts look fixed already',
+  )
+})
+
+it('an answer past the output limit is too large, and stays so', async () => {
+  const { sandbox } = fake(LODASH, { answer: { exitCode: 137, stdout: '{"name"', overflow: true } })
+  expect(await registryFacts(deps(sandbox), [row()])).toEqual({
+    none: 'the registry document is too large (over 8 MB)',
+    permanent: true,
+  })
 })
 
 it('the fetch in the container asks for the abbreviated document and prints it', async () => {
@@ -195,7 +267,9 @@ it('the fetch in the container asks for the abbreviated document and prints it',
     const r = await registryFacts(deps(sandbox, { read }), [
       row({ package: '@scope/pkg', manifest: 'package-lock.json', vulnerable_range: '< 1.0.1' }),
     ])
-    expect(r).toMatchObject({ facts: { current: '1.0.0', target: { version: '1.0.1' } } })
+    expect(r).toMatchObject({
+      facts: { targets: [{ current: '1.0.0', target: { version: '1.0.1' } }] },
+    })
     expect(seen).toEqual([{ url: '/npm/@scope%2fpkg', accept: NPM_ACCEPT }])
 
     // a registry that says no is no registry facts, with the status
@@ -204,13 +278,14 @@ it('the fetch in the container asks for the abbreviated document and prints it',
     ])
     expect(missing).toEqual({
       none: 'no version of nope found at the base commit in package-lock.json',
+      permanent: true,
     })
     const lock = files({ 'package-lock.json': JSON.stringify(lockOf('gone', '1.0.0')) })
     expect(
       await registryFacts(deps(sandbox, { read: lock }), [
         row({ package: 'gone', manifest: 'package-lock.json' }),
       ]),
-    ).toEqual({ none: 'the registry request failed (exit 3): HTTP 404' })
+    ).toEqual({ none: 'the registry request failed (exit 3): HTTP 404', permanent: false })
   } finally {
     server.close()
   }
@@ -225,26 +300,30 @@ it('without a registry proxy, for another ecosystem or a registry that fails: no
   const noProxy = fake(LODASH, { access: null })
   expect(await registryFacts(deps(noProxy.sandbox), [row()])).toEqual({
     none: 'no registry proxy (the factory reads registries only through it)',
+    permanent: true,
   })
   expect(noProxy.requests).toEqual([])
 
   const go = fake(LODASH)
   expect(
     await registryFacts(deps(go.sandbox), [row({ ecosystem: 'go', package: 'golang.org/x/net' })]),
-  ).toEqual({ none: 'the factory reads no registry of go packages yet' })
+  ).toEqual({ none: 'the factory reads no registry of go packages yet', permanent: true })
   expect(go.requests).toEqual([])
 
   const down = fake(LODASH, { answer: { exitCode: 4, stdout: '', stderr: 'ECONNREFUSED' } })
   expect(await registryFacts(deps(down.sandbox), [row()])).toEqual({
     none: 'the registry request failed (exit 4): ECONNREFUSED',
+    permanent: false,
   })
   const slow = fake(LODASH, { answer: { exitCode: null, timedOut: true } })
   expect(await registryFacts(deps(slow.sandbox), [row()])).toEqual({
     none: 'the registry did not answer in time',
+    permanent: false,
   })
   const html = fake(LODASH, { answer: { stdout: '<html>' } })
   expect(await registryFacts(deps(html.sandbox), [row()])).toEqual({
     none: 'the registry did not answer with JSON',
+    permanent: false,
   })
   const broken: Sandbox = {
     installAccess: async () => ACCESS,
@@ -252,8 +331,14 @@ it('without a registry proxy, for another ecosystem or a registry that fails: no
       throw new Error('docker: not found')
     },
   }
-  expect(await registryFacts(deps(broken), [row()])).toEqual({ none: 'docker: not found' })
-  expect(describeFacts({ none: 'x' })).toBe('no registry facts: x')
+  expect(await registryFacts(deps(broken), [row()])).toEqual({
+    none: 'docker: not found',
+    permanent: false,
+  })
+  expect(describeFacts({ none: 'x', permanent: true })).toBe('no registry facts: x')
+  expect(describeFacts({ none: 'x', permanent: false })).toBe(
+    'no registry facts: x (read again before the next run)',
+  )
 })
 
 it('an alert from before ranges were kept is asked again; when that fails the facts are skipped with a note', async () => {
@@ -266,7 +351,7 @@ it('an alert from before ranges were kept is asked again; when that fails the fa
     }),
     [old],
   )
-  expect(asked).toMatchObject({ facts: { target: { version: '4.18.1' } } })
+  expect(asked).toMatchObject({ facts: { targets: [{}, { target: { version: '4.18.1' } }] } })
   expect(refreshed).toEqual([{ number: 1, range: '< 4.17.22', patched: '4.17.22' }])
 
   const { sandbox, requests } = fake(LODASH)
@@ -280,14 +365,17 @@ it('an alert from before ranges were kept is asked again; when that fails the fa
   )
   expect(failed).toEqual({
     none: 'the vulnerable range of alert 1 is not known (alert from before it was kept) and GitHub could not be asked: GitHub 403',
+    permanent: false,
   })
   expect(requests).toEqual([])
   expect(await registryFacts(deps(sandbox), [old])).toEqual({
     none: 'the vulnerable range of alert 1 is not known (alert from before it was kept)',
+    permanent: true,
   })
   // a range that cannot be read would allow nothing: no facts instead
   expect(await registryFacts(deps(sandbox), [row({ vulnerable_range: '~> 4.0' })])).toEqual({
     none: 'the vulnerable range of alert 1 cannot be read: ~> 4.0',
+    permanent: true,
   })
 })
 
@@ -297,19 +385,29 @@ it('the current version: the alert lockfile itself, the nearest lockfile above a
     deps(sandbox, { read: files({ 'pnpm-lock.yaml': PNPM_LOCK, 'apps/web/package.json': '{}' }) }),
     [row({ manifest: 'apps/web/package.json' })],
   )
-  expect(nested).toMatchObject({ facts: { current: '4.17.20', from: ['pnpm-lock.yaml'] } })
+  expect(nested).toMatchObject({
+    facts: {
+      resolved: ['3.10.1', '4.17.20'],
+      targets: [{}, { current: '4.17.20', from: ['pnpm-lock.yaml'] }],
+    },
+  })
   const exact = await registryFacts(
     deps(sandbox, {
       read: files({ 'package.json': '{"devDependencies":{"lodash":"4.17.19"}}' }),
     }),
     [row()],
   )
-  expect(exact).toMatchObject({ facts: { current: '4.17.19', from: ['package.json'] } })
+  expect(exact).toMatchObject({
+    facts: { targets: [{ current: '4.17.19', from: ['package.json'] }] },
+  })
   const range = await registryFacts(
     deps(sandbox, { read: files({ 'package.json': '{"dependencies":{"lodash":"^4.17.19"}}' }) }),
     [row()],
   )
-  expect(range).toEqual({ none: 'no version of lodash found at the base commit in package.json' })
+  expect(range).toEqual({
+    none: 'no version of lodash found at the base commit in package.json',
+    permanent: true,
+  })
 })
 
 it('reads only valid version keys and a deprecated flag from the registry document', () => {
@@ -342,6 +440,7 @@ it('a name that is not an npm package name never reaches a container', async () 
   const { sandbox, requests } = fake(LODASH)
   expect(await registryFacts(deps(sandbox), [row({ package: '../../etc' })])).toEqual({
     none: '../../etc is not an npm package name',
+    permanent: true,
   })
   expect(requests).toEqual([])
 })
