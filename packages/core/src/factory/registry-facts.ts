@@ -346,7 +346,10 @@ async function factsOf(deps: RegistryFactsDeps, alerts: AlertRow[]): Promise<Reg
     return stays(`the registry document is too large (over ${MAX_DOCUMENT / 1024 / 1024} MB)`)
   if (res.timedOut) return passes('the registry did not answer in time')
   // an image without node (a Python image, say) stays so: no use reading again before each run
-  if (res.exitCode === 127 || /command not found|executable file not found/i.test(res.stderr))
+  if (
+    res.exitCode === 127 ||
+    (res.exitCode !== 0 && /command not found|executable file not found/i.test(res.stderr))
+  )
     return stays('the image has no node')
   if (res.exitCode !== 0)
     return passes(

@@ -329,6 +329,10 @@ it('without a registry proxy, for another ecosystem or a registry that fails: no
     none: 'the image has no node',
     permanent: true,
   })
+  // a request that succeeds is read, whatever it wrote to stderr
+  const noisy = fake(LODASH, { answer: { stderr: 'sh: node: command not found' } })
+  const read = await registryFacts(deps(noisy.sandbox), [row()])
+  expect('facts' in read).toBe(true)
   expect(describeFacts({ none: 'the image has no node', permanent: true })).toBe(
     'no registry facts: the image has no node',
   )
