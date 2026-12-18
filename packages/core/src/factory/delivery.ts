@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { configHash } from '../config/config.js'
 import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
-import { type FactoryBase, PREFLIGHT_RUN } from './base.js'
+import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
@@ -343,12 +343,9 @@ export class Delivery {
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(item)
-    const config = await this.base.configFor(item)
-    const read = {
-      ...config,
-      ...(opts.model ? { model: opts.model } : {}),
-      limits: { ...config.limits, ...PREFLIGHT_RUN },
-    }
+    // a reader with a model of its own runs with that model's limits
+    const config = await this.base.configFor(item, opts.model)
+    const read = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
     const repo = this.base.paths.repo(item.id)
     const said =
       opts.messages === false
@@ -374,6 +371,7 @@ export class Delivery {
       head,
       label: `${item.id} review`,
       config: read,
+      limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model)),
       configId: configHash(read, text, ''),
       skills: [],
       image: profile.image,

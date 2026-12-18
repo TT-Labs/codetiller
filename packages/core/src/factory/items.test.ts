@@ -72,6 +72,35 @@ it('reads the preflight records of older builds: the bare report, and no report 
   // a skipped preflight stores the limits alone
   write(JSON.stringify({ report: null, limits }))
   expect(items.preflight(id)).toMatchObject({ report: null, limits: { source: 'default' } })
+  // limits from before per-model limits: no `model`, no `from`
+  write(JSON.stringify({ report, limits: { ...limits, source: 'project' } }))
+  const old = items.preflight(id)?.limits
+  expect(old).toMatchObject({ max_files: 10, source: 'project' })
+  expect(old?.model).toBeUndefined()
+  expect(old?.from).toBeUndefined()
+  // and what this build writes reads back whole
+  const now = {
+    ...limits,
+    max_files: 20,
+    source: 'model' as const,
+    model: 'claude-opus-5-5',
+    from: {
+      enabled: 'default' as const,
+      max_files: 'model' as const,
+      max_concepts: 'default' as const,
+      tolerance: 'default' as const,
+    },
+  }
+  items.setPreflight(id, {
+    verdict: 'pass',
+    report,
+    limits: now,
+    run_id: null,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  expect(items.preflight(id)?.limits).toEqual(now)
 })
 
 it('a stored value that cannot be read is absent, not an exception', () => {

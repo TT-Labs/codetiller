@@ -1,6 +1,16 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { sha256 } from '../util/hash.js'
-import { checkManifest, type ManifestSources, type RunManifest } from './manifest.js'
+import {
+  checkManifest,
+  MANIFEST_FILE,
+  type ManifestSources,
+  manifestLimitsLine,
+  type RunManifest,
+  writeManifest,
+} from './manifest.js'
 
 const manifest = (over: Partial<RunManifest> = {}): RunManifest => ({
   schema: 1,
@@ -82,4 +92,38 @@ it('reports each input that drifted or is gone', async () => {
     factory: 'ran from fff with uncommitted changes',
   })
   expect(checks.find((c) => c.what === 'prompt')?.ok).toBe(true)
+})
+
+it('the limits line of a run: with sources, without for older manifests, a warning when unreadable', async () => {
+  const dir = () => mkdtempSync(join(tmpdir(), 'tiller-manifest-'))
+  // no manifest (a run from before manifests): nothing to say
+  expect(await manifestLimitsLine(dir())).toBeNull()
+
+  const now = dir()
+  const m = manifest()
+  await writeManifest(now, {
+    ...m,
+    agent: {
+      ...m.agent,
+      limits_from: { max_turns: 'model', timeout_s: 'config', budget_usd: 'model' },
+    },
+  })
+  expect(await manifestLimitsLine(now)).toBe(
+    'limits: 60 turns (model) · 1200 s (config) · $5.00 (model)',
+  )
+  const older = dir()
+  await writeManifest(older, manifest())
+  expect(await manifestLimitsLine(older)).toBe('limits: 60 turns · 1200 s · $5.00')
+
+  // there but broken: said, not dropped
+  const broken = dir()
+  writeFileSync(join(broken, MANIFEST_FILE), '{"schema": 1, "agent": ')
+  expect(await manifestLimitsLine(broken)).toMatch(
+    /^warning: manifest\.json cannot be read \(.+\); its limits are not shown$/,
+  )
+  const shapeless = dir()
+  writeFileSync(join(shapeless, MANIFEST_FILE), '{"schema": 1, "agent": {"limits": "many"}}')
+  expect(await manifestLimitsLine(shapeless)).toBe(
+    'warning: manifest.json has no readable agent.limits; its limits are not shown',
+  )
 })

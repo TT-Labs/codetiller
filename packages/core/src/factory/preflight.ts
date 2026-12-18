@@ -1,6 +1,7 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { UserError } from '../util/errors.js'
+import type { ModelLimits } from './model-limits.js'
 import { WORKFLOWS_DIR } from './push-text.js'
 
 /** tiller.yaml `factory.preflight`: the gate is these numbers, not the agent's opinion. */
@@ -36,23 +37,36 @@ export type PreflightOverride = z.infer<typeof PreflightOverrideSchema>
 export const REPO_FACTORY_FILE = '.factory/factory.yaml'
 const RepoFactorySchema = z.object({ preflight: PreflightOverrideSchema.optional() })
 
-/** where the limits a task was gated with came from: the most specific level that set any */
-export type LimitsSource = 'repository' | 'project' | 'default'
+/**
+ * Where the limits a task was gated with came from: the most specific level that set any.
+ * `model` = the entry in tiller.yaml `factory.model_limits` of the model the next run uses.
+ */
+export const LIMITS_SOURCES = ['repository', 'project', 'model', 'default'] as const
+export type LimitsSource = (typeof LIMITS_SOURCES)[number]
+
+type SizeKey = keyof PreflightLimits
 
 export interface ResolvedLimits extends PreflightLimits {
   source: LimitsSource
+  /** the model of the run the size was judged for; absent on older records */
+  model?: string | null
+  /** where each limit came from; absent on older records */
+  from?: Record<SizeKey, LimitsSource>
 }
 
 /**
- * How big a task may be differs per repository: a limit that fits a small service stops routine
- * work in a monorepo. Most specific wins, field by field: the repository's own
+ * How big a task may be differs per repository and per model: a limit that fits a small service
+ * stops routine work in a monorepo, and a large model finishes in one run what a small one
+ * loses track of. Most specific wins, field by field: the repository's own
  * `.factory/factory.yaml` (read from git at the task's base commit), then the project entry in
- * tiller.yaml, then the factory default.
+ * tiller.yaml, then the entry of the next run's model in `factory.model_limits`, then
+ * `factory.preflight`.
  */
 export function resolveLimits(
   base: PreflightLimits,
   project?: PreflightOverride,
   repoFile?: string,
+  model?: { name: string; limits?: ModelLimits },
 ): ResolvedLimits {
   let repo: PreflightOverride | undefined
   if (repoFile !== undefined) {
@@ -64,15 +78,37 @@ export function resolveLimits(
       )
     }
   }
+  const byModel: PreflightOverride = {
+    max_files: model?.limits?.max_files,
+    max_concepts: model?.limits?.max_concepts,
+  }
+  const levels: [LimitsSource, PreflightOverride | undefined][] = [
+    ['repository', repo],
+    ['project', project],
+    ['model', byModel],
+  ]
+  const from = {} as Record<SizeKey, LimitsSource>
+  const pick = <K extends SizeKey>(k: K): PreflightLimits[K] => {
+    for (const [source, o] of levels) {
+      const v = o?.[k]
+      if (v !== undefined) {
+        from[k] = source
+        return v as PreflightLimits[K]
+      }
+    }
+    from[k] = 'default'
+    return base[k]
+  }
+  const limits = {
+    enabled: pick('enabled'),
+    max_files: pick('max_files'),
+    max_concepts: pick('max_concepts'),
+    tolerance: pick('tolerance'),
+  }
   const set = (o?: PreflightOverride) =>
     o !== undefined && Object.values(o).some((v) => v !== undefined)
-  return {
-    enabled: repo?.enabled ?? project?.enabled ?? base.enabled,
-    max_files: repo?.max_files ?? project?.max_files ?? base.max_files,
-    max_concepts: repo?.max_concepts ?? project?.max_concepts ?? base.max_concepts,
-    tolerance: repo?.tolerance ?? project?.tolerance ?? base.tolerance,
-    source: set(repo) ? 'repository' : set(project) ? 'project' : 'default',
-  }
+  const source = levels.find(([, o]) => set(o))?.[0] ?? 'default'
+  return { ...limits, source, model: model?.name ?? null, from }
 }
 
 /** flatten whatever shape the agent gave one list entry into its text */
@@ -160,14 +196,14 @@ const listed = (files: string[]) =>
 export function renderPreflight(
   r: PreflightReport,
   verdict: 'pass' | 'too_large' | 'unclear',
-  l: PreflightLimits & { source?: LimitsSource },
+  l: PreflightLimits & Partial<Pick<ResolvedLimits, 'source' | 'model' | 'from'>>,
 ): string {
   const from =
-    l.source === 'repository'
+    (l.source === 'repository'
       ? ` · limits set by the repository (${REPO_FACTORY_FILE})`
       : l.source === 'project'
         ? ' · limits set for this project (tiller.yaml)'
-        : ''
+        : '') + modelPart(l)
   const most = tolerated(l)
   // say it when a limit was exceeded and let through, so the pass is not mistaken for "under the limit"
   const limit = (n: number, max: number, top: number) =>
@@ -193,6 +229,31 @@ export function renderPreflight(
     )
   if (verdict === 'unclear') parts.push('Next: enqueue with your answers, or cancel.')
   return parts.filter(Boolean).join('\n\n')
+}
+
+/**
+ * One line for `tiller task show`: the size limits a task was judged by, each with where it came
+ * from (`model` named with the model), when the record says.
+ */
+export function describeSizeLimits(l: ResolvedLimits): string {
+  const at = (k: SizeKey) => {
+    const s = l.from?.[k]
+    if (!s) return ''
+    return s === 'model' && l.model ? ` (model ${l.model})` : ` (${s})`
+  }
+  if (!l.enabled) return `off${at('enabled')}`
+  const judged = l.model ? ` · judged for ${l.model}` : ''
+  return `${l.max_files} files${at('max_files')} · ${l.max_concepts} concepts${at('max_concepts')} · tolerance ${l.tolerance}${at('tolerance')}${judged}`
+}
+
+/**
+ * Which model's limits applied: said when its entry in `factory.model_limits` set a limit the
+ * task was judged by, so a pass or a stop reads against the model that will run it.
+ */
+function modelPart(l: { model?: string | null; from?: Partial<Record<SizeKey, LimitsSource>> }) {
+  if (!l.model || !l.from) return ''
+  const used = (['max_files', 'max_concepts'] as const).filter((k) => l.from?.[k] === 'model')
+  return used.length ? ` · limits of ${l.model} (factory.model_limits)` : ''
 }
 
 /**

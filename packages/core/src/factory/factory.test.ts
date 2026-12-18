@@ -22,7 +22,7 @@ import {
   type DependabotAlert,
   groupAlerts,
 } from './dependabot.js'
-import { MAX_CONCURRENT, maxConcurrentSetting } from './deps.js'
+import { type FactoryDeps, MAX_CONCURRENT, maxConcurrentSetting } from './deps.js'
 import { Factory } from './factory.js'
 import type { CiStatus, Forge, PrComment, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
@@ -1676,15 +1676,25 @@ it('the second reader reads a clean read-only export of the change, with the tas
   expect(manifest.sandbox.workspace).toBe('read-only')
 })
 
-it('the second reader can read with a model of its own', async () => {
+it("the second reader can read with a model of its own, and that model's limits", async () => {
   const report = { summary: '', findings: [] }
   const { items, factory, item, repo, requests } = await taskWithPr(answerWith(report))
+  // the task's model `m` and the reader's own have different budgets
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.modelLimits = { m: { budget_usd: 3 }, 'reader-model': { budget_usd: 7, max_turns: 90 } }
   const r = await factory.readChange(item, item.base_commit, await repo.head(), {
     model: 'reader-model',
   })
   expect(r.stored.verdict).toBe('ok')
   const manifest = await readManifest(join(items.store.artifactsDir, r.stored.run_id))
   expect(manifest.agent.model).toBe('reader-model')
+  // the budget is the reader model's; turns and time stay those of a read-only run
+  expect(manifest.agent.limits).toEqual({ max_turns: 30, timeout_s: 600, budget_usd: 7 })
+  expect(manifest.agent.limits_from).toEqual({
+    max_turns: 'factory',
+    timeout_s: 'factory',
+    budget_usd: 'model',
+  })
   expect((requests.at(-1) as ExecRequest).cmd.join(' ')).toContain('reader-model')
 })
 
@@ -2025,6 +2035,111 @@ it("an attempt's pull request says which one it is and names the others", () => 
     '> [!NOTE]\n> Attempt 2 of 2, on the default model. The others: T-1 on claude-opus-5-5 (#11). Compare them and pick one with `tiller task pick <id>`; merge only that one.',
   )
   expect(attemptNote('T-1', group.slice(0, 1))).toBeUndefined()
+})
+
+it("preflight judges the size by the limits of the next run's model, and the run gets its run limits", async () => {
+  // 14 files and a question: too large for a model limited to 5 files, a question for one of 20
+  const answer = answerWith({
+    summary: 's',
+    files: Array.from({ length: 14 }, (_, i) => `f${i}.go`),
+    concepts: ['x'],
+    questions: ['A or B?'],
+  })
+  const maxTurns = JSON.stringify({
+    type: 'result',
+    subtype: 'error_max_turns',
+    is_error: true,
+    num_turns: 201,
+  })
+  const { root, items, factory, requests } = await preflightFactory(answer)
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.models = { 'claude-code': ['claude-opus-5-5'] }
+  deps.modelLimits = {
+    m: { max_files: 5 },
+    'claude-opus-5-5': {
+      max_files: 20,
+      max_concepts: 5,
+      max_turns: 200,
+      timeout_s: 3600,
+      budget_usd: 10,
+    },
+  }
+  const assess = async (model?: string) => {
+    const item = await factory.create({
+      title: 't',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'p',
+      config: 'c',
+    })
+    if (model) await factory.setModel(item.id, model)
+    items.transition(item.id, ['IMPORTED'], 'QUEUED')
+    await factory.execute(item.id)
+    return { item, preflight: items.preflight(item.id), text: items.events(item.id).at(-1)?.text }
+  }
+
+  // the config's model `m`: its own entry stops the task
+  const small = await assess()
+  expect(small.preflight).toMatchObject({
+    verdict: 'too_large',
+    limits: { max_files: 5, max_concepts: 3, source: 'model', model: 'm' },
+  })
+  expect(small.text).toContain('14 files (limit 5)')
+  expect(small.text).toContain('limits of m (factory.model_limits)')
+
+  // the same task on the model chosen for it: within its limits, only the question stops it
+  const large = await assess('claude-opus-5-5')
+  expect(large.preflight).toMatchObject({
+    verdict: 'unclear',
+    limits: {
+      max_files: 20,
+      max_concepts: 5,
+      source: 'model',
+      model: 'claude-opus-5-5',
+      from: { max_files: 'model', max_concepts: 'model', tolerance: 'default' },
+    },
+  })
+  expect(large.text).toContain('14 files (limit 20) · 1 concepts (limit 5)')
+  // the assessment keeps its own turns and time, the budget is the model's
+  const pre = requests.at(-1) as ExecRequest
+  expect(pre.cmd.join(' ')).toContain('--max-turns 30')
+  expect(pre.cmd.join(' ')).toContain('claude-opus-5-5')
+  const preManifest = await readManifest(join(root, 'artifacts', large.preflight?.run_id as string))
+  expect(preManifest.agent).toMatchObject({
+    model: 'claude-opus-5-5',
+    limits: { max_turns: 30, timeout_s: 600, budget_usd: 10 },
+    limits_from: { max_turns: 'factory', timeout_s: 'factory', budget_usd: 'model' },
+  })
+
+  // the write run: the model's run limits over the config's (60 turns, 1200 s, $1)
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
+  writeFileSync(join(root, 'prompts', 'factory', 'implement.md'), readFileSync(implement))
+  const sandbox = deps.sandbox
+  let agentRun: ExecRequest | undefined
+  deps.sandbox = {
+    exec: async (req) => {
+      if (!req.mounts?.some((m) => m.container === '/tiller/prompt.md')) return sandbox.exec(req)
+      agentRun = req
+      return { exitCode: 1, timedOut: false, stdout: maxTurns, stderr: '', duration_s: 2 }
+    },
+  }
+  await factory.enqueue(large.item.id, 'A.')
+  await factory.execute(large.item.id)
+  const run = agentRun as ExecRequest
+  expect(run.cmd.join(' ')).toContain('--max-turns 200')
+  expect(run.limits.timeout_s).toBe(3600)
+  expect(items.events(large.item.id).findLast((e) => e.kind === 'state')?.text).toBe(
+    'the run hit its turn limit of 200 turns (factory.model_limits.claude-opus-5-5.max_turns); enqueue again to retry',
+  )
+  const runId = items.runs(large.item.id).at(-1)?.id as string
+  const manifest = await readManifest(join(root, 'artifacts', runId))
+  expect(manifest.agent).toMatchObject({
+    model: 'claude-opus-5-5',
+    limits: { max_turns: 200, timeout_s: 3600, budget_usd: 10 },
+    limits_from: { max_turns: 'model', timeout_s: 'model', budget_usd: 'model' },
+  })
 })
 
 /**

@@ -130,9 +130,9 @@ A task is assessed once. When it stops, you have three choices:
 - **Approve the split** with `tiller task split T-1`.
 - **Cancel** it.
 
-### Limits per repository
+### Limits per repository and per model
 
-Limits are looked up in this order, first match wins:
+Each limit is looked up on its own, in this order, and the first level that sets it wins:
 
 1. `.factory/factory.yaml` in the repository, read from git at the task's base commit:
    ```yaml
@@ -140,9 +140,12 @@ Limits are looked up in this order, first match wins:
      max_files: 20
    ```
 2. The repository's entry under `factory.projects` in `tiller.yaml`.
-3. `factory.preflight` in `tiller.yaml`.
+3. The entry of the model the task's next run uses, under [`factory.model_limits`](configuration.md#factorymodel_limits) in `tiller.yaml`. This is the model chosen for the task, else the default model, else the model of its config.
+4. `factory.preflight` in `tiller.yaml`.
 
-The keys are `enabled`, `max_files`, `max_concepts` and `tolerance`.
+The report says which model's limits applied. A task you will run on a larger model is judged against that model's limits, so choose the model before you queue the task.
+
+The keys of `preflight:` in the repository file and in a project entry are `enabled`, `max_files`, `max_concepts` and `tolerance`. A model's entry sets `max_files` and `max_concepts` only.
 
 ### Splits
 
@@ -156,11 +159,11 @@ Parts run in order. Each part waits for the one before it to be merged or cancel
 2. The agent works in its sandbox, with the task text, the skills and any human messages. It ends its run in one of two ways: with a summary of what it did, or with numbered questions.
 3. Questions put the task into `WAITING_FOR_HUMAN`. Answer by queuing a run with the answer as the message.
 4. A finished run is [verified](verification.md). A verified commit is pushed and a draft pull request is opened (`PR_OPEN`). Without a GitHub token, or when verification fails, the task goes to `REVIEW` and nothing is pushed.
-5. A run that errors or times out leaves the task `FAILED`. It can be queued again. A run that stops at one of its [limits](configuration.md#agent-configs) shows on the timeline which limit and its value, for example `the run hit its turn limit of 60 turns (limits.max_turns)`. The same goes for `limits.timeout_s` and `limits.budget_usd`. When the agent fails with any other error (a full disk, a sandbox that did not start), the timeline shows the last lines of its `agent.stderr.log`. A failed assessment shows them too. See [Operations](operations.md#disk).
+5. A run that errors or times out leaves the task `FAILED`. It can be queued again. A run that stops at one of its [limits](configuration.md#agent-configs) shows on the timeline which limit and its value, for example `the run hit its turn limit of 60 turns (limits.max_turns)`. The same goes for `limits.timeout_s` and `limits.budget_usd`. A limit set for the run's model is named by that setting instead, for example `(factory.model_limits.claude-opus-5-5.max_turns)`. When the agent fails with any other error (a full disk, a sandbox that did not start), the timeline shows the last lines of its `agent.stderr.log`. A failed assessment shows them too. See [Operations](operations.md#disk).
 
 Follow-up runs continue the agent's session, so the agent remembers what it did and why.
 
-Every run is bounded by the limits of its agent config: turns, time and budget. The budget is enforced by the model gateway, not by the agent. See [Trust boundary](trust-boundary.md#model-and-budget).
+Every run is bounded by the limits of its agent config: turns, time and budget. An entry for the run's model under [`factory.model_limits`](configuration.md#factorymodel_limits) replaces them. `tiller task show` prints the limits of each run and where each came from. The budget is enforced by the model gateway, not by the agent. See [Trust boundary](trust-boundary.md#model-and-budget).
 
 ## Look at a task
 

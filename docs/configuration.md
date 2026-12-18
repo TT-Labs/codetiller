@@ -25,6 +25,10 @@ factory:
   # read-only assessment before a task's first run
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2 }
 
+  # task size and run limits per model, for the model a run actually runs on. Default: none.
+  model_limits:
+    claude-opus-5-5: { max_files: 20, max_concepts: 5, max_turns: 200, timeout_s: 3600, budget_usd: 10 }
+
   # factory skills every task gets, as name@N. Empty until one has passed the eval gate.
   skills: []
 
@@ -67,7 +71,52 @@ How many tasks the factory runs at once, a positive integer. Default `2`. Each r
 
 ### factory.preflight
 
-The limits of the [preflight](tasks.md#preflight). `tolerance` is the share of a limit an estimate may exceed and still pass: with `0.2`, a limit of 10 files tolerates 12. A repository can override the limits in its own `.factory/factory.yaml`, which wins over everything here.
+The limits of the [preflight](tasks.md#preflight). `tolerance` is the share of a limit an estimate may exceed and still pass: with `0.2`, a limit of 10 files tolerates 12. A repository can override the limits in its own `.factory/factory.yaml`, which wins over everything here. A model's entry in [`factory.model_limits`](#factorymodel_limits) wins over these too.
+
+### factory.model_limits
+
+Limits per model, keyed by model id. How big a task one run can take depends on the model that runs it, and so does how many turns, how much time and how much money that run should get. An entry applies to whichever model a run actually runs on: the model chosen for the task (`tiller task model`, [attempts](tasks.md#attempts-try-a-task-more-than-once)), else the factory default of its harness, else the model of its agent config.
+
+```yaml
+factory:
+  model_limits:
+    claude-haiku-5-5:  { max_files: 5,  max_concepts: 2, max_turns: 60,  timeout_s: 900,  budget_usd: 2 }
+    claude-sonnet-5-5: { max_files: 10, max_concepts: 3, max_turns: 150, timeout_s: 1800, budget_usd: 5 }
+    claude-opus-5-5:   { max_files: 20, max_concepts: 5, max_turns: 200, timeout_s: 3600, budget_usd: 10 }
+```
+
+| Key | Kind | Meaning |
+| --- | --- | --- |
+| `max_files` | task size | Like `factory.preflight.max_files`, for tasks whose next run is on this model. |
+| `max_concepts` | task size | Like `factory.preflight.max_concepts`. |
+| `max_turns` | run limit | Replaces `limits.max_turns` of the [agent config](#agent-configs) for runs on this model. |
+| `timeout_s` | run limit | Replaces `limits.timeout_s`. |
+| `budget_usd` | run limit | Replaces `limits.budget_usd`. The model gateway enforces it. |
+
+Every key is optional. A key an entry leaves out comes from the next level down, and a model without an entry keeps the behaviour without `model_limits`. An unknown key or a value that is not a positive number is an error when `tiller.yaml` is read. `enabled` and `tolerance` are not per model; they stay with `factory.preflight` and the levels above it.
+
+**Task size**, the preflight limits. Each limit is looked up on its own, and the first level that sets it wins:
+
+1. `preflight:` in the repository's `.factory/factory.yaml`, read from git at the task's base commit.
+2. `preflight:` of the repository's entry under [`factory.projects`](#factoryprojects).
+3. `factory.model_limits.<model>`, for the model of the task's next run.
+4. `factory.preflight`.
+5. The built-in defaults: 10 files, 3 concepts, tolerance 0.2.
+
+The preflight's report on the timeline says which model's limits applied, for example `14 files (limit 20) · … · limits of claude-opus-5-5 (factory.model_limits)`. Choose another model for a task before its first run and the preflight judges it against that model's limits. The assessment itself runs on that model too.
+
+**Run limits**. Each limit is looked up on its own, and the first level that sets it wins:
+
+1. `factory.model_limits.<model>`, for the model the run runs on.
+2. `limits` of the task's agent config, after `extends`.
+
+A read-only run (the preflight, the second reader) keeps its own fixed limits of 30 turns and 600 s, and takes only its budget from this order. A second reader with a `model` of its own ([`factory.review`](#factoryreview)) takes the budget from that model's entry, not from the task model's.
+
+A run that stops at a limit names the setting it was read from: `factory.model_limits.claude-opus-5-5.max_turns` when the model's entry set it, `limits.max_turns` when the agent config did. The same goes for `timeout_s` and `budget_usd`.
+
+The run limits are part of the config the run records, so they change the [config hash](#the-config-hash). `tiller task show` prints the limits of the preflight and of each run, with where each came from. The run's manifest has them under `agent.limits` and `agent.limits_from` (`model`, `config`, or `factory` for the fixed limits of a read-only run). Records and manifests written before `model_limits` existed have no sources and still read.
+
+See [Recommended settings](#recommended-settings) for values to start from.
 
 ### factory.skills
 
@@ -80,7 +129,7 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Run the second reader. |
-| `model` | the task's model | The model the reader reads with. It must have a price. |
+| `model` | the task's model | The model the reader reads with. It must have a price. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the reader's budget. |
 | `fix` | `off` | `off`: advisory. `auto`: its concerns go back to the agent before the pull request opens. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
 | `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens. |
 
@@ -312,6 +361,8 @@ limits: { max_turns: 150, timeout_s: 1800, budget_usd: 5 }
 | `limits.timeout_s` | The longest a run may take, in seconds. |
 | `limits.budget_usd` | The most a run may spend. Enforced by the model gateway. With `timeout_s` it is the limit that should stop a run. |
 
+A model's entry in [`factory.model_limits`](#factorymodel_limits) replaces any of the three `limits` for runs on that model.
+
 A config can build on another with `extends`. Only what differs is written; limits merge key by key:
 
 ```yaml
@@ -344,6 +395,43 @@ tiller config add configs/shop-onboarding.yaml     # resolve it, print its hash
 ### Which config a task uses
 
 A task created with `tiller task create` uses the config named with `--config`, `default` by default. A task imported from an issue uses the config set for its repository at onboarding (`tiller repo add --config`).
+
+## Recommended settings
+
+How big a task one run can take, and how far that run should be allowed to go, depends on the model. The values below are what [`factory.model_limits`](#factorymodel_limits) in the shipped `tiller.example.yaml` sets for the current Claude models.
+
+> [!NOTE]
+> These are starting points, not measured optima. Tune them with your own numbers from `tiller task metrics`: first pass rate, interventions and cost per delivered task, per model. A model that often stops at its turn limit or its budget needs more room, or smaller tasks. A model whose tasks keep getting split by the preflight and then run as one anyway needs a larger size limit.
+
+### Small or local models
+
+For example `claude-haiku-5-5`, or a small model you run yourself.
+
+| Task size | Turns | Time | Budget |
+| --- | --- | --- | --- |
+| 5 files, 2 concepts | 60 | 900 s | $2 |
+
+A small model loses track over many files. It forgets what it changed three files ago, repeats work, or ends with half a change. Keep its tasks small and its runs short: a task it cannot finish in a few dozen turns is better split than retried. A local model costs nothing per token, but its time still counts, so keep `timeout_s` tight.
+
+### Mid-size models (Sonnet)
+
+For example `claude-sonnet-5-5`, the model of the shipped `default` config.
+
+| Task size | Turns | Time | Budget |
+| --- | --- | --- | --- |
+| 10 files, 3 concepts | 150 | 1800 s | $5 |
+
+These are the factory's defaults without `model_limits`: the preflight's 10 files and 3 concepts, and the limits of the `default` config. A mid-size model handles a focused change across a handful of files well. Larger tasks are worth splitting.
+
+### Large models (Opus)
+
+For example `claude-opus-5-5`.
+
+| Task size | Turns | Time | Budget |
+| --- | --- | --- | --- |
+| 20 files, 5 concepts | 200 | 3600 s | $10 |
+
+A large model keeps a change across 20 files and several concepts together in one run. It costs more per token, but less per finished task when it is not stopped half way. A run that ends at its turn or budget limit has spent the money and delivered nothing, and a split adds a preflight, a run and a review per part. So give it room: limits sized for a smaller model stop it on work it would finish, and the preflight splits tasks it would do in one run.
 
 ## Limits
 

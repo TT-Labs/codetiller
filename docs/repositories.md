@@ -104,7 +104,7 @@ preflight:
 | `checks` | Commands that must exit 0 for a change to pass verification, beyond the tests: a type check, a linter, a build. |
 | `sensitive_paths` | Regular expressions over changed paths: files of this repository that decide how a change is checked, on top of the built-in list. A change to one is flagged for review. |
 
-The same file carries the repository's [preflight limits](tasks.md#limits-per-repository) under `preflight:`, its [second reader settings](verification.md#a-review-round-before-the-pull-request) under `review:`, and the directory `.factory/skills/` holds the repository's [skills](skills.md).
+The same file carries the repository's [preflight limits](tasks.md#limits-per-repository-and-per-model) under `preflight:`, its [second reader settings](verification.md#a-review-round-before-the-pull-request) under `review:`, and the directory `.factory/skills/` holds the repository's [skills](skills.md).
 
 A `security:` section is refused: what the factory may do on a repository of its own accord is granted by the factory's operator in [tiller.yaml](configuration.md#security), not by the repository.
 

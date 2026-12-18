@@ -85,14 +85,28 @@ export function stderrTail(stderr: string | undefined, lines = 6, max = 800): st
 export function limitHit(
   agent: Pick<AgentResult, 'exit' | 'limit'>,
   limits: Config['limits'],
+  origin?: LimitOrigin,
 ): string | undefined {
+  const name = (k: keyof Config['limits']) =>
+    origin?.from?.[k] === 'model' && origin.model
+      ? `factory.model_limits.${origin.model}.${k}`
+      : `limits.${k}`
   if (agent.exit === 'budget')
-    return `the run spent its budget of $${limits.budget_usd.toFixed(2)} (limits.budget_usd)`
+    return `the run spent its budget of $${limits.budget_usd.toFixed(2)} (${name('budget_usd')})`
   if (agent.exit === 'timeout')
-    return `the run hit its time limit of ${limits.timeout_s} s (limits.timeout_s)`
+    return `the run hit its time limit of ${limits.timeout_s} s (${name('timeout_s')})`
   if (agent.limit === 'max_turns')
-    return `the run hit its turn limit of ${limits.max_turns} turns (limits.max_turns)`
+    return `the run hit its turn limit of ${limits.max_turns} turns (${name('max_turns')})`
   return undefined
+}
+
+/**
+ * Where a run's limits came from, so a limit that ended it is named by the setting it was read
+ * from: `model` = tiller.yaml `factory.model_limits.<model>`, anything else = the agent config.
+ */
+export interface LimitOrigin {
+  from?: Partial<Record<keyof Config['limits'], string>>
+  model?: string
 }
 
 /**
@@ -102,8 +116,9 @@ export function limitHit(
 export function agentFailure(
   agent: Pick<AgentResult, 'exit' | 'stderr' | 'limit'>,
   limits: Config['limits'],
+  origin?: LimitOrigin,
 ): string {
-  const limit = limitHit(agent, limits)
+  const limit = limitHit(agent, limits, origin)
   if (limit) return limit
   const tail = agent.exit === 'error' ? stderrTail(agent.stderr) : ''
   return tail ? `agent ${agent.exit}; agent.stderr.log ends with:\n${tail}` : `agent ${agent.exit}`

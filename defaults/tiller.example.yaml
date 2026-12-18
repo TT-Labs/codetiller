@@ -15,6 +15,16 @@ factory:
   # Per repository: `preflight:` in a project entry below, or `.factory/factory.yaml` in the repo
   # itself (`preflight: { max_files: 20 }`), which wins.
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2 }
+  # limits per model, for whichever model a run actually runs on (the task's own choice, the
+  # default, or its config's). Task size (max_files, max_concepts) goes between the project entry
+  # and `preflight` above: repository > project > model > preflight. Run limits (max_turns,
+  # timeout_s, budget_usd) go over the agent config's. A model without an entry keeps those.
+  # Default: none. These are the recommended starting points (docs/configuration.md#recommended-settings),
+  # not defaults: tune them with `tiller task metrics`.
+  model_limits:
+    claude-haiku-5-5: { max_files: 5, max_concepts: 2, max_turns: 60, timeout_s: 900, budget_usd: 2 }
+    claude-sonnet-5-5: { max_files: 10, max_concepts: 3, max_turns: 150, timeout_s: 1800, budget_usd: 5 }
+    claude-opus-5-5: { max_files: 20, max_concepts: 5, max_turns: 200, timeout_s: 3600, budget_usd: 10 }
   # factory skills (name@N from skills/, the working dir's or the ones tiller ships with) every task gets, before the repository's own
   # (.factory/skills/*.md at the task's base commit) and the config's. Empty until a skill has
   # passed the eval gate (`tiller gate`).
