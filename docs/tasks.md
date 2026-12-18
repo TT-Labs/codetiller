@@ -66,7 +66,7 @@ The command comes from the profile's [`lock`](repositories.md#the-profile). A `.
 | `requirements.txt`, `pyproject.toml` without a lockfile | none: the manifest is what installs |
 
 > [!NOTE]
-> Poetry and bun's binary `bun.lockb` are not supported: a change to a manifest they cover fails the step with a message that says so. Update that lockfile outside the factory, move to `bun.lock`, or name a command in `lock` yourself. A lockfile of another name without a `lock` fails the same way.
+> Poetry and bun's binary `bun.lockb` are not supported: a change to a manifest they cover fails the step with a message that says so. Update that lockfile outside the factory, move to `bun.lock`, or name a command in `lock` yourself. A lockfile of a toolchain the factory does not know (`Cargo.lock`, say) without a `lock` is left alone: the step skips it with a note in the log, and the delivery goes on to verification.
 
 > [!WARNING]
 > The step runs the repository's package manager, and with it code of the repository: pnpm loads `.pnpmfile.cjs` even with `--ignore-scripts`, Yarn Berry runs the `yarnPath` and plugins of `.yarnrc.yml`, bun's `--lockfile-only` takes no `--ignore-scripts`, and `uv lock` builds source distributions to read their metadata. The exposure is the same as that of verification's dependency install: the install network, which reaches the registry proxy and nothing else, no credentials, and of what the container wrote only the lockfiles are taken back.

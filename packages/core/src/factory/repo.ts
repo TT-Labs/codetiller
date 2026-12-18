@@ -193,6 +193,17 @@ export class TaskRepo {
   }
 
   /**
+   * Put `paths` of the workspace (and the index) back to what they are at HEAD: a path HEAD does
+   * not have is removed. What is in the way (a link) is removed, never followed.
+   */
+  async restorePaths(paths: string[]) {
+    if (!paths.length) return
+    await this.git(['reset', '--quiet', 'HEAD', '--', ...paths], { GIT_LITERAL_PATHSPECS: '1' })
+    for (const p of paths) await rm(join(this.workTree, p), { recursive: true, force: true })
+    await this.checkoutInto(await this.head(), this.workTree, paths)
+  }
+
+  /**
    * Uncommitted workspace changes vs HEAD incl. new files (respects the repo's .gitignore) as a
    * binary-safe patch; `exclude` paths are left out. Stages what it reports.
    */

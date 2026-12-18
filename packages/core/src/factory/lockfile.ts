@@ -91,10 +91,12 @@ export function lockCommand(lockfile: string): LockCommand {
  * Does a change to `path` concern the install with this lockfile? Go's module cache serves every
  * module of the repository: a go.mod anywhere concerns it.
  */
-function concerns(install: Pick<Install, 'lockfile'>, path: string): boolean {
+function concerns(install: Pick<Install, 'lockfile' | 'lock'>, path: string): boolean {
   const name = basename(path)
   if (!MANIFESTS.includes(name)) return false
   const want = manifestOf(install.lockfile)
+  // a lockfile of no known toolchain: only a command the profile names makes it the manifests'
+  if (!want && !install.lock) return false
   if (want && want !== name) return false
   if (isGo(install.lockfile)) return true
   const dir = dirOf(install.lockfile)
@@ -182,9 +184,17 @@ interface Step {
 const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s)
 
 /** The steps for the installs whose manifests `changed` touched; a string = why there can be none. */
-function plan(installs: Install[], changed: string[]): Step[] | string {
+function plan(installs: Install[], changed: string[], log?: (m: string) => void): Step[] | string {
   const steps: Step[] = []
   for (const install of installs) {
+    // a lockfile whose toolchain is not known (Cargo.lock) and no `lock`: none of these
+    // manifests is its, so it is left alone rather than failing every delivery that touches one
+    if (!install.lock && !manifestOf(install.lockfile) && lockCommand(install.lockfile) !== null) {
+      log?.(
+        `lockfile: ${install.lockfile} skipped: no known command updates it (name one in \`lock\`)`,
+      )
+      continue
+    }
     const touched = changed.filter((p) => concerns(install, p))
     if (!touched.length) continue
     if (isGo(install.lockfile)) {
@@ -245,7 +255,7 @@ async function lockIn(
   } catch (e) {
     return { status: 'fail', note: `lockfile step failed: ${(e as Error).message}` }
   }
-  const steps = plan(installs, changed)
+  const steps = plan(installs, changed, deps.log)
   if (typeof steps === 'string')
     return { status: 'fail', note: `lockfile step not possible: ${steps}` }
   if (!steps.length) return { status: 'none' }

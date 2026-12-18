@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -2099,7 +2099,7 @@ it('a failed lockfile step goes back to the agent like a failed verification', a
 })
 
 it('a lockfile the factory cannot commit (ignored by the repository) is a lockfile failure, not a crash', async () => {
-  const { items, item } = await lockfileTask({
+  const { items, factory, item } = await lockfileTask({
     files: { 'go.mod': 'module a\n', '.gitignore': 'go.sum\n' },
     profile:
       'image: img\ntoolchains:\n  - { lockfile: go.mod, setup: go mod download, test: t }\nparser: go-test-json\n',
@@ -2110,6 +2110,11 @@ it('a lockfile the factory cannot commit (ignored by the repository) is a lockfi
   const verdict = items.lastVerified(item.id)
   expect(verdict?.verdict?.status).toBe('fail')
   expect(verdict?.text).toContain('lockfile step failed: could not commit go.sum')
+  // the workspace is as the branch has it: no go.sum left for the agent's next commit
+  expect(existsSync(join(factory.workspaceDir(item.id), 'go.sum'))).toBe(false)
+  expect(readFileSync(join(factory.workspaceDir(item.id), 'go.mod'), 'utf8')).toBe(
+    'module a\nrequire x v1.1.0\n',
+  )
 })
 
 it("the lock command is the base commit's: one the agent writes into .factory/factory.yaml is ignored", async () => {

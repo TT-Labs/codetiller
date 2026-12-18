@@ -238,6 +238,10 @@ export class Delivery {
     } catch (e) {
       // a lockfile the repository ignores, say: the step's failure, not the delivery's
       const why = String((e as { stderr?: unknown }).stderr || (e as Error).message)
+      // nothing of the step stays behind uncommitted for the agent's next commit to take along
+      await repo
+        .restorePaths(r.files)
+        .catch((x: Error) => log(`lockfile: could not restore ${r.files.join(', ')}: ${x.message}`))
       log('lockfile step failed')
       return {
         fail: `lockfile step failed: could not commit ${r.files.join(', ')}: ${why.trim().slice(0, 500)}`,

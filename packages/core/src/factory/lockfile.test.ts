@@ -363,3 +363,33 @@ it("a tree the host cannot remove (the container's files) does not replace the r
   if (process.getuid?.() !== 0) expect(logs.some((m) => m.includes('could not remove'))).toBe(true)
   chmodSync(locked, 0o755)
 })
+
+it('a lockfile of no known toolchain and no `lock` is skipped with a note, never a failure', async () => {
+  const cargo = RepoProfileSchema.parse({
+    image: 'img',
+    toolchains: [{ lockfile: 'Cargo.lock', setup: 'cargo fetch', test: 't' }],
+    parser: 'junit-xml',
+  })
+  const { ws, repo, base } = await task({ 'Cargo.lock': '# lock\n' })
+  writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.18.0"}}\n')
+  const head = (await repo.commitAll('bump')) as string
+  const pm = packageManager(() => {})
+  const logs: string[] = []
+  const r = await updateLockfiles(
+    { ...pm, profile: cargo, repo, log: (m) => logs.push(m) },
+    base,
+    head,
+  )
+  expect(r).toEqual({ status: 'none' })
+  expect(pm.requests).toHaveLength(0)
+  expect(logs).toContain(
+    'lockfile: Cargo.lock skipped: no known command updates it (name one in `lock`)',
+  )
+  // with a `lock` the profile names, its manifests are its
+  const own = RepoProfileSchema.parse({
+    ...cargo,
+    toolchains: [{ ...cargo.toolchains[0], lock: 'make lock' }],
+  })
+  const ran = await updateLockfiles({ ...pm, profile: own, repo }, base, head)
+  expect(ran).toEqual({ status: 'ok', files: [], commands: ['make lock'] })
+})
