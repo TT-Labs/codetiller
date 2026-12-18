@@ -12,7 +12,9 @@ import type { WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { PushFailed, pushFailedText } from './push-text.js'
+import { resolvedAt } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
+import { checkResolved, checksResolved, type ResolvedCheck } from './resolved-check.js'
 import {
   concernsMessage,
   diffForPrompt,
@@ -86,6 +88,13 @@ export class Delivery {
       return { pushed: false, note: locked.fail, status: 'fail' }
     }
     head = locked.head
+    // a dependency task: the version the lockfile resolves the package to must be allowed
+    const resolved = await this.resolvedCheck(item, head, log)
+    if (resolved?.status === 'fail') {
+      const note = resolved.message ?? 'verification failed: resolved version not allowed'
+      items.verified(item.id, note, bareVerdict('fail'), run.id)
+      return { pushed: false, note, status: 'fail' }
+    }
     let v: Verification
     try {
       const profile = await this.base.profiles.forTask(item)
@@ -99,6 +108,7 @@ export class Delivery {
       items.verified(item.id, message, bareVerdict('error'), run.id)
       return { pushed: false, note: message, status: 'error' }
     }
+    if (resolved) v = { ...v, resolved: resolved.lines }
     await writeFile(join(dir, 'verify.log'), v.log)
     const note = verificationSummary(v)
     items.verified(item.id, note, verdictOf(v), run.id)
@@ -258,6 +268,42 @@ export class Delivery {
     )
     log(`lockfile: ${r.files.join(', ')} → ${after.slice(0, 8)}`)
     return { head: after }
+  }
+
+  /**
+   * The resolved-version check of a Dependabot task of npm alerts (#138), after the lockfile
+   * step: the version(s) the lockfile(s) at `head` resolve the package to, against the alerts'
+   * vulnerable ranges and the registry facts recorded for the task. Undefined = not such a task.
+   * Something that goes wrong while reading is a skipped check, never a failed delivery.
+   */
+  private async resolvedCheck(
+    item: WorkItem,
+    head: string,
+    log: (m: string) => void,
+  ): Promise<ResolvedCheck | undefined> {
+    const alerts = this.items.alerts.forItem(item.id)
+    if (!checksResolved(item.source, alerts)) return undefined
+    let check: ResolvedCheck
+    try {
+      const repo = this.base.paths.repo(item.id)
+      const facts = this.items.registry.get(item.id)?.facts ?? null
+      const manifests = [...new Set(alerts.map((a) => a.manifest))].sort()
+      const found = await resolvedAt(
+        (path) => repo.git(['show', `${head}:${path}`]).catch(() => null),
+        manifests,
+        alerts[0]?.package ?? '',
+      )
+      check = checkResolved(alerts, facts, found)
+    } catch (e) {
+      check = {
+        status: 'skipped',
+        lines: [
+          `resolved-version check skipped: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
+        ],
+      }
+    }
+    log(`resolved-version check ${check.status}: ${check.lines.join('; ')}`)
+    return check
   }
 
   /** Lockfiles the step wrote but that were not committed, back to what the branch has. */

@@ -208,3 +208,48 @@ it('nothing can be verified or accepted while the agent is running', () => {
   expect(screen.queryByText('Verify again')).toBeNull()
   expect(screen.queryByText('Accept removed tests')).toBeNull()
 })
+
+it('a dependency task shows the resolved-version check of its verification', () => {
+  const view = show(
+    detail({
+      verification: verified(
+        'pass',
+        [
+          'verification passed: 3 tests',
+          '',
+          'Resolved version, checked against the alerts and the registry facts:',
+          '- resolved lodash 5.0.0: allowed, not the target (target: 4.18.1)',
+        ].join('\n'),
+      ),
+    }),
+  )
+  expect(screen.getByText('Resolved version')).toBeTruthy()
+  expect(
+    screen.getByText('resolved lodash 5.0.0: allowed, not the target (target: 4.18.1)').className,
+  ).toContain('text-warning')
+  view.unmount()
+  show(
+    detail({
+      verification: verified(
+        'fail',
+        [
+          'verification failed: lodash resolved to 4.18.0, which is not allowed',
+          '',
+          'Resolved version, checked against the alerts and the registry facts:',
+          '- resolved lodash 4.18.0: not allowed (deprecated on the registry)',
+          '',
+          'A deprecated version, or one inside a vulnerable range of the alerts, is not allowed.',
+        ].join('\n'),
+      ),
+    }),
+  )
+  expect(screen.getByText('lodash resolved to 4.18.0, which is not allowed')).toBeTruthy()
+  expect(
+    screen.getByText('resolved lodash 4.18.0: not allowed (deprecated on the registry)').className,
+  ).toContain('text-danger')
+})
+
+it('a task without a resolved-version check shows none', () => {
+  show(detail({ verification: verified('pass', 'verification passed: 3 tests') }))
+  expect(screen.queryByText('Resolved version')).toBeNull()
+})

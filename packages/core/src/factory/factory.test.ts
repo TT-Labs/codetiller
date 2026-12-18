@@ -34,6 +34,7 @@ import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
 import type { TaskRepo } from './repo.js'
 import { repoSettings } from './security.js'
+import { bareVerdict } from './verdict.js'
 
 it('parses the agent status line', () => {
   expect(parseSignal('Changed x.\n\nTILLER: DONE')).toEqual({ signal: 'done', text: 'Changed x.' })
@@ -2164,6 +2165,10 @@ async function lockfileTask(
     registry?: unknown | (() => unknown)
     /** run the preflight first: the assessment answers with `answer`, `during` runs while it is assessed */
     preflight?: { answer: string; during?: (root: string) => void }
+    /** the test command reports one passing test (else it reports nothing: no verdict) */
+    passes?: boolean
+    /** a forge: the bodies of the draft pull requests it opens */
+    prs?: string[]
   } = {},
 ) {
   const fx = await preflightFactory('unused')
@@ -2259,10 +2264,37 @@ async function lockfileTask(
         )
         return ok
       }
+      const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host
+      if (pm.passes && out && req.cmd.join(' ') === 'sh -c t')
+        writeFileSync(
+          join(out, 'report.json'),
+          JSON.stringify({
+            testResults: [
+              {
+                name: '/workspace/a.test.ts',
+                assertionResults: [{ ancestorTitles: [], title: 'works', status: 'passed' }],
+              },
+            ],
+          }),
+        )
       // `test -f <marker>`: the dependency volume is empty, an install follows
       return { ...ok, exitCode: req.cmd[0] === 'test' ? 1 : 0 }
     },
   }
+  const { prs } = pm
+  if (prs)
+    (factory as unknown as { deps: { forge?: Forge } }).deps.forge = {
+      remoteUrl: () => remote,
+      gitAuth: async () => '',
+      openDraft: async (pr) => {
+        prs.push(pr.body)
+        return { number: 1, url: 'https://github.com/o/r/pull/1' }
+      },
+      status: async () => ({ state: 'open', merged: false, conflict: false }),
+      comments: async () => [],
+      comment: async () => {},
+      acknowledge: async () => {},
+    }
   const item = await factory.create({
     title: 'Update vulnerable lodash (npm)',
     body: 'b',
@@ -2605,4 +2637,116 @@ it('registry facts: when no resolved version is vulnerable the agent is told the
   )
   expect(prompts[0]).toContain('they look fixed already. Do not upgrade anything.')
   expect(prompts[0]).not.toContain('→ target')
+})
+
+/** the lockfile step resolves lodash to `version` (a pnpm v9 lockfile) */
+const resolvesTo = (version: string) => (tree: string) =>
+  writeFileSync(join(tree, 'pnpm-lock.yaml'), T22_LOCK.replaceAll('4.17.20', version))
+
+it('resolved-version check: a deprecated version the lockfile resolves to fails verification and goes back to the agent', async () => {
+  const { items, factory, item, requests } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.0'),
+    passes: true,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict).toEqual(bareVerdict('fail'))
+  expect(verdict?.text).toMatch(
+    /^verification failed: lodash resolved to 4\.18\.0, which is not allowed\n/,
+  )
+  expect(verdict?.text).toContain(
+    '- resolved lodash 4.18.0: not allowed (deprecated on the registry)',
+  )
+  expect(verdict?.text).toContain('the target (4.18.1)')
+  expect(items.get(item.id)?.state).toBe('REVIEW')
+  // the lockfile is committed, nothing is tested on it: the check came first
+  const lockAt = requests.findIndex((r) => r.cmd.join(' ').includes('--lockfile-only'))
+  expect(requests.slice(lockAt + 1).some((r) => r.cmd.join(' ') === 'sh -c t')).toBe(false)
+  // sent back: the resumed run is told which version resolved and why it is not allowed
+  const prompts: string[] = []
+  const sandbox = (factory as unknown as { deps: { sandbox: Sandbox } }).deps.sandbox
+  const exec = sandbox.exec.bind(sandbox)
+  sandbox.exec = async (req) => {
+    const file = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+    if (file) prompts.push(readFileSync(file, 'utf8'))
+    return exec(req)
+  }
+  await factory.enqueue(item.id, 'try again')
+  await factory.execute(item.id)
+  expect(prompts[0]).toContain("The factory's verification of your last commit did not pass")
+  expect(prompts[0]).toContain('resolved lodash 4.18.0: not allowed (deprecated on the registry)')
+})
+
+it("resolved-version check: a version inside an alert's vulnerable range fails verification", async () => {
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.17.21'),
+    passes: true,
+    prs,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('fail')
+  expect(verdict?.text).toContain(
+    '- resolved lodash 4.17.21: not allowed (inside the vulnerable range < 4.17.22 of alert #1)',
+  )
+  expect(prs).toEqual([])
+})
+
+it('resolved-version check: an allowed version other than the target passes with a note, on the verdict and the pull request', async () => {
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('5.0.0'),
+    passes: true,
+    prs,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('pass')
+  const note = [
+    'Resolved version, checked against the alerts and the registry facts:',
+    '- resolved lodash 5.0.0: allowed, not the target (target: 4.18.1)',
+  ].join('\n')
+  expect(verdict?.text).toMatch(/^verification passed: 1 tests\n/)
+  expect(verdict?.text).toContain(note)
+  expect(prs).toHaveLength(1)
+  expect(prs[0]).toContain(note)
+})
+
+it('resolved-version check: the target passes, and is said so', async () => {
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    prs,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('pass')
+  expect(verdict?.text).toContain('- resolved lodash 4.18.1: allowed (target)')
+  expect(prs[0]).toContain('- resolved lodash 4.18.1: allowed (target)')
+})
+
+it('resolved-version check: alerts without a stored range are not checked, and the verdict says so', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    // as a row from before ranges were kept (and GitHub cannot be asked again)
+    alerts: [{ ...t22Alert('< 4.17.22'), range: null as unknown as string }],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.0'),
+    passes: true,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('pass')
+  expect(verdict?.text).toContain(
+    '- resolved-version check skipped: alert #1: no stored vulnerable range',
+  )
 })

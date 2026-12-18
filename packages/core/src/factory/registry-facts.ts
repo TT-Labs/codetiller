@@ -160,12 +160,13 @@ const dirOf = (path: string) => {
 const at = (dir: string, file: string) => (dir ? `${dir}/${file}` : file)
 
 /**
- * The versions the base commit resolves `name` to, from the files the alerts name: a lockfile is
- * read itself; for a package.json, the nearest lockfile in its directory or above, else an exact
- * version in the manifest.
+ * The versions a commit resolves `name` to, from the files the alerts name: a lockfile is read
+ * itself; for a package.json, the nearest lockfile in its directory or above, else an exact
+ * version in the manifest. `read` reads a file at that commit (the base before a run, the new
+ * head after the lockfile step).
  */
-async function resolvedAtBase(
-  read: RegistryFactsDeps['read'],
+export async function resolvedAt(
+  read: (path: string) => Promise<string | null>,
   manifests: string[],
   name: string,
 ): Promise<{ version: string; from: string }[]> {
@@ -256,7 +257,7 @@ async function factsOf(deps: RegistryFactsDeps, alerts: AlertRow[]): Promise<Reg
   }
 
   const manifests = [...new Set(alerts.map((a) => a.manifest))].sort()
-  const found = await resolvedAtBase(deps.read, manifests, name)
+  const found = await resolvedAt(deps.read, manifests, name)
   if (!found.length)
     return stays(`no version of ${name} found at the base commit in ${manifests.join(', ')}`)
   const resolved = [...new Set(found.map((r) => r.version))].sort(compareVersions)
