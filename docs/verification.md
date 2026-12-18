@@ -7,7 +7,7 @@ When an agent says it is done, the factory does not take its word. It checks the
 
 ## What verification does
 
-Before verification, when the change edited a manifest (`package.json`, `go.mod`, `pyproject.toml`), the factory writes the lockfile: it runs the repository's package manager through the registry proxy and commits the lockfile to the task branch. Verification then runs on that commit. A failed lockfile step counts as a failed verification, and nothing is pushed. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+Before verification, when the change edited a manifest (`package.json`, `go.mod`, `pyproject.toml`), the factory writes the lockfile: it runs the repository's package manager through the registry proxy and commits the lockfile to the task branch. Verification then runs on that commit. A failed lockfile step counts as a failed verification, and nothing is pushed. For a task of npm Dependabot alerts the factory then checks the version the lockfile resolves the package to: a deprecated or vulnerable one fails verification the same way. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
 
 1. **A clean export.** The factory exports the commit from its own git directory. Nothing the agent left in its workspace outside the commit comes along.
 2. **A fresh container, without network.** No model key, no route anywhere.

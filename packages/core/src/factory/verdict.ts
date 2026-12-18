@@ -77,6 +77,12 @@ export interface Verification {
    */
   seconds: { main: number; withoutChange: number | null } | null
   log: string
+  /**
+   * A dependency task (#138): the resolved-version check after the lockfile step, one line per
+   * version the lockfile resolves the package to ('resolved lodash 4.17.21: allowed (target)'),
+   * or why it was skipped. Absent = not a task it applies to.
+   */
+  resolved?: string[]
 }
 
 /** The suite's result at the task's base commit: what the change is measured against. */

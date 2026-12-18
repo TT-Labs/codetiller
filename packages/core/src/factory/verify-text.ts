@@ -9,6 +9,8 @@ const UNPROVEN = 'Added tests that also pass without this change (no evidence fo
 const BASE_CHECKS = 'Fails with the checks as they were before this change:'
 const CHECKS = 'Failed checks (they passed before this change):'
 const OUTPUT = 'Output of '
+/** the heading of the resolved-version check of a dependency task; the web's status view finds it */
+export const RESOLVED = 'Resolved version, checked against the alerts and the registry facts:'
 
 const list = (items: string[], max = 10) => [
   ...items.slice(0, max).map((f) => `- ${f}`),
@@ -21,6 +23,7 @@ export function verificationSummary(v: Verification): string {
     ...(v.gone.length ? ['', GONE, ...list(v.gone)] : []),
     ...(v.sensitive.length ? ['', SENSITIVE, ...list(v.sensitive, 20)] : []),
     ...(unproven(v).length ? ['', UNPROVEN, ...list(unproven(v))] : []),
+    ...(v.resolved?.length ? ['', RESOLVED, ...list(v.resolved)] : []),
   ]
   if (v.status === 'error')
     return [`verification error: ${v.error ?? 'test suite produced no report'}`, ...flags].join(

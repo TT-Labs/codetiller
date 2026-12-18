@@ -32,8 +32,10 @@ import { parseSignal, type WorkItem } from './model.js'
 import type { ModelsByHarness } from './models.js'
 import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
+import type { RegistryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 import { repoSettings } from './security.js'
+import { bareVerdict } from './verdict.js'
 
 it('parses the agent status line', () => {
   expect(parseSignal('Changed x.\n\nTILLER: DONE')).toEqual({ signal: 'done', text: 'Changed x.' })
@@ -2155,7 +2157,7 @@ async function lockfileTask(
     files?: Record<string, string>
     profile?: string | null
     /** what the agent changes besides lodash in package.json */
-    agent?: (ws: string) => void
+    agent?: (ws: string, fx: { items: WorkItems }) => void
     /** what the package manager writes into the export */
     write?: (tree: string) => void
     /** the task's Dependabot alerts */
@@ -2164,6 +2166,12 @@ async function lockfileTask(
     registry?: unknown | (() => unknown)
     /** run the preflight first: the assessment answers with `answer`, `during` runs while it is assessed */
     preflight?: { answer: string; during?: (root: string) => void }
+    /** the test command reports one passing test (else it reports nothing: no verdict) */
+    passes?: boolean
+    /** a forge: the bodies of the draft pull requests it opens */
+    prs?: string[]
+    /** GitHub's answer when an alert is asked for again (throws = it cannot be asked) */
+    alertApi?: (n: number) => Promise<DependabotAlert>
   } = {},
 ) {
   const fx = await preflightFactory('unused')
@@ -2234,7 +2242,7 @@ async function lockfileTask(
           join(workspace(req), 'package.json'),
           '{"dependencies":{"lodash":"4.18.0"}}\n',
         )
-        pm.agent?.(workspace(req))
+        pm.agent?.(workspace(req), fx)
         const result = {
           type: 'result',
           subtype: 'success',
@@ -2259,10 +2267,46 @@ async function lockfileTask(
         )
         return ok
       }
+      const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host
+      if (pm.passes && out && req.cmd.join(' ') === 'sh -c t')
+        writeFileSync(
+          join(out, 'report.json'),
+          JSON.stringify({
+            testResults: [
+              {
+                name: '/workspace/a.test.ts',
+                assertionResults: [{ ancestorTitles: [], title: 'works', status: 'passed' }],
+              },
+            ],
+          }),
+        )
       // `test -f <marker>`: the dependency volume is empty, an install follows
       return { ...ok, exitCode: req.cmd[0] === 'test' ? 1 : 0 }
     },
   }
+  const { prs, alertApi } = pm
+  if (alertApi)
+    (deps as unknown as { tracker: unknown }).tracker = {
+      ready: async () => [],
+      dependabot: {
+        open: async () => ({ alerts: [], problems: [] }),
+        state: async () => 'open',
+        alert: async (_repo: string, n: number) => alertApi(n),
+      },
+    }
+  if (prs)
+    (factory as unknown as { deps: { forge?: Forge } }).deps.forge = {
+      remoteUrl: () => remote,
+      gitAuth: async () => '',
+      openDraft: async (pr) => {
+        prs.push(pr.body)
+        return { number: 1, url: 'https://github.com/o/r/pull/1' }
+      },
+      status: async () => ({ state: 'open', merged: false, conflict: false }),
+      comments: async () => [],
+      comment: async () => {},
+      acknowledge: async () => {},
+    }
   const item = await factory.create({
     title: 'Update vulnerable lodash (npm)',
     body: 'b',
@@ -2563,21 +2607,23 @@ it('registry facts: a failure that may pass is read again before the next run; o
   expect(items.registry.get(item.id)?.status).toBe('retry')
   expect(prompts).toHaveLength(1)
   expect(prompts[0]).not.toContain('Registry facts')
+  // the resolved-version check after the run tried once more, the registry still down
+  expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(2)
 
   // the next run: read again, and the resumed agent hears of them in its message
   up = true
   items.transition(item.id, [items.get(item.id)?.state ?? 'REVIEW'], 'QUEUED')
   await factory.execute(item.id)
-  expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(2)
+  expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(3)
   expect(items.registry.get(item.id)?.status).toBe('facts')
   expect(prompts).toHaveLength(2)
   expect(prompts[1]).toContain('## Registry facts')
   expect(prompts[1]).toContain('→ target: `4.18.1`')
 
-  // facts read: not again
+  // facts read: not again, neither before the run nor for the check
   items.transition(item.id, [items.get(item.id)?.state ?? 'REVIEW'], 'QUEUED')
   await factory.execute(item.id)
-  expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(2)
+  expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(3)
 
   // a reason that stays (another ecosystem) is not tried again
   const other = await lockfileTask({
@@ -2605,4 +2651,240 @@ it('registry facts: when no resolved version is vulnerable the agent is told the
   )
   expect(prompts[0]).toContain('they look fixed already. Do not upgrade anything.')
   expect(prompts[0]).not.toContain('→ target')
+})
+
+/** the lockfile step resolves lodash to `version` (a pnpm v9 lockfile) */
+const resolvesTo = (version: string) => (tree: string) =>
+  writeFileSync(join(tree, 'pnpm-lock.yaml'), T22_LOCK.replaceAll('4.17.20', version))
+
+it('resolved-version check: a deprecated version the lockfile resolves to fails verification and goes back to the agent', async () => {
+  const { items, factory, item, requests } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.0'),
+    passes: true,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict).toEqual(bareVerdict('fail'))
+  expect(verdict?.text).toMatch(
+    /^verification failed: lodash resolved to 4\.18\.0, which is not allowed\n/,
+  )
+  expect(verdict?.text).toContain(
+    '- resolved lodash 4.18.0: not allowed (deprecated on the registry)',
+  )
+  expect(verdict?.text).toContain('the target (4.18.1)')
+  expect(items.get(item.id)?.state).toBe('REVIEW')
+  // the lockfile is committed, nothing is tested on it: the check came first
+  const lockAt = requests.findIndex((r) => r.cmd.join(' ').includes('--lockfile-only'))
+  expect(requests.slice(lockAt + 1).some((r) => r.cmd.join(' ') === 'sh -c t')).toBe(false)
+  // sent back: the resumed run is told which version resolved and why it is not allowed
+  const prompts: string[] = []
+  const sandbox = (factory as unknown as { deps: { sandbox: Sandbox } }).deps.sandbox
+  const exec = sandbox.exec.bind(sandbox)
+  sandbox.exec = async (req) => {
+    const file = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+    if (file) prompts.push(readFileSync(file, 'utf8'))
+    return exec(req)
+  }
+  await factory.enqueue(item.id, 'try again')
+  await factory.execute(item.id)
+  expect(prompts[0]).toContain("The factory's verification of your last commit did not pass")
+  expect(prompts[0]).toContain('resolved lodash 4.18.0: not allowed (deprecated on the registry)')
+})
+
+it("resolved-version check: a version inside an alert's vulnerable range fails verification", async () => {
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.17.21'),
+    passes: true,
+    prs,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('fail')
+  expect(verdict?.text).toContain(
+    '- resolved lodash 4.17.21: not allowed (inside the vulnerable range < 4.17.22 of alert #1)',
+  )
+  expect(prs).toEqual([])
+})
+
+it('resolved-version check: an allowed version other than the target passes with a note, on the verdict and the pull request', async () => {
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('5.0.0'),
+    passes: true,
+    prs,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('pass')
+  const note = [
+    'Resolved version, checked against the alerts and the registry facts:',
+    '- resolved lodash 5.0.0: allowed, not the target (target: 4.18.1)',
+  ].join('\n')
+  expect(verdict?.text).toMatch(/^verification passed: 1 tests\n/)
+  expect(verdict?.text).toContain(note)
+  expect(prs).toHaveLength(1)
+  expect(prs[0]).toContain(note)
+})
+
+it('resolved-version check: the target passes, and is said so', async () => {
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    prs,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('pass')
+  expect(verdict?.text).toContain('- resolved lodash 4.18.1: allowed (target)')
+  expect(prs[0]).toContain('- resolved lodash 4.18.1: allowed (target)')
+})
+
+it('resolved-version check: a deprecated version outside the listed ones (a prerelease) fails too', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: {
+      ...T22_LODASH,
+      versions: { ...T22_LODASH.versions, '5.1.0-rc.1': { deprecated: 'do not use' } },
+    },
+    write: resolvesTo('5.1.0-rc.1'),
+    passes: true,
+  })
+  // the agent's section names 4.18.0 only; the check knows every deprecated version
+  expect(items.get(item.id)?.body).not.toContain('5.1.0-rc.1')
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('fail')
+  expect(verdict?.text).toContain(
+    '- resolved lodash 5.1.0-rc.1: not allowed (deprecated on the registry)',
+  )
+})
+
+it('resolved-version check: an alert without a stored range that GitHub cannot be asked for again fails closed, for a human', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    // as a row from before ranges were kept
+    alerts: [{ ...t22Alert('< 4.17.22'), range: null as unknown as string }],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    alertApi: async () => {
+      throw new Error('HTTP 403')
+    },
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('fail')
+  expect(verdict?.text).toMatch(
+    /^verification failed: cannot read the vulnerable range of alert #1; a human decides\n/,
+  )
+  expect(verdict?.text).toContain(
+    '- resolved lodash 4.18.1: not allowed (the vulnerable range of alert #1 cannot be read)',
+  )
+})
+
+it('resolved-version check: an alert without a stored range is asked for again, and checked with the answer', async () => {
+  let asked = 0
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [{ ...t22Alert('< 4.17.22'), range: null as unknown as string }],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    // GitHub does not answer before the run, and does after it
+    alertApi: async (n) => {
+      if (asked++ === 0) throw new Error('HTTP 502')
+      return { ...t22Alert('< 4.17.22'), number: n }
+    },
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('pass')
+  // the facts could not be read before the run (no range); for the check they are
+  expect(verdict?.text).toContain('- resolved lodash 4.18.1: allowed (target)')
+  expect(items.registry.get(item.id)?.status).toBe('facts')
+  expect(items.alerts.forItem(item.id)[0]?.vulnerable_range).toBe('< 4.17.22')
+})
+
+it('resolved-version check: a lockfile that cannot be read fails, naming it; one without the package passes as removed', async () => {
+  const garbled = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: (tree) => writeFileSync(join(tree, 'pnpm-lock.yaml'), 'packages: [unclosed\n'),
+    passes: true,
+  })
+  const failed = garbled.items.lastVerified(garbled.item.id)
+  expect(failed?.verdict?.status).toBe('fail')
+  expect(failed?.text).toMatch(/^verification failed: cannot read pnpm-lock\.yaml\n/)
+  expect(failed?.text).toContain('- cannot read pnpm-lock.yaml: it does not parse')
+
+  const removed = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: (tree) =>
+      writeFileSync(join(tree, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages: {}\n"),
+    passes: true,
+  })
+  const passed = removed.items.lastVerified(removed.item.id)
+  expect(passed?.verdict?.status).toBe('pass')
+  expect(passed?.text).toContain('- lodash is in none of pnpm-lock.yaml: removed')
+})
+
+it('resolved-version check: a deprecated version the base already resolved is a note, not a failure', async () => {
+  // the base has lodash at the vulnerable 4.17.20 and, for another dependent, the deprecated 4.18.0
+  const both = `${T22_LOCK}  lodash@4.18.0:\n    resolution: {integrity: sha512-y}\n`
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': both },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    // the vulnerable copy moves to the target; the deprecated one stays as it was
+    write: (tree) => writeFileSync(join(tree, 'pnpm-lock.yaml'), both.replace('4.17.20', '4.18.1')),
+    passes: true,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('pass')
+  expect(verdict?.text).toContain(
+    '- resolved lodash 4.18.0: allowed, not the target (target: 4.18.1) (deprecated on the registry, but the base commit already resolved it there)',
+  )
+  expect(verdict?.text).toContain('- resolved lodash 4.18.1: allowed (target)')
+})
+
+it('resolved-version check: facts read at another base are read again before the check', async () => {
+  const { items, item, requests } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.0'),
+    passes: true,
+    // while the agent works, the facts on record turn out to be of another base, and know of no
+    // deprecated version
+    agent: (_ws, fx) => {
+      const id = fx.items.list()[0]?.id as string
+      const facts = fx.items.registry.get(id)?.facts as RegistryFacts
+      fx.items.registry.set(id, 'f'.repeat(40), 'facts', {
+        facts: { ...facts, deprecated: [], allDeprecated: [] },
+      })
+    },
+  })
+  // read before the run and again for the check
+  expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(2)
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('fail')
+  expect(verdict?.text).toContain(
+    '- resolved lodash 4.18.0: not allowed (deprecated on the registry)',
+  )
+  const registry = items.events(item.id).filter((e) => e.kind === 'registry')
+  expect(registry.at(-1)?.text).toContain(
+    'read again for the resolved-version check (read at ffffffff',
+  )
+  expect(items.registry.get(item.id)?.base).toBe(items.get(item.id)?.base_commit)
 })

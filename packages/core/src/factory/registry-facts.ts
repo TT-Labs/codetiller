@@ -49,6 +49,13 @@ export interface RegistryFacts {
   alternatives: string[]
   /** versions above the lowest vulnerable one that would be allowed but are deprecated, at most 10 */
   deprecated: string[]
+  /**
+   * every version the registry marks deprecated (prereleases too) at or above the lowest resolved
+   * version, ascending: what the resolved-version check after the lockfile step holds a version
+   * against. Absent = the registry was not read (the alerts looked fixed), or facts recorded
+   * before it was kept.
+   */
+  allDeprecated?: string[]
 }
 
 /**
@@ -107,7 +114,8 @@ fetch(process.env.TILLER_REGISTRY_URL, { headers: { accept: process.env.TILLER_A
   })
 `
 
-const JS_LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock']
+// bun.lockb is never read (binary), but it is a lockfile: there, it is one that cannot be read
+const JS_LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb']
 const DEPENDENCY_FIELDS = [
   'dependencies',
   'devDependencies',
@@ -159,22 +167,51 @@ const dirOf = (path: string) => {
 }
 const at = (dir: string, file: string) => (dir ? `${dir}/${file}` : file)
 
+/** What the lockfiles of a commit say about a package (#138). */
+export interface ResolvedReading {
+  /** each version and the file it was read from */
+  found: { version: string; from: string }[]
+  /** the lockfiles that were there and were read (whether they list the package or not) */
+  read: string[]
+  /** the lockfiles that are there but could not be read, and why */
+  unreadable: { path: string; why: string }[]
+}
+
+const unreadableWhy = (path: string) =>
+  basename(path) === 'bun.lockb'
+    ? 'bun.lockb is binary: the factory reads the text bun.lock only'
+    : 'it does not parse, or is a format the factory does not read (package-lock.json v1, say)'
+
 /**
- * The versions the base commit resolves `name` to, from the files the alerts name: a lockfile is
- * read itself; for a package.json, the nearest lockfile in its directory or above, else an exact
- * version in the manifest.
+ * The versions a commit resolves `name` to, from the files the alerts name: a lockfile is read
+ * itself; for a package.json, the nearest lockfile in its directory or above that lists the
+ * package, else an exact version in the manifest. `read` reads a file at that commit: null = not
+ * there; it throws when the file is there but cannot be read.
  */
-async function resolvedAtBase(
-  read: RegistryFactsDeps['read'],
+export async function readResolved(
+  read: (path: string) => Promise<string | null>,
   manifests: string[],
   name: string,
-): Promise<{ version: string; from: string }[]> {
-  const out: { version: string; from: string }[] = []
+): Promise<ResolvedReading> {
+  const out: ResolvedReading = { found: [], read: [], unreadable: [] }
   const lockfile = async (path: string) => {
-    const text = await read(path)
-    const found = text === null ? null : resolvedVersions(path, text, name)
-    for (const version of found ?? []) out.push({ version, from: path })
-    return (found ?? []).length > 0
+    let text: string | null
+    try {
+      text = await read(path)
+    } catch (e) {
+      const why = String((e as { stderr?: unknown }).stderr || (e as Error).message)
+      out.unreadable.push({ path, why: why.replace(/\s+/g, ' ').trim().slice(0, 300) })
+      return false
+    }
+    if (text === null) return false
+    const found = resolvedVersions(path, text, name)
+    if (found === null) {
+      out.unreadable.push({ path, why: unreadableWhy(path) })
+      return false
+    }
+    out.read.push(path)
+    for (const version of found) out.found.push({ version, from: path })
+    return found.length > 0
   }
   for (const manifest of manifests) {
     const file = basename(manifest)
@@ -189,7 +226,7 @@ async function resolvedAtBase(
       if (dir === '') break
     }
     if (found) continue
-    const text = await read(manifest)
+    const text = await read(manifest).catch(() => null)
     let pkg: unknown
     try {
       pkg = text === null ? null : JSON.parse(text)
@@ -200,10 +237,25 @@ async function resolvedAtBase(
     for (const field of DEPENDENCY_FIELDS) {
       const deps = pkg[field]
       const spec = isObject(deps) ? deps[name] : undefined
-      if (typeof spec === 'string' && isVersion(spec)) out.push({ version: spec, from: manifest })
+      if (typeof spec === 'string' && isVersion(spec))
+        out.found.push({ version: spec, from: manifest })
     }
   }
+  // a file named by more than one alert is read more than once
+  out.read = [...new Set(out.read)]
+  out.unreadable = out.unreadable.filter(
+    (u, i) => out.unreadable.findIndex((o) => o.path === u.path) === i,
+  )
   return out
+}
+
+/** the versions a commit resolves `name` to; a file that cannot be read counts as not there */
+export async function resolvedAt(
+  read: (path: string) => Promise<string | null>,
+  manifests: string[],
+  name: string,
+): Promise<{ version: string; from: string }[]> {
+  return (await readResolved(read, manifests, name)).found
 }
 
 /** The registry facts for the alerts of one task (one package of one ecosystem). */
@@ -256,7 +308,7 @@ async function factsOf(deps: RegistryFactsDeps, alerts: AlertRow[]): Promise<Reg
   }
 
   const manifests = [...new Set(alerts.map((a) => a.manifest))].sort()
-  const found = await resolvedAtBase(deps.read, manifests, name)
+  const found = await resolvedAt(deps.read, manifests, name)
   if (!found.length)
     return stays(`no version of ${name} found at the base commit in ${manifests.join(', ')}`)
   const resolved = [...new Set(found.map((r) => r.version))].sort(compareVersions)
@@ -301,6 +353,8 @@ async function factsOf(deps: RegistryFactsDeps, alerts: AlertRow[]): Promise<Reg
   if (typeof doc === 'string') return passes(doc)
 
   const allowed = allowedVersions(doc.versions, doc.deprecated, ranges)
+  // what the check after the lockfile step needs: none below what the lockfile resolves to
+  const lowestResolved = resolved[0] as string
   // each vulnerable version moves within its own major: a package resolved at two majors is
   // required at each by different dependents, and one target for all would break one of them
   const targets = vulnerable.map((current) => ({
@@ -325,7 +379,15 @@ async function factsOf(deps: RegistryFactsDeps, alerts: AlertRow[]): Promise<Reg
     `registry facts: ${targets.map((t) => `${name} ${t.current} → ${t.target?.version ?? 'nothing allowed'}`).join(', ')}`,
   )
   return {
-    facts: { ecosystem: 'npm', package: name, resolved, targets, alternatives, deprecated },
+    facts: {
+      ecosystem: 'npm',
+      package: name,
+      resolved,
+      targets,
+      alternatives,
+      deprecated,
+      allDeprecated: doc.deprecated.filter((v) => compareVersions(v, lowestResolved) >= 0),
+    },
   }
 }
 

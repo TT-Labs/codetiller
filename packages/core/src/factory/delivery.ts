@@ -4,15 +4,26 @@ import { configHash } from '../config/config.js'
 import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
 import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
+import type { AlertRow } from './dependabot.js'
+import { withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { attemptNote, issueText, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
+import { githubRangeToSemver } from './npm-versions.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { PushFailed, pushFailedText } from './push-text.js'
+import {
+  blocked,
+  describeFacts,
+  type RegistryFacts,
+  readResolved,
+  registryFacts,
+} from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
+import { checkResolved, checksResolved, type ResolvedCheck } from './resolved-check.js'
 import {
   concernsMessage,
   diffForPrompt,
@@ -28,7 +39,7 @@ import {
 } from './review.js'
 import { bareVerdict, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
-import { verificationSummary } from './verify-text.js'
+import { RESOLVED, verificationSummary } from './verify-text.js'
 
 /** how the timeline marks a review round sent back to the agent (and how rounds are counted) */
 const REVIEW_ROUND = 'second reader'
@@ -86,6 +97,13 @@ export class Delivery {
       return { pushed: false, note: locked.fail, status: 'fail' }
     }
     head = locked.head
+    // a dependency task: the version the lockfile resolves the package to must be allowed
+    const resolved = await this.resolvedCheck(item, head, log)
+    if (resolved?.status === 'fail') {
+      const note = resolved.message ?? 'verification failed: resolved version not allowed'
+      items.verified(item.id, note, bareVerdict('fail'), run.id)
+      return { pushed: false, note, status: 'fail' }
+    }
     let v: Verification
     try {
       const profile = await this.base.profiles.forTask(item)
@@ -99,6 +117,7 @@ export class Delivery {
       items.verified(item.id, message, bareVerdict('error'), run.id)
       return { pushed: false, note: message, status: 'error' }
     }
+    if (resolved) v = { ...v, resolved: resolved.lines }
     await writeFile(join(dir, 'verify.log'), v.log)
     const note = verificationSummary(v)
     items.verified(item.id, note, verdictOf(v), run.id)
@@ -258,6 +277,116 @@ export class Delivery {
     )
     log(`lockfile: ${r.files.join(', ')} → ${after.slice(0, 8)}`)
     return { head: after }
+  }
+
+  /**
+   * The resolved-version check of a Dependabot task of npm alerts (#138), after the lockfile
+   * step: the version(s) the lockfile(s) at `head` resolve the package to, against the alerts'
+   * vulnerable ranges and the registry facts read at the task's current base. An alert whose
+   * range is missing or unreadable is asked of GitHub again first; facts read at another base
+   * are read again. Undefined = not such a task. A lockfile or range that cannot be read fails
+   * the check (`resolved-check.ts`); a crash of the check itself is a failure too, never a pass.
+   */
+  private async resolvedCheck(
+    item: WorkItem,
+    head: string,
+    log: (m: string) => void,
+  ): Promise<ResolvedCheck | undefined> {
+    if (!checksResolved(item.source, this.items.alerts.forItem(item.id))) return undefined
+    let check: ResolvedCheck
+    try {
+      const repo = this.base.paths.repo(item.id)
+      const alerts = await this.alertsWithRanges(item)
+      const facts = await this.factsAtBase(item, repo, log)
+      const manifests = [...new Set(alerts.map((a) => a.manifest))].sort()
+      const name = alerts[0]?.package ?? ''
+      // not in the tree = not there; there but `git show` fails = cannot be read
+      const at = (commit: string) => async (path: string) => {
+        const listed = await repo.git(['ls-tree', '--name-only', commit, '--', path])
+        return listed.trim() ? repo.git(['show', `${commit}:${path}`]) : null
+      }
+      const headReading = await readResolved(at(head), manifests, name)
+      const baseReading = await readResolved(at(item.base_commit), manifests, name)
+      check = checkResolved({ alerts, facts, head: headReading, base: baseReading.found })
+    } catch (e) {
+      const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
+      const line = `resolved-version check could not run: ${why}`
+      check = {
+        status: 'fail',
+        lines: [line],
+        message: `verification failed: the resolved-version check could not run\n\n${RESOLVED}\n- ${line}`,
+      }
+    }
+    log(`resolved-version check ${check.status}: ${check.lines.join('; ')}`)
+    return check
+  }
+
+  /**
+   * The task's alerts, each one whose stored range is missing or cannot be read asked of GitHub
+   * again (and the answer kept). One that cannot be asked keeps its row as it is: the check
+   * then treats it as holding every version.
+   */
+  private async alertsWithRanges(item: WorkItem): Promise<AlertRow[]> {
+    const alerts = this.items.alerts.forItem(item.id)
+    const api = this.deps.tracker?.dependabot
+    const unread = alerts.filter(
+      (a) => a.vulnerable_range === null || githubRangeToSemver(a.vulnerable_range) === null,
+    )
+    if (!unread.length || !api?.alert) return alerts
+    for (const a of unread) {
+      try {
+        const now = await api.alert(item.repo, a.number)
+        this.items.alerts.setRange(item.repo, item.source, now)
+      } catch {
+        // stays unknown: the check fails closed on it
+      }
+    }
+    return this.items.alerts.forItem(item.id)
+  }
+
+  /**
+   * The registry facts read at the task's current base. Facts of another base (the default
+   * branch was merged in since), none read yet, or a read that may pass now, are read again as
+   * before a run; facts that
+   * would let a run start are kept for the next run too.
+   */
+  private async factsAtBase(
+    item: WorkItem,
+    repo: TaskRepo,
+    log: (m: string) => void,
+  ): Promise<RegistryFacts | null> {
+    const last = this.items.registry.get(item.id)
+    // read at this base: used as they are, unless the last read failed in a way that may pass
+    if (last?.base === item.base_commit && last.status !== 'retry') return last.facts
+    const profile = await this.base.profiles.forTask(item)
+    const api = this.deps.tracker?.dependabot
+    const alert = api?.alert?.bind(api)
+    const result = await registryFacts(
+      {
+        sandbox: this.deps.sandbox,
+        image: profile.image,
+        read: (path) => repo.git(['show', `${item.base_commit}:${path}`]).catch(() => null),
+        alert: alert && ((n) => alert(item.repo, n)),
+        refreshed: (a) => this.items.alerts.setRange(item.repo, item.source, a),
+        log,
+      },
+      this.items.alerts.forItem(item.id),
+    )
+    const was = last
+      ? ` (read at ${last.base.slice(0, 8)}, the base is ${item.base_commit.slice(0, 8)} now)`
+      : ''
+    this.items.event(
+      item.id,
+      'factory',
+      'registry',
+      `${describeFacts(result)}\n\nread again for the resolved-version check${was}`,
+    )
+    if ('facts' in result && !blocked(result.facts).length) {
+      this.items.registry.set(item.id, item.base_commit, 'facts', result)
+      const body = this.items.get(item.id)?.body ?? item.body
+      this.items.setBody(item.id, withRegistryFacts(body, result.facts))
+    }
+    return 'facts' in result ? result.facts : null
   }
 
   /** Lockfiles the step wrote but that were not committed, back to what the branch has. */

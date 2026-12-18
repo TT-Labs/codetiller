@@ -113,6 +113,30 @@ const MODEL_SOURCE: Record<string, string> = {
 // states in which the branch can be verified again without an agent run
 const VERIFIABLE = ['REVIEW', 'PR_OPEN', 'FAILED']
 
+/**
+ * The resolved-version check of a dependency task, as the verification note lists it under this
+ * heading (core's `RESOLVED` in verify-text.ts): one line per resolved version, or why it was
+ * skipped.
+ */
+const RESOLVED = 'Resolved version, checked against the alerts and the registry facts:'
+
+/** a line of the check that fails it: a version not allowed, a range or lockfile not read */
+const FAILS_CHECK =
+  /: not allowed \(|^cannot read |every version counts as vulnerable$|^no lockfile at the new head|^resolved-version check could not run/
+
+/** the lines under the resolved-version heading of a verification note */
+export function resolvedLines(text: string): string[] {
+  const lines = text.split('\n')
+  const at = lines.indexOf(RESOLVED)
+  if (at < 0) return []
+  const out: string[] = []
+  for (const line of lines.slice(at + 1)) {
+    if (!line.startsWith('- ')) break
+    out.push(line.slice(2))
+  }
+  return out
+}
+
 /** how many names of one list are shown; the rest is a count */
 const SHOWN = 25
 
@@ -186,6 +210,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
   const ci = pr ? data.ci : null
   // first line is the verdict in words; the lists under it come from the stored verdict
   const verdictLine = (verification?.text ?? '').split('\n')[0]
+  const resolved = resolvedLines(verification?.text ?? '')
   const canVerify = VERIFIABLE.includes(data.item.state)
   return (
     <Card>
@@ -395,6 +420,27 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           </Button>
         ) : null}
       </Named>
+      {resolved.length ? (
+        <div className="border-line border-t px-4 py-3">
+          <div className="mb-1 font-medium text-fg-subtle text-xs">Resolved version</div>
+          <ul className="space-y-0.5 font-mono text-xs">
+            {resolved.map((l) => (
+              <li
+                key={l}
+                className={
+                  FAILS_CHECK.test(l)
+                    ? 'text-danger'
+                    : /not the target/.test(l)
+                      ? 'text-warning'
+                      : 'text-fg-muted'
+                }
+              >
+                {l}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {findings.length ? (
         <div className="border-line border-t px-4 py-3">
           <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2">
