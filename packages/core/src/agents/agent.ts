@@ -18,6 +18,8 @@ export interface AgentResult {
   transcript: string // raw JSONL
   finalText?: string // agent's final message
   stderr?: string
+  /** the run ended at its turn limit (`limits.max_turns`); its exit stays `error` */
+  limit?: 'max_turns'
   session_id?: string // harness session, for resuming later (factory)
 }
 
@@ -76,8 +78,33 @@ export function stderrTail(stderr: string | undefined, lines = 6, max = 800): st
   return text.length > max ? `…${text.slice(-max)}` : text
 }
 
-/** How a failed agent run reads on the timeline: its exit, and for an error what stderr ends with. */
-export function agentFailure(agent: Pick<AgentResult, 'exit' | 'stderr'>): string {
+/**
+ * Which of its limits ended a run, with the value: the timeline says so in place of
+ * `agent error`. Undefined when no limit did.
+ */
+export function limitHit(
+  agent: Pick<AgentResult, 'exit' | 'limit'>,
+  limits: Config['limits'],
+): string | undefined {
+  if (agent.exit === 'budget')
+    return `the run spent its budget of $${limits.budget_usd.toFixed(2)} (limits.budget_usd)`
+  if (agent.exit === 'timeout')
+    return `the run hit its time limit of ${limits.timeout_s} s (limits.timeout_s)`
+  if (agent.limit === 'max_turns')
+    return `the run hit its turn limit of ${limits.max_turns} turns (limits.max_turns)`
+  return undefined
+}
+
+/**
+ * How a failed agent run reads on the timeline: the limit that ended it, else its exit and, for
+ * an error, what stderr ends with.
+ */
+export function agentFailure(
+  agent: Pick<AgentResult, 'exit' | 'stderr' | 'limit'>,
+  limits: Config['limits'],
+): string {
+  const limit = limitHit(agent, limits)
+  if (limit) return limit
   const tail = agent.exit === 'error' ? stderrTail(agent.stderr) : ''
   return tail ? `agent ${agent.exit}; agent.stderr.log ends with:\n${tail}` : `agent ${agent.exit}`
 }

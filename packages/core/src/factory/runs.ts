@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { type AgentResult, agentFailure, stderrTail } from '../agents/agent.js'
+import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
 import { renderContext } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
@@ -216,7 +216,7 @@ export class Runs {
     let report: Preflight['report'] = null
     try {
       // what the agent left on stderr is the cause (a full disk, a sandbox that did not start)
-      if (agent.exit !== 'ok') throw new AgentFailed(agentFailure(agent))
+      if (agent.exit !== 'ok') throw new AgentFailed(agentFailure(agent, assess.limits))
       report = parsePreflight(agent.finalText)
       verdict = gate(report, limits)
       text = renderPreflight(report, verdict, limits)
@@ -383,7 +383,8 @@ export class Runs {
       dir,
       exit: agent.exit,
       stderr: agent.stderr,
-      budget_usd: config.limits.budget_usd,
+      limit: agent.limit,
+      limits: config.limits,
       signal,
       text,
       head: after ?? before,
@@ -412,7 +413,9 @@ export class Runs {
       exit: AgentResult['exit']
       /** what the agent wrote to stderr (`agent.stderr.log`) */
       stderr?: string
-      budget_usd: number
+      /** set when the run ended at its turn limit */
+      limit?: AgentResult['limit']
+      limits: Config['limits']
       signal: AgentSignal
       text: string
       /** the branch head after the run */
@@ -424,12 +427,10 @@ export class Runs {
     const runId = run.id
     if (r.exit !== 'ok') {
       items.transition(item.id, ['RUNNING'], 'FAILED')
-      const why =
-        r.exit === 'budget'
-          ? `the run spent its budget of $${r.budget_usd.toFixed(2)}`
-          : `agent ${r.exit}`
-      // the timeline (not the pull request) shows what the agent's stderr ends with
-      const tail = r.exit === 'error' ? stderrTail(r.stderr) : ''
+      // a limit that ended the run is named with its value; otherwise the exit
+      const limit = limitHit(r, r.limits)
+      const why = limit ?? `agent ${r.exit}`
+      const tail = !limit && r.exit === 'error' ? stderrTail(r.stderr) : ''
       items.event(
         item.id,
         'factory',

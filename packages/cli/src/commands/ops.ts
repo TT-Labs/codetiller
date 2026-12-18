@@ -258,7 +258,7 @@ export function register(program: Command) {
   program
     .command('doctor')
     .description(
-      'check this installation: docker, the sandbox image, workspaces shared with the docker daemon, free disk (working dir and docker'\''s), credentials, repositories; exit 1 when a check fails',
+      "check this installation: docker, the sandbox image, workspaces shared with the docker daemon, free disk (working dir and docker's), credentials, repositories; exit 1 when a check fails",
     )
     .action(async () => {
       const checks = await checkInstallation()

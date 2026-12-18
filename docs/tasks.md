@@ -128,7 +128,7 @@ Parts run in order. Each part waits for the one before it to be merged or cancel
 2. The agent works in its sandbox, with the task text, the skills and any human messages. It ends its run in one of two ways: with a summary of what it did, or with numbered questions.
 3. Questions put the task into `WAITING_FOR_HUMAN`. Answer by queuing a run with the answer as the message.
 4. A finished run is [verified](verification.md). A verified commit is pushed and a draft pull request is opened (`PR_OPEN`). Without a GitHub token, or when verification fails, the task goes to `REVIEW` and nothing is pushed.
-5. A run that errors or times out leaves the task `FAILED`. It can be queued again. When the agent fails with an error (a full disk, a sandbox that did not start), the timeline shows the last lines of its `agent.stderr.log`. A failed assessment shows them too. See [Operations](operations.md#disk).
+5. A run that errors or times out leaves the task `FAILED`. It can be queued again. A run that stops at one of its [limits](configuration.md#agent-configs) shows on the timeline which limit and its value, for example `the run hit its turn limit of 60 turns (limits.max_turns)`. The same goes for `limits.timeout_s` and `limits.budget_usd`. When the agent fails with any other error (a full disk, a sandbox that did not start), the timeline shows the last lines of its `agent.stderr.log`. A failed assessment shows them too. See [Operations](operations.md#disk).
 
 Follow-up runs continue the agent's session, so the agent remembers what it did and why.
 
