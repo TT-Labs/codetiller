@@ -55,3 +55,29 @@ export interface AgentAdapter {
   readonly notRunnable?: string
   run(input: AgentRunInput): Promise<AgentResult>
 }
+
+/**
+ * The last lines a failed agent left on stderr (`agent.stderr.log`), for the task timeline: the
+ * cause of an `error` exit (`No space left on device`, a container that did not start) is
+ * there, not in the transcript. Empty when there is none.
+ */
+export function stderrTail(stderr: string | undefined, lines = 6, max = 800): string {
+  const text = (stderr ?? '')
+    // terminal colours and other control characters say nothing on a timeline
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim())
+    .slice(-lines)
+    .join('\n')
+  return text.length > max ? `…${text.slice(-max)}` : text
+}
+
+/** How a failed agent run reads on the timeline: its exit, and for an error what stderr ends with. */
+export function agentFailure(agent: Pick<AgentResult, 'exit' | 'stderr'>): string {
+  const tail = agent.exit === 'error' ? stderrTail(agent.stderr) : ''
+  return tail ? `agent ${agent.exit}; agent.stderr.log ends with:\n${tail}` : `agent ${agent.exit}`
+}

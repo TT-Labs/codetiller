@@ -1,6 +1,8 @@
 /** The sandbox base image as `images/base` builds it on this host. */
 export const LOCAL_IMAGE = 'codetiller/base:dev'
 const PUBLISHED_IMAGE = 'ghcr.io/tt-labs/codetiller-base'
+/** the images a release publishes, by repository: the sandbox base image and the factory */
+export const RELEASE_REPOS = [PUBLISHED_IMAGE, 'ghcr.io/tt-labs/codetiller-factory']
 /**
  * The sandbox image of repositories that name none: the one this release was published with
  * (`TILLER_VERSION` is set in a released factory image), else the one built from the checkout.

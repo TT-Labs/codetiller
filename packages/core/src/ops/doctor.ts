@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, statfs, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pendingRepoWarning } from '../factory/security.js'
+import { RELEASE_REPOS } from '../sandbox/image.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 
 /**
@@ -62,12 +63,32 @@ export interface DoctorInput {
   freeBytes?: () => Promise<number>
   /** how many tasks run at once (tiller.yaml `factory.max_concurrent`) */
   maxConcurrent?: number
+  /**
+   * where the docker daemon keeps images and containers, asked of the daemon (the factory does
+   * not see that path; on Colima or Docker Desktop it is in a VM); absent = not a docker host
+   */
+  dockerDisk?: () => Promise<DockerDisk>
+}
+
+/** What the docker daemon says about its own disk. */
+export interface DockerDisk {
+  /** `docker info` DockerRootDir */
+  root: string
+  /** `docker system df`: what `docker ... prune` could take back, by kind, largest first */
+  reclaimable: { type: string; bytes: number }[]
+  /** codetiller images of other releases than this one, and their sizes */
+  olderImages: { ref: string; bytes: number }[]
 }
 
 /** uid of the user every sandbox container runs as (`node` in the base image) */
 export const SANDBOX_UID = 1000
 const GB = 1024 ** 3
 const MIN_FREE_GB = 10
+/**
+ * Below this, docker's disk is short: a release's images are ~3 GB, a task's dependency volume
+ * and container write layer a few more, and an agent that hits ENOSPC fails as `agent error`.
+ */
+export const MIN_DOCKER_FREE_GB = 15
 
 const message = (e: unknown) =>
   (e instanceof Error ? e.message : String(e)).trim().split('\n').pop()?.slice(0, 300) ?? ''
@@ -158,6 +179,155 @@ async function workspaceCheck(input: DoctorInput): Promise<DoctorCheck> {
   }
 }
 
+const gb = (bytes: number) => `${(bytes / GB).toFixed(1)} GB`
+
+/**
+ * Free space where docker keeps images and containers. A container's root filesystem is an
+ * overlay on the daemon's disk, so `df /` in one reports that disk, wherever the daemon runs (a
+ * Colima or Docker Desktop VM included); the path the daemon names is for the human.
+ */
+async function dockerDiskCheck(
+  input: DoctorInput,
+  ask: () => Promise<DockerDisk>,
+): Promise<DoctorCheck> {
+  const name = 'docker disk'
+  let disk: DockerDisk
+  let free: number
+  try {
+    disk = await ask()
+    const res = await input.sandbox.exec({
+      image: input.image,
+      cmd: ['df', '-Pk', '/'],
+      network: 'none',
+      limits: { timeout_s: 60 },
+    })
+    const measured = res.exitCode === 0 ? parseDf(res.stdout) : null
+    if (!measured) throw new Error(message(res.stderr) || `df: exit ${res.exitCode}`)
+    free = measured.free
+  } catch (e) {
+    return {
+      name,
+      status: 'warn',
+      detail: `free space where docker keeps images and containers not measured: ${message(e)}`,
+    }
+  }
+  const low = free < MIN_DOCKER_FREE_GB * GB
+  const reclaim = disk.reclaimable.filter((r) => r.bytes >= 0.1 * GB)
+  const older = disk.olderImages.reduce((n, i) => n + i.bytes, 0)
+  const parts = [
+    ...(disk.olderImages.length
+      ? [
+          `${disk.olderImages.length} image${disk.olderImages.length === 1 ? '' : 's'} of older tiller releases (${gb(older)})`,
+        ]
+      : []),
+    ...reclaim.map((r) => `${r.type.toLowerCase()} ${gb(r.bytes)}`),
+  ]
+  const detail = `${gb(free)} free in ${disk.root} (docker's images, containers and volumes)${
+    low
+      ? `: under ${MIN_DOCKER_FREE_GB} GB, agents fail when it runs out${parts.length ? `; reclaimable: ${parts.join(', ')}` : ''}`
+      : ''
+  }`
+  if (!low) return { name, status: 'ok', detail }
+  const fixes = [
+    ...(disk.olderImages.length
+      ? [`docker image rm ${disk.olderImages.map((i) => i.ref).join(' ')}`]
+      : []),
+    ...(reclaim.some((r) => r.type === 'Build Cache') ? ['docker builder prune'] : []),
+    ...(reclaim.some((r) => r.type === 'Containers') ? ['docker container prune'] : []),
+    ...(reclaim.some((r) => r.type === 'Images') ? ['docker image prune (dangling images)'] : []),
+  ]
+  return {
+    name,
+    status: 'warn',
+    detail,
+    fix: fixes.length
+      ? `free space: ${fixes.join('; ')}`
+      : `nothing of docker's to reclaim: give the docker host (its VM on Colima or Docker Desktop) a larger disk`,
+  }
+}
+
+/** `df -Pk` output: free and total bytes of the one filesystem asked for; null when unreadable */
+export function parseDf(out: string): { free: number; total: number } | null {
+  const line = out.trim().split('\n').at(-1)?.trim().split(/\s+/) ?? []
+  const total = Number(line[1])
+  const free = Number(line[3])
+  if (line.length < 6 || !Number.isFinite(total) || !Number.isFinite(free)) return null
+  return { free: free * 1024, total: total * 1024 }
+}
+
+const UNITS: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }
+
+/** a size as docker prints it (`2.3GB`, `512.4MB`, `0B`, `1.2kB (40%)`); NaN when it is none */
+export function parseDockerSize(text: string): number {
+  const m = /^\s*([\d.]+)\s*([kKMGT]?B)/.exec(text)
+  return m ? Number(m[1]) * (UNITS[(m[2] ?? '').toUpperCase()] ?? Number.NaN) : Number.NaN
+}
+
+/** `docker system df --format '{{json .}}'`: reclaimable bytes by kind, largest first */
+export function parseSystemDf(out: string): DockerDisk['reclaimable'] {
+  return out
+    .split('\n')
+    .filter((l) => l.trim().startsWith('{'))
+    .map((l) => JSON.parse(l) as { Type?: string; Reclaimable?: string })
+    .map((r) => ({ type: r.Type ?? '?', bytes: parseDockerSize(r.Reclaimable ?? '') }))
+    .filter((r) => Number.isFinite(r.bytes) && r.bytes > 0)
+    .sort((a, b) => b.bytes - a.bytes)
+}
+
+const release = (tag: string) => {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tag)
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+}
+const before = (a: number[], b: number[]) => {
+  for (let i = 0; i < 3; i++) {
+    const [x, y] = [a[i] ?? 0, b[i] ?? 0]
+    if (x !== y) return x < y
+  }
+  return false
+}
+
+/**
+ * `docker image ls --format '{{json .}}'`: the codetiller images of releases older than the one
+ * before `version`. The current release and the one before it (a rollback needs no pull) stay,
+ * as do newer ones and tags that are not a release; deploy/install.sh removes the same ones.
+ */
+export function olderImages(
+  out: string,
+  version: string | undefined,
+  repos: readonly string[] = RELEASE_REPOS,
+): DockerDisk['olderImages'] {
+  const current = version ? release(version) : null
+  if (!current) return []
+  const images = out
+    .split('\n')
+    .filter((l) => l.trim().startsWith('{'))
+    .map((l) => JSON.parse(l) as { Repository?: string; Tag?: string; Size?: string })
+    .flatMap((i) => {
+      const v = release(i.Tag ?? '')
+      return v && repos.includes(i.Repository ?? '')
+        ? [
+            {
+              repo: i.Repository as string,
+              tag: i.Tag as string,
+              v,
+              bytes: parseDockerSize(i.Size ?? ''),
+            },
+          ]
+        : []
+    })
+  return repos.flatMap((repo) => {
+    const mine = images.filter((i) => i.repo === repo && before(i.v, current))
+    const kept = mine.reduce<(typeof mine)[number] | undefined>(
+      (best, i) => (!best || before(best.v, i.v) ? i : best),
+      undefined,
+    )
+    return mine
+      .filter((i) => i !== kept)
+      .sort((a, b) => (before(a.v, b.v) ? -1 : 1))
+      .map((i) => ({ ref: `${repo}:${i.tag}`, bytes: Number.isFinite(i.bytes) ? i.bytes : 0 }))
+  })
+}
+
 export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = []
   const add = (c: DoctorCheck) => checks.push(c)
@@ -203,6 +373,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
           },
     )
   if (daemon.ok && (image || !input.imageFix)) add(await workspaceCheck(input))
+  if (daemon.ok && image && input.dockerDisk) add(await dockerDiskCheck(input, input.dockerDisk))
 
   add({ name: 'database', status: 'ok', detail: `schema version ${input.schema}` })
 

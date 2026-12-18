@@ -16,6 +16,8 @@ import {
   loadConfig,
   missingCommands,
   modelAccess,
+  olderImages,
+  parseSystemDf,
   renderDoctor,
   type Sandbox,
   Store,
@@ -157,6 +159,19 @@ export function register(program: Command) {
       fix: 'start docker; in a container, mount /var/run/docker.sock and add the group that owns it',
     },
     imageFix: 'tiller setup',
+    // asked of the daemon: its disk may be a VM's (Colima, Docker Desktop), never this one
+    dockerDisk: async () => {
+      const [root, df, images] = await Promise.all([
+        docker(['info', '--format', '{{.DockerRootDir}}']),
+        docker(['system', 'df', '--format', '{{json .}}']),
+        docker(['image', 'ls', '--format', '{{json .}}']),
+      ])
+      return {
+        root: root.trim() || 'docker root dir',
+        reclaimable: parseSystemDf(df),
+        olderImages: olderImages(images, process.env.TILLER_VERSION),
+      }
+    },
     sharedFix: `mount the directory into tiller's container at the path it has on the docker host (${resolve('.')}:${resolve('.')})`,
   })
 
@@ -243,7 +258,7 @@ export function register(program: Command) {
   program
     .command('doctor')
     .description(
-      'check this installation: docker, the sandbox image, workspaces shared with the docker daemon, credentials, repositories; exit 1 when a check fails',
+      'check this installation: docker, the sandbox image, workspaces shared with the docker daemon, free disk (working dir and docker'\''s), credentials, repositories; exit 1 when a check fails',
     )
     .action(async () => {
       const checks = await checkInstallation()

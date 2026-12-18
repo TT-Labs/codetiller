@@ -42,7 +42,7 @@ Options of `tiller ui`:
 
 | Command | What it does |
 | --- | --- |
-| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, credentials, repositories (and their Dependabot alerts, where `security.sources` has `dependabot`). Warns about a `factory.repos` entry for a repository the factory does not know. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
+| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, free space in the working directory and on Docker's disk, credentials, repositories (and their Dependabot alerts, where `security.sources` has `dependabot`). Warns about a `factory.repos` entry for a repository the factory does not know. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
 | `tiller setup` | Docker hosts: gets the sandbox image when it is missing, then runs `doctor`. A release pulls the published image, a clone builds it. `--rebuild` builds it from `images/base` even when there is one. |
 | `tiller audit` | Probes the trust boundary inside the containers the factory starts, without a model call. Exit 1 on a failed probe. See [Operations](operations.md#audit). |
 | `tiller gateway stop` | Docker hosts: removes the model gateway and registry proxy containers. The next run starts fresh ones. |

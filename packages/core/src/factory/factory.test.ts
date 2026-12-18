@@ -769,7 +769,12 @@ function fixtureRoot() {
 }
 
 /** A factory whose "agent" answers the preflight with `answer` (a Claude Code result event). */
-async function preflightFactory(answer: string, limits: Partial<PreflightLimits> = {}) {
+async function preflightFactory(
+  answer: string,
+  limits: Partial<PreflightLimits> = {},
+  /** agent containers exit 1 with this on stderr, as one does on a full disk */
+  agentStderr?: string,
+) {
   const root = fixtureRoot()
   const requests: ExecRequest[] = []
   const prompts: string[] = []
@@ -779,6 +784,8 @@ async function preflightFactory(answer: string, limits: Partial<PreflightLimits>
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
       // only agent containers carry a prompt; installs and test runs do not
       if (promptFile) prompts.push(readFileSync(promptFile, 'utf8'))
+      if (promptFile && agentStderr !== undefined)
+        return { exitCode: 1, timedOut: false, stdout: '', stderr: agentStderr, duration_s: 2 }
       const result = {
         type: 'result',
         subtype: 'success',
@@ -935,6 +942,56 @@ it('a preflight that cannot answer keeps the gate closed; enqueueing again runs 
       item.id,
     ),
   ).toBe(false)
+})
+
+const ENOSPC = [
+  '\x1b[33mwarn\x1b[0m: something earlier',
+  ...Array.from({ length: 10 }, (_, i) => `noise ${i}`),
+  "Error: ENOSPC: no space left on device, mkdtemp '/tmp/claude-XXXXXX'",
+  '',
+].join('\n')
+
+it('an agent that fails on the sandbox shows the end of its stderr on the timeline', async () => {
+  const pre = await preflightFactory('unused', {}, ENOSPC)
+  pre.items.transition(pre.item.id, ['IMPORTED'], 'QUEUED')
+  await pre.factory.execute(pre.item.id)
+  expect(pre.items.preflight(pre.item.id)?.verdict).toBe('error')
+  const text = pre.items.events(pre.item.id).at(-1)?.text ?? ''
+  expect(text).toBe(
+    [
+      'Preflight failed: agent error; agent.stderr.log ends with:',
+      'noise 5',
+      'noise 6',
+      'noise 7',
+      'noise 8',
+      'noise 9',
+      "Error: ENOSPC: no space left on device, mkdtemp '/tmp/claude-XXXXXX'",
+      '',
+      'Next: enqueue again to run without it, or cancel.',
+    ].join('\n'),
+  )
+
+  const run = await preflightFactory('unused', {}, ENOSPC)
+  // a write run: dependencies first (a.txt as the lockfile), then the implement prompt
+  const profile = join(run.root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
+  writeFileSync(join(run.root, 'prompts', 'factory', 'implement.md'), readFileSync(implement))
+  await run.factory.enqueue(run.item.id, undefined, { skipPreflight: true })
+  await run.factory.execute(run.item.id)
+  expect(run.items.get(run.item.id)?.state).toBe('FAILED')
+  const state = run.items.events(run.item.id).findLast((e) => e.kind === 'state')?.text ?? ''
+  expect(state.split('\n')[0]).toBe('agent error; enqueue again to retry')
+  expect(state).toMatch(/agent.stderr.log ends with:\n(.|\n)*ENOSPC: no space left on device/)
+  expect(state).not.toContain('\x1b')
+
+  // nothing on stderr: the exit alone, as before
+  const quiet = await preflightFactory('unused', {}, '')
+  quiet.items.transition(quiet.item.id, ['IMPORTED'], 'QUEUED')
+  await quiet.factory.execute(quiet.item.id)
+  expect(quiet.items.events(quiet.item.id).at(-1)?.text).toMatch(
+    /^Preflight failed: agent error\n\nNext:/,
+  )
 })
 
 it('a Dependabot task starts from the current default branch; a manual one from where it was made', async () => {

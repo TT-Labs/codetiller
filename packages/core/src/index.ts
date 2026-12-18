@@ -99,6 +99,8 @@ export {
   doctor,
   doctorOk,
   freeBytesOf,
+  olderImages,
+  parseSystemDf,
   renderDoctor,
 } from './ops/doctor.js'
 export { RepoProfileSchema } from './profile/profile.js'

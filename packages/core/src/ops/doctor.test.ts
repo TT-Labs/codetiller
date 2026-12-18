@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
-import { type DoctorInput, doctor, doctorOk, renderDoctor } from './doctor.js'
+import {
+  type DoctorInput,
+  doctor,
+  doctorOk,
+  olderImages,
+  parseDockerSize,
+  parseSystemDf,
+  renderDoctor,
+} from './doctor.js'
 
 const done = (stdout: string): ExecResult => ({
   exitCode: 0,
@@ -14,9 +22,14 @@ const done = (stdout: string): ExecResult => ({
 })
 
 /** A docker host: `sees` = does the daemon have the factory's directory at the same path. */
-const host = (opts: { sees?: boolean; writes?: boolean } = {}): Sandbox => ({
+const host = (opts: { sees?: boolean; writes?: boolean; freeKb?: number } = {}): Sandbox => ({
   imageId: async () => 'sha256:0123456789abcdef',
   exec: async (req: ExecRequest) => {
+    // the docker disk check: `df -Pk /` in a container, 20 GB free of 40
+    if (req.cmd[0] === 'df')
+      return done(
+        `Filesystem 1024-blocks Used Available Capacity Mounted on\noverlay 41943040 20971520 ${(opts.freeKb ?? 20 * 1024 ** 2).toString()} 50% /\n`,
+      )
     const dir = req.mounts?.[0]?.host as string
     const nonce = req.cmd.at(-1) as string
     if (opts.sees === false) return done('seen=\nwritten=yes\n')
@@ -213,4 +226,102 @@ it('checks that the alerts of a repository with dependabot in its sources are re
   const blind = checks.find((c) => c.name === 'dependabot o/blind')
   expect(blind?.detail).toContain('(the app has no Dependabot alerts: read)')
   expect(blind?.fix).toMatch(/give the app Dependabot alerts: read/)
+})
+
+/** what a Colima daemon answered after upgrades from 0.1.2 to 0.1.17 */
+const SYSTEM_DF = [
+  '{"Active":"2","Reclaimable":"31.85GB (89%)","Size":"35.6GB","TotalCount":"34","Type":"Images"}',
+  '{"Active":"1","Reclaimable":"0B (0%)","Size":"12.3kB","TotalCount":"3","Type":"Containers"}',
+  '{"Active":"2","Reclaimable":"1.2GB (30%)","Size":"4GB","TotalCount":"6","Type":"Local Volumes"}',
+  '{"Active":"0","Reclaimable":"512.4MB","Size":"512.4MB","TotalCount":"9","Type":"Build Cache"}',
+].join('\n')
+const image = (tag: string, repo = 'ghcr.io/tt-labs/codetiller-base', size = '2.3GB') =>
+  JSON.stringify({ Repository: repo, Tag: tag, Size: size, ID: 'x' })
+const IMAGES = [
+  ...['0.1.2', '0.1.9', '0.1.16', '0.1.17', 'latest'].map((t) => image(t)),
+  ...['0.1.15', '0.1.16', '0.1.17'].map((t) =>
+    image(t, 'ghcr.io/tt-labs/codetiller-factory', '712MB'),
+  ),
+  image('3.12', 'python', '1GB'),
+].join('\n')
+
+it('reads what the docker daemon says about its disk', () => {
+  expect(parseDockerSize('31.85GB (89%)')).toBe(31.85e9)
+  expect(parseDockerSize('12.3kB')).toBe(12300)
+  expect(parseDockerSize('0B')).toBe(0)
+  expect(parseDockerSize('N/A')).toBeNaN()
+  expect(parseSystemDf(SYSTEM_DF)).toEqual([
+    { type: 'Images', bytes: 31.85e9 },
+    { type: 'Local Volumes', bytes: 1.2e9 },
+    { type: 'Build Cache', bytes: 512.4e6 },
+  ])
+  // the release and the one before it stay; tags that are no release, other images too
+  expect(olderImages(IMAGES, '0.1.17')).toEqual([
+    { ref: 'ghcr.io/tt-labs/codetiller-base:0.1.2', bytes: 2.3e9 },
+    { ref: 'ghcr.io/tt-labs/codetiller-base:0.1.9', bytes: 2.3e9 },
+    { ref: 'ghcr.io/tt-labs/codetiller-factory:0.1.15', bytes: 712e6 },
+  ])
+  // after a rollback to 0.1.16 the newer release stays
+  expect(olderImages(IMAGES, '0.1.16').map((i) => i.ref)).toEqual([
+    'ghcr.io/tt-labs/codetiller-base:0.1.2',
+  ])
+  // a checkout (no release version) has none
+  expect(olderImages(IMAGES, undefined)).toEqual([])
+})
+
+it("checks the free space of docker's disk, not of the working dir, and says what to reclaim", async () => {
+  const daemon = async () => ({
+    root: '/var/lib/docker',
+    reclaimable: parseSystemDf(SYSTEM_DF),
+    olderImages: olderImages(IMAGES, '0.1.17'),
+  })
+  const fine = await doctor(await input({ dockerDisk: daemon }))
+  expect(fine.find((c) => c.name === 'docker disk')).toEqual({
+    name: 'docker disk',
+    status: 'ok',
+    detail: "20.0 GB free in /var/lib/docker (docker's images, containers and volumes)",
+  })
+
+  // the working dir has room, docker's disk does not
+  const full = await doctor(
+    await input({ dockerDisk: daemon, sandbox: host({ freeKb: 1.5 * 1024 ** 2 }) }),
+  )
+  expect(by(full)).toMatchObject({ disk: 'ok', 'docker disk': 'warn' })
+  const c = full.find((x) => x.name === 'docker disk')
+  expect(c?.detail).toBe(
+    "1.5 GB free in /var/lib/docker (docker's images, containers and volumes): under 15 GB, agents fail when it runs out; reclaimable: 3 images of older tiller releases (4.9 GB), images 29.7 GB, local volumes 1.1 GB, build cache 0.5 GB",
+  )
+  expect(c?.fix).toBe(
+    'free space: docker image rm ghcr.io/tt-labs/codetiller-base:0.1.2 ghcr.io/tt-labs/codetiller-base:0.1.9 ghcr.io/tt-labs/codetiller-factory:0.1.15; docker builder prune; docker image prune (dangling images)',
+  )
+  // a warning: tasks can still run
+  expect(doctorOk(full)).toBe(true)
+
+  // nothing to reclaim: a bigger disk
+  const bare = await doctor(
+    await input({
+      dockerDisk: async () => ({ root: '/var/lib/docker', reclaimable: [], olderImages: [] }),
+      sandbox: host({ freeKb: 1024 ** 2 }),
+    }),
+  )
+  expect(bare.find((x) => x.name === 'docker disk')?.fix).toMatch(/a larger disk/)
+
+  // a daemon that does not say: a warning, not a failure
+  const mute = await doctor(
+    await input({
+      dockerDisk: async () => {
+        throw new Error('permission denied while trying to connect')
+      },
+    }),
+  )
+  expect(mute.find((x) => x.name === 'docker disk')).toMatchObject({
+    status: 'warn',
+    detail: expect.stringContaining('not measured: permission denied'),
+  })
+
+  // no daemon, no image: not asked
+  const noImage = await doctor(
+    await input({ dockerDisk: daemon, sandbox: { ...host(), imageId: async () => null } }),
+  )
+  expect(by(noImage)['docker disk']).toBeUndefined()
 })

@@ -21,6 +21,7 @@ tiller doctor
 | `workspaces` | A real sandbox is started on a scratch directory: it sees the file the factory wrote, can write its own, and the factory can read and remove what it wrote. |
 | `database` | The schema version the database is at. |
 | `disk` | Free space in the working directory. A warning under 10 GB. |
+| `docker disk` | On a Docker host: free space where the daemon keeps images, containers and volumes (`docker info` → `DockerRootDir`, usually `/var/lib/docker`). That is often another filesystem than the working directory, and on Colima or Docker Desktop it is the disk of their VM, which the factory cannot see. It is measured through the daemon: `df` in a short-lived sandbox container, whose root filesystem lies on that disk. A warning under 15 GB, with what can be reclaimed (`docker system df`, images of older tiller releases) and the commands that do it. See [Disk](#disk). |
 | `concurrency` | How many tasks run at once: [`factory.max_concurrent`](configuration.md#factorymax_concurrent). |
 | `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
 | `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. A warning without either: no private repositories, no pushes, no pull requests, no issue intake. A failure when the app's key cannot be read. |
@@ -86,6 +87,24 @@ kubectl -n tiller logs deploy/tiller | grep 'tiller ui'                  # Kuber
 To revoke the token, delete `.cache/ui-token` and restart the factory. A new one is generated and every old link stops working.
 
 The server answers only to the hosts it knows: `127.0.0.1:<port>`, `localhost:<port>`, and the address given with `--url`. A request for any other host is refused.
+
+## Disk
+
+An installation uses two disks, and `doctor` checks both:
+
+- The working directory (`disk`): repositories, task workspaces and transcripts.
+- Docker's disk (`docker disk`): the factory and sandbox images (about 3 GB per release), the dependency volumes of each repository, and what every sandbox writes outside its workspace, `/tmp` included.
+
+When Docker's disk is full, an agent stops with `No space left on device` and its run fails. The task's timeline shows the last lines the agent wrote to its error output, which is where that message appears. The whole output is in `agent.stderr.log` in the run's artifacts. A run that fails with `agent error` and nothing after it wrote no error output.
+
+To free space on Docker's disk:
+
+- Remove the images of older releases. `install.sh` does this on every upgrade, but it keeps the release before the current one ([Upgrade](install-docker.md#upgrade)). `doctor` names the image references to remove.
+- `docker builder prune` removes the build cache, for example from building `images/base`.
+- `docker image prune` removes dangling images. Do not run `docker image prune -a` while no task is running: no container uses the sandbox image then, so it would be removed and `tiller setup` would have to pull it again.
+- Dependency volumes (`docker volume ls`) are caches keyed by lockfile. A volume of an old lockfile is not used again and can be removed. A removed volume that is still needed is installed again on the next run.
+
+If there is nothing left to reclaim, give Docker a larger disk, for example `colima start --disk <GB>` or Docker Desktop → Settings → Resources.
 
 ## Upgrades and the database
 
