@@ -302,7 +302,7 @@ function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
   return { store, items, factory, live, asked, opened, stated, numbers, ran }
 }
 
-it('dependabot intake: one task per package and manifest, each alert once, never queued', async () => {
+it('dependabot intake: one task per package, each alert once, never queued', async () => {
   const alert = alertOf
   const { items, factory, live, asked, opened, stated, numbers, ran } = alertIntake([
     alert(1, 'lodash'),
@@ -324,21 +324,21 @@ it('dependabot intake: one task per package and manifest, each alert once, never
   expect(first.created.map((i) => [i.id, i.title, i.state, i.source, i.external_url])).toEqual([
     [
       'T-1',
-      'Update vulnerable lodash (npm) in `package.json`',
+      'Update vulnerable lodash (npm)',
       'IMPORTED',
       'dependabot',
       'https://github.com/o/r/security/dependabot/1',
     ],
     [
       'T-2',
-      'Update vulnerable minimist (npm) in `package.json`',
+      'Update vulnerable minimist (npm)',
       'IMPORTED',
       'dependabot',
       'https://github.com/o/r/security/dependabot/2',
     ],
     [
       'T-3',
-      'Update vulnerable qs (npm) in `package.json`',
+      'Update vulnerable qs (npm)',
       'IMPORTED',
       'dependabot',
       'https://github.com/o/r/security/dependabot/5',
@@ -395,10 +395,100 @@ it('dependabot intake: one task per package and manifest, each alert once, never
   expect(numbers('T-4')).toEqual([7])
 })
 
+it('dependabot intake: alerts for the manifest and the lockfile of a package make one task (tiller-sandbox)', async () => {
+  const at = (number: number, pkg: string, manifest: string) => ({
+    ...alertOf(number, pkg),
+    manifest,
+  })
+  const { items, factory, live, numbers } = alertIntake([
+    at(17, 'lodash', 'apps/web/package.json'),
+    at(18, 'lodash', 'pnpm-lock.yaml'),
+    at(19, 'minimist', 'apps/web/package.json'),
+    at(20, 'minimist', 'pnpm-lock.yaml'),
+  ])
+  const first = await factory.importIssues()
+  expect(first.created.map((i) => [i.id, i.title])).toEqual([
+    ['T-1', 'Update vulnerable lodash (npm)'],
+    ['T-2', 'Update vulnerable minimist (npm)'],
+  ])
+  expect([numbers('T-1'), numbers('T-2')]).toEqual([
+    [17, 18],
+    [19, 20],
+  ])
+  for (const id of ['T-1', 'T-2'])
+    expect(items.get(id)?.body).toContain(
+      'as required by `apps/web/package.json` and `pnpm-lock.yaml`.',
+    )
+
+  // a new advisory for lodash, raised for both files, joins T-1
+  live.open = [
+    ...live.open,
+    at(21, 'lodash', 'apps/web/package.json'),
+    at(22, 'lodash', 'pnpm-lock.yaml'),
+  ]
+  expect((await factory.importIssues()).created).toEqual([])
+  expect(numbers('T-1')).toEqual([17, 18, 21, 22])
+  expect(items.get('T-1')?.body).toContain(
+    '- Alert 22: GHSA-aaaa-bbbb-cccc, severity high, in `pnpm-lock.yaml`;',
+  )
+
+  // lodash fixed in both files: T-1 is cancelled, T-2 stays
+  live.open = live.open.filter((a) => a.package !== 'lodash')
+  live.states = { 17: 'fixed', 18: 'fixed', 21: 'fixed', 22: 'fixed' }
+  expect((await factory.importIssues()).closed).toEqual(['T-1'])
+  expect(items.get('T-2')?.state).toBe('IMPORTED')
+})
+
+it('dependabot intake: tasks imported per manifest before keep working', async () => {
+  const at = (number: number, manifest: string) => ({ ...alertOf(number, 'lodash'), manifest })
+  const { items, factory, live, numbers } = alertIntake([])
+  // as the earlier intake left them: one task for the manifest, one for the lockfile
+  const old = (manifest: string, n: number) => {
+    const item = items.create({
+      title: `Update vulnerable lodash (npm) in \`${manifest}\``,
+      body: 'old text',
+      repo: 'o/r',
+      dataset: 'p',
+      config: 'c',
+      base_commit: 'abc',
+      source: 'dependabot',
+      external_url: null,
+    })
+    items.alerts.add(item.id, 'o/r', 'dependabot', [at(n, manifest)])
+    return item.id
+  }
+  expect([old('package.json', 1), old('pnpm-lock.yaml', 2)]).toEqual(['T-1', 'T-2'])
+
+  // their alerts are known: nothing new
+  live.open = [at(1, 'package.json'), at(2, 'pnpm-lock.yaml')]
+  expect((await factory.importIssues()).created).toEqual([])
+  expect(items.list()).toHaveLength(2)
+
+  // a new alert of the package joins an open task of it, whichever file it names
+  live.open = [...live.open, at(3, 'pnpm-lock.yaml')]
+  expect((await factory.importIssues()).created).toEqual([])
+  expect(numbers('T-1')).toEqual([1, 3])
+  expect(items.get('T-1')?.body).toContain('as required by `package.json` and `pnpm-lock.yaml`.')
+
+  // fixed: each is cancelled on its own alerts
+  live.open = [at(2, 'pnpm-lock.yaml')]
+  live.states = { 1: 'fixed', 3: 'fixed' }
+  expect((await factory.importIssues()).closed).toEqual(['T-1'])
+  expect(items.get('T-2')?.state).toBe('IMPORTED')
+
+  // cancelled: its alert, still open, comes in again as a task of the new kind
+  factory.cancel('T-2')
+  const again = await factory.importIssues()
+  expect(again.created.map((i) => [i.id, i.title])).toEqual([
+    ['T-3', 'Update vulnerable lodash (npm)'],
+  ])
+  expect(numbers('T-3')).toEqual([2])
+})
+
 it('dependabot intake: an alert that just joined a task keeps it from being cancelled', async () => {
   const { items, factory, live, numbers } = alertIntake([alertOf(1, 'lodash')])
   await factory.importIssues()
-  // in one pass: alert 1 is fixed and alert 4 of the same package and manifest comes in
+  // in one pass: alert 1 is fixed and alert 4 of the same package comes in
   live.open = [alertOf(4, 'lodash')]
   live.states = { 1: 'fixed' }
   expect((await factory.importIssues()).closed).toEqual([])
@@ -413,8 +503,8 @@ it('dependabot intake: an open alert whose task was cancelled or failed comes in
   items.transition('T-2', ['IMPORTED'], 'FAILED')
   const again = await factory.importIssues()
   expect(again.created.map((i) => [i.id, i.title, i.state])).toEqual([
-    ['T-3', 'Update vulnerable lodash (npm) in `package.json`', 'IMPORTED'],
-    ['T-4', 'Update vulnerable qs (npm) in `package.json`', 'IMPORTED'],
+    ['T-3', 'Update vulnerable lodash (npm)', 'IMPORTED'],
+    ['T-4', 'Update vulnerable qs (npm)', 'IMPORTED'],
   ])
   expect([numbers('T-3'), numbers('T-4')]).toEqual([[1], [2]])
   // and once only

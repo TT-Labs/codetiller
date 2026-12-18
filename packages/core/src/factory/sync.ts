@@ -5,7 +5,7 @@ import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
 import type { FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
-import { type AlertGroup, alertTask, groupAlerts, groupKey } from './dependabot.js'
+import { alertTask, groupAlerts, groupKey } from './dependabot.js'
 import type { CreateWorkItem, FactoryDeps, Intake, PrSync } from './deps.js'
 import { feedbackMessage } from './feedback.js'
 import type { CiStatus, PrComment } from './forge.js'
@@ -20,7 +20,7 @@ import { acceptChecks, acceptRemoved } from './verify.js'
 
 /** What intake may cancel on its own: a task nobody has run yet. */
 const NOT_STARTED: readonly WorkState[] = ['IMPORTED', 'QUEUED']
-/** A task in none of these is open: one at a time per package and manifest of a repository. */
+/** A task in none of these is open: one at a time per package of a repository. */
 const ENDED: readonly WorkState[] = ['COMPLETED', 'CANCELLED', 'FAILED']
 /** Ended and changed nothing: its alerts, still open, come in again as a new task. */
 const ENDED_WITHOUT_CHANGE: readonly WorkState[] = ['CANCELLED', 'FAILED']
@@ -100,13 +100,14 @@ export class Sync {
   }
 
   /**
-   * The open Dependabot alerts of one repository; one open task per package and manifest at a
-   * time, so no two pull requests edit the same lockfile.
+   * The open Dependabot alerts of one repository; one open task per package (and ecosystem) at a
+   * time, whichever manifests and lockfiles its alerts name, so no two pull requests edit the
+   * same lockfile. A task from when alerts were grouped by manifest too is matched the same way.
    * - An alert in no task, or only in tasks that were cancelled or failed, is new.
-   * - New alerts join the open task of their package and manifest while it is only imported (its
+   * - New alerts join the open task of their package while it is only imported (its
    *   text is made again). While that task is queued, running or in review they wait: they come
    *   in once it has ended, as a task of their own if they are still open then.
-   * - Otherwise the new alerts of a package and manifest become one task.
+   * - Otherwise the new alerts of a package become one task.
    * - A task that has not run yet and whose alerts are all fixed or dismissed is cancelled.
    */
   private async importAlerts(p: Pick<Project, 'repo' | 'profile' | 'config'>, out: Intake) {
@@ -139,12 +140,10 @@ export class Sync {
         // still only imported: nobody has queued it with the text it has now
         const id = open.item_id
         const had = new Set(this.items.alerts.forItem(id).map((r) => r.number))
-        const all: AlertGroup = {
-          ...g,
-          alerts: alerts.filter(
-            (a) => groupKey(a) === key && (had.has(a.number) || g.alerts.includes(a)),
-          ),
-        }
+        // the task's alerts and the new ones, with every manifest and lockfile they name
+        const [all = g] = groupAlerts(
+          alerts.filter((a) => groupKey(a) === key && (had.has(a.number) || g.alerts.includes(a))),
+        )
         this.items.store.db.transaction(() => {
           this.items.alerts.add(id, p.repo, source, g.alerts)
           this.items.setBody(id, alertTask(all).body)
