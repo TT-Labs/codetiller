@@ -1,10 +1,11 @@
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
 import { ensureDeps } from './deps.js'
-import type { ExecRequest, Sandbox } from './sandbox.js'
+import { DockerSandbox, type ExecRequest, type Sandbox } from './sandbox.js'
 
 const profile = RepoProfileSchema.parse({
   image: 'i',
@@ -118,7 +119,7 @@ it('dependencies can live anywhere: a venv, a module cache, and a second languag
   // nothing JS here: no scratch dirs, and no pnpm setting
   expect(nm.scratch).toEqual([])
   const installs = requests.filter((r) => r.network === 'tiller-install')
-  expect(installs.map((r) => r.cmd.at(-1))).toEqual([
+  expect(installs.map((r) => r.cmd.at(-1)?.replace(/^.* && \(/, '('))).toEqual([
     '(go mod download) && touch /home/node/go/pkg/mod/.tiller-ready-v2',
     '(cd api && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt) && touch /workspace/api/.venv/.tiller-ready-v2',
   ])
@@ -128,14 +129,15 @@ it('dependencies can live anywhere: a venv, a module cache, and a second languag
     container: '/home/node/.cache/pip',
   })
   // the cache volume is given to the node user like the dependency volumes
-  const chown = requests.find((r) => r.cmd[0] === 'chown' && r.cmd.includes('/workspace/api/.venv'))
-  expect(chown?.cmd).toEqual([
-    'chown',
-    '1000:1000',
-    '/workspace/api/.venv',
-    '/workspace/api/.tools',
-    '/home/node/.cache/pip',
+  const chown = requests.find(
+    (r) => r.cmd[0] === 'chown' && r.volumes?.some((v) => v.name === nm.volumes[1]?.name),
+  )
+  expect(chown?.volumes?.map((v) => v.name)).toEqual([
+    nm.volumes[1]?.name,
+    nm.volumes[2]?.name,
+    'tiller-pip-cache-o-r',
   ])
+  expect(chown?.cmd).toEqual(['chown', '1000:1000', '/own/0', '/own/1', '/own/2'])
   // a profile that installs the same lockfile somewhere else gets volumes of its own
   const moved = RepoProfileSchema.parse({
     ...poly,
@@ -148,4 +150,89 @@ it('dependencies can live anywhere: a venv, a module cache, and a second languag
   const bare = mkdtempSync(join(tmpdir(), 'tiller-deps-'))
   writeFileSync(join(bare, 'go.sum'), 'other')
   expect((await ensureDeps(later.sandbox, poly, bare, 'o/r')).volumes).toHaveLength(1)
+})
+
+it('on docker every fresh volume is handed to uid 1000 by a root container with CHOWN alone', async () => {
+  const two = RepoProfileSchema.parse({
+    ...profile,
+    toolchains: [{ ...profile.toolchains[0], deps: ['node_modules', 'packages/a/node_modules'] }],
+  })
+  const { sandbox, requests } = recorder()
+  const nm = await ensureDeps(sandbox, two, workspace('lock-chown'), 'o/r')
+  const chown = requests.find((r) => r.cmd[0] === 'chown') as ExecRequest
+  expect(chown.user).toBe('0:0')
+  expect(chown.caps).toEqual(['CHOWN'])
+  const fresh = [
+    ...nm.volumes.map(({ name, container }) => ({ name, container })),
+    { name: 'tiller-pnpm-store-o-r', container: '/home/node/.pnpm-store' },
+  ]
+  // no workspace: root without DAC_OVERRIDE cannot traverse a 0700 export to the mount points
+  // below it. Each volume at a path of its own, outside /workspace, and chowned there.
+  expect(chown.mounts ?? []).toEqual([])
+  expect(chown.volumes?.map((v) => v.name)).toEqual(fresh.map((v) => v.name))
+  for (const v of chown.volumes ?? []) expect(v.container).not.toMatch(/^\/workspace(\/|$)/)
+  expect(new Set(chown.volumes?.map((v) => v.container)).size).toBe(fresh.length)
+  expect(chown.cmd).toEqual([
+    'chown',
+    '1000:1000',
+    ...(chown.volumes ?? []).map((v) => v.container),
+  ])
+  // and the install runs as the sandbox user, after a check that each one is writable
+  const install = requests.at(-1) as ExecRequest
+  expect(install.user).toBeUndefined()
+  expect(install.volumes).toEqual(fresh)
+  for (const v of fresh) expect(install.cmd.at(-1)).toContain(`test -w '${v.container}'`)
+  // docker's arguments for it: root, every capability dropped but CHOWN
+  const args = new DockerSandbox().buildArgs(chown, 'n').join(' ')
+  expect(args).toContain('--user 0:0')
+  expect(args).toContain('--cap-drop ALL --security-opt no-new-privileges --cap-add CHOWN')
+  expect(args).not.toContain(':/workspace')
+  for (const v of chown.volumes ?? []) expect(args).toContain(`-v ${v.name}:${v.container} `)
+})
+
+it('a failing chown stops before the install, naming the volumes', async () => {
+  const requests: ExecRequest[] = []
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      requests.push(req)
+      const failed = req.cmd[0] === 'test' || req.cmd[0] === 'chown'
+      const stderr = req.cmd[0] === 'chown' ? 'chown: Operation not permitted' : ''
+      return { exitCode: failed ? 1 : 0, timedOut: false, stdout: '', stderr, duration_s: 0 }
+    },
+  }
+  await expect(ensureDeps(sandbox, profile, workspace('lock-denied'), 'o/r')).rejects.toThrow(
+    /could not hand volume tiller-deps-o-r-[0-9a-f]{12} \(\/workspace\/node_modules\), volume tiller-pnpm-store-o-r \(\/home\/node\/.pnpm-store\) to uid 1000: chown exited 1: chown: Operation not permitted/,
+  )
+  expect(requests.map((r) => r.cmd[0])).toEqual(['test', 'chown'])
+})
+
+it('a volume still not writable at install time is reported by name, not as the install failing', async () => {
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      if (req.cmd[0] === 'test')
+        return { exitCode: 1, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
+      if (req.cmd[0] === 'chown')
+        return { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
+      // run the install's own check, with the first volume not writable
+      const script = (req.cmd.at(-1) as string).split(' && (')[0] as string
+      const res = spawnSync(
+        'sh',
+        // `test -w` fails for the first volume, whoever runs the tests
+        ['-c', script.replace('test -w', 'false')],
+        {
+          encoding: 'utf8',
+        },
+      )
+      return {
+        exitCode: res.status,
+        timedOut: false,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        duration_s: 0,
+      }
+    },
+  }
+  await expect(ensureDeps(sandbox, profile, workspace('lock-unwritable'), 'o/r')).rejects.toThrow(
+    /^deps: volume tiller-deps-o-r-[0-9a-f]{12} \(\/workspace\/node_modules\) is not writable by uid 1000/,
+  )
 })
