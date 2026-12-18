@@ -1,0 +1,570 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "codetiller architecture",
+    "output": "docs/architecture/architecture/architecture.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/TT-Labs/codetiller",
+      "provider": "github",
+      "revision": "a25a586eee4ddb3bede77dd9c3c46d0d5c52231e"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "operator",
+      "type": "external",
+      "label": "Operator",
+      "sublabel": "tiller CLI + browser",
+      "icon": "person",
+      "sources": [
+        {
+          "path": "docs/install-docker.md",
+          "line": 71,
+          "end_line": 86,
+          "label": "check, onboard, open"
+        }
+      ],
+      "pos": [
+        456,
+        40
+      ]
+    },
+    {
+      "id": "github",
+      "type": "external",
+      "label": "GitHub",
+      "sublabel": "issues · alerts · PRs · CI",
+      "explanation": "Issues with the repository's label and open Dependabot alerts become tasks (importing never queues a run). A /tiller comment from a maintainer on a task's PR queues a run; CI results are read back. A merged PR completes the task, a closed one cancels it.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 48,
+          "end_line": 72,
+          "label": "intake: label, Dependabot"
+        },
+        {
+          "path": "packages/core/src/factory/sync.ts",
+          "line": 198,
+          "end_line": 202,
+          "label": "/tiller PR comments"
+        }
+      ],
+      "pos": [
+        1000,
+        440
+      ]
+    },
+    {
+      "id": "cli",
+      "type": "frontend",
+      "label": "tiller CLI",
+      "sublabel": "task, repo, doctor, audit",
+      "sources": [
+        {
+          "path": "packages/cli/src/cli.ts",
+          "line": 14,
+          "end_line": 26
+        }
+      ],
+      "pos": [
+        280,
+        180
+      ]
+    },
+    {
+      "id": "server",
+      "type": "frontend",
+      "label": "Server",
+      "sublabel": "API /api + web UI",
+      "explanation": "Every API call needs the UI token, and only known Host values are answered. The same process serves the built web dashboard.",
+      "sources": [
+        {
+          "path": "packages/server/src/app.ts",
+          "line": 10,
+          "end_line": 17,
+          "label": "API, host + token"
+        },
+        {
+          "path": "packages/server/src/serve.ts",
+          "line": 23,
+          "end_line": 43,
+          "label": "web UI"
+        }
+      ],
+      "pos": [
+        623,
+        180
+      ]
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Store",
+      "sublabel": "tiller.db (SQLite)",
+      "sources": [
+        {
+          "path": "packages/core/src/store/db.ts",
+          "line": 1,
+          "end_line": 13
+        },
+        {
+          "path": "docs/install-docker.md",
+          "line": 101,
+          "end_line": 111,
+          "label": "working directory"
+        }
+      ],
+      "pos": [
+        462,
+        310
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "Worker",
+      "sublabel": "queue · max_concurrent",
+      "emphasis": true,
+      "explanation": "Starts only runs a human queued, up to factory.max_concurrent (default 2). Polls intake and PRs, launches every sandbox, verifies, and pushes.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/factory.ts",
+          "line": 560,
+          "end_line": 577,
+          "label": "kick: up to max"
+        },
+        {
+          "path": "packages/core/src/factory/deps.ts",
+          "line": 17,
+          "end_line": 28,
+          "label": "max_concurrent"
+        },
+        {
+          "path": "packages/core/src/factory/delivery.ts",
+          "line": 82,
+          "end_line": 96,
+          "label": "lockfiles, then verify"
+        }
+      ],
+      "pos": [
+        450,
+        440
+      ]
+    },
+    {
+      "id": "workspaces",
+      "type": "database",
+      "label": "Repo cache + workspaces",
+      "sublabel": ".cache: clones, task trees",
+      "explanation": "One clone cache per repository and a work tree per task. The task's git dir sits outside the work tree and is never mounted into a container; the factory commits from it.",
+      "sources": [
+        {
+          "path": "packages/core/src/workspace/git.ts",
+          "line": 81,
+          "end_line": 94,
+          "label": "clone cache"
+        },
+        {
+          "path": "packages/core/src/factory/paths.ts",
+          "line": 42,
+          "end_line": 56,
+          "label": "task workspace"
+        },
+        {
+          "path": "packages/core/src/factory/repo.ts",
+          "line": 30,
+          "end_line": 48,
+          "label": "git dir never mounted"
+        }
+      ],
+      "pos": [
+        85,
+        440
+      ]
+    },
+    {
+      "id": "artifacts",
+      "type": "database",
+      "label": "Artifacts",
+      "sublabel": "transcripts · diffs · manifests",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/launcher.ts",
+          "line": 45,
+          "end_line": 91,
+          "label": "prompt, manifest per run"
+        },
+        {
+          "path": "docs/install-docker.md",
+          "line": 109,
+          "end_line": 109
+        }
+      ],
+      "pos": [
+        90,
+        310
+      ]
+    },
+    {
+      "id": "ghcred",
+      "type": "security",
+      "label": "GitHub credential",
+      "sublabel": "App key → token per repo",
+      "explanation": "A GitHub App (TILLER_GITHUB_APP_ID + key file) mints a short-lived installation token per repository; without an app a personal TILLER_GITHUB_TOKEN is used. Only the factory holds it.",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/github-auth.ts",
+          "line": 4,
+          "end_line": 51
+        },
+        {
+          "path": "packages/cli/src/env.ts",
+          "line": 291,
+          "end_line": 308,
+          "label": "App, else token"
+        }
+      ],
+      "pos": [
+        760,
+        310
+      ]
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "Agent container",
+      "sublabel": "Claude Code · no credentials",
+      "emphasis": true,
+      "explanation": "Workspace mounted read-write for a run, read-only for preflight and the second reader (review). Its only network is the gateway's internal network; its API key is a run token worth nothing elsewhere.",
+      "sources": [
+        {
+          "path": "packages/core/src/agents/claude-code.ts",
+          "line": 79,
+          "end_line": 96,
+          "label": "mounts, network"
+        },
+        {
+          "path": "packages/core/src/factory/launcher.ts",
+          "line": 65,
+          "end_line": 65,
+          "label": "ro unless kind=run"
+        },
+        {
+          "path": "packages/core/src/sandbox/sandbox.ts",
+          "line": 122,
+          "end_line": 143,
+          "label": "non-root, no caps"
+        }
+      ],
+      "pos": [
+        100,
+        600
+      ]
+    },
+    {
+      "id": "install",
+      "type": "backend",
+      "label": "Install container",
+      "sublabel": "deps install · lockfile step",
+      "explanation": "Two jobs, both on the install network (registry proxy only, no credentials). Dependency install: the profile's frozen install into volumes keyed by the lockfile, later mounted read-only into agent and verification containers. Lockfile step: when a change touched a manifest, the repo's package manager runs lockfile-only on an export of the change; the factory takes back only the lockfiles and commits them before verification.",
+      "sources": [
+        {
+          "path": "packages/core/src/sandbox/deps.ts",
+          "line": 134,
+          "end_line": 185,
+          "label": "dependency install"
+        },
+        {
+          "path": "packages/core/src/factory/lockfile.ts",
+          "line": 11,
+          "end_line": 20,
+          "label": "lockfile step"
+        },
+        {
+          "path": "packages/core/src/factory/lockfile.ts",
+          "line": 307,
+          "end_line": 319,
+          "label": "registry proxy only"
+        }
+      ],
+      "pos": [
+        760,
+        600
+      ]
+    },
+    {
+      "id": "verify",
+      "type": "backend",
+      "label": "Verification container",
+      "sublabel": "clean export · no network",
+      "sources": [
+        {
+          "path": "packages/core/src/factory/verify.ts",
+          "line": 94,
+          "end_line": 103,
+          "label": "clean export"
+        },
+        {
+          "path": "packages/core/src/verify/tests.ts",
+          "line": 64,
+          "end_line": 90,
+          "label": "network none"
+        }
+      ],
+      "pos": [
+        420,
+        600
+      ]
+    },
+    {
+      "id": "gateway",
+      "type": "security",
+      "label": "Model gateway",
+      "sublabel": "model key · budget",
+      "explanation": "Forwards messages, count_tokens and models only, adds the API key, allows the run's one model and refuses calls once budget_usd is spent. Runs are opened and closed by the factory only.",
+      "sources": [
+        {
+          "path": "images/gateway/gateway.mjs",
+          "line": 1,
+          "end_line": 23
+        },
+        {
+          "path": "packages/core/src/sandbox/gateway.ts",
+          "line": 190,
+          "end_line": 195,
+          "label": "docker: 2 networks"
+        },
+        {
+          "path": "packages/cli/src/env.ts",
+          "line": 124,
+          "end_line": 146,
+          "label": "k8s: gateway holds key"
+        }
+      ],
+      "pos": [
+        121,
+        760
+      ]
+    },
+    {
+      "id": "registry",
+      "type": "security",
+      "label": "Registry proxy",
+      "sublabel": "GET/HEAD · no creds",
+      "sources": [
+        {
+          "path": "images/gateway/registry.mjs",
+          "line": 1,
+          "end_line": 5
+        },
+        {
+          "path": "packages/core/src/sandbox/registry.ts",
+          "line": 55,
+          "end_line": 84,
+          "label": "npm, Go, PyPI env"
+        }
+      ],
+      "pos": [
+        771,
+        760
+      ]
+    },
+    {
+      "id": "anthropic",
+      "type": "cloud",
+      "label": "Anthropic API",
+      "sublabel": "model calls",
+      "sources": [
+        {
+          "path": "docs/trust-boundary.md",
+          "line": 23,
+          "end_line": 33
+        }
+      ],
+      "pos": [
+        121,
+        900
+      ]
+    },
+    {
+      "id": "pkgregs",
+      "type": "cloud",
+      "label": "Package registries",
+      "sublabel": "npm · Go proxy · PyPI",
+      "sources": [
+        {
+          "path": "docs/trust-boundary.md",
+          "line": 45,
+          "end_line": 59
+        }
+      ],
+      "pos": [
+        756,
+        900
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "Factory container · trusted · holds GitHub credential",
+      "wraps": [
+        "cli",
+        "server",
+        "store",
+        "worker",
+        "workspaces",
+        "artifacts",
+        "ghcred"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Egress proxies · own containers",
+      "wraps": [
+        "gateway",
+        "registry"
+      ]
+    },
+    {
+      "kind": "security-group",
+      "label": "Sandboxes · untrusted code · Docker or k8s pods",
+      "wraps": [
+        "agent",
+        "install",
+        "verify"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "github",
+      "to": "worker",
+      "label": "polled: issues, alerts, /tiller",
+      "variant": "dashed"
+    },
+    {
+      "from": "operator",
+      "to": "server",
+      "label": "dashboard (token)"
+    },
+    {
+      "from": "operator",
+      "to": "cli",
+      "label": "commands"
+    },
+    {
+      "from": "server",
+      "to": "store",
+      "label": "queue runs"
+    },
+    {
+      "from": "cli",
+      "to": "store",
+      "label": "queue runs"
+    },
+    {
+      "from": "worker",
+      "to": "store",
+      "label": "pick queued"
+    },
+    {
+      "from": "worker",
+      "to": "workspaces",
+      "label": "checkout, commit"
+    },
+    {
+      "from": "worker",
+      "to": "artifacts",
+      "label": "write"
+    },
+    {
+      "from": "worker",
+      "to": "agent",
+      "label": "start run",
+      "variant": "emphasis"
+    },
+    {
+      "from": "agent",
+      "to": "workspaces",
+      "label": "rw run / ro review"
+    },
+    {
+      "from": "worker",
+      "to": "install",
+      "label": "deps + lockfile step"
+    },
+    {
+      "from": "worker",
+      "to": "verify",
+      "label": "verify commit",
+      "variant": "emphasis"
+    },
+    {
+      "from": "worker",
+      "to": "gateway",
+      "label": "open run + budget"
+    },
+    {
+      "from": "agent",
+      "to": "gateway",
+      "label": "model calls",
+      "variant": "security"
+    },
+    {
+      "from": "gateway",
+      "to": "anthropic",
+      "label": "adds key",
+      "variant": "security"
+    },
+    {
+      "from": "install",
+      "to": "registry",
+      "label": "read only",
+      "variant": "security"
+    },
+    {
+      "from": "registry",
+      "to": "pkgregs",
+      "label": "GET/HEAD"
+    },
+    {
+      "from": "worker",
+      "to": "ghcred",
+      "label": "token(repo)"
+    },
+    {
+      "from": "ghcred",
+      "to": "github",
+      "label": "push · draft PR",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Who holds secrets",
+      "items": [
+        "Factory: GitHub App key (or personal token) and the UI token",
+        "Model key: gateway only; on Docker the factory starts it with the key from .env, on Kubernetes the factory pod has none",
+        "Agent, install, verification: no credentials"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Main path",
+      "items": [
+        "Issue or alert imported; a human queues the run",
+        "Agent edits the workspace; factory commits outside it",
+        "Changed manifest: lockfile step in the install container, lockfiles committed",
+        "Fresh offline container verifies a clean export; only then push and draft PR"
+      ]
+    }
+  ]
+}
