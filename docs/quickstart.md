@@ -19,7 +19,7 @@ On a clean Docker (Colima, 4 CPUs, 8 GB, Apple silicon) the steps below took abo
 
 - Node.js 22 or newer, pnpm and git.
 - Docker, running. On macOS a Docker VM such as Docker Desktop or Colima works.
-- An Anthropic API key. Use a dedicated key with a spend limit: agent runs cost money.
+- An Anthropic API key, or a Claude subscription token from `claude setup-token`. A subscription token works for your own use only; a factory a team uses runs on an API key. Use a dedicated API key with a spend limit: agent runs cost money.
 - A GitHub token for the repositories you want the factory to work on: a fine-grained personal access token limited to those repositories with `Contents: read and write`, `Pull requests: read and write` and `Issues: read`. Add `Checks: read`, `Commit statuses: read` and `Actions: read` if the factory should follow the repository's CI.
 
 > [!WARNING]
@@ -50,7 +50,7 @@ TILLER_GITHUB_TOKEN=...
 chmod 600 .env
 ```
 
-These stay with the factory. The agent never receives either of them: see [Trust boundary](trust-boundary.md).
+With a subscription token, put `CLAUDE_CODE_OAUTH_TOKEN=...` in place of `ANTHROPIC_API_KEY`; `tiller doctor` then reports it as a subscription token, for your own use only. These stay with the factory. The agent never receives either of them: see [Trust boundary](trust-boundary.md).
 
 ## 3. Prepare the sandbox image and check the machine
 
