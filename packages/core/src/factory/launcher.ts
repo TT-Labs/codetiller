@@ -17,7 +17,12 @@ import { factoryBuild } from './version.js'
 
 /** Starts the factory's agents (write runs, assessments, readings) and records what each ran on. */
 export class Launcher {
-  constructor(private readonly deps: Pick<FactoryDeps, 'sandbox' | 'env' | 'gateway' | 'prices'>) {}
+  constructor(
+    private readonly deps: Pick<
+      FactoryDeps,
+      'sandbox' | 'env' | 'gateway' | 'prices' | 'localModels'
+    >,
+  ) {}
 
   /**
    * The codetiller code doing the work (run manifest): the version `tiller --version` prints and
@@ -56,6 +61,7 @@ export class Launcher {
       env: this.modelEnv(),
       gateway: this.deps.gateway,
       prices: this.deps.prices,
+      localModels: this.deps.localModels,
       label: r.label,
       dir: r.dir,
       image: r.image,

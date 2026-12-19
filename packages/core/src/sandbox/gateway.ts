@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import type { Config } from '../config/config.js'
 import { sha256 } from '../util/hash.js'
 import { DEFAULT_IMAGE } from './image.js'
+import { isLocalModel, type LocalModels } from './local-models.js'
 import { type ModelPrice, PRICES, type Prices, priceFor } from './prices.js'
 
 const exec = promisify(execFile)
@@ -25,8 +26,13 @@ export interface RunGrant {
   budget_usd: number
   /** the only models the run may call */
   models: string[]
-  /** USD per 1M tokens for each of `models`: what the spend is counted with */
+  /** USD per 1M tokens for each of `models`: what the spend is counted with; empty for a local run */
   prices: Record<string, ModelPrice>
+  /**
+   * the run's model is served by the local model server (tiller.yaml `factory.local_models`):
+   * it costs nothing, and the run may call the gateway's `/local/v1` route only
+   */
+  local?: boolean
   /** after this long the gateway forgets a run nobody closed */
   ttl_s: number
 }
@@ -34,6 +40,8 @@ export interface RunGrant {
 /** The gateway's own count of what a run did: from the model API's answers, not from the agent. */
 export interface GatewayUsage {
   label: string
+  /** a run on a local model: tokens counted, nothing spent */
+  local?: boolean
   budget_usd: number
   spent_usd: number
   /** answered model calls */
@@ -64,20 +72,29 @@ export interface ModelGateway {
   stop(): Promise<void>
 }
 
-/** The grant of a run of `config`: its model, its budget, for as long as it may take. */
-export function grantFor(label: string, config: Config, prices: Prices = PRICES): RunGrant {
-  const price = priceFor(config.model, prices)
-  if (!price)
-    throw new Error(
-      `no price for model ${config.model}: the gateway cannot budget it (add it under \`prices\` in tiller.yaml)`,
-    )
-  return {
+/**
+ * The grant of a run of `config`: its model, its budget, for as long as it may take. A model
+ * of `local` (tiller.yaml `factory.local_models.models`) needs no price: it costs nothing.
+ */
+export function grantFor(
+  label: string,
+  config: Config,
+  prices: Prices = PRICES,
+  local?: LocalModels,
+): RunGrant {
+  const base = {
     label,
     budget_usd: config.limits.budget_usd,
     models: [config.model],
-    prices: { [config.model]: price },
     ttl_s: config.limits.timeout_s + 600,
   }
+  if (isLocalModel(config.model, local)) return { ...base, prices: {}, local: true }
+  const price = priceFor(config.model, prices)
+  if (!price)
+    throw new Error(
+      `no price for model ${config.model}: the gateway cannot budget it (add it under \`prices\` in tiller.yaml, or under factory.local_models.models when a local model server runs it)`,
+    )
+  return { ...base, prices: { [config.model]: price } }
 }
 
 export interface DockerGatewayOptions {
@@ -89,6 +106,12 @@ export interface DockerGatewayOptions {
   image?: string
   name?: string
   network?: string
+  /**
+   * tiller.yaml `factory.local_models.url`: an OpenAI-compatible server the gateway serves at
+   * `/local/v1`, reached from the gateway's outward network (`host.docker.internal` is the
+   * docker host); undefined = that route answers 503
+   */
+  localUpstream?: string
 }
 
 export interface ModelAccess {
@@ -109,11 +132,13 @@ export interface ModelAccess {
 export async function modelAccess(
   credentials: Record<string, string>,
   gateway: ModelGateway | undefined,
-  run: { label: string; config: Config; prices?: Prices },
+  run: { label: string; config: Config; prices?: Prices; localModels?: LocalModels },
 ): Promise<ModelAccess> {
   if (!gateway)
     return { env: credentials, via: 'direct', offline: false, close: async () => undefined }
-  const { network, env, close } = await gateway.open(grantFor(run.label, run.config, run.prices))
+  const { network, env, close } = await gateway.open(
+    grantFor(run.label, run.config, run.prices, run.localModels),
+  )
   return { env, network, via: 'gateway', offline: true, close }
 }
 
@@ -273,11 +298,10 @@ export class DockerGateway implements ModelGateway {
       env: agentEnv(`http://${this.name}:${PORT}`),
     }
     await this.ensureNetwork()
-    // script or key changed → replace; the label holds a fingerprint, never the key
-    const want = sha256(`${await readFile(this.opts.script, 'utf8')}\n${this.opts.key}`).slice(
-      0,
-      16,
-    )
+    // script, key or local server changed → replace; the label holds a fingerprint, never the key
+    const want = sha256(
+      `${await readFile(this.opts.script, 'utf8')}\n${this.opts.key}${this.opts.localUpstream ? `\n${this.opts.localUpstream}` : ''}`,
+    ).slice(0, 16)
     const state = await this.docker([
       'inspect',
       '-f',
@@ -318,6 +342,7 @@ export class DockerGateway implements ModelGateway {
   }
 
   private async run(fingerprint: string) {
+    const local = this.opts.localUpstream
     await this.docker(
       [
         'create',
@@ -340,11 +365,15 @@ export class DockerGateway implements ModelGateway {
         // by name only: the key is not in argv
         '-e',
         'ANTHROPIC_API_KEY',
+        // a local model server on the docker host is `host.docker.internal` on Linux too
+        ...(local
+          ? ['-e', 'TILLER_LOCAL_UPSTREAM', '--add-host', 'host.docker.internal:host-gateway']
+          : []),
         this.image,
         'node',
         '/gateway.mjs',
       ],
-      { ANTHROPIC_API_KEY: this.opts.key },
+      { ANTHROPIC_API_KEY: this.opts.key, ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}) },
     )
     // The script is copied in, not mounted: a mount names a path of the docker host, and the
     // factory may itself run in a container whose files the host does not have.

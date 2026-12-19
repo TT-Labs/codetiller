@@ -1,4 +1,5 @@
 import { HARNESSES, type Harness } from '../config/config.js'
+import { isLocalModel } from '../sandbox/local-models.js'
 import { priceFor } from '../sandbox/prices.js'
 import { UserError } from '../util/errors.js'
 import type { FactoryDeps, ModelChoice } from './deps.js'
@@ -42,7 +43,9 @@ const defaultKey = (harness: Harness) =>
 
 /** Which model a task runs on: the task's own choice, the factory default, or its config file. */
 export class Models {
-  constructor(private readonly deps: Pick<FactoryDeps, 'items' | 'models' | 'prices'>) {}
+  constructor(
+    private readonly deps: Pick<FactoryDeps, 'items' | 'models' | 'prices' | 'localModels'>,
+  ) {}
 
   private get items(): WorkItems {
     return this.deps.items
@@ -95,8 +98,11 @@ export class Models {
         `model ${name} is not offered for ${harness}: add it to factory.models.${harness} in tiller.yaml`,
       )
     }
-    if (!priceFor(model, this.deps.prices))
-      throw new UserError(`model ${name} has no price: add it under prices in tiller.yaml`)
+    // a model of the local model server costs nothing: it needs no price
+    if (!isLocalModel(model, this.deps.localModels) && !priceFor(model, this.deps.prices))
+      throw new UserError(
+        `model ${name} has no price: add it under prices in tiller.yaml, or under factory.local_models.models when a local model server runs it`,
+      )
   }
 
   /**

@@ -32,13 +32,30 @@ The gateway forwards three things to the model API — creating messages, counti
 
 The key the agent holds is a random name for its run. The gateway serves no key that is not an open run, so a leaked one is useless once the run ends.
 
+### A local model server
+
+With [`factory.local_models`](configuration.md#factorylocal_models) set, the gateway has a second way out: to a model server on your own hardware (Ollama, llama.cpp), at the address configured there. It forwards two calls of the OpenAI-compatible API and nothing else:
+
+| The agent calls | The gateway calls |
+| --- | --- |
+| `POST /local/v1/chat/completions` | `<url>/chat/completions` |
+| `GET /local/v1/models` | `<url>/models` |
+
+- Every other path under `/local/`, and a websocket upgrade on any path, is refused.
+- The agent needs its run's key, as for the model API. The gateway strips the agent's auth headers and sends no key: it has none for this server.
+- Only a run on a model of `factory.local_models.models` may use this route, and only with its own model. Such a run cannot call the Anthropic API.
+- Function tools pass. The API has no tools the server runs itself; a `web_search_options` field is dropped.
+- The gateway counts the run's tokens from the answers; it adds `stream_options.include_usage` to a streamed request so the server reports them. The cost is 0.
+
+What this lets out: the conversation of a run on a local model reaches the model server, and through it whatever that server can reach. The gateway does not see past the server. A server that fetches URLs, runs tools of its own or forwards requests to a hosted model extends the boundary to wherever it goes. Point `url` at a server that only runs models, on a host you control. The address is reached from the gateway's network, which has the open internet: a wrong `url` sends conversations there.
+
 ## Model and budget
 
 The model and the budget of a run are enforced in the gateway, not by the agent process.
 
 The factory opens a run on the gateway with one model and the `budget_usd` of the task's config. The gateway forwards only that model, counts the spend from the model API's answers at the [configured prices](configuration.md#prices), and refuses further calls once the budget is spent. The run then ends as `budget`.
 
-One request may cross the budget, by its own cost at most; requests beside it wait. The cost stored for a run is the gateway's count. The agent's own figure is kept in the manifest for comparison.
+One request may cross the budget, by its own cost at most; requests beside it wait. A run on a [local model](#a-local-model-server) costs nothing and has no budget to reach; its turns and time are still limited. The cost stored for a run is the gateway's count. The agent's own figure is kept in the manifest for comparison.
 
 Runs are opened and closed by the factory only. An agent cannot open a run or raise a budget.
 
@@ -121,4 +138,5 @@ The boundary is described here as it is, including where it is not closed.
 - **The factory is trusted.** On a Docker host it holds the Docker socket, which is root on that host. Give it a machine of its own.
 - **On Kubernetes there is no limit on processes per pod**, and the network check costs each pod about two seconds.
 - **`TILLER_EGRESS=direct`** turns the gateway and the registry proxy off. It exists for debugging and must not be set on a real installation.
-- **The model provider sees what the agent sends.** The task, the code the agent reads and its conversation go to the model API. The boundary is about where else they can go.
+- **The model provider sees what the agent sends.** The task, the code the agent reads and its conversation go to the model API, or to the [local model server](#a-local-model-server). The boundary is about where else they can go.
+- **The local route is on Docker only.** On Kubernetes the gateway has no local route.

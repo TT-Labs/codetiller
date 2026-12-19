@@ -6,6 +6,7 @@ import type { Command } from 'commander'
 import {
   datasetTasks,
   dockerSandbox,
+  loadLocalModels,
   loadPrices,
   loadProfile,
   modelGateway,
@@ -66,6 +67,7 @@ export function register(program: Command) {
             env: { ANTHROPIC_API_KEY: key },
             gateway: modelGateway(key),
             prices: loadPrices(),
+            localModels: loadLocalModels(),
             log: console.log,
           },
         )

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { modelsByHarness } from './models.js'
+import { Models, modelsByHarness } from './models.js'
 
 it('factory.models: a list per harness, or the older flat list read as claude-code', () => {
   expect(modelsByHarness(undefined)).toEqual({})
@@ -19,4 +19,19 @@ it('factory.models: a list per harness, or the older flat list read as claude-co
   )
   expect(() => modelsByHarness([1])).toThrow('factory.models must be a list of strings')
   expect(() => modelsByHarness('claude-sonnet-5-5')).toThrow('a list, or a list per harness')
+})
+
+it('a model of the local model server may be chosen without a price; others still need one', () => {
+  const price = { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 }
+  const models = new Models({
+    items: undefined as never,
+    models: { 'claude-code': ['priced', 'qwen3-coder:30b', 'unpriced'] },
+    prices: { priced: price },
+    localModels: { url: 'http://host.docker.internal:11434/v1', models: ['qwen3-coder:30b'] },
+  })
+  expect(() => models.check('priced', 'claude-code')).not.toThrow()
+  expect(() => models.check('qwen3-coder:30b', 'claude-code')).not.toThrow()
+  expect(() => models.check('unpriced', 'claude-code')).toThrow(
+    'model unpriced has no price: add it under prices in tiller.yaml, or under factory.local_models.models',
+  )
 })
