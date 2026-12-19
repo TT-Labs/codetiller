@@ -2272,9 +2272,12 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
   // a fake sandbox: `main` has a test that fails every second run, `api` is stable; `act`
   // changes what a run does (`n` counts the runs of the suite)
   const runs: Record<string, number> = {}
-  let act: (suite: string, n: number) => 'timeout' | 'throw' | 'renamed' | undefined = () =>
-    undefined
+  let act: (suite: string, n: number) => 'timeout' | 'throw' | 'renamed' | 'noload' | undefined =
+    () => undefined
   const sawStray: boolean[] = []
+  // the host directories the deps volumes mount on, as the container runtime makes them
+  const mountpoints = ['node_modules', 'apps/web/node_modules']
+  const sawMountpoints: boolean[] = []
   const sandbox: Sandbox = {
     exec: async (req) => {
       const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 1 }
@@ -2291,6 +2294,8 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
       // a run leaves a file in the tree; the second one must not see it
       sawStray.push(existsSync(join(tree, 'stray.txt')))
       writeFileSync(join(tree, 'stray.txt'), 'x')
+      sawMountpoints.push(mountpoints.every((p) => existsSync(join(tree, p))))
+      for (const p of mountpoints) mkdirSync(join(tree, p), { recursive: true })
       const flaky = n % 2 === 0 ? 'failed' : 'passed'
       const tests: Record<string, string> =
         suite === 'api'
@@ -2301,6 +2306,18 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
               what === 'timeout'
               ? { adds: 'failed' }
               : { adds: 'passed', flaky }
+      // the test file does not load: no test of it is reported, only the file
+      if (what === 'noload') {
+        writeFileSync(
+          join(out, 'report.json'),
+          JSON.stringify({
+            testResults: [
+              { name: `/workspace/${suite}.test.ts`, status: 'failed', assertionResults: [] },
+            ],
+          }),
+        )
+        return { ...done, exitCode: 1 }
+      }
       writeFileSync(
         join(out, 'report.json'),
         JSON.stringify({
@@ -2330,7 +2347,7 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
   })
   pushFiles(root, {
     '.factory/factory.yaml':
-      'sandbox:\n  image: img\n  toolchains:\n    - { lockfile: a.txt, setup: s, test: "RUN main {{out}}" }\n  parser: vitest-json\n  suites:\n    - { name: api, test: "RUN api {{out}}", parser: vitest-json }\n',
+      'sandbox:\n  image: img\n  toolchains:\n    - { lockfile: a.txt, setup: s, test: "RUN main {{out}}", deps: [node_modules, apps/web/node_modules] }\n  parser: vitest-json\n  suites:\n    - { name: api, test: "RUN api {{out}}", parser: vitest-json }\n',
   })
   const log: string[] = []
   const o = await factory.onboard('o/r', { config: 'c', log: (m) => log.push(m) })
@@ -2338,8 +2355,10 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
   expect(log).toEqual(
     expect.arrayContaining(['running suite main again', 'running suite api again']),
   )
-  // the second run of each suite found the tree as it was checked out
+  // the second run of each suite found the tree as it was checked out, but for the mountpoints
+  // of the deps volumes, which stay
   expect(sawStray).toEqual([false, false, true, false])
+  expect(sawMountpoints).toEqual([false, true, true, true])
   expect(o.check?.suites).toMatchObject([
     {
       name: 'main',
@@ -2395,6 +2414,21 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
     ],
   })
   expect(onboardingOk(thrown)).toBe(true)
+
+  // the test file does not load in either run: its tests are not reported, but not gone either
+  act = (suite) => (suite === 'main' ? 'noload' : undefined)
+  const noload = await factory.onboard('o/r', { config: 'c' })
+  expect(noload.check?.suites[0]).toMatchObject({
+    tests: 1,
+    failing: 1,
+    rerun: { tests: 1, unstable: [] },
+  })
+  expect(items.repos.unstable('o/r')).toHaveLength(1)
+  // nor when only one of the runs did not get through it
+  act = (suite, n) => (suite === 'main' && n % 2 === 0 ? 'noload' : undefined)
+  runs.main = 0
+  await factory.onboard('o/r', { config: 'c' })
+  expect(items.repos.unstable('o/r')).toHaveLength(1)
 
   // `--single-baseline`: each suite once, nothing compared; a test it still reports stays
   act = () => undefined

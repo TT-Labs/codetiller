@@ -99,6 +99,18 @@ function outcomes(cases: TestCase[]): Map<string, TestOutcome> {
  */
 const SYNTHETIC = / > \((package|file)\)$/
 
+/** the file or package of a test id: what comes before the first ` > ` */
+export const testUnit = (id: string) => id.split(' > ')[0] as string
+
+/**
+ * The files and packages a run did not get through: a `(file)` or `(package)` case failed (a file
+ * that does not load, a package that does not compile or panicked). Their tests are missing from
+ * the report without having gone anywhere.
+ */
+export function cutShort(cases: TestCase[]): Set<string> {
+  return new Set(cases.filter((c) => !c.passed && SYNTHETIC.test(c.id)).map((c) => testUnit(c.id)))
+}
+
 /**
  * Tests whose outcome differs between two complete runs of the same suite at the same commit:
  * passed in one, failed in the other. A test only one run reported is not compared: it may have

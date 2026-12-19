@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { DEFAULT_IMAGE, LOCAL_IMAGE } from '../sandbox/image.js'
-import { repoSandbox, sandboxYaml, unstableTests } from './onboard.js'
+import { cutShort, repoSandbox, sandboxYaml, testUnit, unstableTests } from './onboard.js'
 
 const sandbox = {
   toolchains: [{ lockfile: 'pnpm-lock.yaml', setup: 'pnpm install', test: 'pnpm test' }],
@@ -82,4 +82,16 @@ it('leaves out the ids parsers make up for a package or a file that failed as a 
   expect(unstableTests(first, second)).toEqual([
     { id: 'm/cart > TestTotal', outcomes: ['pass', 'fail'] },
   ])
+})
+
+it('names the files and packages a run did not get through', () => {
+  expect(
+    cutShort([
+      { id: 'm/cart > (package)', passed: false },
+      { id: 'm/shop > (package)', passed: true },
+      { id: 'a.test.ts > (file)', passed: false },
+      { id: 'b.test.ts > adds', passed: false },
+    ]),
+  ).toEqual(new Set(['m/cart', 'a.test.ts']))
+  expect(testUnit('a.test.ts > suite > adds')).toBe('a.test.ts')
 })

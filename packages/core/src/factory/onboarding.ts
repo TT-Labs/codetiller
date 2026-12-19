@@ -2,12 +2,13 @@ import { loadConfig } from '../config/config.js'
 import type { RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import { UserError } from '../util/errors.js'
-import { runCheck, runTests, type TestRun } from '../verify/tests.js'
+import { CONTAINER_ROOT, runCheck, runTests, type TestRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
 import { git } from '../workspace/git.js'
 import type { FactoryBase } from './base.js'
 import { detectProfile } from './detect.js'
 import {
+  cutShort,
   type Onboarding,
   onboardingOk,
   repoSandbox,
@@ -75,6 +76,11 @@ export async function onboardRepo(
       log(`installing dependencies (${profile.toolchains.map((t) => t.lockfile).join(' | ')})`)
       const nm = await ensureDeps(sandbox, profile, ws, repo, log)
       const runs = [undefined, ...profile.suites]
+      // the deps volumes mounted inside the tree: their mountpoints survive the reset
+      const keep = nm.volumes
+        .map((v) => v.container)
+        .filter((c) => c.startsWith(`${CONTAINER_ROOT}/`))
+        .map((c) => c.slice(CONTAINER_ROOT.length))
       for (const suite of runs) {
         const name = suite?.name ?? 'main'
         log(`running suite ${name}`)
@@ -97,7 +103,7 @@ export async function onboardRepo(
         if (complete && !opts.single) {
           log(`running suite ${name} again`)
           started = Date.now()
-          const second = await rerun(ws, () =>
+          const second = await rerun(ws, keep, () =>
             runTests(sandbox, profile, ws, [], { deps: nm, suite }),
           )
           again = second.cases
@@ -118,6 +124,7 @@ export async function onboardRepo(
             complete && (opts.single || again)
               ? new Set([...complete, ...(again ?? [])].map((c) => c.id))
               : null,
+          cut: new Set([...cutShort(complete ?? []), ...cutShort(again ?? [])]),
           unstable: check.rerun?.unstable ?? [],
         })
         suites.push(check)
@@ -170,15 +177,19 @@ export async function onboardRepo(
 /**
  * The second run of a suite, on the tree as it was checked out: what the first run wrote into it
  * is cleared, as verification runs on a fresh export (dependencies live in volumes, not in the
- * tree). Its cases only when its report is complete; `why` = what went wrong otherwise.
+ * tree). `keep` = the paths (from the root, `/node_modules`) the deps volumes mount on: the host
+ * directories stay, as a mountpoint deleted and made again intermittently fails with ENOENT
+ * through Colima virtiofs. Its cases only when its report is complete; `why` = what went wrong
+ * otherwise.
  */
 async function rerun(
   ws: string,
+  keep: string[],
   run: () => Promise<TestRun>,
 ): Promise<{ cases: TestCase[] | null; tests: number | null; why?: string }> {
   try {
     await git(ws, 'checkout', '--quiet', '--', '.')
-    await git(ws, 'clean', '-fdxq')
+    await git(ws, 'clean', '-fdxq', ...keep.flatMap((p) => ['-e', p]))
     const r = await run()
     if (!r.cases) return { cases: null, tests: null, why: `wrote no report:\n${tail(r.exec)}` }
     if (r.exec.timedOut)

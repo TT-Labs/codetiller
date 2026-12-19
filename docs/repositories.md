@@ -46,7 +46,7 @@ The command exits with code 2 when the profile does not run: the install failed,
 
 ## Unstable tests
 
-A test that passes in one run and fails in the next, at the same commit and with nothing changed, says nothing about a change. Onboarding finds such tests by running every suite twice and comparing the outcome of each test. A test that passed in one run and failed in the other is recorded as unstable for the repository, with what each run saw. Before the second run the checked-out tree is reset (`git checkout -- .`, `git clean -fdx`), so it starts from the tree as committed, as verification does; installed dependencies live in volumes and stay.
+A test that passes in one run and fails in the next, at the same commit and with nothing changed, says nothing about a change. Onboarding finds such tests by running every suite twice and comparing the outcome of each test. A test that passed in one run and failed in the other is recorded as unstable for the repository, with what each run saw. Before the second run the checked-out tree is reset (`git checkout -- .`, `git clean -fdx`), so it starts from the tree as committed, as verification does; installed dependencies live in volumes and stay, and so do the directories in the tree they are mounted on (the profile's `deps` paths).
 
 What is not compared:
 
@@ -64,7 +64,7 @@ acme/shop                        onboarding profile         label tiller  ok at 
 ```
 
 > [!NOTE]
-> Two runs find a test only when it happens to differ between them: a test that fails one run in twenty is likely missed. Onboarding again (`tiller repo add`) runs the suites twice more; a test found then is added, and one found before stays recorded as long as a run still reports it. One that neither run reports any more (renamed or deleted) is forgotten. A suite whose runs did not complete keeps its records. `tiller repo remove` forgets them with the repository.
+> Two runs find a test only when it happens to differ between them: a test that fails one run in twenty is likely missed. Onboarding again (`tiller repo add`) runs the suites twice more; a test found then is added, and one found before stays recorded as long as a run still reports it. One that neither run reports any more (renamed or deleted) is forgotten, unless its file or package did not get through in one of the runs (a file that does not load, a package that does not compile or panicked): its tests are then missing without being gone, and their records stay. A suite whose runs did not complete keeps its records. `tiller repo remove` forgets them with the repository.
 
 Recording them is all onboarding does: verification does not treat them differently yet.
 

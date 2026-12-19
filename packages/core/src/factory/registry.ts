@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { type Db, fromJson, toJson } from '../store/db.js'
+import { testUnit } from './onboard.js'
 
 export interface RepoEntry {
   /** GitHub owner/name */
@@ -114,13 +115,15 @@ export class Repos {
    * What the baseline of an onboarding found, per suite: the tests seen differ are recorded with
    * what the runs saw, their count of clean runs starts again. A known test that neither run
    * reported (renamed, deleted) is forgotten; one that was reported stays as it was. `reported`
-   * null = the runs cannot tell (no report, timed out): the suite's rows stay as they are.
+   * null = the runs cannot tell (no report, timed out): the suite's rows stay as they are. `cut` =
+   * files and packages a run did not get through (`testUnit` of an id): their rows stay too.
    */
   recordBaseline(
     repo: string,
     suites: {
       suite: string
       reported: ReadonlySet<string> | null
+      cut?: ReadonlySet<string>
       unstable: { id: string; outcomes: TestOutcome[] }[]
     }[],
   ) {
@@ -133,7 +136,7 @@ export class Repos {
             repo,
             s.suite,
           ))
-            if (!s.reported.has(id))
+            if (!s.reported.has(id) && !s.cut?.has(testUnit(id)))
               this.db.run(
                 'DELETE FROM repo_unstable_tests WHERE repo = ? AND suite = ? AND test_id = ?',
                 repo,
