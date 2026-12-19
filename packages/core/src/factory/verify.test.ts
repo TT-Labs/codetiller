@@ -263,6 +263,8 @@ async function verifyFixture() {
           status:
             forged ||
             result === 'pass' ||
+            // `flaky` fails in the second run of the suite only (the change's), passes otherwise
+            (result === 'flaky' && runs.length !== 2) ||
             (['collect', 'needs', 'liar', 'fileerr', 'fakefail'].includes(result ?? '') && feature)
               ? 'passed'
               : 'failed',
@@ -1120,4 +1122,52 @@ it('the proof shows in the verdict text and in the stored verdict', () => {
   // the line is no list item: an older build's reading of the text keeps its lists
   const { proof: _, ...lists } = verdictOf(proven)
   expect(verdictOfText(verificationSummary(proven, 'code-scanning'))).toEqual(lists)
+})
+
+it('a failing known-unstable test runs once more: `block` fails it as unstable, `report` passes', async () => {
+  for (const mode of ['block', 'report'] as const) {
+    const { base, deps, change, runs, files } = await verifyFixture()
+    const head = await change({ 'x.test.ts': 'adds flaky\nsubtracts pass\n' })
+    const unstable = { tests: [{ suite: 'main', id: 'x.test.ts > adds' }], mode }
+    const v = await verifyCommit({ ...deps, unstable }, base, head)
+    // base, the change, the unstable test once more (its file only)
+    expect(runs).toHaveLength(3)
+    expect(files[2]).toEqual(["'x.test.ts'"])
+    expect(v.unstable).toEqual([
+      { suite: 'main', id: 'x.test.ts > adds', failed: 1, runs: 2, counted: mode === 'block' },
+    ])
+    expect(v.tests.find((t) => t.id === 'x.test.ts > adds')?.unstable).toBe(true)
+    expect(v.log).toContain('=== known-unstable failing tests once more')
+    const text = verificationSummary(v)
+    expect(text).toContain('x.test.ts > adds (unstable, failed 1 of 2)')
+    if (mode === 'block') expect(v).toMatchObject({ status: 'fail', failed: ['x.test.ts > adds'] })
+    else expect(v).toMatchObject({ status: 'pass', failed: [] })
+  }
+})
+
+it('a known-unstable test that fails again blocks with `report`; one not listed is not run again', async () => {
+  const { base, deps, change, runs } = await verifyFixture()
+  const head = await change({ 'x.test.ts': 'adds fail\nsubtracts pass\n' })
+  const unstable = { tests: [{ suite: 'main', id: 'x.test.ts > adds' }], mode: 'report' as const }
+  const v = await verifyCommit({ ...deps, unstable }, base, head)
+  expect(v).toMatchObject({
+    status: 'fail',
+    failed: ['x.test.ts > adds'],
+    unstable: [{ failed: 2, runs: 2, counted: true }],
+  })
+  expect(runs).toHaveLength(3)
+
+  const other = await verifyFixture()
+  const h = await other.change({ 'x.test.ts': 'adds flaky\nsubtracts pass\n' })
+  const w = await verifyCommit(
+    {
+      ...other.deps,
+      unstable: { tests: [{ suite: 'main', id: 'x.test.ts > subtracts' }], mode: 'report' },
+    },
+    other.base,
+    h,
+  )
+  expect(w).toMatchObject({ status: 'fail', failed: ['x.test.ts > adds'] })
+  expect(w.unstable).toBeUndefined()
+  expect(other.runs).toHaveLength(2)
 })
