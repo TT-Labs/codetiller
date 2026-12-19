@@ -235,11 +235,22 @@ A local model:
 
 - needs no price. Its runs cost 0: they are recorded with their tokens, a cost of 0 and `cost_source: gateway`. Its run limits still apply, and `timeout_s` matters most.
 - may be named as an agent config's `model`, listed in [`factory.models`](#factorymodels) and chosen for a task like any other. Model ids stay as the server names them, without a prefix.
+- needs a harness that speaks the OpenAI-compatible API. Claude Code speaks the Anthropic API only: choosing a local model for a `claude-code` task is refused, and a run of a `claude-code` config on a local model stops before its agent starts.
 - is served by the gateway on its local route only. A run on it cannot call the Anthropic API, and a run on any other model cannot call the local server.
 
 A model that is not in `models` keeps the rule of [`prices`](#prices): without a price it does not run.
 
-A broken `url` or `models` is an error when `tiller.yaml` is read. Ollama listens on loopback by default; let it listen where containers reach it (`OLLAMA_HOST=0.0.0.0:11434`). `tiller doctor` asks the server for its models from the network the gateway uses and says how many it serves, and warns about a model in `models` that it does not serve. See [Doctor](operations.md#doctor).
+A broken `url` or `models` is an error when `tiller.yaml` is read. `tiller doctor` asks the server for its models from the network the gateway uses and says how many it serves, and warns about a model in `models` that it does not serve. See [Doctor](operations.md#doctor).
+
+#### Keep the server out of the agents' reach
+
+The gateway must be the only way to the server. The server's own API takes no key: Ollama's `/api/pull` downloads from any registry, and `/api/create` with `/api/push` uploads data. An agent that reaches the server directly, without the gateway, has a way to the internet. Do not let the server listen on every address (`OLLAMA_HOST=0.0.0.0`).
+
+1. **Bind the server to an address only the gateway reaches.** The gateway reaches the Docker host as `host.docker.internal`. That is the address of Docker's default bridge, usually `172.17.0.1`. For Ollama: `OLLAMA_HOST=172.17.0.1:11434`.
+2. **On Linux, binding to an address is not enough.** The host answers a connection to any of its addresses, whichever network it arrives from. An agent container that connects to the `.1` address of its own network still reaches a server bound to `172.17.0.1`. Close that in one of two ways:
+   - **An isolated agents' network.** With Docker 28 or later the factory creates `tiller-agents`, and the install network `tiller-install`, with `com.docker.network.bridge.gateway_mode_ipv4=isolated`: the Docker host has no address on them. An older daemon cannot do this, and the factory creates the networks without the option. A network that already exists keeps its form. To recreate it, stop the running tasks, run `tiller gateway stop` and `docker network rm tiller-agents tiller-install`, and the next run creates both again. Check it with `docker network inspect -f '{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}' tiller-agents`, which prints `isolated`.
+   - **A firewall rule** that drops input to the host from the agents' bridge, for example `iptables -I INPUT -i br-$(docker network inspect -f '{{printf "%.12s" .Id}}' tiller-agents) -j DROP`, and the same for `tiller-install`. Traffic between the agent and the gateway does not pass the host's input chain and is not affected. The rule is lost on a reboot or when the network is recreated: make it persistent the way your host keeps its firewall.
+3. **Run `tiller audit`.** Its `local_model` probe knocks on the server's port from the agent's container, from an install container and from a verification container, by `host.docker.internal`, the factory's addresses and the `.1` of each network the container is on. It must be `ok` on every host. On Docker Desktop and Colima the host's networking is a VM's; the audit is how you find out there.
 
 The gateway container is replaced when `url` changes.
 

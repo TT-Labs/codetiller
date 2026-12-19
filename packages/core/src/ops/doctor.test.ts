@@ -614,7 +614,8 @@ it('local models: the server answers where the gateway asks it, and serves the l
   expect(down?.detail).toBe(
     `${url}/models does not answer from the gateway's network: ECONNREFUSED`,
   )
-  expect(down?.fix).toContain('OLLAMA_HOST=0.0.0.0')
+  expect(down?.fix).toContain('no agent does, then run tiller audit')
+  expect(down?.fix).not.toContain('0.0.0.0')
   expect(await check(async () => '<html>ollama is running</html>')).toMatchObject({
     status: 'FAIL',
     detail: `${url}/models answers, and not with an OpenAI-compatible model list`,

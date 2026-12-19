@@ -385,11 +385,12 @@ export function register(program: Command) {
         : opts.image
       const config = await loadConfig(own('configs', `${opts.config}.yaml`))
       // a run as the factory would open it: one model, a budget no probe gets near
+      const localModels = loadLocalModels()
       const access = await modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, modelGateway(key), {
         label: 'audit',
         config,
         prices: loadPrices(),
-        localModels: loadLocalModels(),
+        localModels,
       })
       const results = await auditSandbox({
         sandbox: dockerSandbox(),
@@ -402,6 +403,8 @@ export function register(program: Command) {
           ? `${process.env.KUBERNETES_SERVICE_HOST}:${process.env.KUBERNETES_SERVICE_PORT ?? 443}`
           : undefined,
         workDir: resolve('.cache', 'work'),
+        // its port must answer the gateway only, never a container that runs the agent's code
+        localModelsUrl: localModels?.url,
       })
       console.log(
         `model access: ${access.via}${access.network ? ` (network ${access.network})` : ''}\n`,

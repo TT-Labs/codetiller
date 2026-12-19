@@ -120,7 +120,7 @@ export async function localModelsCheck(
       name,
       status: 'FAIL',
       detail: `${l.url}/models does not answer from the gateway's network: ${message(e)}`,
-      fix: "start the model server, listening where the docker host's containers reach it (Ollama: OLLAMA_HOST=0.0.0.0:11434), or correct factory.local_models.url in tiller.yaml",
+      fix: 'start the model server on an address the gateway reaches and no agent does, then run tiller audit (configuration.md#keep-the-server-out-of-the-agents-reach); or correct factory.local_models.url in tiller.yaml',
     }
   }
   let ids: string[] | undefined

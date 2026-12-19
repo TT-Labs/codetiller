@@ -25,12 +25,19 @@ it('a model of the local model server may be chosen without a price; others stil
   const price = { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 }
   const models = new Models({
     items: undefined as never,
-    models: { 'claude-code': ['priced', 'qwen3-coder:30b', 'unpriced'] },
+    models: {
+      'claude-code': ['priced', 'unpriced', 'qwen3-coder:30b'],
+      codex: ['qwen3-coder:30b'],
+    },
     prices: { priced: price },
     localModels: { url: 'http://host.docker.internal:11434/v1', models: ['qwen3-coder:30b'] },
   })
   expect(() => models.check('priced', 'claude-code')).not.toThrow()
-  expect(() => models.check('qwen3-coder:30b', 'claude-code')).not.toThrow()
+  expect(() => models.check('qwen3-coder:30b', 'codex')).not.toThrow()
+  // Claude Code speaks the Anthropic API only: a local model there would fail at its first call
+  expect(() => models.check('qwen3-coder:30b', 'claude-code')).toThrow(
+    'model qwen3-coder:30b runs on the local model server (factory.local_models) and claude-code speaks the Anthropic API only',
+  )
   expect(() => models.check('unpriced', 'claude-code')).toThrow(
     'model unpriced has no price: add it under prices in tiller.yaml, or under factory.local_models.models',
   )

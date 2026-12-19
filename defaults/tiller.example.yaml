@@ -48,7 +48,8 @@ factory:
     # codex: [gpt-5-codex]
   # A local model server with an OpenAI-compatible API (Ollama, llama.cpp), served to agents by
   # the model gateway at /local/v1 without a key. A model in `models` is local: it needs no price,
-  # costs 0, and its runs may use that route only. Docker only. Default: off.
+  # costs 0, and its runs may use that route only (not on claude-code). Docker only. Keep the
+  # server out of the agents' reach: never listen on 0.0.0.0 (docs/configuration.md). Default: off.
   #   local_models:
   #     url: http://host.docker.internal:11434/v1
   #     models: [qwen3-coder:30b]

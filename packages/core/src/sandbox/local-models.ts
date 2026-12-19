@@ -1,3 +1,4 @@
+import type { Harness } from '../config/config.js'
 import { UserError } from '../util/errors.js'
 
 /**
@@ -54,3 +55,19 @@ export function localModelsSetting(raw: unknown): LocalModels | undefined {
 /** Is `model` served by the local model server? */
 export const isLocalModel = (model: string, local: LocalModels | undefined) =>
   Boolean(local?.models.includes(model))
+
+/**
+ * Harnesses that speak the Anthropic Messages API only: the gateway refuses that API to a run on
+ * a local model, so such a run would fail at its first call.
+ */
+const ANTHROPIC_ONLY: readonly Harness[] = ['claude-code']
+
+/** Why `harness` cannot run the local model `model`, or undefined when it can (or it is not local). */
+export function localModelRefusal(
+  model: string,
+  harness: Harness,
+  local: LocalModels | undefined,
+): string | undefined {
+  if (!isLocalModel(model, local) || !ANTHROPIC_ONLY.includes(harness)) return undefined
+  return `model ${model.slice(0, 80)} runs on the local model server (factory.local_models) and ${harness} speaks the Anthropic API only: choose it for a task whose agent config has a harness that speaks the OpenAI-compatible API`
+}

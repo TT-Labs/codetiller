@@ -25,6 +25,9 @@ const LOCAL_ALLOWED = [
   ['GET', '/local/v1/models', '/models'],
 ]
 const LOCAL_BILLED = '/local/v1/chat/completions'
+// the only agent headers a local server gets: nothing that names a client, a route or a session
+// to a server behind a proxy that trusts such headers (cookie, forwarded, x-forwarded-*)
+const LOCAL_HEADERS = ['content-type', 'accept', 'user-agent']
 export const LOCAL_NOT_CONFIGURED = 'local models are not configured (factory.local_models.url)'
 // a local model costs nothing: its runs count tokens, not money
 const FREE = {
@@ -72,12 +75,19 @@ export function credential(key, beta) {
 }
 
 /**
- * why a /local/v1/chat/completions body may not pass, or null. An OpenAI-compatible chat API
- * has no tools the server runs itself: function tools pass, nothing else needs refusing.
+ * why a /local/v1/chat/completions body may not pass, or null. Function tools are run by the
+ * client; any other type is a tool a server might run itself, and is refused.
  */
 function localForbidden(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
   if (body.tools !== undefined && !Array.isArray(body.tools)) return 'tools is not a list'
+  for (const tool of body.tools ?? []) {
+    const type = tool?.type
+    if (type === 'function') continue
+    return typeof type === 'string'
+      ? `server-side tool ${JSON.stringify(type)} (function tools only)`
+      : 'tool without a type (function tools only)'
+  }
   return null
 }
 
@@ -548,7 +558,9 @@ export function createGateway({ upstream, key, local, log = console.log, admin =
       if (run.spent_usd >= run.budget_usd) run.budget_hit = true
     }
     const headers = Object.fromEntries(
-      Object.entries(req.headers).filter(([name]) => !DROPPED.has(name.toLowerCase())),
+      Object.entries(req.headers).filter(([name]) =>
+        isLocal ? LOCAL_HEADERS.includes(name.toLowerCase()) : !DROPPED.has(name.toLowerCase()),
+      ),
     )
     const dest = isLocal ? localTarget : target
     const up = (dest.protocol === 'http:' ? http : https).request(

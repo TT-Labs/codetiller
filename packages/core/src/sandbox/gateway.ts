@@ -3,9 +3,11 @@ import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import type { Config } from '../config/config.js'
+import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import { DEFAULT_IMAGE } from './image.js'
-import { isLocalModel, type LocalModels } from './local-models.js'
+import { isLocalModel, type LocalModels, localModelRefusal } from './local-models.js'
+import { createInternalNetwork } from './network.js'
 import { type ModelPrice, PRICES, type Prices, priceFor } from './prices.js'
 
 const exec = promisify(execFile)
@@ -88,6 +90,8 @@ export function grantFor(
     models: [config.model],
     ttl_s: config.limits.timeout_s + 600,
   }
+  const refused = localModelRefusal(config.model, config.harness, local)
+  if (refused) throw new UserError(refused)
   if (isLocalModel(config.model, local)) return { ...base, prices: {}, local: true }
   const price = priceFor(config.model, prices)
   if (!price)
@@ -334,7 +338,8 @@ export class DockerGateway implements ModelGateway {
       '{{.Internal}}',
       this.network,
     ]).catch(() => null)
-    if (internal === null) await this.docker(['network', 'create', '--internal', this.network])
+    // isolated where the daemon can: no address of the docker host on this bridge (docs: trust-boundary.md)
+    if (internal === null) await createInternalNetwork((args) => this.docker(args), this.network)
     else if (internal !== 'true')
       throw new Error(
         `docker network ${this.network} exists but is not internal: agents on it could reach the internet`,

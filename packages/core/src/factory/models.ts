@@ -1,5 +1,5 @@
 import { HARNESSES, type Harness } from '../config/config.js'
-import { isLocalModel } from '../sandbox/local-models.js'
+import { isLocalModel, localModelRefusal } from '../sandbox/local-models.js'
 import { priceFor } from '../sandbox/prices.js'
 import { UserError } from '../util/errors.js'
 import type { FactoryDeps, ModelChoice } from './deps.js'
@@ -98,6 +98,9 @@ export class Models {
         `model ${name} is not offered for ${harness}: add it to factory.models.${harness} in tiller.yaml`,
       )
     }
+    // a local model on a harness that cannot reach it would fail at its first call
+    const refused = localModelRefusal(model, harness, this.deps.localModels)
+    if (refused) throw new UserError(refused)
     // a model of the local model server costs nothing: it needs no price
     if (!isLocalModel(model, this.deps.localModels) && !priceFor(model, this.deps.prices))
       throw new UserError(

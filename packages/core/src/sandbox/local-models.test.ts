@@ -5,9 +5,10 @@ import { localModelsSetting } from './local-models.js'
 import { PRICES } from './prices.js'
 
 const local = { url: 'http://host.docker.internal:11434/v1', models: ['qwen3-coder:30b'] }
-const config = (model: string): Config => ({
+// a harness that speaks the OpenAI-compatible API; claude-code cannot run a local model
+const config = (model: string, harness: Config['harness'] = 'codex'): Config => ({
   name: 'c',
-  harness: 'claude-code',
+  harness,
   model,
   skills: [],
   prompt_template: 'p',
@@ -58,6 +59,13 @@ it('a model of the local list needs no price: its grant is local and free', () =
   )
   expect(() => grantFor('x', config('llama3:8b'), PRICES, local)).toThrow(
     'or under factory.local_models.models',
+  )
+  // Claude Code calls /v1/messages, which a local run may not: refused before the gateway is asked
+  expect(() => grantFor('x', config('qwen3-coder:30b', 'claude-code'), PRICES, local)).toThrow(
+    'model qwen3-coder:30b runs on the local model server (factory.local_models) and claude-code speaks the Anthropic API only',
+  )
+  expect(grantFor('x', config('claude-sonnet-5-5', 'claude-code'), PRICES, local).local).toBe(
+    undefined,
   )
 })
 

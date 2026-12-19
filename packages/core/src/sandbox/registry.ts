@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { sha256 } from '../util/hash.js'
 import { DEFAULT_IMAGE } from './image.js'
+import { createInternalNetwork } from './network.js'
 
 const exec = promisify(execFile)
 const PORT = 8081
@@ -149,7 +150,8 @@ export class DockerRegistryProxy implements RegistryProxy {
       '{{.Internal}}',
       this.network,
     ]).catch(() => null)
-    if (internal === null) await this.docker(['network', 'create', '--internal', this.network])
+    // isolated where the daemon can: no address of the docker host on this bridge (docs: trust-boundary.md)
+    if (internal === null) await createInternalNetwork((args) => this.docker(args), this.network)
     else if (internal !== 'true')
       throw new Error(
         `docker network ${this.network} exists but is not internal: installs on it could reach the internet`,

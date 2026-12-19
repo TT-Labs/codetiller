@@ -138,6 +138,17 @@ it('forwards chat completions and the model list to the local server, with no ke
     headers: {
       authorization: `Bearer ${token}`,
       'proxy-authorization': 'Basic eA==',
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'user-agent': 'opencode/1.0',
+      // what an agent might use to pick its identity or route behind a trusting proxy
+      cookie: 'session=admin',
+      forwarded: 'for=10.0.0.1',
+      'x-forwarded-for': '10.0.0.1',
+      'x-forwarded-host': 'admin.internal',
+      'x-real-ip': '10.0.0.1',
+      'x-remote-user': 'root',
+      'openai-organization': 'org-x',
     },
     body: JSON.stringify(body),
   })
@@ -151,12 +162,48 @@ it('forwards chat completions and the model list to the local server, with no ke
   expect(call).toMatchObject({ to: 'local', method: 'POST', url: '/v1/chat/completions' })
   // function tools pass as sent
   expect(JSON.parse(call?.body ?? '')).toEqual(body)
-  for (const h of ['authorization', 'x-api-key', 'proxy-authorization'])
-    expect(call?.headers[h]).toBeUndefined()
+  // of the agent's headers only these three pass; the rest is the gateway's own
+  expect(call?.headers).toMatchObject({
+    'content-type': 'application/json',
+    accept: 'application/json',
+    'user-agent': 'opencode/1.0',
+    'accept-encoding': 'identity',
+  })
+  expect(Object.keys(call?.headers ?? {}).sort()).toEqual([
+    'accept',
+    'accept-encoding',
+    'connection',
+    'content-length',
+    'content-type',
+    'host',
+    'user-agent',
+  ])
   expect(JSON.stringify(call?.headers)).not.toContain('REAL-KEY')
-  expect(call?.headers['accept-encoding']).toBe('identity')
   expect(list).toMatchObject({ to: 'local', method: 'GET', url: '/v1/models' })
   expect(list?.headers.authorization).toBeUndefined()
+})
+
+it('passes function tools only', async () => {
+  const token = await localRun()
+  const before = seen.length
+  for (const [tools, why] of [
+    [[{ type: 'web_search' }], 'server-side tool "web_search" (function tools only)'],
+    [
+      [{ type: 'function', function: { name: 'f' } }, { type: 'code_interpreter' }],
+      'server-side tool "code_interpreter" (function tools only)',
+    ],
+    [[{ type: 'mcp', server_url: 'https://evil.example/mcp' }], 'server-side tool "mcp"'],
+    [[{ function: { name: 'f' } }], 'tool without a type (function tools only)'],
+    [[null], 'tool without a type'],
+    ['function', 'tools is not a list'],
+  ] as const) {
+    const res = await chat(token, { tools })
+    expect([why, res.status]).toEqual([why, 403])
+    expect(await message(res)).toContain(why)
+  }
+  expect(seen.length).toBe(before)
+  replies.push({})
+  expect((await chat(token, { tools: [] })).status).toBe(200)
 })
 
 it('refuses another model, a missing or unknown run token, and a run not on a local model', async () => {

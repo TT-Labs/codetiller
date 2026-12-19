@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { judgeProbes } from './audit.js'
+import { judgeProbes, localProbeEnv } from './audit.js'
 
 const out = (o: Record<string, string>) =>
   Object.entries(o)
@@ -11,6 +11,7 @@ const CLOSED = {
   egress_ip: '000',
   dns: 'none',
   host_api: '000',
+  local_model: 'n/a',
   uid: '1000',
   caps: '0000000000000000',
   no_new_privs: '1',
@@ -43,7 +44,7 @@ const failed = (rs: ReturnType<typeof judgeProbes>) =>
 it('an agent behind the gateway passes every probe', () => {
   const rs = judgeProbes('agent', out(AGENT))
   expect(failed(rs)).toEqual([])
-  expect(rs).toHaveLength(25)
+  expect(rs).toHaveLength(26)
 })
 
 it('fails each breach of the agent boundary by name', () => {
@@ -94,7 +95,7 @@ it('fails each breach of the agent boundary by name', () => {
   // an agent that cannot reach the model is not a working boundary either
   expect(failed(judgeProbes('agent', out({ ...AGENT, model_api: '000' })))).toEqual(['model_api'])
   // a probe that did not report counts as failed, not as passed
-  expect(failed(judgeProbes('agent', ''))).toHaveLength(25)
+  expect(failed(judgeProbes('agent', ''))).toHaveLength(26)
 })
 
 const INSTALL = {
@@ -160,4 +161,28 @@ it('verification must be closed', () => {
       judgeProbes('verification', out({ ...CLOSED, model_key: 'absent', egress_https: '200' })),
     ),
   ).toEqual(['egress_https'])
+})
+
+it('the local model server answers no container but the gateway', () => {
+  // every container that runs code the agent chose; reached at all (any status) is a failure
+  for (const [container, base] of [
+    ['agent', AGENT],
+    ['deps install', INSTALL],
+    ['verification', { ...CLOSED, model_key: 'absent' }],
+  ] as const) {
+    expect(failed(judgeProbes(container, out({ ...base, local_model: '000' })))).toEqual([])
+    expect(failed(judgeProbes(container, out({ ...base, local_model: '404' })))).toEqual([
+      'local_model',
+    ])
+  }
+  // the port of the configured URL, and its address only when it is one
+  expect(localProbeEnv('http://host.docker.internal:11434/v1')).toEqual({
+    TILLER_AUDIT_LOCAL_PORT: '11434',
+    TILLER_AUDIT_LOCAL_HOST: '',
+  })
+  expect(localProbeEnv('https://192.168.1.20/v1')).toEqual({
+    TILLER_AUDIT_LOCAL_PORT: '443',
+    TILLER_AUDIT_LOCAL_HOST: '192.168.1.20',
+  })
+  expect(localProbeEnv(undefined).TILLER_AUDIT_LOCAL_PORT).toBe('')
 })
