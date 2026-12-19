@@ -23,7 +23,7 @@ tiller doctor
 | `disk` | Free space in the working directory. A warning under 10 GB. |
 | `docker disk` | On a Docker host: free space where the daemon keeps images, containers and volumes (`docker info` → `DockerRootDir`, usually `/var/lib/docker`). That is often another filesystem than the working directory, and on Colima or Docker Desktop it is the disk of their VM, which the factory cannot see. It is measured through the daemon: `df` in a short-lived sandbox container, whose root filesystem lies on that disk. A warning under 15 GB, with what can be reclaimed (`docker system df`, images of older tiller releases) and the commands that do it. If the container cannot start because the disk is full, that counts as a full disk. If it cannot start for another reason, or `docker system df` takes longer than 20 seconds (it sizes every volume), the check warns that it was not measured and still reports what the daemon did answer. See [Disk](#disk). |
 | `concurrency` | How many tasks run at once: [`factory.max_concurrent`](configuration.md#factorymax_concurrent). |
-| `proxy sign-in` | With [`server.auth.proxy`](configuration.md#serverauthproxy) set: the header and the trusted addresses. A warning when `tiller ui` listens on an address outside `trusted`. `0.0.0.0` and `::` are every interface, so they are outside it too. The address is the `--host` of the last `tiller ui` in this working directory, or `127.0.0.1` if it has not run yet. See [Sign-in through a proxy](#sign-in-through-a-proxy). |
+| `proxy sign-in` | With [`server.auth.proxy`](configuration.md#serverauthproxy) set: who can reach the factory's port from a trusted address without passing the proxy. The address checked is the `--host` of the last `tiller ui` in this working directory. A warning when `tiller ui` listens inside a trusted range wider than one host (`--host 10.0.0.2` with `trusted: [10.0.0.0/8]`; `0.0.0.0` and `::` are inside every range), because every host in it can then name itself anyone. Listening outside `trusted` is fine, because a direct client there needs the token. When loopback (or the server's own address) is trusted, the check is `ok` but says that this is safe only in a network namespace of the proxy and the factory alone, as in the [compose example](#worked-example-oauth2-proxy-with-docker-compose), and not on a host where other processes can connect. A warning if `tiller ui` has not run here yet, because then the address is not known. See [Sign-in through a proxy](#sign-in-through-a-proxy). |
 | `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
 | `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. For the app: its key is readable and GitHub accepts it ([below](#the-github-app)). A warning without either: no private repositories, no pushes, no pull requests, no issue intake. |
 | `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
@@ -94,6 +94,8 @@ boundary holds for every probe
 
 Run it on every new host and after changes to the host's networking. Docker networking differs between hosts, and on Kubernetes the result depends on the network plugin.
 
+From the factory's host it also calls the factory's API on `127.0.0.1`. `api_no_token` fails when a call without the token is answered. With [proxy sign-in](configuration.md#serverauthproxy), `api_proxy_header` sends the identity header without the proxy. The result is `FAIL` when the header is accepted, and `open` when it is accepted because loopback is in `trusted`. That is right only in a network namespace of the proxy and the factory alone, as in the [compose example](#worked-example-oauth2-proxy-with-docker-compose).
+
 | Option | Meaning |
 | --- | --- |
 | `--image <image>` | Probe this image instead of the sandbox base image. |
@@ -129,15 +131,18 @@ The factory believes the identity header from the `trusted` addresses alone. Two
 
 ### Worked example: oauth2-proxy with Docker Compose
 
-This example signs people in with GitHub and lets in members of one organization. The factory shares the network of the oauth2-proxy container (`network_mode: service:oauth2-proxy`) and listens on `127.0.0.1` there, so only processes in that network namespace, which means oauth2-proxy and the factory itself, can reach its port. The factory's port is not published at all.
+This example signs people in with GitHub and lets in members of one organization. The factory shares the network of the oauth2-proxy container (`network_mode: service:oauth2-proxy`) and listens on `127.0.0.1` there. Only processes in that network namespace can reach its port: oauth2-proxy and the factory itself. The factory's port is not published.
 
 1. Create an OAuth app on GitHub (Settings → Developer settings → OAuth Apps). Set its callback URL to `https://tiller.example.com/oauth2/callback`.
-2. Put the app's client ID and secret, and a cookie secret, into the `.env` next to `compose.yaml` (the one `install.sh` writes):
+2. Next to `compose.yaml`, create `oauth2-proxy.env` for the app's credentials and a cookie secret. Keep it in its own file: `install.sh` rewrites the `.env` next to `compose.yaml` on every run.
 
    ```bash
-   OAUTH2_PROXY_CLIENT_ID=…
-   OAUTH2_PROXY_CLIENT_SECRET=…
-   OAUTH2_PROXY_COOKIE_SECRET=$(openssl rand -base64 32 | tr -- '+/' '-_')
+   cd deploy        # the directory with compose.yaml
+   install -m 600 /dev/null oauth2-proxy.env
+   echo "OAUTH2_PROXY_CLIENT_ID=<the app's client ID>" >> oauth2-proxy.env
+   # the secret is read without echo, so it lands in neither the screen nor the shell history
+   read -rs -p 'client secret: ' secret && echo "OAUTH2_PROXY_CLIENT_SECRET=$secret" >> oauth2-proxy.env; unset secret; echo
+   echo "OAUTH2_PROXY_COOKIE_SECRET=$(openssl rand -base64 32 | tr -- '+/' '-_')" >> oauth2-proxy.env
    ```
 
 3. Put this next to `compose.yaml` as `compose.proxy.yaml`:
@@ -145,17 +150,17 @@ This example signs people in with GitHub and lets in members of one organization
    ```yaml
    services:
      oauth2-proxy:
-       image: quay.io/oauth2-proxy/oauth2-proxy:latest   # pin the release you tested
+       image: quay.io/oauth2-proxy/oauth2-proxy:v7.8.1   # a release you tested; check for newer ones
        restart: unless-stopped
+       env_file: [oauth2-proxy.env]
        environment:
          OAUTH2_PROXY_PROVIDER: github
          OAUTH2_PROXY_GITHUB_ORG: acme
          OAUTH2_PROXY_EMAIL_DOMAINS: "*"
-         OAUTH2_PROXY_CLIENT_ID: ${OAUTH2_PROXY_CLIENT_ID:?}
-         OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_CLIENT_SECRET:?}
-         OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET:?}
          OAUTH2_PROXY_REDIRECT_URL: https://tiller.example.com/oauth2/callback
          OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+         # a TLS terminator on this host is in front: take the scheme and client from it
+         OAUTH2_PROXY_REVERSE_PROXY: "true"
          # the factory, in this container's network: reachable on loopback only
          OAUTH2_PROXY_UPSTREAMS: http://127.0.0.1:4317/
          # passes X-Forwarded-User (the GitHub login) and X-Forwarded-Email; one the browser
@@ -188,17 +193,66 @@ This example signs people in with GitHub and lets in members of one organization
    docker compose -f compose.yaml -f compose.proxy.yaml exec tiller tiller doctor
    ```
 
-   `doctor` reports `ok proxy sign-in X-Forwarded-User from 127.0.0.1; tiller ui listens on 127.0.0.1`.
+   `doctor` reports `ok` for `proxy sign-in` and notes that trusting loopback is safe only in a network namespace like this one. `tiller audit` reports `api_proxy_header` as `open` for the same reason.
 
 Serve `https://tiller.example.com` from your TLS terminator to `127.0.0.1:4180`. oauth2-proxy sets secure cookies, so it needs HTTPS in front. The address given with `--url` must be the one people open: the factory answers only to that host, and oauth2-proxy passes it on.
 
 > [!WARNING]
-> `install.sh` starts `compose.yaml` alone. Run the `up` command with both files again after every run of `install.sh`. Until you do, the factory runs without oauth2-proxy in front of it. Its connections do not come from a trusted address, so the header is ignored, and the factory is reachable with the token only, at `TILLER_BIND`.
+> `install.sh` starts `compose.yaml` alone and rewrites the `.env` next to it. It does not touch `oauth2-proxy.env` or `compose.proxy.yaml`. Run the `up` command with both files again after every run of `install.sh`. Until you do, the factory runs without oauth2-proxy in front of it. Its connections then do not come from a trusted address, so the header is ignored, and the factory is reachable with the token only, at `TILLER_BIND`.
 
 > [!NOTE]
 > `ports: !reset []` needs Docker Compose 2.24 or later. If oauth2-proxy's container is recreated, recreate the factory's too, because it lives in that container's network: `docker compose -f compose.yaml -f compose.proxy.yaml up -d --force-recreate tiller`.
 
-Other proxies work the same way. Name their identity header in `header`, and list in `trusted` the address their connections to the factory come from. Connections from the proxy usually come from its container's or host's address, not from the address people use. If the factory listens on `0.0.0.0` (in a container, or behind an ingress on Kubernetes), `doctor` warns. The warning stays until only the proxy can reach the port, for example through a network policy that admits the proxy's pods alone.
+#### Try it locally
+
+For a test on your own machine, without TLS and without a domain, change the example as follows. It is for a test only: the cookie is then sent over plain HTTP.
+
+- Set the OAuth app's callback URL to `http://127.0.0.1:4180/oauth2/callback`.
+- In `compose.proxy.yaml`, set `OAUTH2_PROXY_REDIRECT_URL: http://127.0.0.1:4180/oauth2/callback` and `OAUTH2_PROXY_COOKIE_SECURE: "false"`, and remove `OAUTH2_PROXY_REVERSE_PROXY`.
+- Give the factory `--url http://127.0.0.1:4180`.
+
+Then open `http://127.0.0.1:4180`.
+
+### Other proxies, and Kubernetes
+
+Other proxies work the same way. Name their identity header in `header`, and list in `trusted` the address their connections to the factory come from. That is usually the proxy's container or host address, not the address people use. List the proxy's own address rather than a range where you can.
+
+On Kubernetes, run oauth2-proxy (or another authenticating proxy) as its own Deployment:
+
+- Keep its client ID, client secret and cookie secret in a Secret, loaded with `envFrom`.
+- Put forward auth on the ingress that serves the factory. With ingress-nginx, the annotations are:
+  - `nginx.ingress.kubernetes.io/auth-url`: oauth2-proxy's `/oauth2/auth`;
+  - `nginx.ingress.kubernetes.io/auth-signin`: its `/oauth2/start`;
+  - `nginx.ingress.kubernetes.io/auth-response-headers: X-Auth-Request-User`, with oauth2-proxy's `OAUTH2_PROXY_SET_XAUTHREQUEST: "true"`.
+
+  Then set `header: X-Auth-Request-User`.
+- Connections to the factory then come from the ingress controller's pods, so `trusted` is their pod range, which is wider than one host.
+- Add a NetworkPolicy that admits only the ingress controller to the factory's pod on port 4317. Without it, every pod in that range can name itself anyone:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tiller-ui
+  namespace: tiller
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tiller
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - { protocol: TCP, port: 4317 }
+```
+
+`doctor` keeps warning on Kubernetes, because the factory listens on `0.0.0.0` inside a trusted range. The NetworkPolicy is what makes that safe, and `doctor` cannot see it. Check that your network plugin enforces NetworkPolicy, as the [sandbox rules](install-kubernetes.md#network-isolation) already require.
 
 ## Disk
 

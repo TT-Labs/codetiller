@@ -1,4 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import type { AddressInfo } from 'node:net'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -11,6 +13,7 @@ import {
 } from '@codetiller/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApi } from './app.js'
+import { startServer } from './serve.js'
 
 let root: string
 let store: Store
@@ -508,8 +511,13 @@ describe('sign-in through a proxy', () => {
   it('with proxy sign-in on, no header and no token is refused: the dashboard is not open', async () => {
     for (const path of ['/api/health', '/api/tasks', '/api/session'])
       expect([path, (await call(PROXY, path)).status]).toEqual([path, 401])
-    // an empty or unprintable name is no name
+    // an empty or unprintable name is no name; a list of names is refused
     expect((await session(PROXY, { 'x-forwarded-user': ' ' })).status).toBe(401)
+    const list = await session(PROXY, {
+      'x-forwarded-user': 'admin, alice',
+      'x-tiller-token': 'secret-token',
+    })
+    expect(list.status).toBe(401)
     expect((await session(PROXY, { 'x-forwarded-user': 'a\u0007b' })).status).toBe(401)
     expect((await session(PROXY, { 'x-forwarded-user': 'x'.repeat(201) })).status).toBe(401)
     const refused = await call(PROXY, '/api/health')
@@ -556,5 +564,78 @@ describe('sign-in through a proxy', () => {
     expect(items.settings.changes('default_model')).toEqual([
       { value: 'claude-sonnet-5-5', at: expect.any(String), person: 'bob' },
     ])
+  })
+})
+
+describe('sign-in through a proxy, over HTTP', () => {
+  let own: Store
+  let server: ReturnType<typeof startServer>
+  let port: number
+
+  beforeAll(async () => {
+    own = new Store(':memory:', join(root, 'artifacts'))
+    server = startServer(
+      {
+        store: own,
+        root,
+        token: 'secret-token',
+        proxy: { header: 'X-Forwarded-User', trusted: ['127.0.0.1'] },
+      },
+      { port: 0, host: '127.0.0.1' },
+    )
+    await new Promise<void>((done) => (server.listening ? done() : server.once('listening', done)))
+    port = (server.address() as AddressInfo).port
+  })
+  afterAll(async () => {
+    await new Promise((done) => server.close(done))
+    own.close()
+  })
+
+  /** a request written byte by byte, as a proxy sends it: repeated lines, UTF-8 in a value */
+  const raw = (lines: Buffer[]) =>
+    new Promise<{ status: number; body: string }>((done, fail) => {
+      const socket = connect(port, '127.0.0.1')
+      const chunks: Buffer[] = []
+      socket.on('data', (d) => chunks.push(d))
+      socket.on('error', fail)
+      socket.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        const [head = '', body = ''] = text.split('\r\n\r\n')
+        done({ status: Number(head.split(' ')[1]), body })
+      })
+      const head = Buffer.from(
+        `GET /api/session HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n`,
+      )
+      socket.end(
+        Buffer.concat([
+          head,
+          ...lines.map((l) => Buffer.concat([l, Buffer.from('\r\n')])),
+          Buffer.from('\r\n'),
+        ]),
+      )
+    })
+  const user = (value: string) => Buffer.from(`X-Forwarded-User: ${value}`, 'utf8')
+
+  it('a name in UTF-8 arrives as written', async () => {
+    for (const name of ['Jan Smrčka', 'José', 'alice@example.com']) {
+      const r = await raw([user(name)])
+      expect([name, r.status, JSON.parse(r.body)]).toEqual([
+        name,
+        200,
+        { person: name, via: 'proxy' },
+      ])
+    }
+  })
+
+  it('a header that occurs twice is refused, the token notwithstanding', async () => {
+    const r = await raw([user('alice'), user('admin'), Buffer.from('X-Tiller-Token: secret-token')])
+    expect(r.status).toBe(401)
+    expect(JSON.parse(r.body).error).toMatch(/more than once/)
+  })
+
+  it('bytes that are not UTF-8, and invisible characters, are refused', async () => {
+    const latin1 = Buffer.concat([Buffer.from('X-Forwarded-User: Jos'), Buffer.from([0xe9])])
+    expect((await raw([latin1])).status).toBe(401)
+    expect((await raw([user('ad\u202Emin')])).status).toBe(401)
   })
 })

@@ -270,14 +270,14 @@ Sign-in to the dashboard through an authenticating reverse proxy in front of the
 server:
   auth:
     proxy:
-      header: X-Forwarded-User          # the header with the person's identity
-      trusted: [127.0.0.1, 10.0.0.0/8]  # addresses the header is accepted from
+      header: X-Forwarded-User   # the header with the person's identity
+      trusted: [10.0.0.5]        # the proxy's address: the header is accepted from it only
 ```
 
 | Key | Meaning |
 | --- | --- |
 | `header` | The request header that names the person, for example their login or e-mail address. Default `X-Forwarded-User`; `X-Forwarded-Email` is common too. It cannot be one the factory reads for itself (`Host`, `Origin`, `Cookie`, `Content-Type`, `X-Tiller-Token`). |
-| `trusted` | Required. The addresses of the proxy, as IP addresses or CIDR ranges (`10.0.0.0/8`, `fd00::/8`). Only a connection from one of these may name a person. A range that covers every address (`0.0.0.0/0`, `::/0`) is an error. |
+| `trusted` | Required. The addresses of the proxy, as IP addresses or CIDR ranges (`10.0.0.5`, `fd00::/8`). Only a connection from one of these may name a person. List the proxy's own address where you can: every host in a range can name itself anyone if it reaches the factory's port. A range that covers every address (`0.0.0.0/0`, `::/0`) is an error. IPv4 written as IPv6 (`::ffff:10.0.0.5`) is the IPv4 address. |
 
 What the factory does with a request:
 
@@ -291,10 +291,16 @@ What a signed-in person does is recorded under their name: tasks they create, me
 
 Everyone the proxy lets in may do everything the token allows. The factory has no roles yet.
 
-A value with control characters, or longer than 200 characters, names nobody. A broken `server.auth.proxy` is an error when `tiller ui` or `tiller doctor` reads `tiller.yaml`.
+The value is read as UTF-8, so `Jan Smrčka` stays `Jan Smrčka`. A blank value names nobody: the request then needs the token. From a trusted address, the request is refused, even with the token, when the header:
+
+- occurs more than once, or holds a list (a `,`);
+- is not valid UTF-8;
+- is longer than 200 characters, or contains a control character, an invisible or formatting character (a bidi override, a zero-width space), a line or paragraph separator, or a space other than the plain one. These make one name look like another.
+
+A broken `server.auth.proxy` is an error when `tiller ui`, `tiller doctor` or `tiller audit` reads `tiller.yaml`.
 
 > [!WARNING]
-> The factory believes the header from every `trusted` address. So the factory's port must be reachable through the proxy only, and the proxy must replace a header of the same name that the browser sends. `tiller doctor` warns when `tiller ui` listens on an address outside `trusted`. See [Sign-in through a proxy](operations.md#sign-in-through-a-proxy) for a worked example.
+> The factory believes the header from every `trusted` address. So the factory's port must be reachable through the proxy only, and the proxy must replace a header of the same name that the browser sends. `tiller doctor` warns when other hosts can reach the port from a trusted address, and `tiller audit` tries the header from the factory's host. See [Sign-in through a proxy](operations.md#sign-in-through-a-proxy) for a worked example.
 
 ## Environment variables
 

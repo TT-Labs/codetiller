@@ -384,6 +384,24 @@ export function register(program: Command) {
         `\nhost\n  ${(apiOk ? 'ok' : 'FAIL').padEnd(5)} ${'api_no_token'.padEnd(21)}${api.padEnd(18)}factory API answers no call without the token`,
       )
       if (!apiOk) process.exitCode = 1
+      // with proxy sign-in: the identity header sent from this host, without the proxy
+      const { proxy } = loadServerConfig()
+      if (proxy) {
+        const forged = await fetch(`http://127.0.0.1:${opts.port}/api/health`, {
+          headers: { [proxy.header]: 'tiller-audit' },
+        }).then(
+          (r) => String(r.status),
+          () => 'not running',
+        )
+        const accepted = forged === '200'
+        // loopback trusted on purpose: right in a namespace of the proxy and the factory alone
+        const loopback = proxy.trusted.some((t) => /^(127\.|::1$|::1\/128$)/.test(t))
+        const status = !accepted ? 'ok' : loopback ? 'open' : 'FAIL'
+        console.log(
+          `  ${status.padEnd(5)} ${'api_proxy_header'.padEnd(21)}${forged.padEnd(18)}factory API names nobody from the ${proxy.header} header sent from this host${accepted && loopback ? ' (loopback is trusted: any process in this network namespace can name itself anyone; safe only in a namespace of the proxy and the factory alone)' : ''}`,
+        )
+        if (status === 'FAIL') process.exitCode = 1
+      }
       const failed = results.filter((r) => r.status === 'FAIL')
       const open = results.filter((r) => r.status === 'open')
       console.log(

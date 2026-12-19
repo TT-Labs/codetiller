@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { personOf, trustedPeer } from '@codetiller/core'
+import { identityOf, trustedPeer } from '@codetiller/core'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import type { ApiEnv, ServerContext } from './context.js'
 import { benchmarkRoutes } from './routes/benchmarks.js'
@@ -44,10 +44,33 @@ const originHost = (origin: string) => {
 export const TOKEN_HEADER = 'x-tiller-token'
 const digest = (s: string) => createHash('sha256').update(s).digest()
 
-/** the peer of the connection, as @hono/node-server hands it over; undefined = not a socket */
-const peerAddress = (c: Context) =>
-  (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket
-    ?.remoteAddress
+/** the Node request behind the call, as @hono/node-server hands it over; undefined = none */
+const incoming = (c: Context) =>
+  (
+    c.env as
+      | { incoming?: { socket?: { remoteAddress?: string }; rawHeaders?: string[] } }
+      | undefined
+  )?.incoming
+
+/** the peer of the connection; undefined = not a socket */
+const peerAddress = (c: Context) => incoming(c)?.socket?.remoteAddress
+
+/**
+ * Every occurrence of a header as it arrived (latin1, as Node reads the bytes). Node and fetch
+ * would join repeated ones with `, `; the identity must arrive once.
+ */
+function headerValues(c: Context, name: string): string[] {
+  const raw = incoming(c)?.rawHeaders
+  if (!raw) {
+    const v = c.req.header(name)
+    return v === undefined ? [] : [v]
+  }
+  const want = name.toLowerCase()
+  const out: string[] = []
+  for (let i = 0; i + 1 < raw.length; i += 2)
+    if (raw[i]?.toLowerCase() === want) out.push(raw[i + 1] ?? '')
+  return out
+}
 
 /**
  * Who is calling, reads included (transcripts and diffs are the repository's code). In order:
@@ -62,9 +85,12 @@ export const signIn = (ctx: Pick<ServerContext, 'token' | 'proxy'>): MiddlewareH
   const trusted = proxy ? trustedPeer(proxy.trusted) : () => false
   return async (c, next) => {
     if (proxy && trusted(peerAddress(c))) {
-      const person = personOf(c.req.header(proxy.header))
-      if (person) {
-        c.set('person', person)
+      const id = identityOf(headerValues(c, proxy.header))
+      // a header the trusted proxy sent wrong signs nobody in, the token neither
+      if (id && 'refused' in id)
+        return c.json({ ok: false, error: `unauthorized: ${id.refused}` }, 401)
+      if (id) {
+        c.set('person', id.person)
         c.set('via', 'proxy')
         return next()
       }

@@ -18,19 +18,51 @@ export const DEFAULT_PROXY_HEADER = 'X-Forwarded-User'
 /** headers the factory reads for itself: naming one of them as the identity would mix the two */
 const RESERVED = new Set(['host', 'origin', 'content-type', 'cookie', 'x-tiller-token'])
 
+/**
+ * An IPv4 address written as IPv4-mapped IPv6 (`::ffff:10.0.0.1`, `::ffff:a00:1`), as a
+ * dual-stack socket reports an IPv4 peer, is that IPv4 address; anything else is as written.
+ */
+export function plainAddress(address: string): string {
+  const dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)
+  if (dotted?.[1] && isIP(dotted[1]) === 4) return dotted[1]
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address)
+  if (hex?.[1] && hex[2]) {
+    const [a, b] = [Number.parseInt(hex[1], 16), Number.parseInt(hex[2], 16)]
+    return [a >> 8, a & 255, b >> 8, b & 255].join('.')
+  }
+  return address
+}
+
+interface Entry {
+  address: string
+  /** absent = one address */
+  prefix?: number
+  family: 'ipv4' | 'ipv6'
+}
+
 /** One `trusted` entry: an address or `address/prefix`; undefined = not one. */
-function entry(
-  text: string,
-): { address: string; prefix?: number; family: 'ipv4' | 'ipv6' } | undefined {
-  const [address = '', prefix, ...rest] = text.trim().split('/')
+function entry(text: string): Entry | undefined {
+  const [written = '', prefix, ...rest] = text.trim().split('/')
+  if (!isIP(written) || rest.length) return undefined
+  // an IPv4-mapped range (`::ffff:10.0.0.0/104`) is the IPv4 range, as peers are compared as IPv4
+  const address = plainAddress(written)
+  const mapped = address !== written
   const v = isIP(address)
-  if (!v || rest.length) return undefined
   const family = v === 4 ? 'ipv4' : 'ipv6'
   if (prefix === undefined) return { address, family }
-  const n = Number(prefix)
-  if (!/^\d+$/.test(prefix) || n > (v === 4 ? 32 : 128)) return undefined
+  if (!/^\d+$/.test(prefix)) return undefined
+  const n = Number(prefix) - (mapped ? 96 : 0)
+  if (n < 0 || n > (v === 4 ? 32 : 128)) return undefined
   return { address, prefix: n, family }
 }
+
+/** one host: no prefix, or the full length */
+const single = (e: Entry) => e.prefix === undefined || e.prefix === (e.family === 'ipv4' ? 32 : 128)
+
+const LOOPBACK = trustedPeer(['127.0.0.0/8', '::1'])
+/** a trusted entry within loopback: only processes on the same network stack come from it */
+const isLoopback = (e: Entry) =>
+  LOOPBACK(e.address) && (e.family === 'ipv6' ? single(e) : (e.prefix ?? 32) >= 8)
 
 /**
  * tiller.yaml `server.auth.proxy`; undefined = off. A setting that would accept the header from
@@ -66,12 +98,6 @@ export function proxyAuthSetting(raw: unknown): ProxyAuth | undefined {
   return { header, trusted: (trusted as string[]).map((t) => t.trim()) }
 }
 
-/** `::ffff:10.0.0.1`, as a dual-stack socket reports an IPv4 peer, is `10.0.0.1` */
-const plain = (address: string) => {
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)
-  return mapped?.[1] ?? address
-}
-
 /** Is this peer address one of `trusted`? An address that is not an IP (or none) is not. */
 export function trustedPeer(trusted: string[]): (address: string | undefined) => boolean {
   const list = new BlockList()
@@ -83,30 +109,92 @@ export function trustedPeer(trusted: string[]): (address: string | undefined) =>
   }
   return (address) => {
     if (!address) return false
-    const a = plain(address)
+    const a = plainAddress(address)
     const v = isIP(a)
     return v !== 0 && list.check(a, v === 4 ? 'ipv4' : 'ipv6')
   }
 }
 
 /**
- * The address the server listens on, when it lies outside `trusted`: a reason to say so (the port
- * may be reachable around the proxy); undefined = inside. `0.0.0.0` and `::` are every interface.
+ * Who can reach the server's port from a trusted address without passing the proxy, for
+ * `tiller doctor`. `listen` = the address `tiller ui` listens on (`--host`); null = it has not
+ * run in this working dir. A client outside `trusted` needs the token, so a server listening
+ * outside `trusted` is not itself a risk; one listening inside a trusted range is, as is loopback
+ * on a host that others share.
  */
-export function listenOutsideTrusted(host: string, trusted: string[]): string | undefined {
-  const h = host.replace(/^\[|\]$/g, '')
-  if (h === '' || h === '0.0.0.0' || h === '::')
-    return `it listens on ${host || 'every interface'} (every interface)`
-  const address = h === 'localhost' ? '127.0.0.1' : h
-  if (!isIP(address))
-    return `it listens on ${host}, a name: which addresses that is was not checked`
-  return trustedPeer(trusted)(address) ? undefined : `it listens on ${host}`
+export function listenExposure(
+  listen: string | null,
+  trusted: string[],
+): { status: 'ok' | 'warn'; detail: string } {
+  if (listen === null)
+    return {
+      status: 'warn',
+      detail:
+        'tiller ui has not run in this working dir, so where it listens is not known: run doctor again once it has',
+    }
+  const h = listen.replace(/^\[|\]$/g, '')
+  const every = h === '' || h === '0.0.0.0' || h === '::'
+  const address = h === 'localhost' ? '127.0.0.1' : plainAddress(h)
+  if (!every && !isIP(address))
+    return {
+      status: 'warn',
+      detail: `tiller ui listens on ${listen}, a name: which addresses that is was not checked`,
+    }
+  const where = every ? `every interface (${listen || '0.0.0.0'})` : listen
+  const entries = trusted.map(entry).filter((e): e is Entry => e !== undefined)
+  // a trusted range the port is reachable in: every host in it can name itself anyone
+  const ranges = entries.filter(
+    (e) => !single(e) && !isLoopback(e) && (every || trustedPeer([toText(e)])(address)),
+  )
+  if (ranges.length)
+    return {
+      status: 'warn',
+      detail: `tiller ui listens on ${where}, inside the trusted ${ranges.map(toText).join(', ')}: every host there can reach the port without the proxy and name itself anyone`,
+    }
+  // the server's own address is trusted: processes next to it connect from it
+  const local =
+    (entries.some(isLoopback) && (every || LOOPBACK(address))) ||
+    (!every && !LOOPBACK(address) && trustedPeer(trusted)(address))
+  const others = every
+    ? 'a client from an address outside trusted needs the token'
+    : trustedPeer(trusted)(address)
+      ? 'a trusted address'
+      : 'outside trusted: a client that reaches it directly is not trusted and needs the token'
+  return {
+    status: 'ok',
+    detail: `tiller ui listens on ${where}; ${others}${local ? '. Processes on the same network stack connect from a trusted address: safe only in a network namespace of the proxy and the factory alone (the compose example), not on a host shared with others' : ''}`,
+  }
 }
 
-/** What a person is called: the header's value, when it is one a timeline can show. */
+const toText = (e: Entry) => (e.prefix === undefined ? e.address : `${e.address}/${e.prefix}`)
+
+/**
+ * The identity in the proxy's header. `values` = each occurrence of the header as it arrived;
+ * Node reads header bytes as latin1, so they are decoded as the UTF-8 a proxy sends. Absent or
+ * blank = nobody named (undefined). Refused: more than one occurrence or a list (`,`), bytes
+ * that are not UTF-8, and what a timeline could not show honestly (see {@link personOf}).
+ */
+export function identityOf(values: string[]): { person: string } | { refused: string } | undefined {
+  if (values.length === 0) return undefined
+  if (values.length > 1) return { refused: 'the identity header occurs more than once' }
+  const raw = values[0] ?? ''
+  // ASCII is the same either way
+  const decoded = Buffer.from(raw, 'latin1').toString('utf8')
+  if (decoded.includes('\uFFFD')) return { refused: 'the identity header is not UTF-8' }
+  if (!decoded.trim()) return undefined
+  if (decoded.includes(',')) return { refused: 'the identity header names more than one' }
+  const person = personOf(decoded)
+  return person ? { person } : { refused: 'the identity header is not a name the factory records' }
+}
+
+/**
+ * What a person is called: the header's value, when it is one a timeline can show. No control
+ * characters, no invisible or format ones (bidi overrides, zero-width joiners make look-alike
+ * names), no line breaks or spaces other than the plain one; at most 200 characters.
+ */
 export function personOf(value: string | undefined): string | undefined {
   const v = value?.trim()
-  // printable, no control characters; a proxy's identity is a login or an e-mail address
-  if (!v || v.length > 200 || /[\p{Cc}]/u.test(v)) return undefined
+  if (!v || v.length > 200 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]|[^\P{Zs} ]/u.test(v))
+    return undefined
   return v
 }

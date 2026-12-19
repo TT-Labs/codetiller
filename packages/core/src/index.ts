@@ -116,8 +116,8 @@ export {
   renderDoctor,
 } from './ops/doctor.js'
 export {
+  identityOf,
   type ProxyAuth,
-  personOf,
   proxyAuthSetting,
   trustedPeer,
 } from './ops/proxy-auth.js'

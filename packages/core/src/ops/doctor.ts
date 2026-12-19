@@ -5,7 +5,7 @@ import type { AppAbout, AppInstallation } from '../factory/github-auth.js'
 import { pendingRepoWarning } from '../factory/security.js'
 import { RELEASE_REPOS } from '../sandbox/image.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
-import { listenOutsideTrusted, type ProxyAuth } from './proxy-auth.js'
+import { listenExposure, type ProxyAuth } from './proxy-auth.js'
 
 /**
  * `tiller doctor`: what an installation needs before its first task, each measured, none assumed.
@@ -85,25 +85,23 @@ export interface DoctorInput {
 }
 
 /**
- * The header naming the person is believed from `trusted` addresses only; a server that listens
- * where others reach it directly may be reached around the proxy, and a client next to it could
- * then come from a trusted address too.
+ * The header naming the person is believed from `trusted` addresses only. What matters is who can
+ * reach the factory's port from such an address without passing the proxy.
  */
 export function proxyAuthCheck(p: ProxyAuth & { listen: string | null }): DoctorCheck {
-  const listen = p.listen ?? '127.0.0.1'
-  const from = `${p.header} from ${p.trusted.join(', ')}`
-  const outside = listenOutsideTrusted(listen, p.trusted)
-  if (!outside)
-    return {
-      name: 'proxy sign-in',
-      status: 'ok',
-      detail: `${from}; tiller ui listens on ${listen}${p.listen === null ? ' (its default; it has not run here yet)' : ''}`,
-    }
+  const { status, detail } = listenExposure(p.listen, p.trusted)
   return {
     name: 'proxy sign-in',
-    status: 'warn',
-    detail: `${from}; tiller ui: ${outside}, outside server.auth.proxy.trusted`,
-    fix: "the factory's port must be reachable through the proxy only: listen on an address in trusted (--host), or publish the port to the proxy's network alone (operations.md#sign-in-through-a-proxy)",
+    status,
+    detail: `${p.header} from ${p.trusted.join(', ')}; ${detail}`,
+    ...(status === 'warn'
+      ? {
+          fix:
+            p.listen === null
+              ? 'start tiller ui, then run tiller doctor again'
+              : "the factory's port must be reachable through the proxy only: trust the proxy's own address rather than a range, listen where only the proxy reaches (--host), or let a network policy admit the proxy alone (operations.md#sign-in-through-a-proxy)",
+        }
+      : {}),
   }
 }
 
