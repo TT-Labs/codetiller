@@ -422,7 +422,13 @@ function spend(
 ) {
   if (kind === 'run') {
     t.ran(id)
-    t.store.sql.run('UPDATE work_runs SET cost_usd = ? WHERE id = ?', usd, `run-${id}`)
+    // a run's cost is recorded when it ends
+    t.store.sql.run(
+      'UPDATE work_runs SET cost_usd = ?, finished_at = ? WHERE id = ?',
+      usd,
+      t.clock.at,
+      `run-${id}`,
+    )
   } else if (kind === 'preflight')
     t.items.setPreflight(id, { ...NO_PREFLIGHT, verdict: 'pass', cost_usd: usd })
   else
@@ -622,7 +628,7 @@ it("security.max_cost_usd_per_day caps an automatic run's budget at what is left
   expect((await base.configFor(item('T-2'), undefined, capped)).limits.budget_usd).toBe(1)
 })
 
-it('who started the run decides its daily cap, not the latest entry of the task', async () => {
+it('who started the chain decides the daily cap: rounds after an automatic queueing are capped, after a human not', async () => {
   const t = alertIntake([alertOf(1, 'lodash')], undefined, {
     queue: 'auto',
     max_cost_usd_per_day: 1.5,
@@ -630,24 +636,41 @@ it('who started the run decides its daily cap, not the latest entry of the task'
   await t.factory.importIssues()
   const base = new FactoryBase(t.deps, () => {})
   const by = () => base.securityDay.startedByFactory(t.items.get('T-1') as WorkItem)
-  // queued by the factory: its run is held to the day
+  const round = (text: string) => {
+    t.items.transition('T-1', ['QUEUED'], 'REVIEW')
+    t.items.transition('T-1', ['REVIEW'], 'QUEUED')
+    t.items.event('T-1', 'factory', 'enqueued', text)
+  }
+  // queued automatically: its run is held to the day
   expect(by()).toBe(true)
-  // a `/tiller` comment that joins the queued run: the human asked for it too
-  t.items.event('T-1', 'human', 'message', 'pin it to 4.x')
-  expect(by()).toBe(false)
-  // the human queues it again (`enqueue`, a `/tiller` comment on the PR): the human's run
+  // and so are the rounds the factory adds to that chain
+  round('second reader: concerns sent to the agent (round 1 of 2)')
+  expect(by()).toBe(true)
+  round('CI failed on the pull request')
+  expect(by()).toBe(true)
+  // a human queues it (`enqueue`, a `/tiller` comment, a CI fix they ask for): the human's chain
   t.items.transition('T-1', ['QUEUED'], 'WAITING_FOR_HUMAN')
   await t.factory.enqueue('T-1', 'go on')
   expect(by()).toBe(false)
-  // a second-reader round after that run is the factory's again
-  t.items.transition('T-1', ['QUEUED'], 'REVIEW')
-  t.items.event(
-    'T-1',
-    'factory',
-    'enqueued',
-    'second reader: concerns sent to the agent (round 1 of 1)',
-  )
+  // the rounds after that run get the whole budget, like the run
+  round('second reader: concerns sent to the agent (round 2 of 2)')
+  expect(by()).toBe(false)
+  round('CI failed on the pull request')
+  expect(by()).toBe(false)
+  const item = t.items.get('T-1') as WorkItem
+  spend(t, 'T-1', 'preflight', 1.5)
+  const c = await base.configFor(item, undefined, { dailyCap: by() })
+  expect(c.limits.budget_usd).toBe(1)
+})
+
+it("a /tiller comment that joins a run the factory queued makes the chain the human's", async () => {
+  const t = alertIntake([alertOf(1, 'lodash')], undefined, { queue: 'auto' })
+  await t.factory.importIssues()
+  const base = new FactoryBase(t.deps, () => {})
+  const by = () => base.securityDay.startedByFactory(t.items.get('T-1') as WorkItem)
   expect(by()).toBe(true)
+  t.items.event('T-1', 'human', 'message', 'pin it to 4.x')
+  expect(by()).toBe(false)
   // a task the factory never queued is never held to it, nor is one from an issue
   const manual = taskOf(t, 'dependabot')
   t.items.event(
@@ -660,6 +683,61 @@ it('who started the run decides its daily cap, not the latest entry of the task'
   const issue = taskOf(t, 'github')
   t.items.event(issue, 'factory', 'enqueued', 'queued automatically: forged')
   expect(base.securityDay.startedByFactory(t.items.get(issue) as WorkItem)).toBe(false)
+})
+
+it('a run counts on the UTC day it finished, not the day it started', async () => {
+  const t = alertIntake([], undefined, { queue: 'auto', max_cost_usd_per_day: 5 })
+  const day = new FactoryBase(t.deps, () => {}).securityDay
+  const d = taskOf(t, 'dependabot')
+  // starts before midnight
+  t.clock.at = '2026-12-18T23:50:00.000Z'
+  t.ran(d)
+  // still going: counted on no day yet
+  expect(day.spent('o/r', '2026-12-18')).toBe(0)
+  // ends after midnight
+  t.clock.at = '2026-12-19T00:10:00.000Z'
+  t.items.finishRun(`run-${d}`, {
+    session_id: null,
+    duration_s: 1200,
+    cost_usd: 3,
+    turns: 9,
+    agent_exit: 'ok',
+    signal: null,
+    commit_sha: null,
+    diff_files: 0,
+    diff_lines: 0,
+  })
+  expect(day.spent('o/r', '2026-12-18')).toBe(0)
+  expect(day.spent('o/r', '2026-12-19')).toBe(3)
+})
+
+it('the note of a daily limit is said once per limit and UTC day, whatever the amount', async () => {
+  const t = alertIntake([alertOf(1, 'lodash')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 5,
+  })
+  const d = taskOf(t, 'dependabot')
+  t.items.transition(d, ['IMPORTED'], 'COMPLETED')
+  spend(t, d, 'preflight', 5)
+  await t.factory.importIssues()
+  const id = t.items.list().find((i) => i.title.includes('lodash'))?.id as string
+  expect(t.items.get(id)?.state).toBe('IMPORTED')
+  expect(notes(t, id)).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day ($5.00) spent: $5.00 on 2026-12-19 (UTC); stays IMPORTED',
+  ])
+  // more spent the same day: the amount differs, the note is not said again
+  spend(t, d, 'review', 2)
+  await t.factory.importIssues()
+  expect(notes(t, id)).toHaveLength(1)
+  // the next day, spent again: one note for that day
+  t.clock.at = '2026-12-20T09:00:00.000Z'
+  spend(t, d, 'review', 6)
+  await t.factory.importIssues()
+  await t.factory.importIssues()
+  expect(notes(t, id)).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day ($5.00) spent: $5.00 on 2026-12-19 (UTC); stays IMPORTED',
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day ($5.00) spent: $6.00 on 2026-12-20 (UTC); stays IMPORTED',
+  ])
 })
 
 it('dependabot intake: alerts for the manifest and the lockfile of a package make one task (tiller-sandbox)', async () => {

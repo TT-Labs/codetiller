@@ -17,6 +17,16 @@ export const AUTO_QUEUED = 'queued automatically'
 /** how the timeline marks a task the factory did not queue on its own, and why */
 export const NOT_AUTO_QUEUED = 'not queued automatically'
 
+/** the daily limits of `security`, as the timeline names them */
+export type DailyLimit = 'max_per_day' | 'max_cost_usd_per_day'
+
+/**
+ * How a "not queued" note on the timeline over a daily limit begins: the timeline has one such
+ * note per task, limit and UTC day (the day of the note), whatever amount it names.
+ */
+export const limitNote = (repo: string, setting: DailyLimit) =>
+  `${NOT_AUTO_QUEUED}: ${securitySetting(repo, setting)} `
+
 /** the UTC calendar day of an ISO timestamp, `YYYY-MM-DD` */
 export const utcDay = (iso: string) => iso.slice(0, 10)
 
@@ -56,7 +66,8 @@ export class SecurityDay {
 
   /**
    * What the repository's security tasks (those of `AUTO_QUEUE_SOURCES`, queued by whoever) spent
-   * on `day`: their runs, preflights and second readers, each counted on the day it was recorded.
+   * on `day`: their runs, preflights and second readers, each counted on the UTC day its cost was
+   * recorded (a run when it finished, `finished_at`; a run still going counts once it ends).
    */
   spent(repo: string, day: string): number {
     const sources = AUTO_QUEUE_SOURCES.map(() => '?').join(', ')
@@ -67,7 +78,7 @@ export class SecurityDay {
     return (
       this.db.one<{ spent: number | null }>(
         `SELECT SUM(c) AS spent FROM (
-           ${part('work_runs', 'started_at')}
+           ${part('work_runs', 'finished_at')}
            UNION ALL ${part('work_preflights', 'created_at')}
            UNION ALL ${part('work_reviews', 'created_at')})`,
         ...args,
@@ -78,19 +89,29 @@ export class SecurityDay {
   }
 
   /**
-   * Why the repository may not queue one more task on its own today; undefined = it may.
-   * A sentence that names the setting, for the timeline.
+   * Which limit keeps the repository from queueing one more task on its own today, and a
+   * sentence for the timeline that names it; undefined = it may.
    */
-  limitReached(repo: string, s: SecuritySettings, day = this.today()): string | undefined {
+  limitReached(
+    repo: string,
+    s: SecuritySettings,
+    day = this.today(),
+  ): { setting: DailyLimit; text: string } | undefined {
     if (s.max_per_day !== undefined) {
       const n = this.queued(repo, day)
       if (n >= s.max_per_day)
-        return `${securitySetting(repo, 'max_per_day')} (${s.max_per_day}) reached: ${n} task(s) queued automatically on ${day} (UTC)`
+        return {
+          setting: 'max_per_day',
+          text: `${securitySetting(repo, 'max_per_day')} (${s.max_per_day}) reached: ${n} task(s) queued automatically on ${day} (UTC)`,
+        }
     }
     if (s.max_cost_usd_per_day !== undefined) {
       const spent = this.spent(repo, day)
       if (spent >= s.max_cost_usd_per_day)
-        return `${securitySetting(repo, 'max_cost_usd_per_day')} (${usd(s.max_cost_usd_per_day)}) spent: ${usd(spent)} on ${day} (UTC)`
+        return {
+          setting: 'max_cost_usd_per_day',
+          text: `${securitySetting(repo, 'max_cost_usd_per_day')} (${usd(s.max_cost_usd_per_day)}) spent: ${usd(spent)} on ${day} (UTC)`,
+        }
     }
     return undefined
   }
@@ -105,22 +126,24 @@ export class SecurityDay {
   }
 
   /**
-   * Whether the run about to start from the queue is one the factory started on its own: the
-   * task is a security task the factory queued, and what queued this run is the factory's (the
-   * automatic queueing, or a second-reader round or CI fix that followed it), with no word of a
-   * human since (a `/tiller` comment that joins a queued run makes it the human's). Asked once,
-   * when the run leaves the queue: only such a run is held to the daily cost limit. A run or
-   * reading a human starts (`enqueue`, a `/tiller` comment, `tiller task review`) never asks.
+   * Whether the run about to start from the queue belongs to a chain the factory started on its
+   * own: the task is a security task, it was queued automatically, and no human has queued it or
+   * spoken to it since. The rounds the factory adds to a chain (a second-reader fix round, a CI
+   * fix with `ci.fix: auto`) belong to whoever started it: after an automatic queueing they are
+   * capped, after a run a human started (`enqueue`, a `/tiller` comment, a CI fix or update a
+   * human asked for) they get the whole budget, like that run. Asked once, when the run leaves
+   * the queue; a reading a human starts (`tiller task review`) never asks.
    */
   startedByFactory(item: { id: string; source: string }): boolean {
     if (!AUTO_QUEUE_SOURCES.includes(item.source)) return false
     const events = this.items.events(item.id)
-    if (!events.some((e) => isAutoQueued(e))) return false
-    const at = events.findLastIndex((e) => e.kind === 'enqueued')
-    const queued = events[at]
-    if (queued?.actor !== 'factory') return false
+    // the chain begins where the task was last queued automatically; a human who queues a run
+    // or speaks to it since (`enqueue`, a `/tiller` comment, a CI fix or update they asked for)
+    // makes the chain theirs, with every round the factory adds after it
+    const start = events.findLastIndex(isAutoQueued)
+    if (start < 0) return false
     return !events
-      .slice(at + 1)
+      .slice(start + 1)
       .some((e) => e.actor === 'human' && (e.kind === 'message' || e.kind === 'enqueued'))
   }
 }

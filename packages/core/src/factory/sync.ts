@@ -3,7 +3,14 @@ import { join } from 'node:path'
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
-import { AUTO_QUEUE_SOURCES, AUTO_QUEUED, NOT_AUTO_QUEUED, securitySetting } from './auto-queue.js'
+import {
+  AUTO_QUEUE_SOURCES,
+  AUTO_QUEUED,
+  limitNote,
+  NOT_AUTO_QUEUED,
+  securitySetting,
+  utcDay,
+} from './auto-queue.js'
 import type { FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
 import { alertTask, groupAlerts, groupKey } from './dependabot.js'
@@ -249,8 +256,13 @@ export class Sync {
         )
         return true
       })()
-      if (typeof queued === 'string') {
-        this.notQueued(id, `${NOT_AUTO_QUEUED}: ${queued}; stays IMPORTED`)
+      if (typeof queued === 'object') {
+        // once per limit and day: the amount in the text grows during the day
+        const begins = limitNote(repo, queued.setting)
+        const said = this.items
+          .events(id)
+          .some((e) => e.actor === 'factory' && e.text?.startsWith(begins) && utcDay(e.at) === day)
+        if (!said) this.notQueued(id, `${NOT_AUTO_QUEUED}: ${queued.text}; stays IMPORTED`)
         continue
       }
       if (!queued) continue
@@ -260,7 +272,7 @@ export class Sync {
     }
   }
 
-  /** why the factory did not queue a task, on its timeline once */
+  /** why the factory did not queue a task, on its timeline once (the same text never twice) */
   private notQueued(id: string, text: string) {
     if (this.items.events(id).some((e) => e.actor === 'factory' && e.text === text)) return
     this.items.event(id, 'factory', 'state', text)
