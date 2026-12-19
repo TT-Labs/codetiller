@@ -2629,7 +2629,7 @@ async function lockfileTask(
         }
         return { ...ok, stdout: JSON.stringify(result) }
       }
-      if (/--lockfile-only|go mod tidy|uv lock/.test(req.cmd.join(' '))) {
+      if (/--lockfile-only|--package-lock-only|go mod tidy|uv lock/.test(req.cmd.join(' '))) {
         if (pm.fail && (!pm.failOn || pm.failOn.test(req.cmd.join(' '))))
           return { ...ok, exitCode: 1, stderr: pm.fail }
         if (pm.write) {
@@ -3458,6 +3458,41 @@ it('resolved-version check: an npm alert on npm-shrinkwrap.json is read there; a
     '- cannot read .pnpmfile.cjs: the factory does not read .pnpmfile.cjs for npm alerts',
   )
   expect(closed?.text).not.toContain('skipped')
+})
+
+it('lockfile step: a package.json bump rewrites npm-shrinkwrap.json, and the check reads the new version', async () => {
+  const shrinkwrap = (v: string) =>
+    JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/lodash': { version: v } } })
+  const commands: string[] = []
+  const prs: string[] = []
+  const { items, item, requests, factory } = await lockfileTask({
+    files: { 'npm-shrinkwrap.json': shrinkwrap('4.17.20') },
+    profile:
+      'image: img\ntoolchains:\n  - { lockfile: npm-shrinkwrap.json, setup: npm ci, test: t }\nparser: vitest-json\n',
+    alerts: [{ ...t22Alert('< 4.17.22'), manifest: 'npm-shrinkwrap.json' }],
+    registry: T22_LODASH,
+    write: (tree) => writeFileSync(join(tree, 'npm-shrinkwrap.json'), shrinkwrap('4.18.1')),
+    passes: true,
+    prs,
+  })
+  for (const r of requests)
+    if (/--package-lock-only/.test(r.cmd.join(' '))) commands.push(r.cmd[2] as string)
+  expect(commands).toEqual([
+    'npm install --package-lock-only --ignore-scripts --no-audit --no-fund',
+  ])
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('pass')
+  expect(verdict?.text).toContain('- resolved lodash 4.18.1: allowed (target)')
+  expect(prs[0]).toContain('- resolved lodash 4.18.1: allowed (target)')
+  // the shrinkwrap npm wrote is what was committed, and what verification ran on
+  const repo = (
+    factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths.repo(item.id)
+  const head = await repo.head()
+  expect(await repo.git(['show', '--name-only', '--format=%s', head])).toBe(
+    'Update npm-shrinkwrap.json\n\nnpm-shrinkwrap.json\n',
+  )
+  expect(await repo.git(['show', `${head}:npm-shrinkwrap.json`])).toBe(shrinkwrap('4.18.1'))
 })
 
 it('resolved-version check: alerts of an ecosystem it does not read are skipped, and the note says so', async () => {

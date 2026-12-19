@@ -33,6 +33,9 @@ it('derives the lock command from the lockfile name, in its directory', () => {
   expect(lockCommand('web/package-lock.json')).toEqual({
     command: 'cd web && npm install --package-lock-only --ignore-scripts --no-audit --no-fund',
   })
+  expect(lockCommand('npm-shrinkwrap.json')).toEqual({
+    command: 'npm install --package-lock-only --ignore-scripts --no-audit --no-fund',
+  })
   expect(lockCommand('yarn.lock')).toMatchObject({
     command: expect.stringContaining('.yarnrc.yml'),
   })
@@ -529,4 +532,44 @@ it("JS: a deleted member's package.json still updates the lockfile; a deleted ro
     await updateLockfiles({ ...none, profile: PROFILE, repo: root.repo }, root.base, head2),
   ).toEqual({ status: 'none' })
   expect(none.requests).toEqual([])
+})
+
+it('npm: the step rewrites npm-shrinkwrap.json, whether the profile names it or package-lock.json', async () => {
+  const shrinkwrap = (v: string, registry = 'https://registry.npmjs.org/') =>
+    `${JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/lodash': { version: v, resolved: `${registry}lodash/-/lodash-${v}.tgz` } } })}\n`
+  const npm = (lockfile: string) =>
+    RepoProfileSchema.parse({
+      image: 'node:22',
+      toolchains: [{ lockfile, setup: 'npm ci', test: 't' }],
+      parser: 'vitest-json',
+    })
+  // what npm does: the shrinkwrap, where there is one, is the file it writes
+  const write = (tree: string) => {
+    const at = existsSync(join(tree, 'npm-shrinkwrap.json'))
+      ? 'npm-shrinkwrap.json'
+      : 'package-lock.json'
+    writeFileSync(join(tree, at), shrinkwrap('4.18.0', 'http://tiller-registry:8081/npm/'))
+  }
+  for (const [lockfile, files] of [
+    ['npm-shrinkwrap.json', { 'npm-shrinkwrap.json': shrinkwrap('4.17.20') }],
+    [
+      'package-lock.json',
+      {
+        'package-lock.json': shrinkwrap('4.17.20'),
+        'npm-shrinkwrap.json': shrinkwrap('4.17.20'),
+      },
+    ],
+  ] as const) {
+    const { ws, repo, base } = await task({ 'pnpm-lock.yaml': '', ...files })
+    writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.18.0"}}\n')
+    const head = (await repo.commitAll('bump')) as string
+    const pm = packageManager(write)
+    const r = await updateLockfiles({ ...pm, profile: npm(lockfile), repo }, base, head)
+    expect(r).toEqual({
+      status: 'ok',
+      files: ['npm-shrinkwrap.json'],
+      commands: ['npm install --package-lock-only --ignore-scripts --no-audit --no-fund'],
+    })
+    expect(readFileSync(join(ws, 'npm-shrinkwrap.json'), 'utf8')).toBe(shrinkwrap('4.18.0'))
+  }
 })

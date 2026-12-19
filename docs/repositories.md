@@ -46,7 +46,7 @@ The command exits with code 2 when the profile does not run: the install failed,
 
 | Stack | Package managers | Test runners |
 | --- | --- | --- |
-| JavaScript, TypeScript | npm, pnpm, yarn, bun | vitest, jest, `node --test` |
+| JavaScript, TypeScript | npm (`package-lock.json`, or `npm-shrinkwrap.json`, which wins), pnpm, yarn, bun | vitest, jest, `node --test` |
 | Go | Go modules | `go test` |
 | Python | uv (`uv.lock`), pip (`requirements.txt`), a `pyproject.toml` alone | pytest |
 
