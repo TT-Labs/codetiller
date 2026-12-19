@@ -66,24 +66,26 @@ export class Runs {
       this.items.transition(id, ['PREFLIGHT', 'RUNNING'], 'FAILED')
       this.items.event(id, 'factory', 'state', `run error: ${(e as Error).message.slice(0, 500)}`)
     }
-    if (this.dailyBudgetSpent(id, 'QUEUED')) return
+    // who started this run decides its cap, once, as it leaves the queue
+    const dailyCap = this.base.securityDay.startedByFactory(this.base.mustGet(id))
+    if (dailyCap && this.dailyBudgetSpent(id, 'QUEUED')) return
     if (limits && this.base.wantsPreflight(id)) {
       if (!this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
       let go: boolean
       try {
-        go = await this.preflight(this.base.mustGet(id), limits)
+        go = await this.preflight(this.base.mustGet(id), limits, dailyCap)
       } catch (e) {
         // not the assessment's answer but its plumbing (image, workspace): the run would hit it too
         fail(e)
         throw e
       }
-      if (go && this.dailyBudgetSpent(id, 'PREFLIGHT')) return
+      if (go && dailyCap && this.dailyBudgetSpent(id, 'PREFLIGHT')) return
       // the human gate: enqueue again (with answers / to run anyway), split, or cancel
       if (!this.items.transition(id, ['PREFLIGHT'], go ? 'RUNNING' : 'WAITING_FOR_HUMAN')) return
       if (!go) return this.base.log(`${id}: preflight → WAITING_FOR_HUMAN`)
     } else if (!this.items.transition(id, ['QUEUED'], 'RUNNING')) return
     try {
-      await this.runAgent(this.base.mustGet(id))
+      await this.runAgent(this.base.mustGet(id), dailyCap)
     } catch (e) {
       fail(e)
       throw e
@@ -91,14 +93,14 @@ export class Runs {
   }
 
   /**
-   * A run the factory started on its own whose repository has spent its
+   * A run the factory started on its own (the caller asked `startedByFactory`) whose repository has spent its
    * `security.max_cost_usd_per_day` for today does not start. A task that has not run yet goes
    * back to IMPORTED, where the factory queues it again on a later day; one that has run waits
    * for a human. True = it did not start.
    */
   private dailyBudgetSpent(id: string, from: 'QUEUED' | 'PREFLIGHT'): boolean {
     const item = this.base.mustGet(id)
-    const left = this.base.securityDay.remaining(item, this.base.security(item.repo))
+    const left = this.base.securityDay.left(item.repo, this.base.security(item.repo))
     if (left === undefined || left > 0) return false
     const setting = securitySetting(item.repo, 'max_cost_usd_per_day')
     if (this.items.transitionUnrun(id, [from], 'IMPORTED'))
@@ -277,11 +279,15 @@ export class Runs {
    * itself fails (agent error, unreadable answer) stops at the human gate like a failed one: let
    * through, the first such task was a 32-file change the limits exist to catch.
    */
-  private async preflight(queued: WorkItem, defaults: PreflightLimits): Promise<boolean> {
+  private async preflight(
+    queued: WorkItem,
+    defaults: PreflightLimits,
+    dailyCap = false,
+  ): Promise<boolean> {
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(queued)
-    const config = await this.base.configFor(queued)
+    const config = await this.base.configFor(queued, undefined, { dailyCap })
     const prepared = await this.workspace(queued)
     const { ws, repo } = prepared
     if (!(await this.registryGate(prepared.item, repo, profile.image, ws))) return false
@@ -405,12 +411,12 @@ export class Runs {
     return { prompt, implement, pending, resume }
   }
 
-  private async runAgent(queued: WorkItem) {
+  private async runAgent(queued: WorkItem, dailyCap = false) {
     this.base.launcher.modelEnv()
     const { sandbox, items } = this.deps
     const store = items.store
     const profile = await this.base.profiles.forTask(queued)
-    const config = await this.base.configFor(queued)
+    const config = await this.base.configFor(queued, undefined, { dailyCap })
 
     const prepared = await this.workspace(queued)
     const { ws, repo } = prepared

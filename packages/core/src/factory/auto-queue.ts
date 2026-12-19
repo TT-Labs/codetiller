@@ -96,22 +96,34 @@ export class SecurityDay {
   }
 
   /**
-   * What is left today of the repository's daily cost limit for a run of this task, or undefined
-   * when no such cap applies: the task is a security task the factory queued on its own, the run
-   * is one the factory started (the task's latest `enqueued` entry is the factory's: the
-   * automatic queueing, or a review round or CI fix that followed it), and the repository has a
-   * `max_cost_usd_per_day`. A run a human queued is not capped.
+   * What is left today of the repository's `max_cost_usd_per_day` (may be zero or less);
+   * undefined = the repository has no such limit.
    */
-  remaining(
-    item: { id: string; repo: string; source: string },
-    s: SecuritySettings | undefined,
-  ): number | undefined {
-    if (s?.max_cost_usd_per_day === undefined || !AUTO_QUEUE_SOURCES.includes(item.source))
-      return undefined
-    const queued = this.items.events(item.id).filter((e) => e.kind === 'enqueued')
-    if (!queued.some((e) => e.actor === 'factory' && e.text?.startsWith(AUTO_QUEUED)))
-      return undefined
-    if (queued.at(-1)?.actor !== 'factory') return undefined
-    return s.max_cost_usd_per_day - this.spent(item.repo, this.today())
+  left(repo: string, s: SecuritySettings): number | undefined {
+    if (s.max_cost_usd_per_day === undefined) return undefined
+    return s.max_cost_usd_per_day - this.spent(repo, this.today())
+  }
+
+  /**
+   * Whether the run about to start from the queue is one the factory started on its own: the
+   * task is a security task the factory queued, and what queued this run is the factory's (the
+   * automatic queueing, or a second-reader round or CI fix that followed it), with no word of a
+   * human since (a `/tiller` comment that joins a queued run makes it the human's). Asked once,
+   * when the run leaves the queue: only such a run is held to the daily cost limit. A run or
+   * reading a human starts (`enqueue`, a `/tiller` comment, `tiller task review`) never asks.
+   */
+  startedByFactory(item: { id: string; source: string }): boolean {
+    if (!AUTO_QUEUE_SOURCES.includes(item.source)) return false
+    const events = this.items.events(item.id)
+    if (!events.some((e) => isAutoQueued(e))) return false
+    const at = events.findLastIndex((e) => e.kind === 'enqueued')
+    const queued = events[at]
+    if (queued?.actor !== 'factory') return false
+    return !events
+      .slice(at + 1)
+      .some((e) => e.actor === 'human' && (e.kind === 'message' || e.kind === 'enqueued'))
   }
 }
+
+const isAutoQueued = (e: { actor: string; kind: string; text: string | null }) =>
+  e.actor === 'factory' && e.kind === 'enqueued' && Boolean(e.text?.startsWith(AUTO_QUEUED))

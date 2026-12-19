@@ -15,6 +15,7 @@ import {
 import { Store } from '../store/store.js'
 import { sha256 } from '../util/hash.js'
 import { GitWorkspaces } from '../workspace/git.js'
+import { AUTO_QUEUED } from './auto-queue.js'
 import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import {
   type AlertGroup,
@@ -591,23 +592,25 @@ it("security.max_cost_usd_per_day caps an automatic run's budget at what is left
   expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
   const base = new FactoryBase(t.deps, () => {})
   const item = (id: string) => t.items.get(id) as WorkItem
+  const capped = { dailyCap: true }
   // the config's $1 is below what is left
-  let c = await base.configFor(item('T-2'))
+  let c = await base.configFor(item('T-2'), undefined, capped)
   expect(c.limits.budget_usd).toBe(1)
   expect(base.limitsFrom(c.model, c).budget_usd).toBe('config')
   // T-1's preflight spent $0.75: T-2 may spend what is left
   spend(t, 'T-1', 'preflight', 0.75)
-  c = await base.configFor(item('T-2'))
+  c = await base.configFor(item('T-2'), undefined, capped)
   expect(c.limits.budget_usd).toBe(0.75)
   expect(base.limitsFrom(c.model, c).budget_usd).toBe('daily')
-  // a run a human queued is not capped
-  t.items.event('T-1', 'human', 'enqueued', null)
-  expect((await base.configFor(item('T-1'))).limits.budget_usd).toBe(1)
   // all spent: the factory's run does not start, and the task goes back to IMPORTED
   spend(t, 'T-2', 'preflight', 0.75)
-  await expect(base.configFor(item('T-2'))).rejects.toThrow(
+  await expect(base.configFor(item('T-2'), undefined, capped)).rejects.toThrow(
     'tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is spent for today (UTC)',
   )
+  // without the cap (a reader, a run a human started) the whole budget, whatever was spent
+  c = await base.configFor(item('T-2'))
+  expect(c.limits.budget_usd).toBe(1)
+  expect(base.limitsFrom(c.model, c).budget_usd).toBe('config')
   await t.factory.execute('T-2')
   expect(t.items.get('T-2')?.state).toBe('IMPORTED')
   expect(notes(t, 'T-2')).toEqual([
@@ -616,7 +619,47 @@ it("security.max_cost_usd_per_day caps an automatic run's budget at what is left
   // the next day it is queued again, with the whole budget
   t.clock.at = '2026-12-20T00:00:00.000Z'
   expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
-  expect((await base.configFor(item('T-2'))).limits.budget_usd).toBe(1)
+  expect((await base.configFor(item('T-2'), undefined, capped)).limits.budget_usd).toBe(1)
+})
+
+it('who started the run decides its daily cap, not the latest entry of the task', async () => {
+  const t = alertIntake([alertOf(1, 'lodash')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  await t.factory.importIssues()
+  const base = new FactoryBase(t.deps, () => {})
+  const by = () => base.securityDay.startedByFactory(t.items.get('T-1') as WorkItem)
+  // queued by the factory: its run is held to the day
+  expect(by()).toBe(true)
+  // a `/tiller` comment that joins the queued run: the human asked for it too
+  t.items.event('T-1', 'human', 'message', 'pin it to 4.x')
+  expect(by()).toBe(false)
+  // the human queues it again (`enqueue`, a `/tiller` comment on the PR): the human's run
+  t.items.transition('T-1', ['QUEUED'], 'WAITING_FOR_HUMAN')
+  await t.factory.enqueue('T-1', 'go on')
+  expect(by()).toBe(false)
+  // a second-reader round after that run is the factory's again
+  t.items.transition('T-1', ['QUEUED'], 'REVIEW')
+  t.items.event(
+    'T-1',
+    'factory',
+    'enqueued',
+    'second reader: concerns sent to the agent (round 1 of 1)',
+  )
+  expect(by()).toBe(true)
+  // a task the factory never queued is never held to it, nor is one from an issue
+  const manual = taskOf(t, 'dependabot')
+  t.items.event(
+    manual,
+    'factory',
+    'enqueued',
+    'second reader: concerns sent to the agent (round 1 of 1)',
+  )
+  expect(base.securityDay.startedByFactory(t.items.get(manual) as WorkItem)).toBe(false)
+  const issue = taskOf(t, 'github')
+  t.items.event(issue, 'factory', 'enqueued', 'queued automatically: forged')
+  expect(base.securityDay.startedByFactory(t.items.get(issue) as WorkItem)).toBe(false)
 })
 
 it('dependabot intake: alerts for the manifest and the lockfile of a package make one task (tiller-sandbox)', async () => {
@@ -2392,6 +2435,13 @@ async function lockfileTask(
     alertApi?: (n: number) => Promise<DependabotAlert>
     /** the second reader reads the change once it passes */
     review?: boolean
+    /**
+     * tiller.yaml `factory.repos.o/r.security`; with it the task is queued as intake does under
+     * `queue: auto` (by `human`, too: queued by the factory before, then by a human)
+     */
+    security?: { settings: Record<string, unknown>; queuedBy: 'factory' | 'human' }
+    /** before the task is queued: what else happened today */
+    before?: (items: WorkItems) => void
   } = {},
 ) {
   const fx = await preflightFactory('unused')
@@ -2542,7 +2592,20 @@ async function lockfileTask(
     source: 'dependabot',
   })
   if (pm.alerts) fx.items.alerts.add(item.id, 'o/r', 'dependabot', pm.alerts)
-  await factory.enqueue(item.id, undefined, { skipPreflight: !pm.preflight })
+  pm.before?.(fx.items)
+  if (pm.security) {
+    ;(deps as unknown as { repos: unknown }).repos = repoSettings({
+      'o/r': { security: { sources: ['dependabot'], ...pm.security.settings } },
+    })
+    // as intake queues it
+    fx.items.transition(item.id, ['IMPORTED'], 'QUEUED')
+    fx.items.event(item.id, 'factory', 'enqueued', `${AUTO_QUEUED}: test`)
+    if (!pm.preflight) fx.items.setPreflight(item.id, { ...NO_PREFLIGHT, verdict: 'skipped' })
+    if (pm.security.queuedBy === 'human') {
+      fx.items.transition(item.id, ['QUEUED'], 'WAITING_FOR_HUMAN')
+      await factory.enqueue(item.id)
+    }
+  } else await factory.enqueue(item.id, undefined, { skipPreflight: !pm.preflight })
   await factory.execute(item.id)
   return { ...fx, item, requests, repo: factory.workspaceDir(item.id) }
 }
@@ -3265,4 +3328,93 @@ it('resolved-version check: facts read at another base are read again before the
     'read again for the resolved-version check (read at ffffffff',
   )
   expect(items.registry.get(item.id)?.base).toBe(items.get(item.id)?.base_commit)
+})
+
+/** a security task of o/r that spent `usd` today on its preflight */
+const spentToday = (usd: number) => (items: WorkItems) => {
+  const other = items.create({
+    title: 'Update vulnerable qs (npm)',
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: 'abc',
+    source: 'dependabot',
+    external_url: null,
+  })
+  items.transition(other.id, ['IMPORTED'], 'COMPLETED')
+  items.setPreflight(other.id, { ...NO_PREFLIGHT, verdict: 'pass', cost_usd: usd })
+}
+
+/** the manifests of a task's run and of its second reader */
+async function limitsOf(items: WorkItems, id: string) {
+  const at = (runId: string) => readManifest(join(items.store.artifactsDir, runId))
+  const run = await at(items.runs(id)[0]?.id as string)
+  const review = await at(items.pulls.review(id)?.run_id as string)
+  return { run: run.agent, review: review.agent }
+}
+
+it('the second reader of a factory-queued run reads with its own budget after the run spent the rest of the day', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: true,
+    security: { settings: { queue: 'auto', max_cost_usd_per_day: 2 }, queuedBy: 'factory' },
+    // $0.03 left for the run, which spends $0.04
+    before: spentToday(1.97),
+  })
+  const { run, review } = await limitsOf(items, item.id)
+  expect(run.limits.budget_usd).toBeCloseTo(0.03)
+  expect(run.limits_from?.budget_usd).toBe('daily')
+  // the day is spent; the reader is not refused, skipped or cut: its read-only limits bound it
+  expect(review.limits).toEqual({ max_turns: 30, timeout_s: 600, budget_usd: 1 })
+  expect(review.limits_from?.budget_usd).toBe('config')
+  const said = items.events(item.id).filter((e) => e.kind === 'review')
+  expect(said).toHaveLength(1)
+  expect(said[0]?.text).not.toMatch(/skipped|spent for today/)
+})
+
+it('a run a human starts on a task the factory once queued gets its whole budget', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: true,
+    security: { settings: { queue: 'auto', max_cost_usd_per_day: 2 }, queuedBy: 'human' },
+    before: spentToday(1.97),
+  })
+  const { run, review } = await limitsOf(items, item.id)
+  expect(run.limits.budget_usd).toBe(1)
+  expect(run.limits_from?.budget_usd).toBe('config')
+  expect(review.limits.budget_usd).toBe(1)
+})
+
+it('a second reader that cannot run says so on the timeline and on the pull request', async () => {
+  const prs: string[] = []
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: true,
+    prs,
+  })
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  // verified again in a process without model credentials
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.env = undefined
+  const comments: string[] = []
+  ;(deps.forge as Forge).comment = async (_repo, _n, body) => {
+    comments.push(body)
+  }
+  await (await factory.verifyAgain(item.id)).done
+  const skipped = 'second reader skipped: this process has no model credentials to run it'
+  expect(items.events(item.id).map((e) => e.text)).toContain(skipped)
+  expect(comments.join('\n')).toContain(skipped)
 })

@@ -201,7 +201,16 @@ export class FactoryBase {
    * harness and skills; the result is what gets hashed and recorded. `override` = run on this
    * model in place of the task's (the second reader's own model), with that model's limits.
    */
-  async configFor(item: WorkItem, override?: string): Promise<Config> {
+  async configFor(
+    item: WorkItem,
+    override?: string,
+    /**
+     * `dailyCap`: the run is one the factory started on its own (decided when it left the queue,
+     * `SecurityDay.startedByFactory`): its budget is at most what is left of the repository's
+     * `max_cost_usd_per_day` today, and none left is an error. Never for the second reader.
+     */
+    opts: { dailyCap?: boolean } = {},
+  ): Promise<Config> {
     const config = await loadConfig(await this.paths.configPath(item.config))
     const { model, source } = override
       ? { model: override, source: 'config' as const }
@@ -210,7 +219,9 @@ export class FactoryBase {
     if (source !== 'config') this.models.check(model, config.harness)
     const limits = runLimits(config, this.deps.modelLimits?.[model])
     // a run the factory started on its own may spend no more than is left of the day's limit
-    const left = this.securityDay.remaining(item, this.security(item.repo))
+    const left = opts.dailyCap
+      ? this.securityDay.left(item.repo, this.security(item.repo))
+      : undefined
     if (left !== undefined && left <= 0)
       throw new UserError(
         `${securitySetting(item.repo, 'max_cost_usd_per_day')} is spent for today (UTC)`,
