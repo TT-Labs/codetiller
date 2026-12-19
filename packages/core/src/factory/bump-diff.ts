@@ -1,6 +1,7 @@
 import { posix } from 'node:path'
 import semver from 'semver'
 import { parse, parseAllDocuments } from 'yaml'
+import { isVersion } from './npm-versions.js'
 import { statements, words } from './resolved-go.js'
 import {
   normalizeName,
@@ -255,19 +256,36 @@ function yarnBerry(text: string, pkg: string): Reading {
   return { rest: stable(rest), sources }
 }
 
+/**
+ * bun.lock: `packages` maps an install path (`lodash`, `qs/lodash`, `@acme/util`) to
+ * `[identifier, registry, info, integrity]`. Every entry installed at the alerted package's name,
+ * and every entry whose identifier names it, must be the package itself, `<pkg>@<version>` from
+ * the default registry (`""`): an alias (`["evil@4.17.21", …]` under `lodash`), a URL, git or
+ * another registry is not. Such entries leave the rest; nothing else may change.
+ */
 const bunLock: Reader = (text, pkg) => {
   const data: unknown = JSON.parse(stripTrailingCommas(text))
   if (!isObject(data)) throw new Error('not a JSON object')
   const sources: string[] = []
+  let wrong: string | undefined
+  const atPkg = (key: string) => key === pkg || key.endsWith(`/${pkg}`)
   const ofPkg = (value: unknown) =>
     Array.isArray(value) && typeof value[0] === 'string' && splitAt(value[0])?.[0] === pkg
+  const installs = (key: string, value: unknown) => atPkg(key) || ofPkg(value)
   if (isObject(data.packages))
-    for (const entry of Object.values(data.packages)) {
-      if (!ofPkg(entry)) continue
-      const registry = (entry as unknown[])[1]
+    for (const [key, entry] of Object.entries(data.packages)) {
+      if (!installs(key, entry)) continue
+      const [id, registry] = Array.isArray(entry) ? entry : []
       sources.push(typeof registry === 'string' && registry ? origin(registry) : 'default')
+      const [name, version] = (typeof id === 'string' && splitAt(id)) || []
+      if (name !== pkg || !version || !isVersion(version) || registry !== '')
+        wrong ??= `${key} installs ${JSON.stringify(id ?? entry)}${typeof registry === 'string' && registry ? ` from ${registry}` : ''}, not ${pkg}@<version> from the default registry`
     }
-  return { rest: stable(scrub(data, (key, value) => key === pkg || ofPkg(value))), sources }
+  const rest = scrub(data, (key, value) => key === pkg || ofPkg(value))
+  // an install path of the package under `packages` leaves too (its value is checked above)
+  if (isObject(rest) && isObject(rest.packages))
+    rest.packages = Object.fromEntries(Object.entries(rest.packages).filter(([key]) => !atPkg(key)))
+  return { rest: stable(rest), sources, ...(wrong ? { wrong } : {}) }
 }
 
 /** the module of `pkg` among a go.mod's requirements: itself, or the longest path it is under */

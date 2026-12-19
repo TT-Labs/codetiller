@@ -327,6 +327,74 @@ describe('npm', () => {
       'bun.lock: changes more than the version of lodash',
     ])
   })
+
+  it('bun.lock: an entry under the package must be the package itself, from the default registry', () => {
+    /** bun.lock with the given `packages` entries (and lodash asked for at ^4.17.21) */
+    const bun = (packages: Record<string, unknown[]>, spec = '^4.17.21') =>
+      `${JSON.stringify(
+        {
+          lockfileVersion: 1,
+          workspaces: { '': { dependencies: { lodash: spec, qs: '^6.11.0' } } },
+          packages,
+        },
+        null,
+        2,
+      )}\n`
+    const qs = ['qs@6.11.0', '', { dependencies: { lodash: '^4.17.0' } }, 'sha512-q']
+    const own = (v: string, registry = '') => [`lodash@${v}`, registry, {}, `sha512-${v}`]
+    const base = bun({ lodash: own('4.17.20'), qs }, '^4.17.20')
+    const b = { manifests: ['bun.lock'], lockfiles: ['bun.lock'] }
+    const c = (packages: Record<string, unknown[]>) =>
+      npm([{ path: 'bun.lock', base, head: bun(packages) }], b)
+    // the bump, also with a nested copy of its own
+    expect(c({ lodash: own('4.17.21'), qs })).toEqual([])
+    expect(c({ lodash: own('4.17.21'), qs, 'qs/lodash': own('4.17.21') })).toEqual([])
+    // the reviewer's case: another package under the name, the genuine one nested
+    expect(
+      c({ lodash: ['evil@4.17.21', '', {}, 'sha512-e'], qs, 'qs/lodash': own('4.17.21') }),
+    ).toEqual([
+      'bun.lock: lodash installs "evil@4.17.21", not lodash@<version> from the default registry',
+    ])
+    // an alias protocol, a URL, a git source, or another registry: not the package from the default one
+    for (const id of [
+      'lodash@npm:evil@4.17.21',
+      'lodash@https://evil.example/l.tgz',
+      'lodash@github:evil/lodash',
+    ])
+      expect(c({ lodash: [id, '', {}, 'sha512-e'], qs })[0], id).toBe(
+        `bun.lock: lodash installs ${JSON.stringify(id)}, not lodash@<version> from the default registry`,
+      )
+    expect(c({ lodash: own('4.17.21', 'https://evil.example/'), qs })).toEqual([
+      'bun.lock: lodash installs "lodash@4.17.21" from https://evil.example/, not lodash@<version> from the default registry',
+      'bun.lock: locks lodash from https://evil.example, not from where it came from at base (default)',
+    ])
+    // an entry that is no array at all under the name
+    expect(c({ lodash: 'lodash@4.17.21' as unknown as unknown[], qs })[0]).toMatch(
+      /^bun\.lock: lodash installs "lodash@4\.17\.21", not lodash@<version>/,
+    )
+    // a scoped package, top-level and nested
+    const scoped = (packages: Record<string, unknown[]>) =>
+      npm(
+        [
+          {
+            path: 'bun.lock',
+            base: bun({ '@acme/util': ['@acme/util@1.2.3', '', {}, 'sha512-a'], qs }),
+            head: bun(packages),
+          },
+        ],
+        { ...b, package: '@acme/util' },
+      )
+    expect(scoped({ '@acme/util': ['@acme/util@1.2.4', '', {}, 'sha512-b'], qs })).toEqual([])
+    expect(
+      scoped({
+        '@acme/util': ['@acme/util@1.2.4', '', {}, 'sha512-b'],
+        qs,
+        'qs/@acme/util': ['@evil/util@1.2.4', '', {}, 'sha512-c'],
+      }),
+    ).toEqual([
+      'bun.lock: qs/@acme/util installs "@evil/util@1.2.4", not @acme/util@<version> from the default registry',
+    ])
+  })
 })
 
 describe('go', () => {
