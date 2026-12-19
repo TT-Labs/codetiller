@@ -7,6 +7,7 @@ import { Factory } from './factory.js'
 import { WorkItems } from './items.js'
 import { repoSandbox } from './onboard.js'
 import {
+  isBranchName,
   pendingRepoWarning,
   rejectRepoSecurity,
   repoSettings,
@@ -156,4 +157,39 @@ it('lists every known repository with what is switched on', () => {
     ['o/added', 'onboarded', null, []],
     ['o/listed', 'tiller.yaml', 'deps', ['sources dependabot', 'merge only patch']],
   ])
+})
+
+it('reads base, a branch name, and refuses one git would not take', () => {
+  expect(repoSettings({ 'o/r': { base: 'next' } })['o/r']?.base).toBe('next')
+  expect(repoSettings({ 'o/r': { base: 'release/1.x' } })['o/r']?.base).toBe('release/1.x')
+  // none: the default branch, and the key is not there at all
+  expect(repoSettings({ 'o/r': {} })['o/r']).not.toHaveProperty('base')
+  expect(isBranchName('next')).toBe(true)
+  for (const bad of [
+    '',
+    '-next',
+    '.next',
+    'a..b',
+    'a//b',
+    'next/',
+    'next.',
+    'next.lock',
+    'a/.b',
+    'HEAD',
+    'x y',
+    'a~1',
+    'a^',
+    'a:b',
+    'a@{1}',
+    'refs\\heads',
+    'x'.repeat(202),
+  ]) {
+    expect(isBranchName(bad), bad).toBe(false)
+    expect(() => repoSettings({ 'o/r': { base: bad } }), bad).toThrow(
+      `tiller.yaml factory.repos.o/r: base: ${JSON.stringify(bad)} is not a valid branch name`,
+    )
+  }
+  expect(() => repoSettings({ 'o/r': { base: 5 } })).toThrow(
+    /tiller.yaml factory.repos.o\/r: base: .*expected string/,
+  )
 })

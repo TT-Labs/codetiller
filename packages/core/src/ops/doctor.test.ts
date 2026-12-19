@@ -557,3 +557,34 @@ it('proxy sign-in: who reaches the port from a trusted address without the proxy
   // off: no check at all
   expect(by(await doctor(await input()))['proxy sign-in']).toBeUndefined()
 })
+
+it('fails a repository whose base branch is not on the forge, and asks only where there is a base', async () => {
+  const asked: [string, string | undefined][] = []
+  const checks = await doctor(
+    await input({
+      repos: ['o/r', 'o/next', 'o/gone'],
+      bases: { 'o/next': 'next', 'o/gone': 'nope' },
+      repoAccess: async (repo, opts) => {
+        asked.push([repo, opts.base])
+        return {
+          push: true,
+          ci: true,
+          ...(opts.base ? { base: repo === 'o/gone' ? 'missing' : true } : {}),
+        }
+      },
+    }),
+  )
+  expect(asked).toEqual([
+    ['o/r', undefined],
+    ['o/next', 'next'],
+    ['o/gone', 'nope'],
+  ])
+  expect(by(checks)).toMatchObject({ 'base o/next': 'ok', 'base o/gone': 'FAIL' })
+  expect(by(checks)['base o/r']).toBeUndefined()
+  const gone = checks.find((c) => c.name === 'base o/gone')
+  expect(gone?.detail).toBe(
+    'tiller.yaml factory.repos.o/gone.base is nope, and the repository has no branch nope: no task can start from it, no pull request can target it',
+  )
+  expect(gone?.fix).toMatch(/create the branch nope in o\/gone, or correct or remove/)
+  expect(doctorOk(checks)).toBe(false)
+})

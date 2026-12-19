@@ -29,24 +29,32 @@ export function ciMessage(head: string, logs: { check: CiCheck; log: string | nu
   ].join('\n\n')
 }
 
-/** What the agent is told when the factory's merge of the default branch left conflicts. */
-export function conflictMessage(base: string, files: string[]): string {
+/** the branch an update merged, in words: `branch` undefined = the default branch */
+const merged = (branch: string | undefined) =>
+  branch ? `the base branch \`${branch}\`` : 'the default branch'
+
+/** What the agent is told when the factory's merge of the task's branch left conflicts. */
+export function conflictMessage(base: string, files: string[], branch?: string): string {
+  const what = merged(branch)
   return [
-    `The default branch moved while this task was open. The factory merged it (${base.slice(0, 8)}) into your branch and these files have conflicts:`,
+    `${cap(what)} moved while this task was open. The factory merged it (${base.slice(0, 8)}) into your branch and these files have conflicts:`,
     files.map((f) => `- ${f}`).join('\n'),
-    'The files contain conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`). Resolve every one so that both your change and what the default branch changed keep working, then run the checks.',
-    'The git repository in /workspace is a scratch copy and does not show this merge: work on the files, do not use git to resolve it. Other files changed too, because the default branch moved; that is expected.',
+    `The files contain conflict markers (\`<<<<<<<\`, \`=======\`, \`>>>>>>>\`). Resolve every one so that both your change and what ${what} changed keep working, then run the checks.`,
+    `The git repository in /workspace is a scratch copy and does not show this merge: work on the files, do not use git to resolve it. Other files changed too, because ${what} moved; that is expected.`,
   ].join('\n\n')
 }
 
-/** What the agent is told when the default branch merged without conflicts but the tests now fail. */
-export function brokenMergeMessage(base: string, verdict: string): string {
+/** What the agent is told when the task's branch merged without conflicts but the tests now fail. */
+export function brokenMergeMessage(base: string, verdict: string, branch?: string): string {
+  const what = merged(branch)
   return [
-    `The default branch moved while this task was open. The factory merged it (${base.slice(0, 8)}) into your branch. There were no textual conflicts, but verification of the merged result fails:`,
+    `${cap(what)} moved while this task was open. The factory merged it (${base.slice(0, 8)}) into your branch. There were no textual conflicts, but verification of the merged result fails:`,
     verdict,
-    'Make your change work on top of the new default branch (the code around it changed), then run the checks. The git repository in /workspace is a scratch copy and does not show this merge.',
+    `Make your change work on top of the new ${what.slice('the '.length)} (the code around it changed), then run the checks. The git repository in /workspace is a scratch copy and does not show this merge.`,
   ].join('\n\n')
 }
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 /** The factory's checks as a PR section: the verification verdict and, if there is one, the second reader's word. */
 export function checks(d: { note: string; reading?: string }): string {

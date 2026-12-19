@@ -331,7 +331,7 @@ export const useSetTaskModel = (id: string) =>
     write(api.tasks[':id'].model.$put({ param: { id } }, json({ model }))),
   )
 
-/** bring the default branch into the task's branch; conflicts go to the agent */
+/** bring the base branch into the task's branch; conflicts go to the agent */
 export const useUpdateTask = (id: string) => {
   const qc = useQueryClient()
   return useMutation({

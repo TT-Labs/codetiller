@@ -36,7 +36,10 @@ function registerTaskBasics(task: Command) {
       '',
     )
     .option('--config <name>', 'configs/<name>.yaml', 'default')
-    .option('--ref <ref>', 'branch to start from (default: remote default branch)')
+    .option(
+      '--ref <ref>',
+      "branch to start from (default: the repository's base in tiller.yaml factory.repos, else its default branch)",
+    )
     .option(
       '--model <id>',
       "run on this model instead of the default (one of factory.models for the config's harness)",
@@ -114,7 +117,7 @@ function registerTaskChecks(task: Command) {
   task
     .command('update <id>')
     .description(
-      'bring the default branch into the task: clean merge → verify and push; conflicts → queued for the agent',
+      'bring the base branch (the one its pull request targets) into the task: clean merge → verify and push; conflicts → queued for the agent',
     )
     .action(taskUpdate)
 }
@@ -371,7 +374,7 @@ async function taskUpdate(id: string) {
     const state = factory.items.get(id)?.state
     console.log(
       result === 'current'
-        ? 'already on the current default branch'
+        ? 'already on the current base branch'
         : result === 'merged'
           ? `merged without conflicts → ${state}`
           : `conflicts: queued for the agent (${state}); run the worker`,

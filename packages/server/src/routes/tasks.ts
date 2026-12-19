@@ -163,7 +163,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           runs,
           events,
           pr: factory().items.pulls.pr(id) ?? null,
-          /** how the PR stands against the default branch at the last sync: current, behind, conflict */
+          /** how the PR stands against the branch it targets at the last sync: current, behind, conflict */
           prState: factory().items.pulls.state(id) ?? null,
           /** the factory's latest verdict on the branch; null = never verified */
           verification: verified

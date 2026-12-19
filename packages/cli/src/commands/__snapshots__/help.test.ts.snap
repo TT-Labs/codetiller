@@ -376,8 +376,9 @@ Commands:
   verify [options] <id>                verify the task branch again without an agent run (push when
                                        it passes); --accept-removed: tests the change removed stop
                                        failing it
-  update <id>                          bring the default branch into the task: clean merge → verify
-                                       and push; conflicts → queued for the agent
+  update <id>                          bring the base branch (the one its pull request targets) into
+                                       the task: clean merge → verify and push; conflicts → queued
+                                       for the agent
   split <id>                           approve the split the preflight proposed: its parts become
                                        tasks, the original is cancelled
   attempts [options] <id>              try a task that has not run more than once, side by side:
@@ -414,7 +415,8 @@ Options:
                        the repository's own .factory/factory.yaml, or what \`tiller repo add\`
                        proposed (default: "")
   --config <name>      configs/<name>.yaml (default: "default")
-  --ref <ref>          branch to start from (default: remote default branch)
+  --ref <ref>          branch to start from (default: the repository's base in tiller.yaml
+                       factory.repos, else its default branch)
   --model <id>         run on this model instead of the default (one of factory.models for the
                        config's harness)
   --enqueue            queue the first run right away
@@ -512,8 +514,8 @@ Options:
 $ tiller task update --help
 Usage: tiller task update [options] <id>
 
-bring the default branch into the task: clean merge → verify and push; conflicts → queued for the
-agent
+bring the base branch (the one its pull request targets) into the task: clean merge → verify and
+push; conflicts → queued for the agent
 
 Options:
   -h, --help  display help for command

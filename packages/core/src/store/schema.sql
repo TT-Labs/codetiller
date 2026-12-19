@@ -130,11 +130,14 @@ CREATE TABLE IF NOT EXISTS work_events (
 );
 
 -- One draft PR per work item; later runs push to the same branch.
+-- `target` = the branch the PR was opened against (tiller.yaml `factory.repos.<repo>.base`);
+-- NULL = the repository's default branch (origin/HEAD).
 CREATE TABLE IF NOT EXISTS work_prs (
   item_id TEXT PRIMARY KEY REFERENCES work_items(id),
   number INTEGER NOT NULL,
   url TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  target TEXT
 );
 
 -- PR comments already handed to the agent as a message (each one exactly once).
@@ -159,8 +162,8 @@ CREATE TABLE IF NOT EXISTS work_preflights (
   created_at TEXT NOT NULL
 );
 
--- How a task's open PR stands against the default branch, as seen at the last sync:
--- `current`, `behind` (the default branch moved on) or `conflict` (it no longer merges).
+-- How a task's open PR stands against the branch it targets, as seen at the last sync:
+-- `current`, `behind` (that branch moved on) or `conflict` (it no longer merges).
 CREATE TABLE IF NOT EXISTS work_pr_state (
   item_id TEXT PRIMARY KEY REFERENCES work_items(id),
   sync TEXT NOT NULL,

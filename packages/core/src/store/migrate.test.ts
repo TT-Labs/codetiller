@@ -123,7 +123,7 @@ it('timeline entries from before verdicts were stored get theirs from the text',
   )
   add.run('factory', 'state', 'verification failed: not an entry of that kind')
 
-  expect(migrate(db, path)).toMatchObject({ from: 2, to: 5, backup: `${path}.before-v5` })
+  expect(migrate(db, path)).toMatchObject({ from: 2, to: 6, backup: `${path}.before-v6` })
   const verdicts = (
     db.prepare('SELECT verdict FROM work_events ORDER BY id').pluck().all() as (string | null)[]
   ).map((v) => (v === null ? null : JSON.parse(v)))
@@ -154,10 +154,10 @@ it('timeline entries from before verdicts were stored get theirs from the text',
     null,
   ])
   // the copy from before the upgrade still has no column
-  const copy = new Database(`${path}.before-v5`, { readonly: true })
+  const copy = new Database(`${path}.before-v6`, { readonly: true })
   expect(columns(copy, 'work_events')).not.toContain('verdict')
   // a second open changes nothing
-  expect(migrate(db, path)).toEqual({ from: 5, to: 5 })
+  expect(migrate(db, path)).toEqual({ from: 6, to: 6 })
 })
 
 it('alerts from before ranges were kept get the columns, with nothing in them', () => {
@@ -173,7 +173,7 @@ it('alerts from before ranges were kept get the columns, with nothing in them', 
   db.prepare(
     "INSERT INTO work_alerts (repo, source, number, item_id, ecosystem, package, manifest, at) VALUES ('o/r', 'dependabot', 1, 'T-1', 'npm', 'lodash', 'package.json', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 5 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 6 })
   expect(columns(db, 'work_alerts')).toEqual(
     expect.arrayContaining(['vulnerable_range', 'first_patched']),
   )
@@ -251,7 +251,24 @@ it('timeline entries from before people were named get the column, naming nobody
   db.prepare(
     "INSERT INTO work_events (item_id, at, actor, kind, text) VALUES ('T-1', 't', 'human', 'message', 'hi')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 5 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 6 })
   expect(columns(db, 'work_events')).toContain('person')
   expect(db.prepare('SELECT person FROM work_events').pluck().get()).toBeNull()
+})
+
+it('pull requests from before their target was kept get the column, NULL = the default branch', () => {
+  const db = new Database(':memory:')
+  migrate(db, ':memory:', [])
+  // as the build before this migration left it
+  db.exec('ALTER TABLE work_prs DROP COLUMN target')
+  db.pragma('user_version = 5')
+  db.prepare(
+    "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES ('T-1', 't', '', 'o/r', '', 'default', 'abc', 'tiller/t-1', 'PR_OPEN', 'manual', 't', 't')",
+  ).run()
+  db.prepare(
+    "INSERT INTO work_prs (item_id, number, url, created_at) VALUES ('T-1', 7, 'u', 't')",
+  ).run()
+  expect(migrate(db, ':memory:')).toEqual({ from: 5, to: 6 })
+  expect(columns(db, 'work_prs')).toContain('target')
+  expect(db.prepare('SELECT target FROM work_prs').pluck().get()).toBeNull()
 })

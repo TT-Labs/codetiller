@@ -1,6 +1,6 @@
 ---
 title: Pull requests
-description: What the factory pushes, how review comments reach the agent, and what happens when the default branch or CI moves under a pull request.
+description: What the factory pushes, how review comments reach the agent, and what happens when the base branch or CI moves under a pull request.
 ---
 
 A verified change becomes a draft pull request. From then on, review happens on GitHub, the way your team already reviews. This page describes what the factory does around that pull request.
@@ -10,6 +10,8 @@ All of it needs a GitHub credential: a [GitHub App](configuration.md#github-app)
 ## The draft pull request
 
 After a run passes [verification](verification.md), the factory pushes the task branch (`tiller/<id>-<title>`, or what [`factory.git`](configuration.md#factorygit) says) and opens a draft pull request. Later runs of the same task push to the same pull request.
+
+The pull request targets the repository's **base branch**: [`factory.repos.<owner/name>.base`](configuration.md#base) in `tiller.yaml` when it is set, else the repository's default branch. The task remembers the branch its pull request targets; a later change of `base` does not move an open pull request.
 
 The pull request carries:
 
@@ -69,14 +71,14 @@ Only a comment from someone who **may push to the repository** queues a run: its
 
 Merging stays with you. The factory never merges.
 
-- A merged pull request sets its task to `COMPLETED`.
+- A merged pull request sets its task to `COMPLETED`, whether it was merged into the default branch or into the repository's `base`.
 - A closed pull request sets its task to `CANCELLED`.
 
-## When the default branch moves
+## When the base branch moves
 
-While a pull request is open, the default branch moves on. The sync marks the task as `behind` (the default branch has new commits) or `conflict` (they collide with the task's changes).
+While a pull request is open, the branch it targets moves on: the base branch, which is the repository's default branch unless [`base`](configuration.md#base) names another. The sync marks the task as `behind` (the base branch has new commits) or `conflict` (they collide with the task's changes).
 
-A human asks for the update — the button on the task, `tiller task update T-1`, or `/tiller update` on the pull request. The factory then merges the default branch into the task branch with its own git:
+A human asks for the update — the button on the task, `tiller task update T-1`, or `/tiller update` on the pull request. The factory then merges the base branch into the task branch with its own git:
 
 - **No collision:** the merged result is verified and pushed. No agent run, no model cost.
 - **Conflicts, or tests that fail after a clean merge:** the agent resolves it in its next run, which is verified like any other.

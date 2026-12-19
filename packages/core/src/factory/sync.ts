@@ -2,7 +2,6 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
-import { git } from '../workspace/git.js'
 import {
   AUTO_QUEUE_SOURCES,
   AUTO_QUEUED,
@@ -11,7 +10,7 @@ import {
   securitySetting,
   utcDay,
 } from './auto-queue.js'
-import type { FactoryBase } from './base.js'
+import { branchWords, type FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
 import { alertTask, groupAlerts, groupKey } from './dependabot.js'
 import type { CreateWorkItem, FactoryDeps, Intake, PrSync } from './deps.js'
@@ -33,7 +32,7 @@ const ENDED: readonly WorkState[] = ['COMPLETED', 'CANCELLED', 'FAILED']
 /** Ended and changed nothing: its alerts, still open, come in again as a new task. */
 const ENDED_WITHOUT_CHANGE: readonly WorkState[] = ['CANCELLED', 'FAILED']
 
-/** The tracker and the forge: issues in, pull request feedback and CI in, the default branch into a task's branch. */
+/** The tracker and the forge: issues in, pull request feedback and CI in, the base branch into a task's branch. */
 export class Sync {
   private readonly deps: FactoryDeps
   private readonly items: WorkItems
@@ -313,10 +312,11 @@ export class Sync {
           }
           continue
         }
-        // behind = the default branch is no longer the commit this branch started from or last
-        // merged; conflict = the forge can no longer merge it
+        // behind = the branch the PR targets is no longer the commit this branch started from or
+        // last merged; conflict = the forge can no longer merge it
         // a failed fetch must not keep the human's comments from being read
-        const head = await this.defaultHead(item.repo, heads).catch(() => undefined)
+        const branch = this.base.branchOf(item)
+        const head = await this.targetHead(item.repo, branch, heads).catch(() => undefined)
         const before = this.items.pulls.state(item.id)?.sync
         const sync: PrSyncState | undefined = status.conflict
           ? 'conflict'
@@ -331,7 +331,7 @@ export class Sync {
             item.id,
             'factory',
             'pr',
-            `PR #${pr.number} conflicts with the default branch: update the task to resolve it`,
+            `PR #${pr.number} conflicts with ${branchWords(branch)}: update the task to resolve it`,
           )
         // what the repository's own CI says about the commit on the PR; a failure can go back
         // to the agent (on its own with `ci.fix: auto`, else when a human asks)
@@ -359,7 +359,7 @@ export class Sync {
             if (!out.queued.includes(item.id)) out.queued.push(item.id)
             break
           }
-          // `/tiller update`: bring the default branch in, resolve what collides
+          // `/tiller update`: bring the base branch in, resolve what collides
           if (/^update\b[.!]?\s*(—.*)?$/is.test(message)) {
             this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
             await forge.acknowledge(item.repo, comment).catch(() => {})
@@ -474,22 +474,31 @@ export class Sync {
   }
 
   /**
-   * Head of the repo's default branch, fetched once per pass. Uses the repo cache a task's first
-   * run created; without one there is nothing to compare, and this is not the place to clone.
+   * Head of the branch a task's PR targets (`FactoryBase.branchOf`; undefined = the repo's
+   * default branch), fetched once per pass. Uses the repo cache a task's first run created;
+   * without one there is nothing to compare, and this is not the place to clone.
    */
-  private async defaultHead(repo: string, seen = new Map<string, string>()): Promise<string> {
-    const known = seen.get(repo)
+  private async targetHead(
+    repo: string,
+    branch: string | undefined,
+    seen = new Map<string, string>(),
+  ): Promise<string> {
+    const key = `${repo}\n${branch ?? ''}`
+    const known = seen.get(key)
     if (known) return known
     const cache = this.deps.workspaces.repoCache(repo)
     if (!(await exists(cache))) throw new UserError(`no local copy of ${repo} yet`)
-    await this.deps.workspaces.fetch(repo)
-    const head = (await git(cache, 'rev-parse', '--verify', 'origin/HEAD^{commit}')).trim()
-    seen.set(repo, head)
+    // one fetch per repository and pass, whichever branches its tasks target
+    if (![...seen.keys()].some((k) => k.startsWith(`${repo}\n`)))
+      await this.deps.workspaces.fetch(repo)
+    const head = await this.base.branchHead(repo, branch)
+    seen.set(key, head)
     return head
   }
 
   /**
-   * Bring the default branch into a task whose base moved (a human asks for it: button, CLI or
+   * Bring the task's branch (the one its PR targets: the repository's `base`, else the default
+   * branch) into a task whose base moved (a human asks for it: button, CLI or
    * `/tiller update`). The factory merges with its own git. No collision: verify and push, no
    * agent involved. Collision: the files keep their conflict markers and the agent resolves them
    * in its next run, which then goes through verification like any other. `done` settles when
@@ -504,7 +513,8 @@ export class Sync {
     const repo = this.base.paths.repo(id)
     if (!(await repo.exists()))
       throw new UserError('the task has not run yet: there is nothing to update')
-    const head = await this.defaultHead(item.repo)
+    const branch = this.base.branchOf(item)
+    const head = await this.targetHead(item.repo, branch)
     if (head === item.base_commit) {
       this.items.pulls.setState(id, 'current')
       return { result: 'current', done: Promise.resolve() }
@@ -520,7 +530,10 @@ export class Sync {
         commitMessage(naming, item, 'Keep the work in progress before the update'),
       )
       await repo.fetch(this.deps.workspaces.repoCache(item.repo), head)
-      const merged = await repo.merge(head, commitMessage(naming, item, 'Merge the default branch'))
+      const merged = await repo.merge(
+        head,
+        commitMessage(naming, item, branch ? `Merge ${branch}` : 'Merge the default branch'),
+      )
       // from here the branch is measured against the new base: diff, verification baseline, PR state
       this.items.setBase(id, head)
       await rm(join(repo.holder, 'baseline.json'), { force: true })
@@ -532,13 +545,13 @@ export class Sync {
           'state',
           `update ${from}: ${files.length} file(s) conflict; queued for the agent`,
         )
-        this.items.event(id, 'factory', 'message', conflictMessage(head, files))
+        this.items.event(id, 'factory', 'message', conflictMessage(head, files, branch))
         this.items.transition(id, ['RUNNING'], 'QUEUED')
         this.items.event(
           id,
           'human',
           'enqueued',
-          'update from the default branch',
+          `update from ${branchWords(branch)}`,
           undefined,
           person,
         )
@@ -558,7 +571,7 @@ export class Sync {
     }
     // verify and push in the background of this process; the task shows as running meanwhile
     this.base.active.add(id)
-    const done = this.publishUpdate(this.base.mustGet(id), head, person)
+    const done = this.publishUpdate(this.base.mustGet(id), head, branch, person)
       .catch((e: Error) => {
         this.items.transition(id, ['RUNNING'], 'FAILED')
         this.items.event(id, 'factory', 'state', `update failed: ${e.message.slice(0, 500)}`)
@@ -568,8 +581,14 @@ export class Sync {
     return { result: 'merged', done }
   }
 
-  /** A clean merge of the default branch: verify the result, push it, tell the PR. No agent run. */
-  private async publishUpdate(item: WorkItem, base: string, person?: string) {
+  /** A clean merge of the task's branch: verify the result, push it, tell the PR. No agent run. */
+  private async publishUpdate(
+    item: WorkItem,
+    base: string,
+    branch: string | undefined,
+    person?: string,
+  ) {
+    const from = branchWords(branch)
     const dir = await this.items.store.runDir(runIdFor(`${item.id}-update`))
     const what = `update to ${base.slice(0, 8)}`
     const d = await this.delivery.deliver(item, { label: what, dir }, '', (m) =>
@@ -579,27 +598,20 @@ export class Sync {
     // asked for an updated task, so it goes to the agent like one
     const broken = !d.pushed && d.status === 'fail'
     if (broken) {
-      this.items.event(item.id, 'factory', 'message', brokenMergeMessage(base, d.note))
+      this.items.event(item.id, 'factory', 'message', brokenMergeMessage(base, d.note, branch))
       this.items.transition(item.id, ['RUNNING'], 'QUEUED')
-      this.items.event(
-        item.id,
-        'human',
-        'enqueued',
-        'update from the default branch',
-        undefined,
-        person,
-      )
+      this.items.event(item.id, 'human', 'enqueued', `update from ${from}`, undefined, person)
       this.base.kick()
     } else this.items.transition(item.id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
     if (d.pushed) this.items.pulls.setState(item.id, 'current')
     const pr = this.items.pulls.pr(item.id)
     const next = broken
-      ? 'The agent is queued to make the change work on the new default branch.'
+      ? `The agent is queued to make the change work on the new ${from.slice('the '.length)}.`
       : 'Comment `/tiller <instructions>` to have the agent look at it.'
     if (pr && this.deps.forge) {
       const body = d.pushed
-        ? `**Updated from the default branch** (${base.slice(0, 7)}): merged without conflicts.\n\n${checks(d)}`
-        : `**Update from the default branch (${base.slice(0, 7)}) merged without conflicts but was not pushed.**\n\n${checks(d)}\n\n${next}`
+        ? `**Updated from ${from}** (${base.slice(0, 7)}): merged without conflicts.\n\n${checks(d)}`
+        : `**Update from ${from} (${base.slice(0, 7)}) merged without conflicts but was not pushed.**\n\n${checks(d)}\n\n${next}`
       await this.deps.forge
         .comment(item.repo, pr.number, `${body}\n\n— codetiller · ${item.id}`)
         .catch((e: Error) =>

@@ -63,6 +63,7 @@ With `TILLER_GITHUB_APP_ID` set, `doctor` asks GitHub about the [app](configurat
 | `FAIL repo <owner/name>` | The app lacks `Contents: write` or `Pull requests: write`: no branch, no pull request. | Grant the permissions it names in the app's settings (the line links the page), then accept them on the installation. |
 | `warn repo <owner/name>` | The app lacks `Issues: read`, `Checks: read`, `Commit statuses: read` or `Actions: read`, and what the factory does without each. | As above. |
 | `warn dependabot <owner/name>` | The app lacks `Dependabot alerts: read` for a repository whose `security.sources` has `dependabot`. | As above. |
+| `FAIL base <owner/name>` | The branch [`factory.repos.<owner/name>.base`](configuration.md#base) names is not in the repository: no task of it can be created. | Create the branch, or correct or remove `base` in `tiller.yaml`. |
 
 A permission you add in the app's settings reaches the installation only when its owner accepts it: **Settings → GitHub Apps → Configure → Review request → Accept new permissions**. A running factory keeps a token for up to an hour, so it sees the change after that or after a restart; `doctor` sees it at once.
 
