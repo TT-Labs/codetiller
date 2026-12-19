@@ -110,7 +110,7 @@ async function jsUnits(files: RepoFiles, notes: string[], checks: Check[]): Prom
       ? 'yarn'
       : has('bun.lock') || has('bun.lockb')
         ? 'bun'
-        : has('package-lock.json')
+        : has('package-lock.json') || has('npm-shrinkwrap.json')
           ? 'npm'
           : null
   if (!has('package.json')) return []
@@ -124,7 +124,8 @@ async function jsUnits(files: RepoFiles, notes: string[], checks: Check[]): Prom
     pnpm: 'pnpm-lock.yaml',
     yarn: 'yarn.lock',
     bun: has('bun.lock') ? 'bun.lock' : 'bun.lockb',
-    npm: 'package-lock.json',
+    // npm installs from and writes the shrinkwrap where there is one
+    npm: has('npm-shrinkwrap.json') ? 'npm-shrinkwrap.json' : 'package-lock.json',
   }[manager]
   const setup = {
     pnpm: 'pnpm install --frozen-lockfile',

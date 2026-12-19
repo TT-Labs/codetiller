@@ -92,6 +92,20 @@ it('npm with jest, yarn berry, bun, and the built-in node test runner', async ()
     test: 'PATH="$PWD/node_modules/.bin:/workspace/node_modules/.bin:$PATH" jest --json --outputFile={{out}} {{files}}',
   })
   expect(jest.profile?.parser).toBe('jest-json')
+  // npm installs from and writes the shrinkwrap where there is one
+  for (const files of [
+    { 'npm-shrinkwrap.json': '' },
+    { 'npm-shrinkwrap.json': '', 'package-lock.json': '' },
+  ]) {
+    const shrinkwrap = await detectProfile(
+      repo({ 'package.json': pkg({ devDependencies: { jest: '^29' } }), ...files }),
+    )
+    expect(shrinkwrap.profile?.toolchains[0]).toMatchObject({
+      lockfile: 'npm-shrinkwrap.json',
+      setup: 'npm ci',
+      lock: 'npm install --package-lock-only --ignore-scripts --no-audit --no-fund',
+    })
+  }
   const berry = await detectProfile(
     repo({
       'package.json': pkg({ devDependencies: { vitest: '1' } }),

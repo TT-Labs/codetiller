@@ -67,7 +67,7 @@ The agent's sandbox has no network but the model gateway, so it cannot resolve a
   - **The target**: verification goes on, with `resolved lodash 4.18.1: allowed (target)`.
   - **Removed**: a lockfile that was read and does not list the package passes (`lodash is in none of pnpm-lock.yaml: removed`).
   - **Range not known**: an alert whose vulnerable range is still not known after asking GitHub again holds every version. Verification fails with `cannot read the vulnerable range of alert #1; a human decides`.
-  - **Lockfile not read**: a lockfile that is there but cannot be read (`bun.lockb`, `package-lock.json` or `npm-shrinkwrap.json` v1, one that does not parse, a failed `git show`) fails verification, naming the file and why. So does an alert on a file the check does not read at all. `npm-shrinkwrap.json` is read as `package-lock.json` is, and wins over it in the same directory. So does a head where no lockfile was read at all and no manifest pins the package.
+  - **Lockfile not read**: a lockfile that is there but cannot be read (`bun.lockb`, `package-lock.json` or `npm-shrinkwrap.json` v1, one that does not parse, a failed `git show`) fails verification, naming the file and why. So does an alert on a file the check does not read at all, and so does a head where no lockfile was read at all and no manifest pins the package. `npm-shrinkwrap.json` is read as `package-lock.json` is, and wins over it in the same directory.
 
   Deprecation is checked against every version the registry marked deprecated, from the lowest version the base commit resolves the package to upward, prereleases included, not only the ones the task's text lists. A resolved version below that is not checked for deprecation, and the line says so. Facts recorded before the factory kept that full list are checked against the listed ones only, and the line says so. Without registry facts, or when the alerts looked fixed and the registry was not read, the ranges are still checked but deprecation is not, and the line says so.
 
@@ -85,7 +85,7 @@ The command comes from the profile's [`lock`](repositories.md#the-profile). A `.
 | Lockfile | Command |
 | --- | --- |
 | `pnpm-lock.yaml` | `pnpm install --lockfile-only --ignore-scripts` |
-| `package-lock.json` | `npm install --package-lock-only --ignore-scripts --no-audit --no-fund` |
+| `package-lock.json`, `npm-shrinkwrap.json` | `npm install --package-lock-only --ignore-scripts --no-audit --no-fund`; npm writes the `npm-shrinkwrap.json` where there is one, and the step takes back and commits either file of the directory |
 | `yarn.lock` | `yarn install --mode update-lockfile` with a `.yarnrc.yml` (Berry), else `yarn install --ignore-scripts --non-interactive` |
 | `bun.lock` | `bun install --lockfile-only` |
 | `go.sum`, `go.mod` | `go mod tidy` in each module whose `go.mod` changed and is still there at the head |

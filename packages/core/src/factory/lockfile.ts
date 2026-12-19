@@ -23,7 +23,19 @@ import { shellQuote } from './verdict.js'
 export const MANIFESTS = ['package.json', 'go.mod', 'pyproject.toml']
 
 const WORKSPACE = '/workspace'
-const JS_LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb']
+const JS_LOCKFILES = [
+  'pnpm-lock.yaml',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+]
+/**
+ * npm writes `npm-shrinkwrap.json` instead of `package-lock.json` where there is one, and the
+ * resolved-version check reads it first: an npm step takes back both, whichever it was named by.
+ */
+const NPM_LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json']
 const GO_LOCKFILES = ['go.sum', 'go.mod']
 const PY_LOCKFILES = ['uv.lock', 'poetry.lock']
 
@@ -59,6 +71,7 @@ export function lockCommand(lockfile: string): LockCommand {
     case 'pnpm-lock.yaml':
       return run('pnpm install --lockfile-only --ignore-scripts')
     case 'package-lock.json':
+    case 'npm-shrinkwrap.json':
       return run('npm install --package-lock-only --ignore-scripts --no-audit --no-fund')
     case 'yarn.lock':
       // berry repos carry .yarnrc.yml and can update the lockfile alone; classic cannot
@@ -222,7 +235,10 @@ async function plan(
       : lockCommand(install.lockfile)
     if (!how) continue
     if ('unsupported' in how) return how.unsupported
-    steps.push({ command: how.command, outputs: [install.lockfile] })
+    const outputs = NPM_LOCKFILES.includes(basename(install.lockfile))
+      ? NPM_LOCKFILES.map((f) => at(dirOf(install.lockfile), f))
+      : [install.lockfile]
+    steps.push({ command: how.command, outputs })
   }
   return steps
 }
