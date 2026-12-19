@@ -204,6 +204,61 @@ it('a token that may read only one kind of CI result still gives an answer; none
   await expect(forge.ci('o/r', 'abc')).rejects.toThrow('CI is not readable with this token')
 })
 
+it('reads every page of check runs and statuses; a reading in part says so', async () => {
+  const runs = Array.from({ length: 150 }, (_, i) => ({
+    id: i,
+    name: `job-${i}`,
+    status: 'completed',
+    // the one failure is on the second page
+    conclusion: i === 120 ? 'failure' : 'success',
+    html_url: null,
+  }))
+  const asked: string[] = []
+  const denied = new Set<string>()
+  let total = runs.length
+  const api = (async (url: string | URL | Request) => {
+    const u = new URL(String(url))
+    asked.push(`${u.pathname}${u.search}`)
+    const page = Number(u.searchParams.get('page'))
+    if (denied.has(u.pathname))
+      return new Response('{"message":"Resource not accessible"}', { status: 403 })
+    const body = u.pathname.endsWith('/check-runs')
+      ? { total_count: total, check_runs: runs.slice((page - 1) * 100, page * 100) }
+      : { total_count: 0, statuses: [] }
+    return new Response(JSON.stringify(body), { status: 200 })
+  }) as typeof fetch
+  const forge = new GitHubForge('t', api, 'https://gh.test')
+  expect(await forge.ci('o/r', 'abc')).toEqual({
+    state: 'failed',
+    failing: [{ name: 'job-120', url: null }],
+    total: 150,
+  })
+  expect(asked.filter((a) => a.includes('/check-runs'))).toEqual([
+    '/repos/o/r/commits/abc/check-runs?per_page=100&page=1',
+    '/repos/o/r/commits/abc/check-runs?per_page=100&page=2',
+  ])
+  // one kind not readable: the reading is partial, and says why
+  denied.add('/repos/o/r/commits/abc/status')
+  runs[120] = { ...runs[120], conclusion: 'success' } as (typeof runs)[number]
+  const partial = await forge.ci('o/r', 'abc')
+  expect(partial.state).toBe('passed')
+  expect(partial.partial).toMatch(/^not readable: GitHub GET \/repos\/o\/r\/commits\/abc\/status/)
+  // more checks than are read: partial too
+  denied.clear()
+  total = 5000
+  runs.push(
+    ...Array.from(
+      { length: 900 },
+      (_, i) => ({ ...runs[0], id: 200 + i }) as (typeof runs)[number],
+    ),
+  )
+  expect((await forge.ci('o/r', 'abc')).partial).toBe('check_runs: 1000 of 5000 read')
+  // the whole reading has none
+  total = 150
+  runs.length = 150
+  expect(await forge.ci('o/r', 'abc')).not.toHaveProperty('partial')
+})
+
 it('says whether the Dependabot alerts are readable, only when asked', async () => {
   const paths: string[] = []
   const gh = (alerts: number) =>

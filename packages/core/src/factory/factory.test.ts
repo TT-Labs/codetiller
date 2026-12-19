@@ -38,7 +38,7 @@ import type { RegistryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 import type { ReviewSettings } from './review.js'
 import { repoSettings } from './security.js'
-import { bareVerdict } from './verdict.js'
+import { bareVerdict, VerdictSchema } from './verdict.js'
 
 it('parses the agent status line', () => {
   expect(parseSignal('Changed x.\n\nTILLER: DONE')).toEqual({ signal: 'done', text: 'Changed x.' })
@@ -2449,9 +2449,42 @@ it('security.merge: auto records the merge decision once CI settles on the head;
     'merge decision: a human merges, the pull request stays a draft',
     '- verification: the change has no verification verdict',
     '- review: the second reader has not read the head',
-    '- diff: the change touches files the alerts do not name: a.txt',
+    '- diff: the alerts of the task are not of exactly one package',
   ])
   expect(decisions()[0]).toMatchObject({ actor: 'factory', kind: 'pr' })
+
+  // a verdict and a reading of this head, one alert: the change's own file is what is left
+  const head = await repo.head()
+  items.alerts.add(item.id, 'o/r', 'dependabot', [alertOf(1, 'lodash')])
+  items.verified(
+    item.id,
+    'verification passed',
+    VerdictSchema.parse({
+      status: 'pass',
+      proof: 'proven',
+      steps: [{ package: 'lodash', from: '1.0.0', to: '2.0.0', step: 'major' }],
+      lockfiles: ['package-lock.json'],
+      head,
+    }),
+  )
+  items.pulls.addReview({
+    run_id: 'review-1',
+    item_id: item.id,
+    head,
+    verdict: 'ok',
+    report: null,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  live.ci = FAILED_CI
+  await factory.syncPrs()
+  expect(decisions().at(-1)?.text?.split('\n')).toEqual([
+    'merge decision: a human merges, the pull request stays a draft',
+    '- ci: CI fails on the head: web, ci/legacy',
+    '- diff: the change does more than bump lodash: a.txt: a file the alerts do not name',
+    '- semver: lodash 1.0.0 → 2.0.0 (major): merge_only allows patch',
+  ])
 })
 
 it('/tiller ci on the pull request sends the failing checks to the agent', async () => {

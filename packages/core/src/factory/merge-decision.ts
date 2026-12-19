@@ -1,4 +1,4 @@
-import { posix } from 'node:path'
+import { bumpProblems, type FileChange } from './bump-diff.js'
 import type { AlertRow } from './dependabot.js'
 import type { CiStatus } from './forge.js'
 import type { ResolvedStep } from './resolved-check.js'
@@ -11,6 +11,12 @@ import type { Verdict } from './verdict.js'
  * the factory already stores. Nothing here merges; #164 acts on the decision. Every rule must
  * hold, else the pull request stays a draft for a human and the decision names each rule that
  * failed. CI that has not finished on the head is no failure: the decision is `not_yet`.
+ *
+ * The factory records a decision only when CI on the head changes (`sync.ts`), so the timeline
+ * may be behind what is stored now: whoever acts on it (#164) computes the decision again, from
+ * a fresh CI reading, rather than reading the timeline. Nor does `passed` here say the checks the
+ * branch protection requires ran: an early status (a CLA bot) can be all there is. #164 must also
+ * require the protected branch's required checks.
  */
 
 /** the rules, in the order the decision names them */
@@ -39,14 +45,19 @@ export interface MergeInput {
   source: string
   /** the factory's latest verdict on the change; null = none */
   verdict: Verdict | null
-  /** the repository's CI on the pull request's head; null = not read */
+  /** the pull request's head: the commit the verdict, CI and the reading must all speak of */
+  head: string
+  /**
+   * the repository's CI on the pull request's head; null = not read, or read in part
+   * (`CiStatus.partial`): a partial `passed` proves nothing
+   */
   ci: { state: CiStatus['state']; failing: string[] } | null
   /** the second reader's word on the pull request's head; null = no reading of that commit */
   review: ReviewVerdict | null
-  /** the files the change touches, base to head; null = could not be read */
-  changed: string[] | null
-  /** the task's alerts: the files they name */
-  alerts: Pick<AlertRow, 'ecosystem' | 'manifest'>[]
+  /** each file the change touches, base to head, with its text on both sides; null = could not be read */
+  changes: FileChange[] | null
+  /** the task's alerts: the package and the files they name */
+  alerts: Pick<AlertRow, 'ecosystem' | 'manifest' | 'package'>[]
 }
 
 export interface MergeDecision {
@@ -61,50 +72,6 @@ export interface MergeDecision {
   steps: ResolvedStep[]
 }
 
-const MANIFESTS: Record<string, string[]> = {
-  npm: ['package.json'],
-  go: ['go.mod'],
-  pip: ['pyproject.toml'],
-}
-const LOCKFILES: Record<string, string[]> = {
-  npm: ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock'],
-  go: ['go.sum'],
-  pip: ['uv.lock', 'poetry.lock'],
-}
-
-const dirOf = (path: string) => {
-  const d = posix.dirname(path)
-  return d === '.' ? '' : d
-}
-const ancestors = (dir: string) => {
-  const out = [dir]
-  for (let d = dir; d !== ''; ) {
-    d = dirOf(d)
-    out.push(d)
-  }
-  return out
-}
-
-/**
- * The files the task's alerts name, and with them the manifest and lockfile they come with: each
- * alert's own file; beside it the ecosystem's manifest and lockfiles (package.json, go.mod and
- * go.sum, pyproject.toml); in a directory above it the ecosystem's lockfiles only (a workspace's
- * lockfile at its root). A requirements file comes alone. Anything else is not the bump.
- */
-export function namedFiles(alerts: MergeInput['alerts']) {
-  return (path: string) =>
-    alerts.some((a) => {
-      if (path === a.manifest) return true
-      const dir = dirOf(a.manifest)
-      const name = posix.basename(path)
-      const own = [...(MANIFESTS[a.ecosystem] ?? []), ...(LOCKFILES[a.ecosystem] ?? [])]
-      const pairs = own.includes(posix.basename(a.manifest))
-      if (!pairs) return false
-      if (dirOf(path) === dir && own.includes(name)) return true
-      return ancestors(dir).includes(dirOf(path)) && (LOCKFILES[a.ecosystem] ?? []).includes(name)
-    })
-}
-
 /** at most five names, and how many more */
 const list = (names: string[], more = 0) => {
   const shown = names.slice(0, 5)
@@ -114,14 +81,25 @@ const list = (names: string[], more = 0) => {
 }
 
 export const stepText = (s: ResolvedStep) =>
-  `${s.package} ${s.from ?? '(none at base)'} → ${s.to} (${s.step})`
+  `${s.package} ${s.from ?? '(none at base)'} → ${s.to ?? '(none at head)'} (${s.step})`
+
+/**
+ * A CI reading as the decision takes it: a partial reading (`CiStatus.partial`) is not read, as
+ * its `passed` or `none` proves nothing; a failure it shows is real.
+ */
+export const ciForDecision = (ci: CiStatus): MergeInput['ci'] =>
+  ci.partial && ci.state !== 'failed'
+    ? null
+    : { state: ci.state, failing: ci.failing.map((c) => c.name) }
 
 /** The decision. Pure: the caller reads what the factory stored. */
 export function mergeDecision(input: MergeInput): MergeDecision {
   const { settings, verdict } = input
   const failed: MergeDecision['failed'] = []
   const fail = (rule: MergeRule, why: string) => failed.push({ rule, why })
-  const steps = verdict?.steps ?? []
+  // a verdict of another commit says nothing of this one: its steps and lockfiles neither
+  const current = verdict && verdict.head === input.head ? verdict : null
+  const steps = current?.steps ?? []
 
   if (settings.merge !== 'auto')
     fail('merge', `tiller.yaml factory.repos.${input.repo}.security.merge is ${settings.merge}`)
@@ -131,6 +109,13 @@ export function mergeDecision(input: MergeInput): MergeDecision {
       `the task comes from ${input.source}: only a task from Dependabot alerts may merge without a human`,
     )
   if (!verdict) fail('verification', 'the change has no verification verdict')
+  else if (verdict.head !== input.head)
+    fail(
+      'verification',
+      verdict.head
+        ? `the latest verdict is of ${verdict.head.slice(0, 8)}, not of the head ${input.head.slice(0, 8)}`
+        : 'the latest verdict does not say which commit it verified',
+    )
   else {
     if (verdict.status !== 'pass')
       fail('verification', `verification did not pass (${verdict.status})`)
@@ -163,18 +148,33 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.review === null) fail('review', 'the second reader has not read the head')
   else if (input.review === 'concerns') fail('review', 'the second reader raised concerns')
   else if (input.review === 'error') fail('review', 'the second reader could not read the change')
-  if (input.changed === null) fail('diff', 'the files the change touches could not be read')
+  if (input.changes === null) fail('diff', 'the files the change touches could not be read')
   else {
-    const named = namedFiles(input.alerts)
-    const others = input.changed.filter((f) => !named(f))
-    if (others.length)
-      fail('diff', `the change touches files the alerts do not name: ${list(others)}`)
+    const packages = [...new Set(input.alerts.map((a) => `${a.ecosystem}:${a.package}`))]
+    const [first] = input.alerts
+    if (!first || packages.length > 1)
+      fail('diff', 'the alerts of the task are not of exactly one package')
+    else if (!current) {
+      // verification already failed: no lockfiles of this commit to hold the change against
+    } else if (!current.lockfiles)
+      fail('diff', 'the verdict records no lockfiles the resolved-version check read')
+    else {
+      const problems = bumpProblems({
+        ecosystem: first.ecosystem,
+        package: first.package,
+        manifests: [...new Set(input.alerts.map((a) => a.manifest))],
+        lockfiles: current.lockfiles,
+        changes: input.changes,
+      })
+      if (problems.length)
+        fail('diff', `the change does more than bump ${first.package}: ${problems.join('; ')}`)
+    }
   }
-  if (verdict && !steps.length)
+  if (current && !steps.some((st) => st.to !== null))
     fail(
       'version_changed',
-      verdict.steps
-        ? 'no resolved version changed from base to head (a stale alert, or the package removed)'
+      current.steps
+        ? 'no resolved version moved to another one from base to head (a stale alert, or the package removed)'
         : 'the verdict records no resolved version from base to head',
     )
   const allowed = new Set(settings.merge_only)

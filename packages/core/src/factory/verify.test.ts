@@ -152,6 +152,10 @@ it('keeps the semver steps of the resolved-version check in the stored verdict',
   const stored = verdictOf(v)
   expect(stored.steps).toEqual(steps)
   expect(VerdictSchema.parse(JSON.parse(JSON.stringify(stored)))).toEqual(stored)
+  // the lockfiles the check read go with them; the verified head is added by delivery
+  const both = verdictOf({ ...v, lockfiles: ['package-lock.json'] })
+  expect(both.lockfiles).toEqual(['package-lock.json'])
+  expect(VerdictSchema.parse({ ...both, head: 'abc' })).toMatchObject({ head: 'abc' })
   // a verdict without them (no check, or one stored before) reads as before
   expect(verdictOf({ ...v, steps: undefined })).not.toHaveProperty('steps')
   expect(VerdictSchema.parse({ status: 'pass' })).not.toHaveProperty('steps')

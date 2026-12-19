@@ -129,8 +129,8 @@ it('tells a lockfile without the package (removed: passes) from one that cannot 
   expect(check([alert(1, '< 4.17.22')], head())).toEqual({
     status: 'pass',
     lines: ['lodash is in none of pnpm-lock.yaml: removed'],
-    // removed: no version changed, which the merge decision does not take as a fix
-    steps: [],
+    // removed: a version gone without one to go to, which the merge decision takes as no fix
+    steps: [{ package: 'lodash', from: '4.17.20', to: null, step: 'major' }],
   })
   const unreadable = check([alert(1, '< 4.17.22')], {
     found: [],
@@ -163,7 +163,11 @@ it('a deprecated version the base already resolved there is a note; a vulnerable
       'resolved lodash 4.18.0: allowed, not the target (target: 4.18.1) (deprecated on the registry, but the base commit already resolved it there)',
       'resolved lodash 4.18.1: allowed (target)',
     ],
-    steps: [{ package: 'lodash', from: '4.18.0', to: '4.18.1', step: 'patch' }],
+    // every step kept: 4.17.20, gone, went to the lowest version above it
+    steps: [
+      { package: 'lodash', from: '4.18.0', to: '4.18.1', step: 'patch' },
+      { package: 'lodash', from: '4.17.20', to: '4.18.0', step: 'minor' },
+    ],
   })
   // the same version brought into another lockfile is a copy the change introduced
   const elsewhere = check(

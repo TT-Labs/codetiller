@@ -186,7 +186,7 @@ describe('pip', () => {
     expect(removed).toEqual({
       status: 'pass',
       lines: ['requests is in none of uv.lock: removed'],
-      steps: [],
+      steps: [{ package: 'requests', from: '2.28.0', to: null, step: 'major' }],
     })
     const git = await verify(
       alerts,

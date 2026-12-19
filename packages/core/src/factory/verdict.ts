@@ -89,6 +89,8 @@ export interface Verification {
    * (`resolvedSteps`), what the merge decision reads. Absent = the check did not run or was skipped.
    */
   steps?: ResolvedStep[]
+  /** next to `steps`: the lockfiles the check read, at base or head */
+  lockfiles?: string[]
   /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
   proof?: Proof
 }
@@ -409,11 +411,18 @@ export const VerdictSchema = z.object({
       z.object({
         package: z.string(),
         from: z.string().nullable(),
-        to: z.string(),
+        to: z.string().nullable(),
         step: z.enum(['patch', 'minor', 'major']),
       }),
     )
     .optional(),
+  /**
+   * a dependency task: the lockfiles the resolved-version check read, at base or head; absent =
+   * the check did not run or was skipped
+   */
+  lockfiles: z.array(z.string()).optional(),
+  /** the commit the verdict speaks of (the head that was verified); absent = not recorded */
+  head: z.string().optional(),
   /** per list, how many names it leaves out (a list keeps a bounded number of them) */
   more: z.record(z.string(), z.number().int().positive()).default({}),
 })
@@ -482,6 +491,7 @@ export function verdictOf(v: Verification): Verdict {
     ...kept,
     ...(v.proof ? { proof: v.proof } : {}),
     ...(v.steps ? { steps: v.steps } : {}),
+    ...(v.lockfiles ? { lockfiles: v.lockfiles } : {}),
     more,
   }
 }

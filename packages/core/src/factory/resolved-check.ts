@@ -25,6 +25,8 @@ export interface ResolvedCheck {
    * resolvedSteps}); absent = skipped. [] = nothing changed (a stale alert, a removed package)
    */
   steps?: ResolvedStep[]
+  /** the lockfiles the check read at base or head; absent = skipped */
+  lockfiles?: string[]
 }
 
 /** how far a resolved version moved, as `merge_only` names it */
@@ -33,32 +35,38 @@ export type SemverStep = 'patch' | 'minor' | 'major'
 /** one resolved version that changed from base to head (#89); `from` null = none at base */
 export interface ResolvedStep {
   package: string
+  /** null = the file did not resolve the package at base */
   from: string | null
-  to: string
+  /** null = the file no longer resolves the version at head, nor any above it */
+  to: string | null
   step: SemverStep
 }
 
 /**
  * The semver step from one version to another. Whatever cannot be told counts as major: no
- * version at base, a version the ecosystem cannot read as a release, a prerelease on either
- * side, another epoch, a step down. In 0.x a minor step counts as major too (0.x minors break).
+ * version on either side, a version the ecosystem cannot read as a release, a prerelease on
+ * either side, another epoch, a step down. Below 1.0.0 a minor step counts as major too (0.x
+ * minors break), and below 0.1.0 every step does (0.0.x: each release may break).
  */
-export function semverStep(eco: Ecosystem, from: string | null, to: string): SemverStep {
-  const a = from === null ? null : eco.release(from)
+export function semverStep(eco: Ecosystem, from: string | null, to: string | null): SemverStep {
+  if (from === null || to === null) return 'major'
+  const a = eco.release(from)
   const b = eco.release(to)
-  if (!a || !b || from === null || a.prerelease || b.prerelease || a.epoch !== b.epoch)
-    return 'major'
+  if (!a || !b || a.prerelease || b.prerelease || a.epoch !== b.epoch) return 'major'
   if (eco.compare(to, from) < 0) return 'major'
   if (a.major !== b.major) return 'major'
+  if (a.major === 0 && a.minor === 0) return 'major'
   if (a.minor !== b.minor) return a.major === 0 ? 'major' : 'minor'
   return 'patch'
 }
 
 /**
- * The resolved versions that changed from base to head, file by file: each version a file
- * resolves at head that it did not at base, measured from the highest version the same file
- * resolved at base below it (else its highest: a step down). A file that did not resolve the
- * package at base: `from` is null, a major step. Pure.
+ * The resolved versions that changed from base to head, file by file, every step kept. From the
+ * head: each version a file resolves that it did not at base, measured from the highest version
+ * the same file resolved at base below it (else its highest: a step down; none at all: `from`
+ * null). From the base: each version a file resolved that it no longer does, measured to the
+ * lowest version the file resolves at head at or above it (none: `to` null). Base {1.2.3, 2.0.0}
+ * → head {2.0.1} is 2.0.0 → 2.0.1 and 1.2.3 → 2.0.1. Pure.
  */
 export function resolvedSteps(
   eco: Ecosystem,
@@ -67,22 +75,26 @@ export function resolvedSteps(
   head: { version: string; from: string }[],
 ): ResolvedStep[] {
   const out = new Map<string, ResolvedStep>()
+  const add = (from: string | null, to: string | null) =>
+    out.set(`${from}\0${to}`, { package: name, from, to, step: semverStep(eco, from, to) })
+  const known = (v: string) => eco.isVersion(v)
   const sorted = (vs: string[]) =>
     [...new Set(vs)].sort((x, y) => {
-      const rx = eco.isVersion(x)
-      const ry = eco.isVersion(y)
+      const rx = known(x)
+      const ry = known(y)
       return rx && ry ? eco.compare(x, y) : rx ? 1 : ry ? -1 : x.localeCompare(y)
     })
-  for (const file of new Set(head.map((h) => h.from))) {
+  const files = [...new Set([...base, ...head].map((f) => f.from))].sort()
+  for (const file of files) {
     const before = sorted(base.filter((b) => b.from === file).map((b) => b.version))
     const after = sorted(head.filter((h) => h.from === file).map((h) => h.version))
     for (const to of after.filter((v) => !before.includes(v))) {
-      const below = eco.isVersion(to)
-        ? before.filter((v) => eco.isVersion(v) && eco.compare(v, to) < 0)
-        : []
-      const from = below.at(-1) ?? before.at(-1) ?? null
-      const step = semverStep(eco, from, to)
-      out.set(`${from}\0${to}`, { package: name, from, to, step })
+      const below = known(to) ? before.filter((v) => known(v) && eco.compare(v, to) < 0) : []
+      add(below.at(-1) ?? before.at(-1) ?? null, to)
+    }
+    for (const from of before.filter((v) => !after.includes(v))) {
+      const above = known(from) ? after.filter((v) => known(v) && eco.compare(v, from) >= 0) : []
+      add(from, above[0] ?? null)
     }
   }
   return [...out.values()]

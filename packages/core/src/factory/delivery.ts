@@ -130,12 +130,18 @@ export class Delivery {
       return { pushed: false, note: message, status: 'error' }
     }
     if (resolved)
-      v = { ...v, resolved: resolved.lines, ...(resolved.steps ? { steps: resolved.steps } : {}) }
+      v = {
+        ...v,
+        resolved: resolved.lines,
+        ...(resolved.steps ? { steps: resolved.steps } : {}),
+        ...(resolved.lockfiles ? { lockfiles: resolved.lockfiles } : {}),
+      }
     // a security task: does the change prove its fix (the base run `verifyCommit` made, reused)
     v = { ...v, proof: proof(v, resolved, item.source) }
     await writeFile(join(dir, 'verify.log'), v.log)
     const note = verificationSummary(v, item.source)
-    items.verified(item.id, note, verdictOf(v), run.id)
+    // the commit it speaks of: the merge decision holds it against the pull request's head
+    items.verified(item.id, note, { ...verdictOf(v), head }, run.id)
     log(`verification ${v.status}`)
     const status = v.status
     if (status !== 'pass') return { pushed: false, note, status }
@@ -335,6 +341,9 @@ export class Delivery {
       const headReading = await readResolvedOf(eco, at(head), manifests, name)
       const baseReading = await readResolvedOf(eco, at(item.base_commit), manifests, name)
       check = checkResolved({ alerts, facts, head: headReading, base: baseReading.found })
+      // what the merge decision holds the lockfile changes against
+      if (check.status !== 'skipped')
+        check.lockfiles = [...new Set([...baseReading.read, ...headReading.read])].sort()
     } catch (e) {
       const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
       const line = `resolved-version check could not run: ${why}`
