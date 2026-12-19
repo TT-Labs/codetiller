@@ -15,7 +15,7 @@ import {
 import { Store } from '../store/store.js'
 import { sha256 } from '../util/hash.js'
 import { GitWorkspaces } from '../workspace/git.js'
-import { AUTO_QUEUED } from './auto-queue.js'
+import { AUTO_QUEUED, SecurityDay } from './auto-queue.js'
 import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import {
   type AlertGroup,
@@ -1153,6 +1153,8 @@ async function preflightFactory(
    * container ends with (a result event at a limit, a timeout)
    */
   fail?: string | Partial<ExecResult>,
+  /** called while each agent container runs, as a human acting meanwhile */
+  meanwhile?: () => void,
 ) {
   const root = fixtureRoot()
   const requests: ExecRequest[] = []
@@ -1163,6 +1165,7 @@ async function preflightFactory(
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
       // only agent containers carry a prompt; installs and test runs do not
       if (promptFile) prompts.push(readFileSync(promptFile, 'utf8'))
+      if (promptFile) meanwhile?.()
       if (promptFile && fail !== undefined)
         return {
           exitCode: 1,
@@ -1377,6 +1380,72 @@ it('a preflight agent that failed is not run again', async () => {
   await factory.execute(item.id)
   expect(requests).toHaveLength(1)
   expect(items.preflight(item.id)?.verdict).toBe('error')
+})
+
+it('a task can be cancelled during its preflight: the result is dropped, an event says it ended', async () => {
+  let cancel = () => {}
+  const { items, factory, item, requests } = await preflightFactory(
+    answerWith(BIG),
+    {},
+    undefined,
+    () => cancel(),
+  )
+  cancel = () => {
+    expect(items.get(item.id)?.state).toBe('PREFLIGHT')
+    // `complete` is not for a task whose preflight runs
+    expect(() => factory.complete(item.id)).toThrow("can't move PREFLIGHT task to COMPLETED")
+    factory.cancel(item.id, 'jan')
+  }
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+
+  expect(requests).toHaveLength(1)
+  expect(items.get(item.id)?.state).toBe('CANCELLED')
+  // no verdict from the answer, but what the agent spent is stored
+  const stored = items.preflight(item.id)
+  expect(stored).toMatchObject({ verdict: 'cancelled', report: null, cost_usd: 0.04, turns: 5 })
+  const said = items.events(item.id).map((e) => [e.actor, e.kind, e.text])
+  expect(said.slice(-2)).toEqual([
+    ['human', 'state', 'CANCELLED'],
+    ['factory', 'preflight', 'preflight ended after cancel'],
+  ])
+  // a security task's cancelled preflight counts against security.max_cost_usd_per_day
+  items.store.sql.run("UPDATE work_items SET source = 'dependabot' WHERE id = ?", item.id)
+  const day = stored?.created_at.slice(0, 10) as string
+  expect(new SecurityDay(items).spent('o/r', day)).toBe(0.04)
+})
+
+it('a write run that throws after its task was cancelled is no preflight ending', async () => {
+  let meanwhile = () => {}
+  const run = await preflightFactory('unused', {}, undefined, () => meanwhile())
+  const id = run.item.id
+  meanwhile = () => {
+    // the task leaves RUNNING while the agent runs, and a human cancels it
+    run.items.transition(id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+    run.factory.cancel(id)
+    throw new Error('docker went away')
+  }
+  // a write run: dependencies first (a.txt as the lockfile), then the implement prompt
+  const profile = join(run.root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
+  writeFileSync(join(run.root, 'prompts', 'factory', 'implement.md'), readFileSync(implement))
+  await run.factory.enqueue(id, undefined, { skipPreflight: true })
+  // a run's error stays an error: not taken for a preflight that ended after the cancel
+  await expect(run.factory.execute(id)).rejects.toThrow('docker went away')
+  expect(run.items.get(id)?.state).toBe('CANCELLED')
+  const texts = run.items.events(id).map((e) => e.text)
+  expect(texts).not.toContain('preflight ended after cancel')
+  expect(texts.at(-1)).toBe('run error: docker went away')
+})
+
+it('a RUNNING task cannot be cancelled; the error says what to do', async () => {
+  const { items, factory, item } = await preflightFactory('unused')
+  items.transition(item.id, ['IMPORTED'], 'RUNNING')
+  expect(() => factory.cancel(item.id)).toThrow(
+    "can't move a RUNNING task to CANCELLED: wait for its run to end, then retry",
+  )
+  expect(items.get(item.id)?.state).toBe('RUNNING')
 })
 
 /** A write run (no preflight) whose agent container ends with `fail`: the timeline's last state line. */

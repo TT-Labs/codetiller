@@ -10,6 +10,7 @@ import { register as factory } from './commands/factory.js'
 import { register as improve } from './commands/improve.js'
 import { register as ops } from './commands/ops.js'
 import { register as skill } from './commands/skill.js'
+import { run } from './run.js'
 
 const program = new Command('tiller')
   .description('codetiller — coding agent factory')
@@ -23,4 +24,4 @@ improve(program)
 ops(program)
 factory(program)
 
-await program.parseAsync()
+await run(program)

@@ -96,6 +96,8 @@ export class Runs {
       try {
         go = await this.preflight(this.base.mustGet(id), limits, dailyCap)
       } catch (e) {
+        // cancelled meanwhile: what the preflight ran into no longer matters
+        if (this.cancelled(id)) return this.endedAfterCancel(id)
         // not the assessment's answer but its plumbing (image, workspace): the run would hit it too
         if (fail(e)) return
         throw e
@@ -324,6 +326,7 @@ export class Runs {
     const item = this.base.mustGet(queued.id)
     // judged against the model the write run will use: the assessment runs on it too
     const limits = await this.limitsFor(item, repo, defaults, config.model)
+    if (this.cancelled(item.id)) return this.endedAfterCancel(item.id)
     if (!limits.enabled) {
       items.setPreflight(item.id, { ...NO_PREFLIGHT, verdict: 'skipped', limits })
       const where = limits.source === 'repository' ? REPO_FACTORY_FILE : 'tiller.yaml'
@@ -389,10 +392,17 @@ export class Runs {
     // A report that does not parse (cut off, malformed JSON) is a fault of the model's output, not
     // a finding about the task: the assessment runs once more before the gate closes on it.
     for (let attempt = 1; attempt <= 2; attempt++) {
+      // no second assessment for a task cancelled meanwhile
+      if (attempt > 1 && this.cancelled(item.id)) break
       const run = await assessOnce()
       agents.push(run.agent)
       runId = run.runId
       const { agent } = run
+      if (this.cancelled(item.id)) {
+        // its answer is not read; what it spent is stored below
+        await run.record()
+        break
+      }
       try {
         // what the agent left on stderr is the cause (a full disk, a sandbox that did not start)
         if (agent.exit !== 'ok')
@@ -420,11 +430,38 @@ export class Runs {
       await run.record()
       break
     }
+    // cancelled while it ran: no verdict, but what it spent counts (the daily cost limit reads it)
+    if (this.cancelled(item.id)) {
+      const spent = spentOver(agents)
+      items.setPreflight(item.id, {
+        verdict: 'cancelled',
+        report: null,
+        limits,
+        run_id: runId,
+        ...spent,
+      })
+      return this.endedAfterCancel(item.id, runId)
+    }
     // every attempt counts: the stored run is the one whose report decided
     items.setPreflight(item.id, { verdict, report, limits, run_id: runId, ...spentOver(agents) })
     items.event(item.id, 'factory', 'preflight', text, runId)
     this.base.log(`${item.id}: preflight ${verdict}`)
     return verdict === 'pass'
+  }
+
+  /**
+   * A human cancelled the task while its preflight ran (`tiller task cancel`, from another
+   * process). CANCELLED is final: once seen, it stays.
+   */
+  private cancelled(id: string): boolean {
+    return this.base.mustGet(id).state === 'CANCELLED'
+  }
+
+  /** The preflight of a cancelled task ends: its answer is dropped, an event says so. False. */
+  private endedAfterCancel(id: string, runId?: string): false {
+    this.items.event(id, 'factory', 'preflight', 'preflight ended after cancel', runId)
+    this.base.log(`${id}: preflight ended after cancel`)
+    return false
   }
 
   /**

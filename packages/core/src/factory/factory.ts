@@ -11,7 +11,7 @@ import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT } from './deps.js
 import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
-import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
+import { CANCELLABLE, CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
 import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { exists } from './paths.js'
@@ -508,8 +508,14 @@ export class Factory {
   }
 
   private close(id: string, to: 'COMPLETED' | 'CANCELLED', person?: string) {
-    if (!this.items.transition(id, CLOSABLE, to))
-      throw new UserError(`can't move ${this.base.mustGet(id).state} task to ${to}`)
+    if (!this.items.transition(id, to === 'CANCELLED' ? CANCELLABLE : CLOSABLE, to)) {
+      const state = this.base.mustGet(id).state
+      if (state === 'RUNNING')
+        throw new UserError(
+          `can't move a RUNNING task to ${to}: wait for its run to end, then retry`,
+        )
+      throw new UserError(`can't move ${state} task to ${to}`)
+    }
     this.items.event(id, 'human', 'state', to, undefined, person)
     // a part queued behind this one may start now
     this.kick()

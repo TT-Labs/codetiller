@@ -35,6 +35,12 @@ export const CLOSABLE: readonly WorkState[] = [
   'PR_OPEN',
   'FAILED',
 ]
+/**
+ * States a human may cancel a task from: the closable ones and a running preflight (read-only;
+ * its agent ends at its own limit and its result is dropped). A write run (RUNNING) cannot be
+ * cancelled: it ends first.
+ */
+export const CANCELLABLE: readonly WorkState[] = [...CLOSABLE, 'PREFLIGHT']
 
 export interface WorkItem {
   id: string

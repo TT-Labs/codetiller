@@ -17,6 +17,7 @@ const VERDICT: Record<string, { label: string; tone: Tone }> = {
   unclear: { label: 'needs answers', tone: 'warning' },
   error: { label: 'failed', tone: 'danger' },
   skipped: { label: 'skipped', tone: 'neutral' },
+  cancelled: { label: 'cancelled', tone: 'neutral' },
 }
 
 export const verdictOf = (verdict: string) =>
