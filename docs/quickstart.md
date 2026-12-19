@@ -5,6 +5,16 @@ description: Run the factory from a clone on your machine, onboard a repository 
 
 This page runs codetiller from its source on your own machine, with Docker for the sandboxes. It is the fastest way to see a task go through the factory. For a team, install it [on a server](install-docker.md) or [on Kubernetes](install-kubernetes.md).
 
+On a clean Docker (Colima, 4 CPUs, 8 GB, Apple silicon) the steps below took about 13 minutes to the dashboard and 16 minutes to the first draft pull request. Most of it is building the sandbox image once:
+
+| Step | Took |
+| --- | --- |
+| 1. Clone, `pnpm install`, `pnpm build` | about 1 minute (longer with an empty pnpm store) |
+| 3. `pnpm tiller setup` (builds the sandbox image) | about 10½ minutes |
+| 4. `pnpm tiller repo add` (one install and every test suite) | about 1 minute |
+| 5. `pnpm tiller ui` | seconds |
+| 6. A small task, from `enqueue` to the draft pull request | about 2½ minutes |
+
 ## Before you start
 
 - Node.js 22 or newer, pnpm and git.
@@ -99,8 +109,10 @@ In a second terminal, in the clone:
 pnpm tiller task create --repo acme/shop \
   --title "Reject empty product names" \
   --body "POST /products accepts an empty name. Return 400 and add a test."
-pnpm tiller task enqueue T-1
+pnpm tiller task enqueue T-1   # the ID that `task create` printed
 ```
+
+Use the ID `task create` prints. It is `T-1` only when the factory has no other tasks: while `tiller ui` runs, the repository's issues that carry the factory's label are imported as tasks too.
 
 Creating a task starts nothing. `enqueue` is the human decision to spend money on a run. You can do both from the UI as well.
 
