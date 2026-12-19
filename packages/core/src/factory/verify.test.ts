@@ -285,11 +285,21 @@ async function verifyFixture() {
       if (!feature && readFileSync(join(tree, 'x.test.ts'), 'utf8').includes(' fileerr'))
         results.push({ ancestorTitles: [], title: '(file)', status: 'failed' })
       // `forge-rerun`: in the third run (a rerun) the change's test code writes the report:
-      // everything passed, plus a dummy failing case; the runner exits as the file says
+      // everything passed, plus a dummy failing case (`<exit>`), or plus `adds` once more as
+      // failed, before its pass (`<exit> dup`); the runner exits with `<exit>`
       const forge = existsSync(join(tree, 'forge-rerun')) && runs.length === 3
       if (forge) {
-        results.splice(0, results.length, ...results.map((r) => ({ ...r, status: 'passed' })))
-        results.push({ ancestorTitles: [], title: 'dummy', status: 'failed' })
+        const passed = results.map((r) => ({ ...r, status: 'passed' }))
+        const dup = readFileSync(join(tree, 'forge-rerun'), 'utf8').includes('dup')
+        results.splice(
+          0,
+          results.length,
+          ...(dup
+            ? passed.filter((r) => r.title === 'adds').map((r) => ({ ...r, status: 'failed' }))
+            : []),
+          ...passed,
+        )
+        if (!dup) results.push({ ancestorTitles: [], title: 'dummy', status: 'failed' })
       }
       writeFileSync(
         join(out, 'report.json'),
@@ -304,7 +314,10 @@ async function verifyFixture() {
       )
       // the exit code is the runner's own: it failed if a test failed
       if (forge)
-        return { ...done, exitCode: Number(readFileSync(join(tree, 'forge-rerun'), 'utf8')) }
+        return {
+          ...done,
+          exitCode: Number.parseInt(readFileSync(join(tree, 'forge-rerun'), 'utf8'), 10),
+        }
       return {
         ...done,
         exitCode: assertionResults.some((r) => r.status === 'failed' && !r.soft) ? 1 : 0,
@@ -1230,6 +1243,38 @@ it('a rerun pass is taken only from a report the exit code backs', async () => {
       unstable: [{ failed: 1, runs: 1, counted: true }],
     })
   }
+  // the test reported failed and then passed in the same report (exit 1): it failed again
+  const dup = await unstableFixture('adds flaky\nsubtracts pass\n', { 'forge-rerun': '1 dup' })
+  expect(await verifyCommit(dup.unstableDeps('report'), dup.base, dup.head)).toMatchObject({
+    status: 'fail',
+    failed: ['x.test.ts > adds'],
+    unstable: [{ failed: 2, runs: 2, counted: true }],
+  })
+  // another listed test failing again in the same run does not explain the exit code: the
+  // pass of the first is not taken (it has a single run), the second failed 2 of 2
+  const two = await unstableFixture('adds flaky\nsubtracts late\n')
+  const both = await verifyCommit(
+    {
+      ...two.deps,
+      unstable: {
+        tests: [
+          { suite: 'main', id: 'x.test.ts > adds' },
+          { suite: 'main', id: 'x.test.ts > subtracts' },
+        ],
+        mode: 'report',
+      },
+    },
+    two.base,
+    two.head,
+  )
+  expect(both).toMatchObject({
+    status: 'fail',
+    failed: ['x.test.ts > adds', 'x.test.ts > subtracts'],
+    unstable: [
+      { id: 'x.test.ts > adds', failed: 1, runs: 1, counted: true },
+      { id: 'x.test.ts > subtracts', failed: 2, runs: 2, counted: true },
+    ],
+  })
   // a failing case that already failed at the base commit explains the exit code: taken
   const known = await unstableFixture('adds flaky\nsubtracts fail\n')
   const v = await verifyCommit(known.unstableDeps('report'), known.base, known.head)

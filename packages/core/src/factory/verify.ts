@@ -324,9 +324,10 @@ async function rerunUnstable(
       const exit = run.exec.exitCode
       if (exit === 0 ? failing.length > 0 : !failing.length && !baseline.disagrees) continue
       const known = new Set(baseline.failing)
-      const mineFailing = new Set(mine.map((t) => t.id))
-      const passes = exit === 0 || failing.every((c) => known.has(c.id) || mineFailing.has(c.id))
-      const at = new Map(run.cases.map((c) => [c.id, c.passed]))
+      const passes = exit === 0 || failing.every((c) => known.has(c.id))
+      // an id the report names more than once passed only if it passed every time
+      const at = new Map<string, boolean>()
+      for (const c of run.cases) at.set(c.id, (at.get(c.id) ?? true) && c.passed)
       for (const t of mine) {
         const p = at.get(t.id)
         if (p === false || (p === true && passes)) passed.set(unstableKey(t.suite, t.id), p)
