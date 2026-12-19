@@ -118,22 +118,31 @@ export class Sync {
       }
     }
     for (const p of alerting) {
-      const sources: { what: string; run: () => Promise<void> }[] = []
+      const sources: { source: string; what: string; run: () => Promise<void> }[] = []
       if (dependabot.some((d) => d.repo === p.repo))
-        sources.push({ what: 'Dependabot alerts', run: () => this.importAlerts(p, out) })
+        sources.push({
+          source: 'dependabot',
+          what: 'Dependabot alerts',
+          run: () => this.importAlerts(p, out),
+        })
       if (scanning.some((d) => d.repo === p.repo))
-        sources.push({ what: 'Code scanning alerts', run: () => this.importCodeScanning(p, out) })
-      let read = false
-      for (const { what, run } of sources)
+        sources.push({
+          source: 'code-scanning',
+          what: 'Code scanning alerts',
+          run: () => this.importCodeScanning(p, out),
+        })
+      const read = new Set<string>()
+      for (const { source, what, run } of sources)
         try {
           await run()
-          read = true
+          read.add(source)
         } catch (e) {
           out.errors.push(`${p.repo}: ${what}: ${(e as Error).message}`)
           this.base.log(`intake ${p.repo}: ${what}: ${(e as Error).message}`)
         }
-      // once per repository, after every source of it; none read = nothing queued this pass
-      if (read) this.autoQueue(p.repo, out)
+      // once per repository, after every source of it. Only the tasks of a source read this
+      // pass: an unread one's fixed or dismissed alerts have not cancelled their tasks yet
+      if (read.size) this.autoQueue(p.repo, read, out)
     }
     this.lastIntake = { at: new Date().toISOString(), errors: out.errors }
     return out
@@ -330,21 +339,25 @@ export class Sync {
 
   /**
    * `security.queue: auto`: the repository's IMPORTED tasks from a structured source (never from
-   * issues) are queued without a human, oldest first, while the repository is within
+   * issues) whose alerts were `read` this pass (so their fixed ones cancelled them) are queued without a human, oldest first, while the repository is within
    * `max_per_day` and `max_cost_usd_per_day` for the UTC day. The preflight runs as for any
    * other queued task. A task that is not queued stays IMPORTED and its timeline says why, once
    * per reason (and day): over a limit it is queued on a later pass, once the limit allows. A task
    * whose alerts were in a task that failed or was cancelled is left to a human, and so is a task
    * that has run before: the factory never queues work again that ended without a change.
    */
-  private autoQueue(repo: string, out: Intake) {
+  private autoQueue(repo: string, read: ReadonlySet<string>, out: Intake) {
     const security = this.base.security(repo)
     if (security.queue !== 'auto') return
     const day = this.base.securityDay.today()
     const tasks = this.items
       .list()
       .filter(
-        (i) => i.repo === repo && i.state === 'IMPORTED' && AUTO_QUEUE_SOURCES.includes(i.source),
+        (i) =>
+          i.repo === repo &&
+          i.state === 'IMPORTED' &&
+          AUTO_QUEUE_SOURCES.includes(i.source) &&
+          read.has(i.source),
       )
       .sort(
         (a, b) =>

@@ -990,7 +990,12 @@ const scanOf = (number: number, more: Partial<CodeScanningAlert> = {}): CodeScan
 })
 
 /** A factory whose o/r takes code scanning alerts from a fake tracker: `live` is what GitHub says. */
-function scanIntake(open: CodeScanningAlert[], security: Record<string, unknown> = {}) {
+function scanIntake(
+  open: CodeScanningAlert[],
+  security: Record<string, unknown> = {},
+  /** the repository takes Dependabot alerts too, read by this */
+  dependabot?: () => Promise<{ alerts: DependabotAlert[]; problems: string[] }>,
+) {
   const { root, remote, g } = intakeRoot()
   // the files the alerts name, on the default branch
   mkdirSync(join(remote, 'src'))
@@ -1029,8 +1034,18 @@ function scanIntake(open: CodeScanningAlert[], security: Record<string, unknown>
           return live.states[n] ?? 'open'
         },
       },
+      ...(dependabot
+        ? { dependabot: { open: dependabot, state: async () => 'open' as const } }
+        : {}),
     },
-    repos: repoSettings({ 'o/r': { security: { sources: ['code-scanning'], ...security } } }),
+    repos: repoSettings({
+      'o/r': {
+        security: {
+          sources: dependabot ? ['dependabot', 'code-scanning'] : ['code-scanning'],
+          ...security,
+        },
+      },
+    }),
   })
   const ran = (id: string) => {
     if (!store.getConfig('cfg'))
@@ -1133,6 +1148,28 @@ it('code scanning intake: queued automatically with security.queue: auto', async
   expect(r.queued).toEqual(['T-1'])
   expect(items.get('T-1')?.state).toBe('QUEUED')
   expect(items.events('T-1').at(-1)?.text).toContain(AUTO_QUEUED)
+})
+
+// a source not read this pass has not had its fixed or dismissed alerts cancel their tasks
+it('security.queue: auto queues only the tasks of a source read this pass', async () => {
+  const { items, factory } = scanIntake([scanOf(1)], { queue: 'auto' }, async () => {
+    throw new Error('GitHub 502')
+  })
+  const d = items.create({
+    title: 'Update vulnerable lodash (npm)',
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: 'abc',
+    source: 'dependabot',
+    external_url: null,
+  }).id
+  const r = await factory.importIssues()
+  expect(r.errors).toEqual(['o/r: Dependabot alerts: GitHub 502'])
+  expect(r.queued).toEqual(['T-2'])
+  expect(items.get('T-2')?.source).toBe('code-scanning')
+  expect(items.get(d)?.state).toBe('IMPORTED')
 })
 
 it('code scanning intake is off without the source or without the tracker reading them', async () => {
