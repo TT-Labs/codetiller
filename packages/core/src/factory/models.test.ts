@@ -11,8 +11,11 @@ it('factory.models: a list per harness, or the older flat list read as claude-co
     codex: ['gpt-x'],
   })
   expect(modelsByHarness({ codex: null })).toEqual({ codex: [] })
-  expect(() => modelsByHarness({ opencode: ['x'] })).toThrow(
-    'factory.models.opencode: not a harness (claude-code, codex)',
+  expect(modelsByHarness({ opencode: ['qwen3-coder:30b'] })).toEqual({
+    opencode: ['qwen3-coder:30b'],
+  })
+  expect(() => modelsByHarness({ aider: ['x'] })).toThrow(
+    'factory.models.aider: not a harness (claude-code, codex, opencode)',
   )
   expect(() => modelsByHarness({ codex: 'gpt-x' })).toThrow(
     'factory.models.codex must be a list of strings',

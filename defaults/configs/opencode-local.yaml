@@ -1,0 +1,8 @@
+# OpenCode on a local model, served through the model gateway's local route. A local model costs
+# nothing per token: the budget only has to be valid. OpenCode has no turn limit of its own, so
+# `timeout_s` is what stops a run. Needs the model gateway.
+name: opencode-local
+extends: default
+harness: opencode
+model: qwen3-coder:30b
+limits: { max_turns: 60, timeout_s: 1800, budget_usd: 1 }

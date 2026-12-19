@@ -14,7 +14,7 @@ An agent in your terminal works with your credentials, on your network, and deci
 
 ## Which coding agents does it run?
 
-Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token). It is the only agent that runs. The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex has a shipped config, but its adapter refuses to run. OpenCode and local models are planned.
+Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token), for Anthropic models. The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex has a shipped config, but its adapter refuses to run. Local models run on OpenCode through the model gateway (see [the opencode harness](configuration.md#the-opencode-harness)).
 
 ## Which languages and repositories work?
 
