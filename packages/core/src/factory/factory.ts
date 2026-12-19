@@ -732,10 +732,7 @@ export class Factory {
     return this.delivery.readChange(item, base, head, opts)
   }
 
-  onboard(
-    repo: string,
-    opts: { config: string; label?: string | null; check?: boolean; log?: (m: string) => void },
-  ) {
+  onboard(repo: string, opts: Parameters<typeof onboardRepo>[2]) {
     return onboardRepo(this.base, repo, opts)
   }
 }

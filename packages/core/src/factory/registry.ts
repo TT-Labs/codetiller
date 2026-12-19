@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { type Db, fromJson, toJson } from '../store/db.js'
+import { testUnit } from './onboard.js'
 
 export interface RepoEntry {
   /** GitHub owner/name */
@@ -22,6 +23,25 @@ const CheckedSchema = z.object({
   ok: z.boolean(),
   summary: z.string(),
 })
+
+/** what one run saw of a test: passed, or failed (or errored) */
+export type TestOutcome = 'pass' | 'fail'
+
+/** A test of a repository whose outcome differed between runs at the same commit. */
+export interface UnstableTest {
+  repo: string
+  /** the suite's name; `main` = the toolchain's own test command */
+  suite: string
+  test_id: string
+  /** what the runs saw, in order */
+  outcomes: TestOutcome[]
+  /** when it was last seen differ */
+  seen_at: string
+  /** runs since then in which it did not */
+  clean_runs: number
+}
+
+const OutcomesSchema = z.array(z.enum(['pass', 'fail']))
 
 type RepoRow = Omit<RepoEntry, 'profile' | 'checked'> & {
   profile: string | null
@@ -71,7 +91,67 @@ export class Repos {
   }
 
   remove(repo: string) {
-    this.db.run('DELETE FROM repos WHERE repo = ?', repo)
+    this.db.raw.transaction(() => {
+      this.db.run('DELETE FROM repo_unstable_tests WHERE repo = ?', repo)
+      this.db.run('DELETE FROM repos WHERE repo = ?', repo)
+    })()
+  }
+
+  /** the tests of `repo` known to be unstable, by suite and id */
+  unstable(repo: string): UnstableTest[] {
+    return this.db
+      .all<Omit<UnstableTest, 'outcomes'> & { outcomes: string }>(
+        'SELECT * FROM repo_unstable_tests WHERE repo = ? ORDER BY suite, test_id',
+        repo,
+      )
+      .map((r) => ({
+        ...r,
+        outcomes:
+          fromJson(r.outcomes, OutcomesSchema, `outcomes of unstable test ${r.test_id}`) ?? [],
+      }))
+  }
+
+  /**
+   * What the baseline of an onboarding found, per suite: the tests seen differ are recorded with
+   * what the runs saw, their count of clean runs starts again. A known test that neither run
+   * reported (renamed, deleted) is forgotten; one that was reported stays as it was. `reported`
+   * null = the runs cannot tell (no report, timed out): the suite's rows stay as they are. `cut` =
+   * files and packages a run did not get through (`testUnit` of an id): their rows stay too.
+   */
+  recordBaseline(
+    repo: string,
+    suites: {
+      suite: string
+      reported: ReadonlySet<string> | null
+      cut?: ReadonlySet<string>
+      unstable: { id: string; outcomes: TestOutcome[] }[]
+    }[],
+  ) {
+    const at = this.db.now()
+    this.db.raw.transaction(() => {
+      for (const s of suites) {
+        if (s.reported)
+          for (const { test_id: id } of this.db.all<{ test_id: string }>(
+            'SELECT test_id FROM repo_unstable_tests WHERE repo = ? AND suite = ?',
+            repo,
+            s.suite,
+          ))
+            if (!s.reported.has(id) && !s.cut?.has(testUnit(id)))
+              this.db.run(
+                'DELETE FROM repo_unstable_tests WHERE repo = ? AND suite = ? AND test_id = ?',
+                repo,
+                s.suite,
+                id,
+              )
+        for (const t of s.unstable)
+          this.db.run(
+            `INSERT INTO repo_unstable_tests (repo, suite, test_id, outcomes, seen_at, clean_runs)
+             VALUES (@repo, @suite, @test_id, @outcomes, @at, 0)
+             ON CONFLICT(repo, suite, test_id) DO UPDATE SET outcomes = @outcomes, seen_at = @at, clean_runs = 0`,
+            { repo, suite: s.suite, test_id: t.id, outcomes: JSON.stringify(t.outcomes), at },
+          )
+      }
+    })()
   }
 }
 

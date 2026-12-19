@@ -62,8 +62,8 @@ Options of `tiller audit`:
 
 | Command | What it does |
 | --- | --- |
-| `tiller repo add <owner/name>` | Onboards a repository: takes its `.factory/factory.yaml` or proposes a sandbox profile, installs its dependencies and runs its tests once. Exit 2 when the profile does not run. |
-| `tiller repo list` | Repositories the factory knows (onboarded or in `factory.projects`), how their last baseline check went and what security work is switched on (`factory.repos`). Warns about a `factory.repos` entry for a repository the factory does not know. |
+| `tiller repo add <owner/name>` | Onboards a repository: takes its `.factory/factory.yaml` or proposes a sandbox profile, installs its dependencies and runs its tests twice, recording a test whose outcome differs as [unstable](repositories.md#unstable-tests). Exit 2 when the profile does not run. |
+| `tiller repo list` | Repositories the factory knows (onboarded or in `factory.projects`), how their last baseline check went, their unstable tests and what security work is switched on (`factory.repos`). Warns about a `factory.repos` entry for a repository the factory does not know. |
 | `tiller repo remove <owner/name>` | Forgets an onboarded repository. Its tasks stay. |
 
 Options of `tiller repo add`:
@@ -73,6 +73,7 @@ Options of `tiller repo add`:
 | `--config <name>` | `default` | The agent config of its tasks. |
 | `--label <label>` | `tiller` | Issues with this label are imported. `none`: no intake. |
 | `--no-check` | | Do not install and run the tests. |
+| `--single-baseline` | | Run each suite once: no unstable tests are found. |
 
 See [Add a repository](repositories.md).
 

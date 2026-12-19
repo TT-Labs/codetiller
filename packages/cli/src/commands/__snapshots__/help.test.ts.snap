@@ -309,10 +309,12 @@ Options:
 Commands:
   add [options] <owner/name>  onboard a repository: take its .factory/factory.yaml or propose a
                               sandbox profile from what is in it, install its dependencies and run
-                              its tests once; exit 2 when the profile does not run
+                              its tests twice (a test whose outcome differs is recorded as
+                              unstable); exit 2 when the profile does not run
   list                        repositories the factory knows (onboarded or a tiller.yaml project):
-                              their sandbox profile, the last baseline check and what security work
-                              is switched on (tiller.yaml factory.repos)
+                              their sandbox profile, the last baseline check, the tests found
+                              unstable and what security work is switched on (tiller.yaml
+                              factory.repos)
   remove <owner/name>         forget an onboarded repository (its tasks stay)
   help [command]              display help for command
 
@@ -320,19 +322,22 @@ $ tiller repo add --help
 Usage: tiller repo add [options] <owner/name>
 
 onboard a repository: take its .factory/factory.yaml or propose a sandbox profile from what is in
-it, install its dependencies and run its tests once; exit 2 when the profile does not run
+it, install its dependencies and run its tests twice (a test whose outcome differs is recorded as
+unstable); exit 2 when the profile does not run
 
 Options:
-  --config <name>  agent config of its tasks (configs/<name>.yaml) (default: "default")
-  --label <label>  issues with this label are imported (\`none\`: no intake) (default: "tiller")
-  --no-check       do not install and run the tests
-  -h, --help       display help for command
+  --config <name>    agent config of its tasks (configs/<name>.yaml) (default: "default")
+  --label <label>    issues with this label are imported (\`none\`: no intake) (default: "tiller")
+  --no-check         do not install and run the tests
+  --single-baseline  run each suite once: faster, finds no unstable tests
+  -h, --help         display help for command
 
 $ tiller repo list --help
 Usage: tiller repo list [options]
 
 repositories the factory knows (onboarded or a tiller.yaml project): their sandbox profile, the last
-baseline check and what security work is switched on (tiller.yaml factory.repos)
+baseline check, the tests found unstable and what security work is switched on (tiller.yaml
+factory.repos)
 
 Options:
   -h, --help  display help for command
