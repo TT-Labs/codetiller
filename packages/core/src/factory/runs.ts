@@ -11,6 +11,7 @@ import type { GatewayUsage } from '../sandbox/gateway.js'
 import { missingCommands } from '../transcript/missing.js'
 import { runIdFor } from '../util/ids.js'
 import { diffStats, git } from '../workspace/git.js'
+import { NOT_AUTO_QUEUED, securitySetting } from './auto-queue.js'
 import { type FactoryBase, NO_PREFLIGHT, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
@@ -65,6 +66,7 @@ export class Runs {
       this.items.transition(id, ['PREFLIGHT', 'RUNNING'], 'FAILED')
       this.items.event(id, 'factory', 'state', `run error: ${(e as Error).message.slice(0, 500)}`)
     }
+    if (this.dailyBudgetSpent(id, 'QUEUED')) return
     if (limits && this.base.wantsPreflight(id)) {
       if (!this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
       let go: boolean
@@ -75,6 +77,7 @@ export class Runs {
         fail(e)
         throw e
       }
+      if (go && this.dailyBudgetSpent(id, 'PREFLIGHT')) return
       // the human gate: enqueue again (with answers / to run anyway), split, or cancel
       if (!this.items.transition(id, ['PREFLIGHT'], go ? 'RUNNING' : 'WAITING_FOR_HUMAN')) return
       if (!go) return this.base.log(`${id}: preflight → WAITING_FOR_HUMAN`)
@@ -85,6 +88,35 @@ export class Runs {
       fail(e)
       throw e
     }
+  }
+
+  /**
+   * A run the factory started on its own whose repository has spent its
+   * `security.max_cost_usd_per_day` for today does not start. A task that has not run yet goes
+   * back to IMPORTED, where the factory queues it again on a later day; one that has run waits
+   * for a human. True = it did not start.
+   */
+  private dailyBudgetSpent(id: string, from: 'QUEUED' | 'PREFLIGHT'): boolean {
+    const item = this.base.mustGet(id)
+    const left = this.base.securityDay.remaining(item, this.base.security(item.repo))
+    if (left === undefined || left > 0) return false
+    const setting = securitySetting(item.repo, 'max_cost_usd_per_day')
+    if (this.items.transitionUnrun(id, [from], 'IMPORTED'))
+      this.items.event(
+        id,
+        'factory',
+        'state',
+        `${NOT_AUTO_QUEUED}: ${setting} is spent for today (UTC); not started, stays IMPORTED`,
+      )
+    else if (this.items.transition(id, [from], 'WAITING_FOR_HUMAN'))
+      this.items.event(
+        id,
+        'factory',
+        'state',
+        `${setting} is spent for today (UTC): not started; enqueue it to run anyway`,
+      )
+    this.base.log(`${id}: daily cost limit of ${item.repo} spent: not started`)
+    return true
   }
 
   /**
@@ -284,7 +316,7 @@ export class Runs {
     this.base.log(`${item.id}: preflight (${config.harness} ${config.model})`)
 
     const assess = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
-    const assessFrom = readOnlyLimitsFrom(this.base.limitsFrom(config.model))
+    const assessFrom = readOnlyLimitsFrom(this.base.limitsFrom(config.model, config))
     const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
     const { agent, usage, record } = await this.base.launcher.launch(item, {
       id: runId,
@@ -400,7 +432,7 @@ export class Runs {
     const configId = configHash(config, implement, context)
     store.upsertConfig(configId, config, implement)
 
-    const limitsFrom = this.base.limitsFrom(config.model)
+    const limitsFrom = this.base.limitsFrom(config.model, config)
     const runId = runIdFor(item.id)
     const dir = await store.runDir(runId)
     const before = await repo.head()

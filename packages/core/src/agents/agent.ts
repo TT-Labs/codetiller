@@ -88,9 +88,11 @@ export function limitHit(
   origin?: LimitOrigin,
 ): string | undefined {
   const name = (k: keyof Config['limits']) =>
-    origin?.from?.[k] === 'model' && origin.model
-      ? `factory.model_limits.${origin.model}.${k}`
-      : `limits.${k}`
+    origin?.from?.[k] === 'daily'
+      ? 'what was left today of security.max_cost_usd_per_day'
+      : origin?.from?.[k] === 'model' && origin.model
+        ? `factory.model_limits.${origin.model}.${k}`
+        : `limits.${k}`
   if (agent.exit === 'budget')
     return `the run spent its budget of $${limits.budget_usd.toFixed(2)} (${name('budget_usd')})`
   if (agent.exit === 'timeout')

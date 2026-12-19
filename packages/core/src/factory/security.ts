@@ -6,8 +6,9 @@ import { UserError } from '../util/errors.js'
  * tiller.yaml `factory.repos.<owner/name>.security`: how much the factory may do on a repository
  * of its own accord (security work, #84). Everything is off by default, and only the factory's
  * operator grants it: a repository's own `.factory/factory.yaml` may not set any of it.
- * Of these settings only `sources: [dependabot]` acts yet (intake of Dependabot alerts, see
- * `dependabot.ts`); the rest are validated, stored and shown.
+ * `sources: [dependabot]` imports Dependabot alerts (`dependabot.ts`); `queue: auto` queues
+ * those tasks within `max_per_day` and `max_cost_usd_per_day` (`auto-queue.ts`). `merge` and
+ * `merge_only` are validated, stored and shown, and do not act yet.
  */
 export const SECURITY_SOURCES = ['dependabot', 'code-scanning', 'issues'] as const
 export const SEMVER_RANGES = ['patch', 'minor', 'major'] as const

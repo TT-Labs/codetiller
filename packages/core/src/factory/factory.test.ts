@@ -15,6 +15,7 @@ import {
 import { Store } from '../store/store.js'
 import { sha256 } from '../util/hash.js'
 import { GitWorkspaces } from '../workspace/git.js'
+import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import {
   type AlertGroup,
   type AlertState,
@@ -253,9 +254,16 @@ const alertOf = (number: number, pkg: string): DependabotAlert => ({
  * A factory whose o/r (onboarded without an issue label) takes Dependabot alerts: `live` is what
  * GitHub says, `stated` the alerts asked one by one, `onState` runs on each such question.
  */
-function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
+function alertIntake(
+  open: DependabotAlert[],
+  onState?: (n: number) => void,
+  security: Record<string, unknown> = {},
+) {
   const { root } = intakeRoot()
   const store = new Store(':memory:', join(root, 'artifacts'))
+  // the store's clock: every stored timestamp, and so the UTC day of the daily limits
+  const clock = { at: '2026-12-19T10:00:00.000Z' }
+  Object.defineProperty(store.sql, 'now', { value: () => clock.at })
   const items = new WorkItems(store)
   const profile = RepoProfileSchema.parse({
     image: 'i',
@@ -268,7 +276,7 @@ function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
   const asked: string[] = []
   const opened: string[] = []
   const stated: number[] = []
-  const factory = new Factory({
+  const deps: FactoryDeps = {
     items,
     sandbox: new DockerSandbox(),
     workspaces: new GitWorkspaces(join(root, 'cache')),
@@ -293,10 +301,11 @@ function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
     // a labelled repository without dependabot in its sources: issues only
     projects: [{ repo: 'o/other', profile: 'p', config: 'c', label: 'tiller' }],
     repos: repoSettings({
-      'o/r': { security: { sources: ['dependabot'], queue: 'auto' } },
+      'o/r': { security: { sources: ['dependabot'], ...security } },
       'o/other': {},
     }),
-  })
+  }
+  const factory = new Factory(deps)
   const numbers = (id: string) => items.alerts.forItem(id).map((r) => r.number)
   // a run of the task, as the worker records it
   const ran = (id: string) => {
@@ -307,7 +316,7 @@ function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
       )
     items.startRun({ id: `run-${id}`, item_id: id, config_id: 'cfg', session_id: null })
   }
-  return { store, items, factory, live, asked, opened, stated, numbers, ran }
+  return { store, items, factory, deps, clock, live, asked, opened, stated, numbers, ran }
 }
 
 it('dependabot intake: one task per package, each alert once, never queued', async () => {
@@ -328,7 +337,7 @@ it('dependabot intake: one task per package, each alert once, never queued', asy
   expect(first.errors).toEqual([
     'o/r: Dependabot alert 9 is not imported: unexpected dependency.package.name',
   ])
-  // `queue: auto` or not: importing queues nothing
+  // `queue: manual`: importing queues nothing
   expect(first.created.map((i) => [i.id, i.title, i.state, i.source, i.external_url])).toEqual([
     [
       'T-1',
@@ -401,6 +410,213 @@ it('dependabot intake: one task per package, each alert once, never queued', asy
     ['T-4', 'IMPORTED'],
   ])
   expect(numbers('T-4')).toEqual([7])
+})
+
+/** what a task of o/r spent, recorded as its run, preflight or second reader would be */
+function spend(
+  t: ReturnType<typeof alertIntake>,
+  id: string,
+  kind: 'run' | 'preflight' | 'review',
+  usd: number,
+) {
+  if (kind === 'run') {
+    t.ran(id)
+    t.store.sql.run('UPDATE work_runs SET cost_usd = ? WHERE id = ?', usd, `run-${id}`)
+  } else if (kind === 'preflight')
+    t.items.setPreflight(id, { ...NO_PREFLIGHT, verdict: 'pass', cost_usd: usd })
+  else
+    t.items.pulls.addReview({
+      run_id: `review-${id}-${usd}`,
+      item_id: id,
+      head: 'h',
+      verdict: 'ok',
+      report: null,
+      cost_usd: usd,
+      turns: null,
+      duration_s: null,
+    })
+}
+
+/** a task of o/r made by hand, as intake or a human would have made it */
+const taskOf = (t: ReturnType<typeof alertIntake>, source: string) =>
+  t.items.create({
+    title: `a ${source} task`,
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: 'abc',
+    source,
+    external_url: null,
+  }).id
+
+const notes = (t: ReturnType<typeof alertIntake>, id: string) =>
+  t.items
+    .events(id)
+    .filter((e) => e.actor === 'factory' && e.text?.startsWith('not queued automatically'))
+    .map((e) => e.text)
+
+it('security.queue: auto queues a task from alerts, never one from an issue', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, { queue: 'auto' })
+  // an issue of the same repository, imported earlier: its text is untrusted input
+  const issue = taskOf(t, 'github')
+  const r = await t.factory.importIssues()
+  expect(r.created.map((i) => i.id)).toEqual(['T-2', 'T-3'])
+  expect(r.queued).toEqual(['T-2', 'T-3'])
+  expect(t.items.queued().map((i) => i.id)).toEqual(['T-2', 'T-3'])
+  expect(t.items.get(issue)?.state).toBe('IMPORTED')
+  expect(t.items.events(issue).map((e) => e.kind)).toEqual(['created'])
+  // the timeline names the setting that queued it
+  expect(t.items.events('T-2').at(-1)).toMatchObject({
+    actor: 'factory',
+    kind: 'enqueued',
+    text: 'queued automatically: tiller.yaml factory.repos.o/r.security.queue is auto',
+  })
+  // queued as a human would: the preflight is not skipped
+  expect(t.items.preflight('T-2')).toBeUndefined()
+  // an issue is not queued whatever the settings say, on a later pass either
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(t.items.get(issue)?.state).toBe('IMPORTED')
+})
+
+it('security.queue: auto with an issue source still never queues the issue', async () => {
+  const { root } = intakeRoot()
+  const items = new WorkItems(new Store(':memory:', join(root, 'artifacts')))
+  const factory = new Factory({
+    items,
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces(join(root, 'cache')),
+    root,
+    tracker: {
+      ready: async () => [
+        { number: 3, title: 'Bump it', body: 'b', url: 'https://github.com/o/r/issues/3' },
+      ],
+    },
+    projects: [{ repo: 'o/r', profile: 'p', config: 'c', label: 'tiller' }],
+    repos: repoSettings({ 'o/r': { security: { sources: ['issues'], queue: 'auto' } } }),
+  })
+  const r = await factory.importIssues()
+  expect(r.created.map((i) => [i.id, i.state])).toEqual([['T-1', 'IMPORTED']])
+  expect(r.queued).toEqual([])
+  expect(items.queued()).toEqual([])
+})
+
+it('security.max_per_day: over it a task stays imported, says why once, and is queued the next UTC day', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_per_day: 1,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1'])
+  expect(t.items.get('T-2')?.state).toBe('IMPORTED')
+  const why =
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_per_day (1) reached: 1 task(s) queued automatically on 2026-12-19 (UTC); stays IMPORTED'
+  expect(notes(t, 'T-2')).toEqual([why])
+  // the last moment of the day: still over, and said once only
+  t.clock.at = '2026-12-19T23:59:59.999Z'
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(notes(t, 'T-2')).toEqual([why])
+  // a new UTC day starts the count again
+  t.clock.at = '2026-12-20T00:00:00.000Z'
+  expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
+  expect(t.items.get('T-2')?.state).toBe('QUEUED')
+})
+
+it("security.max_cost_usd_per_day counts the runs, preflights and reviews of the day's security tasks", async () => {
+  const t = alertIntake([alertOf(1, 'lodash')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 5,
+  })
+  // yesterday's spending is yesterday's
+  t.clock.at = '2026-12-18T22:00:00.000Z'
+  const old = taskOf(t, 'dependabot')
+  spend(t, old, 'run', 10)
+  t.items.transition(old, ['IMPORTED'], 'COMPLETED')
+  t.clock.at = '2026-12-19T10:00:00.000Z'
+  // an issue's task is no security task
+  const issue = taskOf(t, 'github')
+  spend(t, issue, 'run', 100)
+  const d = taskOf(t, 'dependabot')
+  t.items.transition(d, ['IMPORTED'], 'COMPLETED')
+  spend(t, d, 'preflight', 1.5)
+  spend(t, d, 'review', 1.5)
+  spend(t, d, 'run', 1.99)
+  // $4.99 of $5: queued
+  const first = await t.factory.importIssues()
+  expect(first.queued).toEqual(first.created.map((i) => i.id))
+  expect(first.queued).toHaveLength(1)
+  // $5 of $5: the next one stays imported
+  t.store.sql.run('UPDATE work_runs SET cost_usd = 2 WHERE id = ?', `run-${d}`)
+  t.live.open = [alertOf(1, 'lodash'), alertOf(2, 'qs')]
+  const second = await t.factory.importIssues()
+  const qs = second.created[0]?.id as string
+  expect(second.queued).toEqual([])
+  expect(t.items.get(qs)?.state).toBe('IMPORTED')
+  expect(notes(t, qs)).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day ($5.00) spent: $5.00 on 2026-12-19 (UTC); stays IMPORTED',
+  ])
+})
+
+it('security.queue: auto never queues again a task of alerts whose earlier task failed or was cancelled', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, { queue: 'auto' })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  t.items.transition('T-1', ['QUEUED'], 'FAILED')
+  t.factory.cancel('T-2')
+  const again = await t.factory.importIssues()
+  expect(again.created.map((i) => [i.id, i.state])).toEqual([
+    ['T-3', 'IMPORTED'],
+    ['T-4', 'IMPORTED'],
+  ])
+  expect(again.queued).toEqual([])
+  expect(t.items.get('T-1')?.state).toBe('FAILED')
+  expect(notes(t, 'T-3')).toEqual([
+    'not queued automatically: an earlier task of its alerts ended without a change (alert 1 in T-1 (FAILED)); a human queues it',
+  ])
+  expect(notes(t, 'T-4')).toEqual([
+    'not queued automatically: an earlier task of its alerts ended without a change (alert 2 in T-2 (CANCELLED)); a human queues it',
+  ])
+  // on the next day as well, and said once
+  t.clock.at = '2026-12-20T08:00:00.000Z'
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(notes(t, 'T-3')).toHaveLength(1)
+  // a human queues it: from there it is the human's
+  await t.factory.enqueue('T-3')
+  expect(t.items.events('T-3').at(-1)).toMatchObject({ actor: 'human', kind: 'enqueued' })
+})
+
+it("security.max_cost_usd_per_day caps an automatic run's budget at what is left of the day", async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  const base = new FactoryBase(t.deps, () => {})
+  const item = (id: string) => t.items.get(id) as WorkItem
+  // the config's $1 is below what is left
+  let c = await base.configFor(item('T-2'))
+  expect(c.limits.budget_usd).toBe(1)
+  expect(base.limitsFrom(c.model, c).budget_usd).toBe('config')
+  // T-1's preflight spent $0.75: T-2 may spend what is left
+  spend(t, 'T-1', 'preflight', 0.75)
+  c = await base.configFor(item('T-2'))
+  expect(c.limits.budget_usd).toBe(0.75)
+  expect(base.limitsFrom(c.model, c).budget_usd).toBe('daily')
+  // a run a human queued is not capped
+  t.items.event('T-1', 'human', 'enqueued', null)
+  expect((await base.configFor(item('T-1'))).limits.budget_usd).toBe(1)
+  // all spent: the factory's run does not start, and the task goes back to IMPORTED
+  spend(t, 'T-2', 'preflight', 0.75)
+  await expect(base.configFor(item('T-2'))).rejects.toThrow(
+    'tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is spent for today (UTC)',
+  )
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('IMPORTED')
+  expect(notes(t, 'T-2')).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is spent for today (UTC); not started, stays IMPORTED',
+  ])
+  // the next day it is queued again, with the whole budget
+  t.clock.at = '2026-12-20T00:00:00.000Z'
+  expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
+  expect((await base.configFor(item('T-2'))).limits.budget_usd).toBe(1)
 })
 
 it('dependabot intake: alerts for the manifest and the lockfile of a package make one task (tiller-sandbox)', async () => {
@@ -601,6 +817,7 @@ it('dependabot intake is off without the source, whatever the label', async () =
   expect(await on.importIssues()).toEqual({
     created: [],
     closed: [],
+    queued: [],
     errors: ['o/r: Dependabot alerts: not asked'],
   })
 })

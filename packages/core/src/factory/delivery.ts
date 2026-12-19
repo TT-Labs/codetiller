@@ -558,7 +558,7 @@ export class Delivery {
       head,
       label: `${item.id} review`,
       config: read,
-      limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model)),
+      limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model, config)),
       configId: configHash(read, text, ''),
       skills: [],
       image: profile.image,

@@ -97,7 +97,7 @@ The step runs on every delivery whose change touches a manifest, so a lockfile t
 
 A manifest the change deletes or moves away is no module of the head: a deleted Go module is not tidied (the module it moved to is), and a lockfile whose own manifest next to it is gone is not updated. A deleted workspace member's `package.json` still updates the lockfile of its workspace.
 
-Import never queues a run here either, whatever `security.queue` says. The credential needs `Dependabot alerts: read`; [`tiller doctor`](operations.md#doctor) checks it for each such repository.
+Import does not queue these tasks unless the repository has `security.queue: auto`. Then the factory queues each new task within the repository's daily limits, runs the preflight first as for any task, and the timeline names the setting. A task made from alerts whose earlier task failed or was cancelled always waits for a human. See [Automatic queueing](configuration.md#automatic-queueing). The credential needs `Dependabot alerts: read`; [`tiller doctor`](operations.md#doctor) checks it for each such repository.
 
 To switch it on for a repository:
 

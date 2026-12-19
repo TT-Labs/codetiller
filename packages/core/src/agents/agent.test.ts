@@ -54,4 +54,8 @@ it('names the limit by the setting it was read from: the model entry or the agen
     limitHit({ exit: 'timeout' }, LIMITS, { ...origin, from: { timeout_s: 'factory' } }),
   ).toContain('(limits.timeout_s)')
   expect(limitHit({ exit: 'budget' }, LIMITS)).toContain('(limits.budget_usd)')
+  // a budget cut to what was left of the repository's daily cost limit
+  expect(
+    limitHit({ exit: 'budget' }, LIMITS, { ...origin, from: { budget_usd: 'daily' } }),
+  ).toContain('(what was left today of security.max_cost_usd_per_day)')
 })

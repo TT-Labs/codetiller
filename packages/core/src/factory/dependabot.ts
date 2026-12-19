@@ -289,6 +289,22 @@ export class Alerts {
     )
   }
 
+  /**
+   * The earlier tasks of this task's alerts that failed or were cancelled: an alert is in a new
+   * task only once its earlier task ended like that. By task, then alert number.
+   */
+  endedBefore(itemId: string) {
+    return this.db.all<{ number: number; item_id: string; state: string }>(
+      `SELECT DISTINCT o.number, o.item_id, i.state FROM work_alerts a
+         JOIN work_alerts o ON o.repo = a.repo AND o.source = a.source AND o.number = a.number
+           AND o.item_id <> a.item_id
+         JOIN work_items i ON i.id = o.item_id
+       WHERE a.item_id = ? AND i.state IN ('FAILED', 'CANCELLED')
+       ORDER BY o.item_id, o.number`,
+      itemId,
+    )
+  }
+
   add(itemId: string, repo: string, source: string, alerts: DependabotAlert[]) {
     for (const a of alerts)
       this.db.run(

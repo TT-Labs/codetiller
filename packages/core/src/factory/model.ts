@@ -2,7 +2,8 @@ import type { Verdict } from './verdict.js'
 /**
  * A work item (shown as "task") outlives its agent runs. Runs never start on their own:
  * a human enqueues every run; a `/tiller …` comment on the task's PR counts
- * as the human doing so.
+ * as the human doing so. The exception is what the operator granted per repository: a task
+ * from Dependabot alerts with `security.queue: auto`, within its daily limits.
  */
 export const WORK_STATES = [
   'IMPORTED', // created, not queued
