@@ -22,6 +22,7 @@ import {
   changedFor,
   commandDir,
   judge,
+  proof,
   sensitivePaths,
   shellQuote,
   suiteFiles,
@@ -1045,4 +1046,78 @@ it('a go test calling a function the change adds does not build at the base: cou
   expect(v.log).toContain(
     'build at the base: cart_test.go: undefined: Helper (not a symbol the change adds)',
   )
+})
+
+it('a security task is proven by its own evidence: the resolved version, or a test failing at base', () => {
+  const added = (outcome: 'pass' | 'fail', failsWithoutChange?: TestRecord['failsWithoutChange']) =>
+    ({
+      suite: 'main',
+      id: 'x.test.ts > fix',
+      origin: 'added',
+      outcome,
+      failsWithoutChange,
+    }) as const
+  const original = {
+    suite: 'main',
+    id: 'x.test.ts > old',
+    origin: 'original',
+    outcome: 'pass',
+  } as const
+  const of = (...tests: TestRecord[]) => ({ status: 'pass' as const, tests })
+  // dependabot: the resolved-version check decides, not the tests
+  expect(proof(of(added('pass', 'yes')), { status: 'pass' }, 'dependabot')).toBe('proven')
+  expect(proof(of(), { status: 'fail' }, 'dependabot')).toBe('unproven')
+  expect(proof(of(added('pass', 'yes')), { status: 'skipped' }, 'dependabot')).toBe('unproven')
+  expect(proof(of(added('pass', 'yes')), undefined, 'dependabot')).toBe('unproven')
+  // code scanning: an added test that fails without the change and passes with it
+  expect(proof(of(original, added('pass', 'yes')), undefined, 'code-scanning')).toBe('proven')
+  expect(proof(of(added('pass', 'no')), undefined, 'code-scanning')).toBe('unproven')
+  expect(proof(of(added('pass', 'could_not_run')), undefined, 'code-scanning')).toBe('unproven')
+  // not run against the base (the change failed): no evidence
+  expect(proof(of(added('pass')), undefined, 'code-scanning')).toBe('unproven')
+  expect(proof(of(added('fail', 'yes')), undefined, 'code-scanning')).toBe('unproven')
+  expect(proof(of(original), { status: 'pass' }, 'code-scanning')).toBe('unproven')
+  // any other task has nothing to prove
+  for (const source of ['github', 'issues', 'split', ''])
+    expect(proof(of(added('pass', 'yes')), { status: 'pass' }, source)).toBe('not_applicable')
+  // only a verification that passed proves anything, whatever the evidence
+  for (const status of ['fail', 'error'] as const) {
+    const failed = { status, tests: [added('pass', 'yes')] }
+    expect(proof(failed, { status: 'pass' }, 'dependabot')).toBe('unproven')
+    expect(proof(failed, { status: 'pass' }, 'code-scanning')).toBe('unproven')
+    expect(proof(failed, { status: 'pass' }, 'github')).toBe('not_applicable')
+  }
+  // a verdict of an early stop (conflict markers, lockfile, resolved version, a crash) is never proven
+  expect(bareVerdict('fail', 'dependabot').proof).toBe('unproven')
+  expect(bareVerdict('error', 'code-scanning').proof).toBe('unproven')
+  expect(bareVerdict('fail', 'github').proof).toBe('not_applicable')
+  expect(bareVerdict('fail')).not.toHaveProperty('proof')
+})
+
+it('the proof shows in the verdict text and in the stored verdict', () => {
+  const v = judge([c('a', true)], base())
+  const proven = { ...v, proof: 'proven' as const }
+  expect(verificationSummary(proven, 'code-scanning').split('\n')).toEqual([
+    'verification passed: 1 tests',
+    '',
+    'Proof: proven (an added test fails without this change and passes with it)',
+  ])
+  expect(verificationSummary({ ...v, proof: 'unproven' }, 'code-scanning')).toContain(
+    'Proof: unproven (no added test fails without this change and passes with it)',
+  )
+  expect(verificationSummary(proven, 'dependabot')).toContain(
+    'Proof: proven (the resolved-version check passed)',
+  )
+  expect(verificationSummary({ ...v, proof: 'unproven' }, 'dependabot')).toContain(
+    'Proof: unproven (the resolved-version check did not pass)',
+  )
+  // nothing to prove: no line
+  expect(verificationSummary({ ...v, proof: 'not_applicable' }, 'github')).toBe(
+    'verification passed: 1 tests',
+  )
+  expect(verdictOf(proven).proof).toBe('proven')
+  expect(verdictOf(v)).not.toHaveProperty('proof')
+  // the line is no list item: an older build's reading of the text keeps its lists
+  const { proof: _, ...lists } = verdictOf(proven)
+  expect(verdictOfText(verificationSummary(proven, 'code-scanning'))).toEqual(lists)
 })

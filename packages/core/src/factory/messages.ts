@@ -77,7 +77,7 @@ export function prBody(
   return [
     ...(attempt ? [attempt] : []),
     forgeSafe(summary) || '(agent gave no summary)',
-    checks({ note: verificationSummary(v), reading }),
+    checks({ note: verificationSummary(v, item.source), reading }),
     // what the verdict is worth: the suite ran the agent's own code and tests
     "Verification ran the repository's tests on this change in a sandbox, against the tests that passed before it. It says the tests still run and pass, not that the change is right: the diff is what you review.",
     ...(note ? [note] : []),

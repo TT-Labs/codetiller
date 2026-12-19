@@ -49,7 +49,7 @@ import {
   reviewVerdict,
   sendsBack,
 } from './review.js'
-import { bareVerdict, type Verdict, type Verification, verdictOf } from './verdict.js'
+import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
 import { RESOLVED, verificationSummary } from './verify-text.js'
 
@@ -99,13 +99,13 @@ export class Delivery {
     const unresolved = await repo.markers(head)
     if (unresolved.length) {
       const note = `verification failed: conflict markers remain in ${unresolved.slice(0, 10).join(', ')}`
-      items.verified(item.id, note, bareVerdict('fail'), run.id)
+      items.verified(item.id, note, bareVerdict('fail', item.source), run.id)
       return { pushed: false, note, status: 'fail' }
     }
     // a manifest the change edited: the factory writes the lockfile, the agent cannot (no network)
     const locked = await this.lockfiles(item, of, head, log)
     if ('fail' in locked) {
-      items.verified(item.id, locked.fail, bareVerdict('fail'), run.id)
+      items.verified(item.id, locked.fail, bareVerdict('fail', item.source), run.id)
       return { pushed: false, note: locked.fail, status: 'fail' }
     }
     head = locked.head
@@ -113,7 +113,7 @@ export class Delivery {
     const resolved = await this.resolvedCheck(item, head, log)
     if (resolved?.status === 'fail') {
       const note = resolved.message ?? 'verification failed: resolved version not allowed'
-      items.verified(item.id, note, bareVerdict('fail'), run.id)
+      items.verified(item.id, note, bareVerdict('fail', item.source), run.id)
       return { pushed: false, note, status: 'fail' }
     }
     let v: Verification
@@ -126,12 +126,14 @@ export class Delivery {
       )
     } catch (e) {
       const message = `verification error: ${(e as Error).message.slice(0, 500)}`
-      items.verified(item.id, message, bareVerdict('error'), run.id)
+      items.verified(item.id, message, bareVerdict('error', item.source), run.id)
       return { pushed: false, note: message, status: 'error' }
     }
     if (resolved) v = { ...v, resolved: resolved.lines }
+    // a security task: does the change prove its fix (the base run `verifyCommit` made, reused)
+    v = { ...v, proof: proof(v, resolved, item.source) }
     await writeFile(join(dir, 'verify.log'), v.log)
-    const note = verificationSummary(v)
+    const note = verificationSummary(v, item.source)
     items.verified(item.id, note, verdictOf(v), run.id)
     log(`verification ${v.status}`)
     const status = v.status

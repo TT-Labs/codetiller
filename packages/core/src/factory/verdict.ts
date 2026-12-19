@@ -83,6 +83,8 @@ export interface Verification {
    * or why it was skipped. Absent = not a task it applies to.
    */
   resolved?: string[]
+  /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
+  proof?: Proof
 }
 
 /** The suite's result at the task's base commit: what the change is measured against. */
@@ -390,19 +392,52 @@ export const VerdictSchema = z.object({
   baseChecks: names,
   /** checks of the profile (type check, lint, build) that fail now and passed at base */
   checks: names,
+  /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
+  proof: z.enum(['proven', 'unproven', 'not_applicable']).optional(),
   /** per list, how many names it leaves out (a list keeps a bounded number of them) */
   more: z.record(z.string(), z.number().int().positive()).default({}),
 })
 export type Verdict = z.infer<typeof VerdictSchema>
 
-/** A verdict that names nothing: the commit could not be verified at all, or trivially fails. */
-export const bareVerdict = (status: Verdict['status']): Verdict => VerdictSchema.parse({ status })
+/**
+ * A verdict that names nothing: the commit could not be verified at all, or trivially fails.
+ * With the task's `source` it also says the {@link proof}: never proven, as nothing passed.
+ */
+export const bareVerdict = (status: Verdict['status'], source?: string): Verdict =>
+  VerdictSchema.parse({
+    status,
+    ...(source === undefined ? {} : { proof: proof({ status, tests: [] }, undefined, source) }),
+  })
 
 /** ids of the added tests that pass against the base code */
 export const unproven = (v: Verification) =>
   v.tests
     .filter((t) => !backsCriterion(t))
     .map((t) => `${t.suite === 'main' ? '' : `${t.suite}: `}${t.id}`)
+
+/**
+ * Does the change prove the fix of a security task (#84)? Only a verification that passed can
+ * prove anything; on top of that, a Dependabot task: the resolved-version
+ * check passed (`undefined` = it did not run, a skipped one said nothing). A code-scanning task:
+ * at least one added test fails against the base code (`failsWithoutChange: 'yes'`, from the run
+ * `verify.ts` already makes) and passes with the change; `no` and `could_not_run` are no
+ * evidence. Any other task has nothing to prove.
+ */
+export type Proof = 'proven' | 'unproven' | 'not_applicable'
+export function proof(
+  verdict: Pick<Verification, 'tests' | 'status'>,
+  resolvedCheck: { status: 'pass' | 'fail' | 'skipped' } | undefined,
+  source: string,
+): Proof {
+  if (source !== 'dependabot' && source !== 'code-scanning') return 'not_applicable'
+  if (verdict.status !== 'pass') return 'unproven'
+  if (source === 'dependabot') return resolvedCheck?.status === 'pass' ? 'proven' : 'unproven'
+  return verdict.tests.some(
+    (t) => t.origin === 'added' && t.failsWithoutChange === 'yes' && t.outcome === 'pass',
+  )
+    ? 'proven'
+    : 'unproven'
+}
 
 export function verdictOf(v: Verification): Verdict {
   const base = v.baseChecks && v.baseChecks.status !== 'pass' ? v.baseChecks : null
@@ -422,5 +457,5 @@ export function verdictOf(v: Verification): Verdict {
       return [list, all.slice(0, MAX_NAMED)]
     }),
   ) as typeof lists
-  return { status: v.status, ...kept, more }
+  return { status: v.status, ...kept, ...(v.proof ? { proof: v.proof } : {}), more }
 }
