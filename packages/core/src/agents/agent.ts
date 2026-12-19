@@ -14,6 +14,7 @@ export interface AgentResult {
   output_tokens?: number
   turns?: number
   duration_s: number
+  /** the harness CLI's version as the container reported it (`<cli> --version`); absent = unknown */
   harness_version?: string
   transcript: string // raw JSONL
   finalText?: string // agent's final message
@@ -124,4 +125,29 @@ export function agentFailure(
   if (limit) return limit
   const tail = agent.exit === 'error' ? stderrTail(agent.stderr) : ''
   return tail ? `agent ${agent.exit}; agent.stderr.log ends with:\n${tail}` : `agent ${agent.exit}`
+}
+
+/** Marks the line the version probe writes to stderr, so it is told apart from the agent's own. */
+const VERSION_MARK = 'tiller-harness-version:'
+
+/**
+ * Shell line run before the agent: what `<cli> --version` prints, marked, on stderr. On stderr
+ * because stdout is the transcript. A CLI that cannot say leaves the line empty; the run goes on.
+ */
+export function versionProbe(cli: string): string {
+  return `printf '${VERSION_MARK} %s\\n' "$(${cli} --version 2>/dev/null | head -n 1)" >&2`
+}
+
+/**
+ * The version the probe wrote, and stderr without its line. The version is the first token that
+ * looks like one (`2.1.325 (Claude Code)`, `codex-cli 0.177.4`, `opencode v2.2.5` → the number).
+ */
+export function takeHarnessVersion(stderr: string): { version?: string; stderr: string } {
+  const lines = stderr.split('\n')
+  const at = lines.findIndex((l) => l.startsWith(VERSION_MARK))
+  if (at < 0) return { stderr }
+  const printed = (lines[at] as string).slice(VERSION_MARK.length)
+  lines.splice(at, 1)
+  const version = /(?:^|\s)v?(\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?)(?=\s|$)/.exec(printed)?.[1]
+  return { ...(version ? { version } : {}), stderr: lines.join('\n') }
 }

@@ -1185,7 +1185,8 @@ async function preflightFactory(
         exitCode: req.cmd[0] === 'test' ? 1 : 0,
         timedOut: false,
         stdout: JSON.stringify(result),
-        stderr: '',
+        // what the adapter's version probe writes before the agent starts
+        stderr: promptFile ? 'tiller-harness-version: 2.1.325 (Claude Code)\n' : '',
         duration_s: 9,
       }
     },
@@ -1521,7 +1522,13 @@ it('an imported task starts from the current default branch, reads the repositor
     run: { id: runId, kind: 'preflight', seq: null },
     task: { id: item.id, source: 'github', external_url: 'https://github.com/o/r/issues/9' },
     repo: { name: 'o/r', branch: item.branch, base_commit: head, head_before: head },
-    agent: { harness: 'claude-code', model: 'm', config: 'c', resumed_session: null },
+    agent: {
+      harness: 'claude-code',
+      model: 'm',
+      config: 'c',
+      resumed_session: null,
+      harness_version: '2.1.325',
+    },
     sandbox: {
       image: 'img',
       image_id: null,
