@@ -17,7 +17,8 @@ import { descriptorName, splitAt, stripTrailingCommas } from './resolved-version
  * left is anything else the change did: a new dependency, another package bumped, an
  * `overrides`/`resolutions`/`replace`, an index, a lockfile entry of another package. On top of
  * that the alerted package must still come from where it came from (a lockfile's `resolved` URL,
- * a pnpm tarball, a yarn patch). Whatever cannot be read is a problem, never a pass.
+ * a pnpm tarball, a yarn patch), and a tarball URL must be its own: the package's tarball of the
+ * locked version, not another package's on the same host. Whatever cannot be read is a problem, never a pass.
  */
 
 /** one file the change touches; null = not there */
@@ -80,6 +81,33 @@ function origin(url: string): string {
   }
 }
 
+/**
+ * Is `url` the registry tarball of `name` at `version`: its path (after any prefix of a mirror)
+ * ends in `/<name>/-/<basename>-<version>.tgz`, a scope's `/` also written `%2f`? Query and
+ * fragment (yarn's `#sha1`) do not count. A same-host tarball of another package, or of another
+ * version, is not it.
+ */
+export function isOwnTarball(url: string, name: string, version: string): boolean {
+  let path: string
+  try {
+    path = decodeURIComponent(new URL(url).pathname)
+  } catch {
+    return false
+  }
+  const base = name.split('/').at(-1) ?? name
+  return path.endsWith(`/${name}/-/${base}-${version}.tgz`)
+}
+
+/** what is wrong with the alerted package's locked copies at a commit, if anything */
+const notOwn = (pkg: string, copies: { version: string; url: string }[]) => {
+  const bad = copies.find((c) => !isOwnTarball(c.url, pkg, c.version))
+  return bad
+    ? {
+        wrong: `${pkg} ${bad.version} is locked to ${bad.url}, not its own tarball on the registry`,
+      }
+    : {}
+}
+
 /** what a file is, as the check holds it against base */
 interface Reading {
   /** the file with the alerted package taken out */
@@ -120,6 +148,7 @@ const packageLock: Reader = (text, pkg) => {
   const data: unknown = JSON.parse(text)
   if (!isObject(data)) throw new Error('not a JSON object')
   const sources: string[] = []
+  const copies: { version: string; url: string }[] = []
   const isPkg = (key: string, value: unknown) =>
     key === pkg ||
     key.endsWith(`node_modules/${pkg}`) ||
@@ -127,14 +156,16 @@ const packageLock: Reader = (text, pkg) => {
   const collect = (v: unknown) => {
     if (!isObject(v)) return
     for (const [k, x] of Object.entries(v)) {
-      if (isPkg(k, x) && isObject(x) && typeof x.version === 'string')
+      if (isPkg(k, x) && isObject(x) && typeof x.version === 'string') {
         sources.push(typeof x.resolved === 'string' ? origin(x.resolved) : 'none')
+        if (typeof x.resolved === 'string') copies.push({ version: x.version, url: x.resolved })
+      }
       collect(x)
     }
   }
   collect(data.packages)
   collect(data.dependencies)
-  return { rest: stable(scrub(data, isPkg)), sources }
+  return { rest: stable(scrub(data, isPkg)), sources, ...notOwn(pkg, copies) }
 }
 
 /** the package a pnpm `packages`/`snapshots` key names: `/name@1.2.3(peer@1)` or `name@1.2.3` */
@@ -144,6 +175,7 @@ const pnpmLock: Reader = (text, pkg) => {
   const docs = parseAllDocuments(text)
   if (!Array.isArray(docs)) throw new Error('not YAML')
   const sources: string[] = []
+  const copies: { version: string; url: string }[] = []
   const rest: unknown[] = []
   for (const doc of docs) {
     if (doc.errors.length) throw new Error(doc.errors[0]?.message ?? 'not YAML')
@@ -152,6 +184,8 @@ const pnpmLock: Reader = (text, pkg) => {
       for (const [key, entry] of Object.entries(data.packages)) {
         if (pnpmName(key) !== pkg) continue
         const r = isObject(entry) && isObject(entry.resolution) ? entry.resolution : {}
+        const version = splitAt(key.replace(/^\//, '').replace(/\(.*$/, ''))?.[1] ?? ''
+        if (typeof r.tarball === 'string') copies.push({ version, url: r.tarball })
         sources.push(
           typeof r.tarball === 'string'
             ? origin(r.tarball)
@@ -162,7 +196,7 @@ const pnpmLock: Reader = (text, pkg) => {
       }
     rest.push(scrub(data, (key) => key === pkg || (key.includes('@') && pnpmName(key) === pkg)))
   }
-  return { rest: stable(rest), sources }
+  return { rest: stable(rest), sources, ...notOwn(pkg, copies) }
 }
 
 /** yarn.lock v1: entries by their header, the alerted package's entries and dependency lines out */
@@ -175,12 +209,15 @@ function yarnClassic(text: string, pkg: string): Reading {
     else throw new Error('an indented line before any entry')
   }
   const sources: string[] = []
+  const copies: { version: string; url: string }[] = []
   const rest: string[] = []
   for (const [header = '', ...body] of blocks) {
     const first = header.replace(/:\s*$/, '').split(',')[0] ?? ''
     if (descriptorName(first) === pkg) {
       const resolved = body.map((l) => /^\s+resolved:? +"?([^"\s]+)"?/.exec(l)?.[1]).find(Boolean)
       sources.push(resolved ? origin(resolved) : 'none')
+      const version = body.map((l) => /^\s+version:? +"?([^"\s]+)"?/.exec(l)?.[1]).find(Boolean)
+      if (resolved) copies.push({ version: version ?? '', url: resolved })
       continue
     }
     const kept = body.filter((l) => {
@@ -189,7 +226,7 @@ function yarnClassic(text: string, pkg: string): Reading {
     })
     rest.push([header, ...kept].join('\n'))
   }
-  return { rest: rest.sort().join('\n\n'), sources }
+  return { rest: rest.sort().join('\n\n'), sources, ...notOwn(pkg, copies) }
 }
 
 /** yarn.lock of Yarn Berry: entries whose resolution is the alerted package out */

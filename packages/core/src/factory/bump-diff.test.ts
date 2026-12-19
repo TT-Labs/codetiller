@@ -126,7 +126,67 @@ describe('npm', () => {
       head: lock({ lodash: '4.17.21', qs: '6.11.0' }, { lodash: '^4.17.21', qs: '^6.11.0' }, own),
     }
     expect(npm([pkg, elsewhere])).toEqual([
+      'web/package-lock.json: lodash 4.17.21 is locked to https://evil.example/lodash-4.17.21.tgz, not its own tarball on the registry',
       'web/package-lock.json: locks lodash from https://evil.example, not from where it came from at base (https://registry.npmjs.org)',
+    ])
+  })
+
+  it("the alerted package's tarball must be its own, of its version, on the same host too", () => {
+    const [pkg, lk] = bump() as [FileChange, FileChange]
+    const head = (url: (n: string, v: string) => string) => [
+      pkg,
+      {
+        ...lk,
+        head: lock({ lodash: '4.17.21', qs: '6.11.0' }, { lodash: '^4.17.21', qs: '^6.11.0' }, url),
+      },
+    ]
+    // another package's tarball on the registry, with its integrity: same host, not lodash
+    const evil = (n: string, v: string) => (n === 'lodash' ? reg('evil', v) : reg(n, v))
+    expect(npm(head(evil))).toEqual([
+      'web/package-lock.json: lodash 4.17.21 is locked to https://registry.npmjs.org/evil/-/evil-4.17.21.tgz, not its own tarball on the registry',
+    ])
+    // lodash's own tarball of another version
+    const old = (n: string, v: string) => (n === 'lodash' ? reg(n, '4.17.20') : reg(n, v))
+    expect(npm(head(old))).toEqual([
+      'web/package-lock.json: lodash 4.17.21 is locked to https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz, not its own tarball on the registry',
+    ])
+    // a path that merely contains it
+    const tail = (n: string, v: string) => `${reg(n, v)}/../../evil-${v}.tgz`
+    expect(npm(head(tail))[0]).toMatch(/not its own tarball/)
+  })
+
+  it('a scoped package: its tarball is /@scope/name/-/name-<version>.tgz, the / also as %2f', () => {
+    const scoped = (changes: FileChange[]) => npm(changes, { package: '@acme/util' })
+    const lk = (v: string, url: (n: string, v: string) => string = reg) => ({
+      path: 'web/package-lock.json',
+      base: lock({ '@acme/util': '1.2.3' }, { '@acme/util': '^1.2.3' }),
+      head: lock({ '@acme/util': v }, { '@acme/util': '^1.2.3' }, url),
+    })
+    expect(reg('@acme/util', '1.2.4')).toBe(
+      'https://registry.npmjs.org/@acme/util/-/util-1.2.4.tgz',
+    )
+    expect(scoped([lk('1.2.4')])).toEqual([])
+    expect(
+      scoped([lk('1.2.4', (_n, v) => `https://registry.npmjs.org/@acme%2futil/-/util-${v}.tgz`)]),
+    ).toEqual([])
+    // a mirror with a path of its own in front, as an Artifactory remote has
+    expect(
+      scoped([
+        lk('1.2.4', (n, v) =>
+          reg(n, v).replace('registry.npmjs.org', 'registry.npmjs.org/api/npm/remote'),
+        ),
+      ]),
+    ).toEqual([])
+    // the unscoped `util` (another package) is not @acme/util
+    expect(
+      scoped([lk('1.2.4', (_n, v) => `https://registry.npmjs.org/util/-/util-${v}.tgz`)]),
+    ).toEqual([
+      'web/package-lock.json: @acme/util 1.2.4 is locked to https://registry.npmjs.org/util/-/util-1.2.4.tgz, not its own tarball on the registry',
+    ])
+    expect(
+      scoped([lk('1.2.4', (_n, v) => `https://registry.npmjs.org/@evil/util/-/util-${v}.tgz`)]),
+    ).toEqual([
+      'web/package-lock.json: @acme/util 1.2.4 is locked to https://registry.npmjs.org/@evil/util/-/util-1.2.4.tgz, not its own tarball on the registry',
     ])
   })
 
@@ -187,6 +247,7 @@ describe('npm', () => {
     expect(
       npm(change(pnpm('4.17.21', '6.11.0', '{tarball: https://evil.example/l.tgz}')), o),
     ).toEqual([
+      'pnpm-lock.yaml: lodash 4.17.21 is locked to https://evil.example/l.tgz, not its own tarball on the registry',
       'pnpm-lock.yaml: locks lodash from https://evil.example, not from where it came from at base (registry)',
     ])
   })
@@ -212,6 +273,19 @@ describe('npm', () => {
     expect(npm(change(yarn('4.17.21')), o)).toEqual([])
     expect(npm(change(yarn('4.17.21', '7.0.0')), o)).toEqual([
       'yarn.lock: changes more than the version of lodash',
+    ])
+    // same host, another package's tarball (yarn keeps the #sha1): not lodash's own
+    const evil = yarn('4.17.21').replace(
+      'https://registry.yarnpkg.com/lodash/-/lodash-4.17.21.tgz#abc',
+      'https://registry.yarnpkg.com/evil/-/evil-4.17.21.tgz#abc',
+    )
+    expect(npm(change(evil), o)).toEqual([
+      'yarn.lock: lodash 4.17.21 is locked to https://registry.yarnpkg.com/evil/-/evil-4.17.21.tgz#abc, not its own tarball on the registry',
+    ])
+    // lodash's tarball, but not of the version the entry locks
+    const stale = yarn('4.17.21').replace('lodash-4.17.21.tgz', 'lodash-4.17.20.tgz')
+    expect(npm(change(stale), o)).toEqual([
+      'yarn.lock: lodash 4.17.21 is locked to https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#abc, not its own tarball on the registry',
     ])
     expect(npm(change(yarn('4.17.21', '6.11.0', 'https://evil.example')), o)).toEqual([
       'yarn.lock: locks lodash from https://evil.example, not from where it came from at base (https://registry.yarnpkg.com)',
