@@ -103,24 +103,24 @@ export class Models {
    * The model tasks of a harness run on unless one is chosen for the task; null = each task's
    * config decides. Without a harness it is the one that offers the model (`claude-code` for null).
    */
-  setDefault(model: string | null, harness?: Harness) {
+  setDefault(model: string | null, harness?: Harness, person?: string) {
     const h = harness ?? (model === null ? undefined : this.harnessOf(model)) ?? 'claude-code'
     if (model !== null) this.check(model, h)
-    this.items.settings.set(defaultKey(h), model)
+    this.items.settings.set(defaultKey(h), model, person)
     return this.settings()
   }
 
   /**
    * Choose the model of one task, whose config runs `harness`; applies from its next run.
-   * null = back to the default.
+   * null = back to the default. `person`: who chose, when the proxy said.
    */
-  set(item: WorkItem, model: string | null, harness: Harness) {
+  set(item: WorkItem, model: string | null, harness: Harness, person?: string) {
     const id = item.id
     if (model !== null) this.check(model, harness)
     if ((this.items.model(id) ?? null) === model) return item
     this.items.setModel(id, model)
     const text = model ? `model for the next runs: ${model}` : 'model for the next runs: default'
-    this.items.event(id, 'human', 'state', text)
+    this.items.event(id, 'human', 'state', text, undefined, person)
     return item
   }
 

@@ -63,6 +63,11 @@ factory:
 
 # USD per 1M tokens, per model id
 prices: {}
+
+# sign-in to the dashboard through an authenticating proxy. Default: off, the token only.
+# server:
+#   auth:
+#     proxy: { header: X-Forwarded-User, trusted: [127.0.0.1] }
 ```
 
 ### factory.max_concurrent
@@ -271,6 +276,46 @@ prices:
 
 > [!NOTE]
 > A model without a price cannot run behind the gateway. That is deliberate: a budget that cannot be counted cannot be enforced.
+
+### server.auth.proxy
+
+Sign-in to the dashboard through an authenticating reverse proxy in front of the factory, for example oauth2-proxy, Authelia, Cloudflare Access, Tailscale Serve, or an ingress with forward auth. The proxy signs people in with whatever your team uses (GitHub, Google, Entra, SAML) and names the person in a request header. The factory has no OAuth code of its own. Off by default: then the [token](operations.md#the-ui-link-and-its-token) is the only way in.
+
+```yaml
+server:
+  auth:
+    proxy:
+      header: X-Forwarded-User   # the header with the person's identity
+      trusted: [10.0.0.5]        # the proxy's address: the header is accepted from it only
+```
+
+| Key | Meaning |
+| --- | --- |
+| `header` | The request header that names the person, for example their login or e-mail address. Default `X-Forwarded-User`; `X-Forwarded-Email` is common too. It cannot be one the factory reads for itself (`Host`, `Origin`, `Cookie`, `Content-Type`, `X-Tiller-Token`). |
+| `trusted` | Required. The addresses of the proxy, as IP addresses or CIDR ranges (`10.0.0.5`, `fd00::/8`). Only a connection from one of these may name a person. List the proxy's own address where you can: every host in a range can name itself anyone if it reaches the factory's port. A range that covers every address (`0.0.0.0/0`, `::/0`) is an error. IPv4 written as IPv6 (`::ffff:10.0.0.5`) is the IPv4 address. |
+
+What the factory does with a request:
+
+1. If the connection comes from a `trusted` address and the header names a person, the person is signed in. The dashboard does not ask for the token, and it shows who is signed in.
+2. Otherwise the header is ignored, wherever it came from. The request needs the token, as without proxy sign-in.
+3. With neither, the request is refused. A request that passes the proxy without the header is refused too, so the dashboard is never open by accident.
+
+The token keeps working next to the proxy, for the API and automation.
+
+What a signed-in person does is recorded under their name: tasks they create, messages, queued runs, accepted removed tests and changed check files, model choices, splits, attempts, and completed or cancelled tasks. Changes to settings are recorded too. The task's timeline shows the name, and `tiller task show` prints it in parentheses. Where the token was used, or a command ran on the CLI, the entry says `human` without a name.
+
+Everyone the proxy lets in may do everything the token allows. The factory has no roles yet.
+
+The value is read as UTF-8, so `Jan Smrčka` stays `Jan Smrčka`. A blank value names nobody: the request then needs the token. From a trusted address, the request is refused, even with the token, when the header:
+
+- occurs more than once, or holds a list (a `,`);
+- is not valid UTF-8;
+- is longer than 200 characters, or contains a control character, an invisible or formatting character (a bidi override, a zero-width space), a line or paragraph separator, or a space other than the plain one. These make one name look like another.
+
+A broken `server.auth.proxy` is an error when `tiller ui`, `tiller doctor` or `tiller audit` reads `tiller.yaml`.
+
+> [!WARNING]
+> The factory believes the header from every `trusted` address. So the factory's port must be reachable through the proxy only, and the proxy must replace a header of the same name that the browser sends. `tiller doctor` warns when other hosts can reach the port from a trusted address, and `tiller audit` tries the header from the factory's host. See [Sign-in through a proxy](operations.md#sign-in-through-a-proxy) for a worked example.
 
 ## Environment variables
 

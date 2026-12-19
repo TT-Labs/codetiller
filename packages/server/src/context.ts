@@ -3,6 +3,7 @@ import {
   type Factory,
   loadSplit,
   loadTask,
+  type ProxyAuth,
   type Store,
   type Task,
   UserError,
@@ -22,8 +23,23 @@ export interface ServerContext {
    * default network, can reach its port. Absent = no check (tests).
    */
   token?: string
+  /**
+   * Sign-in through an authenticating reverse proxy (tiller.yaml `server.auth.proxy`): its
+   * header names the person, believed from `trusted` addresses only. Absent = token only.
+   */
+  proxy?: ProxyAuth
   /** `Host` values the server answers to (`127.0.0.1:<port>`, `localhost:<port>`); absent = any */
   hosts?: string[]
+}
+
+/** What the sign-in middleware (`signIn`) leaves for the routes. */
+export type ApiEnv = {
+  Variables: {
+    /** the person the proxy named; undefined = not known (the token, no sign-in) */
+    person: string | undefined
+    /** how the caller got in: proxy header, API token, or no sign-in configured */
+    via: 'proxy' | 'token' | 'open'
+  }
 }
 
 // ids come from URLs and become file paths: allow only what tiller generates

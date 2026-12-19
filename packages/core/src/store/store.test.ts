@@ -15,6 +15,7 @@ it('creates schema in memory', () => {
     'repos',
     'reviews',
     'runs',
+    'setting_changes',
     'settings',
     'tasks',
     'work_alerts',

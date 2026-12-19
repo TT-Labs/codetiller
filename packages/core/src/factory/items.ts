@@ -101,6 +101,8 @@ export class WorkItems {
   create(
     item: NewWorkItem,
     branch: (id: string) => string = (id) => `tiller/${id.toLowerCase()}`,
+    /** who created it, when the proxy said (see {@link event}) */
+    person?: string,
   ): WorkItem {
     const id = this.nextId()
     this.db.run(
@@ -110,7 +112,7 @@ export class WorkItems {
          NULL, @source, @external_url, @at, @at)`,
       { ...item, id, branch: branch(id), at: this.db.now() },
     )
-    this.event(id, 'human', 'created', null)
+    this.event(id, 'human', 'created', null, undefined, person)
     return this.must(id)
   }
 
@@ -207,15 +209,27 @@ export class WorkItems {
     )
   }
 
-  event(itemId: string, actor: Actor, kind: WorkEventKind, text: string | null, runId?: string) {
+  /**
+   * One entry of the task's timeline. `person`: which human, as the authenticating proxy in front
+   * of the dashboard named them (`server.auth.proxy`); absent = not known (token, CLI).
+   */
+  event(
+    itemId: string,
+    actor: Actor,
+    kind: WorkEventKind,
+    text: string | null,
+    runId?: string,
+    person?: string,
+  ) {
     this.db.run(
-      'INSERT INTO work_events (item_id, at, actor, kind, text, run_id) VALUES (?, ?, ?, ?, ?, ?)',
+      'INSERT INTO work_events (item_id, at, actor, kind, text, run_id, person) VALUES (?, ?, ?, ?, ?, ?, ?)',
       itemId,
       this.db.now(),
       actor,
       kind,
       text,
       runId ?? null,
+      actor === 'human' ? (person ?? null) : null,
     )
   }
 

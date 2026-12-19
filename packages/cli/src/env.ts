@@ -34,6 +34,8 @@ import {
   PricesSchema,
   type Project,
   ProjectSchema,
+  type ProxyAuth,
+  proxyAuthSetting,
   RepoProfileSchema,
   type RepoSettings,
   type ReviewSettings,
@@ -163,6 +165,34 @@ export function uiToken(): string {
   writeFileSync(file, `${token}\n`, { mode: 0o600 })
   chmodSync(file, 0o600)
   return token
+}
+
+/** tiller.yaml `server`: how people sign in to the dashboard besides the token. */
+export function loadServerConfig(): { proxy?: ProxyAuth } {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  const server = (parse(raw) as { server?: { auth?: { proxy?: unknown } } } | null)?.server
+  const proxy = proxyAuthSetting(server?.auth?.proxy)
+  return proxy ? { proxy } : {}
+}
+
+/**
+ * Where `tiller ui` last listened (`--host`), for `tiller doctor`; null = it has not run in this
+ * working dir. Written at every start.
+ */
+const LISTEN_FILE = () => resolve('.cache', 'ui-listen')
+export function writeUiListen(host: string) {
+  mkdirSync(dirname(LISTEN_FILE()), { recursive: true })
+  writeFileSync(LISTEN_FILE(), `${host}\n`)
+}
+export function readUiListen(): string | null {
+  try {
+    return readFileSync(LISTEN_FILE(), 'utf8').trim()
+  } catch {
+    return null
+  }
 }
 
 /** Model prices the gateway budgets with: the built-in list, with tiller.yaml `prices` on top. */

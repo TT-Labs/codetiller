@@ -535,3 +535,25 @@ it('names where to install the app and which permissions it lacks', async () => 
   })
   expect(c('repo o/r')?.status).toBe('ok')
 })
+
+it('proxy sign-in: who reaches the port from a trusted address without the proxy is warned about', async () => {
+  const check = async (listen: string | null, trusted: string[]) =>
+    (
+      await doctor(await input({ proxyAuth: { header: 'X-Forwarded-User', trusted, listen } }))
+    ).find((c) => c.name === 'proxy sign-in')
+  expect(await check('127.0.0.1', ['127.0.0.1'])).toMatchObject({
+    status: 'ok',
+    detail: expect.stringMatching(/^X-Forwarded-User from 127\.0\.0\.1; .*network namespace/),
+  })
+  expect(await check('10.0.0.2', ['10.0.0.5'])).toMatchObject({ status: 'ok' })
+  expect(await check('10.0.0.2', ['10.0.0.0/8'])).toMatchObject({
+    status: 'warn',
+    fix: expect.stringMatching(/through the proxy only/),
+  })
+  expect(await check(null, ['127.0.0.1'])).toMatchObject({
+    status: 'warn',
+    fix: 'start tiller ui, then run tiller doctor again',
+  })
+  // off: no check at all
+  expect(by(await doctor(await input()))['proxy sign-in']).toBeUndefined()
+})

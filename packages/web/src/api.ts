@@ -35,11 +35,20 @@ async function ok<T>(res: Response & { json(): Promise<unknown> }): Promise<T> {
   return (await res.json()) as T
 }
 
-/** does the server accept this page's token; `false` = it wants one this page does not have */
-export const useAuthorized = () =>
+export type Session = InferResponseType<typeof api.session.$get, 200>
+
+/**
+ * Who the server takes this page for: the person the sign-in proxy named, or the token's holder.
+ * `null` = it wants a token this page does not have.
+ */
+export const useSession = () =>
   useQuery({
-    queryKey: ['authorized'],
-    queryFn: async () => (await api.health.$get()).status !== 401,
+    queryKey: ['session'],
+    queryFn: async (): Promise<Session | null> => {
+      const res = await api.session.$get()
+      if (res.status === 401) return null
+      return ok<Session>(res)
+    },
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
   })

@@ -100,6 +100,8 @@ export interface WorkEvent {
   run_id: string | null
   /** `verification` entries of the factory: what it concluded; null = no verdict */
   verdict: Verdict | null
+  /** which human, as the authenticating proxy named them; null = not known (token, CLI, before) */
+  person: string | null
 }
 
 export type AgentSignal = 'done' | 'needs_human' | 'none'

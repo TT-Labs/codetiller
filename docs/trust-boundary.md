@@ -78,7 +78,7 @@ Data can leave without a network connection from the sandbox: through text that 
 
 ## The factory's own API
 
-The API needs a token for every call, reads included: transcripts and diffs are your repository's code. The server answers only to the hosts it was told about. The token is in a file only the factory's user can read and is never mounted into a container. See [Operations](operations.md#the-ui-link-and-its-token).
+The API needs a token for every call, reads included: transcripts and diffs are your repository's code. The server answers only to the hosts it was told about. The token is in a file only the factory's user can read and is never mounted into a container. See [Operations](operations.md#the-ui-link-and-its-token). With an authenticating proxy in front, the proxy's identity header is accepted in place of the token, and only from the proxy's addresses ([Sign-in through a proxy](operations.md#sign-in-through-a-proxy)).
 
 ## On Kubernetes
 

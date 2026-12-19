@@ -2,13 +2,13 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type Config, HARNESSES, parseTranscript, UserError } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
-import { failed, isSafeId, type ServerContext } from '../context.js'
+import { type ApiEnv, failed, isSafeId, type ServerContext } from '../context.js'
 import { RUN_FILES, type RunFile } from './runs.js'
 
 const str = (v: unknown, max = 20_000) => (typeof v === 'string' && v.length <= max ? v : undefined)
 
 /** A factory call that answers with the task; a failure goes through `failed`. */
-async function attempt<T>(c: Context, fn: () => T | Promise<T>) {
+async function attempt<T>(c: Context<ApiEnv>, fn: () => T | Promise<T>) {
   try {
     return c.json({ ok: true as const, item: await fn() })
   } catch (e) {
@@ -48,7 +48,7 @@ export const taskRoutes = (ctx: ServerContext) => {
   }
 
   return (
-    new Hono()
+    new Hono<ApiEnv>()
       .get('/', (c) => {
         const items = factory().items
         const totals = items.totals()
@@ -76,7 +76,10 @@ export const taskRoutes = (ctx: ServerContext) => {
           const harness = HARNESSES.find((h) => h === b.harness)
           if (b.harness !== undefined && !harness)
             throw new UserError(`harness must be one of ${HARNESSES.join(', ')}`)
-          return c.json({ ok: true as const, ...factory().setDefaultModel(model, harness) })
+          return c.json({
+            ok: true as const,
+            ...factory().setDefaultModel(model, harness, c.get('person')),
+          })
         } catch (e) {
           return failed(c, e)
         }
@@ -122,6 +125,7 @@ export const taskRoutes = (ctx: ServerContext) => {
             config,
             ref: str(b.ref, 200) || undefined,
             model: str(b.model, 120) || undefined,
+            person: c.get('person'),
           })
         })
       })
@@ -204,25 +208,28 @@ export const taskRoutes = (ctx: ServerContext) => {
             // absent = keep; null = back to the default
             model: b.model === null ? null : str(b.model, 120) || undefined,
             outOfOrder: b.outOfOrder === true,
+            person: c.get('person'),
           }),
         )
       })
       .put('/:id/experiment', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
-        return attempt(c, () => factory().setExperiment(c.req.param('id'), b.on === true))
+        return attempt(c, () =>
+          factory().setExperiment(c.req.param('id'), b.on === true, c.get('person')),
+        )
       })
       .put('/:id/model', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () => {
           const model = b.model === null ? null : str(b.model, 120)
           if (model === undefined) throw new UserError('model must be a model id or null')
-          return factory().setModel(c.req.param('id'), model)
+          return factory().setModel(c.req.param('id'), model, c.get('person'))
         })
       })
       .post('/:id/update', async (c) => {
         try {
           // answers once the merge is done; verification and push of a clean merge go on in the worker
-          const { result } = await factory().update(c.req.param('id'))
+          const { result } = await factory().update(c.req.param('id'), c.get('person'))
           return c.json({ ok: true as const, result })
         } catch (e) {
           return failed(c, e)
@@ -231,7 +238,7 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/:id/ci', async (c) => {
         try {
           // hand the failing CI checks and the end of their logs to the agent
-          await factory().fixCi(c.req.param('id'), 'human')
+          await factory().fixCi(c.req.param('id'), 'human', c.get('person'))
           return c.json({ ok: true as const })
         } catch (e) {
           return failed(c, e)
@@ -244,6 +251,7 @@ export const taskRoutes = (ctx: ServerContext) => {
           const { accepted } = await factory().verifyAgain(c.req.param('id'), {
             acceptRemoved: b.acceptRemoved === true,
             acceptChecks: b.acceptChecks === true,
+            person: c.get('person'),
           })
           return c.json({ ok: true as const, accepted: accepted.length })
         } catch (e) {
@@ -252,7 +260,7 @@ export const taskRoutes = (ctx: ServerContext) => {
       })
       .post('/:id/split', async (c) => {
         try {
-          const created = await factory().split(c.req.param('id'))
+          const created = await factory().split(c.req.param('id'), c.get('person'))
           return c.json({ ok: true as const, created: created.map((i) => i.id) })
         } catch (e) {
           return failed(c, e)
@@ -268,7 +276,11 @@ export const taskRoutes = (ctx: ServerContext) => {
             ? body.models.filter((m): m is string => typeof m === 'string')
             : undefined
           const count = typeof body.count === 'number' ? body.count : undefined
-          const group = await factory().attempts(c.req.param('id'), { models, count })
+          const group = await factory().attempts(c.req.param('id'), {
+            models,
+            count,
+            person: c.get('person'),
+          })
           return c.json({ ok: true as const, attempts: group.map((i) => i.id) })
         } catch (e) {
           return failed(c, e)
@@ -276,14 +288,18 @@ export const taskRoutes = (ctx: ServerContext) => {
       })
       .post('/:id/pick', async (c) => {
         try {
-          const t = await factory().pick(c.req.param('id'))
+          const t = await factory().pick(c.req.param('id'), c.get('person'))
           return c.json({ ok: true as const, picked: t.id })
         } catch (e) {
           return failed(c, e)
         }
       })
-      .post('/:id/complete', (c) => attempt(c, () => factory().complete(c.req.param('id'))))
-      .post('/:id/cancel', (c) => attempt(c, () => factory().cancel(c.req.param('id'))))
+      .post('/:id/complete', (c) =>
+        attempt(c, () => factory().complete(c.req.param('id'), c.get('person'))),
+      )
+      .post('/:id/cancel', (c) =>
+        attempt(c, () => factory().cancel(c.req.param('id'), c.get('person'))),
+      )
       .get('/:id/runs/:runId/transcript', async (c) => {
         const run = ownRun(c.req.param('id'), c.req.param('runId'))
         if (!run) return c.json({ error: 'run not found' }, 404)

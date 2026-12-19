@@ -123,7 +123,10 @@ CREATE TABLE IF NOT EXISTS work_events (
   run_id TEXT,
   -- `verification` entries of the factory: what it concluded, as JSON (status and the named
   -- tests and files); NULL = no verdict (skipped, or a human's acceptance)
-  verdict TEXT
+  verdict TEXT,
+  -- who of the humans: the identity the authenticating proxy passed (`server.auth.proxy`);
+  -- NULL = not known (the API token, the CLI, a PR comment, an entry from before)
+  person TEXT
 );
 
 -- One draft PR per work item; later runs push to the same branch.
@@ -169,6 +172,15 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
+);
+
+-- Every change of a setting: `value` NULL = cleared; `person` as in work_events.
+CREATE TABLE IF NOT EXISTS setting_changes (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL,
+  value TEXT,
+  at TEXT NOT NULL,
+  person TEXT
 );
 
 -- The model a human chose for a task in place of the default; applies from its next run.

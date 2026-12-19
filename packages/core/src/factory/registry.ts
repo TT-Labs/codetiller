@@ -84,15 +84,36 @@ export class Settings {
     return this.db.one<{ value: string }>('SELECT value FROM settings WHERE key = ?', key)?.value
   }
 
-  /** null clears the setting */
-  set(key: string, value: string | null) {
-    if (value === null) this.db.run('DELETE FROM settings WHERE key = ?', key)
-    else
+  /**
+   * null clears the setting. Every change is kept in `setting_changes`, with `person` when the
+   * authenticating proxy named who made it.
+   */
+  set(key: string, value: string | null, person?: string) {
+    const at = this.db.now()
+    this.db.raw.transaction(() => {
+      if (value === null) this.db.run('DELETE FROM settings WHERE key = ?', key)
+      else
+        this.db.run(
+          'INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)',
+          key,
+          value,
+          at,
+        )
       this.db.run(
-        'INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)',
+        'INSERT INTO setting_changes (key, value, at, person) VALUES (?, ?, ?, ?)',
         key,
         value,
-        this.db.now(),
+        at,
+        person ?? null,
       )
+    })()
+  }
+
+  /** the changes of a setting, oldest first */
+  changes(key: string): { value: string | null; at: string; person: string | null }[] {
+    return this.db.all(
+      'SELECT value, at, person FROM setting_changes WHERE key = ? ORDER BY id',
+      key,
+    )
   }
 }
