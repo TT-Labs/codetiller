@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
+import { git } from '../workspace/git.js'
 import {
   AUTO_QUEUE_SOURCES,
   AUTO_QUEUED,
@@ -14,7 +15,13 @@ import { branchWords, type FactoryBase } from './base.js'
 import { codeScanningTask, wanted } from './code-scanning.js'
 import type { Delivery } from './delivery.js'
 import { alertTask, groupAlerts, groupKey } from './dependabot.js'
-import type { CreateWorkItem, FactoryDeps, Intake, PrSync } from './deps.js'
+import {
+  type CreateWorkItem,
+  type FactoryDeps,
+  type Intake,
+  NotCreated,
+  type PrSync,
+} from './deps.js'
 import { feedbackMessage } from './feedback.js'
 import type { CiStatus, PrComment } from './forge.js'
 import type { WorkItems } from './items.js'
@@ -25,6 +32,13 @@ import { exists } from './paths.js'
 import type { PrSyncState } from './pulls.js'
 import type { Project } from './tracker.js'
 import { acceptChecks, acceptRemoved } from './verify.js'
+
+/** is `path` a file (a blob) of the commit `base` in the clone `cache` */
+const isFile = (cache: string, base: string, path: string) =>
+  git(cache, 'cat-file', '-t', `${base}:${path}`).then(
+    (t) => t.trim() === 'blob',
+    () => false,
+  )
 
 /** What intake may cancel on its own: a task nobody has run yet. */
 const NOT_STARTED: readonly WorkState[] = ['IMPORTED', 'QUEUED']
@@ -216,11 +230,12 @@ export class Sync {
     const api = this.deps.tracker?.codeScanning
     if (!api) return
     const security = this.base.security(p.repo)
-    const { alerts, problems } = await api.open(p.repo)
-    for (const m of problems) {
+    const { alerts, problems } = await api.open(p.repo, security.code_scanning_tools)
+    const problem = (m: string) => {
       out.errors.push(`${p.repo}: ${m}`)
       this.base.log(`intake ${p.repo}: ${m}`)
     }
+    for (const m of problems) problem(m)
     const known = this.items.alerts.of(p.repo, source)
     // an alert whose tasks all ended without a change (cancelled, failed) may come in again
     const seen = new Set(
@@ -235,20 +250,32 @@ export class Sync {
     for (const a of taken) {
       if (seen.has(a.number)) continue
       const { title, body } = codeScanningTask(a)
-      const item = await this.create({
-        title,
-        body,
-        repo: p.repo,
-        dataset: p.profile,
-        config: p.config,
-        source,
-        external_url: a.url ?? undefined,
-        // with the task or not at all: a task without its alert would be imported again
-        record: (created) =>
-          this.items.alerts.add(created.id, p.repo, source, [
-            { number: a.number, ecosystem: a.tool, package: a.rule, manifest: a.path },
-          ]),
-      })
+      let item: WorkItem
+      try {
+        item = await this.create({
+          title,
+          body,
+          repo: p.repo,
+          dataset: p.profile,
+          config: p.config,
+          source,
+          external_url: a.url ?? undefined,
+          // the path is the uploader's word: only a file of the repository at the task's base
+          check: async (cache, base) =>
+            (await isFile(cache, base, a.path))
+              ? undefined
+              : `Code scanning alert ${a.number} is not imported: its path is not a file of the repository at ${base.slice(0, 8)}`,
+          // with the task or not at all: a task without its alert would be imported again
+          record: (created) =>
+            this.items.alerts.add(created.id, p.repo, source, [
+              { number: a.number, ecosystem: a.tool, package: a.rule, manifest: a.path },
+            ]),
+        })
+      } catch (e) {
+        if (!(e instanceof NotCreated)) throw e
+        problem(e.message)
+        continue
+      }
       this.base.log(`${item.id}: imported code scanning alert ${a.number} of ${p.repo}`)
       out.created.push(item)
     }

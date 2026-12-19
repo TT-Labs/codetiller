@@ -7,7 +7,7 @@ import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import { FactoryBase, NO_PREFLIGHT, originRef } from './base.js'
 import { Delivery } from './delivery.js'
-import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT } from './deps.js'
+import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
 import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
@@ -217,6 +217,8 @@ export class Factory {
         mistake(`no branch ${branch ?? '(default)'} in ${input.repo}`),
       )
     ).trim()
+    const refused = await input.check?.(cache, base)
+    if (refused !== undefined) throw new NotCreated(refused)
     // a task without a sandbox to run in is refused here, not when its first run starts
     await this.base.profiles.of(input.repo, base, input.dataset)
     // a mask the repository got wrong is said here, before there is a task

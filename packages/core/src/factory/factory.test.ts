@@ -991,7 +991,12 @@ const scanOf = (number: number, more: Partial<CodeScanningAlert> = {}): CodeScan
 
 /** A factory whose o/r takes code scanning alerts from a fake tracker: `live` is what GitHub says. */
 function scanIntake(open: CodeScanningAlert[], security: Record<string, unknown> = {}) {
-  const { root } = intakeRoot()
+  const { root, remote, g } = intakeRoot()
+  // the files the alerts name, on the default branch
+  mkdirSync(join(remote, 'src'))
+  for (const f of ['src/db.ts', 'src/view.ts']) writeFileSync(join(remote, f), 'x')
+  g(remote, 'add', '-A')
+  g(remote, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'src')
   const store = new Store(':memory:', join(root, 'artifacts'))
   const items = new WorkItems(store)
   const profile = RepoProfileSchema.parse({
@@ -1006,6 +1011,7 @@ function scanIntake(open: CodeScanningAlert[], security: Record<string, unknown>
     states: Record<number, CodeScanningState>
   } = { open, problems: [], states: {} }
   const stated: number[] = []
+  const tools: (readonly string[])[] = []
   const factory = new Factory({
     items,
     sandbox: new DockerSandbox(),
@@ -1014,7 +1020,10 @@ function scanIntake(open: CodeScanningAlert[], security: Record<string, unknown>
     tracker: {
       ready: async () => [],
       codeScanning: {
-        open: async () => ({ alerts: live.open, problems: live.problems }),
+        open: async (_repo, t) => {
+          tools.push(t)
+          return { alerts: live.open, problems: live.problems }
+        },
         state: async (_repo, n) => {
           stated.push(n)
           return live.states[n] ?? 'open'
@@ -1031,11 +1040,11 @@ function scanIntake(open: CodeScanningAlert[], security: Record<string, unknown>
       )
     items.startRun({ id: `run-${id}`, item_id: id, config_id: 'cfg', session_id: null })
   }
-  return { items, factory, live, stated, ran }
+  return { items, factory, live, stated, ran, tools }
 }
 
 it('code scanning intake: one alert, one task, once; of the listed tools, at the minimum severity', async () => {
-  const { items, factory, live } = scanIntake([
+  const { items, factory, live, tools } = scanIntake([
     scanOf(1),
     scanOf(2, { severity: 'low', rule: 'js/unused' }),
     scanOf(3, { tool: 'Semgrep', rule: 'semgrep.rule' }),
@@ -1044,18 +1053,19 @@ it('code scanning intake: one alert, one task, once; of the listed tools, at the
   live.problems = ['Code scanning alert 9 is not imported: unexpected rule.id']
   expect(factory.canImport).toBe(true)
   const first = await factory.importIssues()
+  expect(tools).toEqual([['CodeQL']])
   expect(first.errors).toEqual(['o/r: Code scanning alert 9 is not imported: unexpected rule.id'])
   expect(first.created.map((i) => [i.id, i.title, i.state, i.source, i.external_url])).toEqual([
     [
       'T-1',
-      'Fix js/sql-injection in src/db.ts',
+      'Fix `js/sql-injection` in `db.ts`',
       'IMPORTED',
       'code-scanning',
       'https://github.com/o/r/security/code-scanning/1',
     ],
     [
       'T-2',
-      'Fix js/xss in src/view.ts',
+      'Fix `js/xss` in `view.ts`',
       'IMPORTED',
       'code-scanning',
       'https://github.com/o/r/security/code-scanning/4',
@@ -1099,6 +1109,22 @@ it('code scanning intake: an alert fixed or dismissed elsewhere cancels its task
   // the alert of a cancelled task, open again, is a task of its own
   live.open = [scanOf(2)]
   expect((await factory.importIssues()).created.map((i) => i.id)).toEqual(['T-4'])
+})
+
+it('code scanning intake: an alert whose path is no file of the repository is not imported', async () => {
+  const { items, factory } = scanIntake([
+    scanOf(1, { path: 'src/missing.ts' }),
+    scanOf(2, { path: 'src' }),
+    scanOf(3),
+  ])
+  const r = await factory.importIssues()
+  expect(r.created.map((i) => i.title)).toEqual(['Fix `js/sql-injection` in `db.ts`'])
+  expect(r.errors).toHaveLength(2)
+  expect(r.errors[0]).toMatch(
+    /^o\/r: Code scanning alert 1 is not imported: its path is not a file of the repository at [0-9a-f]{8}$/,
+  )
+  expect(r.errors[1]).toMatch(/alert 2 is not imported/)
+  expect(items.alerts.of('o/r', 'code-scanning').map((a) => a.number)).toEqual([3])
 })
 
 it('code scanning intake: queued automatically with security.queue: auto', async () => {

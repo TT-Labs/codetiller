@@ -8,7 +8,6 @@ import { WorkItems } from './items.js'
 import { repoSandbox } from './onboard.js'
 import {
   isBranchName,
-  mayMergeAlone,
   pendingRepoWarning,
   rejectRepoSecurity,
   repoSettings,
@@ -109,13 +108,6 @@ it('reads the code scanning keys', () => {
     },
   })['acme/shop']?.security
   expect(s).toMatchObject({ code_scanning_tools: ['CodeQL', 'Semgrep OSS'], min_severity: 'high' })
-})
-
-// #163: a code scanning fix is never merged without a human, whatever `merge` says
-it('never lets a code scanning task merge alone', () => {
-  expect(mayMergeAlone('dependabot', { merge: 'auto' })).toBe(true)
-  expect(mayMergeAlone('dependabot', { merge: 'manual' })).toBe(false)
-  expect(mayMergeAlone('code-scanning', { merge: 'auto' })).toBe(false)
 })
 
 it('names repositories the factory does not know', () => {

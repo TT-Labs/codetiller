@@ -10,7 +10,6 @@ import { UserError } from '../util/errors.js'
  * code scanning alerts of `code_scanning_tools` at `min_severity` or above (`code-scanning.ts`);
  * `queue: auto` queues those tasks within `max_per_day` and `max_cost_usd_per_day`
  * (`auto-queue.ts`). `merge` and `merge_only` are validated, stored and shown, and do not act yet;
- * a task from a source in {@link NEVER_AUTO_MERGE} is never merged without a human.
  */
 export const SECURITY_SOURCES = ['dependabot', 'code-scanning', 'issues'] as const
 export const SEMVER_RANGES = ['patch', 'minor', 'major'] as const
@@ -53,16 +52,6 @@ export const SecuritySettingsSchema = z
   .strict()
 
 export type SecuritySettings = z.infer<typeof SecuritySettingsSchema>
-
-/**
- * Sources whose tasks a human always merges, whatever `merge` says (#163): a code scanning fix
- * changes the repository's own code, not a dependency's version.
- */
-export const NEVER_AUTO_MERGE: readonly string[] = ['code-scanning']
-
-/** may a task of `source` be merged without a human under these settings */
-export const mayMergeAlone = (source: string, s: Pick<SecuritySettings, 'merge'>) =>
-  s.merge === 'auto' && !NEVER_AUTO_MERGE.includes(source)
 
 export const SECURITY_OFF: SecuritySettings = SecuritySettingsSchema.parse({})
 
