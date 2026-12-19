@@ -133,7 +133,7 @@ The factory believes the identity header from the `trusted` addresses alone. Two
 
 This example signs people in with GitHub and lets in members of one organization. The factory shares the network of the oauth2-proxy container (`network_mode: service:oauth2-proxy`) and listens on `127.0.0.1` there. Only processes in that network namespace can reach its port: oauth2-proxy and the factory itself. The factory's port is not published.
 
-1. Create an OAuth app on GitHub (Settings → Developer settings → OAuth Apps). Set its callback URL to `https://tiller.example.com/oauth2/callback`.
+1. Create an OAuth app on GitHub (Settings → Developer settings → OAuth Apps). Set its callback URL to `https://tiller.example.com/oauth2/callback`. The first time someone signs in, GitHub's authorize screen lists the organization (`OAUTH2_PROXY_GITHUB_ORG`). Press **Grant** there, or **Request** if you are not an owner of the organization. Without that, the app cannot see the membership and members are refused.
 2. Next to `compose.yaml`, create `oauth2-proxy.env` for the app's credentials and a cookie secret. Keep it in its own file: `install.sh` rewrites the `.env` next to `compose.yaml` on every run.
 
    ```bash
@@ -166,6 +166,10 @@ This example signs people in with GitHub and lets in members of one organization
          # passes X-Forwarded-User (the GitHub login) and X-Forwarded-Email; one the browser
          # sends is removed
          OAUTH2_PROXY_PASS_USER_HEADERS: "true"
+         # straight to GitHub, without oauth2-proxy's own sign-in page
+         OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+         # GitHub asks for consent the first time only (the default, force, asks every time)
+         OAUTH2_PROXY_APPROVAL_PROMPT: auto
        # for the TLS terminator on this host (Caddy, nginx); not the factory's port
        ports:
          - "127.0.0.1:4180:4180"
@@ -196,6 +200,14 @@ This example signs people in with GitHub and lets in members of one organization
    `doctor` reports `ok` for `proxy sign-in` and notes that trusting loopback is safe only in a network namespace like this one. `tiller audit` reports `api_proxy_header` as `open` for the same reason.
 
 Serve `https://tiller.example.com` from your TLS terminator to `127.0.0.1:4180`. oauth2-proxy sets secure cookies, so it needs HTTPS in front. The address given with `--url` must be the one people open: the factory answers only to that host, and oauth2-proxy passes it on.
+
+**The API token in this setup.** The factory's port is reachable only through oauth2-proxy, and oauth2-proxy wants a sign-in for every request. So the token is no use from outside. People sign in instead, and the token link `tiller ui` prints is not needed. For automation, run commands on the host:
+
+```bash
+docker compose -f compose.yaml -f compose.proxy.yaml exec tiller tiller task list
+```
+
+Do not open API routes to automation with `OAUTH2_PROXY_SKIP_AUTH_ROUTES`. oauth2-proxy passes a skipped route on without signing anyone in, so it does not set the identity header there. The factory still trusts the connection, because it comes from oauth2-proxy. Whether a header that the client sent is removed on a skipped route has not been checked for this setup. If it is not removed, anyone could name themselves anyone on those routes.
 
 > [!WARNING]
 > `install.sh` starts `compose.yaml` alone and rewrites the `.env` next to it. It does not touch `oauth2-proxy.env` or `compose.proxy.yaml`. Run the `up` command with both files again after every run of `install.sh`. Until you do, the factory runs without oauth2-proxy in front of it. Its connections then do not come from a trusted address, so the header is ignored, and the factory is reachable with the token only, at `TILLER_BIND`.
