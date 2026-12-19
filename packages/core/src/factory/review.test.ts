@@ -114,7 +114,14 @@ it("the reader's factory section: what the factory wrote and checked, nothing wh
   expect(both).toContain('need no check by hand')
   expect(both).toContain('Whether the manifest change that caused them is right is still yours')
   expect(both).toContain('- resolved lodash 4.18.1: allowed (target)')
-  expect(factorySection({ written })).not.toContain('resolved-version')
+  // the heading names only what is there
+  const wrote = factorySection({ written })
+  expect(wrote).toMatch(/^## What the factory wrote after the agent\n/)
+  expect(wrote).not.toContain('checked')
+  expect(wrote).not.toContain('resolved-version')
+  const checked = factorySection({ written: [], resolved: ['resolved lodash 4.18.1: allowed'] })
+  expect(checked).toMatch(/^## What the factory checked after the agent\n/)
+  expect(checked).not.toContain('need no check by hand')
 })
 
 const auto = { enabled: true, fix: 'auto' as const, max_rounds: 1 }

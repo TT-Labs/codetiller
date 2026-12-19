@@ -2784,7 +2784,7 @@ it('the second reader is told which files the factory wrote and what the resolve
   expect(review).toContain('not by the agent')
   expect(review).toContain('- resolved lodash 4.18.1: allowed (target)')
   // the section comes before the diff, which carries the lockfile
-  expect(review.indexOf('What the factory wrote')).toBeLessThan(review.indexOf('```diff'))
+  expect(review.indexOf('## What the factory')).toBeLessThan(review.indexOf('```diff'))
   expect(review).toContain('+++ b/pnpm-lock.yaml')
   expect(items.events(item.id).map((e) => e.text)).toContain(
     `lockfile written by the factory through the registry proxy: pnpm-lock.yaml (\`pnpm install --lockfile-only --ignore-scripts\`) → ${head.slice(0, 8)}`,
@@ -2803,8 +2803,26 @@ it('without a lockfile step the second reader gets no section on what the factor
   })
   const review = prompts.find((p) => p.includes('You are the second reader')) as string
   expect(review).toContain('+changed')
-  expect(review).not.toContain('What the factory wrote')
+  expect(review).not.toContain('## What the factory')
   expect(review).not.toContain('{{factory}}')
+})
+
+it('a skipped resolved-version check is not passed to the second reader; the lockfile still is', async () => {
+  const { items, item, prompts } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    // alerts of two packages: the check skips the task
+    alerts: [t22Alert('< 4.17.22'), { ...alertOf(2, 'minimist'), manifest: 'pnpm-lock.yaml' }],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: true,
+  })
+  expect(items.lastVerified(item.id)?.text).toContain('resolved-version check skipped')
+  const review = prompts.find((p) => p.includes('You are the second reader')) as string
+  expect(review).toContain('## What the factory wrote after the agent')
+  expect(review).toContain('- `pnpm-lock.yaml`: `pnpm install --lockfile-only --ignore-scripts`')
+  expect(review).not.toContain('resolved-version check')
+  expect(review).not.toContain('wrote and checked')
 })
 
 it('a dependency nothing imports is noted on the timeline, in the facts and on the pull request, never failed', async () => {

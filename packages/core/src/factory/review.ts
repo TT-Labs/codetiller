@@ -112,12 +112,16 @@ export function lockfileWritten(text: string): LockfileWrite | undefined {
 /**
  * What the factory itself did to the change after the agent's run, for the second reader's
  * prompt: the lockfiles it wrote (so their hashes and resolved entries are not taken for the
- * agent's typing) and the resolved-version check's result. Empty when there is neither.
+ * agent's typing) and the resolved-version check's result (one that passed or failed; the caller
+ * leaves out a skipped one). The heading names only what is there. Empty when there is neither.
  */
 export function factorySection(input: { written: LockfileWrite[]; resolved?: string[] }): string {
   const { written, resolved } = input
   if (!written.length && !resolved?.length) return ''
-  const out = ['## What the factory wrote and checked after the agent', '']
+  const did = [written.length ? 'wrote' : '', resolved?.length ? 'checked' : '']
+    .filter(Boolean)
+    .join(' and ')
+  const out = [`## What the factory ${did} after the agent`, '']
   if (written.length) {
     out.push(
       "These files in the diff were written by the factory after the agent finished, not by the agent: the repository's package manager ran on the change through the registry proxy and its output was committed as it came. Their integrity hashes, resolved versions and URLs need no check by hand. Whether the manifest change that caused them is right is still yours to judge.",
@@ -131,7 +135,7 @@ export function factorySection(input: { written: LockfileWrite[]; resolved?: str
   if (resolved?.length) {
     if (written.length) out.push('')
     out.push(
-      'The resolved-version check already ran on the lockfile at this head (a failing one would have stopped the change before it reached you). Its result, not to be worked out again:',
+      'The resolved-version check ran on the lockfile at this head. Its result, not to be worked out again:',
       '',
       ...resolved.map((l) => `- ${l}`),
     )

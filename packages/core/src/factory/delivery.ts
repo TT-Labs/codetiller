@@ -142,7 +142,9 @@ export class Delivery {
     const read = await this.reviewFor(item)
       .then((s) => {
         settings = s
-        return this.secondRead(item, head, log, s, resolved?.lines)
+        // a skipped check said nothing about the change: the reader is not told of it
+        const checked = resolved && resolved.status !== 'skipped' ? resolved.lines : undefined
+        return this.secondRead(item, head, log, s, checked)
       })
       .catch((e: Error) => {
         const text = `second reader failed: ${e.message.slice(0, 300)}`
