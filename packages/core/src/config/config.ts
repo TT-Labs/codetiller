@@ -10,8 +10,11 @@ export const LimitsSchema = z.object({
   budget_usd: z.number().positive(),
 })
 
-/** The agents a config can name. Only `claude-code` runs today; `codex` has no adapter yet. */
-export const HARNESSES = ['claude-code', 'codex'] as const
+/**
+ * The agents a config can name. `claude-code` runs; `opencode` runs local models through the
+ * model gateway; `codex` has no adapter yet.
+ */
+export const HARNESSES = ['claude-code', 'codex', 'opencode'] as const
 export type Harness = (typeof HARNESSES)[number]
 
 const RawConfigSchema = z.object({

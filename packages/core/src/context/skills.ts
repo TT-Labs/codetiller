@@ -31,5 +31,6 @@ export async function loadSkill(skillsDir: string | string[], ref: string): Prom
   }
 }
 
-/** Context file each harness reads (inline, same content for both). */
-export const contextFileFor = (harness: string) => (harness === 'codex' ? 'AGENTS.md' : 'CLAUDE.md')
+/** Context file each harness reads (inline, same content for all). */
+export const contextFileFor = (harness: string) =>
+  harness === 'codex' || harness === 'opencode' ? 'AGENTS.md' : 'CLAUDE.md'

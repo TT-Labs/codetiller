@@ -56,6 +56,11 @@ export interface AgentAdapter {
    * opened, so the run stops with this and not with what the gateway makes of the model.
    */
   readonly notRunnable?: string
+  /**
+   * Why a run of this harness cannot start without the model gateway; undefined = it can run with
+   * direct model access too. Checked before model access is opened, like `notRunnable`.
+   */
+  readonly needsGateway?: string
   run(input: AgentRunInput): Promise<AgentResult>
 }
 

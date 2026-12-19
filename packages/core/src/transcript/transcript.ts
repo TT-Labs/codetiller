@@ -10,7 +10,14 @@ export type TranscriptEvent =
   | { kind: 'init'; model?: string; tools: string[]; cwd?: string; session_id?: string }
   | { kind: 'text'; role: 'assistant' | 'user'; text: string }
   | { kind: 'thinking'; text: string }
-  | { kind: 'tool_call'; id: string; name: string; input: unknown }
+  | {
+      kind: 'tool_call'
+      id: string
+      name: string
+      input: unknown
+      /** where the call stood when it was logged (OpenCode: `completed`, `error`, ...) */
+      status?: string
+    }
   | { kind: 'tool_result'; id: string; output: string; is_error: boolean }
   | {
       kind: 'result'
@@ -90,8 +97,55 @@ export const parseClaudeCodeTranscript: TranscriptParser = (raw) => {
   return out
 }
 
+/**
+ * OpenCode `run --format json`: `text` parts are the assistant's text, a `tool_use` part is a
+ * finished call with its input, status and output in one. The last `step_finish` ending on `stop`
+ * is the end of the run.
+ */
+export const parseOpenCodeTranscript: TranscriptParser = (raw) => {
+  const out: TranscriptEvent[] = []
+  let turns = 0
+  const usage = { input_tokens: 0, output_tokens: 0 }
+  let reason: unknown
+  let text: string | undefined
+  for (const ev of jsonLines(raw)) {
+    const part = (ev.part ?? {}) as Record<string, unknown>
+    if (ev.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+      out.push({ kind: 'text', role: 'assistant', text: part.text })
+      text = part.text
+    } else if (ev.type === 'tool_use') {
+      const state = (part.state ?? {}) as Record<string, unknown>
+      const id = String(part.id ?? part.callID ?? part.partID ?? '')
+      out.push({
+        kind: 'tool_call',
+        id,
+        name: String(part.tool),
+        input: state.input,
+        ...(typeof state.status === 'string' ? { status: state.status } : {}),
+      })
+      const output = state.output ?? state.error
+      if (output !== undefined)
+        out.push({
+          kind: 'tool_result',
+          id,
+          output: typeof output === 'string' ? output : JSON.stringify(output),
+          is_error: state.status === 'error',
+        })
+    } else if (ev.type === 'step_finish') {
+      turns++
+      reason = part.reason
+      const tokens = (part.tokens ?? {}) as { input?: number; output?: number }
+      usage.input_tokens += tokens.input ?? 0
+      usage.output_tokens += tokens.output ?? 0
+    }
+  }
+  if (reason === 'stop') out.push({ kind: 'result', ok: true, text, turns, usage })
+  return out
+}
+
 const parsers: Partial<Record<Harness, TranscriptParser>> = {
   'claude-code': parseClaudeCodeTranscript,
+  opencode: parseOpenCodeTranscript,
 }
 
 export function parseTranscript(harness: Harness, raw: string): TranscriptEvent[] {

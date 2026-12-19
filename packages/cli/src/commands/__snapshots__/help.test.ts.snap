@@ -477,8 +477,8 @@ set the default of the harness that offers it (\`none\` = each config decides). 
 one task, one of its config's harness (\`default\` = no own choice)
 
 Options:
-  --harness <name>  whose default to set: claude-code, codex; default: the harness that offers the
-                    model (claude-code for none)
+  --harness <name>  whose default to set: claude-code, codex, opencode; default: the harness that
+                    offers the model (claude-code for none)
   -h, --help        display help for command
 
 $ tiller task review --help

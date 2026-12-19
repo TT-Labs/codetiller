@@ -1958,12 +1958,12 @@ it('a task runs on its own model, else the default, else its config; the choice 
 
   // each harness has a default of its own; without a harness, the one offering the model
   expect(factory.setDefaultModel('gpt-x')).toEqual({
-    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'] },
-    default_model: { 'claude-code': null, codex: 'gpt-x' },
+    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'], opencode: [] },
+    default_model: { 'claude-code': null, codex: 'gpt-x', opencode: null },
   })
   expect(factory.setDefaultModel('small')).toEqual({
-    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'] },
-    default_model: { 'claude-code': 'small', codex: 'gpt-x' },
+    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'], opencode: [] },
+    default_model: { 'claude-code': 'small', codex: 'gpt-x', opencode: null },
   })
   // the claude-code default is the key a default was stored under before there were harnesses
   expect(items.settings.get('default_model')).toBe('small')
@@ -1990,7 +1990,11 @@ it('a task runs on its own model, else the default, else its config; the choice 
   )
   expect((await factory.options()).harnesses).toMatchObject({ c: 'claude-code', cx: 'codex' })
   factory.setDefaultModel(null, 'codex')
-  expect(factory.modelSettings().default_model).toEqual({ 'claude-code': 'small', codex: null })
+  expect(factory.modelSettings().default_model).toEqual({
+    'claude-code': 'small',
+    codex: null,
+    opencode: null,
+  })
 
   await factory.enqueue(item.id, undefined, { model: 'big' })
   expect(await factory.modelOf(item.id)).toEqual({

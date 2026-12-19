@@ -46,6 +46,7 @@ factory:
   models:
     claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
     # codex: [gpt-5-codex]
+    # opencode: [qwen3-coder:30b]   # local models, through the gateway's local route
   # Repositories are added with `tiller repo add <owner/name>`. An entry here is the older way,
   # for a repository whose sandbox profile lives in this working dir (datasets/<profile>/profile.yaml):
   #   - { repo: acme/shop, profile: shop, config: default, label: tiller }
