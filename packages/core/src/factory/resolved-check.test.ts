@@ -51,11 +51,25 @@ const check = (
     base: o.base ?? BASE,
   })
 
-it('applies to Dependabot tasks of npm alerts only', () => {
+it('applies to Dependabot tasks; skips, not proven, an ecosystem or a file it does not read', () => {
   expect(checksResolved('dependabot', [alert(1, '< 2')])).toBe(true)
   expect(checksResolved('github', [alert(1, '< 2')])).toBe(false)
   expect(checksResolved('dependabot', [])).toBe(false)
-  expect(checksResolved('dependabot', [{ ...alert(1, '< 2'), ecosystem: 'go' }])).toBe(false)
+  expect(checksResolved('dependabot', [{ ...alert(1, '< 2'), ecosystem: 'go' }])).toBe(true)
+  const maven = { ...alert(1, '< 2'), ecosystem: 'maven', manifest: 'pom.xml' }
+  expect(check([maven], head('1.0.0'))).toEqual({
+    status: 'skipped',
+    lines: [
+      'resolved-version check skipped: the alerts are of maven packages, not proven (it reads npm, Go and pip lockfiles)',
+    ],
+  })
+  const pipfile = { ...alert(3, '< 2'), ecosystem: 'pip', manifest: 'Pipfile.lock' }
+  expect(check([pipfile], head('1.0.0')).lines).toEqual([
+    'resolved-version check skipped: alert #3 names Pipfile.lock, a file the check does not read for pip, not proven',
+  ])
+  expect(
+    check([alert(1, '< 2'), { ...alert(2, '< 2'), ecosystem: 'pip' }], head('1.0.0')).status,
+  ).toBe('skipped')
 })
 
 it('fails on each version that is deprecated or vulnerable, naming why', () => {
@@ -69,6 +83,7 @@ it('fails on each version that is deprecated or vulnerable, naming why', () => {
     'resolved lodash 4.17.20: not allowed (inside the vulnerable range < 4.17.22 of alert #1; inside the vulnerable range >= 4.17.0, < 4.17.21 of alert #2)',
     'resolved lodash 4.18.0: not allowed (deprecated on the registry)',
     'resolved lodash 4.18.1: allowed (target)',
+    'no version of lodash was read at the base commit: whether the alerts held it is not known',
   ])
   expect(r.message?.split('\n')[0]).toBe(
     'verification failed: lodash resolved to 4.17.20, 4.18.0, which is not allowed',
@@ -84,6 +99,7 @@ it('passes an allowed version, with a note when it is not the target', () => {
   const fixed = { ...facts, targets: [], deprecated: [], allDeprecated: undefined }
   expect(check([alert(1, '< 4.0.0')], head('4.17.20'), { facts: fixed }).lines).toEqual([
     'resolved lodash 4.17.20: allowed (outside the vulnerable ranges; the registry was not read, so not checked for deprecation)',
+    'alert #1: its vulnerable range < 4.0.0 holds none of the versions the base commit resolves (4.17.20): the alert may be stale',
   ])
   // no registry facts: the ranges are checked, deprecation is not known
   expect(check([alert(1, '< 4.17.22')], head('4.18.0'), { facts: null }).lines[0]).toMatch(

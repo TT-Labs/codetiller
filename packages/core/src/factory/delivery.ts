@@ -19,18 +19,18 @@ import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { attemptNote, issueText, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
-import { githubRangeToSemver } from './npm-versions.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { PushFailed, pushFailedText } from './push-text.js'
-import {
-  blocked,
-  describeFacts,
-  type RegistryFacts,
-  readResolved,
-  registryFacts,
-} from './registry-facts.js'
+import { blocked, describeFacts, type RegistryFacts, registryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
-import { checkResolved, checksResolved, type ResolvedCheck } from './resolved-check.js'
+import {
+  checkResolved,
+  checksResolved,
+  coverage,
+  type ResolvedCheck,
+  skipped,
+} from './resolved-check.js'
+import type { Ecosystem } from './resolved-ecosystems.js'
 import {
   concernsMessage,
   diffForPrompt,
@@ -295,9 +295,10 @@ export class Delivery {
   }
 
   /**
-   * The resolved-version check of a Dependabot task of npm alerts (#138), after the lockfile
-   * step: the version(s) the lockfile(s) at `head` resolve the package to, against the alerts'
-   * vulnerable ranges and the registry facts read at the task's current base. An alert whose
+   * The resolved-version check of a Dependabot task (#138, #84), after the lockfile step: the
+   * version(s) the lockfile(s) at `head` resolve the package to, against the alerts' vulnerable
+   * ranges and (npm) the registry facts read at the task's current base. Alerts of an ecosystem
+   * or a file the check does not read are skipped. An alert whose
    * range is missing or unreadable is asked of GitHub again first; facts read at another base
    * are read again. Undefined = not such a task. A lockfile or range that cannot be read fails
    * the check (`resolved-check.ts`); a crash of the check itself is a failure too, never a pass.
@@ -307,12 +308,20 @@ export class Delivery {
     head: string,
     log: (m: string) => void,
   ): Promise<ResolvedCheck | undefined> {
-    if (!checksResolved(item.source, this.items.alerts.forItem(item.id))) return undefined
+    const stored = this.items.alerts.forItem(item.id)
+    if (!checksResolved(item.source, stored)) return undefined
+    const covered = coverage(stored)
+    if ('skip' in covered) {
+      const check = skipped(covered.skip)
+      log(check.lines.join('; '))
+      return check
+    }
     let check: ResolvedCheck
     try {
       const repo = this.base.paths.repo(item.id)
-      const alerts = await this.alertsWithRanges(item)
-      const facts = await this.factsAtBase(item, repo, log)
+      const alerts = await this.alertsWithRanges(item, covered.ecosystem)
+      // only npm has registry facts
+      const facts = covered.ecosystem.id === 'npm' ? await this.factsAtBase(item, repo, log) : null
       const manifests = [...new Set(alerts.map((a) => a.manifest))].sort()
       const name = alerts[0]?.package ?? ''
       // not in the tree = not there; there but `git show` fails = cannot be read
@@ -320,8 +329,9 @@ export class Delivery {
         const listed = await repo.git(['ls-tree', '--name-only', commit, '--', path])
         return listed.trim() ? repo.git(['show', `${commit}:${path}`]) : null
       }
-      const headReading = await readResolved(at(head), manifests, name)
-      const baseReading = await readResolved(at(item.base_commit), manifests, name)
+      const read = covered.ecosystem.read
+      const headReading = await read(at(head), manifests, name)
+      const baseReading = await read(at(item.base_commit), manifests, name)
       check = checkResolved({ alerts, facts, head: headReading, base: baseReading.found })
     } catch (e) {
       const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
@@ -341,11 +351,11 @@ export class Delivery {
    * again (and the answer kept). One that cannot be asked keeps its row as it is: the check
    * then treats it as holding every version.
    */
-  private async alertsWithRanges(item: WorkItem): Promise<AlertRow[]> {
+  private async alertsWithRanges(item: WorkItem, ecosystem: Ecosystem): Promise<AlertRow[]> {
     const alerts = this.items.alerts.forItem(item.id)
     const api = this.deps.tracker?.dependabot
     const unread = alerts.filter(
-      (a) => a.vulnerable_range === null || githubRangeToSemver(a.vulnerable_range) === null,
+      (a) => a.vulnerable_range === null || !ecosystem.rangeReadable(a.vulnerable_range),
     )
     if (!unread.length || !api?.alert) return alerts
     for (const a of unread) {

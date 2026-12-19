@@ -3000,6 +3000,61 @@ it('resolved-version check: a lockfile that cannot be read fails, naming it; one
   expect(passed?.text).toContain('- lodash is in none of pnpm-lock.yaml: removed')
 })
 
+it('resolved-version check of a Go task: the go.mod `go mod tidy` left is held against the ranges; a pseudo-version fails closed', async () => {
+  const goMod = (net: string) =>
+    `module a\n\ngo 1.21\n\nrequire golang.org/x/net ${net} // indirect\n`
+  const goTask = (net: string) =>
+    lockfileTask({
+      files: { 'go.mod': goMod('v0.15.0'), 'go.sum': 'golang.org/x/net v0.15.0 h1:a=\n' },
+      profile:
+        'image: img\ntoolchains:\n  - { lockfile: go.sum, setup: go mod download, test: t }\nparser: go-test-json\n',
+      alerts: [
+        {
+          ...alertOf(1, 'golang.org/x/net'),
+          ecosystem: 'go',
+          manifest: 'go.mod',
+          range: '< 0.17.0',
+        },
+      ],
+      agent: (ws) => writeFileSync(join(ws, 'go.mod'), goMod(net)),
+      write: (tree) => {
+        writeFileSync(join(tree, 'go.mod'), goMod(net))
+        writeFileSync(join(tree, 'go.sum'), `golang.org/x/net ${net} h1:b=\n`)
+      },
+    })
+  const still = await goTask('v0.16.0')
+  const failed = still.items.lastVerified(still.item.id)
+  expect(failed?.verdict?.status).toBe('fail')
+  expect(failed?.text).toMatch(
+    /^verification failed: golang\.org\/x\/net resolved to v0\.16\.0, which is not allowed\n/,
+  )
+  expect(failed?.text).toContain(
+    '- resolved golang.org/x/net v0.16.0: not allowed (inside the vulnerable range < 0.17.0 of alert #1)',
+  )
+  // no registry is read for a Go module
+  expect(still.requests.some((r) => r.env?.TILLER_REGISTRY_URL)).toBe(false)
+
+  const fixed = await goTask('v0.17.0')
+  expect(fixed.items.lastVerified(fixed.item.id)?.text).toContain(
+    'Resolved version, checked against the alerts and the registry facts:\n- resolved golang.org/x/net v0.17.0: allowed (outside the vulnerable ranges; the factory reads no Go module proxy, so not checked for retracted versions)',
+  )
+
+  const pseudo = await goTask('v0.17.1-0.20231011155231-abcdef123456')
+  const closed = pseudo.items.lastVerified(pseudo.item.id)
+  expect(closed?.verdict?.status).toBe('fail')
+  expect(closed?.text).toMatch(/^verification failed: cannot read go\.mod\n/)
+})
+
+it('resolved-version check: alerts of an ecosystem it does not read are skipped, and the note says so', async () => {
+  const { items, item } = await lockfileTask({
+    alerts: [{ ...alertOf(1, 'org.apache:commons-text'), ecosystem: 'maven', manifest: 'pom.xml' }],
+    passes: true,
+  })
+  expect(items.lastVerified(item.id)?.text).toContain(
+    '- resolved-version check skipped: the alerts are of maven packages, not proven (it reads npm, Go and pip lockfiles)',
+  )
+})
+
 it('resolved-version check: a deprecated version the base already resolved is a note, not a failure', async () => {
   // the base has lodash at the vulnerable 4.17.20 and, for another dependent, the deprecated 4.18.0
   const both = `${T22_LOCK}  lodash@4.18.0:\n    resolution: {integrity: sha512-y}\n`

@@ -7,7 +7,7 @@ When an agent says it is done, the factory does not take its word. It checks the
 
 ## What verification does
 
-Before verification, when the change edited a manifest (`package.json`, `go.mod`, `pyproject.toml`), the factory writes the lockfile: it runs the repository's package manager through the registry proxy and commits the lockfile to the task branch. Verification then runs on that commit. A failed lockfile step counts as a failed verification, and nothing is pushed. For a task of npm Dependabot alerts the factory then checks the version the lockfile resolves the package to: a deprecated or vulnerable one fails verification the same way. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+Before verification, when the change edited a manifest (`package.json`, `go.mod`, `pyproject.toml`), the factory writes the lockfile: it runs the repository's package manager through the registry proxy and commits the lockfile to the task branch. Verification then runs on that commit. A failed lockfile step counts as a failed verification, and nothing is pushed. For a task of npm, Go or pip Dependabot alerts the factory then checks the version the lockfile resolves the package to: a vulnerable one (for npm, also a deprecated one) fails verification the same way. See [The resolved-version check](#the-resolved-version-check) and [From Dependabot alerts](tasks.md#from-dependabot-alerts).
 
 1. **A clean export.** The factory exports the commit from its own git directory. Nothing the agent left in its workspace outside the commit comes along.
 2. **A fresh container, without network.** No model key, no route anywhere.
@@ -114,6 +114,23 @@ The profile's `checks` run on the same clean export, offline.
 
 This is what your CI would otherwise be the first to say, said before anything is pushed. Checks that run only in your CI are followed [on the pull request](pull-requests.md#the-repositorys-ci).
 
+## The resolved-version check
+
+A task made of Dependabot alerts comes with a claim: after this change, the advisory no longer applies. The factory proves it with plain code after the [lockfile step](#what-verification-does), on the commit that is verified: it reads the version the lockfile at the new head resolves the package to, and holds it against the vulnerable range of each of the task's alerts. A version inside a range fails verification. It also reads the version at the base commit: an alert whose range holds none of the base's versions may be stale (fixed on the default branch since, say), and the check says so (`alert #1: its vulnerable range < 0.17.0 holds none of the versions the base commit resolves (v0.17.0): the alert may be stale`), without failing.
+
+| Ecosystem | What is read | Versions and ranges |
+| --- | --- | --- |
+| npm | `pnpm-lock.yaml`, `package-lock.json` (v2/v3), `yarn.lock`, `bun.lock`; an exact version in `package.json` | semver; also checked against the registry's deprecated versions |
+| Go | the `go.mod` beside each `go.mod` or `go.sum` an alert names, as `go mod tidy` left it | Go semver (`v` prefix, `+incompatible`) |
+| pip | `requirements*.txt` (`==` pins), `poetry.lock`, `uv.lock`; without a lockfile, `==` pins in `pyproject.toml`'s `[project]` dependencies | PEP 440 order |
+
+The check fails closed: what cannot be read does not pass. A lockfile that does not parse, a Go pseudo-version (`v0.0.0-20231011155231-abcdef123456`, a commit and not a release), a `replace` by a directory or another module, a requirement that is not pinned with `==` to one version, a package from git, a directory or a URL rather than an index, and an alert whose range is not known each fail verification, naming the file and why. Alerts of other ecosystems (Maven, Cargo, …), or of a file the check does not read (`Pipfile.lock`, `setup.py`), are `skipped`: the verification note says so, and nothing is proven.
+
+Where it shows: under `Resolved version, checked against the alerts and the registry facts:` in the verification note, in the pull request's body and in the task's status view. The details per ecosystem are in [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+
+> [!NOTE]
+> **Why the factory's own resolution, not `osv-scanner`.** The ranges come from GitHub's alert, the same ones that raised the task, kept with it; the check compares versions against them in the same code for every ecosystem, as built for npm first. A scanner would bring its own advisory database, which needs the network (verification has none) or a copy that ages, and could disagree with the alert it is meant to close. For Python, PEP 440 parsing and order are the factory's own code (`pep440.ts`) rather than a library: the check needs only parsing and the order, which PEP 440 specifies exactly, not specifiers; GitHub's ranges are plain comparators.
+
 ## What the agent is told
 
 When a human sends a task back after a failed verification, the agent is told what failed — the failing and removed tests, the failed checks — whatever the human wrote in the message. The human does not have to paste the verdict.
@@ -137,7 +154,7 @@ When enabled, a **second reader** runs after a change passes verification: a rea
 
 Each finding is either a `change` — the reader would not approve without it — or a `note`.
 
-The reader sees only the diff, so it is also told what the factory itself did after the agent's run. When the [lockfile step](#what-verification-does) committed lockfiles that are in the diff (in this delivery or an earlier review round), the prompt lists each file with the command that wrote it and the commit. It says that these files came from the package manager through the registry proxy, not from the agent, so integrity hashes and resolved entries need no check by hand. The reader still judges whether the manifest change that caused them is right. For a task of npm Dependabot alerts, the prompt also carries the result of the resolved-version check (allowed, target) when the check passed or failed, so the reader does not work it out again. A skipped check is left out. The section's heading names only what is there: what the factory wrote, what it checked, or both. Without either, the prompt has no such section.
+The reader sees only the diff, so it is also told what the factory itself did after the agent's run. When the [lockfile step](#what-verification-does) committed lockfiles that are in the diff (in this delivery or an earlier review round), the prompt lists each file with the command that wrote it and the commit. It says that these files came from the package manager through the registry proxy, not from the agent, so integrity hashes and resolved entries need no check by hand. The reader still judges whether the manifest change that caused them is right. For a task of npm, Go or pip Dependabot alerts, the prompt also carries the result of the resolved-version check (allowed, target) when the check passed or failed, so the reader does not work it out again. A skipped check is left out. The section's heading names only what is there: what the factory wrote, what it checked, or both. Without either, the prompt has no such section.
 
 By default the second reader is **advisory**. Its findings are shown on the task and in the pull request and never block anything, because it is an agent reading text an agent wrote. Treat it as a reviewer's first pass, not as a gate.
 

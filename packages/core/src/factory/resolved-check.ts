@@ -1,12 +1,14 @@
 import type { AlertRow } from './dependabot.js'
-import { compareVersions, githubRangeToSemver, inVulnerableRange } from './npm-versions.js'
 import { looksFixed, type RegistryFacts, type ResolvedReading } from './registry-facts.js'
+import { type Ecosystem, ecosystemOf } from './resolved-ecosystems.js'
 import { RESOLVED } from './verify-text.js'
 
 /**
- * The resolved-version check of a dependency task (#138): after the lockfile step, the version(s)
- * the lockfile at the new head resolves the package to, against the alerts' vulnerable ranges and
- * the registry facts read at the task's base. It fails closed: a version inside a vulnerable
+ * The resolved-version check of a dependency task (#138, #84): after the lockfile step, the
+ * version(s) the lockfile at the new head resolves the package to, against the alerts' vulnerable
+ * ranges and (npm) the registry facts read at the task's base. npm, Go and pip alerts; others are
+ * skipped, not proven. The base is checked too: an alert whose range holds none of the versions
+ * the base resolves may be stale, which the check says without failing. It fails closed: a version inside a vulnerable
  * range, a deprecated version the change brought in, an alert whose range cannot be read, and a
  * lockfile that cannot be read each fail verification. An allowed version other than the target
  * passes with a note. Pure: the caller reads the lockfiles and the stored rows.
@@ -20,35 +22,58 @@ export interface ResolvedCheck {
   message?: string
 }
 
-/** the check applies to a Dependabot task whose alerts are all npm */
+/** the check applies to a Dependabot task (one it cannot read is skipped, with the reason) */
 export const checksResolved = (source: string, alerts: AlertRow[]) =>
-  source === 'dependabot' && alerts.length > 0 && alerts.every((a) => a.ecosystem === 'npm')
+  source === 'dependabot' && alerts.length > 0
 
-const skipped = (why: string): ResolvedCheck => ({
+const COVERED = 'it reads npm, Go and pip lockfiles'
+
+/**
+ * Why the check can say nothing about the task's alerts (another ecosystem, more than one
+ * package, a manifest it does not read), else their ecosystem.
+ */
+export function coverage(alerts: AlertRow[]): { ecosystem: Ecosystem } | { skip: string } {
+  const first = alerts[0]
+  if (!first) return { skip: 'the task names no Dependabot alert' }
+  if (alerts.some((a) => a.ecosystem !== first.ecosystem))
+    return { skip: 'the alerts of the task are of more than one ecosystem' }
+  if (alerts.some((a) => a.package !== first.package))
+    return { skip: 'the alerts of the task are of more than one package' }
+  const ecosystem = ecosystemOf(first.ecosystem)
+  if (!ecosystem)
+    return { skip: `the alerts are of ${first.ecosystem} packages, not proven (${COVERED})` }
+  const other = alerts.find((a) => !ecosystem.covers(a.manifest))
+  if (other)
+    return {
+      skip: `alert #${other.number} names ${other.manifest}, a file the check does not read for ${ecosystem.id}, not proven`,
+    }
+  return { ecosystem }
+}
+
+export const skipped = (why: string): ResolvedCheck => ({
   status: 'skipped',
   lines: [`resolved-version check skipped: ${why}`],
 })
 
-const READS = 'pnpm-lock.yaml, package-lock.json (v2/v3), yarn.lock and bun.lock'
-
 export function checkResolved(input: {
   /** the task's alerts, their ranges fetched again where the stored one was missing or unreadable */
   alerts: AlertRow[]
-  /** the registry facts read at the task's current base; null = none */
+  /** the registry facts read at the task's current base; null = none (always, but for npm) */
   facts: RegistryFacts | null
   /** the lockfiles at the new head */
   head: ResolvedReading
   /** the versions the base commit resolves the package to, and where */
   base: { version: string; from: string }[]
 }): ResolvedCheck {
-  const { alerts, facts, head, base } = input
-  const first = alerts[0]
-  if (!first) return skipped('the task names no Dependabot alert')
-  const name = first.package
-  if (alerts.some((a) => a.package !== name))
-    return skipped('the alerts of the task are of more than one package')
+  const { alerts, head, base } = input
+  const covered = coverage(alerts)
+  if ('skip' in covered) return skipped(covered.skip)
+  const eco = covered.ecosystem
+  const facts = eco.id === 'npm' ? input.facts : null
+  const name = alerts[0]?.package ?? ''
+  const compareVersions = eco.compare
   const readable = (a: AlertRow): a is AlertRow & { vulnerable_range: string } =>
-    a.vulnerable_range !== null && githubRangeToSemver(a.vulnerable_range) !== null
+    a.vulnerable_range !== null && eco.rangeReadable(a.vulnerable_range)
   const ranged = alerts.filter(readable)
   // an alert whose range is not known holds every version: a human decides
   const unranged = alerts.filter((a) => !readable(a))
@@ -61,9 +86,9 @@ export function checkResolved(input: {
   // every deprecated version from the lowest the base resolved; facts recorded before that set
   // was kept have the listed ones only
   const deprecated = new Set(facts?.allDeprecated ?? facts?.deprecated ?? [])
-  const covered = facts?.resolved[0]
+  const lowest = facts?.resolved[0]
   const unknown = !facts
-    ? 'no registry facts, so not checked for deprecation'
+    ? (eco.noRegistry ?? 'no registry facts, so not checked for deprecation')
     : !facts.allDeprecated && looksFixed(facts)
       ? 'the registry was not read, so not checked for deprecation'
       : null
@@ -85,7 +110,7 @@ export function checkResolved(input: {
     const reasons = [
       ...(isDeprecated && introduced ? ['deprecated on the registry'] : []),
       ...ranged
-        .filter((a) => inVulnerableRange(v, a.vulnerable_range))
+        .filter((a) => eco.inRange(v, a.vulnerable_range))
         .map((a) => `inside the vulnerable range ${a.vulnerable_range} of alert #${a.number}`),
       ...unranged.map((a) => `the vulnerable range of alert #${a.number} cannot be read`),
     ]
@@ -99,7 +124,7 @@ export function checkResolved(input: {
         ? ['deprecated on the registry, but the base commit already resolved it there']
         : []),
       ...(unknown ? [`outside the vulnerable ranges; ${unknown}`] : []),
-      ...(!unknown && covered && compareVersions(v, covered) < 0
+      ...(!unknown && lowest && compareVersions(v, lowest) < 0
         ? ['below the versions the registry facts cover, so not checked for deprecation']
         : []),
     ]
@@ -122,6 +147,7 @@ export function checkResolved(input: {
     )
   lines.push(...head.unreadable.map((u) => `cannot read ${u.path}: ${u.why}`))
   lines.push(...unranged.map((a) => `${unrangedText(a)}: every version counts as vulnerable`))
+  lines.push(...staleLines(eco, name, ranged, base))
 
   if (!bad.length && !unranged.length && !head.unreadable.length && !unlocked)
     return { status: 'pass', lines }
@@ -141,7 +167,9 @@ export function checkResolved(input: {
   ].join('; ')
   const to = targets.length
     ? `the target (${targets.join(', ')}) or another allowed version from the task's registry facts`
-    : 'a version that is neither deprecated nor inside a vulnerable range of the alerts'
+    : eco.id === 'npm'
+      ? 'a version that is neither deprecated nor inside a vulnerable range of the alerts'
+      : 'a version outside every vulnerable range of the alerts'
   const advice = [
     ...(unranged.length
       ? [
@@ -150,12 +178,12 @@ export function checkResolved(input: {
       : []),
     ...(head.unreadable.length || unlocked
       ? [
-          `The factory reads ${READS}. A lockfile it cannot read cannot show which version of ${name} resolves, so the change cannot pass this check.`,
+          `The factory reads ${eco.reads}. A lockfile it cannot read cannot show which version of ${name} resolves, so the change cannot pass this check.`,
         ]
       : []),
     ...(bad.length && !unranged.length
       ? [
-          `A version inside a vulnerable range of the alerts, or a deprecated version the change brings in, is not allowed. Change what the manifest asks for so that ${name} resolves to ${to}; the factory writes the lockfile again after your next commit.`,
+          `A version inside a vulnerable range of the alerts${eco.id === 'npm' ? ', or a deprecated version the change brings in,' : ''} is not allowed. Change what the manifest asks for so that ${name} resolves to ${to}; the factory writes the lockfile again after your next commit.`,
         ]
       : []),
   ]
@@ -167,4 +195,31 @@ export function checkResolved(input: {
     ...advice.flatMap((a) => ['', a]),
   ].join('\n')
   return { status: 'fail', lines, message }
+}
+
+/**
+ * The base against the alerts: each alert's range should hold a version the base commit
+ * resolves, else the alert may be stale (fixed on the default branch since, or raised against
+ * another file). A note, never a failure.
+ */
+function staleLines(
+  eco: Ecosystem,
+  name: string,
+  alerts: (AlertRow & { vulnerable_range: string })[],
+  base: { version: string; from: string }[],
+): string[] {
+  if (!alerts.length) return []
+  const versions = [...new Set(base.map((b) => b.version))]
+    .filter((v) => eco.isVersion(v))
+    .sort(eco.compare)
+  if (!versions.length)
+    return [
+      `no version of ${name} was read at the base commit: whether the alerts held it is not known`,
+    ]
+  return alerts
+    .filter((a) => !versions.some((v) => eco.inRange(v, a.vulnerable_range)))
+    .map(
+      (a) =>
+        `alert #${a.number}: its vulnerable range ${a.vulnerable_range} holds none of the versions the base commit resolves (${versions.join(', ')}): the alert may be stale`,
+    )
 }
