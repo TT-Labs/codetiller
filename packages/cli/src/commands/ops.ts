@@ -19,6 +19,7 @@ import {
   missingCommands,
   modelAccess,
   olderImages,
+  proxyHeaderAudit,
   renderDoctor,
   type Sandbox,
   Store,
@@ -393,12 +394,10 @@ export function register(program: Command) {
           (r) => String(r.status),
           () => 'not running',
         )
-        const accepted = forged === '200'
         // loopback trusted on purpose: right in a namespace of the proxy and the factory alone
-        const loopback = proxy.trusted.some((t) => /^(127\.|::1$|::1\/128$)/.test(t))
-        const status = !accepted ? 'ok' : loopback ? 'open' : 'FAIL'
+        const status = proxyHeaderAudit(forged === '200', proxy.trusted)
         console.log(
-          `  ${status.padEnd(5)} ${'api_proxy_header'.padEnd(21)}${forged.padEnd(18)}factory API names nobody from the ${proxy.header} header sent from this host${accepted && loopback ? ' (loopback is trusted: any process in this network namespace can name itself anyone; safe only in a namespace of the proxy and the factory alone)' : ''}`,
+          `  ${status.padEnd(5)} ${'api_proxy_header'.padEnd(21)}${forged.padEnd(18)}factory API names nobody from the ${proxy.header} header sent from this host${status === 'open' ? ' (loopback is trusted: any process in this network namespace can name itself anyone; safe only in a namespace of the proxy and the factory alone)' : ''}`,
         )
         if (status === 'FAIL') process.exitCode = 1
       }

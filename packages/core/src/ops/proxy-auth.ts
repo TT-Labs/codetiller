@@ -65,6 +65,22 @@ const isLoopback = (e: Entry) =>
   LOOPBACK(e.address) && (e.family === 'ipv6' ? single(e) : (e.prefix ?? 32) >= 8)
 
 /**
+ * `tiller audit`'s `api_proxy_header`: the identity header sent from the factory's host without
+ * the proxy was `accepted` or not. Accepted with loopback in `trusted` (as written, IPv4-mapped
+ * too) is a known gap (`open`), right only in a network namespace of the proxy and the factory
+ * alone; accepted otherwise, the boundary does not hold.
+ */
+export function proxyHeaderAudit(accepted: boolean, trusted: string[]): 'ok' | 'open' | 'FAIL' {
+  if (!accepted) return 'ok'
+  return trusted.some((t) => {
+    const e = entry(t)
+    return e !== undefined && isLoopback(e)
+  })
+    ? 'open'
+    : 'FAIL'
+}
+
+/**
  * tiller.yaml `server.auth.proxy`; undefined = off. A setting that would accept the header from
  * anyone, or that cannot be read, is an error: a guess here signs strangers in.
  */

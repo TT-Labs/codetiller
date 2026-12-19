@@ -30,6 +30,15 @@ export const readOnlyLimitsFrom = (from: RunLimitSources): RunLimitSources => ({
   timeout_s: 'factory',
 })
 
+/**
+ * `configFor` of a run the factory started on its own found the day's cost limit spent: a run of
+ * the same repository finished between the check as the run left the queue and this one. The
+ * run does not start; `Runs.execute` returns the task as it would have from the queue.
+ */
+export class DailyBudgetSpentError extends UserError {
+  override name = 'DailyBudgetSpentError'
+}
+
 /** A repository the factory knows, and what the operator switched on for it. */
 export interface KnownRepo {
   repo: string
@@ -223,7 +232,7 @@ export class FactoryBase {
       ? this.securityDay.left(item.repo, this.security(item.repo))
       : undefined
     if (left !== undefined && left <= 0)
-      throw new UserError(
+      throw new DailyBudgetSpentError(
         `${securitySetting(item.repo, 'max_cost_usd_per_day')} is spent for today (UTC)`,
       )
     const out = { ...config, model, limits }

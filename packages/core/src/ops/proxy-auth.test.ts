@@ -4,6 +4,7 @@ import {
   listenExposure,
   personOf,
   proxyAuthSetting,
+  proxyHeaderAudit,
   trustedPeer,
 } from './proxy-auth.js'
 
@@ -123,4 +124,22 @@ it('a person is a printable name of reasonable length', () => {
     'ad\u2029min',
   ])
     expect(personOf(v)).toBeUndefined()
+})
+
+it('tiller audit: a forged header accepted with loopback trusted is open, written as IPv4-mapped too', () => {
+  for (const loopback of [
+    '127.0.0.1',
+    '127.0.0.0/8',
+    '::1',
+    '::1/128',
+    '::ffff:127.0.0.1',
+    '::ffff:7f00:1',
+    '::ffff:127.0.0.0/104',
+  ])
+    expect([loopback, proxyHeaderAudit(true, ['10.0.0.5', loopback])]).toEqual([loopback, 'open'])
+  // beyond loopback, or not loopback at all: the boundary does not hold
+  for (const other of ['10.0.0.5', '127.0.0.0/4', '::ffff:10.0.0.1', '::/1'])
+    expect([other, proxyHeaderAudit(true, [other])]).toEqual([other, 'FAIL'])
+  expect(proxyHeaderAudit(false, ['::ffff:127.0.0.1'])).toBe('ok')
+  expect(proxyHeaderAudit(false, ['10.0.0.5'])).toBe('ok')
 })
