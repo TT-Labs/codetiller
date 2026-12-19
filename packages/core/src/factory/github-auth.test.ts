@@ -1,7 +1,16 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { GitHubForge } from './forge.js'
-import { GitHubAppAuth, repoOfPath } from './github-auth.js'
+import {
+  GitHubAppAuth,
+  GitHubAppError,
+  GitHubAppSetupError,
+  readAppKey,
+  repoOfPath,
+} from './github-auth.js'
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
@@ -144,4 +153,61 @@ it("commits are by the app's bot, at the address GitHub ties to its account", as
   expect(lookups).toEqual([{ method: 'GET', path: '/users/tiller-bot%5Bbot%5D', auth: '' }])
   // a personal token names no one: the factory's own name is used
   expect(await new GitHubForge('t', gh.fetcher).identity()).toBeUndefined()
+})
+
+it("reads the app's key, and says what to do when the file is wrong", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tiller-key-'))
+  const write = (name: string, text: string) => {
+    writeFileSync(join(dir, name), text)
+    return join(dir, name)
+  }
+  expect(readAppKey(write('ok.pem', pem))).toBe(pem)
+  const cases: [string, RegExp][] = [
+    [join(dir, 'missing.pem'), /does not exist/],
+    [dir, /names a directory/],
+    [write('junk.pem', 'not a key'), /is not the app's private key/],
+    [
+      write('public.pem', publicKey.export({ type: 'spki', format: 'pem' }).toString()),
+      /a public key/,
+    ],
+  ]
+  for (const [file, why] of cases) {
+    const e = (() => {
+      try {
+        readAppKey(file)
+      } catch (err) {
+        return err
+      }
+    })()
+    expect(e).toBeInstanceOf(GitHubAppSetupError)
+    expect((e as Error).message).toMatch(why)
+    expect((e as GitHubAppSetupError).fix.length).toBeGreaterThan(10)
+  }
+})
+
+it('tells the doctor about the app and its installations, with the status GitHub answered', async () => {
+  const fetcher = (async (url: string) => {
+    const path = url.replace('https://api.github.com', '')
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+    if (path === '/app')
+      return json({ slug: 'tiller-bot', owner: { login: 'acme', type: 'Organization' } })
+    if (path === '/repos/o/r/installation')
+      return json({
+        id: 42,
+        permissions: { contents: 'write' },
+        suspended_at: '2026-12-01T00:00:00Z',
+      })
+    if (path === '/repos/o/x/installation') return json({ message: 'Not Found' }, 404)
+    return json({ message: 'Bad credentials' }, 401)
+  }) as typeof fetch
+  const app = new GitHubAppAuth({ appId: '1', privateKey: pem, fetcher })
+  expect(await app.about()).toEqual({ slug: 'tiller-bot', owner: 'acme', organization: true })
+  expect(await app.installationOf('o/r')).toEqual({
+    id: 42,
+    permissions: { contents: 'write' },
+    suspended: true,
+  })
+  expect(await app.installationOf('o/x')).toBeNull()
+  await expect(app.installationOf('o/denied')).rejects.toMatchObject({ status: 401 })
+  await expect(app.installationOf('o/denied')).rejects.toBeInstanceOf(GitHubAppError)
 })

@@ -51,22 +51,42 @@ It does everything through the Docker daemon and installs nothing else on the ma
 
 ## Add the credentials
 
-The script created `.env` in the working directory (`/var/lib/tiller/.env` by default) with two empty entries. Fill them in:
+The script created `.env` in the working directory (`/var/lib/tiller/.env` by default) with two empty entries. Fill in the model key, then give the factory its GitHub credential: a GitHub App, or a personal token. Edit the file in place so it stays owned by uid 1000 with mode 600.
 
 ```bash
 ANTHROPIC_API_KEY=...
+```
+
+### With a GitHub App (recommended)
+
+The factory acts as its own bot, sees only the repositories the app is installed on, and holds no long-lived token. [Create the app](configuration.md#github-app) on GitHub, then put its key into the working directory and its ID into `.env`:
+
+```bash
+install -m 600 -o 1000 -g 1000 app.private-key.pem /var/lib/tiller/github-app.pem
+```
+
+```bash
+TILLER_GITHUB_APP_ID=123456
+TILLER_GITHUB_APP_KEY_FILE=github-app.pem
+```
+
+Leave `TILLER_GITHUB_TOKEN` empty: with the app set, it is not used.
+
+### With a personal token
+
+A fine-grained token limited to the repositories the factory works on, with the [permissions](configuration.md#secrets) the factory needs. Pull requests and comments then appear under your account.
+
+```bash
 TILLER_GITHUB_TOKEN=...
 ```
 
-To have the factory act as its own GitHub App instead of a personal token, see [GitHub App](configuration.md#github-app).
+### Restart
 
-Then restart the factory so it reads them:
+Restart the factory so it reads `.env`:
 
 ```bash
 docker compose restart
 ```
-
-Edit the file in place so it stays owned by uid 1000 with mode 600.
 
 ## Check, onboard, open
 
@@ -77,10 +97,10 @@ docker compose exec tiller tiller repo add acme/shop
 docker compose logs tiller | grep 'tiller ui'
 ```
 
-- `tiller doctor` must end with `ready`. Every failed check names its fix.
+- `tiller doctor` must end with `ready`. Every failed check names its fix. For the GitHub App it checks the key, that GitHub accepts it, and that the app is installed with the permissions it needs on every repository: [Doctor: the GitHub App](operations.md#the-github-app).
 
 > [!NOTE]
-> Right after a release is published, CI installs it this way on a clean ubuntu runner: it downloads the two files, runs `sh install.sh`, then runs `tiller doctor` and opens the dashboard. The runner has no secrets, so only the model key and the GitHub token are reported as missing. The check is `.github/scripts/install-check.sh`. Point it at a Docker host to try a release there first (`DOCKER_CONTEXT=… TILLER_VERSION=… .github/scripts/install-check.sh`).
+> Right after a release is published, CI installs it this way on a clean ubuntu runner: it downloads the two files, runs `sh install.sh`, then runs `tiller doctor` and opens the dashboard. The runner has no secrets, so only the model key and the GitHub credential are reported as missing. The check is `.github/scripts/install-check.sh`. Point it at a Docker host to try a release there first (`DOCKER_CONTEXT=… TILLER_VERSION=… .github/scripts/install-check.sh`).
 - `tiller audit` probes the trust boundary from inside the containers. Run it on every new host, because Docker networking differs between hosts. See [Operations](operations.md#audit).
 - `tiller repo add` onboards a repository. See [Add a repository](repositories.md).
 - The last command prints the link to the UI. The link carries the API token, so treat it like a password.

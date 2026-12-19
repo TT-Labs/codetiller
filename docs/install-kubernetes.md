@@ -13,7 +13,7 @@ If you know the Docker installation, the [mapping table](#what-runs-in-the-names
 - A cluster that can pull from `ghcr.io`, or a registry of your own that holds a copy of the two images.
 - A storage class that can provide a `ReadWriteOnce` volume. The manifests ask for 50 Gi.
 - `kubectl` with rights to create a namespace, a Role and NetworkPolicies.
-- An Anthropic API key and a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
+- An Anthropic API key, and a [GitHub App](configuration.md#github-app) with its private key or a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
 
 ## 1. Get the manifests
 
@@ -38,17 +38,41 @@ If the cluster cannot pull from `ghcr.io`, copy both images to your registry (or
 
 In `tiller.yaml`, the `--url` argument is the address people will open the UI at. Leave `http://127.0.0.1:4317` if you will use a port-forward; set your ingress address otherwise. The server answers only to the address it was told.
 
-## 3. Create the namespace and the secret
+## 3. Create the namespace and the secrets
 
 ```bash
 kubectl apply -f kubernetes/namespace.yaml
 kubectl -n tiller create secret generic tiller-secrets \
   --from-literal=ANTHROPIC_API_KEY=... \
-  --from-literal=TILLER_GITHUB_TOKEN=... \
   --from-literal=TILLER_GATEWAY_ADMIN_TOKEN="$(openssl rand -hex 32)"
 ```
 
 `TILLER_GATEWAY_ADMIN_TOKEN` is a secret shared by the factory and the model gateway. It must be at least 32 characters; the command above generates one.
+
+Then the factory's GitHub credential: a GitHub App, or a personal token.
+
+### With a GitHub App (recommended)
+
+[Create the app](configuration.md#github-app) on GitHub and install it on the repositories. Put its App ID and private key into the Secret `tiller-github-app`:
+
+```bash
+kubectl -n tiller create secret generic tiller-github-app \
+  --from-literal=app-id=123456 \
+  --from-file=private-key.pem=app.private-key.pem
+```
+
+The manifests read `TILLER_GITHUB_APP_ID` from it and mount the key at `/etc/tiller/github-app/private-key.pem`, readable only by the factory's user (`TILLER_GITHUB_APP_KEY_FILE` points there). The gateway, the registry proxy and the sandbox pods never get it.
+
+### With a personal token
+
+Add the token to `tiller-secrets` (or pass `--from-literal=TILLER_GITHUB_TOKEN=...` when you create it above):
+
+```bash
+kubectl -n tiller patch secret tiller-secrets --type merge \
+  -p '{"stringData":{"TILLER_GITHUB_TOKEN":"..."}}'
+```
+
+When both are there, the app is used.
 
 ## 4. Apply and check
 
@@ -59,7 +83,7 @@ kubectl -n tiller exec deploy/tiller -- tiller doctor
 kubectl -n tiller exec deploy/tiller -- tiller audit
 ```
 
-`tiller doctor` must end with `ready`. Its workspace check starts a real sandbox pod, so it also proves that the image can be pulled, that the volume is shared, and that the network policies are in force. `tiller audit` then probes the trust boundary from inside the pods.
+`tiller doctor` must end with `ready`. Its workspace check starts a real sandbox pod, so it also proves that the image can be pulled, that the volume is shared, and that the network policies are in force. With a GitHub App it checks that the pod reads the key, that GitHub accepts it, and that the app is installed with the permissions it needs on every repository; each failure says what to do: [Doctor: the GitHub App](operations.md#the-github-app). After you change a Secret, restart the factory (`kubectl -n tiller rollout restart deploy/tiller`): it reads them when it starts. `tiller audit` then probes the trust boundary from inside the pods.
 
 ## 5. Onboard a repository and open the UI
 
@@ -83,7 +107,7 @@ For a team, put an ingress with TLS in front of the `tiller` Service and set `--
 | Every agent run, install, test run | a Pod the factory creates and removes | `docker run --rm` |
 | Workspace, dependency volumes | sub-paths of the claim, mounted into the pod | bind mounts, named volumes |
 | Who may reach what | NetworkPolicy by pod label (`tiller-network`) | Docker networks without a route out |
-| Secrets | Secret `tiller-secrets` | `.env` |
+| Secrets | Secrets `tiller-secrets` and `tiller-github-app` | `.env` and the app's key file |
 
 To watch it work, queue a run and list the pods as they come and go:
 

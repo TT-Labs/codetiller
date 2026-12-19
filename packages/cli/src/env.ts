@@ -10,6 +10,7 @@ import {
   DockerSandbox,
   Factory,
   GitHubAppAuth,
+  GitHubAppSetupError,
   type GitHubAuth,
   GitHubForge,
   GitHubIssues,
@@ -36,6 +37,7 @@ import {
   RepoProfileSchema,
   type RepoSettings,
   type ReviewSettings,
+  readAppKey,
   repoSettings,
   reviewSettings,
   ServiceGateway,
@@ -297,11 +299,17 @@ export function githubAuth(): GitHubAuth | undefined {
   const appId = process.env.TILLER_GITHUB_APP_ID
   if (appId) {
     const file = process.env.TILLER_GITHUB_APP_KEY_FILE
-    if (!file)
-      throw new Error(
-        'TILLER_GITHUB_APP_ID is set and TILLER_GITHUB_APP_KEY_FILE is not: the app needs its private key',
+    if (!/^\d+$/.test(appId.trim()))
+      throw new GitHubAppSetupError(
+        `TILLER_GITHUB_APP_ID is ${JSON.stringify(appId)}, not an App ID`,
+        "set TILLER_GITHUB_APP_ID to the number shown as App ID in the app's settings on GitHub (General → About); not the Client ID",
       )
-    return new GitHubAppAuth({ appId, privateKey: readFileSync(resolve(file), 'utf8') })
+    if (!file)
+      throw new GitHubAppSetupError(
+        'TILLER_GITHUB_APP_ID is set and TILLER_GITHUB_APP_KEY_FILE is not: the app needs its private key',
+        "set TILLER_GITHUB_APP_KEY_FILE to the app's .pem file (a relative path is in the working directory)",
+      )
+    return new GitHubAppAuth({ appId: appId.trim(), privateKey: readAppKey(resolve(file)) })
   }
   const token = process.env.TILLER_GITHUB_TOKEN
   return token ? tokenAuth(token) : undefined

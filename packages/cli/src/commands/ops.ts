@@ -11,6 +11,8 @@ import {
   doctor,
   doctorOk,
   freeBytesOf,
+  GitHubAppAuth,
+  GitHubAppSetupError,
   GitHubForge,
   LOCAL_IMAGE,
   loadConfig,
@@ -211,11 +213,14 @@ export function register(program: Command) {
     // a broken tiller.yaml stops here, before the database is opened
     const config = loadFactoryConfig()
     const store = new Store(resolve('tiller.db'), resolve('artifacts'))
-    let github: ReturnType<typeof githubAuth> | { problem: string }
+    let github: ReturnType<typeof githubAuth> | { problem: string; fix?: string }
     try {
       github = githubAuth()
     } catch (e) {
-      github = { problem: (e as Error).message }
+      github = {
+        problem: (e as Error).message,
+        ...(e instanceof GitHubAppSetupError ? { fix: e.fix } : {}),
+      }
     }
     const forge = github && 'token' in github ? new GitHubForge(github) : undefined
     try {
@@ -238,6 +243,15 @@ export function register(program: Command) {
             ? 'a Claude subscription token: for your own use only, a team runs on an API key'
             : Boolean(process.env.ANTHROPIC_API_KEY),
         forge: github && ('problem' in github ? github : github.kind),
+        ...(github instanceof GitHubAppAuth
+          ? {
+              app: {
+                id: process.env.TILLER_GITHUB_APP_ID?.trim() ?? '',
+                about: () => github.about(),
+                installation: (repo: string) => github.installationOf(repo),
+              },
+            }
+          : {}),
         repos,
         pendingRepoSettings: unknownRepos(config.repos, repos),
         dependabotRepos: repos.filter((r) =>

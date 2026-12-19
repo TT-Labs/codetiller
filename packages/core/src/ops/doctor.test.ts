@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
 import {
+  type AppProbe,
   type DockerDaemonDisk,
   type DoctorInput,
   doctor,
@@ -409,4 +410,128 @@ it('a docker system df that stalls is given up on; the free space is still measu
       "1.0 GB free in /var/lib/docker (docker's images, containers and volumes): under 15 GB, agents fail when it runs out; reclaimable space not measured: docker system df did not answer within 0.05 s; reclaimable: 3 images of older tiller releases (4.9 GB)",
     fix: `free space: ${OLDER_FIX}`,
   })
+})
+
+/** a GitHub App as GitHub answers about it: installed on `o/r` with every permission */
+const ALL = {
+  contents: 'write',
+  pull_requests: 'write',
+  issues: 'read',
+  checks: 'read',
+  statuses: 'read',
+  actions: 'read',
+  metadata: 'read',
+}
+const appProbe = (over: Partial<AppProbe> = {}): AppProbe => ({
+  id: '123',
+  about: async () => ({ slug: 'acme-tiller', owner: 'acme', organization: true }),
+  installation: async (repo) =>
+    repo === 'o/r' ? { id: 9, permissions: ALL, suspended: false } : null,
+  ...over,
+})
+const failing = (status?: number) => async () => {
+  throw Object.assign(new Error(`GitHub App GET /app: ${status ?? 'fetch failed'}`), { status })
+}
+
+it('a GitHub App: key accepted, installed on every repository, with what a task needs', async () => {
+  const checks = await doctor(await input({ forge: 'app', app: appProbe() }))
+  expect(by(checks)).toMatchObject({ forge: 'ok', 'repo o/r': 'ok' })
+  expect(checks.find((c) => c.name === 'forge')?.detail).toBe(
+    'GitHub App acme-tiller (App ID 123 of acme): key accepted, a token per repository',
+  )
+  expect(checks.find((c) => c.name === 'repo o/r')?.detail).toContain('every permission')
+})
+
+it('every failure the app can have says what to do next', async () => {
+  const run = async (app: AppProbe, repos = ['o/r']) =>
+    doctor(await input({ forge: 'app', app, repos, dependabotRepos: repos }))
+  const results = [
+    // GitHub refuses the JWT, knows no such app, does not answer, rate limits, errs
+    ...(await Promise.all(
+      [401, 404, 403, 502, undefined].map((s) => run(appProbe({ about: failing(s) }))),
+    )),
+    // not installed, suspended, without what a task needs, without what CI needs
+    await run(appProbe(), ['o/r', 'o/elsewhere']),
+    await run(
+      appProbe({ installation: async () => ({ id: 9, permissions: ALL, suspended: true }) }),
+    ),
+    await run(
+      appProbe({
+        installation: async () => ({
+          id: 9,
+          permissions: { ...ALL, contents: 'read' },
+          suspended: false,
+        }),
+      }),
+    ),
+    await run(
+      appProbe({
+        installation: async () => ({
+          id: 9,
+          permissions: { contents: 'write', pull_requests: 'write' },
+          suspended: false,
+        }),
+      }),
+    ),
+    await run(appProbe({ installation: failing(500) })),
+    // the key file: what the reader said
+    await doctor(
+      await input({ forge: { problem: 'key.pem does not exist', fix: 'put the .pem there' } }),
+    ),
+  ]
+  const bad = results.flat().filter((c) => c.status !== 'ok')
+  expect(bad.length).toBeGreaterThan(10)
+  for (const c of bad) expect(c.fix, `${c.name}: ${c.detail}`).toMatch(/\w{3}/)
+
+  const [unauthorized, , , , offline] = results
+  expect(unauthorized?.find((c) => c.name === 'forge')).toMatchObject({
+    status: 'FAIL',
+    detail: expect.stringContaining('repositories not checked'),
+    fix: expect.stringContaining('TILLER_GITHUB_APP_ID must be the App ID'),
+  })
+  // repositories are not asked with an app GitHub refuses
+  expect(by(unauthorized ?? [])['repo o/r']).toBeUndefined()
+  expect(offline?.find((c) => c.name === 'forge')?.fix).toContain('https://api.github.com')
+})
+
+it('names where to install the app and which permissions it lacks', async () => {
+  const checks = await doctor(
+    await input({
+      forge: 'app',
+      repos: ['o/r', 'o/elsewhere', 'o/thin', 'o/half'],
+      app: appProbe({
+        installation: async (repo) =>
+          repo === 'o/elsewhere'
+            ? null
+            : {
+                id: 9,
+                permissions:
+                  repo === 'o/thin'
+                    ? { contents: 'read', metadata: 'read' }
+                    : repo === 'o/half'
+                      ? { ...ALL, issues: undefined as unknown as string, actions: 'none' }
+                      : ALL,
+                suspended: false,
+              },
+      }),
+    }),
+  )
+  const c = (name: string) => checks.find((x) => x.name === name)
+  expect(c('repo o/elsewhere')).toMatchObject({
+    status: 'FAIL',
+    fix: expect.stringContaining('https://github.com/apps/acme-tiller/installations/new'),
+  })
+  expect(c('repo o/thin')).toMatchObject({
+    status: 'FAIL',
+    detail: expect.stringContaining('the app lacks Contents: write, Pull requests: write'),
+    fix: expect.stringContaining(
+      'https://github.com/organizations/acme/settings/apps/acme-tiller/permissions',
+    ),
+  })
+  expect(c('repo o/half')).toMatchObject({
+    status: 'warn',
+    detail: expect.stringContaining('the app lacks Issues: read, Actions: read'),
+    fix: expect.stringContaining('Accept new permissions'),
+  })
+  expect(c('repo o/r')?.status).toBe('ok')
 })

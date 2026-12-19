@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, statfs, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { AppAbout, AppInstallation } from '../factory/github-auth.js'
 import { pendingRepoWarning } from '../factory/security.js'
 import { RELEASE_REPOS } from '../sandbox/image.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
@@ -48,8 +49,13 @@ export interface DoctorInput {
   uid: number
   /** is the model key set (a text = where it is, when not with the factory); never the value */
   modelKey: boolean | string
-  /** who the factory is on GitHub: a GitHub App, a personal token, none, or why it cannot be read */
-  forge?: 'app' | 'token' | { problem: string }
+  /**
+   * who the factory is on GitHub: a GitHub App, a personal token, none, or why it cannot be read
+   * (`fix`: what to do about it, when the reader knows)
+   */
+  forge?: 'app' | 'token' | { problem: string; fix?: string }
+  /** with `forge: 'app'`: what GitHub says about the app and its installations */
+  app?: AppProbe
   /** onboarded repositories, and what the forge token may do in one */
   repos: string[]
   /** of those, the ones with `security.sources: [dependabot]`: their alerts must be readable */
@@ -70,6 +76,175 @@ export interface DoctorInput {
   dockerDisk?: DockerDaemonDisk
   /** how long `docker system df` may take (it sizes every volume); default 20 s */
   systemDfTimeoutMs?: number
+}
+
+/** A GitHub App as `tiller doctor` asks GitHub about it, with the app's own JWT. */
+export interface AppProbe {
+  /** TILLER_GITHUB_APP_ID */
+  id: string
+  /** GET /app; rejects when GitHub does not answer or refuses the JWT (an error with `status`) */
+  about: () => Promise<AppAbout>
+  /** the installation covering a repository; null = not installed there */
+  installation: (repo: string) => Promise<AppInstallation | null>
+}
+
+/**
+ * What an app's installation must have accepted, by GitHub's name of the permission: `need` =
+ * tasks cannot run without it, `want` = the factory works with less.
+ */
+const APP_PERMISSIONS: {
+  key: string
+  label: string
+  level: 'read' | 'write'
+  need: boolean
+  without: string
+}[] = [
+  {
+    key: 'contents',
+    label: 'Contents: write',
+    level: 'write',
+    need: true,
+    without: 'no clone of a private repository, no task branch',
+  },
+  {
+    key: 'pull_requests',
+    label: 'Pull requests: write',
+    level: 'write',
+    need: true,
+    without: 'no pull request, no answer to its comments',
+  },
+  { key: 'issues', label: 'Issues: read', level: 'read', need: false, without: 'no issue intake' },
+  {
+    key: 'checks',
+    label: 'Checks: read',
+    level: 'read',
+    need: false,
+    without: 'check runs (GitHub Actions) of its pull requests unseen',
+  },
+  {
+    key: 'statuses',
+    label: 'Commit statuses: read',
+    level: 'read',
+    need: false,
+    without: 'commit statuses of its pull requests unseen',
+  },
+  {
+    key: 'actions',
+    label: 'Actions: read',
+    level: 'read',
+    need: false,
+    without: 'no logs of failing CI jobs',
+  },
+]
+
+const grants = (have: string | undefined, level: 'read' | 'write') =>
+  have === 'write' || have === 'admin' || (level === 'read' && have === 'read')
+
+const appSettings = (app?: AppAbout) =>
+  `the app's settings (${
+    app?.owner
+      ? `https://github.com/${app.organization ? `organizations/${app.owner}/` : ''}settings/apps/${app.slug}/permissions`
+      : 'Settings → Developer settings → GitHub Apps → the app → Permissions & events'
+  }: Repository permissions)`
+
+const ACCEPT =
+  'then accept them on the installation (Settings → GitHub Apps → Configure on the account it is installed on → Review request → Accept new permissions); a factory that runs picks them up within an hour, at once after a restart'
+
+/** `give the app …`: in its settings, then on the installation */
+const grantFix = (labels: string[], app?: AppAbout) =>
+  `give the app ${labels.join(', ')} in ${appSettings(app)}, ${ACCEPT}`
+
+/** What a call the app made with its JWT failing means, and what to do next. */
+function appFailure(e: unknown, id: string): { detail: string; fix: string } {
+  const status = (e as { status?: unknown })?.status
+  const why = message(e)
+  if (status === 401)
+    return {
+      detail: `GitHub refuses the app's key (401): the key does not belong to App ID ${id}, it was deleted, or this host's clock is off`,
+      fix: `TILLER_GITHUB_APP_ID must be the App ID of the app whose private key TILLER_GITHUB_APP_KEY_FILE is (the app's settings → General → About); if it is, generate a new private key there, or set this host's clock right (the key signs tokens valid for 10 minutes)`,
+    }
+  if (status === 404)
+    return {
+      detail: `GitHub knows no app with ID ${id}`,
+      fix: "set TILLER_GITHUB_APP_ID to the App ID in the app's settings (General → About)",
+    }
+  if (status === 403 || status === 429)
+    return {
+      detail: `GitHub refuses the app's calls (${status}): ${why}`,
+      fix: 'if the message says rate limit, wait for the hour to turn and run tiller doctor again; otherwise the app may be blocked by its owner: open its settings on GitHub',
+    }
+  if (typeof status === 'number')
+    return {
+      detail: `GitHub answered ${status}: ${why}`,
+      fix: 'run tiller doctor again in a few minutes; when it persists, see https://www.githubstatus.com',
+    }
+  // fetch says `fetch failed`; why is in its cause (ENOTFOUND, ECONNREFUSED, a certificate)
+  const cause = (e as { cause?: unknown })?.cause
+  return {
+    detail: `api.github.com does not answer: ${why}${cause ? ` (${message(cause)})` : ''}`,
+    fix: "let tiller reach https://api.github.com: the host's DNS, firewall or proxy (HTTPS_PROXY), on Kubernetes the egress of tiller's pod",
+  }
+}
+
+/**
+ * One repository through the app's eyes: installed, not suspended, with the permissions a task
+ * needs. Returns the check when it fails (the repository's access is then not asked), and the
+ * permissions the factory could use and lacks otherwise.
+ */
+async function appRepoCheck(
+  app: AppProbe,
+  about: AppAbout | undefined,
+  repo: string,
+): Promise<{ failed: DoctorCheck } | { lacking: typeof APP_PERMISSIONS }> {
+  const name = `repo ${repo}`
+  const slug = about?.slug
+  let inst: AppInstallation | null
+  try {
+    inst = await app.installation(repo)
+  } catch (e) {
+    const f = appFailure(e, app.id)
+    return {
+      failed: {
+        name,
+        status: 'FAIL',
+        detail: `the app's installation on it cannot be read: ${f.detail}`,
+        fix: f.fix,
+      },
+    }
+  }
+  if (!inst)
+    return {
+      failed: {
+        name,
+        status: 'FAIL',
+        detail: `the app${slug ? ` ${slug}` : ''} is not installed on it (or the repository does not exist)`,
+        fix: `install the app on ${repo}${slug ? `: https://github.com/apps/${slug}/installations/new` : " (the app's public page → Install)"}; where it is installed on selected repositories of ${repo.split('/')[0]}, add ${repo} under Configure → Repository access`,
+      },
+    }
+  if (inst.suspended)
+    return {
+      failed: {
+        name,
+        status: 'FAIL',
+        detail: `the app's installation ${inst.id} that covers it is suspended: GitHub gives it no token`,
+        fix: `unsuspend it: Settings → GitHub Apps → Configure on ${repo.split('/')[0]} → Unsuspend`,
+      },
+    }
+  const missing = APP_PERMISSIONS.filter((p) => !grants(inst.permissions[p.key], p.level))
+  const needed = missing.filter((p) => p.need)
+  if (needed.length)
+    return {
+      failed: {
+        name,
+        status: 'FAIL',
+        detail: `the app lacks ${needed.map((p) => p.label).join(', ')}: ${needed.map((p) => p.without).join('; ')}`,
+        fix: grantFix(
+          needed.map((p) => p.label),
+          about,
+        ),
+      },
+    }
+  return { lacking: missing }
 }
 
 /**
@@ -474,13 +649,38 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
         },
   )
   const forge = input.forge
+  // the app as GitHub knows it: its slug names the pages to install and configure it on
+  let about: AppAbout | undefined
+  let appUp = true
+  async function appCheck(app: AppProbe | undefined): Promise<DoctorCheck> {
+    const name = 'forge'
+    if (!app)
+      return {
+        name,
+        status: 'ok',
+        detail: 'GitHub App (TILLER_GITHUB_APP_ID): a token per repository',
+      }
+    try {
+      about = await app.about()
+      return {
+        name,
+        status: 'ok',
+        detail: `GitHub App ${about.slug} (App ID ${app.id}${about.owner ? ` of ${about.owner}` : ''}): key accepted, a token per repository`,
+      }
+    } catch (e) {
+      appUp = false
+      const f = appFailure(e, app.id)
+      return {
+        name,
+        status: 'FAIL',
+        detail: `GitHub App ${app.id}: ${f.detail}${input.repos.length ? '; repositories not checked' : ''}`,
+        fix: f.fix,
+      }
+    }
+  }
   add(
     forge === 'app'
-      ? {
-          name: 'forge',
-          status: 'ok',
-          detail: 'GitHub App (TILLER_GITHUB_APP_ID): a token per repository',
-        }
+      ? await appCheck(input.app)
       : forge === 'token'
         ? { name: 'forge', status: 'ok', detail: 'personal token (TILLER_GITHUB_TOKEN)' }
         : forge
@@ -488,7 +688,9 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
               name: 'forge',
               status: 'FAIL',
               detail: forge.problem,
-              fix: `check TILLER_GITHUB_APP_ID and TILLER_GITHUB_APP_KEY_FILE in ${join(input.home, '.env')}`,
+              fix:
+                forge.fix ??
+                `check TILLER_GITHUB_APP_ID and TILLER_GITHUB_APP_KEY_FILE in ${join(input.home, '.env')}`,
             }
           : {
               name: 'forge',
@@ -505,19 +707,27 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
       detail: pendingRepoWarning(repo),
       fix: `tiller repo add ${repo}, or remove the entry from tiller.yaml if it is a typo`,
     })
-  if ((forge === 'app' || forge === 'token') && input.repoAccess)
+  if ((forge === 'app' || forge === 'token') && input.repoAccess && appUp)
     for (const repo of input.repos) {
       const name = `repo ${repo}`
       const dependabot = input.dependabotRepos?.includes(repo) ?? false
+      // an app: installed there, with what a task needs, before anything is asked with its token
+      const viaApp =
+        forge === 'app' && input.app ? await appRepoCheck(input.app, about, repo) : undefined
+      if (viaApp && 'failed' in viaApp) {
+        add(viaApp.failed)
+        continue
+      }
+      const lacking = viaApp?.lacking ?? []
       const access = await input.repoAccess(repo, { dependabot }).catch((e: unknown) => {
         add({
           name,
           status: 'FAIL',
-          detail: `the token does not reach it: ${message(e)}`,
+          detail: `the ${forge === 'app' ? "app's token" : 'token'} does not reach it: ${message(e)}`,
           fix:
             forge === 'app'
-              ? 'install the app on this repository'
-              : 'add the repository to what the token may access',
+              ? `install the app on this repository${about ? ` (https://github.com/apps/${about.slug}/installations/new)` : ''}; if it is installed, run tiller doctor again: a token can fail for a moment after the installation changed`
+              : 'add the repository to what the token may access (a fine-grained token: its Repository access; a classic token: the repo scope and, for an organization, SSO authorization), or check that owner/name is spelled right',
         })
         return undefined
       })
@@ -533,14 +743,33 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
                   ? 'give the app Contents: write and Pull requests: write'
                   : 'give the token Contents: write and Pull requests: write on this repository',
             }
-          : access.ci === true
-            ? { name, status: 'ok', detail: 'readable, role allows a push, CI readable' }
-            : {
+          : lacking.length
+            ? {
                 name,
                 status: 'warn',
-                detail: `readable, role allows a push; CI is not readable (${access.ci}): the factory will not see failed checks on its pull requests`,
-                fix: 'give the token Checks, Commit statuses and Actions: read',
-              },
+                detail: `installed, may push; the app lacks ${lacking.map((p) => p.label).join(', ')}: ${lacking.map((p) => p.without).join('; ')}`,
+                fix: grantFix(
+                  lacking.map((p) => p.label),
+                  about,
+                ),
+              }
+            : access.ci === true
+              ? {
+                  name,
+                  status: 'ok',
+                  detail: viaApp
+                    ? 'installed, with every permission a task uses; CI readable'
+                    : 'readable, role allows a push, CI readable',
+                }
+              : {
+                  name,
+                  status: 'warn',
+                  detail: `readable, role allows a push; CI is not readable (${access.ci}): the factory will not see failed checks on its pull requests`,
+                  fix:
+                    forge === 'app'
+                      ? grantFix(['Checks: read', 'Commit statuses: read', 'Actions: read'], about)
+                      : 'give the token Checks, Commit statuses and Actions: read',
+                },
       )
       // asked only where tiller.yaml factory.repos.<repo>.security.sources has dependabot
       if (dependabot)
@@ -553,7 +782,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
                 detail: `security.sources has dependabot, and the alerts are not readable (${access.dependabot ?? 'not checked'}): no task comes from them`,
                 fix:
                   forge === 'app'
-                    ? 'give the app Dependabot alerts: read, then accept the new permission on its installation'
+                    ? grantFix(['Dependabot alerts: read'], about)
                     : 'give the token Dependabot alerts: read on this repository',
               },
         )
