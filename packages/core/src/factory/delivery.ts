@@ -49,6 +49,7 @@ import {
   reviewVerdict,
   sendsBack,
 } from './review.js'
+import { verifySettings } from './unstable.js'
 import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
 import { RESOLVED, verificationSummary } from './verify-text.js'
@@ -121,8 +122,9 @@ export class Delivery {
     let v: Verification
     try {
       const profile = await this.base.profiles.forTask(item)
+      const unstable = await this.unstableFor(item)
       v = await verifyCommit(
-        { sandbox, profile, repo, repoName: item.repo, log },
+        { sandbox, profile, repo, repoName: item.repo, log, ...(unstable ? { unstable } : {}) },
         item.base_commit,
         head,
       )
@@ -517,6 +519,23 @@ export class Delivery {
       pr: items.pulls.pr(a.item_id)?.number ?? null,
     }))
     return attemptNote(id, group)
+  }
+
+  /**
+   * The repository's known-unstable tests for a task's verification, and `verify.unstable` of
+   * its `.factory/factory.yaml` at the task's base commit (from git, never the workspace).
+   * undefined = none known.
+   */
+  private async unstableFor(item: WorkItem) {
+    const tests = this.items.repos.unstable(item.repo)
+    if (!tests.length) return undefined
+    const file = (await this.base.paths.repo(item.id).files(item.base_commit, '.factory')).find(
+      (f) => f.path === REPO_FACTORY_FILE,
+    )
+    return {
+      tests: tests.map((t) => ({ suite: t.suite, id: t.test_id })),
+      mode: verifySettings(file?.text).unstable,
+    }
   }
 
   private async reviewFor(item: WorkItem): Promise<ReviewSettings> {

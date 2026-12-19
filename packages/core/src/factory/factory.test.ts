@@ -4217,3 +4217,55 @@ it('a second reader that cannot run says so on the timeline and on the pull requ
   expect(items.events(item.id).map((e) => e.text)).toContain(skipped)
   expect(comments.join('\n')).toContain(skipped)
 })
+
+it("known-unstable tests: the run is told of them, and the repository's `verify.unstable: report` lets one that failed once through", async () => {
+  const tests = (mode: 'block' | 'report') =>
+    lockfileTask({
+      files: { '.factory/factory.yaml': `verify: { unstable: ${mode} }\n` },
+      passes: true,
+      before: (items) =>
+        items.repos.recordBaseline('o/r', [
+          {
+            suite: 'main',
+            reported: null,
+            unstable: [{ id: 'a.test.ts > works', outcomes: ['pass', 'fail'] }],
+          },
+        ]),
+      // from the agent's run on, the second run of the suite (the change's) fails the test
+      agent: (_ws, fx) => {
+        const { sandbox } = (fx as unknown as { factory: { deps: { sandbox: Sandbox } } }).factory
+          .deps
+        const exec = sandbox.exec.bind(sandbox)
+        let n = 0
+        sandbox.exec = async (req) => {
+          const r = await exec(req)
+          const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host
+          if (out && req.cmd.join(' ') === 'sh -c t' && ++n === 2) {
+            const failed = [{ ancestorTitles: [], title: 'works', status: 'failed' }]
+            writeFileSync(
+              join(out, 'report.json'),
+              JSON.stringify({
+                testResults: [{ name: '/workspace/a.test.ts', assertionResults: failed }],
+              }),
+            )
+            return { ...r, exitCode: 1 }
+          }
+          return r
+        }
+      },
+    })
+  const report = await tests('report')
+  expect(report.prompts[0]).toContain('## Known unstable tests')
+  expect(report.prompts[0]).toContain('- a.test.ts > works')
+  const passed = report.items.lastVerified(report.item.id)
+  expect(passed?.verdict).toMatchObject({
+    status: 'pass',
+    unstable: ['a.test.ts > works (unstable, failed 1 of 2)'],
+  })
+  expect(passed?.text).toContain('Known unstable, not counted')
+
+  const block = await tests('block')
+  const failed = block.items.lastVerified(block.item.id)
+  expect(failed?.verdict).toMatchObject({ status: 'fail', failing: ['a.test.ts > works'] })
+  expect(failed?.text).toContain('- a.test.ts > works (unstable, failed 1 of 2)')
+})

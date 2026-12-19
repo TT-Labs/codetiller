@@ -263,6 +263,12 @@ async function verifyFixture() {
           status:
             forged ||
             result === 'pass' ||
+            // `flaky` fails in the second run of the suite only (the change's), passes otherwise
+            (result === 'flaky' && runs.length !== 2) ||
+            // `flaky2` fails every second run of the suite
+            (result === 'flaky2' && runs.length % 2 === 1) ||
+            // `late` passes in the first run (the base's) only
+            (result === 'late' && runs.length === 1) ||
             (['collect', 'needs', 'liar', 'fileerr', 'fakefail'].includes(result ?? '') && feature)
               ? 'passed'
               : 'failed',
@@ -278,6 +284,23 @@ async function verifyFixture() {
       // `fileerr`: without the change the file fails as a whole (an import that is not there)
       if (!feature && readFileSync(join(tree, 'x.test.ts'), 'utf8').includes(' fileerr'))
         results.push({ ancestorTitles: [], title: '(file)', status: 'failed' })
+      // `forge-rerun`: in the third run (a rerun) the change's test code writes the report:
+      // everything passed, plus a dummy failing case (`<exit>`), or plus `adds` once more as
+      // failed, before its pass (`<exit> dup`); the runner exits with `<exit>`
+      const forge = existsSync(join(tree, 'forge-rerun')) && runs.length === 3
+      if (forge) {
+        const passed = results.map((r) => ({ ...r, status: 'passed' }))
+        const dup = readFileSync(join(tree, 'forge-rerun'), 'utf8').includes('dup')
+        results.splice(
+          0,
+          results.length,
+          ...(dup
+            ? passed.filter((r) => r.title === 'adds').map((r) => ({ ...r, status: 'failed' }))
+            : []),
+          ...passed,
+        )
+        if (!dup) results.push({ ancestorTitles: [], title: 'dummy', status: 'failed' })
+      }
       writeFileSync(
         join(out, 'report.json'),
         JSON.stringify({
@@ -290,6 +313,11 @@ async function verifyFixture() {
         }),
       )
       // the exit code is the runner's own: it failed if a test failed
+      if (forge)
+        return {
+          ...done,
+          exitCode: Number.parseInt(readFileSync(join(tree, 'forge-rerun'), 'utf8'), 10),
+        }
       return {
         ...done,
         exitCode: assertionResults.some((r) => r.status === 'failed' && !r.soft) ? 1 : 0,
@@ -1120,4 +1148,140 @@ it('the proof shows in the verdict text and in the stored verdict', () => {
   // the line is no list item: an older build's reading of the text keeps its lists
   const { proof: _, ...lists } = verdictOf(proven)
   expect(verdictOfText(verificationSummary(proven, 'code-scanning'))).toEqual(lists)
+})
+
+/** a base where `x.test.ts` holds `tests`; the change touches another file only */
+async function unstableFixture(tests: string, files: Record<string, string> = {}) {
+  const fx = await verifyFixture()
+  const base = await fx.change({ 'x.test.ts': tests })
+  const head = await fx.change({ 'src.ts': 'export const x = 1\n', ...files })
+  const deps = (mode: 'block' | 'report', id = 'x.test.ts > adds') => ({
+    ...fx.deps,
+    unstable: { tests: [{ suite: 'main', id }], mode },
+  })
+  return { ...fx, base, head, unstableDeps: deps }
+}
+
+it('a failing known-unstable test runs once more: `block` fails it as unstable, `report` passes', async () => {
+  for (const mode of ['block', 'report'] as const) {
+    const { base, head, unstableDeps, runs, files } = await unstableFixture(
+      'adds flaky\nsubtracts pass\n',
+    )
+    const v = await verifyCommit(unstableDeps(mode), base, head)
+    // base, the change, the unstable test once more (its file only)
+    expect(runs).toHaveLength(3)
+    expect(files[2]).toEqual(["'x.test.ts'"])
+    expect(v.unstable).toEqual([
+      { suite: 'main', id: 'x.test.ts > adds', failed: 1, runs: 2, counted: mode === 'block' },
+    ])
+    expect(v.tests.find((t) => t.id === 'x.test.ts > adds')?.unstable).toBe(true)
+    expect(v.log).toContain('=== known-unstable failing tests once more')
+    const text = verificationSummary(v)
+    expect(text).toContain('x.test.ts > adds (unstable, failed 1 of 2)')
+    if (mode === 'block') expect(v).toMatchObject({ status: 'fail', failed: ['x.test.ts > adds'] })
+    else expect(v).toMatchObject({ status: 'pass', failed: [] })
+  }
+})
+
+it('a known-unstable test that fails again blocks with `report`; one not listed is not run again', async () => {
+  const fx = await unstableFixture('adds pass\nsubtracts pass\nmore pass\n', {
+    'x.test.ts': 'adds fail\nsubtracts pass\nmore pass\n',
+  })
+  // the change edited its file: not the test that was recorded, no rerun, no excuse
+  const edited = await verifyCommit(fx.unstableDeps('report'), fx.base, fx.head)
+  expect(edited).toMatchObject({ status: 'fail', failed: ['x.test.ts > adds'] })
+  expect(edited.unstable).toBeUndefined()
+  expect(fx.runs).toHaveLength(2)
+
+  const failing = await unstableFixture('adds late\nsubtracts pass\n')
+  const v = await verifyCommit(failing.unstableDeps('report'), failing.base, failing.head)
+  expect(v).toMatchObject({
+    status: 'fail',
+    failed: ['x.test.ts > adds'],
+    unstable: [{ failed: 2, runs: 2, counted: true }],
+  })
+  expect(failing.runs).toHaveLength(3)
+
+  const other = await unstableFixture('adds flaky\nsubtracts pass\n')
+  const w = await verifyCommit(
+    other.unstableDeps('report', 'x.test.ts > subtracts'),
+    other.base,
+    other.head,
+  )
+  expect(w).toMatchObject({ status: 'fail', failed: ['x.test.ts > adds'] })
+  expect(w.unstable).toBeUndefined()
+  expect(other.runs).toHaveLength(2)
+})
+
+it('a known-unstable test that fails in the run with the checks as at base is a failure, not excused', async () => {
+  // fails the change's run, passes the rerun, fails the run with the base's vitest.config.ts
+  const fx = await unstableFixture('adds flaky2\nsubtracts pass\n', {
+    'vitest.config.ts': 'export default { retry: 0 }\n',
+  })
+  const v = await verifyCommit(fx.unstableDeps('report'), fx.base, fx.head)
+  expect(fx.runs).toHaveLength(4)
+  expect(v.unstable).toEqual([
+    { suite: 'main', id: 'x.test.ts > adds', failed: 1, runs: 2, counted: false },
+  ])
+  expect(v).toMatchObject({
+    status: 'fail',
+    failed: [],
+    baseChecks: { status: 'fail', failed: ['x.test.ts > adds'] },
+  })
+})
+
+it('a rerun pass is taken only from a report the exit code backs', async () => {
+  // the change's test code writes the rerun's report: the test passed, plus a dummy failure
+  // (exit 1), or a failure the runner did not exit on (exit 0)
+  for (const exit of ['1', '0']) {
+    const fx = await unstableFixture('adds flaky\nsubtracts pass\n', { 'forge-rerun': exit })
+    const v = await verifyCommit(fx.unstableDeps('report'), fx.base, fx.head)
+    expect(fx.runs).toHaveLength(3)
+    expect(v).toMatchObject({
+      status: 'fail',
+      failed: ['x.test.ts > adds'],
+      unstable: [{ failed: 1, runs: 1, counted: true }],
+    })
+  }
+  // the test reported failed and then passed in the same report (exit 1): it failed again
+  const dup = await unstableFixture('adds flaky\nsubtracts pass\n', { 'forge-rerun': '1 dup' })
+  expect(await verifyCommit(dup.unstableDeps('report'), dup.base, dup.head)).toMatchObject({
+    status: 'fail',
+    failed: ['x.test.ts > adds'],
+    unstable: [{ failed: 2, runs: 2, counted: true }],
+  })
+  // another listed test failing again in the same run does not explain the exit code: the
+  // pass of the first is not taken (it has a single run), the second failed 2 of 2
+  const two = await unstableFixture('adds flaky\nsubtracts late\n')
+  const both = await verifyCommit(
+    {
+      ...two.deps,
+      unstable: {
+        tests: [
+          { suite: 'main', id: 'x.test.ts > adds' },
+          { suite: 'main', id: 'x.test.ts > subtracts' },
+        ],
+        mode: 'report',
+      },
+    },
+    two.base,
+    two.head,
+  )
+  expect(both).toMatchObject({
+    status: 'fail',
+    failed: ['x.test.ts > adds', 'x.test.ts > subtracts'],
+    unstable: [
+      { id: 'x.test.ts > adds', failed: 1, runs: 1, counted: true },
+      { id: 'x.test.ts > subtracts', failed: 2, runs: 2, counted: true },
+    ],
+  })
+  // a failing case that already failed at the base commit explains the exit code: taken
+  const known = await unstableFixture('adds flaky\nsubtracts fail\n')
+  const v = await verifyCommit(known.unstableDeps('report'), known.base, known.head)
+  expect(known.files[2]).toEqual(["'x.test.ts'"])
+  expect(v).toMatchObject({
+    status: 'pass',
+    known: 1,
+    unstable: [{ failed: 1, runs: 2, counted: false }],
+  })
 })

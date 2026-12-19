@@ -55,6 +55,7 @@ import {
   registryFacts,
 } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
+import { unstableSection } from './unstable.js'
 
 /**
  * Tasks whose first run starts from the task's branch (the repository's `base`, else its default
@@ -515,7 +516,13 @@ export class Runs {
           messages.join('\n\n---\n\n'),
         )
       : implement.replace('{{issue}}', () =>
-          issueText(item, messages, items.preflight(item.id)?.report?.questions),
+          [
+            issueText(item, messages, items.preflight(item.id)?.report?.questions),
+            // the repository's known-unstable tests: a failure of one is not the run's to chase
+            unstableSection(items.repos.unstable(item.repo)),
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
         )
     return { prompt, implement, pending, resume }
   }

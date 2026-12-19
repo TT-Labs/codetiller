@@ -1,4 +1,4 @@
-import { type Proof, unproven, type Verification } from './verdict.js'
+import { type Proof, unproven, unstableName, type Verification } from './verdict.js'
 
 // headings of the lists under the verdict line (a human and the agent read them; what the
 // factory itself needs is in the entry's `verdict`)
@@ -8,6 +8,9 @@ const SENSITIVE = 'This change modifies how it is checked:'
 const UNPROVEN = 'Added tests that also pass without this change (no evidence for it):'
 const BASE_CHECKS = 'Fails with the checks as they were before this change:'
 const CHECKS = 'Failed checks (they passed before this change):'
+/** known-unstable tests that failed and also passed, with `verify.unstable: report` */
+export const UNSTABLE =
+  'Known unstable, not counted (they failed and passed again; verify.unstable: report):'
 const OUTPUT = 'Output of '
 /** the heading of the resolved-version check of a dependency task; the web's status view finds it */
 export const RESOLVED = 'Resolved version, checked against the alerts and the registry facts:'
@@ -38,8 +41,10 @@ const list = (items: string[], max = 10) => [
 export function verificationSummary(v: Verification, source = ''): string {
   const base = v.baseChecks && v.baseChecks.status !== 'pass' ? v.baseChecks : null
   const proof = v.proof ? proofLine(v.proof, source) : null
+  const apart = (v.unstable ?? []).filter((u) => !u.counted)
   const flags = [
     ...(proof ? ['', proof] : []),
+    ...(apart.length ? ['', UNSTABLE, ...list(apart.map(unstableName))] : []),
     ...(v.gone.length ? ['', GONE, ...list(v.gone)] : []),
     ...(v.sensitive.length ? ['', SENSITIVE, ...list(v.sensitive, 20)] : []),
     ...(unproven(v).length ? ['', UNPROVEN, ...list(unproven(v))] : []),
@@ -53,8 +58,17 @@ export function verificationSummary(v: Verification, source = ''): string {
   if (v.status === 'pass')
     return [`verification passed: ${v.total} tests${known}`, ...flags].join('\n')
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+  // a failing test known to be unstable says so where it is named
+  const counted = new Map(
+    (v.unstable ?? []).filter((u) => u.counted).map((u) => [u.id, unstableName(u)]),
+  )
+  const flaky = v.failed.filter((id) => counted.has(id)).length
   const what = [
-    ...(v.failed.length ? [`${v.failed.length} of ${v.total} tests newly failing`] : []),
+    ...(v.failed.length
+      ? [
+          `${v.failed.length} of ${v.total} tests newly failing${flaky ? ` (${flaky} known unstable)` : ''}`,
+        ]
+      : []),
     ...(v.removed.length ? [`${count(v.removed.length, 'test', 'tests')} no longer run`] : []),
     ...(v.checks.length ? [`${count(v.checks.length, 'check', 'checks')} failed`] : []),
     ...(base
@@ -67,7 +81,7 @@ export function verificationSummary(v: Verification, source = ''): string {
   ].join(', ')
   return [
     `verification failed: ${what}${known}`,
-    ...list(v.failed),
+    ...list(v.failed.map((id) => counted.get(id) ?? id)),
     ...(v.removed.length ? ['', REMOVED, ...list(v.removed)] : []),
     ...(base?.failed.length ? ['', BASE_CHECKS, ...list(base.failed)] : []),
     ...(v.checks.length ? ['', CHECKS, ...list(v.checks.map((c) => c.name))] : []),

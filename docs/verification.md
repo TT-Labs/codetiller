@@ -51,6 +51,49 @@ The time of this run is reported apart from the main verification, also when the
 > [!NOTE]
 > A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module. Go ids and Python classnames are relative to the directory the test command runs in, so that directory is stripped from the changed paths before matching. The directory is read from the start of the command: `cd py && …`, `cd py; …`, `(cd py && …)`, `pnpm -C web` or `pnpm --dir web`, `npm --prefix web`, `yarn --cwd web`, `make -C dir` and `go -C dir`. An id that names a path exactly is that file; it goes into the base tree when its name is a test file's (`*.test.ts`, `test_*.py`, under `tests/` and the like) or when it had no tests at the base, so `a_test.ts` or `login.e2e.ts` added by the change are used. A file that had tests at the base under a name that is not a test file's, or one with in-source tests (`if (import.meta.vitest)`), is implementation and stays out: its added tests are `could_not_run`. A Go package is the module path from that directory's `go.mod` plus the package directory, exactly. Without a `go.mod`, or for a package at no changed `*_test.go`, the added tests are `could_not_run`. A dotted id is read as a Python module only in a suite with a `junit-xml` report, so `test_x.spec.ts` of a vitest suite is never matched to `test_x.py`. A test command that runs in another directory runs its whole suite in the extra run, as the file paths are relative to the repository root. So does a command that might change directory in a way that cannot be told (a `cd` further on, `-C`, `--prefix`, `--cwd` or `--dir` elsewhere). Otherwise the paths are shell-quoted into `{{files}}`.
 
+## Known-unstable tests
+
+Some tests pass in one run and fail in the next with nothing changed. [Onboarding](repositories.md#unstable-tests) finds them by running every suite twice and records them for the repository. A failure of one says little about a change, so verification treats such a test apart:
+
+- **A failing one runs once more.** When a test listed as unstable for the repository fails newly (it did not fail at the baseline), the factory runs it a second time on a fresh export of the same commit: only its file when its id names one, else its whole suite. The verdict then names it with what the two runs saw, `unstable, failed 1 of 2`, instead of a plain failure.
+- **Only the test that was recorded.** A test the change added under a listed id, or a listed test in a file the change edited, is not the test onboarding saw differ: its failure is a plain failure and it does not run again.
+- **The second run's report must agree with its exit code.** The change's test code runs there and can write the report. A pass in it is taken only when the runner exited 0, or when every failing case of that run already failed at the base commit; another unstable test that failed again there does not count as one. A test the report names both passed and failed has failed. A report with a failing case while the runner exited 0, or none while it failed, gives no result at all. The test then has a single run, `failed 1 of 1`.
+- **A test that fails both runs is a failure**, whatever the setting below: `unstable, failed 2 of 2`. So is one the second run did not report (`failed 1 of 1`).
+- **One that failed once and passed once** fails verification by default and is named as unstable. With `verify.unstable: report` it does not block: the verdict lists it apart, and the change passes when nothing else failed.
+
+```yaml
+# .factory/factory.yaml
+verify:
+  unstable: report   # block (default): still a failure, named as unstable · report: listed apart, not counted
+```
+
+The setting is the repository's own `.factory/factory.yaml`, read from git at the task's base commit, never from the agent's workspace. A value other than `block` or `report` makes the verification an error that names the file.
+
+With `block`:
+
+```text
+verification failed: 1 of 12 tests newly failing (1 known unstable)
+- src/cart.test.ts > applies the discount (unstable, failed 1 of 2)
+```
+
+With `report`:
+
+```text
+verification passed: 12 tests
+
+Known unstable, not counted (they failed and passed again; verify.unstable: report):
+- src/cart.test.ts > applies the discount (unstable, failed 1 of 2)
+```
+
+The stored verdict keeps them as `unstable`, next to `failing`. A known-unstable test that fails when the suite runs a [second time with the check files as at the base commit](#changed-files-that-decide-the-checks) is a failure there, never excused: the change wrote the configuration of the other run, so it could choose which of the two the test passes in.
+
+> [!WARNING]
+> The second run runs the test's file alone. A failure the change causes through the order of tests or state they share (a test of another file that leaves a global, a port or a temp file behind) can pass when the file runs alone, and with `report` it is then listed apart instead of failing. That is one more reason `block` is the default: `report` trades that risk for not being held up by a known flaky test.
+
+The agent is told too. The instructions of a task's first run end with a section **Known unstable tests** that names the repository's unstable tests (the first 50), so the agent does not chase a failure of one.
+
+A known-unstable test is no evidence, whatever it did: it cannot back a criterion of the task, and it is not [proof](#the-proof-of-a-security-fix) of a security fix, also when it failed without the change and passed with it. An added test whose id is listed as unstable is named under "Added tests that also pass without this change (no evidence for it)" with `(known unstable)` after it.
+
 ## Removed tests fail verification
 
 The simplest way to make a failing test pass is to delete it. So a test that passed at the baseline and no longer runs — deleted, skipped, or in a suite that stopped collecting — **fails verification like a failing test**. The verdict names the tests:
@@ -136,7 +179,7 @@ Where it shows: under `Resolved version, checked against the alerts and the regi
 A security task claims to fix something, and the verdict says whether the change proves it: **`proven`**, **`unproven`** or, for any other task, `not_applicable`. Only a change that passed verification can be `proven`. One that failed or errored is `unproven`, also when verification stopped before the tests ran (conflict markers, a failed lockfile step or resolved-version check). On top of that, the evidence depends on where the task came from:
 
 - **From Dependabot alerts:** `proven` when the [resolved-version check](#the-resolved-version-check) passed. A check that failed, or was skipped, leaves the task `unproven`.
-- **From [code scanning alerts](tasks.md#from-code-scanning-alerts)** (a vulnerability in the repository's own code): `proven` when at least one test the change added fails against the base code and passes with the change, that is `failsWithoutChange: yes` from the [extra run of the added tests](#does-an-added-test-fail-without-the-change). An added test that also passes without the change (`no`) or that could not run there (`could_not_run`) is no proof. No second run is made for this; it is the same run.
+- **From [code scanning alerts](tasks.md#from-code-scanning-alerts)** (a vulnerability in the repository's own code): `proven` when at least one test the change added fails against the base code and passes with the change, that is `failsWithoutChange: yes` from the [extra run of the added tests](#does-an-added-test-fail-without-the-change). An added test that also passes without the change (`no`) or that could not run there (`could_not_run`) is no proof. Nor is a test listed as [unstable](#known-unstable-tests) for the repository. No second run is made for this; it is the same run.
 
 The verification note on the task's timeline and in the pull request carries one line for it, and the stored verdict keeps it as `proof`:
 
