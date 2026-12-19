@@ -15,7 +15,7 @@ import {
 import { Store } from '../store/store.js'
 import { sha256 } from '../util/hash.js'
 import { GitWorkspaces } from '../workspace/git.js'
-import { AUTO_QUEUED } from './auto-queue.js'
+import { AUTO_QUEUED, SecurityDay } from './auto-queue.js'
 import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import {
   type AlertGroup,
@@ -1401,13 +1401,42 @@ it('a task can be cancelled during its preflight: the result is dropped, an even
 
   expect(requests).toHaveLength(1)
   expect(items.get(item.id)?.state).toBe('CANCELLED')
-  // no assessment recorded: the next enqueue (were it allowed) would assess again
-  expect(items.preflight(item.id)).toBeUndefined()
+  // no verdict from the answer, but what the agent spent is stored
+  const stored = items.preflight(item.id)
+  expect(stored).toMatchObject({ verdict: 'cancelled', report: null, cost_usd: 0.04, turns: 5 })
   const said = items.events(item.id).map((e) => [e.actor, e.kind, e.text])
   expect(said.slice(-2)).toEqual([
     ['human', 'state', 'CANCELLED'],
     ['factory', 'preflight', 'preflight ended after cancel'],
   ])
+  // a security task's cancelled preflight counts against security.max_cost_usd_per_day
+  items.store.sql.run("UPDATE work_items SET source = 'dependabot' WHERE id = ?", item.id)
+  const day = stored?.created_at.slice(0, 10) as string
+  expect(new SecurityDay(items).spent('o/r', day)).toBe(0.04)
+})
+
+it('a write run that throws after its task was cancelled is no preflight ending', async () => {
+  let meanwhile = () => {}
+  const run = await preflightFactory('unused', {}, undefined, () => meanwhile())
+  const id = run.item.id
+  meanwhile = () => {
+    // the task leaves RUNNING while the agent runs, and a human cancels it
+    run.items.transition(id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+    run.factory.cancel(id)
+    throw new Error('docker went away')
+  }
+  // a write run: dependencies first (a.txt as the lockfile), then the implement prompt
+  const profile = join(run.root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
+  writeFileSync(join(run.root, 'prompts', 'factory', 'implement.md'), readFileSync(implement))
+  await run.factory.enqueue(id, undefined, { skipPreflight: true })
+  // a run's error stays an error: not taken for a preflight that ended after the cancel
+  await expect(run.factory.execute(id)).rejects.toThrow('docker went away')
+  expect(run.items.get(id)?.state).toBe('CANCELLED')
+  const texts = run.items.events(id).map((e) => e.text)
+  expect(texts).not.toContain('preflight ended after cancel')
+  expect(texts.at(-1)).toBe('run error: docker went away')
 })
 
 it('a RUNNING task cannot be cancelled; the error says what to do', async () => {

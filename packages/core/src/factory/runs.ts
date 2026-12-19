@@ -83,8 +83,6 @@ export class Runs {
       // the day's limit was spent by a run of the same repository that finished after this one
       // left the queue: not a failure, the run does not start (as if checked at the queue)
       if (e instanceof DailyBudgetSpentError) return this.notStarted(id, ['PREFLIGHT', 'RUNNING'])
-      // cancelled during its preflight: what the preflight ran into no longer matters
-      if (this.cancelledDuringPreflight(id)) return true
       this.items.transition(id, ['PREFLIGHT', 'RUNNING'], 'FAILED')
       this.items.event(id, 'factory', 'state', `run error: ${(e as Error).message.slice(0, 500)}`)
       return false
@@ -98,6 +96,8 @@ export class Runs {
       try {
         go = await this.preflight(this.base.mustGet(id), limits, dailyCap)
       } catch (e) {
+        // cancelled meanwhile: what the preflight ran into no longer matters
+        if (this.cancelled(id)) return this.endedAfterCancel(id)
         // not the assessment's answer but its plumbing (image, workspace): the run would hit it too
         if (fail(e)) return
         throw e
@@ -326,7 +326,7 @@ export class Runs {
     const item = this.base.mustGet(queued.id)
     // judged against the model the write run will use: the assessment runs on it too
     const limits = await this.limitsFor(item, repo, defaults, config.model)
-    if (this.cancelledDuringPreflight(item.id)) return false
+    if (this.cancelled(item.id)) return this.endedAfterCancel(item.id)
     if (!limits.enabled) {
       items.setPreflight(item.id, { ...NO_PREFLIGHT, verdict: 'skipped', limits })
       const where = limits.source === 'repository' ? REPO_FACTORY_FILE : 'tiller.yaml'
@@ -392,13 +392,16 @@ export class Runs {
     // A report that does not parse (cut off, malformed JSON) is a fault of the model's output, not
     // a finding about the task: the assessment runs once more before the gate closes on it.
     for (let attempt = 1; attempt <= 2; attempt++) {
+      // no second assessment for a task cancelled meanwhile
+      if (attempt > 1 && this.cancelled(item.id)) break
       const run = await assessOnce()
       agents.push(run.agent)
       runId = run.runId
       const { agent } = run
-      if (this.cancelledDuringPreflight(item.id, runId)) {
+      if (this.cancelled(item.id)) {
+        // its answer is not read; what it spent is stored below
         await run.record()
-        return false
+        break
       }
       try {
         // what the agent left on stderr is the cause (a full disk, a sandbox that did not start)
@@ -427,6 +430,18 @@ export class Runs {
       await run.record()
       break
     }
+    // cancelled while it ran: no verdict, but what it spent counts (the daily cost limit reads it)
+    if (this.cancelled(item.id)) {
+      const spent = spentOver(agents)
+      items.setPreflight(item.id, {
+        verdict: 'cancelled',
+        report: null,
+        limits,
+        run_id: runId,
+        ...spent,
+      })
+      return this.endedAfterCancel(item.id, runId)
+    }
     // every attempt counts: the stored run is the one whose report decided
     items.setPreflight(item.id, { verdict, report, limits, run_id: runId, ...spentOver(agents) })
     items.event(item.id, 'factory', 'preflight', text, runId)
@@ -435,14 +450,18 @@ export class Runs {
   }
 
   /**
-   * A human cancelled the task while its preflight ran (`tiller task cancel` from another
-   * process): the assessment's result is dropped, only an event says it ended. True = cancelled.
+   * A human cancelled the task while its preflight ran (`tiller task cancel`, from another
+   * process). CANCELLED is final: once seen, it stays.
    */
-  private cancelledDuringPreflight(id: string, runId?: string): boolean {
-    if (this.base.mustGet(id).state !== 'CANCELLED') return false
+  private cancelled(id: string): boolean {
+    return this.base.mustGet(id).state === 'CANCELLED'
+  }
+
+  /** The preflight of a cancelled task ends: its answer is dropped, an event says so. False. */
+  private endedAfterCancel(id: string, runId?: string): false {
     this.items.event(id, 'factory', 'preflight', 'preflight ended after cancel', runId)
     this.base.log(`${id}: preflight ended after cancel`)
-    return true
+    return false
   }
 
   /**
