@@ -1,7 +1,7 @@
 # Common sandbox base: the agent CLIs (Claude Code, OpenCode), the general-purpose tools agents
 # reach for, and the toolchains a repository can be onboarded with without an image of its own:
-# Node (npm, pnpm, yarn, bun), Go and Python (venv, pip, uv). A repository that needs more extends it
-# (`.factory/Dockerfile`, or images/<repo> here).
+# Node (npm, pnpm, yarn, bun), Go and Python (venv, pip, uv). A repository that needs more
+# extends it (`.factory/Dockerfile`, or images/<repo> here).
 #   docker build -t codetiller/base:dev images/base
 # Released as ghcr.io/tt-labs/codetiller-base (.github/workflows/release.yml).
 FROM golang:1.27-bookworm AS go
@@ -11,12 +11,6 @@ FROM node:24-bookworm-slim
 ARG PNPM_VERSION=12.16.1
 # pinned: a rebuild must not silently change the agent
 ARG CLAUDE_CODE_VERSION=2.1.325
-# OpenCode from the GitHub release (the npm package opencode-ai lags behind), checksum per arch
-ARG OPENCODE_VERSION=2.2.5
-ARG OPENCODE_SHA256_ARM64=5a528f42caf576c6cdece6a191eb273d3db54effa5518e0402684d8f8026aeb6
-ARG OPENCODE_SHA256_AMD64=09f44302c10fd036912f59c81fd1aef5df45dd06f649197f9dfc9bbe2a79614e
-# set by BuildKit; empty on the legacy builder, then the build host's architecture is used
-ARG TARGETARCH
 
 # Toolbox chosen from run transcripts (`tiller tools`): python3 was missing in 70% of 510 runs and
 # agents lost turns falling back to sed; procps (pgrep, uptime) showed up too. The rest is what
@@ -27,8 +21,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # yarn (classic) ships with the node image; a repository on yarn berry carries its own release
 RUN npm install -g pnpm@${PNPM_VERSION} bun @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
   && pip install --no-cache-dir --break-system-packages uv
+# OpenCode from the GitHub release (the npm package opencode-ai lags behind), checksum per arch
+ARG OPENCODE_VERSION=2.2.5
+ARG OPENCODE_SHA256_ARM64=5a528f42caf576c6cdece6a191eb273d3db54effa5518e0402684d8f8026aeb6
+ARG OPENCODE_SHA256_AMD64=09f44302c10fd036912f59c81fd1aef5df45dd06f649197f9dfc9bbe2a79614e
+# set by BuildKit; empty on the legacy builder, then the build host's architecture is used
+ARG TARGETARCH
 # the smoke check runs in the build, on every platform: the binary starts and is the pinned one.
-# Its self-update is off here; at run time the adapter switches it off.
+# It prints `opencode v2.2.5`; the prefix is stripped before comparing.
 RUN set -eu; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "$arch" in \
@@ -43,9 +43,10 @@ RUN set -eu; \
     tar -xzf "$tmp/$asset" -C "$tmp"; \
     install -m 0755 "$tmp/opencode" /usr/local/bin/opencode; \
     rm -rf "$tmp"; \
-    version="$(OPENCODE_DISABLE_AUTOUPDATE=1 opencode --version)"; \
+    printed="$(OPENCODE_DISABLE_AUTOUPDATE=1 opencode --version)"; \
+    version="${printed#opencode }"; version="${version#v}"; \
     test "$version" = "$OPENCODE_VERSION" \
-      || { echo "opencode --version printed '$version', expected $OPENCODE_VERSION" >&2; exit 1; }
+      || { echo "opencode --version printed '$printed', expected $OPENCODE_VERSION" >&2; exit 1; }
 COPY --from=go /usr/local/go /usr/local/go
 
 # non-root (uid 1000 = node). Store dir pre-created so the named volume inherits ownership.
@@ -66,5 +67,6 @@ ENV npm_config_store_dir=/home/node/.pnpm-store \
     GOFLAGS=-buildvcs=false \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     UV_NO_PROGRESS=1 \
+    OPENCODE_DISABLE_AUTOUPDATE=1 \
     CI=true
 WORKDIR /workspace
