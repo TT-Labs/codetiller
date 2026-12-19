@@ -2,7 +2,9 @@ import { parse, stringify } from 'yaml'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { currentImage, DEFAULT_IMAGE } from '../sandbox/image.js'
 import { UserError } from '../util/errors.js'
+import type { TestCase } from '../verify/vitest.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
+import type { TestOutcome } from './registry.js'
 import { rejectRepoSecurity } from './security.js'
 
 /**
@@ -68,8 +70,39 @@ export interface SuiteCheck {
   tests: number | null
   failing: number
   seconds: number
+  /** the second run at the same commit; absent = run once (`--single-baseline`, or no report) */
+  rerun?: {
+    /** tests it reported; null = no report */
+    tests: number | null
+    seconds: number
+    /** tests whose outcome differs from the first run, with what each run saw */
+    unstable: { id: string; outcomes: TestOutcome[] }[]
+  }
   /** the end of the output when there was no report: what to fix */
   log?: string
+}
+
+/** what a run saw of each test; a test reported more than once failed when one of them did */
+function outcomes(cases: TestCase[]): Map<string, TestOutcome> {
+  const seen = new Map<string, TestOutcome>()
+  for (const c of cases) if (seen.get(c.id) !== 'fail') seen.set(c.id, c.passed ? 'pass' : 'fail')
+  return seen
+}
+
+/**
+ * Tests whose outcome differs between two runs of the same suite at the same commit: passed in
+ * one and failed in the other, or reported by one run only. Sorted by id.
+ */
+export function unstableTests(
+  first: TestCase[],
+  second: TestCase[],
+): { id: string; outcomes: TestOutcome[] }[] {
+  const a = outcomes(first)
+  const b = outcomes(second)
+  return [...new Set([...a.keys(), ...b.keys()])]
+    .map((id) => ({ id, outcomes: [a.get(id) ?? 'absent', b.get(id) ?? 'absent'] }))
+    .filter((t) => t.outcomes[0] !== t.outcomes[1])
+    .sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
 }
 
 export interface Onboarding {

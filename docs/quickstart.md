@@ -11,7 +11,7 @@ On a clean Docker (Colima, 4 CPUs, 8 GB, Apple silicon) the steps below took abo
 | --- | --- |
 | 1. Clone, `pnpm install`, `pnpm build` | about 1 minute (longer with an empty pnpm store) |
 | 3. `pnpm tiller setup` (builds the sandbox image) | about 10½ minutes |
-| 4. `pnpm tiller repo add` (one install and every test suite) | about 1 minute |
+| 4. `pnpm tiller repo add` (one install, every test suite twice) | about 1 minute |
 | 5. `pnpm tiller ui` | seconds |
 | 6. A small task, from `enqueue` to the draft pull request | about 2½ minutes |
 

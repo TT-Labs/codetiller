@@ -15,7 +15,7 @@ The command:
 
 1. **Looks at the repository** at its default branch. If it already has a `.factory/factory.yaml` with a `sandbox:` section, that is used as is.
 2. **Otherwise proposes a profile** from what is in the repository: lockfiles, package manifests, test runners, checking scripts.
-3. **Checks the profile by running it.** Dependencies are installed through the registry proxy, and every test suite runs once at the default branch. This is the baseline check.
+3. **Checks the profile by running it.** Dependencies are installed through the registry proxy, and every test suite runs twice at the default branch. This is the baseline check. A test whose outcome differs between the two runs is recorded as [unstable](#unstable-tests).
 4. **Prints the result** and, when the profile was proposed, the file to commit.
 
 ```text
@@ -25,22 +25,42 @@ acme/shop at 4be7c1d2
   · checks: typecheck (apps/web), go vet (apps/api)
 
 baseline check
-  default          103 tests, 0 failing at the base  (41 s)
-  apps-api         32 tests, 0 failing at the base  (9 s)
+  default          103 tests, 0 failing at the base  (41 s, again 39 s)
+    unstable: src/cart.test.ts > applies the discount  (pass then fail)
+  apps-api         32 tests, 0 failing at the base  (9 s, again 9 s)
   check typecheck (apps/web)   passes  (12 s)
 
 proposed .factory/factory.yaml (commit it to the repository; until then the factory uses this copy):
 ```
 
-The command exits with code 2 when the profile does not run: the install failed, or a suite wrote no report. The output shows the end of the failing command's log.
+The command exits with code 2 when the profile does not run: the install failed, or a suite wrote no report. The output shows the end of the failing command's log. Each suite shows the time of both runs; a second run that wrote no report is shown with its log, but does not fail the command.
 
 | Option | Meaning |
 | --- | --- |
 | `--config <name>` | The agent config tasks of this repository run with. Default `default`. |
 | `--label <label>` | Open issues carrying this label are imported as tasks. Default `tiller`; `none` turns intake off. |
 | `--no-check` | Do not install and run the tests. |
+| `--single-baseline` | Run each suite once. Onboarding takes about half as long and finds no unstable tests. |
 
-`tiller repo list` shows the repositories the factory knows (onboarded, or listed under `factory.projects`), how their last baseline check went and what [security work](configuration.md#security) is switched on for them. `tiller repo remove <owner/name>` forgets a repository; its tasks stay.
+`tiller repo list` shows the repositories the factory knows (onboarded, or listed under `factory.projects`), how their last baseline check went, which of their tests are unstable and what [security work](configuration.md#security) is switched on for them. `tiller repo remove <owner/name>` forgets a repository; its tasks stay.
+
+## Unstable tests
+
+A test that passes in one run and fails in the next, at the same commit and with nothing changed, says nothing about a change. Onboarding finds such tests by running every suite twice and comparing the outcome of each test: passed, failed, or not in the report at all. A test whose outcome differs is recorded as unstable for the repository, with what each run saw.
+
+`tiller repo list` shows them per repository:
+
+```text
+acme/shop                        onboarding profile         label tiller  ok at 4be7c1d2: default: 103 tests, 0 failing; apps-api: 32 tests, 0 failing
+                                 security: off
+                                 unstable tests: 1
+                                   default · src/cart.test.ts > applies the discount  (pass then fail, seen 2026-12-19)
+```
+
+> [!NOTE]
+> Two runs find a test only when it happens to differ between them: a test that fails one run in twenty is likely missed. Onboarding again (`tiller repo add`) runs the suites twice more; a test found then is added, one found before stays recorded. `tiller repo remove` forgets them with the repository.
+
+Recording them is all onboarding does: verification does not treat them differently yet.
 
 ## What is recognised
 

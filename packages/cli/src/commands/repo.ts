@@ -13,16 +13,17 @@ export function registerRepo(program: Command) {
   repo
     .command('add <owner/name>')
     .description(
-      'onboard a repository: take its .factory/factory.yaml or propose a sandbox profile from what is in it, install its dependencies and run its tests once; exit 2 when the profile does not run',
+      'onboard a repository: take its .factory/factory.yaml or propose a sandbox profile from what is in it, install its dependencies and run its tests twice (a test whose outcome differs is recorded as unstable); exit 2 when the profile does not run',
     )
     .option('--config <name>', 'agent config of its tasks (configs/<name>.yaml)', 'default')
     .option('--label <label>', 'issues with this label are imported (`none`: no intake)', 'tiller')
     .option('--no-check', 'do not install and run the tests')
+    .option('--single-baseline', 'run each suite once: faster, finds no unstable tests')
     .action(repoAdd)
   repo
     .command('list')
     .description(
-      'repositories the factory knows (onboarded or a tiller.yaml project): their sandbox profile, the last baseline check and what security work is switched on (tiller.yaml factory.repos)',
+      'repositories the factory knows (onboarded or a tiller.yaml project): their sandbox profile, the last baseline check, the tests found unstable and what security work is switched on (tiller.yaml factory.repos)',
     )
     .action(repoList)
   repo
@@ -31,12 +32,16 @@ export function registerRepo(program: Command) {
     .action(repoRemove)
 }
 
-async function repoAdd(repo: string, opts: { config: string; label: string; check: boolean }) {
+async function repoAdd(
+  repo: string,
+  opts: { config: string; label: string; check: boolean; singleBaseline?: boolean },
+) {
   await withFactory(async (factory) => {
     const o = await factory.onboard(repo, {
       config: opts.config,
       label: opts.label === 'none' ? null : opts.label,
       check: opts.check,
+      single: opts.singleBaseline === true,
       log: (m) => console.error(`  ${m}`),
     })
     printOnboarding(o)
@@ -60,6 +65,12 @@ function repoList() {
           : 'own .factory/factory.yaml'
       console.log(`${k.repo.padEnd(32)} ${source.padEnd(26)} label ${k.label ?? '—'}${check}`)
       console.log(`${''.padEnd(32)} security: ${k.on.length ? k.on.join(' · ') : 'off'}`)
+      const unstable = r ? factory.items.repos.unstable(k.repo) : []
+      if (unstable.length) console.log(`${''.padEnd(32)} unstable tests: ${unstable.length}`)
+      for (const t of unstable)
+        console.log(
+          `${''.padEnd(34)} ${t.suite} · ${t.test_id}  (${t.outcomes.join(' then ')}, seen ${t.seen_at.slice(0, 10)})`,
+        )
     }
     for (const repo of factory.pendingRepoSettings())
       console.log(`warn ${pendingRepoWarning(repo)}`)
@@ -92,7 +103,10 @@ function printBaselineCheck(check: NonNullable<Onboarding['check']>) {
   for (const c of check.suites) {
     const result =
       c.tests === null ? 'NO REPORT' : `${c.tests} tests, ${c.failing} failing at the base`
-    console.log(`  ${c.name.padEnd(16)} ${result}  (${c.seconds} s)`)
+    const times = c.rerun ? `${c.seconds} s, again ${c.rerun.seconds} s` : `${c.seconds} s`
+    console.log(`  ${c.name.padEnd(16)} ${result}  (${times})`)
+    for (const t of c.rerun?.unstable ?? [])
+      console.log(`    unstable: ${t.id}  (${t.outcomes.join(' then ')})`)
     if (c.log) console.log(c.log.replace(/^/gm, '    '))
   }
   for (const c of check.checks ?? [])

@@ -6,7 +6,13 @@ import { runCheck, runTests } from '../verify/tests.js'
 import { git } from '../workspace/git.js'
 import type { FactoryBase } from './base.js'
 import { detectProfile } from './detect.js'
-import { type Onboarding, onboardingOk, repoSandbox, type SuiteCheck } from './onboard.js'
+import {
+  type Onboarding,
+  onboardingOk,
+  repoSandbox,
+  type SuiteCheck,
+  unstableTests,
+} from './onboard.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
@@ -14,13 +20,22 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 /**
  * Onboarding: look at a repository, take its own sandbox profile or propose one from what is
  * in it, and check the profile by running it: dependencies installed (through the registry
- * proxy), every suite run once at the head of the default branch. The result is remembered,
- * so tasks of the repository can run before its `.factory/factory.yaml` is merged.
+ * proxy), every suite run twice at the head of the default branch. A test whose outcome differs
+ * between the two runs is remembered as unstable for the repository (`single: true` runs each
+ * suite once and finds none). The result is remembered, so tasks of the repository can run
+ * before its `.factory/factory.yaml` is merged.
  */
 export async function onboardRepo(
   base: FactoryBase,
   repo: string,
-  opts: { config: string; label?: string | null; check?: boolean; log?: (m: string) => void },
+  opts: {
+    config: string
+    label?: string | null
+    check?: boolean
+    /** run every suite once: no second baseline, no unstable tests found */
+    single?: boolean
+    log?: (m: string) => void
+  },
 ): Promise<Onboarding> {
   if (!REPO.test(repo)) throw new UserError('repo must be owner/name')
   await loadConfig(await base.paths.configPath(opts.config))
@@ -61,15 +76,28 @@ export async function onboardRepo(
       for (const suite of runs) {
         const name = suite?.name ?? 'main'
         log(`running suite ${name}`)
-        const started = Date.now()
+        let started = Date.now()
         const t = await runTests(sandbox, profile, ws, [], { deps: nm, suite })
-        suites.push({
+        const check: SuiteCheck = {
           name,
           tests: t.cases ? t.cases.length : null,
           failing: t.cases ? t.cases.filter((c) => !c.passed).length : 0,
           seconds: Math.round((Date.now() - started) / 1000),
-          ...(t.cases ? {} : { log: `${t.exec.stdout}\n${t.exec.stderr}`.trim().slice(-1200) }),
-        })
+          ...(t.cases ? {} : { log: tail(t.exec) }),
+        }
+        // a suite without a report has nothing to compare: it is fixed first
+        if (t.cases && !opts.single) {
+          log(`running suite ${name} again`)
+          started = Date.now()
+          const again = await runTests(sandbox, profile, ws, [], { deps: nm, suite })
+          check.rerun = {
+            tests: again.cases ? again.cases.length : null,
+            seconds: Math.round((Date.now() - started) / 1000),
+            unstable: again.cases ? unstableTests(t.cases, again.cases) : [],
+          }
+          if (!again.cases) check.log = `the second run wrote no report:\n${tail(again.exec)}`
+        }
+        suites.push(check)
       }
       const checks: { name: string; ok: boolean; seconds: number }[] = []
       for (const c of profile.checks) {
@@ -89,6 +117,9 @@ export async function onboardRepo(
       await workspaces.dispose(ws)
     }
   }
+  const unstable = (out.check?.suites ?? []).flatMap((c) =>
+    (c.rerun?.unstable ?? []).map((t) => ({ suite: c.name, test_id: t.id, outcomes: t.outcomes })),
+  )
   const ok = onboardingOk(out)
   base.items.repos.set({
     repo,
@@ -112,5 +143,10 @@ export async function onboardRepo(
         }
       : null,
   })
+  base.items.repos.markUnstable(repo, unstable)
   return out
 }
+
+/** the end of a run's output: what to fix */
+const tail = (exec: { stdout: string; stderr: string }) =>
+  `${exec.stdout}\n${exec.stderr}`.trim().slice(-1200)

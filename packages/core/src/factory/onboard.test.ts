@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { DEFAULT_IMAGE, LOCAL_IMAGE } from '../sandbox/image.js'
-import { repoSandbox, sandboxYaml } from './onboard.js'
+import { repoSandbox, sandboxYaml, unstableTests } from './onboard.js'
 
 const sandbox = {
   toolchains: [{ lockfile: 'pnpm-lock.yaml', setup: 'pnpm install', test: 'pnpm test' }],
@@ -42,4 +42,29 @@ it('runs a committed factory image of an earlier release in the image of this on
     expect(repoSandbox(JSON.stringify({ sandbox: { ...sandbox, image } }))?.image).toBe(
       DEFAULT_IMAGE,
     )
+})
+
+it('finds the tests whose outcome differs between two runs, one reported by one run only too', () => {
+  const run = (cases: Record<string, boolean>) =>
+    Object.entries(cases).map(([id, passed]) => ({ id, passed }))
+  expect(
+    unstableTests(
+      run({ steady: true, broken: false, flips: true, gone: true }),
+      run({ steady: true, broken: false, flips: false, new: false }),
+    ),
+  ).toEqual([
+    { id: 'flips', outcomes: ['pass', 'fail'] },
+    { id: 'gone', outcomes: ['pass', 'absent'] },
+    { id: 'new', outcomes: ['absent', 'fail'] },
+  ])
+  // a test reported twice in a run failed when one of them did
+  expect(
+    unstableTests(
+      [
+        { id: 't', passed: true },
+        { id: 't', passed: false },
+      ],
+      [{ id: 't', passed: false }],
+    ),
+  ).toEqual([])
 })

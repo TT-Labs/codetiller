@@ -2267,6 +2267,90 @@ it('onboarding proposes a profile from what is in the repository, runs it once a
   await expect(factory.onboard('o/r', { config: 'nope' })).rejects.toThrow()
 })
 
+it('onboarding runs every suite twice and records a test whose outcome differs as unstable', async () => {
+  const root = fixtureRoot()
+  // a fake sandbox: `main` has a test that fails every second run, `api` is stable
+  const runs: Record<string, number> = {}
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 1 }
+      // `test -f <marker>`: the dependency volume is empty, an install follows
+      if (req.cmd[0] === 'test') return { ...done, exitCode: 1 }
+      const suite = req.cmd.join(' ').match(/RUN (\w+)/)?.[1]
+      const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host
+      if (!suite || !out) return done
+      runs[suite] = (runs[suite] ?? 0) + 1
+      const flaky = suite === 'main' && runs[suite] % 2 === 0 ? 'failed' : 'passed'
+      const tests = suite === 'main' ? { adds: 'passed', flaky } : { serves: 'passed' }
+      writeFileSync(
+        join(out, 'report.json'),
+        JSON.stringify({
+          testResults: [
+            {
+              name: `/workspace/${suite}.test.ts`,
+              assertionResults: Object.entries(tests).map(([title, status]) => ({
+                ancestorTitles: [],
+                title,
+                status,
+              })),
+            },
+          ],
+        }),
+      )
+      return done
+    },
+  }
+  const items = new WorkItems(new Store(':memory:', join(root, 'artifacts')))
+  const factory = new Factory({
+    items,
+    sandbox,
+    workspaces: new GitWorkspaces(join(root, 'cache')),
+    root,
+    env: {},
+    preflight: PreflightLimitsSchema.parse({}),
+  })
+  pushFiles(root, {
+    '.factory/factory.yaml':
+      'sandbox:\n  image: img\n  toolchains:\n    - { lockfile: a.txt, setup: s, test: "RUN main {{out}}" }\n  parser: vitest-json\n  suites:\n    - { name: api, test: "RUN api {{out}}", parser: vitest-json }\n',
+  })
+  const log: string[] = []
+  const o = await factory.onboard('o/r', { config: 'c', log: (m) => log.push(m) })
+  expect(runs).toEqual({ main: 2, api: 2 })
+  expect(log).toEqual(
+    expect.arrayContaining(['running suite main again', 'running suite api again']),
+  )
+  expect(o.check?.suites).toMatchObject([
+    {
+      name: 'main',
+      tests: 2,
+      failing: 0,
+      rerun: { tests: 2, unstable: [{ id: 'main.test.ts > flaky', outcomes: ['pass', 'fail'] }] },
+    },
+    { name: 'api', tests: 1, rerun: { tests: 1, unstable: [] } },
+  ])
+  expect(onboardingOk(o)).toBe(true)
+  expect(items.repos.unstable('o/r')).toEqual([
+    {
+      repo: 'o/r',
+      suite: 'main',
+      test_id: 'main.test.ts > flaky',
+      outcomes: ['pass', 'fail'],
+      seen_at: expect.any(String),
+      clean_runs: 0,
+    },
+  ])
+
+  // `--single-baseline`: each suite once, nothing compared; what was found before stays
+  const single = await factory.onboard('o/r', { config: 'c', single: true })
+  expect(runs).toEqual({ main: 3, api: 3 })
+  expect(single.check?.suites.map((c) => c.rerun)).toEqual([undefined, undefined])
+  expect(items.repos.unstable('o/r')).toHaveLength(1)
+
+  // forgetting the repository forgets its unstable tests
+  items.repos.remove('o/r')
+  expect(items.repos.unstable('o/r')).toEqual([])
+})
+
 /** the fixture's forge with a CI whose state the test sets */
 function withCi(factory: Factory, head: string) {
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge

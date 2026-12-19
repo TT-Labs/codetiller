@@ -244,6 +244,21 @@ CREATE TABLE IF NOT EXISTS repos (
   added_at TEXT NOT NULL
 );
 
+-- Tests of an onboarded repository whose outcome differs between two runs at the same commit
+-- (`tiller repo add` runs every suite twice). `suite` = the suite's name (`main` = the
+-- toolchain's own test command); `outcomes` = JSON list of what the runs saw, in order (`pass`,
+-- `fail` or `absent`); `seen_at` = when it was last seen differ; `clean_runs` = runs since then in
+-- which it did not.
+CREATE TABLE IF NOT EXISTS repo_unstable_tests (
+  repo TEXT NOT NULL,
+  suite TEXT NOT NULL,
+  test_id TEXT NOT NULL,
+  outcomes TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  clean_runs INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (repo, suite, test_id)
+);
+
 -- The repository's own CI on a task's pull request, as seen at the last sync. `head` = the
 -- commit it speaks about; `failing` = JSON list of failed checks; `sent_head` = the commit whose
 -- failure was last handed to the agent (never twice for the same commit); `attempts` = how often.

@@ -23,6 +23,25 @@ const CheckedSchema = z.object({
   summary: z.string(),
 })
 
+/** what one run saw of a test: passed, failed (or errored), or not in its report at all */
+export type TestOutcome = 'pass' | 'fail' | 'absent'
+
+/** A test of a repository whose outcome differed between runs at the same commit. */
+export interface UnstableTest {
+  repo: string
+  /** the suite's name; `main` = the toolchain's own test command */
+  suite: string
+  test_id: string
+  /** what the runs saw, in order */
+  outcomes: TestOutcome[]
+  /** when it was last seen differ */
+  seen_at: string
+  /** runs since then in which it did not */
+  clean_runs: number
+}
+
+const OutcomesSchema = z.array(z.enum(['pass', 'fail', 'absent']))
+
 type RepoRow = Omit<RepoEntry, 'profile' | 'checked'> & {
   profile: string | null
   checked: string | null
@@ -71,7 +90,41 @@ export class Repos {
   }
 
   remove(repo: string) {
-    this.db.run('DELETE FROM repos WHERE repo = ?', repo)
+    this.db.raw.transaction(() => {
+      this.db.run('DELETE FROM repo_unstable_tests WHERE repo = ?', repo)
+      this.db.run('DELETE FROM repos WHERE repo = ?', repo)
+    })()
+  }
+
+  /** the tests of `repo` known to be unstable, by suite and id */
+  unstable(repo: string): UnstableTest[] {
+    return this.db
+      .all<Omit<UnstableTest, 'outcomes'> & { outcomes: string }>(
+        'SELECT * FROM repo_unstable_tests WHERE repo = ? ORDER BY suite, test_id',
+        repo,
+      )
+      .map((r) => ({
+        ...r,
+        outcomes:
+          fromJson(r.outcomes, OutcomesSchema, `outcomes of unstable test ${r.test_id}`) ?? [],
+      }))
+  }
+
+  /**
+   * Tests seen differ now: recorded with what the runs saw, their count of clean runs starts
+   * again. A test known before and not among them stays as it was.
+   */
+  markUnstable(repo: string, tests: { suite: string; test_id: string; outcomes: TestOutcome[] }[]) {
+    const at = this.db.now()
+    this.db.raw.transaction(() => {
+      for (const t of tests)
+        this.db.run(
+          `INSERT INTO repo_unstable_tests (repo, suite, test_id, outcomes, seen_at, clean_runs)
+           VALUES (@repo, @suite, @test_id, @outcomes, @at, 0)
+           ON CONFLICT(repo, suite, test_id) DO UPDATE SET outcomes = @outcomes, seen_at = @at, clean_runs = 0`,
+          { repo, suite: t.suite, test_id: t.test_id, outcomes: JSON.stringify(t.outcomes), at },
+        )
+    })()
   }
 }
 

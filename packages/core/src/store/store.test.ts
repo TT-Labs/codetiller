@@ -12,6 +12,7 @@ it('creates schema in memory', () => {
     'checks',
     'configs',
     'failure_labels',
+    'repo_unstable_tests',
     'repos',
     'reviews',
     'runs',
