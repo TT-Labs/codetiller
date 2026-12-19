@@ -1,5 +1,6 @@
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { AgentResult } from '../agents/agent.js'
 import { configHash } from '../config/config.js'
 import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
@@ -15,6 +16,7 @@ import {
   scanImports,
 } from './import-scan.js'
 import type { WorkItems } from './items.js'
+import { spentOver } from './launcher.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { attemptNote, issueText, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
@@ -483,6 +485,10 @@ export class Delivery {
       model: settings.model,
       resolved,
     })
+    if (result.retried) {
+      items.event(item.id, 'factory', 'review', result.retried)
+      log(result.retried)
+    }
     items.pulls.addReview({ item_id: item.id, head, ...result.stored })
     items.event(item.id, 'factory', 'review', result.text, result.stored.run_id)
     log(`second reader: ${result.stored.verdict}`)
@@ -562,54 +568,70 @@ export class Delivery {
       .replace('{{issue}}', () => issue)
       .replace('{{factory}}', () => factory)
       .replace('{{diff}}', () => diffForPrompt(diff))
-    const runId = runIdFor(`${item.id}-review`)
-    const dir = await items.store.runDir(runId)
-    await writeFile(join(dir, 'diff.patch'), diff)
-    const tree = await repo.exportTree(head)
-    const { agent, record } = await this.base.launcher.launch(item, {
-      id: runId,
-      dir,
-      kind: 'review',
-      seq: null,
-      head,
-      label: `${item.id} review`,
-      config: read,
-      limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model, config)),
-      configId: configHash(read, text, ''),
-      skills: [],
-      image: profile.image,
-      workspace: tree,
-      template: 'review.md',
-      prompt: text,
-      context: '',
-      resumed: null,
-      messages: [],
-      cleanup: () => rm(tree, { recursive: true, force: true }),
-    })
-    let report: ReviewReport | null = null
-    let verdict: ReviewVerdict
-    let word: string
-    try {
-      if (agent.exit !== 'ok') throw new Error(`agent ${agent.exit}`)
-      report = parseReview(agent.finalText)
-      verdict = reviewVerdict(report)
-      word = renderReview(report)
-    } catch (e) {
-      verdict = 'error'
-      word = `second reader failed: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`
+    const readOnce = async () => {
+      const runId = runIdFor(`${item.id}-review`)
+      const dir = await items.store.runDir(runId)
+      await writeFile(join(dir, 'diff.patch'), diff)
+      const tree = await repo.exportTree(head)
+      const { agent, record } = await this.base.launcher.launch(item, {
+        id: runId,
+        dir,
+        kind: 'review',
+        seq: null,
+        head,
+        label: `${item.id} review`,
+        config: read,
+        limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model, config)),
+        configId: configHash(read, text, ''),
+        skills: [],
+        image: profile.image,
+        workspace: tree,
+        template: 'review.md',
+        prompt: text,
+        context: '',
+        resumed: null,
+        messages: [],
+        cleanup: () => rm(tree, { recursive: true, force: true }),
+      })
+      await record({ signal: null, commit: null, verification: null })
+      return { runId, agent }
     }
-    await record({ signal: null, commit: null, verification: null })
+    let report: ReviewReport | null = null
+    let verdict: ReviewVerdict = 'error'
+    let word = ''
+    /** why the first report was read once more; null = it was not */
+    let retried: string | null = null
+    const agents: AgentResult[] = []
+    let runId = ''
+    // A report that does not parse (cut off, malformed JSON) is a fault of the model's output:
+    // the change is read once more before the reading counts as failed.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const run = await readOnce()
+      agents.push(run.agent)
+      runId = run.runId
+      if (run.agent.exit !== 'ok') {
+        verdict = 'error'
+        word = `second reader failed: agent ${run.agent.exit}`
+        break
+      }
+      try {
+        report = parseReview(run.agent.finalText)
+        verdict = reviewVerdict(report)
+        word = renderReview(report)
+        break
+      } catch (e) {
+        verdict = 'error'
+        const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
+        word = `second reader failed: ${why}`
+        if (attempt === 1)
+          retried = `second reader's report could not be read: ${why}; reading once more`
+      }
+    }
     return {
       text: word,
       report,
-      stored: {
-        run_id: runId,
-        verdict,
-        report,
-        cost_usd: agent.cost_usd,
-        turns: agent.turns ?? null,
-        duration_s: agent.duration_s,
-      },
+      retried,
+      stored: { run_id: runId, verdict, report, ...spentOver(agents) },
     }
   }
 

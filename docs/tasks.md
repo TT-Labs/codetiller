@@ -153,6 +153,8 @@ Before a task's first run, a read-only agent assesses it. It sees the repository
 
 The factory, not the agent, decides what happens next. It compares the estimate with its limits — by default **10 files and 3 concepts**, with a tolerance of 20 %, so twelve files against a limit of ten is not a reason to stop. A task that is too large, has blocking questions, or whose assessment failed stops at `WAITING_FOR_HUMAN` with the report on the task. Otherwise the run starts.
 
+The agent's report is a JSON block at the end of its answer. When that block is missing, cut off or not valid JSON, the factory runs the assessment once more with the same prompt. The timeline says so (`Preflight report could not be read: …`), and both runs count toward the task's cost. The assessment fails only when the second report cannot be read either. An agent that did not finish (a limit, a full disk) is not run again.
+
 A task is assessed once. When it stops, you have three choices:
 
 - **Queue it again**, with answers to the questions if there were any. It then runs regardless of the limits.

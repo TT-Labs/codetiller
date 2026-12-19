@@ -19,6 +19,7 @@ import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
 import { notImportedText, scanImports } from './import-scan.js'
 import type { Preflight, WorkItems } from './items.js'
+import { spentOver } from './launcher.js'
 import { checks, issueText } from './messages.js'
 import { type AgentSignal, parseSignal, type WorkItem, type WorkRun } from './model.js'
 import type { RunLimitSources } from './model-limits.js'
@@ -317,63 +318,83 @@ export class Runs {
       .replaceAll('{{max_files}}', String(tolerated(limits).files))
       .replaceAll('{{max_concepts}}', String(tolerated(limits).concepts))
       .replace('{{issue}}', () => issue)
-    const runId = runIdFor(`${item.id}-preflight`)
-    const dir = await items.store.runDir(runId)
     this.base.log(`${item.id}: preflight (${config.harness} ${config.model})`)
 
     const assess = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
     const assessFrom = readOnlyLimitsFrom(this.base.limitsFrom(config.model, config))
-    const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
-    const { agent, usage, record } = await this.base.launcher.launch(item, {
-      id: runId,
-      dir,
-      kind: 'preflight',
-      seq: null,
-      head: await repo.head(),
-      label: `${item.id} preflight`,
-      config: assess,
-      limitsFrom: assessFrom,
-      configId: configHash(assess, prompt, skills.length ? renderContext(undefined, skills) : ''),
-      skills,
-      image: profile.image,
-      workspace: ws,
-      template: 'preflight.md',
-      prompt,
-      context: overlay.rendered,
-      resumed: null,
-      messages: messages.map((m) => m.id),
-      cleanup: overlay.restore,
-    })
-    this.noteGateway(item.id, runId, usage)
-    const spent = {
-      run_id: runId,
-      cost_usd: agent.cost_usd,
-      turns: agent.turns ?? null,
-      duration_s: agent.duration_s,
+    const assessOnce = async () => {
+      const runId = runIdFor(`${item.id}-preflight`)
+      const dir = await items.store.runDir(runId)
+      const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
+      const { agent, usage, record } = await this.base.launcher.launch(item, {
+        id: runId,
+        dir,
+        kind: 'preflight',
+        seq: null,
+        head: await repo.head(),
+        label: `${item.id} preflight`,
+        config: assess,
+        limitsFrom: assessFrom,
+        configId: configHash(assess, prompt, skills.length ? renderContext(undefined, skills) : ''),
+        skills,
+        image: profile.image,
+        workspace: ws,
+        template: 'preflight.md',
+        prompt,
+        context: overlay.rendered,
+        resumed: null,
+        messages: messages.map((m) => m.id),
+        cleanup: overlay.restore,
+      })
+      this.noteGateway(item.id, runId, usage)
+      return {
+        runId,
+        agent,
+        record: () => record({ signal: null, commit: null, verification: null }),
+      }
     }
-    let verdict: Preflight['verdict']
-    let text: string
+    let verdict: Preflight['verdict'] = 'error'
+    let text = ''
     let report: Preflight['report'] = null
-    try {
-      // what the agent left on stderr is the cause (a full disk, a sandbox that did not start)
-      if (agent.exit !== 'ok')
-        throw new AgentFailed(
-          agentFailure(agent, assess.limits, { from: assessFrom, model: config.model }),
-        )
-      report = parsePreflight(agent.finalText)
-      verdict = gate(report, limits)
-      text = renderPreflight(report, verdict, limits)
-    } catch (e) {
-      verdict = 'error'
-      const why =
-        e instanceof AgentFailed
-          ? e.message
-          : (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
-      text = `Preflight failed: ${why}\n\nNext: enqueue again to run without it, or cancel.`
+    const agents: AgentResult[] = []
+    let runId = ''
+    // A report that does not parse (cut off, malformed JSON) is a fault of the model's output, not
+    // a finding about the task: the assessment runs once more before the gate closes on it.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const run = await assessOnce()
+      agents.push(run.agent)
+      runId = run.runId
+      const { agent } = run
+      try {
+        // what the agent left on stderr is the cause (a full disk, a sandbox that did not start)
+        if (agent.exit !== 'ok')
+          throw new AgentFailed(
+            agentFailure(agent, assess.limits, { from: assessFrom, model: config.model }),
+          )
+        report = parsePreflight(agent.finalText)
+        verdict = gate(report, limits)
+        text = renderPreflight(report, verdict, limits)
+      } catch (e) {
+        verdict = 'error'
+        const why =
+          e instanceof AgentFailed
+            ? e.message
+            : (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
+        if (!(e instanceof AgentFailed) && attempt === 1) {
+          const again = `Preflight report could not be read: ${why}\n\nAssessing once more.`
+          items.event(item.id, 'factory', 'preflight', again, runId)
+          this.base.log(`${item.id}: preflight report unreadable, assessing once more`)
+          await run.record()
+          continue
+        }
+        text = `Preflight failed: ${why}\n\nNext: enqueue again to run without it, or cancel.`
+      }
+      await run.record()
+      break
     }
-    items.setPreflight(item.id, { verdict, report, limits, ...spent })
+    // every attempt counts: the stored run is the one whose report decided
+    items.setPreflight(item.id, { verdict, report, limits, run_id: runId, ...spentOver(agents) })
     items.event(item.id, 'factory', 'preflight', text, runId)
-    await record({ signal: null, commit: null, verification: null })
     this.base.log(`${item.id}: preflight ${verdict}`)
     return verdict === 'pass'
   }
