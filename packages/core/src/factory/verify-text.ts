@@ -1,4 +1,4 @@
-import { unproven, type Verification } from './verdict.js'
+import { type Proof, unproven, type Verification } from './verdict.js'
 
 // headings of the lists under the verdict line (a human and the agent read them; what the
 // factory itself needs is in the entry's `verdict`)
@@ -12,14 +12,34 @@ const OUTPUT = 'Output of '
 /** the heading of the resolved-version check of a dependency task; the web's status view finds it */
 export const RESOLVED = 'Resolved version, checked against the alerts and the registry facts:'
 
+/** the proof line of a security task's verdict (#84); the web's status view may find it */
+export const PROOF = 'Proof:'
+
+/** the line that says whether the change proves the fix, by the kind of task */
+export function proofLine(proof: Proof, source: string): string | null {
+  if (proof === 'not_applicable') return null
+  const why =
+    source === 'dependabot'
+      ? proof === 'proven'
+        ? 'the resolved-version check passed'
+        : 'the resolved-version check did not pass'
+      : proof === 'proven'
+        ? 'an added test fails without this change and passes with it'
+        : 'no added test fails without this change and passes with it'
+  return `${PROOF} ${proof} (${why})`
+}
+
 const list = (items: string[], max = 10) => [
   ...items.slice(0, max).map((f) => `- ${f}`),
   ...(items.length > max ? [`- … ${items.length - max} more`] : []),
 ]
 
-export function verificationSummary(v: Verification): string {
+/** `source` = the task's source: what a {@link Verification.proof} line says depends on it */
+export function verificationSummary(v: Verification, source = ''): string {
   const base = v.baseChecks && v.baseChecks.status !== 'pass' ? v.baseChecks : null
+  const proof = v.proof ? proofLine(v.proof, source) : null
   const flags = [
+    ...(proof ? ['', proof] : []),
     ...(v.gone.length ? ['', GONE, ...list(v.gone)] : []),
     ...(v.sensitive.length ? ['', SENSITIVE, ...list(v.sensitive, 20)] : []),
     ...(unproven(v).length ? ['', UNPROVEN, ...list(unproven(v))] : []),

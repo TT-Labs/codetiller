@@ -3217,6 +3217,9 @@ it('resolved-version check: an allowed version other than the target passes with
   ].join('\n')
   expect(verdict?.text).toMatch(/^verification passed: 1 tests\n/)
   expect(verdict?.text).toContain(note)
+  // the check passed: the change proves the fix, on the timeline and in the stored verdict
+  expect(verdict?.text).toContain('Proof: proven (the resolved-version check passed)')
+  expect(verdict?.verdict?.proof).toBe('proven')
   expect(prs).toHaveLength(1)
   expect(prs[0]).toContain(note)
 })

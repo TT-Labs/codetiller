@@ -49,7 +49,7 @@ import {
   reviewVerdict,
   sendsBack,
 } from './review.js'
-import { bareVerdict, type Verdict, type Verification, verdictOf } from './verdict.js'
+import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
 import { RESOLVED, verificationSummary } from './verify-text.js'
 
@@ -130,8 +130,10 @@ export class Delivery {
       return { pushed: false, note: message, status: 'error' }
     }
     if (resolved) v = { ...v, resolved: resolved.lines }
+    // a security task: does the change prove its fix (the base run `verifyCommit` made, reused)
+    v = { ...v, proof: proof(v, resolved, item.source) }
     await writeFile(join(dir, 'verify.log'), v.log)
-    const note = verificationSummary(v)
+    const note = verificationSummary(v, item.source)
     items.verified(item.id, note, verdictOf(v), run.id)
     log(`verification ${v.status}`)
     const status = v.status

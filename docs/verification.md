@@ -131,6 +131,23 @@ Where it shows: under `Resolved version, checked against the alerts and the regi
 > [!NOTE]
 > **Why the factory's own resolution, not `osv-scanner`.** The ranges come from GitHub's alert, the same ones that raised the task, kept with it; the check compares versions against them in the same code for every ecosystem, as built for npm first. A scanner would bring its own advisory database, which needs the network (verification has none) or a copy that ages, and could disagree with the alert it is meant to close. For Python, PEP 440 parsing and order are the factory's own code (`pep440.ts`) rather than a library: the check needs only parsing and the order, which PEP 440 specifies exactly, not specifiers; GitHub's ranges are plain comparators.
 
+## The proof of a security fix
+
+A security task claims to fix something, and the verdict says whether the change proves it: **`proven`**, **`unproven`** or, for any other task, `not_applicable`. The evidence depends on where the task came from:
+
+- **From Dependabot alerts:** `proven` when the [resolved-version check](#the-resolved-version-check) passed. A check that failed, or was skipped, leaves the task `unproven`.
+- **From code scanning** (a vulnerability in the repository's own code): `proven` when at least one test the change added fails against the base code and passes with the change, that is `failsWithoutChange: yes` from the [extra run of the added tests](#does-an-added-test-fail-without-the-change). An added test that also passes without the change (`no`) or that could not run there (`could_not_run`) is no proof. No second run is made for this; it is the same run.
+
+The verification note on the task's timeline and in the pull request carries one line for it, and the stored verdict keeps it as `proof`:
+
+```text
+verification passed: 12 tests
+
+Proof: proven (an added test fails without this change and passes with it)
+```
+
+A task that is not a security task gets no such line. An `unproven` verdict does not fail verification: it tells the reviewer that the claim of the fix rests on the diff alone.
+
 ## What the agent is told
 
 When a human sends a task back after a failed verification, the agent is told what failed — the failing and removed tests, the failed checks — whatever the human wrote in the message. The human does not have to paste the verdict.
