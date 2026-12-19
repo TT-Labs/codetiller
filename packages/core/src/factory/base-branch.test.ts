@@ -276,3 +276,55 @@ it('an open pull request keeps the branch it targets when base changes; NULL sta
   await factory.syncPrs()
   expect(items.pulls.state(old.id)?.sync).toBe('behind')
 })
+
+it('base: next: a task that started from the default branch opens its pull request there', async () => {
+  const { items, factory, create, opened, push } = nextFactory()
+  // main moves on past where next forked: next lacks the task's base
+  push('main', 'main.txt', 'on main\n')
+  const item = await create({ ref: 'main' })
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  // a PR into next would carry main's commits that next lacks: it goes where the task started
+  expect(opened).toHaveLength(1)
+  expect(opened[0]).not.toHaveProperty('base')
+  expect(items.pulls.target(item.id)).toBeNull()
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    'the task started from the default branch, not from next: its pull request targets the default branch',
+  )
+})
+
+it('base: next: a task that started from another branch opens no pull request until updated', async () => {
+  const { items, factory, create, opened, g, mainAt, push } = nextFactory()
+  g('branch', 'other', mainAt)
+  push('other', 'other.txt', 'on other\n')
+  const item = await create({ ref: 'other' })
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(opened).toHaveLength(0)
+  expect(items.get(item.id)?.state).toBe('REVIEW')
+  const refused = `no pull request: the task started from other, not from next; a pull request into next would carry every commit of other that next lacks. Update the task to merge next in, then it opens against next.`
+  expect(items.events(item.id).map((e) => e.text)).toContain(refused)
+  // nothing was pushed
+  expect(g('branch', '--list', item.branch)).toBe('')
+
+  // the update merges next in: the task's base is on next now, and its PR targets next
+  const { result, done } = await factory.update(item.id)
+  expect(result).toBe('merged')
+  await done
+  expect(opened).toHaveLength(1)
+  expect(opened[0]).toMatchObject({ head: item.branch, base: 'next' })
+  expect(items.pulls.target(item.id)).toBe('next')
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+})
+
+it('base: next: a task created before base was set, from main, opens against main', async () => {
+  const { items, factory, create, opened, setRepos, push } = nextFactory({})
+  push('main', 'main.txt', 'on main\n')
+  const item = await create()
+  setRepos(repoSettings({ 'o/r': { base: 'next' } }))
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(opened[0]).not.toHaveProperty('base')
+  expect(items.pulls.target(item.id)).toBeNull()
+})

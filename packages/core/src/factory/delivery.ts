@@ -185,6 +185,13 @@ export class Delivery {
     // what the delivered change imports: the facts, the timeline and the pull request agree
     const importNote = await this.importsDelivered(item, run.id)
     if (!forge) return { pushed: false, note, status, reading }
+    // the first PR: the branch it targets must be the one the task started from
+    const opening = items.pulls.pr(item.id) ? undefined : await this.base.prTarget(item)
+    if (opening && 'refused' in opening) {
+      items.event(item.id, 'factory', 'pr', opening.refused, run.id)
+      log(opening.refused)
+      return { pushed: false, note: `${note}\n\n${opening.refused}`, status, reading }
+    }
     try {
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
       const existing = items.pulls.pr(item.id)
@@ -199,8 +206,9 @@ export class Delivery {
         if (seen === item.base_commit) items.pulls.setState(item.id, 'current')
         return { pushed: true, note, status, reading }
       }
-      // the repository's `base` as it is now: the PR keeps targeting it if `base` changes later
-      const target = this.base.branchOf(item)
+      // the repository's `base` as it is now (or the default branch, where the task started from
+      // there): the PR keeps targeting it if `base` changes later
+      const target = opening?.target
       const pr = await forge.openDraft({
         repo: item.repo,
         head: item.branch,

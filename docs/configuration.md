@@ -238,6 +238,8 @@ With `base` set, for that repository:
 
 A task records the branch its pull request targets when the pull request is opened. Changing `base` later applies to new pull requests only: an open one keeps the branch it targets, and the factory keeps comparing it with that branch. A pull request opened before `base` was set keeps targeting the default branch.
 
+A task that started from another branch is not opened against `base`. If it started from the default branch, its pull request targets the default branch. If it started from any other branch, no pull request opens until an update merges `base` in. See [The draft pull request](pull-requests.md#the-draft-pull-request). `Closes #N` in a pull request into `base` does not close the issue; see the same section.
+
 Onboarding and its baseline check (`tiller repo add`) stay at the default branch.
 
 `base` is checked when `tiller.yaml` is read: a value that is not a valid branch name (`a..b`, `next/`, `-x`, `HEAD`, a space) is an error that names the repository. `tiller doctor` checks that the branch exists on GitHub and fails with `FAIL base <owner/name>` when it does not. Without the branch, a new task of the repository cannot be created.

@@ -13,12 +13,20 @@ After a run passes [verification](verification.md), the factory pushes the task 
 
 The pull request targets the repository's **base branch**: [`factory.repos.<owner/name>.base`](configuration.md#base) in `tiller.yaml` when it is set, else the repository's default branch. The task remembers the branch its pull request targets; a later change of `base` does not move an open pull request.
 
+A task that started somewhere other than the base branch (it was created before `base` was set, or with `--ref <other>`) would bring every commit of that branch into a pull request against `base`. Before the first pull request opens, the factory checks that the task's base commit is on the base branch:
+
+- If it is not, and the task started from the default branch, the pull request targets the default branch. The timeline says so.
+- If it is not, and the task started from any other branch, no pull request opens and the task stays in `REVIEW`. The timeline says `no pull request: the task started from <branch>, not from <base>; …`. [Update the task](#when-the-base-branch-moves) to merge the base branch in; the pull request then opens against it.
+
 The pull request carries:
 
 - the agent's summary of what it did,
 - the verification verdict: how many tests ran, what failed or was removed, which changed files decide how the change is checked,
 - the findings of the [second reader](verification.md#second-reader), when it is enabled,
 - `Closes #N` when the task came from an issue.
+
+> [!NOTE]
+> GitHub only acts on `Closes #N` for pull requests into the repository's default branch. With [`base`](configuration.md#base) set, merging the pull request completes the task, but the issue stays open. It closes when the base branch is merged into the default branch, or when someone closes it by hand.
 
 Each run is one commit on the branch. Its subject is the one the agent proposes for its change, or the task's title when it proposes none, put into the [`commit` mask](configuration.md#factorygit); trailers tie it to the task, the run and the issue:
 
@@ -72,6 +80,7 @@ Only a comment from someone who **may push to the repository** queues a run: its
 Merging stays with you. The factory never merges.
 
 - A merged pull request sets its task to `COMPLETED`, whether it was merged into the default branch or into the repository's `base`.
+- A pull request merged into `base` does not close its issue: GitHub ignores `Closes #N` outside the default branch. The issue closes when `base` reaches the default branch.
 - A closed pull request sets its task to `CANCELLED`.
 
 ## When the base branch moves
