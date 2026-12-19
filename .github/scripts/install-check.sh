@@ -1,7 +1,9 @@
 #!/bin/sh
 # Install tiller on a docker host with nothing prepared, the way docs/install-docker.md says, then
-# check it with `tiller doctor` and the dashboard. No secrets: the model key and the GitHub token
-# are not configured, so their checks may fail or warn; every other check must be ok.
+# check it with `tiller doctor`, `tiller audit` and the dashboard. No secrets: the model key and the
+# GitHub token are not configured, so their checks may fail or warn; every other check must be ok.
+# The audit starts the model gateway, the registry proxy and the three kinds of sandbox; it gets a
+# placeholder key, so only the probe that needs a real one (model_api) may fail.
 #   TILLER_VERSION  release to install (0.1.1 or v0.1.1); empty = the latest
 #   TILLER_BUILD=1  this checkout's deploy/ with the images built here, instead of a release
 #   TILLER_PORT     port of the dashboard on the host (default 4317)
@@ -50,6 +52,20 @@ for check in docker git 'sandbox image' workspaces database; do
 done
 others=$(grep -E '^FAIL' "$out" | grep -Ev '^FAIL +model key ' || true)
 [ -z "$others" ] || { echo "failed checks other than the model key:" >&2; echo "$others" >&2; failed=1; }
+
+echo "== tiller audit"
+# exit 1 is expected: model_api reaches the model API with a placeholder key and gets no 200
+compose exec -T -e ANTHROPIC_API_KEY=sk-ant-placeholder tiller tiller audit >"$out" 2>&1 || true
+cat "$out"
+
+# probe lines: "  <status> <probe> <observed> <want>"
+probes=$(grep -E '^  (ok|open|FAIL) +[a-z_]+ ' "$out" || true)
+for container in agent 'deps install' verification; do
+  grep -q "^$container container\$" "$out" || { echo "no probes of the $container container" >&2; failed=1; }
+done
+echo "$probes" | grep -Eq '^  ok +api_no_token ' || { echo "not ok: api_no_token" >&2; failed=1; }
+others=$(echo "$probes" | grep -E '^  FAIL ' | grep -Ev '^  FAIL +model_api ' || true)
+[ -z "$others" ] || { echo "failed probes other than model_api (needs a real key):" >&2; echo "$others" >&2; failed=1; }
 
 echo "== dashboard"
 if curl -fsS "http://127.0.0.1:$port/" | grep -q 'assets/'; then
