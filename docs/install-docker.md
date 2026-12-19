@@ -47,6 +47,8 @@ What the script does, in order:
 4. Removes the images of releases older than the previous one ([Upgrade](#upgrade)).
 5. Runs `tiller setup` inside the container: pulls the sandbox image `ghcr.io/tt-labs/codetiller-base` of the same release (a few gigabytes) and runs `tiller doctor`.
 
+On a clean Docker (Colima, 4 CPUs, 8 GB) the script ran for about 11 minutes, nearly all of it pulling the sandbox image; the dashboard answered after the first minute. Adding the credentials and a repository, and taking a small task to a draft pull request, add a few minutes more ([Quickstart](quickstart.md) has the times per step).
+
 It does everything through the Docker daemon and installs nothing else on the machine. Running it again is safe: that is also how you [upgrade](#upgrade).
 
 ## Add the credentials
