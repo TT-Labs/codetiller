@@ -257,3 +257,17 @@ it('a task without a resolved-version check shows none', () => {
   show(detail({ verification: verified('pass', 'verification passed: 3 tests') }))
   expect(screen.queryByText('Resolved version')).toBeNull()
 })
+
+it('a pull request behind or in conflict names the branch it targets', () => {
+  const pr = { number: 7, url: 'https://github.com/o/r/pull/7' }
+  const open = { id: 'T-1', title: 'Fix upload', state: 'PR_OPEN', repo: 'o/r' }
+  show(detail({ item: open, pr, prState: { sync: 'behind' }, prTarget: 'next' }))
+  expect(screen.getByText('behind the base branch next')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Update' }).getAttribute('title')).toMatch(
+    /^Merge the base branch next into the task\./,
+  )
+  cleanup()
+  show(detail({ item: open, pr, prState: { sync: 'conflict' }, prTarget: null }))
+  expect(screen.getByText('conflicts with the default branch')).toBeTruthy()
+  expect(screen.getByText(/The pull request conflicts with the default branch\./)).toBeTruthy()
+})
