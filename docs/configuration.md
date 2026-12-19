@@ -238,7 +238,7 @@ With `base` set, for that repository:
 
 A task records the branch its pull request targets when the pull request is opened. Changing `base` later applies to new pull requests only: an open one keeps the branch it targets, and the factory keeps comparing it with that branch. A pull request opened before `base` was set keeps targeting the default branch.
 
-A task that started from another branch is not opened against `base`. If it started from the default branch, its pull request targets the default branch. If it started from any other branch, no pull request opens until an update merges `base` in. See [The draft pull request](pull-requests.md#the-draft-pull-request). `Closes #N` in a pull request into `base` does not close the issue; see the same section.
+A task that started from another branch is not opened against `base`. If it started from the default branch, its pull request targets the default branch. If it started from any other branch, its run does not start and no pull request opens; recreate it with `--ref <base>`. See [The draft pull request](pull-requests.md#the-draft-pull-request). `Closes #N` in a pull request into `base` does not close the issue; see the same section.
 
 Onboarding and its baseline check (`tiller repo add`) stay at the default branch.
 

@@ -98,7 +98,7 @@ Options of `tiller task create`:
 | `--body <text>` | | The description. |
 | `--body-file <file>` | | Read the description from a file. |
 | `--config <name>` | `default` | The agent config. |
-| `--ref <ref>` | the default branch | The branch to start from. |
+| `--ref <ref>` | the base branch ([`base`](configuration.md#base), else the default branch) | The branch to start from. A task that starts from another branch gets no pull request against `base`; see [The draft pull request](pull-requests.md#the-draft-pull-request). |
 | `--model <id>` | | Run on this model instead of the default. One of `factory.models` for the harness of `--config`. |
 | `--enqueue` | | Queue the first run right away. |
 | `--dataset <name>` | | Use the sandbox profile `datasets/<name>/profile.yaml` of the working directory instead of the repository's own. |
@@ -126,7 +126,7 @@ Options of `tiller task enqueue`:
 | Command | What it does |
 | --- | --- |
 | `tiller task sync` | Reads pull request feedback now: queues tasks with a new `/tiller` comment, closes merged and closed ones. |
-| `tiller task update <id>` | Brings the default branch into the task. A clean merge is verified and pushed; conflicts are queued for the agent. |
+| `tiller task update <id>` | Brings the base branch (the one the pull request targets) into the task. A clean merge is verified and pushed; conflicts are queued for the agent. Before a pull request exists it merges the branch the task started from, and refuses for a task that started on neither the base nor the default branch. |
 | `tiller task verify <id>` | Verifies the task branch again without an agent run, and pushes when it passes. |
 | `tiller task ci <id>` | What the repository's CI says about the task's pull request. `--fix` sends the failing checks and the end of their logs to the agent. |
 | `tiller task review <id>` | Runs the second reader on its own. Nothing is recorded on the task. When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |

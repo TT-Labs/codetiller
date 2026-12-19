@@ -12,7 +12,7 @@ import { NAMING_DEFAULTS, type NamingSettings, resolveNaming } from './naming.js
 import { Paths } from './paths.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { Profiles } from './profiles.js'
-import { FACTORY_IDENTITY, type GitIdentity } from './repo.js'
+import { FACTORY_IDENTITY, type GitIdentity, type TaskRepo } from './repo.js'
 import {
   SECURITY_OFF,
   type SECURITY_SOURCES,
@@ -39,9 +39,41 @@ export class DailyBudgetSpentError extends UserError {
   override name = 'DailyBudgetSpentError'
 }
 
+/**
+ * A task whose base commit is on neither the branch its pull request would target nor the
+ * default branch: its run does not start (`FactoryBase.startedOn`).
+ */
+export class StartedElsewhereError extends UserError {
+  override name = 'StartedElsewhereError'
+}
+
 /** The remote-tracking ref of `branch` in a repo cache; undefined = the default branch. */
 export const originRef = (branch: string | undefined) =>
   branch ? `origin/${branch}` : 'origin/HEAD'
+
+/**
+ * `git merge-base --is-ancestor a b` through `run`: exit 1 is "no"; any other failure (a missing
+ * object, say) is an error, not an answer.
+ */
+async function isAncestor(
+  run: (args: string[]) => Promise<string>,
+  a: string,
+  b: string,
+): Promise<boolean> {
+  return run(['merge-base', '--is-ancestor', a, b]).then(
+    () => true,
+    (e: { code?: unknown }) => {
+      if (e.code === 1) return false
+      throw e
+    },
+  )
+}
+
+/** A task that started from `from` cannot have its pull request against `target`: what to do. */
+const startedElsewhere = (from: string, target: string) =>
+  `the task started from ${from}, not from ${target}; a pull request into ${target} would carry ` +
+  `every commit of ${from} that ${target} lacks. Recreate the task from ${target} with ` +
+  `\`--ref ${target}\`, or open the pull request by hand.`
 
 /** `branch` in words, for the timeline, the agent and the pull request. */
 export const branchWords = (branch: string | undefined) =>
@@ -116,62 +148,110 @@ export class FactoryBase {
   }
 
   /**
-   * The branch a task's first pull request is opened against, checked against where the task
-   * started. `branchOf` alone is not enough: a task that ran before `base` was set (or was
-   * created with `--ref <other>`) has a base commit from another branch, and a PR from it into
-   * `base` would carry every commit of that branch. Its PR goes to the default branch when it
-   * started there; otherwise there is no PR, and `refused` says why (for the timeline).
-   * `target` undefined = the default branch. Reads the repo cache as last fetched.
+   * Where a task that has no pull request yet stands against the branch it would target
+   * (`branchOf`), judged by where it started (its base commit, in the repo cache as last
+   * fetched). A task that started elsewhere (created before `base` was set, or with
+   * `--ref <other>`) would bring every commit of that branch into a pull request against `base`.
+   * On the target: `branch` is the target. On the default branch only: `branch` undefined (its
+   * pull request goes there). Neither: `refused`, in words for the timeline. A git error is
+   * logged and the answer is `branchOf`'s.
    */
-  async prTarget(item: WorkItem): Promise<{ target: string | undefined } | { refused: string }> {
+  async startedOn(item: WorkItem): Promise<{ branch: string | undefined } | { refused: string }> {
     const target = this.branchOf(item)
-    if (!target) return { target }
+    if (!target) return { branch: undefined }
     const cache = this.deps.workspaces.repoCache(item.repo)
-    const on = (ref: string) =>
-      git(cache, 'merge-base', '--is-ancestor', item.base_commit, ref).then(
-        () => true,
-        () => false,
-      )
-    // a target the cache does not know: the forge says what is wrong with it when the PR opens
-    const known = await this.branchHead(item.repo, target).then(
-      () => true,
-      () => false,
-    )
-    if (!known || (await on(originRef(target)))) return { target }
-    if (await on(originRef(undefined))) {
-      this.items.event(
-        item.id,
-        'factory',
-        'pr',
-        `the task started from the default branch, not from ${target}: its pull request targets the default branch`,
-      )
-      return { target: undefined }
-    }
-    const from = await this.startedFrom(cache, item.base_commit)
-    return {
-      refused:
-        `no pull request: the task started from ${from}, not from ${target}; ` +
-        `a pull request into ${target} would carry every commit of ${from} that ${target} lacks. ` +
-        `Update the task to merge ${target} in, then it opens against ${target}.`,
+    const run = (args: string[]) => git(cache, ...args)
+    try {
+      // a target the cache does not know: the forge says what is wrong with it
+      if (!(await this.branchHead(item.repo, target).then(Boolean, () => false)))
+        return { branch: target }
+      if (await isAncestor(run, item.base_commit, originRef(target))) return { branch: target }
+      if (await isAncestor(run, item.base_commit, originRef(undefined)))
+        return { branch: undefined }
+      return { refused: startedElsewhere(await this.startedFrom(item), target) }
+    } catch (e) {
+      this.log(`${item.id}: where the task started: ${(e as Error).message.trim().slice(0, 300)}`)
+      return { branch: target }
     }
   }
 
-  /** The remote branches `commit` is on, in words; its short hash when it is on none of them. */
-  private async startedFrom(cache: string, commit: string): Promise<string> {
+  /**
+   * The branch a task's first pull request is opened against, judged by what the task branch
+   * (`head` of `repo`) would bring into it: every commit of `<target>..head` must be one of the
+   * task's own (its `Tiller-Task` trailer) or a merge of the target. Not so for `branchOf`'s
+   * target, but so for the default branch: `target` undefined, and the timeline says why.
+   * Neither: `refused`. A git error is logged and the answer is `branchOf`'s.
+   */
+  async prTarget(
+    item: WorkItem,
+    repo: TaskRepo,
+    head: string,
+  ): Promise<{ target: string | undefined } | { refused: string }> {
+    const target = this.branchOf(item)
+    if (!target) return { target }
+    try {
+      if (await this.bringsOnlyOwn(item, repo, head, target)) return { target }
+      if (await this.bringsOnlyOwn(item, repo, head, undefined)) {
+        this.items.event(
+          item.id,
+          'factory',
+          'pr',
+          `the task started from the default branch, not from ${target}: its pull request targets the default branch`,
+        )
+        return { target: undefined }
+      }
+      return { refused: startedElsewhere(await this.startedFrom(item), target) }
+    } catch (e) {
+      this.log(
+        `${item.id}: what the pull request brings: ${(e as Error).message.trim().slice(0, 300)}`,
+      )
+      return { target }
+    }
+  }
+
+  /** Every commit of `<branch>..head` is the task's own or a merge of `branch`. */
+  private async bringsOnlyOwn(
+    item: WorkItem,
+    repo: TaskRepo,
+    head: string,
+    branch: string | undefined,
+  ): Promise<boolean> {
+    const at = await this.branchHead(item.repo, branch)
+    await repo.fetch(this.deps.workspaces.repoCache(item.repo), at)
+    const run = (args: string[]) => repo.git(args)
+    const log = await repo.git([
+      'log',
+      '--format=%H %P%x09%(trailers:key=Tiller-Task,valueonly,separator=%x2C)',
+      `${at}..${head}`,
+    ])
+    for (const line of log.split('\n').filter(Boolean)) {
+      const [shas = '', tasks = ''] = line.split('\t')
+      if (tasks.split(',').some((t) => t.trim() === item.id)) continue
+      const [, , ...merged] = shas.trim().split(' ')
+      let ofBranch = false
+      for (const p of merged) if (await isAncestor(run, p, at)) ofBranch = true
+      if (!ofBranch) return false
+    }
+    return true
+  }
+
+  /** The remote branches a task's base commit is on, in words; its short hash when on none. */
+  private async startedFrom(item: WorkItem): Promise<string> {
+    const cache = this.deps.workspaces.repoCache(item.repo)
     const out = await git(
       cache,
       'branch',
       '-r',
       '--contains',
-      commit,
+      item.base_commit,
       '--format=%(refname:short)',
     ).catch(() => '')
     const names = out
       .split('\n')
       .map((b) => b.trim())
-      .filter((b) => b.startsWith('origin/') && b !== 'origin/HEAD' && b !== 'origin')
+      .filter((b) => b.startsWith('origin/') && b !== 'origin/HEAD')
       .map((b) => b.slice('origin/'.length))
-    return names.length ? names.join(', ') : commit.slice(0, 8)
+    return names.length ? names.join(', ') : item.base_commit.slice(0, 8)
   }
 
   /** The commit `branch` (undefined = the default branch) is at in the repo cache, as last fetched. */

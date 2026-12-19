@@ -13,10 +13,12 @@ After a run passes [verification](verification.md), the factory pushes the task 
 
 The pull request targets the repository's **base branch**: [`factory.repos.<owner/name>.base`](configuration.md#base) in `tiller.yaml` when it is set, else the repository's default branch. The task remembers the branch its pull request targets; a later change of `base` does not move an open pull request.
 
-A task that started somewhere other than the base branch (it was created before `base` was set, or with `--ref <other>`) would bring every commit of that branch into a pull request against `base`. Before the first pull request opens, the factory checks that the task's base commit is on the base branch:
+A task that started somewhere other than the base branch (it was created before `base` was set, or with `--ref <other>`) would bring every commit of that branch into a pull request against `base`. The factory checks where a task stands twice:
 
-- If it is not, and the task started from the default branch, the pull request targets the default branch. The timeline says so.
-- If it is not, and the task started from any other branch, no pull request opens and the task stays in `REVIEW`. The timeline says `no pull request: the task started from <branch>, not from <base>; …`. [Update the task](#when-the-base-branch-moves) to merge the base branch in; the pull request then opens against it.
+- **Before the first run** (and its preflight), it checks that the task's base commit is on the base branch. If the commit is only on the default branch, the task runs, and its pull request will target the default branch. If the commit is on neither, the run does not start and costs nothing. The task is `FAILED` and the timeline says `not started: the task started from <branch>, not from <base>; …`.
+- **Before the first pull request opens**, it checks what the task branch would bring. Every commit the base branch lacks must be one of the task's own (its `Tiller-Task` trailer) or a merge of the base branch. If that does not hold for the base branch but does for the default branch, the pull request targets the default branch, and the timeline says so. If it holds for neither, nothing is pushed. The task stays in `REVIEW` with `no pull request: the task started from <branch>, not from <base>; …`.
+
+An update does not fix such a task: merging the base branch in still leaves the other branch's commits on the task branch. Before a pull request exists, `tiller task update` merges the branch the task started from, and refuses for a task that started on neither branch. Recreate the task from the base branch with `--ref <base>`, or open the pull request by hand.
 
 The pull request carries:
 

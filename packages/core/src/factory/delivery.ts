@@ -84,6 +84,8 @@ export class Delivery {
     status: Verdict['status'] | 'none'
     reading?: string
     requeued?: boolean
+    /** no pull request can be opened, and what to do instead: the task started from another branch */
+    refused?: string
   }> {
     const { items, sandbox, forge } = this.deps
     const run = { id: of.run?.id }
@@ -186,11 +188,11 @@ export class Delivery {
     const importNote = await this.importsDelivered(item, run.id)
     if (!forge) return { pushed: false, note, status, reading }
     // the first PR: the branch it targets must be the one the task started from
-    const opening = items.pulls.pr(item.id) ? undefined : await this.base.prTarget(item)
+    const opening = items.pulls.pr(item.id) ? undefined : await this.base.prTarget(item, repo, head)
     if (opening && 'refused' in opening) {
-      items.event(item.id, 'factory', 'pr', opening.refused, run.id)
-      log(opening.refused)
-      return { pushed: false, note: `${note}\n\n${opening.refused}`, status, reading }
+      items.event(item.id, 'factory', 'pr', `no pull request: ${opening.refused}`, run.id)
+      log(`no pull request: ${opening.refused}`)
+      return { pushed: false, note, status, reading, refused: opening.refused }
     }
     try {
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
