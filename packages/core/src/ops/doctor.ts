@@ -89,6 +89,66 @@ export interface DoctorInput {
   dockerDisk?: DockerDaemonDisk
   /** how long `docker system df` may take (it sizes every volume); default 20 s */
   systemDfTimeoutMs?: number
+  /**
+   * tiller.yaml `factory.local_models`, with `probe`: the body of `GET <url>/models` as asked
+   * from the network the model gateway reaches it from (rejects when it does not answer);
+   * no probe = it cannot be asked from here (Kubernetes); absent = off
+   */
+  localModels?: { url: string; models: string[]; probe?: () => Promise<string> }
+}
+
+/**
+ * The local model server answers where the gateway asks it, and serves the models tiller.yaml
+ * lists as local. `GET <url>/models` of an OpenAI-compatible server: `{ data: [{ id }] }`.
+ */
+export async function localModelsCheck(
+  l: NonNullable<DoctorInput['localModels']>,
+): Promise<DoctorCheck> {
+  const name = 'local models'
+  if (!l.probe)
+    return {
+      name,
+      status: 'warn',
+      detail: `factory.local_models is set (${l.url}); the local route is served by the docker gateway only`,
+      fix: 'run local models on a docker host; on Kubernetes the gateway has no local route yet',
+    }
+  let body: string
+  try {
+    body = await l.probe()
+  } catch (e) {
+    return {
+      name,
+      status: 'FAIL',
+      detail: `${l.url}/models does not answer from the gateway's network: ${message(e)}`,
+      fix: 'start the model server on an address the gateway reaches and no agent does, then run tiller audit (configuration.md#keep-the-server-out-of-the-agents-reach); or correct factory.local_models.url in tiller.yaml',
+    }
+  }
+  let ids: string[] | undefined
+  try {
+    const data = (JSON.parse(body) as { data?: unknown }).data
+    if (Array.isArray(data)) ids = data.map((m) => String((m as { id?: unknown } | null)?.id ?? ''))
+  } catch {}
+  if (!ids)
+    return {
+      name,
+      status: 'FAIL',
+      detail: `${l.url}/models answers, and not with an OpenAI-compatible model list`,
+      fix: 'factory.local_models.url is the base of the OpenAI-compatible API, e.g. http://host.docker.internal:11434/v1 for Ollama',
+    }
+  const served = `${l.url} serves ${ids.length} model${ids.length === 1 ? '' : 's'}`
+  const missing = l.models.filter((m) => !ids.includes(m))
+  if (missing.length)
+    return {
+      name,
+      status: 'warn',
+      detail: `${served}, not ${missing.join(', ')}: a run on ${missing.length === 1 ? 'it' : 'them'} fails`,
+      fix: `load ${missing.length === 1 ? 'it' : 'them'} on the server (ollama pull ${missing[0]}), or remove ${missing.length === 1 ? 'it' : 'them'} from factory.local_models.models`,
+    }
+  return {
+    name,
+    status: 'ok',
+    detail: `${served}${l.models.length ? `; ${l.models.join(', ')} among them` : ''}`,
+  }
 }
 
 /**
@@ -684,6 +744,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
           fix: `put it into ${join(input.home, '.env')}`,
         },
   )
+  if (input.localModels) add(await localModelsCheck(input.localModels))
   const forge = input.forge
   // the app as GitHub knows it: its slug names the pages to install and configure it on
   let about: AppAbout | undefined

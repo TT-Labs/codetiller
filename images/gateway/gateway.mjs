@@ -1,6 +1,7 @@
 // Model gateway: the only thing an agent container can reach. It forwards the
 // model API calls an agent needs to one fixed upstream and adds the API key itself, so the agent
-// holds no credential and has no other way out. It also holds what the agent must not be able to
+// holds no credential and has no other way out. Optionally a second upstream, a local model
+// server with an OpenAI-compatible API (Ollama, llama.cpp), is served under /local/v1, keyless. It also holds what the agent must not be able to
 // change: which models a run may call and how much it may spend. Runs in its own container; no
 // dependencies.
 import crypto from 'node:crypto'
@@ -16,6 +17,26 @@ const ALLOWED = [
   ['GET', /^\/v1\/models(\/[\w.-]+)?(\?.*)?$/],
 ]
 const BILLED = /^\/v1\/messages(\?.*)?$/
+
+// The local route: the two calls of an OpenAI-compatible chat API an agent needs, each mapped to
+// the path under the local server's base URL. Everything else under /local/ is refused.
+const LOCAL_ALLOWED = [
+  ['POST', '/local/v1/chat/completions', '/chat/completions'],
+  ['GET', '/local/v1/models', '/models'],
+]
+const LOCAL_BILLED = '/local/v1/chat/completions'
+// the only agent headers a local server gets: nothing that names a client, a route or a session
+// to a server behind a proxy that trusts such headers (cookie, forwarded, x-forwarded-*)
+const LOCAL_HEADERS = ['content-type', 'accept', 'user-agent']
+export const LOCAL_NOT_CONFIGURED = 'local models are not configured (factory.local_models.url)'
+// a local model costs nothing: its runs count tokens, not money
+const FREE = {
+  input: 0,
+  output: 0,
+  cache_read: 0,
+  cache_write_5m: 0,
+  cache_write_1h: 0,
+}
 
 // Tools the model API runs on its own servers can reach the internet for the agent (web search,
 // web fetch, remote MCP servers): a way out that no network rule on the container closes. Only
@@ -36,6 +57,7 @@ const DROPPED = new Set([
   'content-length',
   'transfer-encoding',
   'accept-encoding',
+  'upgrade',
 ])
 
 // a Claude subscription token (`claude setup-token`) is OAuth: a bearer and its beta flag
@@ -50,6 +72,39 @@ export function credential(key, beta) {
     .filter(Boolean)
   if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA)
   return { authorization: `Bearer ${key}`, 'anthropic-beta': betas.join(',') }
+}
+
+/**
+ * why a /local/v1/chat/completions body may not pass, or null. Function tools are run by the
+ * client; any other type is a tool a server might run itself, and is refused.
+ */
+function localForbidden(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
+  if (body.tools !== undefined && !Array.isArray(body.tools)) return 'tools is not a list'
+  for (const tool of body.tools ?? []) {
+    const type = tool?.type
+    if (type === 'function') continue
+    return typeof type === 'string'
+      ? `server-side tool ${JSON.stringify(type)} (function tools only)`
+      : 'tool without a type (function tools only)'
+  }
+  return null
+}
+
+/**
+ * The body a local server gets: `web_search_options` dropped (a search the server might run for
+ * the agent), and a stream asked to end with its `usage` (what the run is counted from).
+ */
+function localBody(parsed) {
+  const { web_search_options: _, ...body } = parsed
+  if (body.stream === true) {
+    const own = body.stream_options
+    body.stream_options = {
+      ...(own && typeof own === 'object' && !Array.isArray(own) ? own : {}),
+      include_usage: true,
+    }
+  }
+  return Buffer.from(JSON.stringify(body))
 }
 
 /** why a /v1/messages body may not pass, or null */
@@ -117,13 +172,24 @@ function worstCase(bytes, maxTokens, price) {
 }
 
 /**
+ * What a local (OpenAI-compatible) server's `usage` says, in the fields the gateway counts:
+ * `prompt_tokens` are input, `completion_tokens` output.
+ */
+function openaiUsage(u) {
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return undefined
+  return { input_tokens: num(u.prompt_tokens), output_tokens: num(u.completion_tokens) }
+}
+
+/**
  * Follows an answer on its way to the agent and keeps the last `usage` it carried: the fields
  * of `message_start` and `message_delta` of a stream, or the `usage` of a plain JSON answer.
+ * `openai`: an OpenAI-compatible answer, whose stream carries `usage` in a chunk of its own.
  */
-function usageTap(contentType) {
+function usageTap(contentType, openai = false) {
   const usage = {}
   let seen = false
-  const merge = (u) => {
+  const merge = (raw) => {
+    const u = openai ? openaiUsage(raw) : raw
     if (u && typeof u === 'object') {
       Object.assign(usage, u)
       seen = true
@@ -141,7 +207,8 @@ function usageTap(contentType) {
         if (!line.startsWith('data:') || !line.includes('"usage"')) continue
         try {
           const ev = JSON.parse(line.slice(5))
-          if (ev.type === 'message_start') merge(ev.message?.usage)
+          if (openai) merge(ev?.usage)
+          else if (ev.type === 'message_start') merge(ev.message?.usage)
           else if (ev.type === 'message_delta') merge(ev.usage)
         } catch {
           // not an event of ours
@@ -202,8 +269,11 @@ const ERROR_TYPE = {
   429: 'rate_limit_error',
 }
 
-/** What the factory may set for a run; throws on anything else. */
-function runFrom(body, now) {
+/**
+ * What the factory may set for a run; throws on anything else. A `local` run is on a model of the
+ * local server: it needs no price, and only where that server is configured.
+ */
+function runFrom(body, now, localServed = false) {
   const fail = (why) => {
     throw new Error(why)
   }
@@ -213,8 +283,10 @@ function runFrom(body, now) {
   const models = body.models
   if (!Array.isArray(models) || !models.length || models.some((m) => typeof m !== 'string'))
     fail('models must be a list of model ids')
+  const local = body.local === true
+  if (local && !localServed) fail(LOCAL_NOT_CONFIGURED)
   const prices = {}
-  for (const model of models) {
+  for (const model of local ? [] : models) {
     const price = body.prices?.[model]
     const complete = (p) => p && PRICE_FIELDS.every((f) => num(p[f]) > 0)
     if (!complete(price) || (price.long && !(complete(price.long) && num(price.long.over) > 0)))
@@ -227,6 +299,7 @@ function runFrom(body, now) {
     budget_usd: body.budget_usd,
     models,
     prices,
+    local,
     max_parallel:
       Number.isInteger(body.max_parallel) && body.max_parallel > 0 ? body.max_parallel : 8,
     // a run nobody closed (factory died) stops being served
@@ -245,6 +318,7 @@ function runFrom(body, now) {
 
 const report = (run) => ({
   label: run.label,
+  ...(run.local ? { local: true } : {}),
   budget_usd: run.budget_usd,
   spent_usd: Math.round(run.spent_usd * 1e6) / 1e6,
   requests: run.requests,
@@ -255,13 +329,25 @@ const report = (run) => ({
   models: run.by_model,
 })
 
+/** The base URL of a local model server: http(s), no credentials, no query; throws otherwise. */
+export function localUpstream(raw) {
+  const url = new URL(raw)
+  if (url.protocol !== 'http:' && url.protocol !== 'https:')
+    throw new Error(`local upstream must be http or https, not ${url.protocol}`)
+  if (url.username || url.password) throw new Error('local upstream must carry no credentials')
+  if (url.search || url.hash) throw new Error('local upstream must be a base URL only')
+  return url
+}
+
 /**
  * The gateway as an http server (not listening yet). `upstream` is where calls go, `key` what
- * they carry. `admin` says which requests may open and close runs.
+ * they carry. `local`: base URL of an OpenAI-compatible model server served at /local/v1 without
+ * a key; absent = that route answers 503. `admin` says which requests may open and close runs.
  */
-export function createGateway({ upstream, key, log = console.log, admin = fromLoopback }) {
+export function createGateway({ upstream, key, local, log = console.log, admin = fromLoopback }) {
   const target = new URL(upstream)
-  const transport = target.protocol === 'http:' ? http : https
+  const localTarget = local ? localUpstream(local) : undefined
+  const localBase = localTarget?.pathname.replace(/\/+$/, '') ?? ''
   let forwarded = 0
   let refused = 0
   /** token → run: the agent's "API key" is the name of its run, nothing more */
@@ -308,9 +394,12 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
         const run = runFrom(
           JSON.parse((await readBody(req, 1024 * 1024)).toString('utf8')),
           Date.now(),
+          Boolean(localTarget),
         )
         runs.set(run.token, run)
-        log(`run opened [${run.label}]: $${run.budget_usd} on ${run.models.join(', ')}`)
+        log(
+          `run opened [${run.label}]: $${run.budget_usd} on ${run.models.join(', ')}${run.local ? ' (local)' : ''}`,
+        )
         return json(200, { ok: true })
       } catch (e) {
         return json(400, { error: e.message })
@@ -335,7 +424,14 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
     if (req.method === 'GET' && url === '/healthz') {
       res.writeHead(200, { 'content-type': 'application/json' })
       return res.end(
-        JSON.stringify({ ok: true, upstream: target.host, forwarded, refused, runs: runs.size }),
+        JSON.stringify({
+          ok: true,
+          upstream: target.host,
+          local: localTarget?.host ?? null,
+          forwarded,
+          refused,
+          runs: runs.size,
+        }),
       )
     }
     if (url.startsWith('/admin/')) {
@@ -343,17 +439,44 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
       req.resume()
       return refuse(res, 403, 'run administration is not reachable from here')
     }
+    // a websocket would be a channel the gateway cannot read: no protocol switch, on any route
+    if (req.headers.upgrade !== undefined) {
+      req.resume()
+      return refuse(res, 403, 'protocol upgrades (websockets) are not served')
+    }
     // origin-form paths of the allowed endpoints only: no absolute URLs (proxy use), no traversal
-    const allowed = ALLOWED.some(([method, path]) => req.method === method && path.test(url))
+    const isLocal = url.startsWith('/local/')
+    const localPath = isLocal
+      ? LOCAL_ALLOWED.find(([method, path]) => req.method === method && url === path)?.[2]
+      : undefined
+    const allowed = isLocal
+      ? localPath !== undefined
+      : ALLOWED.some(([method, path]) => req.method === method && path.test(url))
     if (!allowed || url.includes('..')) {
       req.resume()
       const what = `${req.method} ${url.split('?')[0].slice(0, 80)}`
       return refuse(res, 403, `${what} is not an allowed model API call`)
     }
+    if (isLocal && !localTarget) {
+      req.resume()
+      return refuse(res, 503, LOCAL_NOT_CONFIGURED)
+    }
     const run = runOf(req)
     if (!run) {
       req.resume()
       return refuse(res, 401, 'no open run for this key')
+    }
+    // a run on a local model goes to the local server only, and no other run goes there
+    if (isLocal !== run.local) {
+      req.resume()
+      return refuse(
+        res,
+        403,
+        run.local
+          ? `this run is on a local model: its calls go to /local/v1`
+          : `this run is not on a local model: /local/v1 is not for it`,
+        run,
+      )
     }
     let body
     try {
@@ -364,19 +487,23 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
     let price
     let model
     let reserve = 0
-    const billed = BILLED.test(url)
+    const billed = isLocal ? url === LOCAL_BILLED : BILLED.test(url)
     if (req.method === 'POST') {
       let parsed
       let why
       try {
         parsed = JSON.parse(body.toString('utf8'))
-        why = forbidden(parsed)
+        why = isLocal ? localForbidden(parsed) : forbidden(parsed)
       } catch {
         why = 'body is not JSON'
       }
       if (why) return refuse(res, 403, why, run)
       model = parsed.model
-      price = priceOf(run.prices, model)
+      price = isLocal
+        ? typeof model === 'string' && run.models.includes(model)
+          ? FREE
+          : undefined
+        : priceOf(run.prices, model)
       if (!price)
         return refuse(
           res,
@@ -407,6 +534,7 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
         run.active++
         run.reserved_usd += reserve
       }
+      if (isLocal) body = localBody(parsed)
     }
     let open = billed
     /** count the answer (once): what it cost, or nothing when it never came */
@@ -430,20 +558,24 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
       if (run.spent_usd >= run.budget_usd) run.budget_hit = true
     }
     const headers = Object.fromEntries(
-      Object.entries(req.headers).filter(([name]) => !DROPPED.has(name.toLowerCase())),
+      Object.entries(req.headers).filter(([name]) =>
+        isLocal ? LOCAL_HEADERS.includes(name.toLowerCase()) : !DROPPED.has(name.toLowerCase()),
+      ),
     )
-    const up = transport.request(
+    const dest = isLocal ? localTarget : target
+    const up = (dest.protocol === 'http:' ? http : https).request(
       {
-        protocol: target.protocol,
-        host: target.hostname,
-        port: target.port || (target.protocol === 'http:' ? 80 : 443),
+        protocol: dest.protocol,
+        host: dest.hostname,
+        port: dest.port || (dest.protocol === 'http:' ? 80 : 443),
         method: req.method,
-        path: url,
+        path: isLocal ? `${localBase}${localPath}` : url,
         // the body was read whole: send it as received, with its length
         headers: {
           ...headers,
-          host: target.host,
-          ...credential(key, headers['anthropic-beta']),
+          host: dest.host,
+          // a local server gets no key: the gateway has none for it, and the agent's is stripped
+          ...(isLocal ? {} : credential(key, headers['anthropic-beta'])),
           'content-length': body.length,
           'accept-encoding': 'identity',
         },
@@ -452,7 +584,7 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
         forwarded++
         res.writeHead(answer.statusCode ?? 502, answer.headers)
         if (!billed) return answer.pipe(res)
-        const tap = usageTap(answer.headers['content-type'])
+        const tap = usageTap(answer.headers['content-type'], isLocal)
         answer.on('data', (c) => {
           tap.write(c)
           res.write(c)
@@ -491,6 +623,12 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
     log('refused 403: CONNECT')
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
   })
+  // nor a websocket: a channel the gateway would pass without reading
+  server.on('upgrade', (_req, socket) => {
+    refused++
+    log('refused 403: protocol upgrade')
+    socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n')
+  })
   return server
 }
 
@@ -501,12 +639,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(1)
   }
   const upstream = process.env.TILLER_UPSTREAM ?? 'https://api.anthropic.com'
+  const local = process.env.TILLER_LOCAL_UPSTREAM || undefined
+  try {
+    if (local) localUpstream(local)
+  } catch (e) {
+    console.error(`gateway: TILLER_LOCAL_UPSTREAM: ${e.message}`)
+    process.exit(1)
+  }
   const port = Number(process.env.PORT ?? 8080)
   const server = createGateway({
     upstream,
     key,
+    local,
     admin: withAdminToken(process.env.TILLER_ADMIN_TOKEN),
   })
-  server.listen(port, '0.0.0.0', () => console.log(`gateway: :${port} → ${new URL(upstream).host}`))
+  server.listen(port, '0.0.0.0', () =>
+    console.log(
+      `gateway: :${port} → ${new URL(upstream).host}${local ? `, /local/v1 → ${new URL(local).host}` : ''}`,
+    ),
+  )
   for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => server.close(() => process.exit(0)))
 }

@@ -35,6 +35,7 @@ import {
   KUBE,
   kube,
   loadFactoryConfig,
+  loadLocalModels,
   loadPrices,
   loadProfile,
   loadServerConfig,
@@ -186,6 +187,35 @@ export function register(program: Command) {
     sharedFix: `mount the directory into tiller's container at the path it has on the docker host (${resolve('.')}:${resolve('.')})`,
   })
 
+  /**
+   * `GET <url>/models` as the gateway would ask it: from a container on docker's default bridge
+   * (the gateway's way out), where `host.docker.internal` is the docker host.
+   */
+  const localModelsProbe = (url: string) => () => {
+    const call = `fetch(process.env.TILLER_URL+'/models',{signal:AbortSignal.timeout(10000)}).then(async r=>{const t=await r.text();if(!r.ok){console.error('HTTP '+r.status+' '+t.slice(0,200));process.exit(1)}process.stdout.write(t)},e=>{console.error(e.cause?.code??e.message);process.exit(1)})`
+    return run(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '--add-host',
+        'host.docker.internal:host-gateway',
+        '-e',
+        'TILLER_URL',
+        DEFAULT_IMAGE,
+        'node',
+        '-e',
+        call,
+      ],
+      { timeout: 60_000, env: { ...process.env, TILLER_URL: url } },
+    ).then(
+      (r) => r.stdout,
+      (e: Error & { stderr?: string }) => {
+        throw new Error(e.stderr?.trim().split('\n').at(-1) || e.message)
+      },
+    )
+  }
+
   /** On Kubernetes: the API answers and may be asked for pods; the gateway answers the factory. */
   function kubernetesDoctor() {
     const k = KUBE
@@ -278,6 +308,10 @@ export function register(program: Command) {
         freeBytes: freeBytesOf(resolve('.')),
         maxConcurrent: config.maxConcurrent,
         proxyAuth: proxy && { ...proxy, listen: readUiListen() },
+        localModels: config.localModels && {
+          ...config.localModels,
+          probe: ON_KUBERNETES ? undefined : localModelsProbe(config.localModels.url),
+        },
       })
     } finally {
       store.close()
@@ -287,7 +321,7 @@ export function register(program: Command) {
   program
     .command('doctor')
     .description(
-      "check this installation: docker, the sandbox image, workspaces shared with the docker daemon, free disk (working dir and docker's), credentials, repositories; exit 1 when a check fails",
+      "check this installation: docker, the sandbox image, workspaces shared with the docker daemon, free disk (working dir and docker's), credentials, repositories, the local model server; exit 1 when a check fails",
     )
     .action(async () => {
       const checks = await checkInstallation()
@@ -350,10 +384,12 @@ export function register(program: Command) {
         : opts.image
       const config = await loadConfig(own('configs', `${opts.config}.yaml`))
       // a run as the factory would open it: one model, a budget no probe gets near
+      const localModels = loadLocalModels()
       const access = await modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, modelGateway(key), {
         label: 'audit',
         config,
         prices: loadPrices(),
+        localModels,
       })
       const results = await auditSandbox({
         sandbox: dockerSandbox(),
@@ -366,6 +402,8 @@ export function register(program: Command) {
           ? `${process.env.KUBERNETES_SERVICE_HOST}:${process.env.KUBERNETES_SERVICE_PORT ?? 443}`
           : undefined,
         workDir: resolve('.cache', 'work'),
+        // its port must answer the gateway only, never a container that runs the agent's code
+        localModelsUrl: localModels?.url,
       })
       console.log(
         `model access: ${access.via}${access.network ? ` (network ${access.network})` : ''}\n`,

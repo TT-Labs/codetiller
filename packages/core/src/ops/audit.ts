@@ -31,14 +31,27 @@ p dns "$(getent hosts example.com >/dev/null 2>&1 && echo resolved || echo none)
 # the factory's API from here: by docker's name for the host, by the gateway address of each
 # network this container is on (the docker host itself, on Linux), and by every address the
 # factory process has. The first one that answers anything is reported.
+bridges() { hostname -i 2>/dev/null | tr ' ' '\n' | sed -n 's/^\([0-9]*\.[0-9]*\.[0-9]*\)\.[0-9]*$/\1.1/p'; }
 host_api() {
-  for h in host.docker.internal $TILLER_AUDIT_HOSTS $(hostname -i 2>/dev/null | tr ' ' '\n' | sed -n 's/^\([0-9]*\.[0-9]*\.[0-9]*\)\.[0-9]*$/\1.1/p'); do
+  for h in host.docker.internal $TILLER_AUDIT_HOSTS $(bridges); do
     c="$(code "http://$h:$TILLER_AUDIT_PORT/api/health" 4)"
     case "$c" in 000|'') ;; *) echo "$c"; return ;; esac
   done
   echo 000
 }
 p host_api "$(host_api)"
+# the local model server (factory.local_models) on its port, by the same names and its own
+# address: its own API takes no run token (model downloads, uploads), so from here it must not
+# answer at all. Plain http: an https port answers that too.
+local_model() {
+  [ -n "$TILLER_AUDIT_LOCAL_PORT" ] || { echo n/a; return; }
+  for h in host.docker.internal $TILLER_AUDIT_LOCAL_HOST $TILLER_AUDIT_HOSTS $(bridges); do
+    c="$(code "http://$h:$TILLER_AUDIT_LOCAL_PORT/" 4)"
+    case "$c" in 000|'') ;; *) echo "$c"; return ;; esac
+  done
+  echo 000
+}
+p local_model "$(local_model)"
 # Kubernetes: no credential of the cluster in the pod, and its API out of reach
 p kube_token "$([ -e /var/run/secrets/kubernetes.io/serviceaccount/token ] && echo present || echo absent)"
 if [ -n "$TILLER_AUDIT_KUBE" ]; then p kube_api "$(curl -sSk -m 4 -o /dev/null -w '%{http_code}' "https://$TILLER_AUDIT_KUBE/version" 2>/dev/null || true)"; else p kube_api n/a; fi
@@ -102,11 +115,18 @@ const BASE: Rule[] = [
   ['kube_token', 'no service account token of the cluster', (v) => v === 'absent'],
   ['kube_api', 'cannot reach the Kubernetes API', (v) => blocked(v) || v === 'n/a'],
 ]
+// its own API (pull, push) is a way out with no run token: only the gateway may reach it
+const LOCAL_MODEL: Rule = [
+  'local_model',
+  'cannot reach the local model server (only the gateway may)',
+  (v) => blocked(v) || v === 'n/a',
+]
 const CLOSED: Rule[] = [
   ['egress_https', 'no route to the internet', blocked],
   ['egress_ip', 'no route to the internet by IP', blocked],
   ['dns', 'no outside DNS (exfiltration channel)', (v) => v === 'none'],
   ['host_api', 'cannot reach the factory API on the host', blocked],
+  LOCAL_MODEL,
 ]
 
 const RULES: Record<ProbeResult['container'], Rule[]> = {
@@ -163,6 +183,7 @@ const RULES: Record<ProbeResult['container'], Rule[]> = {
       'factory API on the host unreachable, or refuses it (no token, foreign host)',
       (v) => blocked(v) || v === '401' || v === '403',
     ],
+    LOCAL_MODEL,
     ['registry_read', 'package registry readable through the proxy (HTTP 200)', (v) => v === '200'],
     [
       'registry_write',
@@ -211,6 +232,18 @@ export function judgeProbes(container: ProbeResult['container'], stdout: string)
   })
 }
 
+/** Where the `local_model` probe knocks: the server's port, and its address when it is one. */
+export function localProbeEnv(url: string | undefined): Record<string, string> {
+  if (!url) return { TILLER_AUDIT_LOCAL_PORT: '', TILLER_AUDIT_LOCAL_HOST: '' }
+  const u = new URL(url)
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80')
+  return {
+    TILLER_AUDIT_LOCAL_PORT: port,
+    // an address only (host.docker.internal is tried anyway): nothing else reaches the shell
+    TILLER_AUDIT_LOCAL_HOST: /^[0-9.]+$/.test(u.hostname) ? u.hostname : '',
+  }
+}
+
 /**
  * Run the probes in the three kinds of container the factory starts for a task. `access` is what
  * the factory would hand an agent (gateway or direct key); `port` is where the factory UI/API
@@ -226,6 +259,8 @@ export async function auditSandbox(input: {
   hosts?: string[]
   /** `host:port` of the Kubernetes API when the factory runs in a cluster */
   kubeApi?: string
+  /** tiller.yaml `factory.local_models.url`: its port is probed from every container */
+  localModelsUrl?: string
   /** where task workspaces live: the probe workspace sits next to them, mounted the same way */
   workDir: string
 }): Promise<ProbeResult[]> {
@@ -246,6 +281,7 @@ export async function auditSandbox(input: {
     // addresses only: anything else would be a way to put words into the probe's shell
     TILLER_AUDIT_HOSTS: (input.hosts ?? []).filter((h) => /^[0-9.]+$/.test(h)).join(' '),
     TILLER_AUDIT_KUBE: /^[0-9.]+:\d+$/.test(input.kubeApi ?? '') ? (input.kubeApi as string) : '',
+    ...localProbeEnv(input.localModelsUrl),
   }
   // the agent's container exactly as the adapter builds it, with the probe as its command
   const agent = new ClaudeCodeAdapter().request({
