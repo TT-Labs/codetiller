@@ -2091,9 +2091,12 @@ it('a second reader that cannot be understood twice says so and decides nothing'
   expect(requests.length).toBe(before + 2)
   expect(r.stored).toMatchObject({ verdict: 'error', report: null, cost_usd: 0.08 })
   expect(r.text).toBe("second reader failed: no JSON block in the second reader's answer")
-  expect(r.retried).toBe(
+  expect(r.retried?.text).toBe(
     "second reader's report could not be read: no JSON block in the second reader's answer; reading once more",
   )
+  // the first reading's run, not the one stored
+  expect(r.retried?.run_id).toMatch(/-review-/)
+  expect(r.retried?.run_id).not.toBe(r.stored.run_id)
 })
 
 it("a second reader's report cut off once is read again; the timeline says so", async () => {
@@ -2123,6 +2126,15 @@ it("a second reader's report cut off once is read again; the timeline says so", 
     ),
     'second reader: no concerns',
   ])
+  // the retry points at the first reading's run: its directory (prompt, diff, manifest, transcript)
+  const [first, second] = said
+  expect(first?.run_id).toBeTruthy()
+  expect(first?.run_id).not.toBe(second?.run_id)
+  expect(second?.run_id).toBe(items.pulls.review(item.id)?.run_id)
+  const firstDir = join(items.store.artifactsDir, first?.run_id as string)
+  expect(readFileSync(join(firstDir, 'diff.patch'), 'utf8')).toContain('+task version')
+  expect(existsSync(join(firstDir, 'transcript.jsonl'))).toBe(true)
+  expect((await readManifest(firstDir)).run.kind).toBe('review')
 })
 
 /** commit files to the fixture's remote; returns the new head */

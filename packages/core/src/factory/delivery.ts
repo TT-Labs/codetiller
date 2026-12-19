@@ -486,8 +486,8 @@ export class Delivery {
       resolved,
     })
     if (result.retried) {
-      items.event(item.id, 'factory', 'review', result.retried)
-      log(result.retried)
+      items.event(item.id, 'factory', 'review', result.retried.text, result.retried.run_id)
+      log(result.retried.text)
     }
     items.pulls.addReview({ item_id: item.id, head, ...result.stored })
     items.event(item.id, 'factory', 'review', result.text, result.stored.run_id)
@@ -599,8 +599,8 @@ export class Delivery {
     let report: ReviewReport | null = null
     let verdict: ReviewVerdict = 'error'
     let word = ''
-    /** why the first report was read once more; null = it was not */
-    let retried: string | null = null
+    /** why the first report was read once more, and that first reading's run; null = it was not */
+    let retried: { text: string; run_id: string } | null = null
     const agents: AgentResult[] = []
     let runId = ''
     // A report that does not parse (cut off, malformed JSON) is a fault of the model's output:
@@ -624,7 +624,10 @@ export class Delivery {
         const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
         word = `second reader failed: ${why}`
         if (attempt === 1)
-          retried = `second reader's report could not be read: ${why}; reading once more`
+          retried = {
+            text: `second reader's report could not be read: ${why}; reading once more`,
+            run_id: runId,
+          }
       }
     }
     return {

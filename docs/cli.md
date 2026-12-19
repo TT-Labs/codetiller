@@ -129,7 +129,7 @@ Options of `tiller task enqueue`:
 | `tiller task update <id>` | Brings the default branch into the task. A clean merge is verified and pushed; conflicts are queued for the agent. |
 | `tiller task verify <id>` | Verifies the task branch again without an agent run, and pushes when it passes. |
 | `tiller task ci <id>` | What the repository's CI says about the task's pull request. `--fix` sends the failing checks and the end of their logs to the agent. |
-| `tiller task review <id>` | Runs the second reader on its own. Nothing is recorded on the task. |
+| `tiller task review <id>` | Runs the second reader on its own. Nothing is recorded on the task. When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
 
 Options of `tiller task verify`:
 
@@ -144,7 +144,7 @@ Options of `tiller task review`:
 | --- | --- |
 | `--base <commit>` | Read the change from this commit. Default: the task's base. |
 | `--head <commit>` | Up to this commit. Default: the head of the task branch. |
-| `--json` | Print the report as JSON. |
+| `--json` | Print the report as JSON. `retried` is `null`, or `{ text, run_id }` when the first report could not be read and the change was read once more (`run_id` is that first reading's run). |
 | `--task-only` | Give the reader the task text without the human messages that came later. |
 
 ### Models and experiments
