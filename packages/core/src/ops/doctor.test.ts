@@ -617,3 +617,38 @@ it('fails a repository whose base branch is not on the forge, and asks only wher
   expect(gone?.fix).toMatch(/create the branch nope in o\/gone, or correct or remove/)
   expect(doctorOk(checks)).toBe(false)
 })
+
+it('local models: the server answers where the gateway asks it, and serves the listed models', async () => {
+  const url = 'http://host.docker.internal:11434/v1'
+  const models = ['qwen3-coder:30b']
+  const list = (...ids: string[]) =>
+    JSON.stringify({ object: 'list', data: ids.map((id) => ({ id, object: 'model' })) })
+  const check = async (probe?: () => Promise<string>) => {
+    const checks = await doctor(await input({ localModels: { url, models, probe } }))
+    return checks.find((c) => c.name === 'local models')
+  }
+  // off without the setting
+  expect((await doctor(await input())).some((c) => c.name === 'local models')).toBe(false)
+  expect(await check(async () => list('qwen3-coder:30b', 'llama3:8b'))).toMatchObject({
+    status: 'ok',
+    detail: `${url} serves 2 models; qwen3-coder:30b among them`,
+  })
+  expect(await check(async () => list('llama3:8b'))).toMatchObject({
+    status: 'warn',
+    detail: `${url} serves 1 model, not qwen3-coder:30b: a run on it fails`,
+    fix: 'load it on the server (ollama pull qwen3-coder:30b), or remove it from factory.local_models.models',
+  })
+  const down = await check(() => Promise.reject(new Error('ECONNREFUSED')))
+  expect(down).toMatchObject({ status: 'FAIL' })
+  expect(down?.detail).toBe(
+    `${url}/models does not answer from the gateway's network: ECONNREFUSED`,
+  )
+  expect(down?.fix).toContain('no agent does, then run tiller audit')
+  expect(down?.fix).not.toContain('0.0.0.0')
+  expect(await check(async () => '<html>ollama is running</html>')).toMatchObject({
+    status: 'FAIL',
+    detail: `${url}/models answers, and not with an OpenAI-compatible model list`,
+  })
+  // Kubernetes: nothing to ask from here, and the route is not served there
+  expect(await check(undefined)).toMatchObject({ status: 'warn' })
+})

@@ -9,6 +9,7 @@ import { TaskRepo } from '../factory/repo.js'
 import type { RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { ModelGateway } from '../sandbox/gateway.js'
+import type { LocalModels } from '../sandbox/local-models.js'
 import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { type CheckResult, type Outcome, scoreRun } from '../score/score.js'
@@ -27,6 +28,8 @@ export interface RunDeps {
   gateway?: ModelGateway
   /** model prices the gateway budgets with; default: the built-in list */
   prices?: Prices
+  /** tiller.yaml `factory.local_models`: models that need no price */
+  localModels?: LocalModels
   log?: (m: string) => void
 }
 
@@ -91,6 +94,7 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
     env: deps.env,
     gateway: deps.gateway,
     prices: deps.prices,
+    localModels: deps.localModels,
     label: `benchmark ${runId}`,
     dir,
     image: profile.image,

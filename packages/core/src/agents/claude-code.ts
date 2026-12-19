@@ -1,5 +1,11 @@
 import type { ExecRequest } from '../sandbox/sandbox.js'
-import type { AgentAdapter, AgentResult, AgentRunInput } from './agent.js'
+import {
+  type AgentAdapter,
+  type AgentResult,
+  type AgentRunInput,
+  takeHarnessVersion,
+  versionProbe,
+} from './agent.js'
 
 interface ResultEvent {
   type: 'result'
@@ -73,6 +79,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const steps = [
       ...(input.offline ? [OFFLINE_PRELUDE] : []),
       ...(setup ? [`${setup} >/dev/null 2>&1`] : []),
+      // the version of the CLI that runs: the image may have been rebuilt or replaced
+      versionProbe('claude'),
       claude,
     ]
     const script = steps.join('\n')
@@ -98,6 +106,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   async run(input: AgentRunInput): Promise<AgentResult> {
     const res = await input.sandbox.exec(this.request(input))
     const ev = parseClaudeStream(res.stdout)
+    const { version, stderr } = takeHarnessVersion(res.stderr)
     const exit = res.timedOut
       ? 'timeout'
       : ev?.subtype === 'error_max_budget_usd'
@@ -113,9 +122,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       output_tokens: ev?.usage?.output_tokens,
       turns: ev?.num_turns,
       duration_s: res.duration_s,
+      ...(version ? { harness_version: version } : {}),
       transcript: res.stdout,
       finalText: ev?.result,
-      stderr: res.stderr,
+      stderr,
       ...(exit === 'error' && ev?.subtype === 'error_max_turns'
         ? { limit: 'max_turns' as const }
         : {}),

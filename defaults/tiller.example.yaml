@@ -48,6 +48,15 @@ factory:
   models:
     claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
     # codex: [gpt-5-codex]
+    # opencode: [qwen3-coder:30b]   # local models, through the gateway's local route
+  # A local model server with an OpenAI-compatible API (Ollama, llama.cpp), served to agents by
+  # the model gateway at /local/v1 without a key. A model in `models` is local: it needs no price,
+  # costs 0, and its runs may use that route only (on opencode, not on claude-code). Docker only.
+  # Keep the server out of the agents' reach: never listen on 0.0.0.0 (docs/configuration.md).
+  # Default: off.
+  #   local_models:
+  #     url: http://host.docker.internal:11434/v1
+  #     models: [qwen3-coder:30b]
   # Repositories are added with `tiller repo add <owner/name>`. An entry here is the older way,
   # for a repository whose sandbox profile lives in this working dir (datasets/<profile>/profile.yaml):
   #   - { repo: acme/shop, profile: shop, config: default, label: tiller }

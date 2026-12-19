@@ -6,6 +6,7 @@ import { expect, it } from 'vitest'
 import type { ExecRequest, Sandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
+import { FactoryBase } from './base.js'
 import type { FactoryDeps } from './deps.js'
 import { Factory } from './factory.js'
 import type { Forge, NewPullRequest, PrStatus } from './forge.js'
@@ -143,6 +144,7 @@ function nextFactory(settings: Record<string, unknown> = { 'o/r': { base: 'next'
     delivered,
     setRepos,
     g,
+    deps,
   }
 }
 
@@ -275,4 +277,111 @@ it('an open pull request keeps the branch it targets when base changes; NULL sta
   push('main', 'main.txt', 'on main\n')
   await factory.syncPrs()
   expect(items.pulls.state(old.id)?.sync).toBe('behind')
+})
+
+const startedOther =
+  'the task started from other, not from next; a pull request into next would carry every commit of other that next lacks. Recreate the task from next with `--ref next`, or open the pull request by hand.'
+
+it('base: next: a task that started from the default branch opens its pull request there', async () => {
+  const { items, factory, create, opened, push } = nextFactory()
+  // main moves on past where next forked: next lacks the task's base
+  push('main', 'main.txt', 'on main\n')
+  const item = await create({ ref: 'main' })
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  // a PR into next would carry main's commits that next lacks: it goes where the task started
+  expect(opened).toHaveLength(1)
+  expect(opened[0]).not.toHaveProperty('base')
+  expect(items.pulls.target(item.id)).toBeNull()
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    'the task started from the default branch, not from next: its pull request targets the default branch',
+  )
+})
+
+it('base: next: a task that started from another branch does not run at all', async () => {
+  const { items, factory, create, opened, g, mainAt, push } = nextFactory()
+  g('branch', 'other', mainAt)
+  push('other', 'other.txt', 'on other\n')
+  const item = await create({ ref: 'other' })
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  // refused before the agent: no run, no cost, no pull request
+  expect(items.runs(item.id)).toHaveLength(0)
+  expect(opened).toHaveLength(0)
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(items.events(item.id).map((e) => e.text)).toContain(`not started: ${startedOther}`)
+  // and there is nothing an update could merge into
+  await expect(factory.update(item.id)).rejects.toThrow()
+})
+
+it('base: next: a pull request that would carry another branch is refused, also after an update', async () => {
+  const { items, factory, create, opened, g, mainAt, push, setRepos, forge, deps } = nextFactory({})
+  g('branch', 'other', mainAt)
+  push('other', 'other.txt', 'on other\n')
+  const item = await create({ ref: 'other' })
+  // the first run before base was set, and without a forge: no pull request yet
+  deps.forge = undefined
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('REVIEW')
+  deps.forge = forge
+  setRepos(repoSettings({ 'o/r': { base: 'next' } }))
+
+  // the next run delivers: its branch would bring other.txt into next
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.runs(item.id)).toHaveLength(2)
+  expect(opened).toHaveLength(0)
+  expect(items.get(item.id)?.state).toBe('REVIEW')
+  expect(items.events(item.id).map((e) => e.text)).toContain(`no pull request: ${startedOther}`)
+  // nothing was pushed
+  expect(g('branch', '--list', item.branch)).toBe('')
+
+  // an update toward next would not change what the branch brings: it is refused
+  await expect(factory.update(item.id)).rejects.toThrow(`can't update: ${startedOther}`)
+  expect(items.get(item.id)?.base_commit).toBe(item.base_commit)
+})
+
+it('base: next: a task branch with its own commits and a merge of next opens against next', async () => {
+  const { items, factory, create, opened, push, forge, deps } = nextFactory()
+  const item = await create()
+  // the first run without a forge: no pull request yet
+  deps.forge = undefined
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('REVIEW')
+  deps.forge = forge
+  // next moves on; the update before the pull request merges next, where the task started
+  const moved = push('next', 'more.txt', 'more on next\n')
+  const { result, done } = await factory.update(item.id)
+  expect(result).toBe('merged')
+  await done
+  expect(items.get(item.id)?.base_commit).toBe(moved)
+  expect(opened).toHaveLength(1)
+  expect(opened[0]).toMatchObject({ head: item.branch, base: 'next' })
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+})
+
+it('base: next: a task created before base was set, from main, opens against main', async () => {
+  const { items, factory, create, opened, setRepos, push } = nextFactory({})
+  push('main', 'main.txt', 'on main\n')
+  const item = await create()
+  setRepos(repoSettings({ 'o/r': { base: 'next' } }))
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(opened[0]).not.toHaveProperty('base')
+  expect(items.pulls.target(item.id)).toBeNull()
+})
+
+it('base: next: a git error is not a "no": it is logged and the answer is the target', async () => {
+  const { create, deps } = nextFactory()
+  const logged: string[] = []
+  deps.log = (m) => logged.push(m)
+  const base = new FactoryBase(deps, () => {})
+  const item = await create()
+  // a base commit the cache does not have (a rebuilt cache): `--is-ancestor` exits 128, not 1
+  const gone = { ...item, base_commit: 'f'.repeat(40) }
+  expect(await base.startedOn(gone)).toEqual({ branch: 'next' })
+  expect(logged.some((m) => m.startsWith(`${item.id}: where the task started:`))).toBe(true)
 })

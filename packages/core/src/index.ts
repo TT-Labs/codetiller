@@ -136,6 +136,10 @@ export {
   KubernetesSandbox,
 } from './sandbox/kubernetes.js'
 export {
+  type LocalModels,
+  localModelsSetting,
+} from './sandbox/local-models.js'
+export {
   PRICES,
   type Prices,
   PricesSchema,

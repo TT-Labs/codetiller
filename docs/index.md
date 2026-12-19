@@ -41,7 +41,7 @@ codetiller is early. The path from a task to a verified draft pull request works
 - Access to the UI is by one API token. Sign-in through GitHub and roles do not exist yet.
 - The GitHub App is set up by hand, and the factory polls GitHub: it does not receive webhooks yet.
 - Tests that need a service (a database), private package registries and JVM projects are not covered.
-- Claude Code is the only agent that runs. Codex has a shipped config, but its adapter refuses to run. OpenCode and local models are planned.
+- Claude Code runs Anthropic models; OpenCode runs local models through the model gateway. Codex has a shipped config, but its adapter refuses to run.
 
 ## Where to start
 

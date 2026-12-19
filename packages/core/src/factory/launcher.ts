@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentResult, AgentRunInput } from '../agents/agent.js'
 import { launchAgent } from '../agents/launch.js'
+import { openCodeDenied } from '../agents/opencode.js'
 import type { Config } from '../config/config.js'
 import type { ResolvedSkill } from '../context/resolve.js'
 import type { GatewayUsage, ModelAccess } from '../sandbox/gateway.js'
@@ -17,7 +18,12 @@ import { factoryBuild } from './version.js'
 
 /** Starts the factory's agents (write runs, assessments, readings) and records what each ran on. */
 export class Launcher {
-  constructor(private readonly deps: Pick<FactoryDeps, 'sandbox' | 'env' | 'gateway' | 'prices'>) {}
+  constructor(
+    private readonly deps: Pick<
+      FactoryDeps,
+      'sandbox' | 'env' | 'gateway' | 'prices' | 'localModels'
+    >,
+  ) {}
 
   /**
    * The codetiller code doing the work (run manifest): the version `tiller --version` prints and
@@ -56,6 +62,7 @@ export class Launcher {
       env: this.modelEnv(),
       gateway: this.deps.gateway,
       prices: this.deps.prices,
+      localModels: this.deps.localModels,
       label: r.label,
       dir: r.dir,
       image: r.image,
@@ -79,6 +86,10 @@ export class Launcher {
     ) =>
       writeManifest(r.dir, {
         ...inputs,
+        agent: {
+          ...inputs.agent,
+          ...(agent.harness_version ? { harness_version: agent.harness_version } : {}),
+        },
         result: {
           exit: agent.exit,
           ...costOf(agent, usage),
@@ -125,11 +136,10 @@ export class Launcher {
         workspace: readOnly ? 'read-only' : 'read-write',
         network: access.network ?? 'bridge',
         model_access: access.via,
-        disallowed_tools: [
-          'WebFetch',
-          'WebSearch',
-          ...(readOnly ? ['Edit', 'Write', 'NotebookEdit'] : []),
-        ],
+        disallowed_tools:
+          config.harness === 'opencode'
+            ? openCodeDenied(readOnly)
+            : ['WebFetch', 'WebSearch', ...(readOnly ? ['Edit', 'Write', 'NotebookEdit'] : [])],
       },
       prompt: { template: r.template, sha256: sha256(r.prompt) },
       skills: skills.map(({ name, source, ref, sha256: hash, tokens }) => ({

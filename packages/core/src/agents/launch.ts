@@ -7,6 +7,7 @@ import {
   type ModelGateway,
   modelAccess,
 } from '../sandbox/gateway.js'
+import type { LocalModels } from '../sandbox/local-models.js'
 import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { UserError } from '../util/errors.js'
@@ -32,6 +33,8 @@ export interface Launch
   env: Record<string, string>
   gateway?: ModelGateway
   prices?: Prices
+  /** tiller.yaml `factory.local_models`: its models need no price and run on the local route */
+  localModels?: LocalModels
   /** how the gateway names this run in its log */
   label: string
   /** the run's artifacts: `transcript.jsonl` is written as the agent talks, `agent.stderr.log` after */
@@ -50,7 +53,7 @@ export interface Launch
 export async function launchAgent(
   l: Launch,
 ): Promise<{ agent: AgentResult; usage: GatewayUsage | undefined }> {
-  const { sandbox, env, gateway, prices, label, dir, onAccess, cleanup, ...input } = l
+  const { sandbox, env, gateway, prices, localModels, label, dir, onAccess, cleanup, ...input } = l
   const transcript = dir ? createWriteStream(join(dir, 'transcript.jsonl')) : undefined
   // a transcript that cannot be written (disk full) must not take the process down with it
   let unwritten = false
@@ -61,7 +64,13 @@ export async function launchAgent(
     // a harness that cannot run stops here, before the gateway is asked for its model and price
     const adapter = adapterFor(input.config.harness)
     if (adapter.notRunnable) throw new UserError(adapter.notRunnable)
-    const access = await modelAccess(env, gateway, { label, config: input.config, prices })
+    if (adapter.needsGateway && !gateway) throw new UserError(adapter.needsGateway)
+    const access = await modelAccess(env, gateway, {
+      label,
+      config: input.config,
+      prices,
+      localModels,
+    })
     const { agent, usage } = await runAccounted(access, async () => {
       await onAccess?.(access)
       return adapter.run({

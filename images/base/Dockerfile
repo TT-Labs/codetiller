@@ -1,6 +1,6 @@
-# Common sandbox base: the agent CLIs (Claude Code, OpenCode), the general-purpose tools agents
-# reach for, and the toolchains a repository can be onboarded with without an image of its own:
-# Node (npm, pnpm, yarn, bun), Go and Python (venv, pip, uv). A repository that needs more
+# Common sandbox base: the agent CLIs (Claude Code, OpenCode, Codex), the general-purpose tools
+# agents reach for, and the toolchains a repository can be onboarded with without an image of its
+# own: Node (npm, pnpm, yarn, bun), Go and Python (venv, pip, uv). A repository that needs more
 # extends it (`.factory/Dockerfile`, or images/<repo> here).
 #   docker build -t codetiller/base:dev images/base
 # Released as ghcr.io/tt-labs/codetiller-base (.github/workflows/release.yml).
@@ -47,6 +47,16 @@ RUN set -eu; \
     version="${printed#opencode }"; version="${version#v}"; \
     test "$version" = "$OPENCODE_VERSION" \
       || { echo "opencode --version printed '$printed', expected $OPENCODE_VERSION" >&2; exit 1; }
+# Codex from npm, pinned like Claude Code; the package pulls the native binary of the platform.
+# The smoke check as for OpenCode: `codex --version` prints `codex-cli 0.177.4`; everything up to
+# the last space (and a `v`, should one appear) is stripped before comparing.
+ARG CODEX_VERSION=0.177.4
+RUN set -eu; \
+    npm install -g @openai/codex@${CODEX_VERSION}; \
+    printed="$(codex --version)"; \
+    version="${printed##* }"; version="${version#v}"; \
+    test "$version" = "$CODEX_VERSION" \
+      || { echo "codex --version printed '$printed', expected $CODEX_VERSION" >&2; exit 1; }
 COPY --from=go /usr/local/go /usr/local/go
 
 # non-root (uid 1000 = node). Store dir pre-created so the named volume inherits ownership.
