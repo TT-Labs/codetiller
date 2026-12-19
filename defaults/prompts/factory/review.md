@@ -57,6 +57,7 @@ Finish with exactly one fenced JSON block and nothing after it:
 
 {{issue}}
 
+{{factory}}
 ## The change (diff against the commit the task started from)
 
 ```diff

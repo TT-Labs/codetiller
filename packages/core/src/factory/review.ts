@@ -84,6 +84,65 @@ export function diffForPrompt(diff: string): string {
   return `${diff.slice(0, MAX_DIFF_CHARS)}\n… (diff cut here: ${diff.length - MAX_DIFF_CHARS} more characters; read the files in /workspace for the rest)`
 }
 
+/** A lockfile the factory's lockfile step wrote and committed onto the task branch. */
+export interface LockfileWrite {
+  files: string[]
+  commands: string[]
+  /** the commit, as the timeline names it (abbreviated) */
+  commit: string
+}
+
+const LOCKFILE_WRITTEN = 'lockfile written by the factory through the registry proxy: '
+
+/** the timeline's line for a lockfile step that committed something */
+export function lockfileWrittenText(w: LockfileWrite): string {
+  const ran = w.commands.map((c) => `\`${c}\``).join(', ')
+  return `${LOCKFILE_WRITTEN}${w.files.join(', ')} (${ran}) → ${w.commit}`
+}
+
+/** {@link lockfileWrittenText} read back; undefined = some other line */
+export function lockfileWritten(text: string): LockfileWrite | undefined {
+  if (!text.startsWith(LOCKFILE_WRITTEN)) return undefined
+  const m = /^(.+) \(`(.*)`\) → ([0-9a-f]+)$/s.exec(text.slice(LOCKFILE_WRITTEN.length))
+  if (!m) return undefined
+  const [, files = '', ran = '', commit = ''] = m
+  return { files: files.split(', '), commands: ran.split('`, `'), commit }
+}
+
+/**
+ * What the factory itself did to the change after the agent's run, for the second reader's
+ * prompt: the lockfiles it wrote (so their hashes and resolved entries are not taken for the
+ * agent's typing) and the resolved-version check's result (one that passed or failed; the caller
+ * leaves out a skipped one). The heading names only what is there. Empty when there is neither.
+ */
+export function factorySection(input: { written: LockfileWrite[]; resolved?: string[] }): string {
+  const { written, resolved } = input
+  if (!written.length && !resolved?.length) return ''
+  const did = [written.length ? 'wrote' : '', resolved?.length ? 'checked' : '']
+    .filter(Boolean)
+    .join(' and ')
+  const out = [`## What the factory ${did} after the agent`, '']
+  if (written.length) {
+    out.push(
+      "These files in the diff were written by the factory after the agent finished, not by the agent: the repository's package manager ran on the change through the registry proxy and its output was committed as it came. Their integrity hashes, resolved versions and URLs need no check by hand. Whether the manifest change that caused them is right is still yours to judge.",
+      '',
+    )
+    for (const w of written) {
+      const ran = w.commands.map((c) => `\`${c}\``).join(', ')
+      out.push(`- ${w.files.map((f) => `\`${f}\``).join(', ')}: ${ran}, commit ${w.commit}`)
+    }
+  }
+  if (resolved?.length) {
+    if (written.length) out.push('')
+    out.push(
+      'The resolved-version check ran on the lockfile at this head. Its result, not to be worked out again:',
+      '',
+      ...resolved.map((l) => `- ${l}`),
+    )
+  }
+  return `${out.join('\n')}\n`
+}
+
 /**
  * How the second reader runs: `enabled`; `model` reads in place of the task's model; `fix: auto`
  * sends its concerns back to the agent before the pull request opens, at most `max_rounds` times
