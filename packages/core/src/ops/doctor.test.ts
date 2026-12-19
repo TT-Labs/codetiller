@@ -230,6 +230,35 @@ it('checks that the alerts of a repository with dependabot in its sources are re
   expect(blind?.fix).toMatch(/give the app Dependabot alerts: read/)
 })
 
+it('checks that the alerts of a repository with code-scanning in its sources are readable', async () => {
+  const asked: string[] = []
+  const checks = await doctor(
+    await input({
+      forge: 'token',
+      repos: ['o/r', 'o/scanned', 'o/blind'],
+      codeScanningRepos: ['o/scanned', 'o/blind'],
+      repoAccess: async (repo, opts) => {
+        if (opts.codeScanning) asked.push(repo)
+        return {
+          push: true,
+          ci: true,
+          ...(opts.codeScanning ? { codeScanning: repo === 'o/blind' ? '403' : true } : {}),
+        }
+      },
+    }),
+  )
+  expect(asked).toEqual(['o/scanned', 'o/blind'])
+  expect(by(checks)).toMatchObject({
+    'code-scanning o/scanned': 'ok',
+    'code-scanning o/blind': 'warn',
+  })
+  expect(by(checks)['code-scanning o/r']).toBeUndefined()
+  const blind = checks.find((c) => c.name === 'code-scanning o/blind')
+  expect(blind?.detail).toContain('security.sources has code-scanning')
+  expect(blind?.detail).toContain('(403)')
+  expect(blind?.fix).toMatch(/Code scanning alerts: read/)
+})
+
 /** what a Colima daemon answered after upgrades from 0.1.2 to 0.1.17 */
 const SYSTEM_DF = [
   '{"Active":"2","Reclaimable":"31.85GB (89%)","Size":"35.6GB","TotalCount":"34","Type":"Images"}',

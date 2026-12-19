@@ -18,6 +18,11 @@ import { GitWorkspaces } from '../workspace/git.js'
 import { AUTO_QUEUED, SecurityDay } from './auto-queue.js'
 import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import {
+  type CodeScanningAlert,
+  type CodeScanningState,
+  codeScanningTask,
+} from './code-scanning.js'
+import {
   type AlertGroup,
   type AlertState,
   alertTask,
@@ -968,6 +973,209 @@ it('dependabot intake is off without the source, whatever the label', async () =
     queued: [],
     errors: ['o/r: Dependabot alerts: not asked'],
   })
+})
+
+const scanOf = (number: number, more: Partial<CodeScanningAlert> = {}): CodeScanningAlert => ({
+  number,
+  state: 'open',
+  rule: 'js/sql-injection',
+  severity: 'high',
+  tool: 'CodeQL',
+  path: 'src/db.ts',
+  startLine: 10,
+  endLine: 12,
+  message: 'This query depends on a user-provided value.',
+  url: `https://github.com/o/r/security/code-scanning/${number}`,
+  ...more,
+})
+
+/** A factory whose o/r takes code scanning alerts from a fake tracker: `live` is what GitHub says. */
+function scanIntake(
+  open: CodeScanningAlert[],
+  security: Record<string, unknown> = {},
+  /** the repository takes Dependabot alerts too, read by this */
+  dependabot?: () => Promise<{ alerts: DependabotAlert[]; problems: string[] }>,
+) {
+  const { root, remote, g } = intakeRoot()
+  // the files the alerts name, on the default branch
+  mkdirSync(join(remote, 'src'))
+  for (const f of ['src/db.ts', 'src/view.ts']) writeFileSync(join(remote, f), 'x')
+  g(remote, 'add', '-A')
+  g(remote, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'src')
+  const store = new Store(':memory:', join(root, 'artifacts'))
+  const items = new WorkItems(store)
+  const profile = RepoProfileSchema.parse({
+    image: 'i',
+    toolchains: [{ lockfile: 'l', setup: 's', test: 't', cache: { volume: 'v', path: '/p' } }],
+    parser: 'vitest-json',
+  })
+  items.repos.set({ repo: 'o/r', profile, config: 'c', label: null, checked: null })
+  const live: {
+    open: CodeScanningAlert[]
+    problems: string[]
+    states: Record<number, CodeScanningState>
+  } = { open, problems: [], states: {} }
+  const stated: number[] = []
+  const tools: (readonly string[])[] = []
+  const factory = new Factory({
+    items,
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces(join(root, 'cache')),
+    root,
+    tracker: {
+      ready: async () => [],
+      codeScanning: {
+        open: async (_repo, t) => {
+          tools.push(t)
+          return { alerts: live.open, problems: live.problems }
+        },
+        state: async (_repo, n) => {
+          stated.push(n)
+          return live.states[n] ?? 'open'
+        },
+      },
+      ...(dependabot
+        ? { dependabot: { open: dependabot, state: async () => 'open' as const } }
+        : {}),
+    },
+    repos: repoSettings({
+      'o/r': {
+        security: {
+          sources: dependabot ? ['dependabot', 'code-scanning'] : ['code-scanning'],
+          ...security,
+        },
+      },
+    }),
+  })
+  const ran = (id: string) => {
+    if (!store.getConfig('cfg'))
+      store.sql.run(
+        `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+         VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+      )
+    items.startRun({ id: `run-${id}`, item_id: id, config_id: 'cfg', session_id: null })
+  }
+  return { items, factory, live, stated, ran, tools }
+}
+
+it('code scanning intake: one alert, one task, once; of the listed tools, at the minimum severity', async () => {
+  const { items, factory, live, tools } = scanIntake([
+    scanOf(1),
+    scanOf(2, { severity: 'low', rule: 'js/unused' }),
+    scanOf(3, { tool: 'Semgrep', rule: 'semgrep.rule' }),
+    scanOf(4, { rule: 'js/xss', path: 'src/view.ts', startLine: 5, endLine: 5 }),
+  ])
+  live.problems = ['Code scanning alert 9 is not imported: unexpected rule.id']
+  expect(factory.canImport).toBe(true)
+  const first = await factory.importIssues()
+  expect(tools).toEqual([['CodeQL']])
+  expect(first.errors).toEqual(['o/r: Code scanning alert 9 is not imported: unexpected rule.id'])
+  expect(first.created.map((i) => [i.id, i.title, i.state, i.source, i.external_url])).toEqual([
+    [
+      'T-1',
+      'Fix `js/sql-injection` in `db.ts`',
+      'IMPORTED',
+      'code-scanning',
+      'https://github.com/o/r/security/code-scanning/1',
+    ],
+    [
+      'T-2',
+      'Fix `js/xss` in `view.ts`',
+      'IMPORTED',
+      'code-scanning',
+      'https://github.com/o/r/security/code-scanning/4',
+    ],
+  ])
+  expect(items.get('T-1')?.body).toBe(codeScanningTask(scanOf(1)).body)
+  // rule id in `package`, tool in `ecosystem`, path in `manifest`
+  expect(items.alerts.forItem('T-2')).toMatchObject([
+    {
+      source: 'code-scanning',
+      number: 4,
+      package: 'js/xss',
+      ecosystem: 'CodeQL',
+      manifest: 'src/view.ts',
+    },
+  ])
+  expect(items.queued()).toEqual([])
+  // the same alerts again: nothing new
+  expect((await factory.importIssues()).created).toEqual([])
+  expect(items.list()).toHaveLength(2)
+})
+
+it('code scanning intake: an alert fixed or dismissed elsewhere cancels its task that has not run', async () => {
+  const { items, factory, live, stated, ran } = scanIntake([scanOf(1), scanOf(2), scanOf(3)])
+  await factory.importIssues()
+  // T-1 has run: it stays whatever its alert does
+  items.transition('T-1', ['IMPORTED'], 'QUEUED')
+  ran('T-1')
+  live.open = [scanOf(3)]
+  live.states = { 1: 'fixed', 2: 'dismissed' }
+  const r = await factory.importIssues()
+  expect(r.closed).toEqual(['T-2'])
+  expect(stated).toEqual([2])
+  expect(items.get('T-2')?.state).toBe('CANCELLED')
+  expect(items.events('T-2').at(-1)?.text).toBe('Code scanning alert 2 dismissed → CANCELLED')
+  expect(items.get('T-1')?.state).toBe('QUEUED')
+  // gone from the list and still open (say, below the minimum severity now): the task stays
+  live.open = []
+  expect((await factory.importIssues()).closed).toEqual([])
+  expect(items.get('T-3')?.state).toBe('IMPORTED')
+  // the alert of a cancelled task, open again, is a task of its own
+  live.open = [scanOf(2)]
+  expect((await factory.importIssues()).created.map((i) => i.id)).toEqual(['T-4'])
+})
+
+it('code scanning intake: an alert whose path is no file of the repository is not imported', async () => {
+  const { items, factory } = scanIntake([
+    scanOf(1, { path: 'src/missing.ts' }),
+    scanOf(2, { path: 'src' }),
+    scanOf(3),
+  ])
+  const r = await factory.importIssues()
+  expect(r.created.map((i) => i.title)).toEqual(['Fix `js/sql-injection` in `db.ts`'])
+  expect(r.errors).toHaveLength(2)
+  expect(r.errors[0]).toMatch(
+    /^o\/r: Code scanning alert 1 is not imported: its path is not a file of the repository at [0-9a-f]{8}$/,
+  )
+  expect(r.errors[1]).toMatch(/alert 2 is not imported/)
+  expect(items.alerts.of('o/r', 'code-scanning').map((a) => a.number)).toEqual([3])
+})
+
+it('code scanning intake: queued automatically with security.queue: auto', async () => {
+  const { items, factory } = scanIntake([scanOf(1)], { queue: 'auto' })
+  const r = await factory.importIssues()
+  expect(r.queued).toEqual(['T-1'])
+  expect(items.get('T-1')?.state).toBe('QUEUED')
+  expect(items.events('T-1').at(-1)?.text).toContain(AUTO_QUEUED)
+})
+
+// a source not read this pass has not had its fixed or dismissed alerts cancel their tasks
+it('security.queue: auto queues only the tasks of a source read this pass', async () => {
+  const { items, factory } = scanIntake([scanOf(1)], { queue: 'auto' }, async () => {
+    throw new Error('GitHub 502')
+  })
+  const d = items.create({
+    title: 'Update vulnerable lodash (npm)',
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: 'abc',
+    source: 'dependabot',
+    external_url: null,
+  }).id
+  const r = await factory.importIssues()
+  expect(r.errors).toEqual(['o/r: Dependabot alerts: GitHub 502'])
+  expect(r.queued).toEqual(['T-2'])
+  expect(items.get('T-2')?.source).toBe('code-scanning')
+  expect(items.get(d)?.state).toBe('IMPORTED')
+})
+
+it('code scanning intake is off without the source or without the tracker reading them', async () => {
+  const off = scanIntake([scanOf(1)], { sources: ['dependabot'] })
+  // the tracker reads no Dependabot alerts here: nothing to import from
+  expect(off.factory.canImport).toBe(false)
 })
 
 it('links the PR to the source issue of the same repo', () => {

@@ -274,10 +274,13 @@ CREATE TABLE IF NOT EXISTS work_ci (
 );
 
 -- Where a task from a structured source came from, so it is told apart from an issue: the
--- Dependabot alerts (`source` = dependabot) it was made of. An alert is in one open task at most;
--- a later task may take it again once the earlier one was cancelled or failed.
--- `ecosystem` and `package` are what alerts are grouped into one task by (per repository);
--- `manifest` = the file the alert was raised for, one of the paths the task names.
+-- Dependabot alerts (`source` = dependabot) or the code scanning alert (`source` = code-scanning)
+-- it was made of. An alert is in one open task at most; a later task may take it again once the
+-- earlier one was cancelled or failed.
+-- Dependabot: `ecosystem` and `package` are what alerts are grouped into one task by (per
+-- repository); `manifest` = the file the alert was raised for, one of the paths the task names.
+-- Code scanning (one alert per task): `ecosystem` = the tool, `package` = the rule id,
+-- `manifest` = the file's path; no range.
 -- `vulnerable_range` (GitHub's form, `>= 4.0.0, < 4.17.21`) and `first_patched` (NULL = none yet)
 -- are what the target version is chosen against; NULL range = a row from before they were kept.
 CREATE TABLE IF NOT EXISTS work_alerts (

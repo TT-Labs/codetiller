@@ -393,7 +393,7 @@ Commands:
                                        above 1
   pick <id>                            this attempt is the one: the other attempts of its group are
                                        cancelled and their pull requests closed
-  import                               import labelled issues and Dependabot alerts
+  import                               import labelled issues, Dependabot and code scanning alerts
                                        (security.sources) now (IMPORTED, not queued)
   manifest [options] <runId>           what a run was made of (repo commit, skills, model, image,
                                        prompt); --check: can it still be rebuilt
@@ -557,7 +557,8 @@ Options:
 $ tiller task import --help
 Usage: tiller task import [options]
 
-import labelled issues and Dependabot alerts (security.sources) now (IMPORTED, not queued)
+import labelled issues, Dependabot and code scanning alerts (security.sources) now (IMPORTED, not
+queued)
 
 Options:
   -h, --help  display help for command

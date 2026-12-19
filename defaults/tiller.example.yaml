@@ -7,6 +7,8 @@
 prices: {}
 # intake: issues with `label` in these repos are imported as tasks (IMPORTED, never queued); open
 # Dependabot alerts too, one task per package, where factory.repos.<repo>.security.sources has dependabot
+# and code scanning alerts, one task per alert, where it has code-scanning (security.code_scanning_tools,
+# security.min_severity)
 factory:
   # how many tasks run at once: a positive integer. Lower it on a small host or a rate-limited
   # (subscription) token, raise it on a strong one.

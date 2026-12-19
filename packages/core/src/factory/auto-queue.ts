@@ -10,7 +10,7 @@ import type { SecuritySettings } from './security.js'
  * Sources whose tasks may be queued without a human: structured ones, whose text the factory
  * builds from fields it checked. Never `github` (issues): an issue's text is untrusted input.
  */
-export const AUTO_QUEUE_SOURCES: readonly string[] = ['dependabot']
+export const AUTO_QUEUE_SOURCES: readonly string[] = ['dependabot', 'code-scanning']
 
 /** how the timeline marks a task the factory queued on its own (and how they are counted) */
 export const AUTO_QUEUED = 'queued automatically'

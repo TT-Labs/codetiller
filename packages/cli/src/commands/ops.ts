@@ -297,6 +297,9 @@ export function register(program: Command) {
         dependabotRepos: repos.filter((r) =>
           config.repos[r]?.security.sources.includes('dependabot'),
         ),
+        codeScanningRepos: repos.filter((r) =>
+          config.repos[r]?.security.sources.includes('code-scanning'),
+        ),
         bases: Object.fromEntries(
           repos.flatMap((r) => {
             const base = config.repos[r]?.base

@@ -58,7 +58,7 @@ Yes, side by side: `tiller task attempts T-1 --models claude-opus-5-5,claude-son
 
 ## What does it need from GitHub?
 
-A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, read access to checks if the factory should follow the repository's CI, and `Dependabot alerts` read, needed only for a repository that takes work from its alerts. Or a [GitHub App](configuration.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
+A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, read access to checks if the factory should follow the repository's CI, and `Dependabot alerts` or `Code scanning alerts` read, needed only for a repository that takes work from those alerts. Or a [GitHub App](configuration.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
 
 ## How do I improve how the agent works?
 

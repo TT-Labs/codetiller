@@ -30,6 +30,7 @@ tiller doctor
 | `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
 | `repo <owner/name>` | For each onboarded repository: the credential reaches it, it may push, and its CI is readable. For an app: it is installed there, the installation is not suspended, and it has accepted the permissions a task uses ([below](#the-github-app)). |
 | `dependabot <owner/name>` | For each repository with `dependabot` in [`security.sources`](configuration.md#security): its Dependabot alerts are readable. For an app: it was granted `Dependabot alerts: read`. For a personal token: reading the alerts works. A warning when not: no task comes from them. |
+| `code-scanning <owner/name>` | The same for each repository with `code-scanning` in `security.sources`: its code scanning alerts are readable (`Code scanning alerts: read`). A 404 for a personal token usually means code scanning is not set up there. |
 
 Each line is `ok`, `warn` or `FAIL`. A warning means the factory works with less; a failure means tasks cannot run. Lines that are not `ok` carry what to do about it:
 
@@ -64,6 +65,7 @@ With `TILLER_GITHUB_APP_ID` set, `doctor` asks GitHub about the [app](configurat
 | `FAIL repo <owner/name>` | The app lacks `Contents: write` or `Pull requests: write`: no branch, no pull request. | Grant the permissions it names in the app's settings (the line links the page), then accept them on the installation. |
 | `warn repo <owner/name>` | The app lacks `Issues: read`, `Checks: read`, `Commit statuses: read` or `Actions: read`, and what the factory does without each. | As above. |
 | `warn dependabot <owner/name>` | The app lacks `Dependabot alerts: read` for a repository whose `security.sources` has `dependabot`. | As above. |
+| `warn code-scanning <owner/name>` | The app lacks `Code scanning alerts: read` for a repository whose `security.sources` has `code-scanning`. | As above. |
 | `FAIL base <owner/name>` | The branch [`factory.repos.<owner/name>.base`](configuration.md#base) names is not in the repository: no task of it can be created. | Create the branch, or correct or remove `base` in `tiller.yaml`. |
 
 A permission you add in the app's settings reaches the installation only when its owner accepts it: **Settings → GitHub Apps → Configure → Review request → Accept new permissions**. A running factory keeps a token for up to an hour, so it sees the change after that or after a restart; `doctor` sees it at once.
@@ -73,7 +75,7 @@ FAIL forge           GitHub App 123456: GitHub refuses the app's key (401): the 
                      → TILLER_GITHUB_APP_ID must be the App ID of the app whose private key TILLER_GITHUB_APP_KEY_FILE is (the app's settings → General → About); if it is, generate a new private key there, or set this host's clock right (the key signs tokens valid for 10 minutes)
 ```
 
-With a personal token, `doctor` cannot read which permissions the token has. It reads the repository's role for pushing and tries to read CI and the Dependabot alerts.
+With a personal token, `doctor` cannot read which permissions the token has. It reads the repository's role for pushing and tries to read CI and the Dependabot and code scanning alerts.
 
 ## Audit
 
