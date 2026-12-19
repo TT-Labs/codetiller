@@ -112,10 +112,10 @@ A report in JUnit XML is what most test runners can write, so a runner the detec
 
 ## A repository's own image
 
-`image` is optional. Without it the repository runs in the sandbox image of the factory, which has Node (npm, pnpm, yarn, bun), Go, Python (venv, pip, uv) and common tools. The profile `tiller repo add` proposes leaves `image` out, so the repository follows the factory through upgrades. A file that names the factory's own image (`ghcr.io/tt-labs/codetiller-base:<release>` or `codetiller/base:dev`, as proposals of earlier releases did) is treated the same: it runs in the image of the factory's current release. A repository that needs more — a system library, another runtime — can name its own image. Two conditions:
+`image` is optional. Without it the repository runs in the sandbox image of the factory, which has Node (npm, pnpm, yarn, bun), Go, Python (venv, pip, uv), common tools and the agents' command line tools: Claude Code and OpenCode 2.2.5 (OpenCode has no adapter yet). The profile `tiller repo add` proposes leaves `image` out, so the repository follows the factory through upgrades. A file that names the factory's own image (`ghcr.io/tt-labs/codetiller-base:<release>` or `codetiller/base:dev`, as proposals of earlier releases did) is treated the same: it runs in the image of the factory's current release. A repository that needs more — a system library, another runtime — can name its own image. Two conditions:
 
 - The image must already be on the host (or pullable by the cluster on Kubernetes). The factory does not build it.
-- It must contain the agent's command line tool. Derive it from `ghcr.io/tt-labs/codetiller-base`.
+- It must contain the command line tool of the agent the task runs (Claude Code; OpenCode once it runs). Derive it from `ghcr.io/tt-labs/codetiller-base`.
 
 `tiller tools` shows which commands agents tried and did not find, which tells you what an image is missing.
 
