@@ -254,6 +254,17 @@ tiller task complete T-1
 tiller task cancel T-1
 ```
 
+Which states each one accepts:
+
+| State | `complete` | `cancel` |
+|---|---|---|
+| `IMPORTED`, `QUEUED`, `WAITING_FOR_HUMAN`, `REVIEW`, `PR_OPEN`, `FAILED` | yes | yes |
+| `PREFLIGHT` | no | yes |
+| `RUNNING` | no | no: wait for the run to end, then cancel |
+| `COMPLETED`, `CANCELLED` | no | no |
+
+Cancelling during `PREFLIGHT` moves the task to `CANCELLED` at once. The read-only preflight agent is not stopped: it ends at its own limit (30 turns or 10 minutes), its answer is dropped, and the timeline says `preflight ended after cancel`. What it spent is kept: it counts in the task's cost and in [`security.max_cost_usd_per_day`](configuration.md#automatic-queueing), and the preflight shows as `cancelled`.
+
 ## Metrics
 
 ```bash

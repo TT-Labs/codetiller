@@ -5,8 +5,8 @@ import { localModelsSetting } from './local-models.js'
 import { PRICES } from './prices.js'
 
 const local = { url: 'http://host.docker.internal:11434/v1', models: ['qwen3-coder:30b'] }
-// a harness that speaks the OpenAI-compatible API; claude-code cannot run a local model
-const config = (model: string, harness: Config['harness'] = 'codex'): Config => ({
+// opencode speaks the OpenAI-compatible API; claude-code cannot run a local model
+const config = (model: string, harness: Config['harness'] = 'opencode'): Config => ({
   name: 'c',
   harness,
   model,

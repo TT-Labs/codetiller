@@ -513,7 +513,14 @@ export class Sync {
     const repo = this.base.paths.repo(id)
     if (!(await repo.exists()))
       throw new UserError('the task has not run yet: there is nothing to update')
-    const branch = this.base.branchOf(item)
+    // before the pull request, the branch it will target: merging `base` into a task that started
+    // elsewhere would bring that branch's commits along, and the update would hide where it began
+    let branch = this.base.branchOf(item)
+    if (!this.items.pulls.pr(id)) {
+      const started = await this.base.startedOn(item)
+      if ('refused' in started) throw new UserError(`can't update: ${started.refused}`)
+      branch = started.branch
+    }
     const head = await this.targetHead(item.repo, branch)
     if (head === item.base_commit) {
       this.items.pulls.setState(id, 'current')

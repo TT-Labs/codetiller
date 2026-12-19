@@ -200,7 +200,7 @@ function NewTaskForm() {
               <Input name="repo" required placeholder="owner/name" pattern="[\w.-]+/[\w.-]+" />
             </Field>
             <Field label="Branch from">
-              <Input name="ref" placeholder="default branch" />
+              <Input name="ref" placeholder="base branch" />
             </Field>
             <Field label="Sandbox profile">
               <Select name="dataset" defaultValue="">

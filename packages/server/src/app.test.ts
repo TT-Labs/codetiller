@@ -207,8 +207,8 @@ describe('tasks', () => {
   it('settings list the default and the models per harness; an unknown harness is a 400', async () => {
     const s = (await (await api.request('/api/tasks/settings')).json()) as unknown
     expect(s).toEqual({
-      models: { 'claude-code': [], codex: [] },
-      default_model: { 'claude-code': null, codex: null },
+      models: { 'claude-code': [], codex: [], opencode: [] },
+      default_model: { 'claude-code': null, codex: null, opencode: null },
     })
     const put = (body: unknown) =>
       api.request('/api/tasks/settings', {
@@ -216,7 +216,7 @@ describe('tasks', () => {
         body: JSON.stringify(body),
         headers: { 'content-type': 'application/json', host: 'localhost' },
       })
-    const bad = await put({ harness: 'opencode', default_model: null })
+    const bad = await put({ harness: 'aider', default_model: null })
     expect(bad.status).toBe(400)
     expect(((await bad.json()) as { error: string }).error).toMatch(/harness must be one of/)
     const notOffered = await put({ harness: 'codex', default_model: 'gpt-x' })

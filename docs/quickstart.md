@@ -11,7 +11,7 @@ On a clean Docker (Colima, 4 CPUs, 8 GB, Apple silicon) the steps below took abo
 | --- | --- |
 | 1. Clone, `pnpm install`, `pnpm build` | about 1 minute (longer with an empty pnpm store) |
 | 3. `pnpm tiller setup` (builds the sandbox image) | about 10½ minutes |
-| 4. `pnpm tiller repo add` (one install and every test suite) | about 1 minute |
+| 4. `pnpm tiller repo add` (one install and every test suite) | about 1 minute, measured when each suite ran once; it now runs twice, so add the test time once more (`--single-baseline`: once) |
 | 5. `pnpm tiller ui` | seconds |
 | 6. A small task, from `enqueue` to the draft pull request | about 2½ minutes |
 
@@ -19,7 +19,7 @@ On a clean Docker (Colima, 4 CPUs, 8 GB, Apple silicon) the steps below took abo
 
 - Node.js 22 or newer, pnpm and git.
 - Docker, running. On macOS a Docker VM such as Docker Desktop or Colima works.
-- An Anthropic API key. Use a dedicated key with a spend limit: agent runs cost money.
+- An Anthropic API key, or a Claude subscription token from `claude setup-token`. A subscription token works for your own use only; a factory a team uses runs on an API key. Use a dedicated API key with a spend limit: agent runs cost money.
 - A GitHub token for the repositories you want the factory to work on: a fine-grained personal access token limited to those repositories with `Contents: read and write`, `Pull requests: read and write` and `Issues: read`. Add `Checks: read`, `Commit statuses: read` and `Actions: read` if the factory should follow the repository's CI.
 
 > [!WARNING]
@@ -50,7 +50,7 @@ TILLER_GITHUB_TOKEN=...
 chmod 600 .env
 ```
 
-These stay with the factory. The agent never receives either of them: see [Trust boundary](trust-boundary.md).
+With a subscription token, put `CLAUDE_CODE_OAUTH_TOKEN=...` in place of `ANTHROPIC_API_KEY`; `tiller doctor` then reports it as a subscription token, for your own use only. These stay with the factory. The agent never receives either of them: see [Trust boundary](trust-boundary.md).
 
 ## 3. Prepare the sandbox image and check the machine
 
@@ -58,7 +58,7 @@ These stay with the factory. The agent never receives either of them: see [Trust
 pnpm tiller setup
 ```
 
-From a clone, `setup` builds the sandbox image `codetiller/base:dev` from `images/base` when it is missing (a [server installation](install-docker.md) pulls a published one instead). The image holds Node (npm, pnpm, yarn, bun), Go, Python (venv, pip, uv) and the agent's command line tool, and is a few gigabytes. It then runs `tiller doctor`, which measures what a task needs: Docker answers, the image is there, a container sees a workspace where the factory put it, the credentials are set.
+From a clone, `setup` builds the sandbox image `codetiller/base:dev` from `images/base` when it is missing (a [server installation](install-docker.md) pulls a published one instead). The image holds Node (npm, pnpm, yarn, bun), Go, Python (venv, pip, uv) and the agents' command line tools (Claude Code, and OpenCode 2.2.5 and Codex 0.177.4 for when their adapters land), and is a few gigabytes. It then runs `tiller doctor`, which measures what a task needs: Docker answers, the image is there, a container sees a workspace where the factory put it, the credentials are set.
 
 ```text
 ok   docker         daemon 29.1.3 linux/amd64

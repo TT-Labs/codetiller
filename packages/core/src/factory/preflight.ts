@@ -146,9 +146,10 @@ export type PreflightReport = z.infer<typeof PreflightReportSchema>
 /**
  * `pass` lets the write run start. `too_large`, `unclear` and `error` (the assessment itself
  * failed: a gate that cannot answer stays closed) stop at the human gate; enqueueing again runs
- * the task anyway. `skipped` = the human queued it without the assessment.
+ * the task anyway. `skipped` = the human queued it without the assessment. `cancelled` = the task
+ * was cancelled while it ran: its answer is not read, what it spent is kept.
  */
-export type PreflightVerdict = 'pass' | 'too_large' | 'unclear' | 'error' | 'skipped'
+export type PreflightVerdict = 'pass' | 'too_large' | 'unclear' | 'error' | 'skipped' | 'cancelled'
 
 const FENCE = /```json\s*\n([\s\S]*?)```/g
 

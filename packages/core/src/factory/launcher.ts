@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentResult, AgentRunInput } from '../agents/agent.js'
 import { launchAgent } from '../agents/launch.js'
+import { openCodeDenied } from '../agents/opencode.js'
 import type { Config } from '../config/config.js'
 import type { ResolvedSkill } from '../context/resolve.js'
 import type { GatewayUsage, ModelAccess } from '../sandbox/gateway.js'
@@ -85,6 +86,10 @@ export class Launcher {
     ) =>
       writeManifest(r.dir, {
         ...inputs,
+        agent: {
+          ...inputs.agent,
+          ...(agent.harness_version ? { harness_version: agent.harness_version } : {}),
+        },
         result: {
           exit: agent.exit,
           ...costOf(agent, usage),
@@ -131,11 +136,10 @@ export class Launcher {
         workspace: readOnly ? 'read-only' : 'read-write',
         network: access.network ?? 'bridge',
         model_access: access.via,
-        disallowed_tools: [
-          'WebFetch',
-          'WebSearch',
-          ...(readOnly ? ['Edit', 'Write', 'NotebookEdit'] : []),
-        ],
+        disallowed_tools:
+          config.harness === 'opencode'
+            ? openCodeDenied(readOnly)
+            : ['WebFetch', 'WebSearch', ...(readOnly ? ['Edit', 'Write', 'NotebookEdit'] : [])],
       },
       prompt: { template: r.template, sha256: sha256(r.prompt) },
       skills: skills.map(({ name, source, ref, sha256: hash, tokens }) => ({

@@ -38,6 +38,11 @@ const VERIFICATION: Record<string, { label: string; tone: Tone }> = {
   none: { label: 'not run', tone: 'neutral' },
 }
 
+/** The branch the task's pull request targets, in words: the one recorded when it opened. */
+function targetWords(data: TaskDetail): string {
+  return data.prTarget ? `the base branch ${data.prTarget}` : 'the default branch'
+}
+
 /** What the task is waiting for, in one sentence: the question every visit starts with. */
 function waitingFor(data: TaskDetail): string {
   const { item, pr, preflight, verification, runs } = data
@@ -66,7 +71,7 @@ function waitingFor(data: TaskDetail): string {
       return 'The agent asked a question and waits for your answer.'
     case 'PR_OPEN':
       if (data.prState?.sync === 'conflict')
-        return 'The pull request conflicts with the default branch. Update the task: the agent resolves the conflicts and the result is verified again.'
+        return `The pull request conflicts with ${targetWords(data)}. Update the task: the agent resolves the conflicts and the result is verified again.`
       return 'Verified changes are on the pull request. Review it there; merging completes the task.'
     case 'REVIEW':
       return pr
@@ -101,9 +106,9 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
  * agent's latest word, before any scrolling. The timeline below is the record, not the answer.
  */
 // keyed by string: a state added on the server renders as plain text
-const PR_SYNC: Record<string, { label: string; tone: Tone }> = {
-  behind: { label: 'behind the default branch', tone: 'warning' },
-  conflict: { label: 'conflicts with the default branch', tone: 'danger' },
+const PR_SYNC: Record<string, { label: (target: string) => string; tone: Tone }> = {
+  behind: { label: (target) => `behind ${target}`, tone: 'warning' },
+  conflict: { label: (target) => `conflicts with ${target}`, tone: 'danger' },
 }
 const MODEL_SOURCE: Record<string, string> = {
   task: 'chosen for this task',
@@ -243,12 +248,12 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           ) : (
             <span className="text-fg-subtle">none</span>
           )}
-          {stale ? <Badge tone={stale.tone}>{stale.label}</Badge> : null}
+          {stale ? <Badge tone={stale.tone}>{stale.label(targetWords(data))}</Badge> : null}
           {stale && UPDATABLE.includes(data.item.state) ? (
             <Button
               className="h-7 px-2"
               disabled={update.isPending}
-              title="Merge the default branch into the task. No conflicts: verified and pushed without an agent run. Conflicts: the agent resolves them in its next run."
+              title={`Merge ${targetWords(data)} into the task. No conflicts: verified and pushed without an agent run. Conflicts: the agent resolves them in its next run.`}
               onClick={() => update.mutate()}
             >
               {update.isPending ? 'Updating…' : 'Update'}

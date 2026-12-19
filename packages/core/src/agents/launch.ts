@@ -64,6 +64,7 @@ export async function launchAgent(
     // a harness that cannot run stops here, before the gateway is asked for its model and price
     const adapter = adapterFor(input.config.harness)
     if (adapter.notRunnable) throw new UserError(adapter.notRunnable)
+    if (adapter.needsGateway && !gateway) throw new UserError(adapter.needsGateway)
     const access = await modelAccess(env, gateway, {
       label,
       config: input.config,

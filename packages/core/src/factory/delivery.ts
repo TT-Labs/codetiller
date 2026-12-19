@@ -49,7 +49,7 @@ import {
   reviewVerdict,
   sendsBack,
 } from './review.js'
-import { bareVerdict, type Verdict, type Verification, verdictOf } from './verdict.js'
+import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
 import { RESOLVED, verificationSummary } from './verify-text.js'
 
@@ -84,6 +84,8 @@ export class Delivery {
     status: Verdict['status'] | 'none'
     reading?: string
     requeued?: boolean
+    /** no pull request can be opened, and what to do instead: the task started from another branch */
+    refused?: string
   }> {
     const { items, sandbox, forge } = this.deps
     const run = { id: of.run?.id }
@@ -99,13 +101,13 @@ export class Delivery {
     const unresolved = await repo.markers(head)
     if (unresolved.length) {
       const note = `verification failed: conflict markers remain in ${unresolved.slice(0, 10).join(', ')}`
-      items.verified(item.id, note, bareVerdict('fail'), run.id)
+      items.verified(item.id, note, bareVerdict('fail', item.source), run.id)
       return { pushed: false, note, status: 'fail' }
     }
     // a manifest the change edited: the factory writes the lockfile, the agent cannot (no network)
     const locked = await this.lockfiles(item, of, head, log)
     if ('fail' in locked) {
-      items.verified(item.id, locked.fail, bareVerdict('fail'), run.id)
+      items.verified(item.id, locked.fail, bareVerdict('fail', item.source), run.id)
       return { pushed: false, note: locked.fail, status: 'fail' }
     }
     head = locked.head
@@ -113,7 +115,7 @@ export class Delivery {
     const resolved = await this.resolvedCheck(item, head, log)
     if (resolved?.status === 'fail') {
       const note = resolved.message ?? 'verification failed: resolved version not allowed'
-      items.verified(item.id, note, bareVerdict('fail'), run.id)
+      items.verified(item.id, note, bareVerdict('fail', item.source), run.id)
       return { pushed: false, note, status: 'fail' }
     }
     let v: Verification
@@ -126,12 +128,14 @@ export class Delivery {
       )
     } catch (e) {
       const message = `verification error: ${(e as Error).message.slice(0, 500)}`
-      items.verified(item.id, message, bareVerdict('error'), run.id)
+      items.verified(item.id, message, bareVerdict('error', item.source), run.id)
       return { pushed: false, note: message, status: 'error' }
     }
     if (resolved) v = { ...v, resolved: resolved.lines }
+    // a security task: does the change prove its fix (the base run `verifyCommit` made, reused)
+    v = { ...v, proof: proof(v, resolved, item.source) }
     await writeFile(join(dir, 'verify.log'), v.log)
-    const note = verificationSummary(v)
+    const note = verificationSummary(v, item.source)
     items.verified(item.id, note, verdictOf(v), run.id)
     log(`verification ${v.status}`)
     const status = v.status
@@ -185,6 +189,13 @@ export class Delivery {
     // what the delivered change imports: the facts, the timeline and the pull request agree
     const importNote = await this.importsDelivered(item, run.id)
     if (!forge) return { pushed: false, note, status, reading }
+    // the first PR: the branch it targets must be the one the task started from
+    const opening = items.pulls.pr(item.id) ? undefined : await this.base.prTarget(item, repo, head)
+    if (opening && 'refused' in opening) {
+      items.event(item.id, 'factory', 'pr', `no pull request: ${opening.refused}`, run.id)
+      log(`no pull request: ${opening.refused}`)
+      return { pushed: false, note, status, reading, refused: opening.refused }
+    }
     try {
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
       const existing = items.pulls.pr(item.id)
@@ -199,8 +210,9 @@ export class Delivery {
         if (seen === item.base_commit) items.pulls.setState(item.id, 'current')
         return { pushed: true, note, status, reading }
       }
-      // the repository's `base` as it is now: the PR keeps targeting it if `base` changes later
-      const target = this.base.branchOf(item)
+      // the repository's `base` as it is now (or the default branch, where the task started from
+      // there): the PR keeps targeting it if `base` changes later
+      const target = opening?.target
       const pr = await forge.openDraft({
         repo: item.repo,
         head: item.branch,

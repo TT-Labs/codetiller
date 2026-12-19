@@ -17,6 +17,7 @@ const PREFLIGHT: Record<string, string> = {
   unclear: 'needs answers',
   error: 'failed',
   skipped: 'skipped by human',
+  cancelled: 'task cancelled',
 }
 
 function Groups({

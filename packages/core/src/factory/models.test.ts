@@ -11,8 +11,11 @@ it('factory.models: a list per harness, or the older flat list read as claude-co
     codex: ['gpt-x'],
   })
   expect(modelsByHarness({ codex: null })).toEqual({ codex: [] })
-  expect(() => modelsByHarness({ opencode: ['x'] })).toThrow(
-    'factory.models.opencode: not a harness (claude-code, codex)',
+  expect(modelsByHarness({ opencode: ['qwen3-coder:30b'] })).toEqual({
+    opencode: ['qwen3-coder:30b'],
+  })
+  expect(() => modelsByHarness({ aider: ['x'] })).toThrow(
+    'factory.models.aider: not a harness (claude-code, codex, opencode)',
   )
   expect(() => modelsByHarness({ codex: 'gpt-x' })).toThrow(
     'factory.models.codex must be a list of strings',
@@ -27,13 +30,13 @@ it('a model of the local model server may be chosen without a price; others stil
     items: undefined as never,
     models: {
       'claude-code': ['priced', 'unpriced', 'qwen3-coder:30b'],
-      codex: ['qwen3-coder:30b'],
+      opencode: ['qwen3-coder:30b'],
     },
     prices: { priced: price },
     localModels: { url: 'http://host.docker.internal:11434/v1', models: ['qwen3-coder:30b'] },
   })
   expect(() => models.check('priced', 'claude-code')).not.toThrow()
-  expect(() => models.check('qwen3-coder:30b', 'codex')).not.toThrow()
+  expect(() => models.check('qwen3-coder:30b', 'opencode')).not.toThrow()
   // Claude Code speaks the Anthropic API only: a local model there would fail at its first call
   expect(() => models.check('qwen3-coder:30b', 'claude-code')).toThrow(
     'model qwen3-coder:30b runs on the local model server (factory.local_models) and claude-code speaks the Anthropic API only',

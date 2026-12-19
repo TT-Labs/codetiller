@@ -8,6 +8,8 @@ export const CODEX_NOT_RUNNABLE =
 /**
  * Not built yet: codex exec --json; cost = tokens × price table. A config with `harness: codex`
  * loads and its models can be offered, but a run on it stops before model access is opened.
+ * Its harness version comes as Claude Code's does: `versionProbe('codex')` in the script before the
+ * agent, `takeHarnessVersion` on the container's stderr (the CLI is in codetiller-base).
  */
 export class CodexAdapter implements AgentAdapter {
   readonly harness = 'codex' as const

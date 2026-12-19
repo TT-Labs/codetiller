@@ -69,5 +69,5 @@ export function localModelRefusal(
   local: LocalModels | undefined,
 ): string | undefined {
   if (!isLocalModel(model, local) || !ANTHROPIC_ONLY.includes(harness)) return undefined
-  return `model ${model.slice(0, 80)} runs on the local model server (factory.local_models) and ${harness} speaks the Anthropic API only: choose it for a task whose agent config has a harness that speaks the OpenAI-compatible API`
+  return `model ${model.slice(0, 80)} runs on the local model server (factory.local_models) and ${harness} speaks the Anthropic API only: choose it for a task whose agent config runs opencode (configs/opencode-local.yaml)`
 }

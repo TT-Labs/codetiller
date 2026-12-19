@@ -50,6 +50,7 @@ import {
   uiToken,
   writeUiListen,
 } from '../env.js'
+import { modelKeyStatus } from '../model-key.js'
 
 /** `tiller ui | tools | gateway | doctor | setup | audit | daemon`: running and checking an installation. */
 export function register(program: Command) {
@@ -280,9 +281,7 @@ export function register(program: Command) {
         // on Kubernetes the key is the gateway's: it is there when the gateway answers
         modelKey: ON_KUBERNETES
           ? 'held by the model gateway; the factory has none'
-          : process.env.ANTHROPIC_API_KEY?.startsWith('sk-ant-oat')
-            ? 'a Claude subscription token: for your own use only, a team runs on an API key'
-            : Boolean(process.env.ANTHROPIC_API_KEY),
+          : modelKeyStatus(),
         forge: github && ('problem' in github ? github : github.kind),
         ...(github instanceof GitHubAppAuth
           ? {
