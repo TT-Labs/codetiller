@@ -98,7 +98,7 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/import', async (c) => {
         try {
           const { created, closed, errors } = await factory().importIssues()
-          // closed = tasks cancelled because their Dependabot alerts are fixed or dismissed
+          // closed = tasks cancelled because their alerts (Dependabot, code scanning) are fixed or dismissed
           return c.json({ ok: true as const, imported: created.map((i) => i.id), closed, errors })
         } catch (e) {
           return failed(c, e)
@@ -165,6 +165,8 @@ export const taskRoutes = (ctx: ServerContext) => {
           pr: factory().items.pulls.pr(id) ?? null,
           /** how the PR stands against the branch it targets at the last sync: current, behind, conflict */
           prState: factory().items.pulls.state(id) ?? null,
+          /** the branch the PR targets, as recorded when it opened; null = the default branch (or no PR) */
+          prTarget: factory().items.pulls.target(id) ?? null,
           /** the factory's latest verdict on the branch; null = never verified */
           verification: verified
             ? {

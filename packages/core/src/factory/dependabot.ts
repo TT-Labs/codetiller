@@ -305,7 +305,17 @@ export class Alerts {
     )
   }
 
-  add(itemId: string, repo: string, source: string, alerts: DependabotAlert[]) {
+  /**
+   * `alerts` of `source` became part of the task. A code scanning alert keeps its rule id in
+   * `package`, its tool in `ecosystem` and its path in `manifest`, and no range.
+   */
+  add(
+    itemId: string,
+    repo: string,
+    source: string,
+    alerts: (Pick<DependabotAlert, 'number' | 'ecosystem' | 'package' | 'manifest'> &
+      Partial<Pick<DependabotAlert, 'range' | 'patched'>>)[],
+  ) {
     for (const a of alerts)
       this.db.run(
         `INSERT INTO work_alerts (repo, source, number, item_id, ecosystem, package, manifest, at,
@@ -319,8 +329,8 @@ export class Alerts {
         a.package,
         a.manifest,
         this.db.now(),
-        a.range,
-        a.patched,
+        a.range ?? null,
+        a.patched ?? null,
       )
   }
 

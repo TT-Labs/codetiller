@@ -25,10 +25,12 @@ tiller doctor
 | `concurrency` | How many tasks run at once: [`factory.max_concurrent`](configuration.md#factorymax_concurrent). |
 | `proxy sign-in` | With [`server.auth.proxy`](configuration.md#serverauthproxy) set: who can reach the factory's port from a trusted address without passing the proxy. The address checked is the `--host` of the last `tiller ui` in this working directory. A warning when `tiller ui` listens inside a trusted range wider than one host (`--host 10.0.0.2` with `trusted: [10.0.0.0/8]`; `0.0.0.0` and `::` are inside every range), because every host in it can then name itself anyone. Listening outside `trusted` is fine, because a direct client there needs the token. When loopback (or the server's own address) is trusted, the check is `ok` but says that this is safe only in a network namespace of the proxy and the factory alone, as in the [compose example](#worked-example-oauth2-proxy-with-docker-compose), and not on a host where other processes can connect. A warning if `tiller ui` has not run here yet, because then the address is not known. See [Sign-in through a proxy](#sign-in-through-a-proxy). |
 | `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
+| `local models` | With [`factory.local_models`](configuration.md#factorylocal_models) set: the server answers `GET <url>/models` from a container on Docker's default bridge, the network the gateway reaches it from (with `host.docker.internal` as the Docker host), and how many models it serves. A failure when it does not answer or the answer is not an OpenAI-compatible model list; a warning for a model in `factory.local_models.models` it does not serve, and on Kubernetes, which has no local route. |
 | `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. For the app: its key is readable and GitHub accepts it ([below](#the-github-app)). A warning without either: no private repositories, no pushes, no pull requests, no issue intake. |
 | `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
 | `repo <owner/name>` | For each onboarded repository: the credential reaches it, it may push, and its CI is readable. For an app: it is installed there, the installation is not suspended, and it has accepted the permissions a task uses ([below](#the-github-app)). |
 | `dependabot <owner/name>` | For each repository with `dependabot` in [`security.sources`](configuration.md#security): its Dependabot alerts are readable. For an app: it was granted `Dependabot alerts: read`. For a personal token: reading the alerts works. A warning when not: no task comes from them. |
+| `code-scanning <owner/name>` | The same for each repository with `code-scanning` in `security.sources`: its code scanning alerts are readable (`Code scanning alerts: read`). A 404 for a personal token usually means code scanning is not set up there. |
 
 Each line is `ok`, `warn` or `FAIL`. A warning means the factory works with less; a failure means tasks cannot run. Lines that are not `ok` carry what to do about it:
 
@@ -63,6 +65,7 @@ With `TILLER_GITHUB_APP_ID` set, `doctor` asks GitHub about the [app](configurat
 | `FAIL repo <owner/name>` | The app lacks `Contents: write` or `Pull requests: write`: no branch, no pull request. | Grant the permissions it names in the app's settings (the line links the page), then accept them on the installation. |
 | `warn repo <owner/name>` | The app lacks `Issues: read`, `Checks: read`, `Commit statuses: read` or `Actions: read`, and what the factory does without each. | As above. |
 | `warn dependabot <owner/name>` | The app lacks `Dependabot alerts: read` for a repository whose `security.sources` has `dependabot`. | As above. |
+| `warn code-scanning <owner/name>` | The app lacks `Code scanning alerts: read` for a repository whose `security.sources` has `code-scanning`. | As above. |
 | `FAIL base <owner/name>` | The branch [`factory.repos.<owner/name>.base`](configuration.md#base) names is not in the repository: no task of it can be created. | Create the branch, or correct or remove `base` in `tiller.yaml`. |
 
 A permission you add in the app's settings reaches the installation only when its owner accepts it: **Settings → GitHub Apps → Configure → Review request → Accept new permissions**. A running factory keeps a token for up to an hour, so it sees the change after that or after a restart; `doctor` sees it at once.
@@ -72,7 +75,7 @@ FAIL forge           GitHub App 123456: GitHub refuses the app's key (401): the 
                      → TILLER_GITHUB_APP_ID must be the App ID of the app whose private key TILLER_GITHUB_APP_KEY_FILE is (the app's settings → General → About); if it is, generate a new private key there, or set this host's clock right (the key signs tokens valid for 10 minutes)
 ```
 
-With a personal token, `doctor` cannot read which permissions the token has. It reads the repository's role for pushing and tries to read CI and the Dependabot alerts.
+With a personal token, `doctor` cannot read which permissions the token has. It reads the repository's role for pushing and tries to read CI and the Dependabot and code scanning alerts.
 
 ## Audit
 

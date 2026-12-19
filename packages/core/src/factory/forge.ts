@@ -174,15 +174,17 @@ export class GitHubForge implements Forge {
    * What the token may do in a repository, for `tiller doctor`: reads only. `push` is the role
    * GitHub reports; whether a fine-grained token also carries the write permission is not
    * readable from the API and shows on the first push. `dependabot`: also whether its Dependabot
-   * alerts are readable (`Dependabot alerts: read`), for a repository that takes work from them.
+   * alerts are readable (`Dependabot alerts: read`), for a repository that takes work from them;
+   * `codeScanning` the same for its code scanning alerts (`Code scanning alerts: read`).
    */
   async access(
     repo: string,
-    opts: { dependabot?: boolean; base?: string } = {},
+    opts: { dependabot?: boolean; codeScanning?: boolean; base?: string } = {},
   ): Promise<{
     push: boolean
     ci: true | string
     dependabot?: true | string
+    codeScanning?: true | string
     base?: true | string
   }> {
     const r = await this.api.call<{ default_branch: string; permissions?: { push?: boolean } }>(
@@ -215,17 +217,37 @@ export class GitHubForge implements Forge {
                   ? 'missing'
                   : (/: (4\d\d) /.exec(e.message)?.[1] ?? e.message.slice(0, 80))) as string,
             )
-    if (!opts.dependabot) return { push, ci, ...(base === undefined ? {} : { base }) }
     // an app says what it was granted; a person's token answers only by trying
-    const dependabot = perms
-      ? perms.vulnerability_alerts === 'read' || perms.vulnerability_alerts === 'write'
-        ? (true as const)
-        : 'the app has no Dependabot alerts: read'
-      : await this.api.call('GET', `/repos/${repo}/dependabot/alerts?per_page=1`).then(
-          () => true as const,
-          (e: Error) => (/: (4\d\d) /.exec(e.message)?.[1] ?? e.message.slice(0, 80)) as string,
+    const readable = async (granted: string | undefined, label: string, path: string) =>
+      perms
+        ? granted === 'read' || granted === 'write'
+          ? (true as const)
+          : `the app has no ${label}: read`
+        : await this.api.call('GET', path).then(
+            () => true as const,
+            (e: Error) => (/: (4\d\d) /.exec(e.message)?.[1] ?? e.message.slice(0, 80)) as string,
+          )
+    const dependabot = opts.dependabot
+      ? await readable(
+          perms?.vulnerability_alerts,
+          'Dependabot alerts',
+          `/repos/${repo}/dependabot/alerts?per_page=1`,
         )
-    return { push, ci, dependabot, ...(base === undefined ? {} : { base }) }
+      : undefined
+    const codeScanning = opts.codeScanning
+      ? await readable(
+          perms?.security_events,
+          'Code scanning alerts',
+          `/repos/${repo}/code-scanning/alerts?per_page=1`,
+        )
+      : undefined
+    return {
+      push,
+      ci,
+      ...(dependabot === undefined ? {} : { dependabot }),
+      ...(codeScanning === undefined ? {} : { codeScanning }),
+      ...(base === undefined ? {} : { base }),
+    }
   }
 
   /** Check runs (GitHub Actions and other apps) and commit statuses (older CI services) together. */

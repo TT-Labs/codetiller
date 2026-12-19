@@ -19,6 +19,7 @@ import {
   NO_PREFLIGHT,
   PREFLIGHT_RUN,
   readOnlyLimitsFrom,
+  StartedElsewhereError,
 } from './base.js'
 import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
@@ -60,7 +61,7 @@ import { unstableSection } from './unstable.js'
  * Tasks whose first run starts from the task's branch (the repository's `base`, else its default
  * branch) as it is then, not as it was at creation.
  */
-const MOVES_TO_HEAD = ['github', 'split', 'dependabot']
+const MOVES_TO_HEAD = ['github', 'split', 'dependabot', 'code-scanning']
 
 /** an agent that did not finish: its message is already what the timeline shows */
 class AgentFailed extends Error {}
@@ -84,6 +85,12 @@ export class Runs {
       // the day's limit was spent by a run of the same repository that finished after this one
       // left the queue: not a failure, the run does not start (as if checked at the queue)
       if (e instanceof DailyBudgetSpentError) return this.notStarted(id, ['PREFLIGHT', 'RUNNING'])
+      // nothing ran, and nothing will: the next step is the human's, outside the task
+      if (e instanceof StartedElsewhereError) {
+        this.items.transition(id, ['PREFLIGHT', 'RUNNING'], 'FAILED')
+        this.items.event(id, 'factory', 'state', `not started: ${e.message}`)
+        return true
+      }
       this.items.transition(id, ['PREFLIGHT', 'RUNNING'], 'FAILED')
       this.items.event(id, 'factory', 'state', `run error: ${(e as Error).message.slice(0, 500)}`)
       return false
@@ -249,6 +256,9 @@ export class Runs {
       made && this.items.runs(item.id).length === 0 && (await repo.head()) === item.base_commit
     if (!made || untouched) {
       const cache = await this.deps.workspaces.ensureRepo(item.repo, [item.base_commit])
+      // a task that started where its pull request cannot go would run for nothing
+      if (!MOVES_TO_HEAD.includes(item.source) && !this.items.pulls.pr(item.id))
+        await this.mayStart(item)
       // a dependency bump on an old base would update a stale lockfile
       if (MOVES_TO_HEAD.includes(item.source)) {
         await this.deps.workspaces.fetch(item.repo)
@@ -266,6 +276,19 @@ export class Runs {
         await repo.init(cache, current.base_commit, current.branch)
     }
     return { ws: this.base.paths.workspaceDir(item.id), repo, item: current }
+  }
+
+  /**
+   * Before the first run of a task that does not move to its branch's head: its base commit must
+   * be on the branch its pull request will target, or on the default branch. The cache is
+   * fetched again before a refusal: the branch may have taken the commit in since.
+   */
+  private async mayStart(item: WorkItem) {
+    let started = await this.base.startedOn(item)
+    if (!('refused' in started)) return
+    await this.deps.workspaces.fetch(item.repo).catch(() => {})
+    started = await this.base.startedOn(item)
+    if ('refused' in started) throw new StartedElsewhereError(started.refused)
   }
 
   /**
@@ -714,7 +737,12 @@ export class Runs {
           : `**Run ${run.seq} finished, nothing pushed.**`,
       forgeSafe(text) || '(agent gave no summary)',
       checks(d),
-      ...(d.pushed || d.requeued ? [] : ['Comment `/tiller <instructions>` to continue.']),
+      // another run would be refused the same way: the next step is the human's, outside the task
+      ...(d.refused
+        ? [`**No pull request:** ${forgeSafe(d.refused)}`]
+        : d.pushed || d.requeued
+          ? []
+          : ['Comment `/tiller <instructions>` to continue.']),
     ].join('\n\n')
   }
 

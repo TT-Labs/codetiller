@@ -18,7 +18,9 @@ import {
   InClusterApi,
   inClusterNamespace,
   KubernetesSandbox,
+  type LocalModels,
   loadTask,
+  localModelsSetting,
   type ModelGateway,
   type ModelLimitsByModel,
   type ModelsByHarness,
@@ -146,6 +148,8 @@ export function modelGateway(key: string): ModelGateway | undefined {
   return new DockerGateway({
     key,
     script: resolve(ROOT, 'images', 'gateway', 'gateway.mjs'),
+    // the local model server, when tiller.yaml names one: served at /local/v1
+    localUpstream: loadLocalModels()?.url,
   })
 }
 
@@ -203,6 +207,19 @@ export function loadPrices(): Prices {
   } catch {}
   const own = (parse(raw) as { prices?: unknown } | null)?.prices
   return { ...PRICES, ...PricesSchema.parse(own ?? {}) }
+}
+
+/**
+ * tiller.yaml `factory.local_models`: an OpenAI-compatible model server and the models it runs;
+ * undefined = off. A broken value is an error here, when the file is read.
+ */
+export function loadLocalModels(): LocalModels | undefined {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  const factory = (parse(raw) as { factory?: { local_models?: unknown } } | null)?.factory
+  return localModelsSetting(factory?.local_models)
 }
 
 /**
@@ -267,6 +284,7 @@ export function loadFactoryConfig(): {
   ci: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
   maxConcurrent: number
   repos: Record<string, RepoSettings>
+  localModels: LocalModels | undefined
 } {
   let raw = ''
   try {
@@ -286,6 +304,7 @@ export function loadFactoryConfig(): {
         ci?: { fix?: unknown; max_attempts?: unknown }
         max_concurrent?: unknown
         repos?: unknown
+        local_models?: unknown
       }
     } | null
   )?.factory
@@ -317,6 +336,8 @@ export function loadFactoryConfig(): {
     maxConcurrent: maxConcurrentSetting(factory?.max_concurrent),
     // what the operator grants per repository (security work); all off without an entry
     repos: repoSettings(factory?.repos),
+    // a local model server and the models it runs: those need no price and cost nothing
+    localModels: localModelsSetting(factory?.local_models),
   }
 }
 
