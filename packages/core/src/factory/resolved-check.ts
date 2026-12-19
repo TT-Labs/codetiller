@@ -29,8 +29,9 @@ export const checksResolved = (source: string, alerts: AlertRow[]) =>
 const COVERED = 'it reads npm, Go and pip lockfiles'
 
 /**
- * Why the check can say nothing about the task's alerts (another ecosystem, more than one
- * package, a manifest it does not read), else their ecosystem.
+ * Why the check can say nothing about the task's alerts (an ecosystem it does not cover, more
+ * than one package), else their ecosystem. A manifest of a covered ecosystem that the check does
+ * not read is no reason to skip: the reading fails closed on it (`readResolvedOf`).
  */
 export function coverage(alerts: AlertRow[]): { ecosystem: Ecosystem } | { skip: string } {
   const first = alerts[0]
@@ -42,11 +43,6 @@ export function coverage(alerts: AlertRow[]): { ecosystem: Ecosystem } | { skip:
   const ecosystem = ecosystemOf(first.ecosystem)
   if (!ecosystem)
     return { skip: `the alerts are of ${first.ecosystem} packages, not proven (${COVERED})` }
-  const other = alerts.find((a) => !ecosystem.covers(a.manifest))
-  if (other)
-    return {
-      skip: `alert #${other.number} names ${other.manifest}, a file the check does not read for ${ecosystem.id}, not proven`,
-    }
   return { ecosystem }
 }
 

@@ -120,7 +120,15 @@ fetch(process.env.TILLER_REGISTRY_URL, { headers: { accept: process.env.TILLER_A
 `
 
 // bun.lockb is never read (binary), but it is a lockfile: there, it is one that cannot be read
-const JS_LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb']
+// npm-shrinkwrap.json (package-lock's format) wins over package-lock.json where both are
+const JS_LOCKFILES = [
+  'pnpm-lock.yaml',
+  'npm-shrinkwrap.json',
+  'package-lock.json',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+]
 const DEPENDENCY_FIELDS = [
   'dependencies',
   'devDependencies',

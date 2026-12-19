@@ -3045,6 +3045,36 @@ it('resolved-version check of a Go task: the go.mod `go mod tidy` left is held a
   expect(closed?.text).toMatch(/^verification failed: cannot read go\.mod\n/)
 })
 
+it('resolved-version check: an npm alert on npm-shrinkwrap.json is read there; a file it does not read fails closed', async () => {
+  const shrinkwrap = (v: string) =>
+    JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/lodash': { version: v } } })
+  const read = await lockfileTask({
+    files: { 'npm-shrinkwrap.json': shrinkwrap('4.17.20') },
+    alerts: [{ ...t22Alert('< 4.17.22'), manifest: 'npm-shrinkwrap.json' }],
+    registry: T22_LODASH,
+    passes: true,
+  })
+  const verdict = read.items.lastVerified(read.item.id)
+  expect(verdict?.verdict?.status).toBe('fail')
+  expect(verdict?.text).toContain(
+    '- resolved lodash 4.17.20: not allowed (inside the vulnerable range < 4.17.22 of alert #1)',
+  )
+
+  const unread = await lockfileTask({
+    files: { 'npm-shrinkwrap.json': shrinkwrap('4.17.20') },
+    alerts: [{ ...t22Alert('< 4.17.22'), manifest: '.pnpmfile.cjs' }],
+    registry: T22_LODASH,
+    passes: true,
+  })
+  const closed = unread.items.lastVerified(unread.item.id)
+  expect(closed?.verdict?.status).toBe('fail')
+  expect(closed?.text).toMatch(/^verification failed: cannot read \.pnpmfile\.cjs\n/)
+  expect(closed?.text).toContain(
+    '- cannot read .pnpmfile.cjs: the factory does not read .pnpmfile.cjs for npm alerts',
+  )
+  expect(closed?.text).not.toContain('skipped')
+})
+
 it('resolved-version check: alerts of an ecosystem it does not read are skipped, and the note says so', async () => {
   const { items, item } = await lockfileTask({
     alerts: [{ ...alertOf(1, 'org.apache:commons-text'), ecosystem: 'maven', manifest: 'pom.xml' }],

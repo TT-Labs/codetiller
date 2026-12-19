@@ -42,7 +42,10 @@ export interface Ecosystem {
   noRegistry: string | null
   /** whether the check can read the version for an alert on this manifest */
   covers(manifest: string): boolean
-  /** what a commit resolves `name` to, from the files the alerts name */
+  /**
+   * what a commit resolves `name` to, from the files the alerts name that it covers; use
+   * {@link readResolvedOf}, which also fails closed on the others
+   */
   read(
     read: (path: string) => Promise<string | null>,
     manifests: string[],
@@ -53,6 +56,7 @@ export interface Ecosystem {
 const JS_FILES = [
   'package.json',
   'pnpm-lock.yaml',
+  'npm-shrinkwrap.json',
   'package-lock.json',
   'yarn.lock',
   'bun.lock',
@@ -165,7 +169,8 @@ export const ECOSYSTEMS: Record<Ecosystem['id'], Ecosystem> = {
     compare: compareVersions,
     rangeReadable: (r) => githubRangeToSemver(r) !== null,
     inRange: inVulnerableRange,
-    reads: 'pnpm-lock.yaml, package-lock.json (v2/v3), yarn.lock and bun.lock',
+    reads:
+      'package.json, pnpm-lock.yaml, npm-shrinkwrap.json and package-lock.json (v2/v3), yarn.lock and bun.lock',
     noRegistry: null,
     covers: (m) => JS_FILES.includes(basename(m)),
     read: readResolved,
@@ -221,6 +226,30 @@ export const ECOSYSTEMS: Record<Ecosystem['id'], Ecosystem> = {
       return r.done()
     },
   },
+}
+
+/**
+ * What a commit resolves `name` to, from the files the alerts name. A file the ecosystem's check
+ * does not read is a file that cannot be read: the check fails closed on it.
+ */
+export async function readResolvedOf(
+  eco: Ecosystem,
+  read: (path: string) => Promise<string | null>,
+  manifests: string[],
+  name: string,
+): Promise<ResolvedReading> {
+  const out = await eco.read(read, manifests.filter(eco.covers), name)
+  const others = manifests.filter((m) => !eco.covers(m))
+  return {
+    ...out,
+    unreadable: [
+      ...out.unreadable,
+      ...others.map((path) => ({
+        path,
+        why: `the factory does not read ${basename(path)} for ${eco.id} alerts (it reads ${eco.reads})`,
+      })),
+    ],
+  }
 }
 
 /** the ecosystem of the alerts, when the check covers it */

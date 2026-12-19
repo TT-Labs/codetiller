@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AlertRow } from './dependabot.js'
 import { checkResolved } from './resolved-check.js'
-import { ECOSYSTEMS, ecosystemOf } from './resolved-ecosystems.js'
+import { ECOSYSTEMS, ecosystemOf, readResolvedOf } from './resolved-ecosystems.js'
 
 const alert = (
   ecosystem: string,
@@ -31,8 +31,8 @@ async function verify(alerts: AlertRow[], base: Files, head: Files) {
   if (!eco) throw new Error('no ecosystem')
   const manifests = [...new Set(alerts.map((a) => a.manifest))].sort()
   const name = alerts[0]?.package ?? ''
-  const atBase = await eco.read(reader(base), manifests, name)
-  const atHead = await eco.read(reader(head), manifests, name)
+  const atBase = await readResolvedOf(eco, reader(base), manifests, name)
+  const atHead = await readResolvedOf(eco, reader(head), manifests, name)
   return checkResolved({ alerts, facts: null, head: atHead, base: atBase.found })
 }
 
@@ -215,4 +215,71 @@ describe('pip', () => {
     expect(poetry.status).toBe('fail')
     expect(poetry.lines[0]).toMatch(/^cannot read pyproject\.toml: it names requests outside/)
   })
+})
+
+describe('npm', () => {
+  const shrinkwrap = (v: string, lockfileVersion = 3) =>
+    JSON.stringify({
+      name: 'app',
+      lockfileVersion,
+      // v1 has `dependencies` only, no `packages`
+      ...(lockfileVersion === 1
+        ? { dependencies: { lodash: { version: v } } }
+        : { packages: { '': { name: 'app' }, 'node_modules/lodash': { version: v } } }),
+    })
+  const alerts = [alert('npm', 'lodash', 'npm-shrinkwrap.json', '< 4.17.21')]
+  const base = { 'npm-shrinkwrap.json': shrinkwrap('4.17.20') }
+
+  it('npm-shrinkwrap.json is read as package-lock.json: vulnerable fails, fixed passes', async () => {
+    const still = await verify(alerts, base, { 'npm-shrinkwrap.json': shrinkwrap('4.17.20') })
+    expect(still.status).toBe('fail')
+    expect(still.lines[0]).toBe(
+      'resolved lodash 4.17.20: not allowed (inside the vulnerable range < 4.17.21 of alert #1)',
+    )
+    const fixed = await verify(alerts, base, { 'npm-shrinkwrap.json': shrinkwrap('4.17.21') })
+    expect(fixed.status).toBe('pass')
+    expect(fixed.lines[0]).toMatch(/^resolved lodash 4\.17\.21: allowed /)
+  })
+
+  it('a v1 npm-shrinkwrap.json fails closed, naming it', async () => {
+    const v1 = await verify(alerts, base, { 'npm-shrinkwrap.json': shrinkwrap('4.17.21', 1) })
+    expect(v1.status).toBe('fail')
+    expect(v1.message?.split('\n')[0]).toBe('verification failed: cannot read npm-shrinkwrap.json')
+  })
+
+  it('the nearest lockfile above a package.json may be an npm-shrinkwrap.json', async () => {
+    const read = await readResolvedOf(
+      ECOSYSTEMS.npm,
+      reader({ 'apps/web/package.json': '{}', 'npm-shrinkwrap.json': shrinkwrap('4.17.21') }),
+      ['apps/web/package.json'],
+      'lodash',
+    )
+    expect(read.found).toEqual([{ version: '4.17.21', from: 'npm-shrinkwrap.json' }])
+  })
+})
+
+it('an alert on a file a covered ecosystem does not read fails closed, naming it; it is not skipped', async () => {
+  for (const [ecosystem, pkg, manifest] of [
+    ['npm', 'lodash', 'apps/web/.pnpmfile.cjs'],
+    ['go', 'golang.org/x/net', 'vendor/modules.txt'],
+    ['pip', 'requests', 'Pipfile.lock'],
+  ] as const) {
+    const r = await verify([alert(ecosystem, pkg, manifest, '< 9.0.0')], {}, { [manifest]: 'x' })
+    expect(r.status, manifest).toBe('fail')
+    expect(r.message?.split('\n')[0], manifest).toBe(`verification failed: cannot read ${manifest}`)
+    expect(r.lines, manifest).toContain(
+      `cannot read ${manifest}: the factory does not read ${manifest.split('/').at(-1)} for ${ecosystem} alerts (it reads ${ECOSYSTEMS[ecosystem].reads})`,
+    )
+  }
+  // one alert on a file it reads, another on one it does not: still a failure
+  const mixed = await verify(
+    [
+      alert('pip', 'requests', 'requirements.txt', '< 2.31.0', 1),
+      alert('pip', 'requests', 'Pipfile.lock', '< 2.31.0', 2),
+    ],
+    { 'requirements.txt': 'requests==2.30.0\n' },
+    { 'requirements.txt': 'requests==2.31.0\n' },
+  )
+  expect(mixed.status).toBe('fail')
+  expect(mixed.lines[0]).toMatch(/^resolved requests 2\.31\.0: allowed/)
 })

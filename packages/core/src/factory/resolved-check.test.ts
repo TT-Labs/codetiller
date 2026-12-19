@@ -51,7 +51,7 @@ const check = (
     base: o.base ?? BASE,
   })
 
-it('applies to Dependabot tasks; skips, not proven, an ecosystem or a file it does not read', () => {
+it('applies to Dependabot tasks; skips, not proven, only an ecosystem it does not cover', () => {
   expect(checksResolved('dependabot', [alert(1, '< 2')])).toBe(true)
   expect(checksResolved('github', [alert(1, '< 2')])).toBe(false)
   expect(checksResolved('dependabot', [])).toBe(false)
@@ -63,10 +63,10 @@ it('applies to Dependabot tasks; skips, not proven, an ecosystem or a file it do
       'resolved-version check skipped: the alerts are of maven packages, not proven (it reads npm, Go and pip lockfiles)',
     ],
   })
+  // a file of a covered ecosystem it does not read is not skipped: the reading fails closed on it
   const pipfile = { ...alert(3, '< 2'), ecosystem: 'pip', manifest: 'Pipfile.lock' }
-  expect(check([pipfile], head('1.0.0')).lines).toEqual([
-    'resolved-version check skipped: alert #3 names Pipfile.lock, a file the check does not read for pip, not proven',
-  ])
+  expect(checksResolved('dependabot', [pipfile])).toBe(true)
+  expect(check([pipfile], head('1.0.0')).status).not.toBe('skipped')
   expect(
     check([alert(1, '< 2'), { ...alert(2, '< 2'), ecosystem: 'pip' }], head('1.0.0')).status,
   ).toBe('skipped')

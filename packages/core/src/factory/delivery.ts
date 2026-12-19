@@ -30,7 +30,7 @@ import {
   type ResolvedCheck,
   skipped,
 } from './resolved-check.js'
-import type { Ecosystem } from './resolved-ecosystems.js'
+import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
 import {
   concernsMessage,
   diffForPrompt,
@@ -329,9 +329,9 @@ export class Delivery {
         const listed = await repo.git(['ls-tree', '--name-only', commit, '--', path])
         return listed.trim() ? repo.git(['show', `${commit}:${path}`]) : null
       }
-      const read = covered.ecosystem.read
-      const headReading = await read(at(head), manifests, name)
-      const baseReading = await read(at(item.base_commit), manifests, name)
+      const eco = covered.ecosystem
+      const headReading = await readResolvedOf(eco, at(head), manifests, name)
+      const baseReading = await readResolvedOf(eco, at(item.base_commit), manifests, name)
       check = checkResolved({ alerts, facts, head: headReading, base: baseReading.found })
     } catch (e) {
       const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)

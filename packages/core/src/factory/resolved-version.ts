@@ -4,7 +4,7 @@ import { compareVersions, isVersion } from './npm-versions.js'
 
 /**
  * The version(s) a JavaScript lockfile resolves a package to (#138), read from the lockfile's text:
- * pnpm-lock.yaml (v6 and v9), package-lock.json (v2/v3), yarn.lock (classic and berry) and the
+ * pnpm-lock.yaml (v6 and v9), package-lock.json and npm-shrinkwrap.json (v2/v3), yarn.lock (classic and berry) and the
  * text bun.lock. Pure: the caller reads the file.
  *
  * Result: the distinct versions, ascending ([] = the lockfile has no such package); null = a
@@ -19,6 +19,7 @@ export function resolvedVersions(path: string, text: string, name: string): stri
         found = fromPnpm(text, name)
         break
       case 'package-lock.json':
+      case 'npm-shrinkwrap.json':
         found = fromPackageLock(text, name)
         break
       case 'yarn.lock':
