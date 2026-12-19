@@ -1,0 +1,36 @@
+name: Base image
+
+# The sandbox image still builds on both platforms when images/base changes. The Dockerfile runs
+# its own smoke checks during the build (e.g. `opencode --version` must print the pinned version),
+# so building for linux/arm64 under QEMU runs them there too. Nothing is pushed: release.yml publishes.
+on:
+  push:
+    branches: [main]
+    paths: [images/base/**, .github/workflows/base-image.yml]
+  pull_request:
+    paths: [images/base/**, .github/workflows/base-image.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: base-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: images/base
+          file: images/base/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: |
+            type=gha,scope=base-ci
+            type=gha,scope=base
+          cache-to: type=gha,scope=base-ci,mode=max
