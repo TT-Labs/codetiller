@@ -115,6 +115,12 @@ export {
   olderImages,
   renderDoctor,
 } from './ops/doctor.js'
+export {
+  type ProxyAuth,
+  personOf,
+  proxyAuthSetting,
+  trustedPeer,
+} from './ops/proxy-auth.js'
 export { RepoProfileSchema } from './profile/profile.js'
 export {
   DockerGateway,

@@ -10,7 +10,7 @@ import {
   useLocation,
   useRouteError,
 } from 'react-router'
-import { NEEDS_YOU, useAuthorized, useTasks } from './api'
+import { NEEDS_YOU, useSession, useTasks } from './api'
 import { FactoryStatus } from './components/FactoryStatus'
 import { Button } from './components/ui/Button'
 import { Input } from './components/ui/form'
@@ -89,16 +89,19 @@ function Locked() {
   )
 }
 
-/** The app, once the server accepts this page's token. */
+/**
+ * The app, once the server knows who this is: signed in through the proxy in front of it (no
+ * token asked for), or holding the token.
+ */
 function Gate() {
-  const authorized = useAuthorized()
-  if (authorized.data === false) return <Locked />
+  const session = useSession()
+  if (session.data === null) return <Locked />
   // an unreachable server shows the pages' own errors rather than a lock screen
-  if (authorized.isPending) return null
-  return <Layout />
+  if (session.isPending) return null
+  return <Layout person={session.data?.person ?? null} />
 }
 
-function Layout() {
+function Layout({ person }: { person: string | null }) {
   const tasks = useTasks()
   const { pathname } = useLocation()
   const needsYou = tasks.data?.items.filter((t) => NEEDS_YOU.includes(t.state)).length ?? 0
@@ -132,6 +135,15 @@ function Layout() {
             ))}
           </nav>
           <FactoryStatus />
+          {person ? (
+            <span
+              title={`Signed in as ${person}`}
+              className="max-w-40 truncate text-fg-muted text-xs max-sm:sr-only"
+            >
+              <span className="sr-only">Signed in as </span>
+              {person}
+            </span>
+          ) : null}
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">

@@ -147,7 +147,8 @@ function TimelineEvent({
     case 'message':
       return (
         <Item icon={<User className="size-3.5" />}>
-          <Bubble who="you" time={time} className="bg-subtle">
+          {/* the person the sign-in proxy named; without one it was this dashboard's user */}
+          <Bubble who={e.person ?? 'you'} time={time} className="bg-subtle">
             <Markdown>{e.text ?? ''}</Markdown>
           </Bubble>
         </Item>
@@ -200,6 +201,7 @@ function TimelineEvent({
           {/* pre-wrap: a failed run carries the last lines of its stderr */}
           <span className="min-w-0 whitespace-pre-wrap break-words">
             <span className="font-medium text-fg-muted">{e.kind}</span>
+            {e.person ? ` by ${e.person}` : null}
             {e.text ? (
               <>
                 {' · '}

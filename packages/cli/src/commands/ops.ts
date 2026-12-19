@@ -36,14 +36,17 @@ import {
   loadFactoryConfig,
   loadPrices,
   loadProfile,
+  loadServerConfig,
   modelGateway,
   ON_KUBERNETES,
   openFactory,
   own,
   ROOT,
+  readUiListen,
   registryProxy,
   runWorker,
   uiToken,
+  writeUiListen,
 } from '../env.js'
 
 /** `tiller ui | tools | gateway | doctor | setup | audit | daemon`: running and checking an installation. */
@@ -65,6 +68,8 @@ export function register(program: Command) {
     )
     .option('--api-only', 'serve the API only (web dev: pnpm --filter @codetiller/web dev)')
     .action(async (opts: { port: string; host: string; url?: string; apiOnly?: boolean }) => {
+      // a broken server.auth.proxy stops here, before anything listens
+      const { proxy } = loadServerConfig()
       const { store, factory, sandbox } = openFactory(console.log, { worker: true })
       const webDir = opts.apiOnly ? undefined : resolve(ROOT, 'packages', 'web', 'dist')
       // worker executes only runs a human queued (no automatic spawn)
@@ -79,9 +84,13 @@ export function register(program: Command) {
         ...(site ? [site.host] : []),
       ]
       const server = startServer(
-        { store, root: resolve('.'), factory, token, hosts },
+        { store, root: resolve('.'), factory, token, hosts, proxy },
         { port: Number(opts.port), host: opts.host, webDir },
       )
+      // for `tiller doctor`: is the port reachable around the proxy
+      writeUiListen(opts.host)
+      if (proxy)
+        console.log(`sign-in: ${proxy.header} from ${proxy.trusted.join(', ')}, or the token`)
       // the link carries the token once; the page keeps it and drops it from the address
       const base = site ? site.origin : `http://127.0.0.1:${opts.apiOnly ? '5173' : opts.port}`
       const url = `${base}/?token=${token}`
@@ -212,6 +221,7 @@ export function register(program: Command) {
   async function checkInstallation() {
     // a broken tiller.yaml stops here, before the database is opened
     const config = loadFactoryConfig()
+    const { proxy } = loadServerConfig()
     const store = new Store(resolve('tiller.db'), resolve('artifacts'))
     let github: ReturnType<typeof githubAuth> | { problem: string; fix?: string }
     try {
@@ -261,6 +271,7 @@ export function register(program: Command) {
         schema: store.migrated.to,
         freeBytes: freeBytesOf(resolve('.')),
         maxConcurrent: config.maxConcurrent,
+        proxyAuth: proxy && { ...proxy, listen: readUiListen() },
       })
     } finally {
       store.close()

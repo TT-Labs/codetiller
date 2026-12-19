@@ -233,6 +233,7 @@ export class Factory {
           external_url,
         },
         (id) => branchName(naming, { id, title, repo: input.repo, external_url }),
+        input.person,
       )
       if (input.model) this.items.setModel(item.id, input.model)
       input.record?.(item)
@@ -242,7 +243,8 @@ export class Factory {
 
   /**
    * Human queues a run, optionally with a message (answer, review feedback, extra instructions).
-   * `skipPreflight`: start the first run without the assessment.
+   * `skipPreflight`: start the first run without the assessment. `person`: who, when the
+   * authenticating proxy said (here and in the other calls a human makes).
    */
   async enqueue(
     id: string,
@@ -251,23 +253,43 @@ export class Factory {
      * `model`: run on this model from now on (null = back to the default); omitted = no change.
      * `outOfOrder`: a part of a split starts without waiting for the part before it.
      */
-    opts: { skipPreflight?: boolean; model?: string | null; outOfOrder?: boolean } = {},
+    opts: {
+      skipPreflight?: boolean
+      model?: string | null
+      outOfOrder?: boolean
+      person?: string
+    } = {},
   ) {
+    const { person } = opts
     const item = this.base.mustGet(id)
     if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
     if (opts.model !== undefined)
-      this.base.models.set(item, opts.model, await this.base.harnessOf(item))
+      this.base.models.set(item, opts.model, await this.base.harnessOf(item), person)
     if (opts.outOfOrder && this.waitsFor(id)) {
       const before = this.items.order(id)?.after_id
       this.items.clearAfter(id)
-      this.items.event(id, 'human', 'state', `starts without waiting for ${before}`)
+      this.items.event(
+        id,
+        'human',
+        'state',
+        `starts without waiting for ${before}`,
+        undefined,
+        person,
+      )
     }
     const text = message?.trim()
-    if (text) this.items.event(id, 'human', 'message', text)
+    if (text) this.items.event(id, 'human', 'message', text, undefined, person)
     if (!this.items.transition(id, QUEUEABLE, 'QUEUED')) throw new UserError('task changed, retry')
     if (opts.skipPreflight && this.base.wantsPreflight(id)) {
       this.items.setPreflight(id, { ...NO_PREFLIGHT, verdict: 'skipped' })
-      this.items.event(id, 'human', 'preflight', 'skipped: run without the assessment')
+      this.items.event(
+        id,
+        'human',
+        'preflight',
+        'skipped: run without the assessment',
+        undefined,
+        person,
+      )
     }
     const waits = this.waitsFor(id)
     this.items.event(
@@ -275,6 +297,8 @@ export class Factory {
       'human',
       'enqueued',
       waits ? `starts when ${waits.id} (the part before it) is merged` : null,
+      undefined,
+      person,
     )
     this.kick()
     return this.base.mustGet(id)
@@ -284,7 +308,7 @@ export class Factory {
    * Human approves the split the preflight proposed (the factory never creates tasks
    * on its own). The parts become tasks, not queued; the original is cancelled.
    */
-  async split(id: string): Promise<WorkItem[]> {
+  async split(id: string, person?: string): Promise<WorkItem[]> {
     const item = this.base.mustGet(id)
     const parts = this.items.preflight(id)?.report?.subtasks ?? []
     if (parts.length === 0) throw new UserError('the preflight proposed no split for this task')
@@ -326,7 +350,14 @@ export class Factory {
           total: created.length,
         })
       })
-      this.items.event(id, 'human', 'state', `split into ${created.map((c) => c.id).join(', ')}`)
+      this.items.event(
+        id,
+        'human',
+        'state',
+        `split into ${created.map((c) => c.id).join(', ')}`,
+        undefined,
+        person,
+      )
       return created
     })()
   }
@@ -337,7 +368,10 @@ export class Factory {
    * the task itself takes the first; `count`: that many attempts on the task's model. All of them
    * are experiments, nothing is queued, and a human picks one ({@link pick}).
    */
-  async attempts(id: string, opts: { models?: string[]; count?: number }): Promise<WorkItem[]> {
+  async attempts(
+    id: string,
+    opts: { models?: string[]; count?: number; person?: string },
+  ): Promise<WorkItem[]> {
     const max = this.deps.attempts?.max ?? 1
     if (max < 2)
       throw new UserError(
@@ -387,6 +421,8 @@ export class Factory {
           'human',
           'state',
           `attempt ${i + 1} of ${total}${models ? ` on ${models[i]}` : ''}; the others: ${others.join(', ')}`,
+          undefined,
+          opts.person,
         )
       })
       return group.map((t) => this.base.mustGet(t.id))
@@ -397,7 +433,7 @@ export class Factory {
    * This attempt is the one: the other attempts of its group are cancelled and their open pull
    * requests closed with a comment that names the chosen one.
    */
-  async pick(id: string): Promise<WorkItem> {
+  async pick(id: string, person?: string): Promise<WorkItem> {
     const group = this.items.attempts(id)
     if (!group.length) throw new UserError(`${id} is not one of a group of attempts`)
     const chosen = this.base.mustGet(id)
@@ -411,7 +447,14 @@ export class Factory {
         throw new UserError(`${item_id} is running: wait for it, then pick`)
       if (CLOSABLE.includes(other.state)) {
         this.items.transition(item_id, CLOSABLE, 'CANCELLED')
-        this.items.event(item_id, 'human', 'state', `CANCELLED: attempt ${named} was picked`)
+        this.items.event(
+          item_id,
+          'human',
+          'state',
+          `CANCELLED: attempt ${named} was picked`,
+          undefined,
+          person,
+        )
       }
       const open = this.items.pulls.pr(item_id)
       const forge = this.deps.forge
@@ -434,7 +477,7 @@ export class Factory {
     }
     // the picked one delivers the work: it counts again
     this.items.setExperiment(id, false)
-    this.items.event(id, 'human', 'state', 'picked from its attempts')
+    this.items.event(id, 'human', 'state', 'picked from its attempts', undefined, person)
     this.kick()
     return this.base.mustGet(id)
   }
@@ -455,18 +498,18 @@ export class Factory {
     })
   }
 
-  complete(id: string) {
-    return this.close(id, 'COMPLETED')
+  complete(id: string, person?: string) {
+    return this.close(id, 'COMPLETED', person)
   }
 
-  cancel(id: string) {
-    return this.close(id, 'CANCELLED')
+  cancel(id: string, person?: string) {
+    return this.close(id, 'CANCELLED', person)
   }
 
-  private close(id: string, to: 'COMPLETED' | 'CANCELLED') {
+  private close(id: string, to: 'COMPLETED' | 'CANCELLED', person?: string) {
     if (!this.items.transition(id, CLOSABLE, to))
       throw new UserError(`can't move ${this.base.mustGet(id).state} task to ${to}`)
-    this.items.event(id, 'human', 'state', to)
+    this.items.event(id, 'human', 'state', to, undefined, person)
     // a part queued behind this one may start now
     this.kick()
     return this.base.mustGet(id)
@@ -498,7 +541,7 @@ export class Factory {
   }
 
   /** Tasks run to try the factory itself are left out of the metrics. */
-  setExperiment(id: string, on: boolean) {
+  setExperiment(id: string, on: boolean, person?: string) {
     const item = this.base.mustGet(id)
     if (this.items.experiments().has(id) === on) return item
     this.items.setExperiment(id, on)
@@ -507,6 +550,8 @@ export class Factory {
       'human',
       'state',
       on ? 'marked as an experiment: left out of the metrics' : 'no longer an experiment',
+      undefined,
+      person,
     )
     return item
   }
@@ -600,14 +645,14 @@ export class Factory {
   }
 
   /** `harness`: whose default; without it, the harness that offers the model */
-  setDefaultModel(model: string | null, harness?: Harness) {
-    return this.base.models.setDefault(model, harness)
+  setDefaultModel(model: string | null, harness?: Harness, person?: string) {
+    return this.base.models.setDefault(model, harness, person)
   }
 
   /** A model of another harness than the task's config runs is refused. */
-  async setModel(id: string, model: string | null) {
+  async setModel(id: string, model: string | null, person?: string) {
     const item = this.base.mustGet(id)
-    return this.base.models.set(item, model, await this.base.harnessOf(item))
+    return this.base.models.set(item, model, await this.base.harnessOf(item), person)
   }
 
   modelChoice(itemId: string, config: { model: string; harness: Harness }) {
@@ -654,15 +699,18 @@ export class Factory {
     return this.sync.syncPrs()
   }
 
-  fixCi(id: string, by: 'human' | 'factory') {
-    return this.sync.fixCi(id, by)
+  fixCi(id: string, by: 'human' | 'factory', person?: string) {
+    return this.sync.fixCi(id, by, person)
   }
 
-  update(id: string) {
-    return this.sync.update(id)
+  update(id: string, person?: string) {
+    return this.sync.update(id, person)
   }
 
-  verifyAgain(id: string, opts: { acceptRemoved?: boolean; acceptChecks?: boolean } = {}) {
+  verifyAgain(
+    id: string,
+    opts: { acceptRemoved?: boolean; acceptChecks?: boolean; person?: string } = {},
+  ) {
     return this.sync.verifyAgain(id, opts)
   }
 

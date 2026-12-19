@@ -50,6 +50,16 @@ export const MIGRATIONS: Migration[] = [
         if (!columns.includes(column)) db.exec(`ALTER TABLE work_alerts ADD COLUMN ${column} TEXT`)
     },
   },
+  {
+    name: 'timeline entries name the person the proxy signed in (work_events.person)',
+    // entries from before keep NULL: who it was is not known
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_events)').all() as { name: string }[]
+      ).map((c) => c.name)
+      if (!columns.includes('person')) db.exec('ALTER TABLE work_events ADD COLUMN person TEXT')
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

@@ -348,7 +348,7 @@ export class Sync {
    * a human (button, CLI, `/tiller ci`), or by the factory itself with `ci.fix: auto`, which is
    * capped: a loop of agent and CI must end with a human. Returns false when there is nothing to send.
    */
-  async fixCi(id: string, by: 'human' | 'factory'): Promise<boolean> {
+  async fixCi(id: string, by: 'human' | 'factory', person?: string): Promise<boolean> {
     const item = this.base.mustGet(id)
     const { forge } = this.deps
     const ci = this.items.pulls.ci(id)
@@ -384,7 +384,7 @@ export class Sync {
       throw new UserError(`can't queue a ${item.state} task`)
     this.items.pulls.ciSent(id, ci.head)
     this.items.event(id, 'factory', 'message', ciMessage(ci.head, logs))
-    this.items.event(id, by, 'enqueued', 'CI failed on the pull request')
+    this.items.event(id, by, 'enqueued', 'CI failed on the pull request', undefined, person)
     this.base.kick()
     return true
   }
@@ -413,6 +413,8 @@ export class Sync {
    */
   async update(
     id: string,
+    /** who asked, when the authenticating proxy said */
+    person?: string,
   ): Promise<{ result: 'current' | 'merged' | 'conflict'; done: Promise<void> }> {
     const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
@@ -448,7 +450,14 @@ export class Sync {
         )
         this.items.event(id, 'factory', 'message', conflictMessage(head, files))
         this.items.transition(id, ['RUNNING'], 'QUEUED')
-        this.items.event(id, 'human', 'enqueued', 'update from the default branch')
+        this.items.event(
+          id,
+          'human',
+          'enqueued',
+          'update from the default branch',
+          undefined,
+          person,
+        )
         this.base.kick()
         return { result: 'conflict', done: Promise.resolve() }
       }
@@ -465,7 +474,7 @@ export class Sync {
     }
     // verify and push in the background of this process; the task shows as running meanwhile
     this.base.active.add(id)
-    const done = this.publishUpdate(this.base.mustGet(id), head)
+    const done = this.publishUpdate(this.base.mustGet(id), head, person)
       .catch((e: Error) => {
         this.items.transition(id, ['RUNNING'], 'FAILED')
         this.items.event(id, 'factory', 'state', `update failed: ${e.message.slice(0, 500)}`)
@@ -476,7 +485,7 @@ export class Sync {
   }
 
   /** A clean merge of the default branch: verify the result, push it, tell the PR. No agent run. */
-  private async publishUpdate(item: WorkItem, base: string) {
+  private async publishUpdate(item: WorkItem, base: string, person?: string) {
     const dir = await this.items.store.runDir(runIdFor(`${item.id}-update`))
     const what = `update to ${base.slice(0, 8)}`
     const d = await this.delivery.deliver(item, { label: what, dir }, '', (m) =>
@@ -488,7 +497,14 @@ export class Sync {
     if (broken) {
       this.items.event(item.id, 'factory', 'message', brokenMergeMessage(base, d.note))
       this.items.transition(item.id, ['RUNNING'], 'QUEUED')
-      this.items.event(item.id, 'human', 'enqueued', 'update from the default branch')
+      this.items.event(
+        item.id,
+        'human',
+        'enqueued',
+        'update from the default branch',
+        undefined,
+        person,
+      )
       this.base.kick()
     } else this.items.transition(item.id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
     if (d.pushed) this.items.pulls.setState(item.id, 'current')
@@ -522,7 +538,8 @@ export class Sync {
    */
   async verifyAgain(
     id: string,
-    opts: { acceptRemoved?: boolean; acceptChecks?: boolean } = {},
+    /** `person`: who decided, when the authenticating proxy said */
+    opts: { acceptRemoved?: boolean; acceptChecks?: boolean; person?: string } = {},
   ): Promise<{ accepted: string[]; done: Promise<void> }> {
     const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
@@ -537,7 +554,14 @@ export class Sync {
         const names = accepted.slice(0, 10).map((t) => `- ${t}`)
         const more = accepted.length > 10 ? [`- … ${accepted.length - 10} more`] : []
         const head = `accepted: ${accepted.length} test(s) that no longer run may go`
-        this.items.event(id, 'human', 'verification', [head, ...names, ...more].join('\n'))
+        this.items.event(
+          id,
+          'human',
+          'verification',
+          [head, ...names, ...more].join('\n'),
+          undefined,
+          opts.person,
+        )
       }
       if (opts.acceptChecks) {
         // the changed test configuration is fine by a human: no second run with the old one
@@ -550,6 +574,8 @@ export class Sync {
           'human',
           'verification',
           [head, ...files.slice(0, 20).map((f) => `- ${f}`)].join('\n'),
+          undefined,
+          opts.person,
         )
       }
     } catch (e) {

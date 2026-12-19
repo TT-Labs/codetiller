@@ -23,6 +23,7 @@ tiller doctor
 | `disk` | Free space in the working directory. A warning under 10 GB. |
 | `docker disk` | On a Docker host: free space where the daemon keeps images, containers and volumes (`docker info` → `DockerRootDir`, usually `/var/lib/docker`). That is often another filesystem than the working directory, and on Colima or Docker Desktop it is the disk of their VM, which the factory cannot see. It is measured through the daemon: `df` in a short-lived sandbox container, whose root filesystem lies on that disk. A warning under 15 GB, with what can be reclaimed (`docker system df`, images of older tiller releases) and the commands that do it. If the container cannot start because the disk is full, that counts as a full disk. If it cannot start for another reason, or `docker system df` takes longer than 20 seconds (it sizes every volume), the check warns that it was not measured and still reports what the daemon did answer. See [Disk](#disk). |
 | `concurrency` | How many tasks run at once: [`factory.max_concurrent`](configuration.md#factorymax_concurrent). |
+| `proxy sign-in` | With [`server.auth.proxy`](configuration.md#serverauthproxy) set: the header and the trusted addresses. A warning when `tiller ui` listens on an address outside `trusted`. `0.0.0.0` and `::` are every interface, so they are outside it too. The address is the `--host` of the last `tiller ui` in this working directory, or `127.0.0.1` if it has not run yet. See [Sign-in through a proxy](#sign-in-through-a-proxy). |
 | `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
 | `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. For the app: its key is readable and GitHub accepts it ([below](#the-github-app)). A warning without either: no private repositories, no pushes, no pull requests, no issue intake. |
 | `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
@@ -116,6 +117,88 @@ kubectl -n tiller logs deploy/tiller | grep 'tiller ui'                  # Kuber
 To revoke the token, delete `.cache/ui-token` and restart the factory. A new one is generated and every old link stops working.
 
 The server answers only to the hosts it knows: `127.0.0.1:<port>`, `localhost:<port>`, and the address given with `--url`. A request for any other host is refused.
+
+## Sign-in through a proxy
+
+For a team, put an authenticating reverse proxy in front of the dashboard and set [`server.auth.proxy`](configuration.md#serverauthproxy). People then sign in with your identity provider and no longer need the token link. What they do is recorded under their name. The token keeps working for the API.
+
+The factory believes the identity header from the `trusted` addresses alone. Two things make that safe, and both are yours to set up:
+
+- The factory's port must be reachable through the proxy only. If people or other processes can reach the port directly from a trusted address, they can name themselves anyone.
+- The proxy must replace an identity header that the browser sends. oauth2-proxy does this.
+
+### Worked example: oauth2-proxy with Docker Compose
+
+This example signs people in with GitHub and lets in members of one organization. The factory shares the network of the oauth2-proxy container (`network_mode: service:oauth2-proxy`) and listens on `127.0.0.1` there, so only processes in that network namespace, which means oauth2-proxy and the factory itself, can reach its port. The factory's port is not published at all.
+
+1. Create an OAuth app on GitHub (Settings → Developer settings → OAuth Apps). Set its callback URL to `https://tiller.example.com/oauth2/callback`.
+2. Put the app's client ID and secret, and a cookie secret, into the `.env` next to `compose.yaml` (the one `install.sh` writes):
+
+   ```bash
+   OAUTH2_PROXY_CLIENT_ID=…
+   OAUTH2_PROXY_CLIENT_SECRET=…
+   OAUTH2_PROXY_COOKIE_SECRET=$(openssl rand -base64 32 | tr -- '+/' '-_')
+   ```
+
+3. Put this next to `compose.yaml` as `compose.proxy.yaml`:
+
+   ```yaml
+   services:
+     oauth2-proxy:
+       image: quay.io/oauth2-proxy/oauth2-proxy:latest   # pin the release you tested
+       restart: unless-stopped
+       environment:
+         OAUTH2_PROXY_PROVIDER: github
+         OAUTH2_PROXY_GITHUB_ORG: acme
+         OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+         OAUTH2_PROXY_CLIENT_ID: ${OAUTH2_PROXY_CLIENT_ID:?}
+         OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_CLIENT_SECRET:?}
+         OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET:?}
+         OAUTH2_PROXY_REDIRECT_URL: https://tiller.example.com/oauth2/callback
+         OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+         # the factory, in this container's network: reachable on loopback only
+         OAUTH2_PROXY_UPSTREAMS: http://127.0.0.1:4317/
+         # passes X-Forwarded-User (the GitHub login) and X-Forwarded-Email; one the browser
+         # sends is removed
+         OAUTH2_PROXY_PASS_USER_HEADERS: "true"
+       # for the TLS terminator on this host (Caddy, nginx); not the factory's port
+       ports:
+         - "127.0.0.1:4180:4180"
+
+     tiller:
+       network_mode: service:oauth2-proxy
+       ports: !reset []
+       command: ["ui", "--host", "127.0.0.1", "--url", "https://tiller.example.com"]
+   ```
+
+4. In `tiller.yaml` in the working directory:
+
+   ```yaml
+   server:
+     auth:
+       proxy:
+         header: X-Forwarded-User
+         trusted: [127.0.0.1]
+   ```
+
+5. Start both, then check:
+
+   ```bash
+   docker compose -f compose.yaml -f compose.proxy.yaml up -d
+   docker compose -f compose.yaml -f compose.proxy.yaml exec tiller tiller doctor
+   ```
+
+   `doctor` reports `ok proxy sign-in X-Forwarded-User from 127.0.0.1; tiller ui listens on 127.0.0.1`.
+
+Serve `https://tiller.example.com` from your TLS terminator to `127.0.0.1:4180`. oauth2-proxy sets secure cookies, so it needs HTTPS in front. The address given with `--url` must be the one people open: the factory answers only to that host, and oauth2-proxy passes it on.
+
+> [!WARNING]
+> `install.sh` starts `compose.yaml` alone. Run the `up` command with both files again after every run of `install.sh`. Until you do, the factory runs without oauth2-proxy in front of it. Its connections do not come from a trusted address, so the header is ignored, and the factory is reachable with the token only, at `TILLER_BIND`.
+
+> [!NOTE]
+> `ports: !reset []` needs Docker Compose 2.24 or later. If oauth2-proxy's container is recreated, recreate the factory's too, because it lives in that container's network: `docker compose -f compose.yaml -f compose.proxy.yaml up -d --force-recreate tiller`.
+
+Other proxies work the same way. Name their identity header in `header`, and list in `trusted` the address their connections to the factory come from. Connections from the proxy usually come from its container's or host's address, not from the address people use. If the factory listens on `0.0.0.0` (in a container, or behind an ingress on Kubernetes), `doctor` warns. The warning stays until only the proxy can reach the port, for example through a network policy that admits the proxy's pods alone.
 
 ## Disk
 

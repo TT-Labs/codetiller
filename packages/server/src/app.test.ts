@@ -404,3 +404,157 @@ describe('access', () => {
     expect((await api.request('/api/health')).status).toBe(200)
   })
 })
+
+describe('sign-in through a proxy', () => {
+  const PROXY = '10.0.0.5'
+  let own: Store
+  let items: WorkItems
+  let signed: ReturnType<typeof createApi>
+
+  beforeAll(() => {
+    own = new Store(':memory:', join(root, 'artifacts'))
+    items = new WorkItems(own)
+    for (const title of ['One', 'Two'])
+      items.create({
+        title,
+        body: 'b',
+        repo: 'o/r',
+        dataset: 'ds',
+        config: 'c0',
+        base_commit: 'abc',
+        source: 'manual',
+        external_url: null,
+      })
+    const factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+      models: { 'claude-code': ['claude-sonnet-5-5'], codex: [] },
+    })
+    signed = createApi({
+      store: own,
+      root,
+      factory,
+      token: 'secret-token',
+      hosts: ['tiller.example.com'],
+      proxy: { header: 'X-Forwarded-User', trusted: ['127.0.0.1', '10.0.0.0/8'] },
+    })
+  })
+  afterAll(() => own.close())
+
+  /** a request on a connection from `from`, as @hono/node-server hands it to the app */
+  const call = (
+    from: string | undefined,
+    path: string,
+    headers: Record<string, string> = {},
+    init: RequestInit = {},
+  ) =>
+    signed.request(
+      path,
+      { ...init, headers: { host: 'tiller.example.com', ...headers } },
+      from === undefined ? undefined : { incoming: { socket: { remoteAddress: from } } },
+    )
+  const session = async (from: string | undefined, headers: Record<string, string> = {}) => {
+    const r = await call(from, '/api/session', headers)
+    return { status: r.status, body: r.status === 200 ? await r.json() : null }
+  }
+  const write = (from: string, path: string, body: unknown, headers: Record<string, string>) =>
+    call(
+      from,
+      path,
+      { 'content-type': 'application/json', ...headers },
+      { method: 'POST', body: JSON.stringify(body) },
+    )
+
+  it('the proxy names the person: no token needed, and the page learns who it is', async () => {
+    expect(await session(PROXY, { 'x-forwarded-user': 'alice@example.com' })).toEqual({
+      status: 200,
+      body: { person: 'alice@example.com', via: 'proxy' },
+    })
+    // a dual-stack socket reports an IPv4 peer as ::ffff:…
+    expect((await session('::ffff:127.0.0.1', { 'x-forwarded-user': 'alice' })).body).toEqual({
+      person: 'alice',
+      via: 'proxy',
+    })
+  })
+
+  it('a header from an address that is not trusted is ignored: the token or nothing', async () => {
+    const forged = { 'x-forwarded-user': 'admin' }
+    for (const from of ['192.168.1.20', '11.0.0.5', '::1', undefined])
+      expect([from, (await session(from, forged)).status]).toEqual([from, 401])
+    // with the token the call goes through, and the forged name is not taken for anyone
+    expect(await session('192.168.1.20', { ...forged, 'x-tiller-token': 'secret-token' })).toEqual({
+      status: 200,
+      body: { person: null, via: 'token' },
+    })
+    const r = await write(
+      '192.168.1.20',
+      '/api/tasks/T-2/enqueue',
+      { message: 'from outside' },
+      {
+        ...forged,
+        'x-tiller-token': 'secret-token',
+      },
+    )
+    expect(r.status).toBe(200)
+    expect(items.events('T-2').find((e) => e.kind === 'message')).toMatchObject({
+      actor: 'human',
+      text: 'from outside',
+      person: null,
+    })
+  })
+
+  it('with proxy sign-in on, no header and no token is refused: the dashboard is not open', async () => {
+    for (const path of ['/api/health', '/api/tasks', '/api/session'])
+      expect([path, (await call(PROXY, path)).status]).toEqual([path, 401])
+    // an empty or unprintable name is no name
+    expect((await session(PROXY, { 'x-forwarded-user': ' ' })).status).toBe(401)
+    expect((await session(PROXY, { 'x-forwarded-user': 'a\u0007b' })).status).toBe(401)
+    expect((await session(PROXY, { 'x-forwarded-user': 'x'.repeat(201) })).status).toBe(401)
+    const refused = await call(PROXY, '/api/health')
+    expect(((await refused.json()) as { error: string }).error).toMatch(/sign in through the proxy/)
+  })
+
+  it('the token keeps working for the API next to the proxy', async () => {
+    expect(
+      (await call('127.0.0.1', '/api/health', { 'x-tiller-token': 'secret-token' })).status,
+    ).toBe(200)
+    expect((await call('127.0.0.1', '/api/health', { 'x-tiller-token': 'wrong' })).status).toBe(401)
+  })
+
+  it('what a person does is recorded under their name', async () => {
+    const alice = { 'x-forwarded-user': 'alice@example.com' }
+    const r = await write(PROXY, '/api/tasks/T-1/enqueue', { message: 'please fix' }, alice)
+    expect(r.status).toBe(200)
+    const events = items.events('T-1')
+    expect(events.find((e) => e.kind === 'message')).toMatchObject({
+      actor: 'human',
+      text: 'please fix',
+      person: 'alice@example.com',
+    })
+    expect(events.find((e) => e.kind === 'enqueued')?.person).toBe('alice@example.com')
+    // the timeline the page reads carries it too
+    const detail = (await (await call(PROXY, '/api/tasks/T-1', alice)).json()) as {
+      events: { kind: string; person: string | null }[]
+    }
+    expect(detail.events.find((e) => e.kind === 'message')?.person).toBe('alice@example.com')
+    // the task created without a request names nobody
+    expect(events[0]).toMatchObject({ kind: 'created', person: null })
+
+    const bob = { 'x-forwarded-user': 'bob' }
+    expect((await write(PROXY, '/api/tasks/T-1/cancel', {}, bob)).status).toBe(200)
+    expect(items.events('T-1').at(-1)).toMatchObject({ text: 'CANCELLED', person: 'bob' })
+
+    const put = await call(
+      PROXY,
+      '/api/tasks/settings',
+      { ...bob, 'content-type': 'application/json' },
+      { method: 'PUT', body: JSON.stringify({ default_model: 'claude-sonnet-5-5' }) },
+    )
+    expect(put.status).toBe(200)
+    expect(items.settings.changes('default_model')).toEqual([
+      { value: 'claude-sonnet-5-5', at: expect.any(String), person: 'bob' },
+    ])
+  })
+})

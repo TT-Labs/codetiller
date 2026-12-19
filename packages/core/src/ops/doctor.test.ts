@@ -535,3 +535,20 @@ it('names where to install the app and which permissions it lacks', async () => 
   })
   expect(c('repo o/r')?.status).toBe('ok')
 })
+
+it('proxy sign-in: a server listening outside the trusted addresses is warned about', async () => {
+  const proxy = { header: 'X-Forwarded-User', trusted: ['127.0.0.1', '10.0.0.0/8'] }
+  const check = async (listen: string | null) =>
+    (await doctor(await input({ proxyAuth: { ...proxy, listen } }))).find(
+      (c) => c.name === 'proxy sign-in',
+    )
+  expect(await check('127.0.0.1')).toMatchObject({ status: 'ok' })
+  expect(await check('10.1.2.3')).toMatchObject({ status: 'ok' })
+  // not started here yet: its default, loopback
+  expect((await check(null))?.detail).toMatch(/127\.0\.0\.1 \(its default/)
+  for (const listen of ['0.0.0.0', '::', '192.168.1.4', 'tiller.lan'])
+    expect([listen, (await check(listen))?.status]).toEqual([listen, 'warn'])
+  expect((await check('0.0.0.0'))?.fix).toMatch(/through the proxy only/)
+  // off: no check at all
+  expect(by(await doctor(await input()))['proxy sign-in']).toBeUndefined()
+})

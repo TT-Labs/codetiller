@@ -5,6 +5,7 @@ import type { AppAbout, AppInstallation } from '../factory/github-auth.js'
 import { pendingRepoWarning } from '../factory/security.js'
 import { RELEASE_REPOS } from '../sandbox/image.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { listenOutsideTrusted, type ProxyAuth } from './proxy-auth.js'
 
 /**
  * `tiller doctor`: what an installation needs before its first task, each measured, none assumed.
@@ -70,12 +71,40 @@ export interface DoctorInput {
   /** how many tasks run at once (tiller.yaml `factory.max_concurrent`) */
   maxConcurrent?: number
   /**
+   * sign-in through a proxy (tiller.yaml `server.auth.proxy`), with the address `tiller ui`
+   * listens on (null = it has not run here yet: its default, 127.0.0.1); absent = off
+   */
+  proxyAuth?: ProxyAuth & { listen: string | null }
+  /**
    * where the docker daemon keeps images and containers, asked of the daemon (the factory does
    * not see that path; on Colima or Docker Desktop it is in a VM); absent = not a docker host
    */
   dockerDisk?: DockerDaemonDisk
   /** how long `docker system df` may take (it sizes every volume); default 20 s */
   systemDfTimeoutMs?: number
+}
+
+/**
+ * The header naming the person is believed from `trusted` addresses only; a server that listens
+ * where others reach it directly may be reached around the proxy, and a client next to it could
+ * then come from a trusted address too.
+ */
+export function proxyAuthCheck(p: ProxyAuth & { listen: string | null }): DoctorCheck {
+  const listen = p.listen ?? '127.0.0.1'
+  const from = `${p.header} from ${p.trusted.join(', ')}`
+  const outside = listenOutsideTrusted(listen, p.trusted)
+  if (!outside)
+    return {
+      name: 'proxy sign-in',
+      status: 'ok',
+      detail: `${from}; tiller ui listens on ${listen}${p.listen === null ? ' (its default; it has not run here yet)' : ''}`,
+    }
+  return {
+    name: 'proxy sign-in',
+    status: 'warn',
+    detail: `${from}; tiller ui: ${outside}, outside server.auth.proxy.trusted`,
+    fix: "the factory's port must be reachable through the proxy only: listen on an address in trusted (--host), or publish the port to the proxy's network alone (operations.md#sign-in-through-a-proxy)",
+  }
 }
 
 /** A GitHub App as `tiller doctor` asks GitHub about it, with the app's own JWT. */
@@ -633,6 +662,8 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
       status: 'ok',
       detail: `at most ${input.maxConcurrent} task${input.maxConcurrent === 1 ? '' : 's'} at once (factory.max_concurrent)`,
     })
+
+  if (input.proxyAuth) add(proxyAuthCheck(input.proxyAuth))
 
   add(
     input.modelKey
