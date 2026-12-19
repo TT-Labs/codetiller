@@ -95,6 +95,8 @@ export interface FactoryDeps {
 export interface Intake {
   created: WorkItem[]
   closed: string[]
+  /** tasks the factory queued on its own (`security.queue: auto`) */
+  queued: string[]
   errors: string[]
 }
 

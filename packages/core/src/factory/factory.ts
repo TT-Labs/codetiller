@@ -557,7 +557,10 @@ export class Factory {
     return this.base.active.size === 0
   }
 
-  /** Start queued runs up to maxConcurrent. Never creates work: only executes what a human queued. */
+  /**
+   * Start queued runs up to maxConcurrent. Never creates work: only executes what was queued (by
+   * a human, or by intake under `security.queue: auto`).
+   */
   kick() {
     if (!this.canRun || !this.working) return
     const max = this.deps.maxConcurrent ?? MAX_CONCURRENT

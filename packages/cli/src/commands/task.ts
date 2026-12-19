@@ -406,11 +406,14 @@ function taskPick(id: string) {
 
 async function taskImport() {
   await withFactory(async (factory) => {
-    const { created, closed, errors } = await factory.importIssues()
+    const { created, closed, queued, errors } = await factory.importIssues()
     if (errors.length) process.exitCode = 1
     for (const i of created) console.log(`${i.id}  ${i.repo}  ${i.title}  ${i.external_url}`)
     for (const id of closed) console.log(`${id}  cancelled: its alerts are fixed or dismissed`)
-    console.log(`${created.length} imported${closed.length ? `, ${closed.length} cancelled` : ''}`)
+    for (const id of queued) console.log(`${id}  queued automatically (security.queue: auto)`)
+    console.log(
+      `${created.length} imported${closed.length ? `, ${closed.length} cancelled` : ''}${queued.length ? `, ${queued.length} queued` : ''}`,
+    )
   })
 }
 

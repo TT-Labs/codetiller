@@ -83,7 +83,7 @@ See [Add a repository](repositories.md).
 | Command | What it does |
 | --- | --- |
 | `tiller task create --repo <owner/name> --title <title>` | Creates a task in state `IMPORTED`. Nothing runs until it is queued. |
-| `tiller task import` | Imports labelled issues, and the Dependabot alerts of repositories with `dependabot` in [`security.sources`](configuration.md#security), now. Imported tasks are not queued. A task made from alerts that are all fixed or dismissed, and that has not run, is cancelled. |
+| `tiller task import` | Imports labelled issues, and the Dependabot alerts of repositories with `dependabot` in [`security.sources`](configuration.md#security), now. Imported tasks are not queued, except tasks from Dependabot alerts of a repository with [`security.queue: auto`](configuration.md#automatic-queueing), within its daily limits. A task made from alerts that are all fixed or dismissed, and that has not run, is cancelled. |
 | `tiller task enqueue <id> [message...]` | Queues a run. The message — an answer, feedback — goes to the agent. |
 | `tiller task split <id>` | Approves the split the preflight proposed: its parts become tasks, the original is cancelled. |
 | `tiller task complete <id>` | Marks a task completed. |

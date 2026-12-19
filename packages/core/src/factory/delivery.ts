@@ -467,9 +467,15 @@ export class Delivery {
     /** the resolved-version check's result at `head`, when there was one */
     resolved?: string[],
   ): Promise<{ text: string; verdict: ReviewVerdict; report: ReviewReport | null } | undefined> {
-    const env = this.deps.env
-    if (!settings.enabled || !env) return undefined
+    if (!settings.enabled) return undefined
     const { items } = this.deps
+    if (!this.deps.env) {
+      // switched on but not possible here: said on the timeline and, as the reading, on the PR
+      const text = 'second reader skipped: this process has no model credentials to run it'
+      items.event(item.id, 'factory', 'review', text)
+      log(text)
+      return { text, verdict: 'error', report: null }
+    }
     const last = items.pulls.review(item.id)
     if (last?.head === head && last.report)
       return { text: renderReview(last.report), verdict: last.verdict, report: last.report }
@@ -568,7 +574,7 @@ export class Delivery {
       head,
       label: `${item.id} review`,
       config: read,
-      limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model)),
+      limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model, config)),
       configId: configHash(read, text, ''),
       skills: [],
       image: profile.image,

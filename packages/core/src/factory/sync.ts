@@ -3,6 +3,14 @@ import { join } from 'node:path'
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
+import {
+  AUTO_QUEUE_SOURCES,
+  AUTO_QUEUED,
+  limitNote,
+  NOT_AUTO_QUEUED,
+  securitySetting,
+  utcDay,
+} from './auto-queue.js'
 import type { FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
 import { alertTask, groupAlerts, groupKey } from './dependabot.js'
@@ -47,8 +55,10 @@ export class Sync {
 
   /**
    * Intake: labelled tracker issues become IMPORTED items, once each, and so do the open
-   * Dependabot alerts of repositories with `security.sources: [dependabot]`. Importing never
-   * queues a run: a human does that. One failing project doesn't block the others.
+   * Dependabot alerts of repositories with `security.sources: [dependabot]`. An issue is never
+   * queued by importing it: a human does that. A task from alerts is queued by the factory when
+   * the repository has `security.queue: auto` and is within its daily limits
+   * ({@link autoQueue}). One failing project doesn't block the others.
    */
   importIssues(): Promise<Intake> {
     this.importing ??= this.doImport().finally(() => {
@@ -65,7 +75,7 @@ export class Sync {
       throw new UserError(
         'no tracker configured (a token, and a repository added with `tiller repo add`)',
       )
-    const out: Intake = { created: [], closed: [], errors: [] }
+    const out: Intake = { created: [], closed: [], queued: [], errors: [] }
     for (const p of projects) {
       try {
         for (const issue of await tracker.ready(p.repo, p.label)) {
@@ -193,6 +203,80 @@ export class Sync {
         out.errors.push(`${p.repo}: ${id}: ${(e as Error).message}`)
       }
     }
+    this.autoQueue(p.repo, out)
+  }
+
+  /**
+   * `security.queue: auto`: the repository's IMPORTED tasks from a structured source (never from
+   * issues) are queued without a human, oldest first, while the repository is within
+   * `max_per_day` and `max_cost_usd_per_day` for the UTC day. The preflight runs as for any
+   * other queued task. A task that is not queued stays IMPORTED and its timeline says why, once
+   * per reason (and day): over a limit it is queued on a later pass, once the limit allows. A task
+   * whose alerts were in a task that failed or was cancelled is left to a human, and so is a task
+   * that has run before: the factory never queues work again that ended without a change.
+   */
+  private autoQueue(repo: string, out: Intake) {
+    const security = this.base.security(repo)
+    if (security.queue !== 'auto') return
+    const day = this.base.securityDay.today()
+    const tasks = this.items
+      .list()
+      .filter(
+        (i) => i.repo === repo && i.state === 'IMPORTED' && AUTO_QUEUE_SOURCES.includes(i.source),
+      )
+      .sort(
+        (a, b) =>
+          a.created_at.localeCompare(b.created_at) ||
+          a.id.localeCompare(b.id, undefined, { numeric: true }),
+      )
+    for (const item of tasks) {
+      const id = item.id
+      if (this.items.runs(id).length) continue
+      const before = this.items.alerts.endedBefore(id)
+      if (before.length) {
+        const ended = [...new Set(before.map((r) => r.item_id))].map((t) => {
+          const nums = before.filter((r) => r.item_id === t).map((r) => r.number)
+          return `${nums.length > 1 ? 'alerts' : 'alert'} ${nums.join(', ')} in ${t} (${before.find((r) => r.item_id === t)?.state})`
+        })
+        this.notQueued(
+          id,
+          `${NOT_AUTO_QUEUED}: an earlier task of its alerts ended without a change (${ended.join('; ')}); a human queues it`,
+        )
+        continue
+      }
+      const queued = this.items.store.db.transaction(() => {
+        const limit = this.base.securityDay.limitReached(repo, security, day)
+        if (limit) return limit
+        if (!this.items.transition(id, ['IMPORTED'], 'QUEUED')) return false
+        this.items.event(
+          id,
+          'factory',
+          'enqueued',
+          `${AUTO_QUEUED}: ${securitySetting(repo, 'queue')} is auto`,
+        )
+        return true
+      })()
+      if (typeof queued === 'object') {
+        // once per limit and day: the amount in the text grows during the day
+        const begins = limitNote(repo, queued.setting)
+        const said = this.items
+          .events(id)
+          .some((e) => e.actor === 'factory' && e.text?.startsWith(begins) && utcDay(e.at) === day)
+        if (!said) this.notQueued(id, `${NOT_AUTO_QUEUED}: ${queued.text}; stays IMPORTED`)
+        continue
+      }
+      if (!queued) continue
+      this.base.log(`${id}: ${AUTO_QUEUED} (${repo} security.queue: auto)`)
+      out.queued.push(id)
+      this.base.kick()
+    }
+  }
+
+  /** why the factory did not queue a task, on its timeline once (the same text never twice) */
+  private notQueued(id: string, text: string) {
+    if (this.items.events(id).some((e) => e.actor === 'factory' && e.text === text)) return
+    this.items.event(id, 'factory', 'state', text)
+    this.base.log(`${id}: ${text}`)
   }
 
   /**

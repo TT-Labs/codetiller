@@ -19,7 +19,7 @@ This split is the main idea of the factory. Questions, answers and review are pa
 - **The factory decides whether a change is verified.** The agent saying it is done is the start of verification, not the result.
 - **A human merges.** The factory opens draft pull requests and never merges one.
 
-One exception to the first rule is opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci).
+Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration.md#security) for a repository, the factory queues the tasks it made from that repository's Dependabot alerts, within daily limits. A task from an issue is never queued by the factory.
 
 ## States of a task
 

@@ -45,9 +45,11 @@ type RunLimitKey = keyof Config['limits']
 
 /**
  * Where one run limit came from: the model's entry in `factory.model_limits`, the agent config,
- * or the factory itself (the fixed, lower turns and time of a read-only run).
+ * the factory itself (the fixed, lower turns and time of a read-only run), or what was left of
+ * the repository's `security.max_cost_usd_per_day` (`daily`, the budget of a run the factory
+ * started on its own).
  */
-export type RunLimitSource = 'model' | 'config' | 'factory'
+export type RunLimitSource = 'model' | 'config' | 'factory' | 'daily'
 export type RunLimitSources = Record<RunLimitKey, RunLimitSource>
 
 /** Where each run limit of a run on a model with this entry comes from. */

@@ -218,11 +218,11 @@ How much security work the factory may do on the repository without a human. Eve
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. `dependabot` imports the repository's open [Dependabot alerts](tasks.md#from-dependabot-alerts) as tasks, whatever its issue label. |
-| `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues it. |
+| `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues tasks from structured sources (Dependabot alerts), within the daily limits below. See [Automatic queueing](#automatic-queueing). |
 | `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory may merge them. |
 | `merge_only` | `[]` | Dependency bumps that may merge on their own, by semver range: any of `patch`, `minor`, `major`. |
-| `max_per_day` | none | At most this many tasks a day, a positive whole number. |
-| `max_cost_usd_per_day` | none | At most this much spent a day, in USD, a positive number. |
+| `max_per_day` | none | With `queue: auto`: the factory queues at most this many tasks a day, a positive whole number. |
+| `max_cost_usd_per_day` | none | With `queue: auto`: the factory queues no more tasks once the repository's security tasks have spent this much in the day, in USD, a positive number. It also caps the budget of each run that follows an automatic queueing. |
 
 ```yaml
 factory:
@@ -243,7 +243,22 @@ The block is checked when `tiller.yaml` is read: an unknown key, source or value
 > Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.
 
 > [!NOTE]
-> Of these settings only `sources: [dependabot]` acts yet: it [imports Dependabot alerts](tasks.md#from-dependabot-alerts). The others are read and shown, and nothing acts on them yet. An imported alert is never queued, whatever `queue` says.
+> `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. `merge` and `merge_only` are read and shown, and nothing acts on them yet.
+
+#### Automatic queueing
+
+With `queue: auto`, each pass of the intake queues the repository's `IMPORTED` tasks from Dependabot alerts, oldest first, the way a human would. The preflight still runs first and may stop the task. The timeline entry says what queued it: `queued automatically: tiller.yaml factory.repos.acme/shop.security.queue is auto`.
+
+- **Never an issue.** A task imported from an issue is never queued by the factory, whatever the settings say, `sources: [issues]` included. An issue's text is untrusted input, and a human reads it before it runs.
+- **Never after a failure.** A task that failed is not queued again by itself. A task made from alerts whose earlier task failed or was cancelled stays `IMPORTED` until a human queues it, and its timeline names the earlier task. A task that has run before is never queued by the factory either.
+- **A day is the UTC calendar day.** `max_per_day` counts the tasks of the repository the factory queued that day. Tasks a human queued do not count. `max_cost_usd_per_day` counts what the repository's security tasks spent that day, whoever queued them: their runs, preflights and second readers, each on the UTC day its cost was recorded. A run's cost is recorded when the run ends, so a run that starts before midnight and ends after it counts on the day it ended.
+- **Over a limit** a task stays `IMPORTED`, and its timeline says which limit (`not queued automatically: tiller.yaml factory.repos.acme/shop.security.max_per_day (5) reached: …`). That note appears once per task, limit and UTC day, even when the amount it names grows during the day. Both counts only grow during a day, so the first pass of the next UTC day queues it, if the limits allow it then.
+- **One run cannot overshoot the daily cap.** A run that follows an automatic queueing gets as its budget the smaller of `limits.budget_usd` and what is left of `max_cost_usd_per_day` that day. Its preflight gets the same cap, and so do the rounds the factory adds after it (a second-reader fix round, a CI fix with `ci.fix: auto`). If a run with this cap uses up its budget, the timeline names `what was left today of security.max_cost_usd_per_day`. If nothing is left when such a run would start, it does not start. A task that has not run goes back to `IMPORTED` and is queued again on a later day. A task that has run waits for a human.
+- **Who started the chain decides.** The chain starts where the task was last queued: by the automatic queueing or by a human. The factory checks this once, when a run leaves the queue. A run a human starts gets its whole budget, even on a task the factory queued earlier: `tiller task enqueue`, the button, a `/tiller` comment on the pull request (including one that joins a run the factory queued), or a CI fix or update a human asks for. The rounds that follow such a run get the whole budget too.
+- **The second reader is never capped.** It reads with its own read-only limits (turns and time) and the usual budget, also when the run before it spent the rest of the day. Its cost counts toward the day. That includes `tiller task review`. A reader that is switched on but cannot run (a process without model credentials) is not skipped silently: the timeline and the pull request say `second reader skipped: …`.
+
+> [!NOTE]
+> The cost of a run is recorded when the run ends. Runs that are still going when the limit is checked are not counted yet, so with several runs at the same time the day can end a little over `max_cost_usd_per_day`. Each run that follows an automatic queueing stays within what was left when it started. A second reader's cost can also take the day over the limit.
 
 ### prices
 

@@ -15,6 +15,8 @@ import {
 import { Store } from '../store/store.js'
 import { sha256 } from '../util/hash.js'
 import { GitWorkspaces } from '../workspace/git.js'
+import { AUTO_QUEUED } from './auto-queue.js'
+import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import {
   type AlertGroup,
   type AlertState,
@@ -253,9 +255,16 @@ const alertOf = (number: number, pkg: string): DependabotAlert => ({
  * A factory whose o/r (onboarded without an issue label) takes Dependabot alerts: `live` is what
  * GitHub says, `stated` the alerts asked one by one, `onState` runs on each such question.
  */
-function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
+function alertIntake(
+  open: DependabotAlert[],
+  onState?: (n: number) => void,
+  security: Record<string, unknown> = {},
+) {
   const { root } = intakeRoot()
   const store = new Store(':memory:', join(root, 'artifacts'))
+  // the store's clock: every stored timestamp, and so the UTC day of the daily limits
+  const clock = { at: '2026-12-19T10:00:00.000Z' }
+  Object.defineProperty(store.sql, 'now', { value: () => clock.at })
   const items = new WorkItems(store)
   const profile = RepoProfileSchema.parse({
     image: 'i',
@@ -268,7 +277,7 @@ function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
   const asked: string[] = []
   const opened: string[] = []
   const stated: number[] = []
-  const factory = new Factory({
+  const deps: FactoryDeps = {
     items,
     sandbox: new DockerSandbox(),
     workspaces: new GitWorkspaces(join(root, 'cache')),
@@ -293,10 +302,11 @@ function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
     // a labelled repository without dependabot in its sources: issues only
     projects: [{ repo: 'o/other', profile: 'p', config: 'c', label: 'tiller' }],
     repos: repoSettings({
-      'o/r': { security: { sources: ['dependabot'], queue: 'auto' } },
+      'o/r': { security: { sources: ['dependabot'], ...security } },
       'o/other': {},
     }),
-  })
+  }
+  const factory = new Factory(deps)
   const numbers = (id: string) => items.alerts.forItem(id).map((r) => r.number)
   // a run of the task, as the worker records it
   const ran = (id: string) => {
@@ -307,7 +317,7 @@ function alertIntake(open: DependabotAlert[], onState?: (n: number) => void) {
       )
     items.startRun({ id: `run-${id}`, item_id: id, config_id: 'cfg', session_id: null })
   }
-  return { store, items, factory, live, asked, opened, stated, numbers, ran }
+  return { store, items, factory, deps, clock, live, asked, opened, stated, numbers, ran }
 }
 
 it('dependabot intake: one task per package, each alert once, never queued', async () => {
@@ -328,7 +338,7 @@ it('dependabot intake: one task per package, each alert once, never queued', asy
   expect(first.errors).toEqual([
     'o/r: Dependabot alert 9 is not imported: unexpected dependency.package.name',
   ])
-  // `queue: auto` or not: importing queues nothing
+  // `queue: manual`: importing queues nothing
   expect(first.created.map((i) => [i.id, i.title, i.state, i.source, i.external_url])).toEqual([
     [
       'T-1',
@@ -401,6 +411,333 @@ it('dependabot intake: one task per package, each alert once, never queued', asy
     ['T-4', 'IMPORTED'],
   ])
   expect(numbers('T-4')).toEqual([7])
+})
+
+/** what a task of o/r spent, recorded as its run, preflight or second reader would be */
+function spend(
+  t: ReturnType<typeof alertIntake>,
+  id: string,
+  kind: 'run' | 'preflight' | 'review',
+  usd: number,
+) {
+  if (kind === 'run') {
+    t.ran(id)
+    // a run's cost is recorded when it ends
+    t.store.sql.run(
+      'UPDATE work_runs SET cost_usd = ?, finished_at = ? WHERE id = ?',
+      usd,
+      t.clock.at,
+      `run-${id}`,
+    )
+  } else if (kind === 'preflight')
+    t.items.setPreflight(id, { ...NO_PREFLIGHT, verdict: 'pass', cost_usd: usd })
+  else
+    t.items.pulls.addReview({
+      run_id: `review-${id}-${usd}`,
+      item_id: id,
+      head: 'h',
+      verdict: 'ok',
+      report: null,
+      cost_usd: usd,
+      turns: null,
+      duration_s: null,
+    })
+}
+
+/** a task of o/r made by hand, as intake or a human would have made it */
+const taskOf = (t: ReturnType<typeof alertIntake>, source: string) =>
+  t.items.create({
+    title: `a ${source} task`,
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: 'abc',
+    source,
+    external_url: null,
+  }).id
+
+const notes = (t: ReturnType<typeof alertIntake>, id: string) =>
+  t.items
+    .events(id)
+    .filter((e) => e.actor === 'factory' && e.text?.startsWith('not queued automatically'))
+    .map((e) => e.text)
+
+it('security.queue: auto queues a task from alerts, never one from an issue', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, { queue: 'auto' })
+  // an issue of the same repository, imported earlier: its text is untrusted input
+  const issue = taskOf(t, 'github')
+  const r = await t.factory.importIssues()
+  expect(r.created.map((i) => i.id)).toEqual(['T-2', 'T-3'])
+  expect(r.queued).toEqual(['T-2', 'T-3'])
+  expect(t.items.queued().map((i) => i.id)).toEqual(['T-2', 'T-3'])
+  expect(t.items.get(issue)?.state).toBe('IMPORTED')
+  expect(t.items.events(issue).map((e) => e.kind)).toEqual(['created'])
+  // the timeline names the setting that queued it
+  expect(t.items.events('T-2').at(-1)).toMatchObject({
+    actor: 'factory',
+    kind: 'enqueued',
+    text: 'queued automatically: tiller.yaml factory.repos.o/r.security.queue is auto',
+  })
+  // queued as a human would: the preflight is not skipped
+  expect(t.items.preflight('T-2')).toBeUndefined()
+  // an issue is not queued whatever the settings say, on a later pass either
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(t.items.get(issue)?.state).toBe('IMPORTED')
+})
+
+it('security.queue: auto with an issue source still never queues the issue', async () => {
+  const { root } = intakeRoot()
+  const items = new WorkItems(new Store(':memory:', join(root, 'artifacts')))
+  const factory = new Factory({
+    items,
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces(join(root, 'cache')),
+    root,
+    tracker: {
+      ready: async () => [
+        { number: 3, title: 'Bump it', body: 'b', url: 'https://github.com/o/r/issues/3' },
+      ],
+    },
+    projects: [{ repo: 'o/r', profile: 'p', config: 'c', label: 'tiller' }],
+    repos: repoSettings({ 'o/r': { security: { sources: ['issues'], queue: 'auto' } } }),
+  })
+  const r = await factory.importIssues()
+  expect(r.created.map((i) => [i.id, i.state])).toEqual([['T-1', 'IMPORTED']])
+  expect(r.queued).toEqual([])
+  expect(items.queued()).toEqual([])
+})
+
+it('security.max_per_day: over it a task stays imported, says why once, and is queued the next UTC day', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_per_day: 1,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1'])
+  expect(t.items.get('T-2')?.state).toBe('IMPORTED')
+  const why =
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_per_day (1) reached: 1 task(s) queued automatically on 2026-12-19 (UTC); stays IMPORTED'
+  expect(notes(t, 'T-2')).toEqual([why])
+  // the last moment of the day: still over, and said once only
+  t.clock.at = '2026-12-19T23:59:59.999Z'
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(notes(t, 'T-2')).toEqual([why])
+  // a new UTC day starts the count again
+  t.clock.at = '2026-12-20T00:00:00.000Z'
+  expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
+  expect(t.items.get('T-2')?.state).toBe('QUEUED')
+})
+
+it("security.max_cost_usd_per_day counts the runs, preflights and reviews of the day's security tasks", async () => {
+  const t = alertIntake([alertOf(1, 'lodash')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 5,
+  })
+  // yesterday's spending is yesterday's
+  t.clock.at = '2026-12-18T22:00:00.000Z'
+  const old = taskOf(t, 'dependabot')
+  spend(t, old, 'run', 10)
+  t.items.transition(old, ['IMPORTED'], 'COMPLETED')
+  t.clock.at = '2026-12-19T10:00:00.000Z'
+  // an issue's task is no security task
+  const issue = taskOf(t, 'github')
+  spend(t, issue, 'run', 100)
+  const d = taskOf(t, 'dependabot')
+  t.items.transition(d, ['IMPORTED'], 'COMPLETED')
+  spend(t, d, 'preflight', 1.5)
+  spend(t, d, 'review', 1.5)
+  spend(t, d, 'run', 1.99)
+  // $4.99 of $5: queued
+  const first = await t.factory.importIssues()
+  expect(first.queued).toEqual(first.created.map((i) => i.id))
+  expect(first.queued).toHaveLength(1)
+  // $5 of $5: the next one stays imported
+  t.store.sql.run('UPDATE work_runs SET cost_usd = 2 WHERE id = ?', `run-${d}`)
+  t.live.open = [alertOf(1, 'lodash'), alertOf(2, 'qs')]
+  const second = await t.factory.importIssues()
+  const qs = second.created[0]?.id as string
+  expect(second.queued).toEqual([])
+  expect(t.items.get(qs)?.state).toBe('IMPORTED')
+  expect(notes(t, qs)).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day ($5.00) spent: $5.00 on 2026-12-19 (UTC); stays IMPORTED',
+  ])
+})
+
+it('security.queue: auto never queues again a task of alerts whose earlier task failed or was cancelled', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, { queue: 'auto' })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  t.items.transition('T-1', ['QUEUED'], 'FAILED')
+  t.factory.cancel('T-2')
+  const again = await t.factory.importIssues()
+  expect(again.created.map((i) => [i.id, i.state])).toEqual([
+    ['T-3', 'IMPORTED'],
+    ['T-4', 'IMPORTED'],
+  ])
+  expect(again.queued).toEqual([])
+  expect(t.items.get('T-1')?.state).toBe('FAILED')
+  expect(notes(t, 'T-3')).toEqual([
+    'not queued automatically: an earlier task of its alerts ended without a change (alert 1 in T-1 (FAILED)); a human queues it',
+  ])
+  expect(notes(t, 'T-4')).toEqual([
+    'not queued automatically: an earlier task of its alerts ended without a change (alert 2 in T-2 (CANCELLED)); a human queues it',
+  ])
+  // on the next day as well, and said once
+  t.clock.at = '2026-12-20T08:00:00.000Z'
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(notes(t, 'T-3')).toHaveLength(1)
+  // a human queues it: from there it is the human's
+  await t.factory.enqueue('T-3')
+  expect(t.items.events('T-3').at(-1)).toMatchObject({ actor: 'human', kind: 'enqueued' })
+})
+
+it("security.max_cost_usd_per_day caps an automatic run's budget at what is left of the day", async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  const base = new FactoryBase(t.deps, () => {})
+  const item = (id: string) => t.items.get(id) as WorkItem
+  const capped = { dailyCap: true }
+  // the config's $1 is below what is left
+  let c = await base.configFor(item('T-2'), undefined, capped)
+  expect(c.limits.budget_usd).toBe(1)
+  expect(base.limitsFrom(c.model, c).budget_usd).toBe('config')
+  // T-1's preflight spent $0.75: T-2 may spend what is left
+  spend(t, 'T-1', 'preflight', 0.75)
+  c = await base.configFor(item('T-2'), undefined, capped)
+  expect(c.limits.budget_usd).toBe(0.75)
+  expect(base.limitsFrom(c.model, c).budget_usd).toBe('daily')
+  // all spent: the factory's run does not start, and the task goes back to IMPORTED
+  spend(t, 'T-2', 'preflight', 0.75)
+  await expect(base.configFor(item('T-2'), undefined, capped)).rejects.toThrow(
+    'tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is spent for today (UTC)',
+  )
+  // without the cap (a reader, a run a human started) the whole budget, whatever was spent
+  c = await base.configFor(item('T-2'))
+  expect(c.limits.budget_usd).toBe(1)
+  expect(base.limitsFrom(c.model, c).budget_usd).toBe('config')
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('IMPORTED')
+  expect(notes(t, 'T-2')).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is spent for today (UTC); not started, stays IMPORTED',
+  ])
+  // the next day it is queued again, with the whole budget
+  t.clock.at = '2026-12-20T00:00:00.000Z'
+  expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
+  expect((await base.configFor(item('T-2'), undefined, capped)).limits.budget_usd).toBe(1)
+})
+
+it('who started the chain decides the daily cap: rounds after an automatic queueing are capped, after a human not', async () => {
+  const t = alertIntake([alertOf(1, 'lodash')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  await t.factory.importIssues()
+  const base = new FactoryBase(t.deps, () => {})
+  const by = () => base.securityDay.startedByFactory(t.items.get('T-1') as WorkItem)
+  const round = (text: string) => {
+    t.items.transition('T-1', ['QUEUED'], 'REVIEW')
+    t.items.transition('T-1', ['REVIEW'], 'QUEUED')
+    t.items.event('T-1', 'factory', 'enqueued', text)
+  }
+  // queued automatically: its run is held to the day
+  expect(by()).toBe(true)
+  // and so are the rounds the factory adds to that chain
+  round('second reader: concerns sent to the agent (round 1 of 2)')
+  expect(by()).toBe(true)
+  round('CI failed on the pull request')
+  expect(by()).toBe(true)
+  // a human queues it (`enqueue`, a `/tiller` comment, a CI fix they ask for): the human's chain
+  t.items.transition('T-1', ['QUEUED'], 'WAITING_FOR_HUMAN')
+  await t.factory.enqueue('T-1', 'go on')
+  expect(by()).toBe(false)
+  // the rounds after that run get the whole budget, like the run
+  round('second reader: concerns sent to the agent (round 2 of 2)')
+  expect(by()).toBe(false)
+  round('CI failed on the pull request')
+  expect(by()).toBe(false)
+  const item = t.items.get('T-1') as WorkItem
+  spend(t, 'T-1', 'preflight', 1.5)
+  const c = await base.configFor(item, undefined, { dailyCap: by() })
+  expect(c.limits.budget_usd).toBe(1)
+})
+
+it("a /tiller comment that joins a run the factory queued makes the chain the human's", async () => {
+  const t = alertIntake([alertOf(1, 'lodash')], undefined, { queue: 'auto' })
+  await t.factory.importIssues()
+  const base = new FactoryBase(t.deps, () => {})
+  const by = () => base.securityDay.startedByFactory(t.items.get('T-1') as WorkItem)
+  expect(by()).toBe(true)
+  t.items.event('T-1', 'human', 'message', 'pin it to 4.x')
+  expect(by()).toBe(false)
+  // a task the factory never queued is never held to it, nor is one from an issue
+  const manual = taskOf(t, 'dependabot')
+  t.items.event(
+    manual,
+    'factory',
+    'enqueued',
+    'second reader: concerns sent to the agent (round 1 of 1)',
+  )
+  expect(base.securityDay.startedByFactory(t.items.get(manual) as WorkItem)).toBe(false)
+  const issue = taskOf(t, 'github')
+  t.items.event(issue, 'factory', 'enqueued', 'queued automatically: forged')
+  expect(base.securityDay.startedByFactory(t.items.get(issue) as WorkItem)).toBe(false)
+})
+
+it('a run counts on the UTC day it finished, not the day it started', async () => {
+  const t = alertIntake([], undefined, { queue: 'auto', max_cost_usd_per_day: 5 })
+  const day = new FactoryBase(t.deps, () => {}).securityDay
+  const d = taskOf(t, 'dependabot')
+  // starts before midnight
+  t.clock.at = '2026-12-18T23:50:00.000Z'
+  t.ran(d)
+  // still going: counted on no day yet
+  expect(day.spent('o/r', '2026-12-18')).toBe(0)
+  // ends after midnight
+  t.clock.at = '2026-12-19T00:10:00.000Z'
+  t.items.finishRun(`run-${d}`, {
+    session_id: null,
+    duration_s: 1200,
+    cost_usd: 3,
+    turns: 9,
+    agent_exit: 'ok',
+    signal: null,
+    commit_sha: null,
+    diff_files: 0,
+    diff_lines: 0,
+  })
+  expect(day.spent('o/r', '2026-12-18')).toBe(0)
+  expect(day.spent('o/r', '2026-12-19')).toBe(3)
+})
+
+it('the note of a daily limit is said once per limit and UTC day, whatever the amount', async () => {
+  const t = alertIntake([alertOf(1, 'lodash')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 5,
+  })
+  const d = taskOf(t, 'dependabot')
+  t.items.transition(d, ['IMPORTED'], 'COMPLETED')
+  spend(t, d, 'preflight', 5)
+  await t.factory.importIssues()
+  const id = t.items.list().find((i) => i.title.includes('lodash'))?.id as string
+  expect(t.items.get(id)?.state).toBe('IMPORTED')
+  expect(notes(t, id)).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day ($5.00) spent: $5.00 on 2026-12-19 (UTC); stays IMPORTED',
+  ])
+  // more spent the same day: the amount differs, the note is not said again
+  spend(t, d, 'review', 2)
+  await t.factory.importIssues()
+  expect(notes(t, id)).toHaveLength(1)
+  // the next day, spent again: one note for that day
+  t.clock.at = '2026-12-20T09:00:00.000Z'
+  spend(t, d, 'review', 6)
+  await t.factory.importIssues()
+  await t.factory.importIssues()
+  expect(notes(t, id)).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day ($5.00) spent: $5.00 on 2026-12-19 (UTC); stays IMPORTED',
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day ($5.00) spent: $6.00 on 2026-12-20 (UTC); stays IMPORTED',
+  ])
 })
 
 it('dependabot intake: alerts for the manifest and the lockfile of a package make one task (tiller-sandbox)', async () => {
@@ -601,6 +938,7 @@ it('dependabot intake is off without the source, whatever the label', async () =
   expect(await on.importIssues()).toEqual({
     created: [],
     closed: [],
+    queued: [],
     errors: ['o/r: Dependabot alerts: not asked'],
   })
 })
@@ -2175,6 +2513,13 @@ async function lockfileTask(
     alertApi?: (n: number) => Promise<DependabotAlert>
     /** the second reader reads the change once it passes */
     review?: boolean
+    /**
+     * tiller.yaml `factory.repos.o/r.security`; with it the task is queued as intake does under
+     * `queue: auto` (by `human`, too: queued by the factory before, then by a human)
+     */
+    security?: { settings: Record<string, unknown>; queuedBy: 'factory' | 'human' }
+    /** before the task is queued: what else happened today */
+    before?: (items: WorkItems) => void
   } = {},
 ) {
   const fx = await preflightFactory('unused')
@@ -2325,7 +2670,20 @@ async function lockfileTask(
     source: 'dependabot',
   })
   if (pm.alerts) fx.items.alerts.add(item.id, 'o/r', 'dependabot', pm.alerts)
-  await factory.enqueue(item.id, undefined, { skipPreflight: !pm.preflight })
+  pm.before?.(fx.items)
+  if (pm.security) {
+    ;(deps as unknown as { repos: unknown }).repos = repoSettings({
+      'o/r': { security: { sources: ['dependabot'], ...pm.security.settings } },
+    })
+    // as intake queues it
+    fx.items.transition(item.id, ['IMPORTED'], 'QUEUED')
+    fx.items.event(item.id, 'factory', 'enqueued', `${AUTO_QUEUED}: test`)
+    if (!pm.preflight) fx.items.setPreflight(item.id, { ...NO_PREFLIGHT, verdict: 'skipped' })
+    if (pm.security.queuedBy === 'human') {
+      fx.items.transition(item.id, ['QUEUED'], 'WAITING_FOR_HUMAN')
+      await factory.enqueue(item.id)
+    }
+  } else await factory.enqueue(item.id, undefined, { skipPreflight: !pm.preflight })
   await factory.execute(item.id)
   return { ...fx, item, requests, repo: factory.workspaceDir(item.id) }
 }
@@ -3133,4 +3491,93 @@ it('resolved-version check: facts read at another base are read again before the
     'read again for the resolved-version check (read at ffffffff',
   )
   expect(items.registry.get(item.id)?.base).toBe(items.get(item.id)?.base_commit)
+})
+
+/** a security task of o/r that spent `usd` today on its preflight */
+const spentToday = (usd: number) => (items: WorkItems) => {
+  const other = items.create({
+    title: 'Update vulnerable qs (npm)',
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: 'abc',
+    source: 'dependabot',
+    external_url: null,
+  })
+  items.transition(other.id, ['IMPORTED'], 'COMPLETED')
+  items.setPreflight(other.id, { ...NO_PREFLIGHT, verdict: 'pass', cost_usd: usd })
+}
+
+/** the manifests of a task's run and of its second reader */
+async function limitsOf(items: WorkItems, id: string) {
+  const at = (runId: string) => readManifest(join(items.store.artifactsDir, runId))
+  const run = await at(items.runs(id)[0]?.id as string)
+  const review = await at(items.pulls.review(id)?.run_id as string)
+  return { run: run.agent, review: review.agent }
+}
+
+it('the second reader of a factory-queued run reads with its own budget after the run spent the rest of the day', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: true,
+    security: { settings: { queue: 'auto', max_cost_usd_per_day: 2 }, queuedBy: 'factory' },
+    // $0.03 left for the run, which spends $0.04
+    before: spentToday(1.97),
+  })
+  const { run, review } = await limitsOf(items, item.id)
+  expect(run.limits.budget_usd).toBeCloseTo(0.03)
+  expect(run.limits_from?.budget_usd).toBe('daily')
+  // the day is spent; the reader is not refused, skipped or cut: its read-only limits bound it
+  expect(review.limits).toEqual({ max_turns: 30, timeout_s: 600, budget_usd: 1 })
+  expect(review.limits_from?.budget_usd).toBe('config')
+  const said = items.events(item.id).filter((e) => e.kind === 'review')
+  expect(said).toHaveLength(1)
+  expect(said[0]?.text).not.toMatch(/skipped|spent for today/)
+})
+
+it('a run a human starts on a task the factory once queued gets its whole budget', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: true,
+    security: { settings: { queue: 'auto', max_cost_usd_per_day: 2 }, queuedBy: 'human' },
+    before: spentToday(1.97),
+  })
+  const { run, review } = await limitsOf(items, item.id)
+  expect(run.limits.budget_usd).toBe(1)
+  expect(run.limits_from?.budget_usd).toBe('config')
+  expect(review.limits.budget_usd).toBe(1)
+})
+
+it('a second reader that cannot run says so on the timeline and on the pull request', async () => {
+  const prs: string[] = []
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: true,
+    prs,
+  })
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  // verified again in a process without model credentials
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.env = undefined
+  const comments: string[] = []
+  ;(deps.forge as Forge).comment = async (_repo, _n, body) => {
+    comments.push(body)
+  }
+  await (await factory.verifyAgain(item.id)).done
+  const skipped = 'second reader skipped: this process has no model credentials to run it'
+  expect(items.events(item.id).map((e) => e.text)).toContain(skipped)
+  expect(comments.join('\n')).toContain(skipped)
 })
