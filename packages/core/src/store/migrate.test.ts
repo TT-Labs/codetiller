@@ -123,7 +123,7 @@ it('timeline entries from before verdicts were stored get theirs from the text',
   )
   add.run('factory', 'state', 'verification failed: not an entry of that kind')
 
-  expect(migrate(db, path)).toMatchObject({ from: 2, to: 7, backup: `${path}.before-v7` })
+  expect(migrate(db, path)).toMatchObject({ from: 2, to: 6, backup: `${path}.before-v6` })
   const verdicts = (
     db.prepare('SELECT verdict FROM work_events ORDER BY id').pluck().all() as (string | null)[]
   ).map((v) => (v === null ? null : JSON.parse(v)))
@@ -154,10 +154,10 @@ it('timeline entries from before verdicts were stored get theirs from the text',
     null,
   ])
   // the copy from before the upgrade still has no column
-  const copy = new Database(`${path}.before-v7`, { readonly: true })
+  const copy = new Database(`${path}.before-v6`, { readonly: true })
   expect(columns(copy, 'work_events')).not.toContain('verdict')
   // a second open changes nothing
-  expect(migrate(db, path)).toEqual({ from: 7, to: 7 })
+  expect(migrate(db, path)).toEqual({ from: 6, to: 6 })
 })
 
 it('alerts from before ranges were kept get the columns, with nothing in them', () => {
@@ -173,7 +173,7 @@ it('alerts from before ranges were kept get the columns, with nothing in them', 
   db.prepare(
     "INSERT INTO work_alerts (repo, source, number, item_id, ecosystem, package, manifest, at) VALUES ('o/r', 'dependabot', 1, 'T-1', 'npm', 'lodash', 'package.json', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 7 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 6 })
   expect(columns(db, 'work_alerts')).toEqual(
     expect.arrayContaining(['vulnerable_range', 'first_patched']),
   )
@@ -251,7 +251,7 @@ it('timeline entries from before people were named get the column, naming nobody
   db.prepare(
     "INSERT INTO work_events (item_id, at, actor, kind, text) VALUES ('T-1', 't', 'human', 'message', 'hi')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 7 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 6 })
   expect(columns(db, 'work_events')).toContain('person')
   expect(db.prepare('SELECT person FROM work_events').pluck().get()).toBeNull()
 })
@@ -268,23 +268,7 @@ it('pull requests from before their target was kept get the column, NULL = the d
   db.prepare(
     "INSERT INTO work_prs (item_id, number, url, created_at) VALUES ('T-1', 7, 'u', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 5, to: 7 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 5, to: 6 })
   expect(columns(db, 'work_prs')).toContain('target')
   expect(db.prepare('SELECT target FROM work_prs').pluck().get()).toBeNull()
-})
-
-it('a database from before unstable tests were kept gets the table, as schema.sql has it', () => {
-  const fresh = new Database(':memory:')
-  migrate(fresh, ':memory:', [])
-  const db = new Database(':memory:')
-  migrate(db, ':memory:', [])
-  // as the build before this migration left it
-  db.exec('DROP TABLE repo_unstable_tests')
-  db.pragma('user_version = 6')
-  // only the migration runs here: schema.sql would create the table on open by itself
-  const step = MIGRATIONS[5] as Migration
-  db.exec(step.up as string)
-  const shape = (d: Database.Database) => d.prepare('PRAGMA table_info(repo_unstable_tests)').all()
-  expect(shape(db)).toEqual(shape(fresh))
-  expect(migrate(db, ':memory:')).toEqual({ from: 6, to: 7 })
 })

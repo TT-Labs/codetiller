@@ -33,7 +33,7 @@ baseline check
 proposed .factory/factory.yaml (commit it to the repository; until then the factory uses this copy):
 ```
 
-The command exits with code 2 when the profile does not run: the install failed, or a suite wrote no report. The output shows the end of the failing command's log. Each suite shows the time of both runs; a second run that wrote no report is shown with its log, but does not fail the command.
+The command exits with code 2 when the profile does not run: the install failed, or a suite wrote no report. The output shows the end of the failing command's log. Each suite shows the time of both runs. A second run that wrote no report, timed out or could not start is shown with its log, but does not fail the command.
 
 | Option | Meaning |
 | --- | --- |
@@ -46,7 +46,13 @@ The command exits with code 2 when the profile does not run: the install failed,
 
 ## Unstable tests
 
-A test that passes in one run and fails in the next, at the same commit and with nothing changed, says nothing about a change. Onboarding finds such tests by running every suite twice and comparing the outcome of each test: passed, failed, or not in the report at all. A test whose outcome differs is recorded as unstable for the repository, with what each run saw.
+A test that passes in one run and fails in the next, at the same commit and with nothing changed, says nothing about a change. Onboarding finds such tests by running every suite twice and comparing the outcome of each test. A test that passed in one run and failed in the other is recorded as unstable for the repository, with what each run saw. Before the second run the checked-out tree is reset (`git checkout -- .`, `git clean -fdx`), so it starts from the tree as committed, as verification does; installed dependencies live in volumes and stay.
+
+What is not compared:
+
+- **A test only one run reported.** A crash or a panic cuts the rest of a run short (in Go, the rest of the package), so a missing test says nothing about the test itself.
+- **A whole package or file** (`<package> > (package)`, `<file> > (file)`). These stand for a failure outside any test and fail along with whatever failed in them, including a package that no longer compiles.
+- **A run that timed out.** Its report holds only what ran before the limit. When either run of a suite timed out, nothing of that suite is compared and the output says so.
 
 `tiller repo list` shows them per repository:
 
@@ -58,7 +64,7 @@ acme/shop                        onboarding profile         label tiller  ok at 
 ```
 
 > [!NOTE]
-> Two runs find a test only when it happens to differ between them: a test that fails one run in twenty is likely missed. Onboarding again (`tiller repo add`) runs the suites twice more; a test found then is added, one found before stays recorded. `tiller repo remove` forgets them with the repository.
+> Two runs find a test only when it happens to differ between them: a test that fails one run in twenty is likely missed. Onboarding again (`tiller repo add`) runs the suites twice more; a test found then is added, and one found before stays recorded as long as a run still reports it. One that neither run reports any more (renamed or deleted) is forgotten. A suite whose runs did not complete keeps its records. `tiller repo remove` forgets them with the repository.
 
 Recording them is all onboarding does: verification does not treat them differently yet.
 

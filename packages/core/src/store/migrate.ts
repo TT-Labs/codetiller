@@ -70,22 +70,6 @@ export const MIGRATIONS: Migration[] = [
       if (!columns.includes('target')) db.exec('ALTER TABLE work_prs ADD COLUMN target TEXT')
     },
   },
-  {
-    name: 'onboarding keeps the tests whose outcome differed between two runs (repo_unstable_tests)',
-    // schema.sql creates it on open already; stated here so the version says the table is there.
-    // Repositories onboarded before have none: `tiller repo add` again finds them
-    up: `
-      CREATE TABLE IF NOT EXISTS repo_unstable_tests (
-        repo TEXT NOT NULL,
-        suite TEXT NOT NULL,
-        test_id TEXT NOT NULL,
-        outcomes TEXT NOT NULL,
-        seen_at TEXT NOT NULL,
-        clean_runs INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (repo, suite, test_id)
-      );
-    `,
-  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

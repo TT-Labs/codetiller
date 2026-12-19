@@ -2,7 +2,8 @@ import { loadConfig } from '../config/config.js'
 import type { RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import { UserError } from '../util/errors.js'
-import { runCheck, runTests } from '../verify/tests.js'
+import { runCheck, runTests, type TestRun } from '../verify/tests.js'
+import type { TestCase } from '../verify/vitest.js'
 import { git } from '../workspace/git.js'
 import type { FactoryBase } from './base.js'
 import { detectProfile } from './detect.js'
@@ -69,6 +70,7 @@ export async function onboardRepo(
       )
     const ws = await workspaces.create(repo, head, `onboard-${repo.replace('/', '-')}`)
     const suites: SuiteCheck[] = []
+    const baseline: Parameters<typeof base.items.repos.recordBaseline>[1] = []
     try {
       log(`installing dependencies (${profile.toolchains.map((t) => t.lockfile).join(' | ')})`)
       const nm = await ensureDeps(sandbox, profile, ws, repo, log)
@@ -85,18 +87,39 @@ export async function onboardRepo(
           seconds: Math.round((Date.now() - started) / 1000),
           ...(t.cases ? {} : { log: tail(t.exec) }),
         }
-        // a suite without a report has nothing to compare: it is fixed first
-        if (t.cases && !opts.single) {
+        // a suite without a complete report has nothing to compare: it is fixed first
+        if (t.cases && t.exec.timedOut) {
+          check.log = `timed out: the report is partial, nothing compared\n${tail(t.exec)}`
+          log(`suite ${name} timed out: nothing compared`)
+        }
+        const complete = t.cases && !t.exec.timedOut ? t.cases : null
+        let again: TestCase[] | null = null
+        if (complete && !opts.single) {
           log(`running suite ${name} again`)
           started = Date.now()
-          const again = await runTests(sandbox, profile, ws, [], { deps: nm, suite })
+          const second = await rerun(ws, () =>
+            runTests(sandbox, profile, ws, [], { deps: nm, suite }),
+          )
+          again = second.cases
           check.rerun = {
-            tests: again.cases ? again.cases.length : null,
+            tests: second.tests,
             seconds: Math.round((Date.now() - started) / 1000),
-            unstable: again.cases ? unstableTests(t.cases, again.cases) : [],
+            unstable: again ? unstableTests(complete, again) : [],
           }
-          if (!again.cases) check.log = `the second run wrote no report:\n${tail(again.exec)}`
+          if (second.why) {
+            check.log = `the second run ${second.why}: nothing compared`
+            log(`suite ${name}: the second run ${second.why.split('\n')[0]}, nothing compared`)
+          }
         }
+        baseline.push({
+          suite: name,
+          // every run made wrote a complete report: a test in none of them is gone
+          reported:
+            complete && (opts.single || again)
+              ? new Set([...complete, ...(again ?? [])].map((c) => c.id))
+              : null,
+          unstable: check.rerun?.unstable ?? [],
+        })
         suites.push(check)
       }
       const checks: { name: string; ok: boolean; seconds: number }[] = []
@@ -116,10 +139,8 @@ export async function onboardRepo(
     } finally {
       await workspaces.dispose(ws)
     }
+    base.items.repos.recordBaseline(repo, baseline)
   }
-  const unstable = (out.check?.suites ?? []).flatMap((c) =>
-    (c.rerun?.unstable ?? []).map((t) => ({ suite: c.name, test_id: t.id, outcomes: t.outcomes })),
-  )
   const ok = onboardingOk(out)
   base.items.repos.set({
     repo,
@@ -143,8 +164,29 @@ export async function onboardRepo(
         }
       : null,
   })
-  base.items.repos.markUnstable(repo, unstable)
   return out
+}
+
+/**
+ * The second run of a suite, on the tree as it was checked out: what the first run wrote into it
+ * is cleared, as verification runs on a fresh export (dependencies live in volumes, not in the
+ * tree). Its cases only when its report is complete; `why` = what went wrong otherwise.
+ */
+async function rerun(
+  ws: string,
+  run: () => Promise<TestRun>,
+): Promise<{ cases: TestCase[] | null; tests: number | null; why?: string }> {
+  try {
+    await git(ws, 'checkout', '--quiet', '--', '.')
+    await git(ws, 'clean', '-fdxq')
+    const r = await run()
+    if (!r.cases) return { cases: null, tests: null, why: `wrote no report:\n${tail(r.exec)}` }
+    if (r.exec.timedOut)
+      return { cases: null, tests: r.cases.length, why: `timed out:\n${tail(r.exec)}` }
+    return { cases: r.cases, tests: r.cases.length }
+  } catch (e) {
+    return { cases: null, tests: null, why: `failed: ${(e as Error).message.slice(-1200)}` }
+  }
 }
 
 /** the end of a run's output: what to fix */

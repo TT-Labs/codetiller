@@ -23,8 +23,8 @@ const CheckedSchema = z.object({
   summary: z.string(),
 })
 
-/** what one run saw of a test: passed, failed (or errored), or not in its report at all */
-export type TestOutcome = 'pass' | 'fail' | 'absent'
+/** what one run saw of a test: passed, or failed (or errored) */
+export type TestOutcome = 'pass' | 'fail'
 
 /** A test of a repository whose outcome differed between runs at the same commit. */
 export interface UnstableTest {
@@ -40,7 +40,7 @@ export interface UnstableTest {
   clean_runs: number
 }
 
-const OutcomesSchema = z.array(z.enum(['pass', 'fail', 'absent']))
+const OutcomesSchema = z.array(z.enum(['pass', 'fail']))
 
 type RepoRow = Omit<RepoEntry, 'profile' | 'checked'> & {
   profile: string | null
@@ -111,19 +111,43 @@ export class Repos {
   }
 
   /**
-   * Tests seen differ now: recorded with what the runs saw, their count of clean runs starts
-   * again. A test known before and not among them stays as it was.
+   * What the baseline of an onboarding found, per suite: the tests seen differ are recorded with
+   * what the runs saw, their count of clean runs starts again. A known test that neither run
+   * reported (renamed, deleted) is forgotten; one that was reported stays as it was. `reported`
+   * null = the runs cannot tell (no report, timed out): the suite's rows stay as they are.
    */
-  markUnstable(repo: string, tests: { suite: string; test_id: string; outcomes: TestOutcome[] }[]) {
+  recordBaseline(
+    repo: string,
+    suites: {
+      suite: string
+      reported: ReadonlySet<string> | null
+      unstable: { id: string; outcomes: TestOutcome[] }[]
+    }[],
+  ) {
     const at = this.db.now()
     this.db.raw.transaction(() => {
-      for (const t of tests)
-        this.db.run(
-          `INSERT INTO repo_unstable_tests (repo, suite, test_id, outcomes, seen_at, clean_runs)
-           VALUES (@repo, @suite, @test_id, @outcomes, @at, 0)
-           ON CONFLICT(repo, suite, test_id) DO UPDATE SET outcomes = @outcomes, seen_at = @at, clean_runs = 0`,
-          { repo, suite: t.suite, test_id: t.test_id, outcomes: JSON.stringify(t.outcomes), at },
-        )
+      for (const s of suites) {
+        if (s.reported)
+          for (const { test_id: id } of this.db.all<{ test_id: string }>(
+            'SELECT test_id FROM repo_unstable_tests WHERE repo = ? AND suite = ?',
+            repo,
+            s.suite,
+          ))
+            if (!s.reported.has(id))
+              this.db.run(
+                'DELETE FROM repo_unstable_tests WHERE repo = ? AND suite = ? AND test_id = ?',
+                repo,
+                s.suite,
+                id,
+              )
+        for (const t of s.unstable)
+          this.db.run(
+            `INSERT INTO repo_unstable_tests (repo, suite, test_id, outcomes, seen_at, clean_runs)
+             VALUES (@repo, @suite, @test_id, @outcomes, @at, 0)
+             ON CONFLICT(repo, suite, test_id) DO UPDATE SET outcomes = @outcomes, seen_at = @at, clean_runs = 0`,
+            { repo, suite: s.suite, test_id: t.id, outcomes: JSON.stringify(t.outcomes), at },
+          )
+      }
     })()
   }
 }

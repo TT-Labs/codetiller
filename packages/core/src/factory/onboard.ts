@@ -70,7 +70,10 @@ export interface SuiteCheck {
   tests: number | null
   failing: number
   seconds: number
-  /** the second run at the same commit; absent = run once (`--single-baseline`, or no report) */
+  /**
+   * the second run at the same commit; absent = run once (`--single-baseline`, the first run
+   * wrote no report or timed out)
+   */
   rerun?: {
     /** tests it reported; null = no report */
     tests: number | null
@@ -90,8 +93,16 @@ function outcomes(cases: TestCase[]): Map<string, TestOutcome> {
 }
 
 /**
- * Tests whose outcome differs between two runs of the same suite at the same commit: passed in
- * one and failed in the other, or reported by one run only. Sorted by id.
+ * the ids parsers make up for a failure outside any test: a package that does not compile, a file
+ * that does not load. They fail along with whatever test failed in them, so they say nothing of
+ * their own about a test being unstable.
+ */
+const SYNTHETIC = / > \((package|file)\)$/
+
+/**
+ * Tests whose outcome differs between two complete runs of the same suite at the same commit:
+ * passed in one, failed in the other. A test only one run reported is not compared: it may have
+ * been cut off (a panic takes the rest of a Go package with it). Sorted by id.
  */
 export function unstableTests(
   first: TestCase[],
@@ -99,9 +110,9 @@ export function unstableTests(
 ): { id: string; outcomes: TestOutcome[] }[] {
   const a = outcomes(first)
   const b = outcomes(second)
-  return [...new Set([...a.keys(), ...b.keys()])]
-    .map((id) => ({ id, outcomes: [a.get(id) ?? 'absent', b.get(id) ?? 'absent'] }))
-    .filter((t) => t.outcomes[0] !== t.outcomes[1])
+  return [...a]
+    .filter(([id, first]) => !SYNTHETIC.test(id) && b.has(id) && b.get(id) !== first)
+    .map(([id, first]) => ({ id, outcomes: [first, b.get(id) as TestOutcome] }))
     .sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
 }
 

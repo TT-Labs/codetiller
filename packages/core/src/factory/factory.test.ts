@@ -2269,8 +2269,12 @@ it('onboarding proposes a profile from what is in the repository, runs it once a
 
 it('onboarding runs every suite twice and records a test whose outcome differs as unstable', async () => {
   const root = fixtureRoot()
-  // a fake sandbox: `main` has a test that fails every second run, `api` is stable
+  // a fake sandbox: `main` has a test that fails every second run, `api` is stable; `act`
+  // changes what a run does (`n` counts the runs of the suite)
   const runs: Record<string, number> = {}
+  let act: (suite: string, n: number) => 'timeout' | 'throw' | 'renamed' | undefined = () =>
+    undefined
+  const sawStray: boolean[] = []
   const sandbox: Sandbox = {
     exec: async (req) => {
       const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 1 }
@@ -2278,10 +2282,25 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
       if (req.cmd[0] === 'test') return { ...done, exitCode: 1 }
       const suite = req.cmd.join(' ').match(/RUN (\w+)/)?.[1]
       const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host
-      if (!suite || !out) return done
+      const tree = req.mounts?.find((m) => m.container === '/workspace')?.host
+      if (!suite || !out || !tree) return done
       runs[suite] = (runs[suite] ?? 0) + 1
-      const flaky = suite === 'main' && runs[suite] % 2 === 0 ? 'failed' : 'passed'
-      const tests = suite === 'main' ? { adds: 'passed', flaky } : { serves: 'passed' }
+      const n = runs[suite]
+      const what = act(suite, n)
+      if (what === 'throw') throw new Error('container runtime went away')
+      // a run leaves a file in the tree; the second one must not see it
+      sawStray.push(existsSync(join(tree, 'stray.txt')))
+      writeFileSync(join(tree, 'stray.txt'), 'x')
+      const flaky = n % 2 === 0 ? 'failed' : 'passed'
+      const tests: Record<string, string> =
+        suite === 'api'
+          ? { serves: 'passed' }
+          : what === 'renamed'
+            ? { adds: 'passed', renamed: 'passed' }
+            : // a timed-out run got only as far as `adds`, in a flipped state
+              what === 'timeout'
+              ? { adds: 'failed' }
+              : { adds: 'passed', flaky }
       writeFileSync(
         join(out, 'report.json'),
         JSON.stringify({
@@ -2297,7 +2316,7 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
           ],
         }),
       )
-      return done
+      return what === 'timeout' ? { ...done, exitCode: 137, timedOut: true } : done
     },
   }
   const items = new WorkItems(new Store(':memory:', join(root, 'artifacts')))
@@ -2319,6 +2338,8 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
   expect(log).toEqual(
     expect.arrayContaining(['running suite main again', 'running suite api again']),
   )
+  // the second run of each suite found the tree as it was checked out
+  expect(sawStray).toEqual([false, false, true, false])
   expect(o.check?.suites).toMatchObject([
     {
       name: 'main',
@@ -2329,24 +2350,71 @@ it('onboarding runs every suite twice and records a test whose outcome differs a
     { name: 'api', tests: 1, rerun: { tests: 1, unstable: [] } },
   ])
   expect(onboardingOk(o)).toBe(true)
-  expect(items.repos.unstable('o/r')).toEqual([
-    {
-      repo: 'o/r',
-      suite: 'main',
-      test_id: 'main.test.ts > flaky',
-      outcomes: ['pass', 'fail'],
-      seen_at: expect.any(String),
-      clean_runs: 0,
-    },
-  ])
+  const recorded = {
+    repo: 'o/r',
+    suite: 'main',
+    test_id: 'main.test.ts > flaky',
+    outcomes: ['pass', 'fail'],
+    seen_at: expect.any(String),
+    clean_runs: 0,
+  }
+  expect(items.repos.unstable('o/r')).toEqual([recorded])
 
-  // `--single-baseline`: each suite once, nothing compared; what was found before stays
+  // a second run cut off at its limit: its partial report is not compared, nothing changes
+  act = (suite, n) => (suite === 'main' && n % 2 === 0 ? 'timeout' : undefined)
+  const timedOut = await factory.onboard('o/r', { config: 'c' })
+  expect(timedOut.check?.suites[0]).toMatchObject({
+    rerun: { tests: 1, unstable: [] },
+    log: expect.stringMatching(/^the second run timed out/),
+  })
+  expect(items.repos.unstable('o/r')).toEqual([recorded])
+  // so is a first run cut off, and then there is no second one
+  act = (suite) => (suite === 'main' ? 'timeout' : undefined)
+  runs.main = 0
+  const first = await factory.onboard('o/r', { config: 'c' })
+  expect(runs.main).toBe(1)
+  expect(first.check?.suites[0]).toMatchObject({ log: expect.stringMatching(/^timed out/) })
+  expect(first.check?.suites[0]?.rerun).toBeUndefined()
+  expect(items.repos.unstable('o/r')).toEqual([recorded])
+
+  // a second run that throws is a run without a report: the suites stay, onboarding holds
+  act = (suite, n) => (suite === 'api' && n % 2 === 0 ? 'throw' : undefined)
+  runs.api = 0
+  runs.main = 0
+  const thrown = await factory.onboard('o/r', { config: 'c' })
+  expect(thrown.check).toMatchObject({
+    installed: true,
+    suites: [
+      { name: 'main', rerun: { unstable: [{ id: 'main.test.ts > flaky' }] } },
+      {
+        name: 'api',
+        tests: 1,
+        rerun: { tests: null, unstable: [] },
+        log: 'the second run failed: container runtime went away: nothing compared',
+      },
+    ],
+  })
+  expect(onboardingOk(thrown)).toBe(true)
+
+  // `--single-baseline`: each suite once, nothing compared; a test it still reports stays
+  act = () => undefined
+  runs.main = 0
+  runs.api = 0
   const single = await factory.onboard('o/r', { config: 'c', single: true })
-  expect(runs).toEqual({ main: 3, api: 3 })
+  expect(runs).toEqual({ main: 1, api: 1 })
   expect(single.check?.suites.map((c) => c.rerun)).toEqual([undefined, undefined])
   expect(items.repos.unstable('o/r')).toHaveLength(1)
 
+  // the test was renamed: neither run reports it any more, its row goes
+  act = (suite) => (suite === 'main' ? 'renamed' : undefined)
+  await factory.onboard('o/r', { config: 'c' })
+  expect(items.repos.unstable('o/r')).toEqual([])
+
   // forgetting the repository forgets its unstable tests
+  act = () => undefined
+  runs.main = 0
+  await factory.onboard('o/r', { config: 'c' })
+  expect(items.repos.unstable('o/r')).toHaveLength(1)
   items.repos.remove('o/r')
   expect(items.repos.unstable('o/r')).toEqual([])
 })

@@ -44,19 +44,22 @@ it('runs a committed factory image of an earlier release in the image of this on
     )
 })
 
-it('finds the tests whose outcome differs between two runs, one reported by one run only too', () => {
+it('finds the tests that passed in one run and failed in the other', () => {
   const run = (cases: Record<string, boolean>) =>
     Object.entries(cases).map(([id, passed]) => ({ id, passed }))
   expect(
     unstableTests(
-      run({ steady: true, broken: false, flips: true, gone: true }),
-      run({ steady: true, broken: false, flips: false, new: false }),
+      run({ steady: true, broken: false, flips: true, back: false }),
+      run({ steady: true, broken: false, flips: false, back: true }),
     ),
   ).toEqual([
+    { id: 'back', outcomes: ['fail', 'pass'] },
     { id: 'flips', outcomes: ['pass', 'fail'] },
-    { id: 'gone', outcomes: ['pass', 'absent'] },
-    { id: 'new', outcomes: ['absent', 'fail'] },
   ])
+  // reported by one run only: cut off (a panic, a crash), not compared
+  expect(unstableTests(run({ gone: true, both: true }), run({ new: false, both: true }))).toEqual(
+    [],
+  )
   // a test reported twice in a run failed when one of them did
   expect(
     unstableTests(
@@ -67,4 +70,16 @@ it('finds the tests whose outcome differs between two runs, one reported by one 
       [{ id: 't', passed: false }],
     ),
   ).toEqual([])
+})
+
+it('leaves out the ids parsers make up for a package or a file that failed as a whole', () => {
+  const first = [
+    { id: 'm/cart > (package)', passed: true },
+    { id: 'a.test.ts > (file)', passed: true },
+    { id: 'm/cart > TestTotal', passed: true },
+  ]
+  const second = first.map((c) => ({ ...c, passed: false }))
+  expect(unstableTests(first, second)).toEqual([
+    { id: 'm/cart > TestTotal', outcomes: ['pass', 'fail'] },
+  ])
 })
