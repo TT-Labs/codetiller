@@ -11,6 +11,7 @@ import {
   utcDay,
 } from './auto-queue.js'
 import { branchWords, type FactoryBase } from './base.js'
+import { codeScanningTask, wanted } from './code-scanning.js'
 import type { Delivery } from './delivery.js'
 import { alertTask, groupAlerts, groupKey } from './dependabot.js'
 import type { CreateWorkItem, FactoryDeps, Intake, PrSync } from './deps.js'
@@ -54,7 +55,8 @@ export class Sync {
 
   /**
    * Intake: labelled tracker issues become IMPORTED items, once each, and so do the open
-   * Dependabot alerts of repositories with `security.sources: [dependabot]`. An issue is never
+   * Dependabot alerts of repositories with `security.sources: [dependabot]` and the open code
+   * scanning alerts of those with `security.sources: [code-scanning]`. An issue is never
    * queued by importing it: a human does that. A task from alerts is queued by the factory when
    * the repository has `security.queue: auto` and is within its daily limits
    * ({@link autoQueue}). One failing project doesn't block the others.
@@ -69,7 +71,12 @@ export class Sync {
   private async doImport(): Promise<Intake> {
     const { tracker } = this.deps
     const projects = this.base.projects()
-    const alerting = tracker?.dependabot ? this.base.sourceProjects('dependabot') : []
+    const dependabot = tracker?.dependabot ? this.base.sourceProjects('dependabot') : []
+    const scanning = tracker?.codeScanning ? this.base.sourceProjects('code-scanning') : []
+    // each repository once, whichever of the two it takes work from
+    const alerting = [...dependabot, ...scanning].filter(
+      (p, i, all) => all.findIndex((o) => o.repo === p.repo) === i,
+    )
     if (!tracker || (!projects.length && !alerting.length))
       throw new UserError(
         'no tracker configured (a token, and a repository added with `tiller repo add`)',
@@ -97,12 +104,22 @@ export class Sync {
       }
     }
     for (const p of alerting) {
-      try {
-        await this.importAlerts(p, out)
-      } catch (e) {
-        out.errors.push(`${p.repo}: Dependabot alerts: ${(e as Error).message}`)
-        this.base.log(`intake ${p.repo}: Dependabot alerts: ${(e as Error).message}`)
-      }
+      const sources: { what: string; run: () => Promise<void> }[] = []
+      if (dependabot.some((d) => d.repo === p.repo))
+        sources.push({ what: 'Dependabot alerts', run: () => this.importAlerts(p, out) })
+      if (scanning.some((d) => d.repo === p.repo))
+        sources.push({ what: 'Code scanning alerts', run: () => this.importCodeScanning(p, out) })
+      let read = false
+      for (const { what, run } of sources)
+        try {
+          await run()
+          read = true
+        } catch (e) {
+          out.errors.push(`${p.repo}: ${what}: ${(e as Error).message}`)
+          this.base.log(`intake ${p.repo}: ${what}: ${(e as Error).message}`)
+        }
+      // once per repository, after every source of it; none read = nothing queued this pass
+      if (read) this.autoQueue(p.repo, out)
     }
     this.lastIntake = { at: new Date().toISOString(), errors: out.errors }
     return out
@@ -177,32 +194,111 @@ export class Sync {
       out.created.push(item)
     }
 
-    // a task whose alerts are all gone from the open ones: asked one by one, then cancelled.
     // Read after the joins above: an alert that just joined a task keeps it.
-    const open = new Set(alerts.map((a) => a.number))
+    await this.cancelGone(
+      p.repo,
+      source,
+      'Dependabot alert',
+      new Set(alerts.map((a) => a.number)),
+      (n) => api.state(p.repo, n),
+      out,
+    )
+  }
+
+  /**
+   * The open code scanning alerts of one repository from a tool of
+   * `security.code_scanning_tools`, at `security.min_severity` or above: one task per alert, once.
+   * An alert in no task, or only in tasks that were cancelled or failed, becomes a task. A task
+   * that has not run yet and whose alert is fixed, dismissed or closed is cancelled.
+   */
+  private async importCodeScanning(p: Pick<Project, 'repo' | 'profile' | 'config'>, out: Intake) {
+    const source = 'code-scanning'
+    const api = this.deps.tracker?.codeScanning
+    if (!api) return
+    const security = this.base.security(p.repo)
+    const { alerts, problems } = await api.open(p.repo)
+    for (const m of problems) {
+      out.errors.push(`${p.repo}: ${m}`)
+      this.base.log(`intake ${p.repo}: ${m}`)
+    }
+    const known = this.items.alerts.of(p.repo, source)
+    // an alert whose tasks all ended without a change (cancelled, failed) may come in again
+    const seen = new Set(
+      known
+        .filter((r) => {
+          const state = this.items.get(r.item_id)?.state
+          return state === undefined || !ENDED_WITHOUT_CHANGE.includes(state)
+        })
+        .map((r) => r.number),
+    )
+    const taken = alerts.filter((a) => wanted(a, security))
+    for (const a of taken) {
+      if (seen.has(a.number)) continue
+      const { title, body } = codeScanningTask(a)
+      const item = await this.create({
+        title,
+        body,
+        repo: p.repo,
+        dataset: p.profile,
+        config: p.config,
+        source,
+        external_url: a.url ?? undefined,
+        // with the task or not at all: a task without its alert would be imported again
+        record: (created) =>
+          this.items.alerts.add(created.id, p.repo, source, [
+            { number: a.number, ecosystem: a.tool, package: a.rule, manifest: a.path },
+          ]),
+      })
+      this.base.log(`${item.id}: imported code scanning alert ${a.number} of ${p.repo}`)
+      out.created.push(item)
+    }
+    // an open alert of a tool or severity no longer taken is still open: its task stays
+    await this.cancelGone(
+      p.repo,
+      source,
+      'Code scanning alert',
+      new Set(alerts.map((a) => a.number)),
+      (n) => api.state(p.repo, n),
+      out,
+    )
+  }
+
+  /**
+   * A task of `source` whose alerts are all gone from the `open` ones and that has not run yet:
+   * each alert asked one by one, and when none is open any more, the task is cancelled.
+   */
+  private async cancelGone(
+    repo: string,
+    source: string,
+    label: string,
+    open: Set<number>,
+    stateOf: (n: number) => Promise<string>,
+    out: Intake,
+  ) {
     const byItem = new Map<string, number[]>()
-    for (const r of this.items.alerts.of(p.repo, source))
+    for (const r of this.items.alerts.of(repo, source))
       byItem.set(r.item_id, [...(byItem.get(r.item_id) ?? []), r.number])
     for (const [id, nums] of byItem) {
       if (nums.some((n) => open.has(n))) continue
-      if (!isIn(id, NOT_STARTED) || this.items.runs(id).length) continue
+      const state = this.items.get(id)?.state
+      if (state === undefined || !NOT_STARTED.includes(state) || this.items.runs(id).length)
+        continue
       try {
         const states: [number, string][] = []
-        for (const n of nums) states.push([n, await api.state(p.repo, n)])
+        for (const n of nums) states.push([n, await stateOf(n)])
         if (states.some(([, s]) => s === 'open')) continue
         // the asking took a while: only a task that still has not run is cancelled
         if (!this.items.transitionUnrun(id, NOT_STARTED, 'CANCELLED')) continue
         const why = states.map(([n, s]) => `${n} ${s.replace('_', ' ')}`).join(', ')
-        this.items.event(id, 'factory', 'state', `Dependabot alert ${why} → CANCELLED`)
-        this.base.log(`${id}: Dependabot alert ${why} → CANCELLED`)
+        this.items.event(id, 'factory', 'state', `${label} ${why} → CANCELLED`)
+        this.base.log(`${id}: ${label} ${why} → CANCELLED`)
         out.closed.push(id)
         // a part queued behind this one may start now
         this.base.kick()
       } catch (e) {
-        out.errors.push(`${p.repo}: ${id}: ${(e as Error).message}`)
+        out.errors.push(`${repo}: ${id}: ${(e as Error).message}`)
       }
     }
-    this.autoQueue(p.repo, out)
   }
 
   /**

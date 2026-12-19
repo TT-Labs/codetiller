@@ -59,7 +59,7 @@ import type { TaskRepo } from './repo.js'
  * Tasks whose first run starts from the task's branch (the repository's `base`, else its default
  * branch) as it is then, not as it was at creation.
  */
-const MOVES_TO_HEAD = ['github', 'split', 'dependabot']
+const MOVES_TO_HEAD = ['github', 'split', 'dependabot', 'code-scanning']
 
 /** an agent that did not finish: its message is already what the timeline shows */
 class AgentFailed extends Error {}

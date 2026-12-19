@@ -98,7 +98,7 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/import', async (c) => {
         try {
           const { created, closed, errors } = await factory().importIssues()
-          // closed = tasks cancelled because their Dependabot alerts are fixed or dismissed
+          // closed = tasks cancelled because their alerts (Dependabot, code scanning) are fixed or dismissed
           return c.json({ ok: true as const, imported: created.map((i) => i.id), closed, errors })
         } catch (e) {
           return failed(c, e)

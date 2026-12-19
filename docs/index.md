@@ -12,7 +12,7 @@ issue → preflight → queue → sandbox + workspace → agent
 
 ## What it does
 
-- **Takes tasks from GitHub issues** (a label marks an issue for the factory), from Dependabot alerts (`security.sources: [dependabot]`), grouped per package (see [From Dependabot alerts](tasks.md#from-dependabot-alerts)), or from the command line.
+- **Takes tasks from GitHub issues** (a label marks an issue for the factory), from Dependabot alerts (`security.sources: [dependabot]`), grouped per package (see [From Dependabot alerts](tasks.md#from-dependabot-alerts)), from code scanning alerts (`security.sources: [code-scanning]`), or from the command line.
 - **Assesses a task before any code is written.** A read-only agent estimates the size of the work and lists blocking questions. Work that is too large or unclear stops and asks a human.
 - **Runs the agent in a container with no credentials and no route to the internet.** Its only way out is a gateway that forwards calls to the model API and enforces the model and the budget of the run.
 - **Verifies the result itself.** The full test suite and the repository's checks run on a clean copy of the commit, in a fresh container without network. A test that passed before the change and no longer runs fails verification.

@@ -61,7 +61,8 @@ export class Factory {
     return Boolean(
       tracker &&
         (this.base.projects().length ||
-          (tracker.dependabot && this.base.sourceProjects('dependabot').length)),
+          (tracker.dependabot && this.base.sourceProjects('dependabot').length) ||
+          (tracker.codeScanning && this.base.sourceProjects('code-scanning').length)),
     )
   }
 

@@ -248,11 +248,13 @@ How much security work the factory may do on the repository without a human. Eve
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. `dependabot` imports the repository's open [Dependabot alerts](tasks.md#from-dependabot-alerts) as tasks, whatever its issue label. |
-| `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues tasks from structured sources (Dependabot alerts), within the daily limits below. See [Automatic queueing](#automatic-queueing). |
-| `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory may merge them. |
+| `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. `dependabot` imports the repository's open [Dependabot alerts](tasks.md#from-dependabot-alerts) as tasks, whatever its issue label; `code-scanning` its open [code scanning alerts](tasks.md#from-code-scanning-alerts), one task each. |
+| `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues tasks from structured sources (Dependabot and code scanning alerts), within the daily limits below. See [Automatic queueing](#automatic-queueing). |
+| `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory may merge them, never those of tasks from code scanning alerts. |
 | `merge_only` | `[]` | Dependency bumps that may merge on their own, by semver range: any of `patch`, `minor`, `major`. |
 | `max_per_day` | none | With `queue: auto`: the factory queues at most this many tasks a day, a positive whole number. |
+| `code_scanning_tools` | `[CodeQL]` | With `sources: [code-scanning]`: only alerts of these tools (the tool name GitHub shows, such as `CodeQL`) are imported. |
+| `min_severity` | `medium` | With `sources: [code-scanning]`: only alerts at this security severity or above are imported: `low`, `medium`, `high` or `critical`. An alert without a security severity counts as `low`. |
 | `max_cost_usd_per_day` | none | With `queue: auto`: the factory queues no more tasks once the repository's security tasks have spent this much in the day, in USD, a positive number. It also caps the budget of each run that follows an automatic queueing. |
 
 ```yaml
@@ -274,11 +276,11 @@ The block is checked when `tiller.yaml` is read: an unknown key, source or value
 > Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.
 
 > [!NOTE]
-> `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. `merge` and `merge_only` are read and shown, and nothing acts on them yet.
+> `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), `sources: [code-scanning]` [code scanning alerts](tasks.md#from-code-scanning-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. `merge` and `merge_only` are read and shown, and nothing acts on them yet.
 
 #### Automatic queueing
 
-With `queue: auto`, each pass of the intake queues the repository's `IMPORTED` tasks from Dependabot alerts, oldest first, the way a human would. The preflight still runs first and may stop the task. The timeline entry says what queued it: `queued automatically: tiller.yaml factory.repos.acme/shop.security.queue is auto`.
+With `queue: auto`, each pass of the intake queues the repository's `IMPORTED` tasks from Dependabot and code scanning alerts, oldest first, the way a human would. The preflight still runs first and may stop the task. The timeline entry says what queued it: `queued automatically: tiller.yaml factory.repos.acme/shop.security.queue is auto`.
 
 - **Never an issue.** A task imported from an issue is never queued by the factory, whatever the settings say, `sources: [issues]` included. An issue's text is untrusted input, and a human reads it before it runs.
 - **Never after a failure.** A task that failed is not queued again by itself. A task made from alerts whose earlier task failed or was cancelled stays `IMPORTED` until a human queues it, and its timeline names the earlier task. A task that has run before is never queued by the factory either.
@@ -366,6 +368,7 @@ Permissions the factory needs on GitHub, for the app or for a fine-grained perso
 | `Pull requests: read and write` | Opening draft pull requests, reading and answering comments. |
 | `Issues: read` | Importing labelled issues. |
 | `Dependabot alerts: read` | Importing [Dependabot alerts](tasks.md#from-dependabot-alerts), for a repository with `dependabot` in [`security.sources`](#security). `tiller doctor` checks it for such a repository. |
+| `Code scanning alerts: read` | Importing [code scanning alerts](tasks.md#from-code-scanning-alerts), for a repository with `code-scanning` in [`security.sources`](#security). `tiller doctor` checks it for such a repository. |
 | `Checks: read`, `Commit statuses: read` | Following the repository's CI. |
 | `Actions: read` | The logs of failing CI jobs. |
 
@@ -380,7 +383,7 @@ Create the app once per installation. Each factory has its own app and its own k
 
 1. On GitHub open **Settings → Developer settings → GitHub Apps → New GitHub App**, in the organization that owns the repositories.
 2. Give it a name and a homepage URL. Leave the callback URL empty and turn the webhook off: the factory polls.
-3. Under **Repository permissions** set `Contents`, `Pull requests` and `Issues` to read and write, and `Checks`, `Commit statuses` and `Actions` to read-only. Add `Dependabot alerts` read-only if a repository takes work from them (`security.sources: [dependabot]`). An app that is already installed gets a new permission only once its installation accepts it.
+3. Under **Repository permissions** set `Contents`, `Pull requests` and `Issues` to read and write, and `Checks`, `Commit statuses` and `Actions` to read-only. Add `Dependabot alerts` read-only if a repository takes work from them (`security.sources: [dependabot]`), and `Code scanning alerts` read-only for `security.sources: [code-scanning]`. An app that is already installed gets a new permission only once its installation accepts it.
 4. Let it be installed only on this account, and create it.
 5. Note the **App ID** and generate a **private key**. GitHub downloads it as a `.pem` file.
 6. **Install App** on the repositories the factory works on.

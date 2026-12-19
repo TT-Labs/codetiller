@@ -8,6 +8,7 @@ import { WorkItems } from './items.js'
 import { repoSandbox } from './onboard.js'
 import {
   isBranchName,
+  mayMergeAlone,
   pendingRepoWarning,
   rejectRepoSecurity,
   repoSettings,
@@ -19,7 +20,14 @@ import {
 it('is all off without a block, and a missing block changes nothing', () => {
   expect(repoSettings(undefined)).toEqual({})
   expect(repoSettings(null)).toEqual({})
-  expect(SECURITY_OFF).toEqual({ sources: [], queue: 'manual', merge: 'manual', merge_only: [] })
+  expect(SECURITY_OFF).toEqual({
+    sources: [],
+    queue: 'manual',
+    merge: 'manual',
+    merge_only: [],
+    code_scanning_tools: ['CodeQL'],
+    min_severity: 'medium',
+  })
   expect(repoSettings({ 'o/r': {} })).toEqual({ 'o/r': { security: SECURITY_OFF } })
   expect(repoSettings({ 'o/r': null })).toEqual({ 'o/r': { security: SECURITY_OFF } })
   expect(securitySummary(SECURITY_OFF)).toEqual([])
@@ -45,6 +53,8 @@ it('reads every key of the block', () => {
     merge_only: ['patch', 'minor'],
     max_per_day: 5,
     max_cost_usd_per_day: 12.5,
+    code_scanning_tools: ['CodeQL'],
+    min_severity: 'medium',
   })
   expect(securitySummary(s ?? SECURITY_OFF)).toEqual([
     'sources dependabot, code-scanning, issues',
@@ -73,6 +83,11 @@ it('refuses an unknown source or value, naming the repository and what is wrong'
     expect(bad({ max_cost_usd_per_day: n })).toThrow(/acme\/shop: security\.max_cost_usd_per_day/)
   for (const n of [0, 1.5])
     expect(bad({ max_per_day: n })).toThrow(/acme\/shop: security\.max_per_day/)
+  expect(bad({ min_severity: 'none' })).toThrow(
+    /acme\/shop: security\.min_severity: "none" is not one of low, medium, high, critical/,
+  )
+  expect(bad({ code_scanning_tools: [] })).toThrow(/acme\/shop: security\.code_scanning_tools/)
+  expect(bad({ code_scanning_tools: ['CodeQL', 'CodeQL'] })).toThrow(/twice/)
   expect(bad({ auto_merge: true })).toThrow(/acme\/shop: security: unknown key auto_merge/)
   expect(() => repoSettings({ 'acme/shop': { secuirty: {} } })).toThrow(
     /acme\/shop: unknown key secuirty/,
@@ -81,6 +96,26 @@ it('refuses an unknown source or value, naming the repository and what is wrong'
     /factory\.repos\.shop: the key must be owner\/name/,
   )
   expect(() => repoSettings(['acme/shop'])).toThrow(/factory\.repos: a map/)
+})
+
+it('reads the code scanning keys', () => {
+  const s = repoSettings({
+    'acme/shop': {
+      security: {
+        sources: ['code-scanning'],
+        code_scanning_tools: ['CodeQL', 'Semgrep OSS'],
+        min_severity: 'high',
+      },
+    },
+  })['acme/shop']?.security
+  expect(s).toMatchObject({ code_scanning_tools: ['CodeQL', 'Semgrep OSS'], min_severity: 'high' })
+})
+
+// #163: a code scanning fix is never merged without a human, whatever `merge` says
+it('never lets a code scanning task merge alone', () => {
+  expect(mayMergeAlone('dependabot', { merge: 'auto' })).toBe(true)
+  expect(mayMergeAlone('dependabot', { merge: 'manual' })).toBe(false)
+  expect(mayMergeAlone('code-scanning', { merge: 'auto' })).toBe(false)
 })
 
 it('names repositories the factory does not know', () => {

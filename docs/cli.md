@@ -43,7 +43,7 @@ Options of `tiller ui`:
 | Command | What it does |
 | --- | --- |
 | `tiller --version` | Prints the release of this installation (`-V` for short). A clone prints `dev`. |
-| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, free space in the working directory and on Docker's disk, credentials (for a GitHub App: the key, that GitHub accepts it, its installation and permissions on every repository), repositories (and their Dependabot alerts, where `security.sources` has `dependabot`). Warns about a `factory.repos` entry for a repository the factory does not know, and, with [proxy sign-in](configuration.md#serverauthproxy), about `tiller ui` listening outside its trusted addresses. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
+| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, free space in the working directory and on Docker's disk, credentials (for a GitHub App: the key, that GitHub accepts it, its installation and permissions on every repository), repositories (and their Dependabot and code scanning alerts, where `security.sources` has `dependabot` or `code-scanning`). Warns about a `factory.repos` entry for a repository the factory does not know, and, with [proxy sign-in](configuration.md#serverauthproxy), about `tiller ui` listening outside its trusted addresses. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
 | `tiller setup` | Docker hosts: gets the sandbox image when it is missing, then runs `doctor`. A release pulls the published image, a clone builds it. `--rebuild` builds it from `images/base` even when there is one. |
 | `tiller audit` | Probes the trust boundary inside the containers the factory starts, without a model call. Exit 1 on a failed probe. See [Operations](operations.md#audit). |
 | `tiller gateway stop` | Docker hosts: removes the model gateway and registry proxy containers. The next run starts fresh ones. |
@@ -83,7 +83,7 @@ See [Add a repository](repositories.md).
 | Command | What it does |
 | --- | --- |
 | `tiller task create --repo <owner/name> --title <title>` | Creates a task in state `IMPORTED`. Nothing runs until it is queued. |
-| `tiller task import` | Imports labelled issues, and the Dependabot alerts of repositories with `dependabot` in [`security.sources`](configuration.md#security), now. Imported tasks are not queued, except tasks from Dependabot alerts of a repository with [`security.queue: auto`](configuration.md#automatic-queueing), within its daily limits. A task made from alerts that are all fixed or dismissed, and that has not run, is cancelled. |
+| `tiller task import` | Imports labelled issues, and the Dependabot and code scanning alerts of repositories with `dependabot` or `code-scanning` in [`security.sources`](configuration.md#security), now. Imported tasks are not queued, except tasks from alerts of a repository with [`security.queue: auto`](configuration.md#automatic-queueing), within its daily limits. A task made from alerts that are all fixed or dismissed, and that has not run, is cancelled. |
 | `tiller task enqueue <id> [message...]` | Queues a run. The message — an answer, feedback — goes to the agent. |
 | `tiller task split <id>` | Approves the split the preflight proposed: its parts become tasks, the original is cancelled. |
 | `tiller task complete <id>` | Marks a task completed. |

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CodeScanningAlerts } from './code-scanning.js'
 import { DependabotAlerts } from './dependabot.js'
 import { GitHubApi } from './github.js'
 import type { GitHubAuth } from './github-auth.js'
@@ -33,6 +34,8 @@ export interface Tracker {
   ready(repo: string, label: string): Promise<TrackerIssue[]>
   /** Dependabot alerts, for repositories with `security.sources: [dependabot]`; absent = none read */
   dependabot?: Pick<DependabotAlerts, 'open' | 'state'> & Partial<Pick<DependabotAlerts, 'alert'>>
+  /** code scanning alerts, for repositories with `security.sources: [code-scanning]`; absent = none read */
+  codeScanning?: Pick<CodeScanningAlerts, 'open' | 'state'>
 }
 
 interface GitHubIssue {
@@ -46,10 +49,12 @@ interface GitHubIssue {
 export class GitHubIssues implements Tracker {
   private readonly api: GitHubApi
   readonly dependabot: DependabotAlerts
+  readonly codeScanning: CodeScanningAlerts
 
   constructor(auth: GitHubAuth | string, fetcher: typeof fetch = fetch, base?: string) {
     this.api = new GitHubApi(auth, fetcher, base)
     this.dependabot = new DependabotAlerts(this.api)
+    this.codeScanning = new CodeScanningAlerts(this.api)
   }
 
   async ready(repo: string, label: string): Promise<TrackerIssue[]> {

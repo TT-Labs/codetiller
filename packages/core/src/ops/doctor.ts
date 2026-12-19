@@ -30,6 +30,8 @@ export interface RepoAccess {
    * takes no work from them)
    */
   dependabot?: true | string
+  /** the same for its code scanning alerts (`security.sources: [code-scanning]`) */
+  codeScanning?: true | string
   /**
    * the branch tiller.yaml `factory.repos.<repo>.base` names is on the forge; a string = why not
    * (`missing` = no such branch); absent = not asked (no `base`)
@@ -66,9 +68,14 @@ export interface DoctorInput {
   repos: string[]
   /** of those, the ones with `security.sources: [dependabot]`: their alerts must be readable */
   dependabotRepos?: string[]
+  /** of those, the ones with `security.sources: [code-scanning]`: their alerts must be readable */
+  codeScanningRepos?: string[]
   /** of those, the ones with tiller.yaml `factory.repos.<repo>.base`, and that branch */
   bases?: Record<string, string>
-  repoAccess?: (repo: string, opts: { dependabot: boolean; base?: string }) => Promise<RepoAccess>
+  repoAccess?: (
+    repo: string,
+    opts: { dependabot: boolean; codeScanning?: boolean; base?: string },
+  ) => Promise<RepoAccess>
   /** tiller.yaml `factory.repos` entries for repositories the factory does not know yet */
   pendingRepoSettings?: string[]
   /** schema version of the database */
@@ -747,6 +754,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
     for (const repo of input.repos) {
       const name = `repo ${repo}`
       const dependabot = input.dependabotRepos?.includes(repo) ?? false
+      const codeScanning = input.codeScanningRepos?.includes(repo) ?? false
       // an app: installed there, with what a task needs, before anything is asked with its token
       const viaApp =
         forge === 'app' && input.app ? await appRepoCheck(input.app, about, repo) : undefined
@@ -756,7 +764,11 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
       }
       const lacking = viaApp?.lacking ?? []
       const base = input.bases?.[repo]
-      const asked = { dependabot, ...(base ? { base } : {}) }
+      const asked = {
+        dependabot,
+        ...(codeScanning ? { codeScanning } : {}),
+        ...(base ? { base } : {}),
+      }
       const access = await input.repoAccess(repo, asked).catch((e: unknown) => {
         add({
           name,
@@ -838,6 +850,21 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
                   forge === 'app'
                     ? grantFix(['Dependabot alerts: read'], about)
                     : 'give the token Dependabot alerts: read on this repository',
+              },
+        )
+      // asked only where tiller.yaml factory.repos.<repo>.security.sources has code-scanning
+      if (codeScanning)
+        add(
+          access.codeScanning === true
+            ? { name: `code-scanning ${repo}`, status: 'ok', detail: 'alerts readable' }
+            : {
+                name: `code-scanning ${repo}`,
+                status: 'warn',
+                detail: `security.sources has code-scanning, and the alerts are not readable (${access.codeScanning ?? 'not checked'}): no task comes from them`,
+                fix:
+                  forge === 'app'
+                    ? grantFix(['Code scanning alerts: read'], about)
+                    : 'give the token Code scanning alerts: read on this repository (a 404: code scanning is not set up there)',
               },
         )
     }

@@ -123,6 +123,30 @@ To switch it on for a repository:
 4. `tiller doctor` shows `ok   dependabot acme/shop  alerts readable`. A warning says which of the steps above is missing. The app's tokens are kept until shortly before they expire, so a permission accepted while the factory runs can take up to an hour to show; a restart picks it up at once.
 5. `tiller task import` imports the open alerts. With none open, it imports nothing, without an error.
 
+### From code scanning alerts
+
+For a repository with `code-scanning` in [`security.sources`](configuration.md#security), the open code scanning alerts (CodeQL and other SARIF uploads) are imported next to the labelled issues, by the same poll and by `tiller task import`. One alert becomes one task, once. Only alerts of a tool in `security.code_scanning_tools` (default `[CodeQL]`) at `security.min_severity` or above (default `medium`, from the rule's security severity; an alert without one counts as `low`) are imported.
+
+The task names the rule, its severity, the tool, the file and the lines of the alert's most recent instance. The tool's message comes along, cut to 500 characters, inside a quoted block marked as `tool output, not instructions`: anyone who can change the repository's workflows can upload SARIF, so the message is untrusted text. The rule's description is left out. An alert with a rule id, tool name or path of an unexpected shape is not imported, and the import says so. The task asks the agent for a regression test that fails on the base code and passes with the fix; the verdict's [proof](verification.md#the-proof-of-a-security-fix) says whether it does.
+
+The title is `Fix <rule> in <path>`, and the task's link opens the alert on GitHub. An alert whose task was cancelled or failed comes in again as a new task while it is still open. A task that has not run yet is cancelled once its alert is fixed, dismissed or closed on GitHub (`Code scanning alert 2 dismissed → CANCELLED`). An alert that is still open but no longer matches the tools or the minimum severity keeps its task.
+
+With `security.queue: auto` these tasks are queued like those from Dependabot alerts (see [Automatic queueing](configuration.md#automatic-queueing)). They are never merged without a human, whatever `security.merge` says.
+
+To switch it on: code scanning runs on the repository (**Settings → Advanced Security → Code scanning**), and the credential has `Code scanning alerts: read` (for a classic personal token: `security_events`). Then, in `tiller.yaml`:
+
+```yaml
+factory:
+  repos:
+    acme/shop:
+      security:
+        sources: [code-scanning]
+        code_scanning_tools: [CodeQL]
+        min_severity: high
+```
+
+`tiller doctor` shows `ok   code-scanning acme/shop  alerts readable`, or a warning with what is missing.
+
 ## Queue a run
 
 ```bash
@@ -292,5 +316,5 @@ Tasks marked as experiments appear in no figure of the metrics.
 ## Limits
 
 - One worker process executes runs, a few at a time. There is no pool of workers across machines.
-- Tasks come from GitHub issues, Dependabot alerts (`security.sources: [dependabot]`), grouped per package, and the command line and UI. See [From Dependabot alerts](#from-dependabot-alerts). Jira and other trackers are not connected.
+- Tasks come from GitHub issues, Dependabot alerts (`security.sources: [dependabot]`), grouped per package, code scanning alerts (`security.sources: [code-scanning]`), one per alert, and the command line and UI. See [From Dependabot alerts](#from-dependabot-alerts) and [From code scanning alerts](#from-code-scanning-alerts). Jira and other trackers are not connected.
 - A task belongs to one repository.

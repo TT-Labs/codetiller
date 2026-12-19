@@ -154,7 +154,7 @@ function registerTaskFactoryCommands(task: Command) {
   task
     .command('import')
     .description(
-      'import labelled issues and Dependabot alerts (security.sources) now (IMPORTED, not queued)',
+      'import labelled issues, Dependabot and code scanning alerts (security.sources) now (IMPORTED, not queued)',
     )
     .action(taskImport)
   task
