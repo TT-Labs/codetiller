@@ -18,7 +18,10 @@ it('requirements: a == pin per line that names the package, however it is writte
   expect(requirementsVersions('Zope.Interface==6.0\n', 'zope-interface')).toEqual({
     versions: ['6.0'],
   })
-  expect(requirementsVersions(text, 'idna')).toEqual({ versions: [] })
+  // not named: a requirements file is not everything installed, so it cannot tell
+  expect(requirementsVersions(text, 'idna')).toEqual({
+    why: 'it does not name idna: a requirements file lists what the project asks for, not everything that is installed, so whether idna is still installed, and at which version, cannot be told',
+  })
 })
 
 it('requirements: unpinned, a URL, an editable install or an include it does not follow cannot tell', () => {
@@ -44,7 +47,7 @@ it('requirements: unpinned, a URL, an editable install or an include it does not
     why: expect.stringMatching(/^it installs requests editable/),
   })
   expect(requirementsVersions('-r base.txt\nflask==3.0.0\n', 'requests')).toEqual({
-    why: 'it does not name requests and includes other files (-r, -c), which the check does not follow',
+    why: 'it does not name requests (it includes other files with -r or -c, which the check does not follow): a requirements file lists what the project asks for, not everything that is installed, so whether requests is still installed, and at which version, cannot be told',
   })
   expect(requirementsVersions('-r base.txt\nrequests==2.31.0\n', 'requests')).toEqual({
     versions: ['2.31.0'],

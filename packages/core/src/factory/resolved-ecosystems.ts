@@ -67,31 +67,34 @@ const dirOf = (path: string) => {
 const at = (dir: string, file: string) => (dir ? `${dir}/${file}` : file)
 const isRequirements = (path: string) => /\.txt$/.test(basename(path))
 
-/** reads files into a reading: `lockfile` reads one path, true when it lists the package */
+/**
+ * reads files into a reading: `lockfile` reads one path: `listed` when it lists the package,
+ * `read` when it was read without it, else (not there, cannot be read) `none`
+ */
 function reader(
   read: (path: string) => Promise<string | null>,
   name: string,
   parse: (path: string, text: string, name: string) => LockReading,
 ) {
   const out: ResolvedReading = { found: [], read: [], unreadable: [] }
-  const lockfile = async (path: string): Promise<boolean> => {
+  const lockfile = async (path: string): Promise<'listed' | 'read' | 'none'> => {
     let text: string | null
     try {
       text = await read(path)
     } catch (e) {
       const why = String((e as { stderr?: unknown }).stderr || (e as Error).message)
       out.unreadable.push({ path, why: why.replace(/\s+/g, ' ').trim().slice(0, 300) })
-      return false
+      return 'none'
     }
-    if (text === null) return false
+    if (text === null) return 'none'
     const r = parse(path, text, name)
     if ('why' in r) {
       out.unreadable.push({ path, why: r.why })
-      return false
+      return 'none'
     }
     out.read.push(path)
     for (const version of r.versions) out.found.push({ version, from: path })
-    return r.versions.length > 0
+    return r.versions.length > 0 ? 'listed' : 'read'
   }
   const done = () => {
     out.read = [...new Set(out.read)]
@@ -147,8 +150,8 @@ function pyprojectPins(text: string, name: string): LockReading {
     const tokens = line.match(/[A-Za-z0-9][A-Za-z0-9._-]*/g) ?? []
     if (tokens.some((t) => normalizeName(t) === want)) elsewhere = true
   }
-  const r = requirementsVersions(strings.join('\n'), name)
-  if ('versions' in r && !r.versions.length && elsewhere)
+  const r = requirementsVersions(strings.join('\n'), name, 'pyproject.toml without a lockfile')
+  if ('why' in r && elsewhere && /^it does not name /.test(r.why))
     return {
       why: `it names ${name} outside the [project] dependencies (tool.poetry, say), which the check does not read without a lockfile`,
     }
@@ -200,13 +203,20 @@ export const ECOSYSTEMS: Record<Ecosystem['id'], Ecosystem> = {
           await r.lockfile(manifest)
           continue
         }
-        // the nearest lockfile in its directory or above that lists the package, else its pins
+        // the nearest lockfile in its directory or above that lists the package; a lockfile
+        // without it says it is not installed. No lockfile at all: the manifest's own pins
         let found = false
+        let locked = false
         for (let dir = dirOf(manifest); !found; dir = dirOf(dir)) {
-          for (const lock of PY_LOCKFILES) if (!found) found = await r.lockfile(at(dir, lock))
+          for (const lock of PY_LOCKFILES) {
+            if (found) continue
+            const got = await r.lockfile(at(dir, lock))
+            found = got === 'listed'
+            locked ||= got !== 'none'
+          }
           if (dir === '') break
         }
-        if (!found) await r.lockfile(manifest)
+        if (!locked) await r.lockfile(manifest)
       }
       return r.done()
     },

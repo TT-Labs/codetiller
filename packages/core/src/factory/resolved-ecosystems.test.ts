@@ -122,6 +122,10 @@ describe('pip', () => {
         'resolved requests 2.31.0: allowed (outside the vulnerable ranges; the factory reads no Python package index, so not checked for yanked releases)',
       ],
     })
+    // the pin deleted: a dependency of another package may still bring the vulnerable version in
+    const deleted = await verify(alerts, base, { 'requirements.txt': 'flask==3.0.0\n' })
+    expect(deleted.status).toBe('fail')
+    expect(deleted.lines[0]).toMatch(/^cannot read requirements\.txt: it does not name requests: /)
     const loose = await verify(alerts, base, { 'requirements.txt': 'requests>=2.31.0\n' })
     expect(loose.status).toBe('fail')
     expect(loose.lines).toEqual([
@@ -171,6 +175,12 @@ describe('pip', () => {
     const fixed = await verify(alerts, files('2.28.0'), files('2.32.3'))
     expect(fixed.status).toBe('pass')
     expect(fixed.lines[0]).toMatch(/^resolved requests 2\.32\.3: allowed /)
+    // a lockfile that no longer lists it: removed, whatever the pyproject.toml says
+    const removed = await verify(alerts, files('2.28.0'), {
+      'apps/api/pyproject.toml': pyproject,
+      'uv.lock': 'version = 1\n',
+    })
+    expect(removed).toEqual({ status: 'pass', lines: ['requests is in none of uv.lock: removed'] })
     const git = await verify(
       alerts,
       files('2.28.0'),
@@ -195,6 +205,10 @@ describe('pip', () => {
     expect(
       (await verify(alerts, base, { 'pyproject.toml': project('requests>=2.31.0') })).status,
     ).toBe('fail')
+    // the pin deleted from a pyproject.toml without a lockfile: cannot tell, fails
+    const deleted = await verify(alerts, base, { 'pyproject.toml': project('flask==3.0.0') })
+    expect(deleted.status).toBe('fail')
+    expect(deleted.lines[0]).toMatch(/^cannot read pyproject\.toml: it does not name requests: /)
     const poetry = await verify(alerts, base, {
       'pyproject.toml': '[tool.poetry.dependencies]\nrequests = "2.31.0"\n',
     })

@@ -16,10 +16,16 @@ const REQUIREMENT = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(\[[^\]]*\]
 /**
  * requirements.txt: each line that names the package must pin it, `name==1.2.3` (extras,
  * environment markers and `--hash` options allowed). Several pins (one per marker) are each a
- * version. A file that does not name the package but includes others (`-r`, `-c`) cannot tell:
- * the check does not follow them.
+ * version. A file that does not name the package cannot tell: unlike a lockfile, it lists what
+ * the project asks for, not everything that is installed, so a dependency of another package may
+ * still bring the vulnerable version in (and `-r`, `-c` includes are not followed). `what` names
+ * the file in that reason.
  */
-export function requirementsVersions(text: string, name: string): LockReading {
+export function requirementsVersions(
+  text: string,
+  name: string,
+  what = 'a requirements file',
+): LockReading {
   const want = normalizeName(name)
   const versions: string[] = []
   let includes = false
@@ -48,9 +54,9 @@ export function requirementsVersions(text: string, name: string): LockReading {
       return { why: `it does not pin ${name} with == to one version: ${content}` }
     versions.push(pin[1])
   }
-  if (!versions.length && includes)
+  if (!versions.length)
     return {
-      why: `it does not name ${name} and includes other files (-r, -c), which the check does not follow`,
+      why: `it does not name ${name}${includes ? ' (it includes other files with -r or -c, which the check does not follow)' : ''}: ${what} lists what the project asks for, not everything that is installed, so whether ${name} is still installed, and at which version, cannot be told`,
     }
   return { versions: [...new Set(versions)] }
 }
