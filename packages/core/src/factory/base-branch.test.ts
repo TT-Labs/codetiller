@@ -1,0 +1,278 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import type { ExecRequest, Sandbox } from '../sandbox/sandbox.js'
+import { Store } from '../store/store.js'
+import { GitWorkspaces } from '../workspace/git.js'
+import type { FactoryDeps } from './deps.js'
+import { Factory } from './factory.js'
+import type { Forge, NewPullRequest, PrStatus } from './forge.js'
+import { WorkItems } from './items.js'
+import { type RepoSettings, repoSettings } from './security.js'
+
+/**
+ * tiller.yaml `factory.repos.o/r.base: next`: a local "remote" with `main` (its default branch)
+ * and `next` one commit ahead, cloned into the repo cache; an agent that changes `work.txt` and
+ * says done; a test command that passes; a forge that records the pull requests it opens.
+ */
+function nextFactory(settings: Record<string, unknown> = { 'o/r': { base: 'next' } }) {
+  const root = mkdtempSync(join(tmpdir(), 'tiller-base-'))
+  const remote = join(root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  mkdirSync(remote)
+  g('init', '-q', '-b', 'main')
+  const commit = (file: string, text: string) => {
+    writeFileSync(join(remote, file), text)
+    g('add', '-A')
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', file)
+    return g('rev-parse', 'HEAD')
+  }
+  /** a commit on `branch` of the remote; the remote stays on main */
+  const push = (branch: string, file: string, text: string) => {
+    g('checkout', '-q', branch)
+    const sha = commit(file, text)
+    g('checkout', '-q', 'main')
+    return sha
+  }
+  writeFileSync(join(remote, 'l'), 'lock\n')
+  commit('a.txt', 'a\n')
+  g('branch', 'next')
+  const nextAt = push('next', 'next.txt', 'on next\n')
+  const mainAt = g('rev-parse', 'main')
+  mkdirSync(join(root, 'cache', 'repos'), { recursive: true })
+  execFileSync('git', ['clone', '-q', remote, join(root, 'cache', 'repos', 'o__r')])
+  mkdirSync(join(root, 'datasets', 'p'), { recursive: true })
+  writeFileSync(
+    join(root, 'datasets', 'p', 'profile.yaml'),
+    'image: img\ntoolchains:\n  - { lockfile: l, setup: s, test: t }\nparser: vitest-json\n',
+  )
+  mkdirSync(join(root, 'configs'))
+  writeFileSync(
+    join(root, 'configs', 'c.yaml'),
+    'name: c\nharness: claude-code\nmodel: m\nskills: []\nprompt_template: prompts/default.md\nlimits: { max_turns: 60, timeout_s: 1200, budget_usd: 1 }\n',
+  )
+  mkdirSync(join(root, 'prompts', 'factory'), { recursive: true })
+  for (const name of ['preflight.md', 'review.md', 'implement.md', 'continue.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  const ok = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 1 }
+  const mount = (req: ExecRequest, at: string) => req.mounts?.find((m) => m.container === at)?.host
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      if (mount(req, '/tiller/prompt.md')) {
+        writeFileSync(join(mount(req, '/workspace') as string, 'work.txt'), 'the change\n')
+        const result = {
+          type: 'result',
+          subtype: 'success',
+          result: 'Changed work.txt.\n\nTILLER: DONE',
+          session_id: 's',
+          total_cost_usd: 0.01,
+          num_turns: 1,
+        }
+        return { ...ok, stdout: JSON.stringify(result) }
+      }
+      const out = mount(req, '/tiller-out')
+      if (out && req.cmd.join(' ') === 'sh -c t')
+        writeFileSync(
+          join(out, 'report.json'),
+          JSON.stringify({
+            testResults: [
+              {
+                name: '/workspace/a.test.ts',
+                assertionResults: [{ ancestorTitles: [], title: 'works', status: 'passed' }],
+              },
+            ],
+          }),
+        )
+      // `test -f <marker>`: the dependency volume is empty, an install follows
+      return { ...ok, exitCode: req.cmd[0] === 'test' ? 1 : 0 }
+    },
+  }
+  const opened: NewPullRequest[] = []
+  const live: { status: PrStatus } = { status: { state: 'open', merged: false, conflict: false } }
+  const forge: Forge = {
+    remoteUrl: () => remote,
+    gitAuth: async () => '',
+    openDraft: async (pr) => {
+      opened.push(pr)
+      return { number: 7, url: 'https://github.com/o/r/pull/7' }
+    },
+    status: async () => live.status,
+    comments: async () => [],
+    comment: async () => {},
+    acknowledge: async () => {},
+  }
+  const items = new WorkItems(new Store(':memory:', join(root, 'artifacts')))
+  const deps: FactoryDeps = {
+    items,
+    sandbox,
+    workspaces: new GitWorkspaces(join(root, 'cache')),
+    root,
+    env: { ANTHROPIC_API_KEY: 'k' },
+    forge,
+    repos: repoSettings(settings),
+  }
+  const factory = new Factory(deps)
+  const create = (over: { ref?: string; source?: string } = {}) =>
+    factory.create({ title: 'Do it', body: 'b', repo: 'o/r', dataset: 'p', config: 'c', ...over })
+  /** create, run once and open the draft pull request */
+  const delivered = async () => {
+    const item = await create()
+    await factory.enqueue(item.id, undefined, { skipPreflight: true })
+    await factory.execute(item.id)
+    return item
+  }
+  const setRepos = (s: Record<string, RepoSettings>) => {
+    deps.repos = s
+  }
+  return {
+    root,
+    remote,
+    items,
+    factory,
+    forge,
+    opened,
+    live,
+    mainAt,
+    nextAt,
+    push,
+    create,
+    delivered,
+    setRepos,
+    g,
+  }
+}
+
+it('base: next: a new task starts from next; an explicit --ref still wins', async () => {
+  const { create, mainAt, nextAt } = nextFactory()
+  expect(nextAt).not.toBe(mainAt)
+  expect((await create()).base_commit).toBe(nextAt)
+  expect((await create({ ref: 'main' })).base_commit).toBe(mainAt)
+})
+
+it('without base a new task starts from the default branch, as before', async () => {
+  const { create, mainAt } = nextFactory({})
+  expect((await create()).base_commit).toBe(mainAt)
+})
+
+it('base that is not on the remote: creating a task says which branch is missing', async () => {
+  const { create } = nextFactory({ 'o/r': { base: 'nope' } })
+  await expect(create()).rejects.toThrow(/no branch nope in o\/r/)
+})
+
+it('base: next: the draft pull request targets next and the task records it', async () => {
+  const { items, opened, delivered } = nextFactory()
+  const item = await delivered()
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(opened).toHaveLength(1)
+  expect(opened[0]).toMatchObject({ repo: 'o/r', head: item.branch, base: 'next' })
+  expect(items.pulls.target(item.id)).toBe('next')
+})
+
+it('without base the draft pull request names no base (the default branch) and records NULL', async () => {
+  const { items, opened, delivered } = nextFactory({})
+  const item = await delivered()
+  expect(opened[0]).not.toHaveProperty('base')
+  expect(items.pulls.target(item.id)).toBeNull()
+})
+
+it('base: next: sync compares with next, not the default branch', async () => {
+  const { items, factory, push, delivered, live } = nextFactory()
+  const item = await delivered()
+  await factory.syncPrs()
+  expect(items.pulls.state(item.id)?.sync).toBe('current')
+  // the default branch moving says nothing about a PR into next
+  push('main', 'main.txt', 'on main\n')
+  await factory.syncPrs()
+  expect(items.pulls.state(item.id)?.sync).toBe('current')
+  push('next', 'more.txt', 'more on next\n')
+  await factory.syncPrs()
+  expect(items.pulls.state(item.id)?.sync).toBe('behind')
+  live.status = { state: 'open', merged: false, conflict: true }
+  await factory.syncPrs()
+  expect(items.pulls.state(item.id)?.sync).toBe('conflict')
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    'PR #7 conflicts with the base branch next: update the task to resolve it',
+  )
+})
+
+it('base: next: update merges next into the task, not the default branch', async () => {
+  const { items, factory, push, delivered } = nextFactory()
+  const item = await delivered()
+  push('main', 'main.txt', 'on main\n')
+  expect((await factory.update(item.id)).result).toBe('current')
+  const moved = push('next', 'more.txt', 'more on next\n')
+  const { result, done } = await factory.update(item.id)
+  expect(result).toBe('merged')
+  await done
+  expect(items.get(item.id)?.base_commit).toBe(moved)
+  const ws = factory.workspaceDir(item.id)
+  expect(readFileSync(join(ws, 'more.txt'), 'utf8')).toBe('more on next\n')
+  expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+  const texts = items.events(item.id).map((e) => e.text ?? '')
+  expect(texts.some((t) => /^update \w{8} → \w{8}: merged without conflicts$/.test(t))).toBe(true)
+  // verified and pushed: the PR is current against next again
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(items.pulls.state(item.id)?.sync).toBe('current')
+})
+
+it('base: next: a pull request merged into next completes the task', async () => {
+  const { items, factory, live, delivered } = nextFactory()
+  const item = await delivered()
+  live.status = { state: 'closed', merged: true, conflict: null }
+  expect((await factory.syncPrs()).closed).toEqual([item.id])
+  expect(items.get(item.id)?.state).toBe('COMPLETED')
+})
+
+it('base: next: a push to an open pull request is current when next has not moved', async () => {
+  const { items, factory, delivered } = nextFactory()
+  const item = await delivered()
+  // as if a sync had seen it behind: the push after verification looks at next again
+  items.pulls.setState(item.id, 'behind')
+  await (await factory.verifyAgain(item.id)).done
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  // with the default branch here it would stay behind: main is not the task's base
+  expect(items.pulls.state(item.id)?.sync).toBe('current')
+})
+
+it('base: next: a task from the tracker starts its first run from where next is then', async () => {
+  const { items, factory, create, push } = nextFactory()
+  const item = await create({ source: 'dependabot' })
+  push('main', 'main.txt', 'on main\n')
+  const moved = push('next', 'more.txt', 'more on next\n')
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.base_commit).toBe(moved)
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    `base moved to the current base branch next: ${item.base_commit.slice(0, 8)} → ${moved.slice(0, 8)}`,
+  )
+})
+
+it('an open pull request keeps the branch it targets when base changes; NULL stays the default branch', async () => {
+  const { items, factory, push, delivered, setRepos, g, mainAt } = nextFactory()
+  const item = await delivered()
+  g('branch', 'other', mainAt)
+  // the operator points the repository elsewhere: the open PR still targets next
+  setRepos(repoSettings({ 'o/r': { base: 'other' } }))
+  push('other', 'other.txt', 'on other\n')
+  await factory.syncPrs()
+  expect(items.pulls.state(item.id)?.sync).toBe('current')
+  push('next', 'more.txt', 'more on next\n')
+  await factory.syncPrs()
+  expect(items.pulls.state(item.id)?.sync).toBe('behind')
+
+  // a pull request recorded without a target (opened before base was set) is measured
+  // against the default branch, whatever base says now
+  const old = items.create({ ...item, title: 'Older' })
+  items.pulls.setPr(old.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
+  items.transition(old.id, ['IMPORTED'], 'PR_OPEN')
+  items.setBase(old.id, g('rev-parse', 'main'))
+  await factory.syncPrs()
+  expect(items.pulls.state(old.id)?.sync).toBe('current')
+  push('main', 'main.txt', 'on main\n')
+  await factory.syncPrs()
+  expect(items.pulls.state(old.id)?.sync).toBe('behind')
+})

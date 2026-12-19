@@ -5,7 +5,7 @@ import { repoSkill } from '../context/resolve.js'
 import { loadSkill } from '../context/skills.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
-import { FactoryBase, NO_PREFLIGHT } from './base.js'
+import { FactoryBase, NO_PREFLIGHT, originRef } from './base.js'
 import { Delivery } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT } from './deps.js'
 import type { WorkItems } from './items.js'
@@ -209,10 +209,11 @@ export class Factory {
       .ensureRepo(input.repo, [])
       .catch(mistake(`repository ${input.repo}`))
     await this.deps.workspaces.fetch(input.repo).catch(mistake(`repository ${input.repo}`))
-    const ref = input.ref ? `origin/${input.ref}` : 'origin/HEAD'
+    // an explicit ref wins; else the repository's `base` (tiller.yaml), else its default branch
+    const branch = input.ref ?? this.base.baseBranch(input.repo)
     const base = (
-      await git(cache, 'rev-parse', '--verify', `${ref}^{commit}`).catch(
-        mistake(`no branch ${input.ref ?? '(default)'} in ${input.repo}`),
+      await git(cache, 'rev-parse', '--verify', `${originRef(branch)}^{commit}`).catch(
+        mistake(`no branch ${branch ?? '(default)'} in ${input.repo}`),
       )
     ).trim()
     // a task without a sandbox to run in is refused here, not when its first run starts

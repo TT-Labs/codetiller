@@ -40,11 +40,41 @@ export type SecuritySettings = z.infer<typeof SecuritySettingsSchema>
 
 export const SECURITY_OFF: SecuritySettings = SecuritySettingsSchema.parse({})
 
-const RepoSettingsSchema = z.object({ security: SecuritySettingsSchema.optional() }).strict()
+/**
+ * A branch name the factory accepts from tiller.yaml: what `git check-ref-format --branch` takes,
+ * narrowed to the characters a task's `--ref` may have. No `..`, `//`, `@{`, leading `-` or `.`
+ * of a part, `.lock` or `/` or `.` at the end; `HEAD` is not a branch.
+ */
+export function isBranchName(name: string): boolean {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(name)) return false
+  if (name === 'HEAD' || name.includes('..') || name.endsWith('/') || name.endsWith('.'))
+    return false
+  return name
+    .split('/')
+    .every((part) => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'))
+}
+
+const RepoSettingsSchema = z
+  .object({
+    security: SecuritySettingsSchema.optional(),
+    /** the branch tasks start from and pull requests target; none = the default branch */
+    base: z
+      .string()
+      .refine(isBranchName, {
+        error: (i) => `${JSON.stringify(i.input)} is not a valid branch name`,
+      })
+      .optional(),
+  })
+  .strict()
 
 /** tiller.yaml `factory.repos.<owner/name>`: what the operator sets for one repository. */
 export interface RepoSettings {
   security: SecuritySettings
+  /**
+   * the branch the repository's new tasks start from and their pull requests target;
+   * undefined = the repository's default branch
+   */
+  base?: string
 }
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
@@ -86,7 +116,10 @@ export function repoSettings(raw: unknown): Record<string, RepoSettings> {
     if (!REPO.test(repo)) throw new UserError(`${where}: the key must be owner/name`)
     const r = RepoSettingsSchema.safeParse(value ?? {})
     if (!r.success) throw new UserError(`${where}: ${why(r.error, value)}`)
-    out[repo] = { security: r.data.security ?? SECURITY_OFF }
+    out[repo] = {
+      security: r.data.security ?? SECURITY_OFF,
+      ...(r.data.base === undefined ? {} : { base: r.data.base }),
+    }
   }
   return out
 }

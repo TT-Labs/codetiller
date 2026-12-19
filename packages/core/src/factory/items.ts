@@ -174,7 +174,7 @@ export class WorkItems {
     )
   }
 
-  /** A task that has not started yet moves to a newer base (the default branch moved on). */
+  /** A task that has not started yet moves to a newer base (its branch moved on). */
   setBase(id: string, commit: string) {
     this.db.run(
       'UPDATE work_items SET base_commit = ?, updated_at = ? WHERE id = ?',

@@ -60,6 +60,16 @@ export const MIGRATIONS: Migration[] = [
       if (!columns.includes('person')) db.exec('ALTER TABLE work_events ADD COLUMN person TEXT')
     },
   },
+  {
+    name: 'a pull request keeps the branch it targets (work_prs.target)',
+    // pull requests from before keep NULL: they target the default branch, as they were opened
+    up: (db) => {
+      const columns = (db.prepare('PRAGMA table_info(work_prs)').all() as { name: string }[]).map(
+        (c) => c.name,
+      )
+      if (!columns.includes('target')) db.exec('ALTER TABLE work_prs ADD COLUMN target TEXT')
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

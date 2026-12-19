@@ -113,7 +113,7 @@ export interface CreateWorkItem {
   repo: string
   dataset: string
   config: string
-  /** git ref to branch from; default: remote default branch */
+  /** git ref to branch from; default: the repository's `base` (tiller.yaml), else its default branch */
   ref?: string
   /** tracker the item came from (default: manual) */
   source?: string

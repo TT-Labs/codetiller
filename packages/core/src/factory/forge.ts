@@ -12,6 +12,8 @@ export interface NewPullRequest {
   /** owner/name */
   repo: string
   head: string
+  /** the branch to merge into; absent = the repository's default branch */
+  base?: string
   title: string
   body: string
 }
@@ -140,16 +142,15 @@ export class GitHubForge implements Forge {
     return `Authorization: Basic ${basic}`
   }
 
-  /** Draft PR against the repo's default branch; merge stays a human decision. */
+  /** Draft PR against `pr.base`, else the repo's default branch; merge stays a human decision. */
   async openDraft(pr: NewPullRequest): Promise<PullRequest> {
-    const { default_branch } = await this.api.call<{ default_branch: string }>(
-      'GET',
-      `/repos/${pr.repo}`,
-    )
+    const base =
+      pr.base ??
+      (await this.api.call<{ default_branch: string }>('GET', `/repos/${pr.repo}`)).default_branch
     const created = await this.api.call<{ number: number; html_url: string }>(
       'POST',
       `/repos/${pr.repo}/pulls`,
-      { title: pr.title, head: pr.head, base: default_branch, body: pr.body, draft: true },
+      { title: pr.title, head: pr.head, base, body: pr.body, draft: true },
     )
     return { number: created.number, url: created.html_url }
   }
@@ -177,8 +178,13 @@ export class GitHubForge implements Forge {
    */
   async access(
     repo: string,
-    opts: { dependabot?: boolean } = {},
-  ): Promise<{ push: boolean; ci: true | string; dependabot?: true | string }> {
+    opts: { dependabot?: boolean; base?: string } = {},
+  ): Promise<{
+    push: boolean
+    ci: true | string
+    dependabot?: true | string
+    base?: true | string
+  }> {
     const r = await this.api.call<{ default_branch: string; permissions?: { push?: boolean } }>(
       'GET',
       `/repos/${repo}`,
@@ -196,7 +202,20 @@ export class GitHubForge implements Forge {
     const push = perms
       ? perms.contents === 'write' && perms.pull_requests === 'write'
       : r.permissions?.push === true
-    if (!opts.dependabot) return { push, ci }
+    // tiller.yaml `factory.repos.<repo>.base`: the branch tasks start from and PRs target
+    const base =
+      opts.base === undefined
+        ? undefined
+        : await this.api
+            .call('GET', `/repos/${repo}/branches/${encodeURIComponent(opts.base)}`)
+            .then(
+              () => true as const,
+              (e: Error) =>
+                (/: 404 /.test(e.message)
+                  ? 'missing'
+                  : (/: (4\d\d) /.exec(e.message)?.[1] ?? e.message.slice(0, 80))) as string,
+            )
+    if (!opts.dependabot) return { push, ci, ...(base === undefined ? {} : { base }) }
     // an app says what it was granted; a person's token answers only by trying
     const dependabot = perms
       ? perms.vulnerability_alerts === 'read' || perms.vulnerability_alerts === 'write'
@@ -206,7 +225,7 @@ export class GitHubForge implements Forge {
           () => true as const,
           (e: Error) => (/: (4\d\d) /.exec(e.message)?.[1] ?? e.message.slice(0, 80)) as string,
         )
-    return { push, ci, dependabot }
+    return { push, ci, dependabot, ...(base === undefined ? {} : { base }) }
   }
 
   /** Check runs (GitHub Actions and other apps) and commit statuses (older CI services) together. */

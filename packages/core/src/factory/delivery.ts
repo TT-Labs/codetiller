@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import type { AgentResult } from '../agents/agent.js'
 import { configHash } from '../config/config.js'
 import { runIdFor } from '../util/ids.js'
-import { git } from '../workspace/git.js'
 import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { AlertRow } from './dependabot.js'
 import { withRegistryFacts } from './dependabot.js'
@@ -191,27 +190,25 @@ export class Delivery {
       const existing = items.pulls.pr(item.id)
       if (existing) {
         items.event(item.id, 'factory', 'pr', `pushed ${of.label} to ${existing.url}`, run.id)
-        // a push does not bring the default branch in: the PR is current only if the task's base
-        // is where that branch was last seen (no network here; the next sync looks properly)
-        const seen = await git(
-          this.deps.workspaces.repoCache(item.repo),
-          'rev-parse',
-          '--verify',
-          'origin/HEAD^{commit}',
-        ).then(
-          (out) => out.trim(),
-          () => undefined,
-        )
+        // a push does not bring the branch the PR targets in: the PR is current only if the
+        // task's base is where that branch was last seen (no network here; the next sync looks
+        // properly)
+        const seen = await this.base
+          .branchHead(item.repo, this.base.branchOf(item))
+          .catch(() => undefined)
         if (seen === item.base_commit) items.pulls.setState(item.id, 'current')
         return { pushed: true, note, status, reading }
       }
+      // the repository's `base` as it is now: the PR keeps targeting it if `base` changes later
+      const target = this.base.branchOf(item)
       const pr = await forge.openDraft({
         repo: item.repo,
         head: item.branch,
+        ...(target ? { base: target } : {}),
         title: prTitle(await this.base.naming(item.repo, item.base_commit), item),
         body: prBody(item, summary, v, reading, this.attemptOf(item.id), importNote),
       })
-      items.pulls.setPr(item.id, pr)
+      items.pulls.setPr(item.id, pr, target ?? null)
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
       log(`draft PR ${pr.url}`)
       return { pushed: true, note, status, reading }

@@ -22,7 +22,7 @@ const CiChecks = z
   )
   .transform((checks) => checks.filter((c) => c !== null))
 
-/** `behind`: the default branch moved on since the task branched or last merged it; `conflict`: it no longer merges */
+/** `behind`: the branch the PR targets moved on since the task branched or last merged it; `conflict`: it no longer merges */
 export type PrSyncState = 'current' | 'behind' | 'conflict'
 
 export interface PrRef {
@@ -64,14 +64,28 @@ export class Pulls {
     return this.db.one<PrRef>('SELECT number, url FROM work_prs WHERE item_id = ?', itemId)
   }
 
-  setPr(itemId: string, pr: PrRef) {
+  /** `target`: the branch the PR was opened against; null = the repository's default branch */
+  setPr(itemId: string, pr: PrRef, target: string | null = null) {
     this.db.run(
-      'INSERT OR REPLACE INTO work_prs (item_id, number, url, created_at) VALUES (?, ?, ?, ?)',
+      'INSERT OR REPLACE INTO work_prs (item_id, number, url, created_at, target) VALUES (?, ?, ?, ?, ?)',
       itemId,
       pr.number,
       pr.url,
       this.db.now(),
+      target,
     )
+  }
+
+  /**
+   * The branch the task's PR targets, as recorded when it was opened: null = the repository's
+   * default branch; undefined = the task has no PR.
+   */
+  target(itemId: string): string | null | undefined {
+    const row = this.db.one<{ target: string | null }>(
+      'SELECT target FROM work_prs WHERE item_id = ?',
+      itemId,
+    )
+    return row ? row.target : undefined
   }
 
   /** Open items that have a PR, with it: what the PR sync watches. */
@@ -85,7 +99,7 @@ export class Pulls {
       .map(({ pr_number, pr_url, ...item }) => ({ item, pr: { number: pr_number, url: pr_url } }))
   }
 
-  /** How the task's PR stands against the default branch (last sync); undefined = not checked yet. */
+  /** How the task's PR stands against the branch it targets (last sync); undefined = not checked yet. */
   state(itemId: string): { sync: PrSyncState; checked_at: string } | undefined {
     return this.db.one('SELECT sync, checked_at FROM work_pr_state WHERE item_id = ?', itemId)
   }

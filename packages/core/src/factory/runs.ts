@@ -10,9 +10,10 @@ import { ensureDeps } from '../sandbox/deps.js'
 import type { GatewayUsage } from '../sandbox/gateway.js'
 import { missingCommands } from '../transcript/missing.js'
 import { runIdFor } from '../util/ids.js'
-import { diffStats, git } from '../workspace/git.js'
+import { diffStats } from '../workspace/git.js'
 import { NOT_AUTO_QUEUED, securitySetting } from './auto-queue.js'
 import {
+  branchWords,
   DailyBudgetSpentError,
   type FactoryBase,
   NO_PREFLIGHT,
@@ -54,7 +55,10 @@ import {
 } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 
-/** Tasks whose first run starts from the default branch as it is then, not as it was at creation. */
+/**
+ * Tasks whose first run starts from the task's branch (the repository's `base`, else its default
+ * branch) as it is then, not as it was at creation.
+ */
 const MOVES_TO_HEAD = ['github', 'split', 'dependabot']
 
 /** an agent that did not finish: its message is already what the timeline shows */
@@ -227,8 +231,9 @@ export class Runs {
 
   /**
    * Persistent workspace: the first use clones + branches, later ones reuse it. A task that came
-   * from the tracker (an issue, a Dependabot alert) or from a split starts from where the default branch is now, not where it
-   * was at import: weeks may have passed, and the earlier parts of a split have been merged.
+   * from the tracker (an issue, a Dependabot alert) or from a split starts from where its branch
+   * (`FactoryBase.branchOf`: the repository's `base`, else the default branch) is now, not where
+   * it was at import: weeks may have passed, and the earlier parts of a split have been merged.
    */
   private async workspace(item: WorkItem) {
     const repo = this.base.paths.repo(item.id)
@@ -236,7 +241,7 @@ export class Runs {
     const made = await repo.exists()
     // A workspace only the read-only assessment has seen holds nothing of the agent's: when the
     // run starts later (a part of a split waited for the one before it), it starts from the
-    // default branch as it is then.
+    // task's branch as it is then.
     const untouched =
       made && this.items.runs(item.id).length === 0 && (await repo.head()) === item.base_commit
     if (!made || untouched) {
@@ -244,10 +249,11 @@ export class Runs {
       // a dependency bump on an old base would update a stale lockfile
       if (MOVES_TO_HEAD.includes(item.source)) {
         await this.deps.workspaces.fetch(item.repo)
-        const head = (await git(cache, 'rev-parse', '--verify', 'origin/HEAD^{commit}')).trim()
+        const branch = this.base.branchOf(item)
+        const head = await this.base.branchHead(item.repo, branch)
         if (head !== item.base_commit) {
           this.items.setBase(item.id, head)
-          const moved = `base moved to the current default branch: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
+          const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
           this.items.event(item.id, 'factory', 'state', moved)
           current = this.base.mustGet(item.id)
         }

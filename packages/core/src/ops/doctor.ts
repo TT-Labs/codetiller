@@ -30,6 +30,11 @@ export interface RepoAccess {
    * takes no work from them)
    */
   dependabot?: true | string
+  /**
+   * the branch tiller.yaml `factory.repos.<repo>.base` names is on the forge; a string = why not
+   * (`missing` = no such branch); absent = not asked (no `base`)
+   */
+  base?: true | string
 }
 
 export interface DoctorInput {
@@ -61,7 +66,9 @@ export interface DoctorInput {
   repos: string[]
   /** of those, the ones with `security.sources: [dependabot]`: their alerts must be readable */
   dependabotRepos?: string[]
-  repoAccess?: (repo: string, opts: { dependabot: boolean }) => Promise<RepoAccess>
+  /** of those, the ones with tiller.yaml `factory.repos.<repo>.base`, and that branch */
+  bases?: Record<string, string>
+  repoAccess?: (repo: string, opts: { dependabot: boolean; base?: string }) => Promise<RepoAccess>
   /** tiller.yaml `factory.repos` entries for repositories the factory does not know yet */
   pendingRepoSettings?: string[]
   /** schema version of the database */
@@ -748,7 +755,9 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
         continue
       }
       const lacking = viaApp?.lacking ?? []
-      const access = await input.repoAccess(repo, { dependabot }).catch((e: unknown) => {
+      const base = input.bases?.[repo]
+      const asked = { dependabot, ...(base ? { base } : {}) }
+      const access = await input.repoAccess(repo, asked).catch((e: unknown) => {
         add({
           name,
           status: 'FAIL',
@@ -800,6 +809,22 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
                       : 'give the token Checks, Commit statuses and Actions: read',
                 },
       )
+      // asked only where tiller.yaml factory.repos.<repo> has a base: tasks start from that
+      // branch and their pull requests target it, so without it no task can be created
+      if (base)
+        add(
+          access.base === true
+            ? { name: `base ${repo}`, status: 'ok', detail: `branch ${base} exists` }
+            : {
+                name: `base ${repo}`,
+                status: 'FAIL',
+                detail:
+                  access.base === 'missing'
+                    ? `tiller.yaml factory.repos.${repo}.base is ${base}, and the repository has no branch ${base}: no task can start from it, no pull request can target it`
+                    : `tiller.yaml factory.repos.${repo}.base is ${base}, and the branch could not be read (${access.base ?? 'not checked'})`,
+                fix: `create the branch ${base} in ${repo}, or correct or remove factory.repos.${repo}.base in tiller.yaml`,
+              },
+        )
       // asked only where tiller.yaml factory.repos.<repo>.security.sources has dependabot
       if (dependabot)
         add(

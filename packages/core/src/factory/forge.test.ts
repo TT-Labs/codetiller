@@ -246,3 +246,44 @@ it('says whether the Dependabot alerts are readable, only when asked', async () 
     'the app has no Dependabot alerts: read',
   )
 })
+
+it('opens a draft PR against the base it is given, without asking for the default branch', async () => {
+  const calls: { url: string; init: RequestInit }[] = []
+  const fetcher = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init })
+    return new Response(JSON.stringify({ number: 8, html_url: 'https://github.com/o/r/pull/8' }))
+  }) as typeof fetch
+  const pr = await new GitHubForge('tok', fetcher).openDraft({
+    repo: 'o/r',
+    head: 'tiller/t-1',
+    base: 'next',
+    title: 'T',
+    body: 'B',
+  })
+  expect(pr).toEqual({ number: 8, url: 'https://github.com/o/r/pull/8' })
+  expect(calls.map((c) => c.url)).toEqual(['https://api.github.com/repos/o/r/pulls'])
+  expect(JSON.parse(calls[0]?.init.body as string)).toMatchObject({ base: 'next', draft: true })
+})
+
+it('says whether the base branch is on the forge, only when asked', async () => {
+  const paths: string[] = []
+  const gh = (async (url: string | URL | Request) => {
+    const path = decodeURIComponent(new URL(String(url)).pathname)
+    paths.push(path)
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+    if (path === '/repos/o/r') return json({ default_branch: 'main', permissions: { push: true } })
+    if (path === '/repos/o/r/commits/main') return json({ sha: 'abc' })
+    if (path.endsWith('/check-runs')) return json({ check_runs: [] })
+    if (path.endsWith('/status')) return json({ statuses: [] })
+    if (path === '/repos/o/r/branches/next') return json({ name: 'next' })
+    if (path === '/repos/o/r/branches/release/1.x') return json({ name: 'release/1.x' })
+    if (path.startsWith('/repos/o/r/branches/')) return json({ message: 'Branch not found' }, 404)
+    return json({ message: 'unexpected' }, 500)
+  }) as typeof fetch
+  const forge = new GitHubForge('t', gh)
+  expect(await forge.access('o/r')).toEqual({ push: true, ci: true })
+  expect(paths.some((p) => p.includes('/branches/'))).toBe(false)
+  expect(await forge.access('o/r', { base: 'next' })).toEqual({ push: true, ci: true, base: true })
+  expect((await forge.access('o/r', { base: 'release/1.x' })).base).toBe(true)
+  expect((await forge.access('o/r', { base: 'nope' })).base).toBe('missing')
+})

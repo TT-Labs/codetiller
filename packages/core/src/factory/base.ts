@@ -39,6 +39,14 @@ export class DailyBudgetSpentError extends UserError {
   override name = 'DailyBudgetSpentError'
 }
 
+/** The remote-tracking ref of `branch` in a repo cache; undefined = the default branch. */
+export const originRef = (branch: string | undefined) =>
+  branch ? `origin/${branch}` : 'origin/HEAD'
+
+/** `branch` in words, for the timeline, the agent and the pull request. */
+export const branchWords = (branch: string | undefined) =>
+  branch ? `the base branch ${branch}` : 'the default branch'
+
 /** A repository the factory knows, and what the operator switched on for it. */
 export interface KnownRepo {
   repo: string
@@ -87,6 +95,30 @@ export class FactoryBase {
   /** tiller.yaml `factory.repos.<repo>.security`; all off without an entry */
   security(repo: string): SecuritySettings {
     return this.deps.repos?.[repo]?.security ?? SECURITY_OFF
+  }
+
+  /**
+   * tiller.yaml `factory.repos.<repo>.base`: the branch the repository's new tasks start from and
+   * their pull requests target; undefined = the repository's default branch.
+   */
+  baseBranch(repo: string): string | undefined {
+    return this.deps.repos?.[repo]?.base
+  }
+
+  /**
+   * The branch a task is measured against and brings in on an update: the one its pull request
+   * targets, as recorded when it was opened (a later change of `base` does not move it); before
+   * there is a pull request, the repository's `base`. undefined = the default branch.
+   */
+  branchOf(item: Pick<WorkItem, 'id' | 'repo'>): string | undefined {
+    const target = this.items.pulls.target(item.id)
+    return target === undefined ? this.baseBranch(item.repo) : (target ?? undefined)
+  }
+
+  /** The commit `branch` (undefined = the default branch) is at in the repo cache, as last fetched. */
+  async branchHead(repo: string, branch: string | undefined): Promise<string> {
+    const cache = this.deps.workspaces.repoCache(repo)
+    return (await git(cache, 'rev-parse', '--verify', `${originRef(branch)}^{commit}`)).trim()
   }
 
   log(m: string) {

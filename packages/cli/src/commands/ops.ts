@@ -268,6 +268,12 @@ export function register(program: Command) {
         dependabotRepos: repos.filter((r) =>
           config.repos[r]?.security.sources.includes('dependabot'),
         ),
+        bases: Object.fromEntries(
+          repos.flatMap((r) => {
+            const base = config.repos[r]?.base
+            return base ? [[r, base]] : []
+          }),
+        ),
         repoAccess: forge ? (repo, opts) => forge.access(repo, opts) : undefined,
         schema: store.migrated.to,
         freeBytes: freeBytesOf(resolve('.')),

@@ -56,9 +56,11 @@ factory:
       label: tiller          # issues with this label are imported
       preflight: { max_files: 20 }
 
-  # what the factory may do on a repository of its own accord; all off without an entry
+  # per repository: the branch its tasks start from and its pull requests target, and what
+  # the factory may do on it of its own accord; the default branch and all off without an entry
   repos:
     acme/shop:
+      base: next          # default: the repository's default branch
       security: { sources: [], queue: manual, merge: manual, merge_only: [] }
 
 # USD per 1M tokens, per model id
@@ -215,6 +217,30 @@ Repositories whose sandbox profile is kept in the factory's working directory (`
 ### factory.repos
 
 Settings the factory's operator grants per repository, keyed by `owner/name`. They apply to a repository the factory knows: one onboarded with `tiller repo add` or listed under `factory.projects`. An entry for any other repository is not an error: its settings apply once the repository is onboarded or listed, so an entry can be written before `tiller repo add`. Until then `tiller repo list` and `tiller doctor` show it as a warning that names the repository, which also catches a typo in the name.
+
+#### base
+
+The branch the repository's tasks start from and their pull requests target. Default: the repository's default branch. Set it when your team collects the factory's work on an integration branch, for example `next`, and a human merges that into the default branch after review.
+
+```yaml
+factory:
+  repos:
+    acme/shop:
+      base: next
+```
+
+With `base` set, for that repository:
+
+- **New tasks start from it**, created by hand and imported alike. `tiller task create --ref` still wins for where a task starts.
+- **The draft pull request targets it.**
+- **The sync, `tiller task update` and `/tiller update` compare with it and merge it**, not the default branch. See [When the base branch moves](pull-requests.md#when-the-base-branch-moves).
+- **A pull request merged into it completes the task**, as a merge into the default branch does without `base`.
+
+A task records the branch its pull request targets when the pull request is opened. Changing `base` later applies to new pull requests only: an open one keeps the branch it targets, and the factory keeps comparing it with that branch. A pull request opened before `base` was set keeps targeting the default branch.
+
+Onboarding and its baseline check (`tiller repo add`) stay at the default branch.
+
+`base` is checked when `tiller.yaml` is read: a value that is not a valid branch name (`a..b`, `next/`, `-x`, `HEAD`, a space) is an error that names the repository. `tiller doctor` checks that the branch exists on GitHub and fails with `FAIL base <owner/name>` when it does not. Without the branch, a new task of the repository cannot be created.
 
 #### security
 

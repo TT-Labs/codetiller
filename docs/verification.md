@@ -24,7 +24,7 @@ The **baseline** is the same suite run at the commit the task started from. It i
 - **Only tests that passed at the baseline count.** A test that already failed before the change is listed as known and not held against it.
 - **A test that passed at the baseline must still run and pass.** This is the rule the next section is about.
 
-When a task is [updated](pull-requests.md#when-the-default-branch-moves) to a newer default branch, the baseline is taken again at the new base.
+When a task is [updated](pull-requests.md#when-the-base-branch-moves) to a newer base branch, the baseline is taken again at the new base.
 
 ## Where each test comes from
 
