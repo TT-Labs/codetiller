@@ -279,7 +279,7 @@ async function rerunUnstable(
   deps: VerifyDeps,
   commit: string,
   flaky: TestRecord[],
-  baselineDisagrees: boolean,
+  baseline: Baseline,
 ): Promise<{ passed: Map<string, boolean>; log: string }> {
   const passed = new Map<string, boolean>()
   let log = ''
@@ -314,16 +314,22 @@ async function rerunUnstable(
       })
       if (!run) continue
       log += `=== suite ${name}\n${run.exec.stdout}\n${run.exec.stderr}\n`
-      // a report that says more than the runner did is not one to go by (as in the main run)
-      if (
-        !run.cases ||
-        (run.exec.exitCode !== 0 && run.cases.every((c) => c.passed) && !baselineDisagrees)
-      )
-        continue
+      if (!run.cases) continue
+      // The change's tests run here and can write the report. It is checked against the
+      // runner's exit code both ways (as the main run and the run against the base code are):
+      // failed with no failure reported, passed with one. A pass of a test is taken only when
+      // nothing else could have made the runner fail: exit 0, or every failing case of the run
+      // already failed at the base commit. A failure is always taken.
+      const failing = run.cases.filter((c) => !c.passed)
+      const exit = run.exec.exitCode
+      if (exit === 0 ? failing.length > 0 : !failing.length && !baseline.disagrees) continue
+      const known = new Set(baseline.failing)
+      const mineFailing = new Set(mine.map((t) => t.id))
+      const passes = exit === 0 || failing.every((c) => known.has(c.id) || mineFailing.has(c.id))
       const at = new Map(run.cases.map((c) => [c.id, c.passed]))
       for (const t of mine) {
         const p = at.get(t.id)
-        if (p !== undefined) passed.set(unstableKey(t.suite, t.id), p)
+        if (p === false || (p === true && passes)) passed.set(unstableKey(t.suite, t.id), p)
       }
     }
   } finally {
@@ -502,9 +508,10 @@ export async function verifyCommit(
   const flaky = v.status === 'fail' ? unstableFailures(v, known) : []
   if (unstable && flaky.length) {
     deps.log?.(`verify: ${flaky.length} failing known-unstable test(s) once more`)
-    const again = await rerunUnstable(deps, commit, flaky, !!baseline.disagrees).catch(
-      (e: Error) => ({ passed: new Map<string, boolean>(), log: `could not run: ${e.message}` }),
-    )
+    const again = await rerunUnstable(deps, commit, flaky, baseline).catch((e: Error) => ({
+      passed: new Map<string, boolean>(),
+      log: `could not run: ${e.message}`,
+    }))
     v = withUnstable(v, known, again.passed, unstable.mode)
     v.log = `${v.log}\n\n=== known-unstable failing tests once more\n${again.log}`
   }
@@ -526,24 +533,9 @@ export async function verifyCommit(
     }))
     // the same disagreement in the second run means the same: no report to go by
     const usable = again.disagree.length && !baseline.disagrees ? null : again.cases
-    let second = judge(usable, baseline, { accepted, suites: again.suites })
-    if (unstable && known.size) {
-      // a known-unstable test that failed here and passed in the main run failed 1 of 2
-      const once = new Set(
-        (v.unstable ?? []).filter((u) => u.failed < u.runs).map((u) => unstableKey(u.suite, u.id)),
-      )
-      const main = new Map(
-        v.tests.map((t) => {
-          const k = unstableKey(t.suite, t.id)
-          return [k, t.outcome === 'pass' || once.has(k)] as const
-        }),
-      )
-      second = withUnstable(second, known, main, unstable.mode)
-      const mine = new Set((v.unstable ?? []).map((u) => unstableKey(u.suite, u.id)))
-      const more = (second.unstable ?? []).filter((u) => !mine.has(unstableKey(u.suite, u.id)))
-      if (more.length) v = { ...v, unstable: [...(v.unstable ?? []), ...more] }
-    }
-    v = withBaseChecks(v, second)
+    // A known-unstable test that fails here is a failure, never excused: the change wrote the
+    // configuration of the other run, so it could steer which of the two a test passes in.
+    v = withBaseChecks(v, judge(usable, baseline, { accepted }))
     v.log = `${v.log}\n\n=== with the checks as at the base commit\n${again.log}`
   }
   const main = (Date.now() - started) / 1000

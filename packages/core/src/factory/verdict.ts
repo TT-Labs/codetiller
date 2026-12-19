@@ -368,11 +368,20 @@ export function withBaseChecks(v: Verification, base: Verification): Verificatio
 /** how a known-unstable test is keyed: by suite and id, as `repo_unstable_tests` keeps it */
 export const unstableKey = (suite: string, id: string) => `${suite}\0${id}`
 
-/** The new failures of `v` that are tests listed as unstable (`known`, by {@link unstableKey}). */
+/**
+ * The new failures of `v` that are tests listed as unstable (`known`, by {@link unstableKey}).
+ * Only the test that was recorded qualifies: an original one whose file the change left alone.
+ * An added test with a listed id, or a listed test in a file the change edited, is another test.
+ */
 export function unstableFailures(v: Verification, known: ReadonlySet<string>): TestRecord[] {
   const failed = new Set(v.failed)
   return v.tests.filter(
-    (t) => t.outcome === 'fail' && failed.has(t.id) && known.has(unstableKey(t.suite, t.id)),
+    (t) =>
+      t.outcome === 'fail' &&
+      t.origin === 'original' &&
+      !t.fileChanged &&
+      failed.has(t.id) &&
+      known.has(unstableKey(t.suite, t.id)),
   )
 }
 
@@ -405,13 +414,15 @@ export function withUnstable(
         counted: mode === 'block' || failed === runs,
       }
     })
-  const apart = new Set(entries.filter((u) => !u.counted).map((u) => u.id))
-  // an id that also failed in a suite where it is not listed as unstable stays a failure
-  const elsewhere = (id: string) =>
-    v.tests.some(
-      (t) => t.id === id && t.outcome === 'fail' && !known.has(unstableKey(t.suite, t.id)),
-    )
-  const failed = v.failed.filter((id) => !apart.has(id) || elsewhere(id))
+  // `failed` holds ids only: an id is excused only when every failing record of it is (the same
+  // id in another suite that counts, or that does not qualify, keeps it a failure)
+  const excused = new Set(entries.filter((u) => !u.counted).map((u) => unstableKey(u.suite, u.id)))
+  const apart = (id: string) => {
+    // a placeholder (a file or package failing as a whole) has no record: never excused
+    const records = v.tests.filter((t) => t.id === id && t.outcome === 'fail')
+    return records.length > 0 && records.every((t) => excused.has(unstableKey(t.suite, t.id)))
+  }
+  const failed = v.failed.filter((id) => !excused.size || !apart(id))
   const blocked =
     failed.length > 0 ||
     v.removed.length > 0 ||
@@ -500,11 +511,17 @@ export const bareVerdict = (status: Verdict['status'], source?: string): Verdict
     ...(source === undefined ? {} : { proof: proof({ status, tests: [] }, undefined, source) }),
   })
 
-/** ids of the added tests that pass against the base code */
+/**
+ * ids of the added tests that back no criterion: they pass against the base code, or their id is
+ * listed as unstable for the repository (named so)
+ */
 export const unproven = (v: Verification) =>
   v.tests
-    .filter((t) => t.origin === 'added' && t.failsWithoutChange === 'no')
-    .map((t) => `${t.suite === 'main' ? '' : `${t.suite}: `}${t.id}`)
+    .filter((t) => t.origin === 'added' && !backsCriterion(t))
+    .map(
+      (t) =>
+        `${t.suite === 'main' ? '' : `${t.suite}: `}${t.id}${t.unstable ? ' (known unstable)' : ''}`,
+    )
 
 /**
  * Does the change prove the fix of a security task (#84)? Only a verification that passed can

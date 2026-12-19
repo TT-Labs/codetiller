@@ -56,6 +56,8 @@ The time of this run is reported apart from the main verification, also when the
 Some tests pass in one run and fail in the next with nothing changed. [Onboarding](repositories.md#unstable-tests) finds them by running every suite twice and records them for the repository. A failure of one says little about a change, so verification treats such a test apart:
 
 - **A failing one runs once more.** When a test listed as unstable for the repository fails newly (it did not fail at the baseline), the factory runs it a second time on a fresh export of the same commit: only its file when its id names one, else its whole suite. The verdict then names it with what the two runs saw, `unstable, failed 1 of 2`, instead of a plain failure.
+- **Only the test that was recorded.** A test the change added under a listed id, or a listed test in a file the change edited, is not the test onboarding saw differ: its failure is a plain failure and it does not run again.
+- **The second run's report must agree with its exit code.** The change's test code runs there and can write the report. A pass in it is taken only when the runner exited 0, or when every failing case of that run already failed at the base commit (or is another unstable test that failed again). A report with a failing case while the runner exited 0, or none while it failed, gives no result at all. The test then has a single run, `failed 1 of 1`.
 - **A test that fails both runs is a failure**, whatever the setting below: `unstable, failed 2 of 2`. So is one the second run did not report (`failed 1 of 1`).
 - **One that failed once and passed once** fails verification by default and is named as unstable. With `verify.unstable: report` it does not block: the verdict lists it apart, and the change passes when nothing else failed.
 
@@ -83,11 +85,14 @@ Known unstable, not counted (they failed and passed again; verify.unstable: repo
 - src/cart.test.ts > applies the discount (unstable, failed 1 of 2)
 ```
 
-The stored verdict keeps them as `unstable`, next to `failing`. When the suite runs a [second time with the check files as at the base commit](#changed-files-that-decide-the-checks), a known-unstable test that fails there and passed in the main run counts as `failed 1 of 2` the same way.
+The stored verdict keeps them as `unstable`, next to `failing`. A known-unstable test that fails when the suite runs a [second time with the check files as at the base commit](#changed-files-that-decide-the-checks) is a failure there, never excused: the change wrote the configuration of the other run, so it could choose which of the two the test passes in.
+
+> [!WARNING]
+> The second run runs the test's file alone. A failure the change causes through the order of tests or state they share (a test of another file that leaves a global, a port or a temp file behind) can pass when the file runs alone, and with `report` it is then listed apart instead of failing. That is one more reason `block` is the default: `report` trades that risk for not being held up by a known flaky test.
 
 The agent is told too. The instructions of a task's first run end with a section **Known unstable tests** that names the repository's unstable tests (the first 50), so the agent does not chase a failure of one.
 
-A known-unstable test is no evidence, whatever it did: it cannot back a criterion of the task, and it is not [proof](#the-proof-of-a-security-fix) of a security fix, also when it failed without the change and passed with it.
+A known-unstable test is no evidence, whatever it did: it cannot back a criterion of the task, and it is not [proof](#the-proof-of-a-security-fix) of a security fix, also when it failed without the change and passed with it. An added test whose id is listed as unstable is named under "Added tests that also pass without this change (no evidence for it)" with `(known unstable)` after it.
 
 ## Removed tests fail verification
 

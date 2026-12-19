@@ -4,6 +4,7 @@ import {
   backsCriterion,
   judge,
   proof,
+  unproven,
   unstableKey,
   type Verification,
   verdictOf,
@@ -134,4 +135,76 @@ it('the run is told the repository’s unstable tests', () => {
     Array.from({ length: 60 }, (_, i) => ({ suite: 'main', test_id: `t${i}` })),
   )
   expect(many).toContain('- … 10 more')
+})
+
+it('only the recorded test qualifies: not an added test with a listed id, not one in a file the change edited', () => {
+  const again = new Map([[unstableKey('main', 'a > flaky'), true]])
+  // added by the change (not in the baseline), with an id that happens to be listed
+  const added = withUnstable(
+    judge([c('a > flaky', false)], { failing: [], passing: [] }),
+    known,
+    again,
+    'report',
+  )
+  expect(added).toMatchObject({ status: 'fail', failed: ['a > flaky'] })
+  expect(added.unstable).toBeUndefined()
+  // an original test whose file the change edited
+  const edited = withUnstable(
+    judge([c('a > flaky', false)], { failing: [], passing: ['a > flaky'] }, { changed: ['a'] }),
+    known,
+    again,
+    'report',
+  )
+  expect(edited.tests[0]).toMatchObject({ origin: 'original', fileChanged: true })
+  expect(edited).toMatchObject({ status: 'fail', failed: ['a > flaky'] })
+  expect(edited.unstable).toBeUndefined()
+})
+
+it('an id that counts in one suite is never excused for another', () => {
+  const both = new Set([unstableKey('main', 'a > flaky'), unstableKey('web', 'a > flaky')])
+  const cases = [c('a > flaky', false)]
+  const v = withUnstable(
+    judge(
+      cases,
+      { failing: [], passing: ['a > flaky'] },
+      {
+        suites: [
+          { name: 'main', cases },
+          { name: 'web', cases },
+        ],
+      },
+    ),
+    both,
+    // passed again in main, failed again in web
+    new Map([
+      [unstableKey('main', 'a > flaky'), true],
+      [unstableKey('web', 'a > flaky'), false],
+    ]),
+    'report',
+  )
+  expect(v).toMatchObject({ status: 'fail', failed: ['a > flaky'] })
+  expect(v.unstable).toEqual([
+    { suite: 'main', id: 'a > flaky', failed: 1, runs: 2, counted: false },
+    { suite: 'web', id: 'a > flaky', failed: 2, runs: 2, counted: true },
+  ])
+  // a file failing as a whole has no record of its own: never excused
+  const placeholder = withUnstable(
+    judge([c('a > flaky', false), c('a > (file)', false)], {
+      failing: [],
+      passing: ['a > flaky'],
+    }),
+    known,
+    new Map([[unstableKey('main', 'a > flaky'), true]]),
+    'report',
+  )
+  expect(placeholder).toMatchObject({ status: 'fail', failed: ['a > (file)'] })
+})
+
+it('an added test listed as unstable is named as backing no criterion', () => {
+  const v = judge([c('a > new', true)], { failing: [], passing: [] })
+  expect(unproven(v)).toEqual([])
+  const t = v.tests[0]
+  if (t) t.unstable = true
+  expect(unproven(v)).toEqual(['a > new (known unstable)'])
+  expect(verdictOf(v).unproven).toEqual(['a > new (known unstable)'])
 })
