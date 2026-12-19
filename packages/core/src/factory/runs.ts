@@ -12,7 +12,13 @@ import { missingCommands } from '../transcript/missing.js'
 import { runIdFor } from '../util/ids.js'
 import { diffStats, git } from '../workspace/git.js'
 import { NOT_AUTO_QUEUED, securitySetting } from './auto-queue.js'
-import { type FactoryBase, NO_PREFLIGHT, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
+import {
+  DailyBudgetSpentError,
+  type FactoryBase,
+  NO_PREFLIGHT,
+  PREFLIGHT_RUN,
+  readOnlyLimitsFrom,
+} from './base.js'
 import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
@@ -20,7 +26,13 @@ import { forgeSafe } from './forge-text.js'
 import { notImportedText, scanImports } from './import-scan.js'
 import type { Preflight, WorkItems } from './items.js'
 import { checks, issueText } from './messages.js'
-import { type AgentSignal, parseSignal, type WorkItem, type WorkRun } from './model.js'
+import {
+  type AgentSignal,
+  parseSignal,
+  type WorkItem,
+  type WorkRun,
+  type WorkState,
+} from './model.js'
 import type { RunLimitSources } from './model-limits.js'
 import { commitMessage } from './naming.js'
 import {
@@ -63,8 +75,12 @@ export class Runs {
   async execute(id: string) {
     const limits = this.deps.preflight
     const fail = (e: unknown) => {
+      // the day's limit was spent by a run of the same repository that finished after this one
+      // left the queue: not a failure, the run does not start (as if checked at the queue)
+      if (e instanceof DailyBudgetSpentError) return this.notStarted(id, ['PREFLIGHT', 'RUNNING'])
       this.items.transition(id, ['PREFLIGHT', 'RUNNING'], 'FAILED')
       this.items.event(id, 'factory', 'state', `run error: ${(e as Error).message.slice(0, 500)}`)
+      return false
     }
     // who started this run decides its cap, once, as it leaves the queue
     const dailyCap = this.base.securityDay.startedByFactory(this.base.mustGet(id))
@@ -76,7 +92,7 @@ export class Runs {
         go = await this.preflight(this.base.mustGet(id), limits, dailyCap)
       } catch (e) {
         // not the assessment's answer but its plumbing (image, workspace): the run would hit it too
-        fail(e)
+        if (fail(e)) return
         throw e
       }
       if (go && dailyCap && this.dailyBudgetSpent(id, 'PREFLIGHT')) return
@@ -87,7 +103,7 @@ export class Runs {
     try {
       await this.runAgent(this.base.mustGet(id), dailyCap)
     } catch (e) {
-      fail(e)
+      if (fail(e)) return
       throw e
     }
   }
@@ -102,15 +118,21 @@ export class Runs {
     const item = this.base.mustGet(id)
     const left = this.base.securityDay.left(item.repo, this.base.security(item.repo))
     if (left === undefined || left > 0) return false
+    return this.notStarted(id, [from])
+  }
+
+  /** The daily cost limit is spent: the run does not start (see `dailyBudgetSpent`). True. */
+  private notStarted(id: string, from: readonly WorkState[]): true {
+    const item = this.base.mustGet(id)
     const setting = securitySetting(item.repo, 'max_cost_usd_per_day')
-    if (this.items.transitionUnrun(id, [from], 'IMPORTED'))
+    if (this.items.transitionUnrun(id, from, 'IMPORTED'))
       this.items.event(
         id,
         'factory',
         'state',
         `${NOT_AUTO_QUEUED}: ${setting} is spent for today (UTC); not started, stays IMPORTED`,
       )
-    else if (this.items.transition(id, [from], 'WAITING_FOR_HUMAN'))
+    else if (this.items.transition(id, from, 'WAITING_FOR_HUMAN'))
       this.items.event(
         id,
         'factory',

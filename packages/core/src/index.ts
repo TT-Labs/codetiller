@@ -119,6 +119,7 @@ export {
   identityOf,
   type ProxyAuth,
   proxyAuthSetting,
+  proxyHeaderAudit,
   trustedPeer,
 } from './ops/proxy-auth.js'
 export { RepoProfileSchema } from './profile/profile.js'

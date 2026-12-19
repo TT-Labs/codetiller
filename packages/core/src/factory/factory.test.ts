@@ -628,6 +628,33 @@ it("security.max_cost_usd_per_day caps an automatic run's budget at what is left
   expect((await base.configFor(item('T-2'), undefined, capped)).limits.budget_usd).toBe(1)
 })
 
+it('a run of the same repository that spends the rest of the day while a run starts sends that one back to IMPORTED, not FAILED', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  t.deps.env = { ANTHROPIC_API_KEY: 'k' }
+  // $1.50 left as T-2 leaves the queue; T-1's run finishes, spending it, before T-2's config is read
+  const { base } = t.factory as unknown as { base: FactoryBase }
+  const forTask = base.profiles.forTask.bind(base.profiles)
+  base.profiles.forTask = async (item) => {
+    spend(t, 'T-1', 'run', 1.5)
+    return forTask(item)
+  }
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('IMPORTED')
+  expect(notes(t, 'T-2')).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is spent for today (UTC); not started, stays IMPORTED',
+  ])
+  expect(t.items.events('T-2').map((e) => e.text)).not.toContainEqual(
+    expect.stringMatching(/run error/),
+  )
+  // the next day it is queued again
+  t.clock.at = '2026-12-20T00:00:00.000Z'
+  expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
+})
+
 it('who started the chain decides the daily cap: rounds after an automatic queueing are capped, after a human not', async () => {
   const t = alertIntake([alertOf(1, 'lodash')], undefined, {
     queue: 'auto',
