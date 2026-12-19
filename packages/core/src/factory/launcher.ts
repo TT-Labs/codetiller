@@ -188,3 +188,17 @@ function costOf(agent: AgentResult, usage: GatewayUsage | undefined) {
       : {}),
   }
 }
+
+/**
+ * What several agent runs that make one reading spent together (an unreadable report read once
+ * more): a cost no run knew stays unknown only when none of them knew it.
+ */
+export function spentOver(agents: AgentResult[]) {
+  const costs = agents.map((a) => a.cost_usd).filter((c): c is number => c !== null)
+  const turns = agents.map((a) => a.turns).filter((t): t is number => t !== undefined)
+  return {
+    cost_usd: costs.length ? costs.reduce((a, b) => a + b, 0) : null,
+    turns: turns.length ? turns.reduce((a, b) => a + b, 0) : null,
+    duration_s: agents.reduce((a, b) => a + b.duration_s, 0),
+  }
+}

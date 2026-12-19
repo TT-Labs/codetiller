@@ -1141,9 +1141,12 @@ function fixtureRoot() {
   return root
 }
 
-/** A factory whose "agent" answers the preflight with `answer` (a Claude Code result event). */
+/**
+ * A factory whose "agent" answers the preflight with `answer` (a Claude Code result event); a list
+ * = one answer per agent container in turn, the last one for all after it.
+ */
 async function preflightFactory(
-  answer: string,
+  answer: string | string[],
   limits: Partial<PreflightLimits> = {},
   /**
    * agent containers fail: a text = exit 1 with it on stderr, as on a full disk; else what the
@@ -1169,10 +1172,11 @@ async function preflightFactory(
           duration_s: 2,
           ...(typeof fail === 'string' ? { stderr: fail } : fail),
         }
+      const answers = typeof answer === 'string' ? [answer] : answer
       const result = {
         type: 'result',
         subtype: 'success',
-        result: answer,
+        result: promptFile ? answers[Math.min(prompts.length - 1, answers.length - 1)] : answer,
         total_cost_usd: 0.04,
         num_turns: 5,
       }
@@ -1309,16 +1313,27 @@ it('an interrupted preflight is recovered like an interrupted run', async () => 
   expect(items.get(item.id)?.state).toBe('FAILED')
 })
 
-it('a preflight that cannot answer keeps the gate closed; enqueueing again runs without it', async () => {
+it('a preflight that cannot answer twice keeps the gate closed; enqueueing again runs without it', async () => {
   const { items, factory, item, requests } = await preflightFactory('The task looks big to me.')
   items.transition(item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
-  expect(requests).toHaveLength(1)
+  // read once more, then given up: both assessments are paid for
+  expect(requests).toHaveLength(2)
   expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
-  expect(items.preflight(item.id)).toMatchObject({ verdict: 'error', report: null, cost_usd: 0.04 })
-  expect(items.events(item.id).at(-1)?.text).toBe(
+  expect(items.preflight(item.id)).toMatchObject({
+    verdict: 'error',
+    report: null,
+    cost_usd: 0.08,
+    turns: 10,
+  })
+  const said = items.events(item.id).filter((e) => e.kind === 'preflight')
+  expect(said.map((e) => e.text)).toEqual([
+    'Preflight report could not be read: no JSON block in the preflight answer\n\nAssessing once more.',
     'Preflight failed: no JSON block in the preflight answer\n\nNext: enqueue again to run without it, or cancel.',
-  )
+  ])
+  // each attempt is a run of its own; the stored one is the last
+  expect(said[0]?.run_id).not.toBe(said[1]?.run_id)
+  expect(items.preflight(item.id)?.run_id).toBe(said[1]?.run_id)
   expect((await factory.enqueue(item.id)).state).toBe('QUEUED')
   expect(
     (factory as unknown as { base: { wantsPreflight(id: string): boolean } }).base.wantsPreflight(
@@ -1333,6 +1348,36 @@ const ENOSPC = [
   "Error: ENOSPC: no space left on device, mkdtemp '/tmp/claude-XXXXXX'",
   '',
 ].join('\n')
+
+it('a preflight report cut off once is read again: the second answer decides', async () => {
+  const pass = { summary: 'Sort the list.', files: ['a.ts'], concepts: ['sorting'] }
+  const cut = `Assessment done.\n\n\`\`\`json\n{"summary": "Sort the l\n\`\`\``
+  const { items, factory, item, requests, prompts } = await preflightFactory([
+    cut,
+    answerWith(pass),
+  ])
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  // the gate opens; the write run that follows cannot start in this fixture (no lockfile)
+  await factory.execute(item.id).catch(() => {})
+  // two assessments with the same prompt
+  expect(requests).toHaveLength(2)
+  expect(prompts[1]).toBe(prompts[0])
+  expect(items.preflight(item.id)).toMatchObject({ verdict: 'pass', report: pass, cost_usd: 0.08 })
+  const said = items.events(item.id).filter((e) => e.kind === 'preflight')
+  expect(said).toHaveLength(2)
+  expect(said[0]?.text).toMatch(
+    /^Preflight report could not be read: .*JSON.*\n\nAssessing once more\.$/,
+  )
+  expect(said[1]?.text).not.toContain('Preflight failed')
+})
+
+it('a preflight agent that failed is not run again', async () => {
+  const { items, factory, item, requests } = await preflightFactory('unused', {}, ENOSPC)
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  expect(requests).toHaveLength(1)
+  expect(items.preflight(item.id)?.verdict).toBe('error')
+})
 
 /** A write run (no preflight) whose agent container ends with `fail`: the timeline's last state line. */
 async function failedWriteRun(fail: string | Partial<ExecResult>) {
@@ -1689,7 +1734,7 @@ it('preflight limits come from the repository, then the project, then the defaul
 })
 
 /** A task that has run once: branch with one commit by "the agent", an open PR, state PR_OPEN. */
-async function taskWithPr(answer = 'unused') {
+async function taskWithPr(answer: string | string[] = 'unused') {
   const fx = await preflightFactory(answer)
   const { root, items, factory, item } = fx
   const remote = join(root, 'remote')
@@ -2066,11 +2111,57 @@ it("the second reader can read with a model of its own, and that model's limits"
   expect((requests.at(-1) as ExecRequest).cmd.join(' ')).toContain('reader-model')
 })
 
-it('a second reader that cannot be understood says so and decides nothing', async () => {
-  const { factory, item, repo } = await taskWithPr('I think it is fine.')
+it('a second reader that cannot be understood twice says so and decides nothing', async () => {
+  const { factory, item, repo, requests } = await taskWithPr('I think it is fine.')
+  const before = requests.length
   const r = await factory.readChange(item, item.base_commit, await repo.head())
-  expect(r.stored).toMatchObject({ verdict: 'error', report: null })
+  expect(requests.length).toBe(before + 2)
+  expect(r.stored).toMatchObject({ verdict: 'error', report: null, cost_usd: 0.08 })
   expect(r.text).toBe("second reader failed: no JSON block in the second reader's answer")
+  expect(r.retried?.text).toBe(
+    "second reader's report could not be read: no JSON block in the second reader's answer; reading once more",
+  )
+  // the first reading's run, not the one stored
+  expect(r.retried?.run_id).toMatch(/-review-/)
+  expect(r.retried?.run_id).not.toBe(r.stored.run_id)
+})
+
+it("a second reader's report cut off once is read again; the timeline says so", async () => {
+  const report = { summary: 'Fine.', findings: [] }
+  const cut = '```json\n{"summary": "Fi\n```'
+  const { items, factory, item, repo, requests } = await taskWithPr([cut, answerWith(report)])
+  const before = requests.length
+  // after verification: the retry goes on the timeline before the reading
+  const reader = factory as unknown as {
+    delivery: {
+      secondRead(
+        i: typeof item,
+        head: string,
+        log: (m: string) => void,
+        s: { enabled: boolean },
+      ): Promise<{ verdict: string; report: unknown }>
+    }
+  }
+  const r = await reader.delivery.secondRead(item, await repo.head(), () => {}, { enabled: true })
+  expect(requests.length).toBe(before + 2)
+  expect(r).toMatchObject({ verdict: 'ok', report })
+  expect(items.pulls.review(item.id)).toMatchObject({ cost_usd: 0.08, turns: 10 })
+  const said = items.events(item.id).filter((e) => e.kind === 'review')
+  expect(said.map((e) => e.text?.split('\n')[0])).toEqual([
+    expect.stringMatching(
+      /^second reader's report could not be read: .*JSON.*; reading once more$/,
+    ),
+    'second reader: no concerns',
+  ])
+  // the retry points at the first reading's run: its directory (prompt, diff, manifest, transcript)
+  const [first, second] = said
+  expect(first?.run_id).toBeTruthy()
+  expect(first?.run_id).not.toBe(second?.run_id)
+  expect(second?.run_id).toBe(items.pulls.review(item.id)?.run_id)
+  const firstDir = join(items.store.artifactsDir, first?.run_id as string)
+  expect(readFileSync(join(firstDir, 'diff.patch'), 'utf8')).toContain('+task version')
+  expect(existsSync(join(firstDir, 'transcript.jsonl'))).toBe(true)
+  expect((await readManifest(firstDir)).run.kind).toBe('review')
 })
 
 /** commit files to the fixture's remote; returns the new head */
@@ -3597,9 +3688,13 @@ it('the second reader of a factory-queued run reads with its own budget after th
   // the day is spent; the reader is not refused, skipped or cut: its read-only limits bound it
   expect(review.limits).toEqual({ max_turns: 30, timeout_s: 600, budget_usd: 1 })
   expect(review.limits_from?.budget_usd).toBe('config')
+  // one reading (its unreadable report read once more), neither skipped nor cut
   const said = items.events(item.id).filter((e) => e.kind === 'review')
-  expect(said).toHaveLength(1)
-  expect(said[0]?.text).not.toMatch(/skipped|spent for today/)
+  expect(said.map((e) => e.text?.split(':')[0])).toEqual([
+    "second reader's report could not be read",
+    'second reader failed',
+  ])
+  for (const e of said) expect(e.text).not.toMatch(/skipped|spent for today/)
 })
 
 it('a run a human starts on a task the factory once queued gets its whole budget', async () => {

@@ -330,10 +330,11 @@ async function taskReview(
       messages: !opts.taskOnly,
     })
     const cost = r.stored.cost_usd === null ? '?' : `$${r.stored.cost_usd.toFixed(3)}`
-    if (opts.json) console.log(JSON.stringify({ ...r.stored, text: r.text }, null, 2))
+    if (opts.json)
+      console.log(JSON.stringify({ ...r.stored, text: r.text, retried: r.retried }, null, 2))
     else
       console.log(
-        `${r.text}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
+        `${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
       )
   })
 }
