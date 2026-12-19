@@ -1153,6 +1153,8 @@ async function preflightFactory(
    * container ends with (a result event at a limit, a timeout)
    */
   fail?: string | Partial<ExecResult>,
+  /** called while each agent container runs, as a human acting meanwhile */
+  meanwhile?: () => void,
 ) {
   const root = fixtureRoot()
   const requests: ExecRequest[] = []
@@ -1163,6 +1165,7 @@ async function preflightFactory(
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
       // only agent containers carry a prompt; installs and test runs do not
       if (promptFile) prompts.push(readFileSync(promptFile, 'utf8'))
+      if (promptFile) meanwhile?.()
       if (promptFile && fail !== undefined)
         return {
           exitCode: 1,
@@ -1377,6 +1380,43 @@ it('a preflight agent that failed is not run again', async () => {
   await factory.execute(item.id)
   expect(requests).toHaveLength(1)
   expect(items.preflight(item.id)?.verdict).toBe('error')
+})
+
+it('a task can be cancelled during its preflight: the result is dropped, an event says it ended', async () => {
+  let cancel = () => {}
+  const { items, factory, item, requests } = await preflightFactory(
+    answerWith(BIG),
+    {},
+    undefined,
+    () => cancel(),
+  )
+  cancel = () => {
+    expect(items.get(item.id)?.state).toBe('PREFLIGHT')
+    // `complete` is not for a task whose preflight runs
+    expect(() => factory.complete(item.id)).toThrow("can't move PREFLIGHT task to COMPLETED")
+    factory.cancel(item.id, 'jan')
+  }
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+
+  expect(requests).toHaveLength(1)
+  expect(items.get(item.id)?.state).toBe('CANCELLED')
+  // no assessment recorded: the next enqueue (were it allowed) would assess again
+  expect(items.preflight(item.id)).toBeUndefined()
+  const said = items.events(item.id).map((e) => [e.actor, e.kind, e.text])
+  expect(said.slice(-2)).toEqual([
+    ['human', 'state', 'CANCELLED'],
+    ['factory', 'preflight', 'preflight ended after cancel'],
+  ])
+})
+
+it('a RUNNING task cannot be cancelled; the error says what to do', async () => {
+  const { items, factory, item } = await preflightFactory('unused')
+  items.transition(item.id, ['IMPORTED'], 'RUNNING')
+  expect(() => factory.cancel(item.id)).toThrow(
+    "can't move a RUNNING task to CANCELLED: wait for its run to end, then retry",
+  )
+  expect(items.get(item.id)?.state).toBe('RUNNING')
 })
 
 /** A write run (no preflight) whose agent container ends with `fail`: the timeline's last state line. */
