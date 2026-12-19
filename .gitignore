@@ -9,4 +9,6 @@ tiller.db*
 .claude/worktrees/
 CLAUDE.local.md
 tiller.yaml
+# the Kubernetes Deployment of the factory, not a working dir's config
+!deploy/kubernetes/tiller.yaml
 coverage/

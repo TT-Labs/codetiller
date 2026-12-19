@@ -1,4 +1,5 @@
-import { createSign } from 'node:crypto'
+import { createPrivateKey, createSign } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import type { GitIdentity } from './repo.js'
 
 /**
@@ -30,6 +31,92 @@ export interface GitHubAppOptions {
   base?: string
   /** clock, for tests */
   now?: () => number
+}
+
+/**
+ * Something about the GitHub App the operator has to set right; `fix` says what. Thrown by
+ * `readAppKey` and the factory's reading of its environment, shown by `tiller doctor`.
+ */
+export class GitHubAppSetupError extends Error {
+  constructor(
+    message: string,
+    readonly fix: string,
+  ) {
+    super(message)
+  }
+}
+
+/** A call the app made with its JWT that GitHub refused; `status` = GitHub's answer. */
+export class GitHubAppError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+  }
+}
+
+const KEY_SOURCE =
+  "the app's settings on GitHub (Developer settings → GitHub Apps → the app → General → Private keys → Generate a private key)"
+
+/**
+ * The app's private key from `file` (PEM), checked to be a private key, so a wrong file is named
+ * when the factory starts and not at its first call to GitHub.
+ */
+export function readAppKey(file: string, uid = process.getuid?.()): string {
+  let pem: string
+  try {
+    pem = readFileSync(file, 'utf8')
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ENOENT')
+      throw new GitHubAppSetupError(
+        `the app's private key ${file} (TILLER_GITHUB_APP_KEY_FILE) does not exist`,
+        `put the .pem file from ${KEY_SOURCE} at ${file}, or point TILLER_GITHUB_APP_KEY_FILE at it (a relative path is in the working directory)`,
+      )
+    if (code === 'EACCES')
+      throw new GitHubAppSetupError(
+        `the app's private key ${file} is not readable by uid ${uid ?? '?'}, the user tiller runs as`,
+        `chown ${uid ?? 1000} ${file} && chmod 600 ${file}`,
+      )
+    if (code === 'EISDIR')
+      throw new GitHubAppSetupError(
+        `TILLER_GITHUB_APP_KEY_FILE names a directory: ${file}`,
+        "point TILLER_GITHUB_APP_KEY_FILE at the app's .pem file",
+      )
+    throw new GitHubAppSetupError(
+      `the app's private key ${file} cannot be read: ${(e as Error).message}`,
+      `make ${file} a readable file for uid ${uid ?? '?'}`,
+    )
+  }
+  try {
+    const key = createPrivateKey(pem)
+    if (key.asymmetricKeyType !== 'rsa') throw new Error(`a ${key.asymmetricKeyType} key`)
+  } catch (e) {
+    throw new GitHubAppSetupError(
+      `${file} is not the app's private key: ${pem.includes('PUBLIC KEY') ? 'a public key' : /^a \w+ key$/.test((e as Error).message) ? `${(e as Error).message}, not RSA` : 'no PEM private key in it'}`,
+      `put the .pem file from ${KEY_SOURCE} there, unchanged`,
+    )
+  }
+  return pem
+}
+
+/** The app as GitHub describes it to itself. */
+export interface AppAbout {
+  /** its name in URLs (github.com/apps/<slug>) */
+  slug: string
+  /** the account that owns it, and whether that is an organization */
+  owner?: string
+  organization?: boolean
+}
+
+/** What `tiller doctor` asks about an app's installation on one repository. */
+export interface AppInstallation {
+  id: number
+  /** what the installation has accepted (`contents: write`, …) */
+  permissions: Record<string, string>
+  /** an owner can suspend an installation: GitHub then mints it no tokens */
+  suspended: boolean
 }
 
 interface Minted {
@@ -87,8 +174,44 @@ export class GitHubAppAuth implements GitHubAuth {
     })
     const text = await res.text().catch(() => '')
     if (!res.ok && res.status !== 404)
-      throw new Error(`GitHub App ${method} ${path}: ${res.status} ${text.slice(0, 300)}`)
+      throw new GitHubAppError(
+        `GitHub App ${method} ${path}: ${res.status} ${text.slice(0, 300)}`,
+        res.status,
+      )
     return { status: res.status, body: (text ? JSON.parse(text) : {}) as T }
+  }
+
+  /**
+   * The app as GitHub knows it, asked with its JWT, uncached: for `tiller doctor`, it proves the
+   * key and the App ID belong together and that GitHub answers.
+   */
+  async about(): Promise<AppAbout> {
+    const r = await this.call<{ slug: string; owner?: { login?: string; type?: string } }>(
+      'GET',
+      '/app',
+    )
+    if (r.status === 404)
+      throw new GitHubAppError(`GitHub App GET /app: 404, no app with ID ${this.opts.appId}`, 404)
+    const login = r.body.owner?.login
+    return {
+      slug: r.body.slug,
+      ...(login ? { owner: login, organization: r.body.owner?.type === 'Organization' } : {}),
+    }
+  }
+
+  /** The installation that covers `repo`, uncached; null = the app is not installed there. */
+  async installationOf(repo: string): Promise<AppInstallation | null> {
+    const r = await this.call<{
+      id: number
+      permissions?: Record<string, string>
+      suspended_at?: string | null
+    }>('GET', `/repos/${repo}/installation`)
+    if (r.status === 404) return null
+    return {
+      id: r.body.id,
+      permissions: r.body.permissions ?? {},
+      suspended: Boolean(r.body.suspended_at),
+    }
   }
 
   /** The app's name in URLs (github.com/apps/<slug>). */

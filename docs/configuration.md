@@ -299,20 +299,31 @@ Create the app once per installation. Each factory has its own app and its own k
 5. Note the **App ID** and generate a **private key**. GitHub downloads it as a `.pem` file.
 6. **Install App** on the repositories the factory works on.
 
-Put the key into the working directory, readable only by the factory:
+Then give the factory the App ID and the key.
+
+**Docker.** Put the key into the working directory, readable only by the factory:
 
 ```bash
 install -m 600 -o 1000 -g 1000 app.private-key.pem /var/lib/tiller/github-app.pem
 ```
 
-Then put this in `.env` and restart the factory:
+Then put this in `.env` and restart the factory (`docker compose restart`):
 
 ```bash
 TILLER_GITHUB_APP_ID=123456
 TILLER_GITHUB_APP_KEY_FILE=github-app.pem
 ```
 
-`tiller doctor` shows `forge  GitHub App` and, for each repository, whether the app is installed there and may push. When a repository has no installation, the check says where to install the app.
+**Kubernetes.** Put both into the Secret `tiller-github-app`. The manifests read the App ID from it and mount the key at `/etc/tiller/github-app/private-key.pem`, readable by the factory's user only. Without that Secret the factory uses `TILLER_GITHUB_TOKEN`.
+
+```bash
+kubectl -n tiller create secret generic tiller-github-app \
+  --from-literal=app-id=123456 \
+  --from-file=private-key.pem=app.private-key.pem
+kubectl -n tiller rollout restart deploy/tiller
+```
+
+`tiller doctor` checks the app: the key is readable and is a private key, GitHub accepts it for the App ID, and for each repository the app is installed there, the installation is not suspended, and it has accepted the permissions above. A missing `Contents: write` or `Pull requests: write` is a failure, a missing read permission a warning, and each names the permission and the page where you grant it. See [Doctor: the GitHub App](operations.md#the-github-app) for every check and what to do when it fails.
 
 ### Where things run
 

@@ -56,7 +56,13 @@ export { runTask } from './evals/run.js'
 export { maxConcurrentSetting } from './factory/deps.js'
 export { Factory } from './factory/factory.js'
 export { GitHubForge } from './factory/forge.js'
-export { GitHubAppAuth, type GitHubAuth, tokenAuth } from './factory/github-auth.js'
+export {
+  GitHubAppAuth,
+  GitHubAppSetupError,
+  type GitHubAuth,
+  readAppKey,
+  tokenAuth,
+} from './factory/github-auth.js'
 export { WorkItems } from './factory/items.js'
 export { manifestLimitsLine } from './factory/manifest.js'
 export type {
