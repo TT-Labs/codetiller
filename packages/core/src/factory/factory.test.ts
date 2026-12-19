@@ -2417,6 +2417,43 @@ it('with ci.fix auto the factory sends a failure itself, at most max_attempts ti
   expect(items.pulls.ci(item.id)?.state).toBe('failed')
 })
 
+it('security.merge: auto records the merge decision once CI settles on the head; manual records none', async () => {
+  const { items, factory, item, repo } = await taskWithPr()
+  ;(items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db.run(
+    `UPDATE work_items SET source = 'dependabot' WHERE id = ?`,
+    item.id,
+  )
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  const decisions = () => items.events(item.id).filter((e) => e.text?.startsWith('merge decision:'))
+  const live = withCi(factory, await repo.head())
+  // the default, merge: manual: nothing is decided, whatever CI says
+  deps.repos = repoSettings({ 'o/r': { security: { sources: ['dependabot'] } } })
+  live.ci = { state: 'passed', failing: [], total: 2 }
+  await factory.syncPrs()
+  expect(decisions()).toEqual([])
+
+  deps.repos = repoSettings({
+    'o/r': { security: { sources: ['dependabot'], merge: 'auto', merge_only: ['patch'] } },
+  })
+  // CI still running: not yet, nothing on the timeline
+  live.ci = { state: 'pending', failing: [], total: 2 }
+  await factory.syncPrs()
+  expect(decisions()).toEqual([])
+  live.ci = { state: 'passed', failing: [], total: 2 }
+  await factory.syncPrs()
+  await factory.syncPrs()
+  // once per settled CI state of the head, and it says which rules failed
+  expect(decisions()).toHaveLength(1)
+  const text = decisions()[0]?.text ?? ''
+  expect(text.split('\n')).toEqual([
+    'merge decision: a human merges, the pull request stays a draft',
+    '- verification: the change has no verification verdict',
+    '- review: the second reader has not read the head',
+    '- diff: the change touches files the alerts do not name: a.txt',
+  ])
+  expect(decisions()[0]).toMatchObject({ actor: 'factory', kind: 'pr' })
+})
+
 it('/tiller ci on the pull request sends the failing checks to the agent', async () => {
   const { items, factory, item, repo } = await taskWithPr()
   const live = withCi(factory, await repo.head())

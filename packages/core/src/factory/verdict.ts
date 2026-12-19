@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { Parser } from '../profile/profile.js'
 import type { CheckRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
+import type { ResolvedStep } from './resolved-check.js'
 
 /*
  * What a verification concluded and how: pure, from the suites' results. Running them is
@@ -83,6 +84,11 @@ export interface Verification {
    * or why it was skipped. Absent = not a task it applies to.
    */
   resolved?: string[]
+  /**
+   * Next to `resolved`: each resolved version that changed from base to head and its semver step
+   * (`resolvedSteps`), what the merge decision reads. Absent = the check did not run or was skipped.
+   */
+  steps?: ResolvedStep[]
   /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
   proof?: Proof
 }
@@ -394,6 +400,20 @@ export const VerdictSchema = z.object({
   checks: names,
   /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
   proof: z.enum(['proven', 'unproven', 'not_applicable']).optional(),
+  /**
+   * a dependency task: each resolved version that changed from base to head, with its semver
+   * step; absent = the resolved-version check did not run or was skipped
+   */
+  steps: z
+    .array(
+      z.object({
+        package: z.string(),
+        from: z.string().nullable(),
+        to: z.string(),
+        step: z.enum(['patch', 'minor', 'major']),
+      }),
+    )
+    .optional(),
   /** per list, how many names it leaves out (a list keeps a bounded number of them) */
   more: z.record(z.string(), z.number().int().positive()).default({}),
 })
@@ -457,5 +477,11 @@ export function verdictOf(v: Verification): Verdict {
       return [list, all.slice(0, MAX_NAMED)]
     }),
   ) as typeof lists
-  return { status: v.status, ...kept, ...(v.proof ? { proof: v.proof } : {}), more }
+  return {
+    status: v.status,
+    ...kept,
+    ...(v.proof ? { proof: v.proof } : {}),
+    ...(v.steps ? { steps: v.steps } : {}),
+    more,
+  }
 }

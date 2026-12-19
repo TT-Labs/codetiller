@@ -250,8 +250,8 @@ How much security work the factory may do on the repository without a human. Eve
 | --- | --- | --- |
 | `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. `dependabot` imports the repository's open [Dependabot alerts](tasks.md#from-dependabot-alerts) as tasks, whatever its issue label. |
 | `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues tasks from structured sources (Dependabot alerts), within the daily limits below. See [Automatic queueing](#automatic-queueing). |
-| `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory may merge them. |
-| `merge_only` | `[]` | Dependency bumps that may merge on their own, by semver range: any of `patch`, `minor`, `major`. |
+| `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory decides for each pull request of a Dependabot task whether it may merge without a human. See [Merge decision](#merge-decision). |
+| `merge_only` | `[]` | With `merge: auto`: the semver steps a dependency bump may take and still merge without a human: any of `patch`, `minor`, `major`. None = no bump merges without a human. |
 | `max_per_day` | none | With `queue: auto`: the factory queues at most this many tasks a day, a positive whole number. |
 | `max_cost_usd_per_day` | none | With `queue: auto`: the factory queues no more tasks once the repository's security tasks have spent this much in the day, in USD, a positive number. It also caps the budget of each run that follows an automatic queueing. |
 
@@ -274,7 +274,29 @@ The block is checked when `tiller.yaml` is read: an unknown key, source or value
 > Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.
 
 > [!NOTE]
-> `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. `merge` and `merge_only` are read and shown, and nothing acts on them yet.
+> `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. With `merge: auto` the factory records on the timeline whether a pull request [may merge without a human](#merge-decision), and does not merge it yet.
+
+#### Merge decision
+
+With `merge: auto`, the factory decides whether the pull request of a security task may merge without a human. It decides once CI on the pull request's head has finished, passed or failed, and the timeline says `merge decision: may merge without a human` or `merge decision: a human merges, the pull request stays a draft`, with each rule that failed. The factory does not merge anything yet: the decision is only recorded. With `merge: manual`, the default, the factory records no decision.
+
+The pull request may merge without a human only if every one of these rules holds:
+
+| Rule | Holds when |
+| --- | --- |
+| `merge` | `security.merge` of the repository is `auto`. |
+| `source` | The task comes from Dependabot alerts. Tasks from code scanning or an issue never merge without a human, whatever the settings say. |
+| `verification` | The factory's latest verification of the change passed. |
+| `proof` | The verdict says the fix is `proven`: the [resolved-version check](tasks.md#from-dependabot-alerts) passed. A skipped or failed check, or a verdict without a proof, is not proven. |
+| `sensitive`, `removed`, `gone` | The verdict names no changed file that decides how the change is checked, and no test that passed at base and no longer runs. This includes a removal a human accepted. |
+| `base_checks` | Nothing fails when the suite runs with the base commit's test configuration, or that run was not needed. |
+| `ci` | No CI check fails on the pull request's head. If CI is still running, has no checks yet, or the factory does not read it (`ci.fix: off`, a token without permission), the decision is "not yet", not a failure, and nothing is recorded. |
+| `review` | The second reader read the pull request's head and raised no concerns. Notes are fine. A reader that failed, was skipped or switched off, or read an earlier commit, does not count. |
+| `diff` | The change touches only the files the task's alerts name, together with their manifest and lockfiles: the alert's own file; next to it, the ecosystem's manifest and lockfiles (`package.json` and the npm, pnpm, Yarn and Bun lockfiles; `go.mod` and `go.sum`; `pyproject.toml`, `uv.lock` and `poetry.lock`); in a directory above it, only the ecosystem's lockfiles, such as a workspace root's lockfile. A requirements file counts only by itself. |
+| `version_changed` | At least one version of the package that the lockfiles resolve changed from base to head. A stale alert (the base already resolves a version outside the vulnerable range) or a package removed from the lockfiles passes the resolved-version check without a fix. Neither merges without a human. |
+| `semver` | The semver step of every resolved version that changed, base → head, is in `merge_only`. These count as `major`: an unknown version (none at base in the same lockfile, or a version that is not a release, such as a Go pseudo-version or a Python local version), a prerelease on either side (for Python also a dev release), a step down, another Python epoch, and in 0.x a minor step (`0.2.3` → `0.3.0`). |
+
+The verdict of the verification records each changed resolved version and its step as data, next to the lines of the resolved-version check: the package, the version at base, the version at head, and `patch`, `minor` or `major`.
 
 #### Automatic queueing
 

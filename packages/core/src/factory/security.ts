@@ -7,8 +7,9 @@ import { UserError } from '../util/errors.js'
  * of its own accord (security work, #84). Everything is off by default, and only the factory's
  * operator grants it: a repository's own `.factory/factory.yaml` may not set any of it.
  * `sources: [dependabot]` imports Dependabot alerts (`dependabot.ts`); `queue: auto` queues
- * those tasks within `max_per_day` and `max_cost_usd_per_day` (`auto-queue.ts`). `merge` and
- * `merge_only` are validated, stored and shown, and do not act yet.
+ * those tasks within `max_per_day` and `max_cost_usd_per_day` (`auto-queue.ts`). `merge: auto`
+ * and `merge_only` decide whether a pull request may merge without a human
+ * (`merge-decision.ts`); the decision is recorded, nothing merges yet.
  */
 export const SECURITY_SOURCES = ['dependabot', 'code-scanning', 'issues'] as const
 export const SEMVER_RANGES = ['patch', 'minor', 'major'] as const

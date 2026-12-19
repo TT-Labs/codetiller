@@ -17,6 +17,7 @@ import type { CreateWorkItem, FactoryDeps, Intake, PrSync } from './deps.js'
 import { feedbackMessage } from './feedback.js'
 import type { CiStatus, PrComment } from './forge.js'
 import type { WorkItems } from './items.js'
+import { mergeDecision, mergeDecisionText } from './merge-decision.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
 import { CLOSABLE, QUEUEABLE, type WorkItem, type WorkState } from './model.js'
 import { commitMessage } from './naming.js'
@@ -421,8 +422,47 @@ export class Sync {
         )
       else if (ci.state === 'passed')
         this.items.event(item.id, 'factory', 'pr', `CI passed on PR #${number} at ${at}`)
+      if (ci.state === 'failed' || ci.state === 'passed') await this.decideMerge(item, head)
     }
     return ci.state === 'failed' && this.items.pulls.ci(item.id)?.sent_head !== head
+  }
+
+  /**
+   * With `security.merge: auto`, once CI settled on the PR's head: whether a security task's PR
+   * may merge without a human (`merge-decision.ts`), on the timeline. Nothing merges here (#164
+   * acts on it); with `merge: manual` nothing is written. A decision that cannot be made is a
+   * log line, never a stop of the sync.
+   */
+  private async decideMerge(item: WorkItem, head: string) {
+    const settings = this.base.security(item.repo)
+    if (settings.merge !== 'auto') return
+    if (item.source !== 'dependabot' && item.source !== 'code-scanning') return
+    try {
+      const verdict =
+        this.items
+          .events(item.id)
+          .findLast((e) => e.kind === 'verification' && e.actor === 'factory')?.verdict ?? null
+      const ci = this.items.pulls.ci(item.id)
+      const review = this.items.pulls.review(item.id)
+      const changed = await this.base.paths
+        .repo(item.id)
+        .git(['diff', '--name-only', '--no-renames', '-z', item.base_commit, head])
+        .then((out) => out.split('\0').filter(Boolean))
+        .catch(() => null)
+      const d = mergeDecision({
+        repo: item.repo,
+        settings,
+        source: item.source,
+        verdict,
+        ci: ci?.head === head ? { state: ci.state, failing: ci.failing.map((c) => c.name) } : null,
+        review: review?.head === head ? review.verdict : null,
+        changed,
+        alerts: this.items.alerts.forItem(item.id),
+      })
+      this.items.event(item.id, 'factory', 'pr', mergeDecisionText(d))
+    } catch (e) {
+      this.base.log(`${item.id}: merge decision not made: ${(e as Error).message}`)
+    }
   }
 
   /**

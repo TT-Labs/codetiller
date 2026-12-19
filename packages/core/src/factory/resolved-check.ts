@@ -20,6 +20,72 @@ export interface ResolvedCheck {
   lines: string[]
   /** a failure: what the agent (and the human) is told; its first line is the verdict */
   message?: string
+  /**
+   * each resolved version that changed from base to head, with its semver step ({@link
+   * resolvedSteps}); absent = skipped. [] = nothing changed (a stale alert, a removed package)
+   */
+  steps?: ResolvedStep[]
+}
+
+/** how far a resolved version moved, as `merge_only` names it */
+export type SemverStep = 'patch' | 'minor' | 'major'
+
+/** one resolved version that changed from base to head (#89); `from` null = none at base */
+export interface ResolvedStep {
+  package: string
+  from: string | null
+  to: string
+  step: SemverStep
+}
+
+/**
+ * The semver step from one version to another. Whatever cannot be told counts as major: no
+ * version at base, a version the ecosystem cannot read as a release, a prerelease on either
+ * side, another epoch, a step down. In 0.x a minor step counts as major too (0.x minors break).
+ */
+export function semverStep(eco: Ecosystem, from: string | null, to: string): SemverStep {
+  const a = from === null ? null : eco.release(from)
+  const b = eco.release(to)
+  if (!a || !b || from === null || a.prerelease || b.prerelease || a.epoch !== b.epoch)
+    return 'major'
+  if (eco.compare(to, from) < 0) return 'major'
+  if (a.major !== b.major) return 'major'
+  if (a.minor !== b.minor) return a.major === 0 ? 'major' : 'minor'
+  return 'patch'
+}
+
+/**
+ * The resolved versions that changed from base to head, file by file: each version a file
+ * resolves at head that it did not at base, measured from the highest version the same file
+ * resolved at base below it (else its highest: a step down). A file that did not resolve the
+ * package at base: `from` is null, a major step. Pure.
+ */
+export function resolvedSteps(
+  eco: Ecosystem,
+  name: string,
+  base: { version: string; from: string }[],
+  head: { version: string; from: string }[],
+): ResolvedStep[] {
+  const out = new Map<string, ResolvedStep>()
+  const sorted = (vs: string[]) =>
+    [...new Set(vs)].sort((x, y) => {
+      const rx = eco.isVersion(x)
+      const ry = eco.isVersion(y)
+      return rx && ry ? eco.compare(x, y) : rx ? 1 : ry ? -1 : x.localeCompare(y)
+    })
+  for (const file of new Set(head.map((h) => h.from))) {
+    const before = sorted(base.filter((b) => b.from === file).map((b) => b.version))
+    const after = sorted(head.filter((h) => h.from === file).map((h) => h.version))
+    for (const to of after.filter((v) => !before.includes(v))) {
+      const below = eco.isVersion(to)
+        ? before.filter((v) => eco.isVersion(v) && eco.compare(v, to) < 0)
+        : []
+      const from = below.at(-1) ?? before.at(-1) ?? null
+      const step = semverStep(eco, from, to)
+      out.set(`${from}\0${to}`, { package: name, from, to, step })
+    }
+  }
+  return [...out.values()]
 }
 
 /** the check applies to a Dependabot task (one it cannot read is skipped, with the reason) */
@@ -145,8 +211,9 @@ export function checkResolved(input: {
   lines.push(...unranged.map((a) => `${unrangedText(a)}: every version counts as vulnerable`))
   lines.push(...staleLines(eco, name, ranged, base))
 
+  const steps = resolvedSteps(eco, name, base, head.found)
   if (!bad.length && !unranged.length && !head.unreadable.length && !unlocked)
-    return { status: 'pass', lines }
+    return { status: 'pass', lines, steps }
   const headline = [
     ...(unranged.length
       ? [
@@ -190,7 +257,7 @@ export function checkResolved(input: {
     ...lines.map((l) => `- ${l}`),
     ...advice.flatMap((a) => ['', a]),
   ].join('\n')
-  return { status: 'fail', lines, message }
+  return { status: 'fail', lines, message, steps }
 }
 
 /**

@@ -63,6 +63,8 @@ describe('go', () => {
       lines: [
         'resolved golang.org/x/net v0.17.0: allowed (outside the vulnerable ranges; the factory reads no Go module proxy, so not checked for retracted versions)',
       ],
+      // a 0.x minor step counts as major
+      steps: [{ package: 'golang.org/x/net', from: 'v0.15.0', to: 'v0.17.0', step: 'major' }],
     })
   })
 
@@ -121,6 +123,7 @@ describe('pip', () => {
       lines: [
         'resolved requests 2.31.0: allowed (outside the vulnerable ranges; the factory reads no Python package index, so not checked for yanked releases)',
       ],
+      steps: [{ package: 'requests', from: '2.28.0', to: '2.31.0', step: 'minor' }],
     })
     // the pin deleted: a dependency of another package may still bring the vulnerable version in
     const deleted = await verify(alerts, base, { 'requirements.txt': 'flask==3.0.0\n' })
@@ -180,7 +183,11 @@ describe('pip', () => {
       'apps/api/pyproject.toml': pyproject,
       'uv.lock': 'version = 1\n',
     })
-    expect(removed).toEqual({ status: 'pass', lines: ['requests is in none of uv.lock: removed'] })
+    expect(removed).toEqual({
+      status: 'pass',
+      lines: ['requests is in none of uv.lock: removed'],
+      steps: [],
+    })
     const git = await verify(
       alerts,
       files('2.28.0'),
