@@ -18,6 +18,23 @@ const SESSION_ID = /^ses_[A-Za-z0-9]+$/
 /** marks the line of stderr that carries `opencode --version` */
 const VERSION_MARK = 'tiller-harness-version:'
 
+/**
+ * Env of every OpenCode run (all known to 2.2.5). No model list, update or free-model lookups:
+ * the container has no route out and the gateway is the only provider. No project config: the
+ * repository being worked on must not re-allow tools, add MCP servers or replace the provider.
+ */
+export const OPENCODE_ENV = {
+  OPENCODE_DISABLE_MODELS_FETCH: '1',
+  OPENCODE_DISABLE_AUTOUPDATE: '1',
+  OPENCODE_DISABLE_FREE_MODELS: '1',
+  OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+} as const
+
+/** `opencode --version` prints `opencode v2.2.5`: the version alone, or undefined. */
+export function openCodeVersion(out: string | undefined): string | undefined {
+  return /v?(\d+\.\d+\.\d+[\w.-]*)/.exec(out ?? '')?.[1]
+}
+
 /** One line of `opencode run --format json`. */
 interface OpenCodeEvent {
   type: 'step_start' | 'text' | 'tool_use' | 'step_finish' | string
@@ -175,7 +192,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       volumes,
       tmpfs,
       workdir: '/workspace',
-      env: { ...rest, ...xdg, TILLER_RUN_TOKEN: token },
+      env: { ...rest, ...xdg, ...OPENCODE_ENV, TILLER_RUN_TOKEN: token },
       network,
       // OpenCode has no turn limit of its own: the time limit is what stops a run
       limits: { timeout_s: config.limits.timeout_s },
@@ -186,11 +203,12 @@ export class OpenCodeAdapter implements AgentAdapter {
   async run(input: AgentRunInput): Promise<AgentResult> {
     const res = await input.sandbox.exec(this.request(input))
     const s = parseOpenCodeStream(res.stdout)
-    const version = res.stderr
-      .split('\n')
-      .find((l) => l.startsWith(VERSION_MARK))
-      ?.slice(VERSION_MARK.length)
-      .trim()
+    const version = openCodeVersion(
+      res.stderr
+        .split('\n')
+        .find((l) => l.startsWith(VERSION_MARK))
+        ?.slice(VERSION_MARK.length),
+    )
     return {
       exit: openCodeExit(res, s),
       // a local model costs nothing at the agent's end; the gateway's count replaces this

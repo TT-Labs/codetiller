@@ -11,6 +11,7 @@ import {
   OPENCODE_NEEDS_GATEWAY,
   OpenCodeAdapter,
   openCodeExit,
+  openCodeVersion,
   parseOpenCodeStream,
 } from './opencode.js'
 
@@ -37,7 +38,7 @@ function input(over: Partial<AgentRunInput> = {}, result: Partial<ExecResult> = 
           exitCode: 0,
           timedOut: false,
           stdout: RUN,
-          stderr: 'tiller-harness-version: 2.2.5\n',
+          stderr: 'tiller-harness-version: opencode v2.2.5\n',
           duration_s: 9,
           ...result,
         }
@@ -155,6 +156,11 @@ describe('OpenCodeAdapter', () => {
       XDG_DATA_HOME: '/tiller/opencode/data',
       XDG_STATE_HOME: '/tiller/opencode/state',
       XDG_CACHE_HOME: '/tiller/opencode/cache',
+      // offline start without lookups, and no project config from the repository
+      OPENCODE_DISABLE_MODELS_FETCH: '1',
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+      OPENCODE_DISABLE_FREE_MODELS: '1',
+      OPENCODE_DISABLE_PROJECT_CONFIG: '1',
       TILLER_RUN_TOKEN: TOKEN,
     })
     expect(req.network).toBe('tiller-agents')
@@ -198,6 +204,23 @@ describe('OpenCodeAdapter', () => {
       edit: 'deny',
       bash: 'deny',
     })
+    // a repository's own opencode.json / .opencode/ could re-allow them: never read
+    expect(req.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe('1')
+  })
+
+  it('the OpenCode settings win over an env that tries to change them', () => {
+    const env = { ...GATEWAY_ENV, OPENCODE_DISABLE_PROJECT_CONFIG: '0', TILLER_RUN_TOKEN: 'x' }
+    const req = new OpenCodeAdapter().request(input({ env }).input)
+    expect(req.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe('1')
+    expect(req.env.TILLER_RUN_TOKEN).toBe(TOKEN)
+  })
+
+  it('reads the version from what `opencode --version` prints', () => {
+    expect(openCodeVersion('opencode v2.2.5')).toBe('2.2.5')
+    expect(openCodeVersion(' 2.3.0-beta.1\n')).toBe('2.3.0-beta.1')
+    expect(openCodeVersion('')).toBeUndefined()
+    expect(openCodeVersion(undefined)).toBeUndefined()
+    expect(openCodeVersion('opencode: not found')).toBeUndefined()
   })
 
   it('continues a session; a session id that is not one is refused', () => {
