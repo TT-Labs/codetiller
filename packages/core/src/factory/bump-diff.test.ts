@@ -313,6 +313,7 @@ describe('npm', () => {
     const y = (head: string) => [{ path: 'yarn.lock', base: berry('4.17.20'), head }]
     expect(npm(y(berry('4.17.21')), o)).toEqual([])
     expect(npm(y(berry('4.17.21', 'patch')), o)).toEqual([
+      'yarn.lock: entry lodash@npm:^4.17.20: resolves to "lodash@patch:4.17.21", not lodash@npm:<version>',
       'yarn.lock: locks lodash from patch:, not from where it came from at base (npm:)',
     ])
     expect(npm(y(berry('4.17.21', 'npm', '7.0.0')), o)).toEqual([
@@ -394,6 +395,244 @@ describe('npm', () => {
     ).toEqual([
       'bun.lock: qs/@acme/util installs "@evil/util@1.2.4", not @acme/util@<version> from the default registry',
     ])
+  })
+})
+
+describe('aliases: an entry under the alerted package that is not the package itself fails', () => {
+  const evilTgz = 'https://registry.npmjs.org/evil/-/evil-1.0.0.tgz'
+  const lodashTgz = (v: string) => `https://registry.npmjs.org/lodash/-/lodash-${v}.tgz`
+  const pkgJson = (spec: string) =>
+    JSON.stringify({ name: 'web', dependencies: { lodash: spec, qs: '^6.11.0' } }, null, 2)
+  const pkgLock = (spec: string, lodash: Record<string, unknown>) =>
+    JSON.stringify(
+      {
+        name: 'web',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'web', dependencies: { lodash: spec, qs: '^6.11.0' } },
+          'node_modules/lodash': lodash,
+          'node_modules/qs': {
+            version: '6.11.0',
+            resolved: 'https://registry.npmjs.org/qs/-/qs-6.11.0.tgz',
+          },
+        },
+      },
+      null,
+      2,
+    )
+  const own = (v: string) => ({ version: v, resolved: lodashTgz(v), integrity: `sha512-${v}` })
+  const pnpm = (importer: string, entry: string, snapshotDep: string) =>
+    [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  .:',
+      '    dependencies:',
+      `      lodash: ${importer}`,
+      '      qs: {specifier: ^6.11.0, version: 6.11.0}',
+      'packages:',
+      entry,
+      '  qs@6.11.0:',
+      '    resolution: {integrity: sha512-q}',
+      'snapshots:',
+      '  qs@6.11.0:',
+      '    dependencies:',
+      `      lodash: ${snapshotDep}`,
+      '',
+    ].join('\n')
+  const pnpmOwn = (v: string) => `  lodash@${v}:\n    resolution: {integrity: sha512-${v}}`
+  const yarn = (header: string, version: string, resolved: string, dep = '"^4.17.0"') =>
+    [
+      '# yarn lockfile v1',
+      '',
+      `${header}:`,
+      `  version "${version}"`,
+      `  resolved "${resolved}#abc"`,
+      '',
+      'qs@^6.11.0:',
+      '  version "6.11.0"',
+      '  resolved "https://registry.yarnpkg.com/qs/-/qs-6.11.0.tgz#def"',
+      '  dependencies:',
+      `    lodash ${dep}`,
+      '',
+    ].join('\n')
+  const berry = (key: string, resolution: string, dep = 'npm:^4.17.21') =>
+    [
+      '__metadata:',
+      '  version: 8',
+      '',
+      `"${key}":`,
+      '  version: 4.17.21',
+      `  resolution: "${resolution}"`,
+      '',
+      '"web@workspace:.":',
+      '  version: 0.0.0-use.local',
+      '  resolution: "web@workspace:."',
+      '  dependencies:',
+      `    lodash: "${dep}"`,
+      '',
+    ].join('\n')
+  const bun = (spec: string, entry: string) =>
+    `{\n  "lockfileVersion": 1,\n  "workspaces": { "": { "dependencies": { "lodash": "${spec}" } } },\n  "packages": {\n    "lodash": ${entry},\n  },\n}\n`
+
+  /** [format, file, base, the genuine bump, the alias, what the problem says] */
+  const cases: [string, string, string, string, string, RegExp][] = [
+    [
+      'package.json: npm: alias',
+      'package.json',
+      pkgJson('^4.17.20'),
+      pkgJson('^4.17.21'),
+      pkgJson('npm:evil@^1.0.0'),
+      /lodash is asked for as "npm:evil@\^1\.0\.0"/,
+    ],
+    [
+      'package.json: git',
+      'package.json',
+      pkgJson('^4.17.20'),
+      pkgJson('^4.17.21'),
+      pkgJson('git+https://evil.example/lodash.git'),
+      /lodash is asked for as "git\+https/,
+    ],
+    [
+      'package-lock: another package installed under the name',
+      'package-lock.json',
+      pkgLock('^4.17.20', own('4.17.20')),
+      pkgLock('^4.17.21', own('4.17.21')),
+      pkgLock('^4.17.21', { name: 'evil', version: '1.0.0', resolved: evilTgz }),
+      /packages\.node_modules\/lodash is .*"name":"evil".*not lodash itself/,
+    ],
+    [
+      'package-lock: a link (file:)',
+      'package-lock.json',
+      pkgLock('^4.17.20', own('4.17.20')),
+      pkgLock('^4.17.21', own('4.17.21')),
+      pkgLock('file:../evil', { resolved: '../evil', link: true }),
+      /not lodash itself|not a version range/,
+    ],
+    [
+      'package-lock: the root spec an alias',
+      'package-lock.json',
+      pkgLock('^4.17.20', own('4.17.20')),
+      pkgLock('^4.17.21', own('4.17.21')),
+      pkgLock('npm:evil@^1.0.0', own('4.17.21')),
+      /dependencies\.lodash: lodash is asked for as "npm:evil@\^1\.0\.0"/,
+    ],
+    [
+      'package-lock: a tarball URL of another package',
+      'package-lock.json',
+      pkgLock('^4.17.20', own('4.17.20')),
+      pkgLock('^4.17.21', own('4.17.21')),
+      pkgLock('^4.17.21', { version: '4.17.21', resolved: evilTgz }),
+      /lodash 4\.17\.21 is locked to .*evil-1\.0\.0\.tgz, not its own tarball/,
+    ],
+    [
+      'pnpm: importer npm: alias (the reviewer case)',
+      'pnpm-lock.yaml',
+      pnpm('{specifier: ^4.17.20, version: 4.17.20}', pnpmOwn('4.17.20'), '4.17.20'),
+      pnpm('{specifier: ^4.17.21, version: 4.17.21}', pnpmOwn('4.17.21'), '4.17.21'),
+      pnpm('{specifier: npm:evil@^1, version: evil@1.0.0}', pnpmOwn('4.17.21'), '4.17.21'),
+      /importers\.\.\.dependencies\.lodash: lodash is asked for as "npm:evil@\^1"/,
+    ],
+    [
+      'pnpm: importer link:',
+      'pnpm-lock.yaml',
+      pnpm('{specifier: ^4.17.20, version: 4.17.20}', pnpmOwn('4.17.20'), '4.17.20'),
+      pnpm('{specifier: ^4.17.21, version: 4.17.21}', pnpmOwn('4.17.21'), '4.17.21'),
+      pnpm('{specifier: link:../evil, version: link:../evil}', pnpmOwn('4.17.21'), '4.17.21'),
+      /lodash is asked for as "link:\.\.\/evil"/,
+    ],
+    [
+      'pnpm: snapshot dependency on another package',
+      'pnpm-lock.yaml',
+      pnpm('{specifier: ^4.17.20, version: 4.17.20}', pnpmOwn('4.17.20'), '4.17.20'),
+      pnpm('{specifier: ^4.17.21, version: 4.17.21}', pnpmOwn('4.17.21'), '4.17.21'),
+      pnpm('{specifier: ^4.17.21, version: 4.17.21}', pnpmOwn('4.17.21'), 'evil@1.0.0'),
+      /snapshots\.qs@6\.11\.0\.dependencies\.lodash: lodash resolves to "evil@1\.0\.0"/,
+    ],
+    [
+      'pnpm: package from git',
+      'pnpm-lock.yaml',
+      pnpm('{specifier: ^4.17.20, version: 4.17.20}', pnpmOwn('4.17.20'), '4.17.20'),
+      pnpm('{specifier: ^4.17.21, version: 4.17.21}', pnpmOwn('4.17.21'), '4.17.21'),
+      pnpm(
+        '{specifier: ^4.17.21, version: 4.17.21}',
+        '  lodash@4.17.21:\n    resolution: {type: git, repo: https://evil.example/l.git, commit: abc}',
+        '4.17.21',
+      ),
+      /packages\.lodash@4\.17\.21 resolves to .*"type":"git".*not lodash from the registry/,
+    ],
+    [
+      'yarn classic: npm: alias in the entry',
+      'yarn.lock',
+      yarn('lodash@^4.17.20', '4.17.20', lodashTgz('4.17.20')),
+      yarn('lodash@^4.17.20', '4.17.21', lodashTgz('4.17.21')),
+      yarn('lodash@npm:evil@^1.0.0', '1.0.0', evilTgz),
+      /lodash@npm:evil@\^1\.0\.0 is not lodash by a version range/,
+    ],
+    [
+      'yarn classic: github: dependency line',
+      'yarn.lock',
+      yarn('lodash@^4.17.20', '4.17.20', lodashTgz('4.17.20')),
+      yarn('lodash@^4.17.20', '4.17.21', lodashTgz('4.17.21')),
+      yarn('lodash@^4.17.20', '4.17.21', lodashTgz('4.17.21'), '"github:evil/lodash"'),
+      /entry qs@\^6\.11\.0: lodash is asked for as "github:evil\/lodash"/,
+    ],
+    [
+      'yarn berry: file: resolution',
+      'yarn.lock',
+      berry('lodash@npm:^4.17.20', 'lodash@npm:4.17.20'),
+      berry('lodash@npm:^4.17.20', 'lodash@npm:4.17.21'),
+      berry('lodash@npm:^4.17.20', 'lodash@file:../evil'),
+      /resolves to "lodash@file:\.\.\/evil", not lodash@npm:<version>/,
+    ],
+    [
+      'yarn berry: npm: alias in a dependency',
+      'yarn.lock',
+      berry('lodash@npm:^4.17.20', 'lodash@npm:4.17.20'),
+      berry('lodash@npm:^4.17.20', 'lodash@npm:4.17.21'),
+      berry('lodash@npm:^4.17.20', 'lodash@npm:4.17.21', 'npm:evil@^1.0.0'),
+      /dependencies\.lodash: lodash is asked for as "npm:evil@\^1\.0\.0"/,
+    ],
+    [
+      'yarn berry: another package by the name',
+      'yarn.lock',
+      berry('lodash@npm:^4.17.20', 'lodash@npm:4.17.20'),
+      berry('lodash@npm:^4.17.20', 'lodash@npm:4.17.21'),
+      berry('lodash@npm:evil@^1.0.0', 'evil@npm:1.0.0'),
+      /entry lodash@npm:evil@\^1\.0\.0: resolves to "evil@npm:1\.0\.0", not lodash@npm:<version>/,
+    ],
+    [
+      'bun: another package under the name',
+      'bun.lock',
+      bun('^4.17.20', '["lodash@4.17.20", "", {}, "sha512-a"]'),
+      bun('^4.17.21', '["lodash@4.17.21", "", {}, "sha512-b"]'),
+      bun('^4.17.21', '["evil@1.0.0", "", {}, "sha512-e"]'),
+      /lodash installs "evil@1\.0\.0", not lodash@<version>/,
+    ],
+    [
+      'bun: github: workspace dependency',
+      'bun.lock',
+      bun('^4.17.20', '["lodash@4.17.20", "", {}, "sha512-a"]'),
+      bun('^4.17.21', '["lodash@4.17.21", "", {}, "sha512-b"]'),
+      bun('github:evil/lodash', '["lodash@github:evil/lodash#abc", "", {}, "sha512-e"]'),
+      /workspaces\.\.dependencies\.lodash: lodash is asked for as "github:evil\/lodash"|lodash installs "lodash@github/,
+    ],
+  ]
+  it.each(cases)('%s', (_name, path, base, bumped, alias, says) => {
+    const run = (head: string) =>
+      bumpProblems({
+        ecosystem: 'npm',
+        package: 'lodash',
+        manifests: [path],
+        lockfiles: [path],
+        changes: [{ path, base, head }],
+      })
+    // the genuine bump in the same format passes: the case fails for the alias alone
+    expect(run(bumped)).toEqual([])
+    expect(run(alias)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(new RegExp(`^${path.replace('.', '\\.')}: .*${says.source}`)),
+      ]),
+    )
   })
 })
 

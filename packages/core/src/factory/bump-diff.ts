@@ -19,7 +19,10 @@ import { descriptorName, splitAt, stripTrailingCommas } from './resolved-version
  * `overrides`/`resolutions`/`replace`, an index, a lockfile entry of another package. On top of
  * that the alerted package must still come from where it came from (a lockfile's `resolved` URL,
  * a pnpm tarball, a yarn patch), and a tarball URL must be its own: the package's tarball of the
- * locked version, not another package's on the same host. Whatever cannot be read is a problem, never a pass.
+ * locked version, not another package's on the same host. Every reader takes the alerted package
+ * out through `scrub`, which hands each entry it drops to the reader to check: an entry under the
+ * package's name must be the package itself from the registry (a plain range, a strict version),
+ * never an alias (`npm:evil@^1`, `evil@1.0.0`), `link:`, `file:`, git or a tarball of its own. Whatever cannot be read is a problem, never a pass.
  */
 
 /** one file the change touches; null = not there */
@@ -62,16 +65,49 @@ function stable(v: unknown): string {
   return JSON.stringify(v) ?? 'null'
 }
 
-/** `v` without the keys (anywhere) that `drop` names */
-function scrub(v: unknown, drop: (key: string, value: unknown) => boolean): unknown {
-  if (Array.isArray(v)) return v.map((x) => scrub(x, drop))
+/**
+ * `v` without the keys (anywhere) that `drop` names. Each dropped entry goes to `dropped`, with
+ * the path of keys to it: what leaves the comparison is what the reader must check instead, so
+ * nothing under the alerted package's name leaves unchecked.
+ */
+function scrub(
+  v: unknown,
+  drop: (key: string, value: unknown) => boolean,
+  dropped: (key: string, value: unknown, path: string[]) => void,
+  path: string[] = [],
+): unknown {
+  if (Array.isArray(v)) return v.map((x, i) => scrub(x, drop, dropped, [...path, String(i)]))
   if (!isObject(v)) return v
   return Object.fromEntries(
     Object.entries(v)
-      .filter(([k, x]) => !drop(k, x))
-      .map(([k, x]) => [k, scrub(x, drop)]),
+      .filter(([k, x]) => {
+        if (!drop(k, x)) return true
+        dropped(k, x, path)
+        return false
+      })
+      .map(([k, x]) => [k, scrub(x, drop, dropped, [...path, k])]),
   )
 }
+
+/** the first thing wrong with the alerted package's entries in a file, if any */
+class Wrong {
+  first: string | undefined
+  add(what: string) {
+    this.first ??= what
+  }
+  get result(): { wrong?: string } {
+    return this.first ? { wrong: this.first } : {}
+  }
+}
+
+/** a version as a lockfile writes it, peer suffix (`4.17.21(react@18.0.0)`) dropped */
+const lockedVersion = (v: unknown) =>
+  typeof v === 'string' && isVersion(v.replace(/\(.*$/, '')) ? v.replace(/\(.*$/, '') : null
+
+const where = (path: string[], key: string) => [...path, key].join('.')
+
+/** `peerDependenciesMeta`, `dependenciesMeta`: flags (`optional`), no version or source */
+const isMeta = (path: string[]) => /Meta$/.test(path.at(-1) ?? '')
 
 /** where a URL points (scheme and host), else the text up to its first `:` */
 function origin(url: string): string {
@@ -99,14 +135,19 @@ export function isOwnTarball(url: string, name: string, version: string): boolea
   return path.endsWith(`/${name}/-/${base}-${version}.tgz`)
 }
 
-/** what is wrong with the alerted package's locked copies at a commit, if anything */
-const notOwn = (pkg: string, copies: { version: string; url: string }[]) => {
-  const bad = copies.find((c) => !isOwnTarball(c.url, pkg, c.version))
-  return bad
-    ? {
-        wrong: `${pkg} ${bad.version} is locked to ${bad.url}, not its own tarball on the registry`,
-      }
-    : {}
+/** a tarball URL that is not the package's own (of that version) is wrong */
+const ownTarball = (wrong: Wrong, pkg: string, version: string, url: string) => {
+  if (!isOwnTarball(url, pkg, version))
+    wrong.add(`${pkg} ${version} is locked to ${url}, not its own tarball on the registry`)
+}
+
+/** a spec under the package's name must be a plain range of the registry, not an alias or a source */
+const plainSpec = (wrong: Wrong, pkg: string, at: string, spec: unknown, npmPrefix = false) => {
+  const range = npmPrefix && typeof spec === 'string' ? spec.replace(/^npm:(?=[^@])/, '') : spec
+  if (!plainRange(range))
+    wrong.add(
+      `${at}: ${pkg} is asked for as ${JSON.stringify(spec)}, not a version range of the registry`,
+    )
 }
 
 /** what a file is, as the check holds it against base */
@@ -144,63 +185,118 @@ const packageJson: Reader = (text, pkg) => {
   }
 }
 
-/** package-lock.json / npm-shrinkwrap.json */
+/**
+ * package-lock.json / npm-shrinkwrap.json. Under the alerted package's name: an installed entry
+ * (`packages['…node_modules/<pkg>']`, a legacy `dependencies.<pkg>`) must be the package itself
+ * (no other `name`, no `link`, a strict `version`, its own tarball when `resolved` names one); a
+ * spec (`dependencies`, `requires`, … `.<pkg>`) must be a plain range.
+ */
 const packageLock: Reader = (text, pkg) => {
   const data: unknown = JSON.parse(text)
   if (!isObject(data)) throw new Error('not a JSON object')
   const sources: string[] = []
-  const copies: { version: string; url: string }[] = []
+  const wrong = new Wrong()
   const isPkg = (key: string, value: unknown) =>
     key === pkg ||
     key.endsWith(`node_modules/${pkg}`) ||
     (key.includes('node_modules/') && isObject(value) && value.name === pkg)
-  const collect = (v: unknown) => {
-    if (!isObject(v)) return
-    for (const [k, x] of Object.entries(v)) {
-      if (isPkg(k, x) && isObject(x) && typeof x.version === 'string') {
-        sources.push(typeof x.resolved === 'string' ? origin(x.resolved) : 'none')
-        if (typeof x.resolved === 'string') copies.push({ version: x.version, url: x.resolved })
-      }
-      collect(x)
+  const rest = scrub(data, isPkg, (key, value, path) => {
+    if (isMeta(path)) return
+    const at = where(path, key)
+    if (!isObject(value)) return plainSpec(wrong, pkg, at, value)
+    sources.push(typeof value.resolved === 'string' ? origin(value.resolved) : 'none')
+    const version = lockedVersion(value.version)
+    if (value.link === true || (value.name !== undefined && value.name !== pkg) || !version) {
+      wrong.add(
+        `${at} is ${JSON.stringify({ name: value.name, version: value.version, link: value.link, resolved: value.resolved })}, not ${pkg} itself from the registry`,
+      )
+      return
     }
-  }
-  collect(data.packages)
-  collect(data.dependencies)
-  return { rest: stable(scrub(data, isPkg)), sources, ...notOwn(pkg, copies) }
+    if (typeof value.resolved === 'string') ownTarball(wrong, pkg, version, value.resolved)
+  })
+  return { rest: stable(rest), sources, ...wrong.result }
 }
 
 /** the package a pnpm `packages`/`snapshots` key names: `/name@1.2.3(peer@1)` or `name@1.2.3` */
 const pnpmName = (key: string) => splitAt(key.replace(/^\//, '').replace(/\(.*$/, ''))?.[0]
 
+/**
+ * pnpm-lock.yaml. Under the alerted package's name: an importer's or snapshot's dependency must
+ * be a plain `specifier` and a strict `version` (not `evil@1.0.0`, `link:`, `file:`, a URL); a
+ * `packages`/`snapshots` entry of it must be a strict version from the registry (`integrity`
+ * only, or its own `tarball`; no `type: git`/`directory`).
+ */
 const pnpmLock: Reader = (text, pkg) => {
   const docs = parseAllDocuments(text)
   if (!Array.isArray(docs)) throw new Error('not YAML')
   const sources: string[] = []
-  const copies: { version: string; url: string }[] = []
+  const wrong = new Wrong()
   const rest: unknown[] = []
+  const plain = (key: string) => key.replace(/^\//, '').replace(/\(.*$/, '')
   for (const doc of docs) {
     if (doc.errors.length) throw new Error(doc.errors[0]?.message ?? 'not YAML')
     const data: unknown = doc.toJSON()
-    if (isObject(data) && isObject(data.packages))
-      for (const [key, entry] of Object.entries(data.packages)) {
-        if (pnpmName(key) !== pkg) continue
-        const r = isObject(entry) && isObject(entry.resolution) ? entry.resolution : {}
-        const version = splitAt(key.replace(/^\//, '').replace(/\(.*$/, ''))?.[1] ?? ''
-        if (typeof r.tarball === 'string') copies.push({ version, url: r.tarball })
-        sources.push(
-          typeof r.tarball === 'string'
-            ? origin(r.tarball)
-            : typeof r.type === 'string'
-              ? `${r.type}:`
-              : 'registry',
-        )
-      }
-    rest.push(scrub(data, (key) => key === pkg || (key.includes('@') && pnpmName(key) === pkg)))
+    const named = (key: string) => key.includes('@') && key !== pkg && pnpmName(key) === pkg
+    rest.push(
+      scrub(
+        data,
+        (key) => key === pkg || named(key),
+        (key, value, path) => {
+          if (isMeta(path)) return
+          const at = where(path, key)
+          if (key !== pkg) {
+            // a `packages`/`snapshots` entry: `<pkg>@<version>`
+            const version = lockedVersion(splitAt(plain(key))?.[1])
+            if (!version) return wrong.add(`${at}: not a version of ${pkg} from the registry`)
+            const r = isObject(value) && isObject(value.resolution) ? value.resolution : null
+            if (path.at(-1) !== 'packages') return
+            sources.push(
+              typeof r?.tarball === 'string'
+                ? origin(r.tarball)
+                : typeof r?.type === 'string'
+                  ? `${r.type}:`
+                  : 'registry',
+            )
+            if (!r || typeof r.type === 'string' || (r.tarball === undefined && !r.integrity))
+              return wrong.add(
+                `${at} resolves to ${JSON.stringify(r)}, not ${pkg} from the registry`,
+              )
+            if (typeof r.tarball === 'string') ownTarball(wrong, pkg, version, r.tarball)
+            return
+          }
+          // a dependency: `{specifier, version}` (importers) or a version (snapshots, v5 importers)
+          if (isObject(value)) {
+            if ('specifier' in value) plainSpec(wrong, pkg, at, value.specifier)
+            if (!lockedVersion(value.version))
+              wrong.add(
+                `${at}: ${pkg} resolves to ${JSON.stringify(value.version)}, not a version of it from the registry`,
+              )
+            return
+          }
+          if (!lockedVersion(value) && !plainRange(value))
+            wrong.add(
+              `${at}: ${pkg} resolves to ${JSON.stringify(value)}, not a version of it from the registry`,
+            )
+        },
+      ),
+    )
   }
-  return { rest: stable(rest), sources, ...notOwn(pkg, copies) }
+  return { rest: stable(rest), sources, ...wrong.result }
 }
 
-/** yarn.lock v1: entries by their header, the alerted package's entries and dependency lines out */
+/** yarn's descriptors of an entry header: `lodash@^4, "lodash@^4.17.21":` → each unquoted */
+const descriptors = (header: string) =>
+  header
+    .replace(/:\s*$/, '')
+    .split(',')
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+
+/**
+ * yarn.lock v1: entries by their header. An entry of the alerted package (by its first
+ * descriptor) must ask for it by plain ranges only (`lodash@^4`, not `lodash@npm:evil@^1`, a URL or
+ * git), lock a strict version and resolve to its own tarball; a dependency line of another entry
+ * that names it must be a plain range. Those leave the rest.
+ */
 function yarnClassic(text: string, pkg: string): Reading {
   const blocks: string[][] = []
   for (const line of text.split(/\r?\n/)) {
@@ -210,50 +306,76 @@ function yarnClassic(text: string, pkg: string): Reading {
     else throw new Error('an indented line before any entry')
   }
   const sources: string[] = []
-  const copies: { version: string; url: string }[] = []
+  const wrong = new Wrong()
   const rest: string[] = []
   for (const [header = '', ...body] of blocks) {
-    const first = header.replace(/:\s*$/, '').split(',')[0] ?? ''
-    if (descriptorName(first) === pkg) {
-      const resolved = body.map((l) => /^\s+resolved:? +"?([^"\s]+)"?/.exec(l)?.[1]).find(Boolean)
+    const descs = descriptors(header)
+    if (descs.some((d) => splitAt(d)?.[0] === pkg || descriptorName(d) === pkg)) {
+      for (const d of descs) {
+        const [name, range] = splitAt(d) ?? []
+        if (name !== pkg || !plainRange(range))
+          wrong.add(`entry ${header.replace(/:\s*$/, '')}: ${d} is not ${pkg} by a version range`)
+      }
+      const value = (key: string) =>
+        body.map((l) => new RegExp(`^\\s+${key}:? +"?([^"\\s]+)"?`).exec(l)?.[1]).find(Boolean)
+      const resolved = value('resolved')
+      const version = lockedVersion(value('version'))
       sources.push(resolved ? origin(resolved) : 'none')
-      const version = body.map((l) => /^\s+version:? +"?([^"\s]+)"?/.exec(l)?.[1]).find(Boolean)
-      if (resolved) copies.push({ version: version ?? '', url: resolved })
+      if (!version) wrong.add(`entry ${header.replace(/:\s*$/, '')}: no version of ${pkg}`)
+      else if (resolved) ownTarball(wrong, pkg, version, resolved)
       continue
     }
     const kept = body.filter((l) => {
-      const name = /^\s+"?((?:@[^/\s"]+\/)?[^@\s"]+)"?\s/.exec(l)?.[1]
-      return name !== pkg
+      const m = /^\s+"?((?:@[^/\s"]+\/)?[^@\s"]+)"?\s+"?([^"]*)"?\s*$/.exec(l)
+      if (m?.[1] !== pkg) return true
+      plainSpec(wrong, pkg, `entry ${header.replace(/:\s*$/, '')}`, m[2])
+      return false
     })
     rest.push([header, ...kept].join('\n'))
   }
-  return { rest: rest.sort().join('\n\n'), sources, ...notOwn(pkg, copies) }
+  return { rest: rest.sort().join('\n\n'), sources, ...wrong.result }
 }
 
-/** yarn.lock of Yarn Berry: entries whose resolution is the alerted package out */
+/**
+ * yarn.lock of Yarn Berry. An entry whose key or resolution names the alerted package must be it
+ * from the registry: every descriptor `<pkg>@npm:<range>`, the resolution `<pkg>@npm:<version>`
+ * (not `patch:`, `link:`, `file:`, git or another package); a dependency of it elsewhere
+ * (`lodash: "npm:^4"`) must be a plain range. Those leave the rest.
+ */
 function yarnBerry(text: string, pkg: string): Reading {
   const data: unknown = parse(text)
   if (!isObject(data)) throw new Error('not YAML')
   const sources: string[] = []
-  const ofPkg = (key: string, entry: unknown) => {
-    const resolution = isObject(entry) ? entry.resolution : undefined
-    const named =
-      typeof resolution === 'string'
-        ? splitAt(resolution)?.[0]
-        : descriptorName(key.split(',')[0] ?? '')
-    return named === pkg
-  }
-  for (const [key, entry] of Object.entries(data)) {
-    if (key === '__metadata' || !ofPkg(key, entry)) continue
-    const resolution = isObject(entry) ? String(entry.resolution ?? '') : ''
-    const protocol = splitAt(resolution)?.[1]?.split(':')[0]
-    sources.push(protocol ? `${protocol}:` : 'none')
-  }
+  const wrong = new Wrong()
+  const entryOf = (key: string, entry: unknown) =>
+    isObject(entry) &&
+    'resolution' in entry &&
+    (descriptors(key).some((d) => splitAt(d)?.[0] === pkg) ||
+      (typeof entry.resolution === 'string' && splitAt(entry.resolution)?.[0] === pkg))
   const rest = scrub(
     data,
-    (key, value) => key === pkg || (isObject(value) && 'resolution' in value && ofPkg(key, value)),
+    (key, value) => key === pkg || entryOf(key, value),
+    (key, value, path) => {
+      if (isMeta(path)) return
+      if (key === pkg && !isObject(value))
+        return plainSpec(wrong, pkg, `${where(path, key)}`, value, true)
+      if (!isObject(value)) return
+      const resolution = String(value.resolution ?? '')
+      const [name, locator] = splitAt(resolution) ?? []
+      const protocol = locator?.includes(':') ? locator.slice(0, locator.indexOf(':')) : ''
+      sources.push(protocol ? `${protocol}:` : 'none')
+      if (name !== pkg || protocol !== 'npm' || !lockedVersion(locator?.slice(4)))
+        wrong.add(
+          `entry ${key}: resolves to ${JSON.stringify(resolution)}, not ${pkg}@npm:<version>`,
+        )
+      for (const d of descriptors(key)) {
+        const [dn, range] = splitAt(d) ?? []
+        if (dn !== pkg || !range?.startsWith('npm:') || !plainRange(range.slice(4)))
+          wrong.add(`entry ${key}: ${d} is not ${pkg} by a version range of the registry`)
+      }
+    },
   )
-  return { rest: stable(rest), sources }
+  return { rest: stable(rest), sources, ...wrong.result }
 }
 
 /**
@@ -267,25 +389,39 @@ const bunLock: Reader = (text, pkg) => {
   const data: unknown = JSON.parse(stripTrailingCommas(text))
   if (!isObject(data)) throw new Error('not a JSON object')
   const sources: string[] = []
-  let wrong: string | undefined
+  const wrong = new Wrong()
   const atPkg = (key: string) => key === pkg || key.endsWith(`/${pkg}`)
   const ofPkg = (value: unknown) =>
     Array.isArray(value) && typeof value[0] === 'string' && splitAt(value[0])?.[0] === pkg
-  const installs = (key: string, value: unknown) => atPkg(key) || ofPkg(value)
-  if (isObject(data.packages))
-    for (const [key, entry] of Object.entries(data.packages)) {
-      if (!installs(key, entry)) continue
-      const [id, registry] = Array.isArray(entry) ? entry : []
-      sources.push(typeof registry === 'string' && registry ? origin(registry) : 'default')
-      const [name, version] = (typeof id === 'string' && splitAt(id)) || []
-      if (name !== pkg || !version || !isVersion(version) || registry !== '')
-        wrong ??= `${key} installs ${JSON.stringify(id ?? entry)}${typeof registry === 'string' && registry ? ` from ${registry}` : ''}, not ${pkg}@<version> from the default registry`
-    }
-  const rest = scrub(data, (key, value) => key === pkg || ofPkg(value))
-  // an install path of the package under `packages` leaves too (its value is checked above)
-  if (isObject(rest) && isObject(rest.packages))
-    rest.packages = Object.fromEntries(Object.entries(rest.packages).filter(([key]) => !atPkg(key)))
-  return { rest: stable(rest), sources, ...(wrong ? { wrong } : {}) }
+  const installed = (key: string, entry: unknown) => {
+    const [id, registry] = Array.isArray(entry) ? entry : []
+    sources.push(typeof registry === 'string' && registry ? origin(registry) : 'default')
+    const [name, version] = (typeof id === 'string' && splitAt(id)) || []
+    if (name !== pkg || !version || !isVersion(version) || registry !== '')
+      wrong.add(
+        `${key} installs ${JSON.stringify(id ?? entry)}${typeof registry === 'string' && registry ? ` from ${registry}` : ''}, not ${pkg}@<version> from the default registry`,
+      )
+  }
+  const { packages, ...others } = data
+  // `packages`: an install path of the package, or an entry that names it
+  const keptPackages = isObject(packages)
+    ? Object.fromEntries(
+        Object.entries(packages).filter(([key, entry]) => {
+          if (!atPkg(key) && !ofPkg(entry)) return true
+          installed(key, entry)
+          return false
+        }),
+      )
+    : packages
+  // everywhere else (and in the info of other packages): a dependency on it, a plain range
+  const rest = scrub(
+    { ...others, packages: keptPackages },
+    (key) => key === pkg,
+    (key, value, path) => {
+      if (!isMeta(path)) plainSpec(wrong, pkg, `${where(path, key)}`, value)
+    },
+  )
+  return { rest: stable(rest), sources, ...wrong.result }
 }
 
 /** the module of `pkg` among a go.mod's requirements: itself, or the longest path it is under */
