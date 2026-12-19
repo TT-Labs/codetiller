@@ -1,5 +1,9 @@
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { agentFailure, limitHit, stderrTail } from './agent.js'
+import { agentFailure, limitHit, stderrTail, takeHarnessVersion, versionProbe } from './agent.js'
 
 const LIMITS = { max_turns: 60, timeout_s: 1200, budget_usd: 5 }
 
@@ -58,4 +62,34 @@ it('names the limit by the setting it was read from: the model entry or the agen
   expect(
     limitHit({ exit: 'budget' }, LIMITS, { ...origin, from: { budget_usd: 'daily' } }),
   ).toContain('(what was left today of security.max_cost_usd_per_day)')
+})
+
+it('the version is the number in what `--version` printed, whatever surrounds it', () => {
+  const of = (printed: string) => takeHarnessVersion(`tiller-harness-version: ${printed}`).version
+  expect(of('2.1.325 (Claude Code)')).toBe('2.1.325')
+  expect(of('codex-cli 0.177.4')).toBe('0.177.4')
+  expect(of('opencode v2.2.5')).toBe('2.2.5')
+  expect(of('codex-cli 0.178.0-alpha.1')).toBe('0.178.0-alpha.1')
+  expect(of('')).toBeUndefined()
+  expect(of('command not found')).toBeUndefined()
+  // no probe line: stderr as it was
+  expect(takeHarnessVersion('boom\n')).toEqual({ stderr: 'boom\n' })
+})
+
+it('the probe writes one marked line on stderr, empty when the CLI is missing', () => {
+  const bin = mkdtempSync(join(tmpdir(), 'probe-'))
+  writeFileSync(join(bin, 'fakecli'), '#!/bin/sh\necho "9.8.7 (Fake CLI)"\necho second\n', {
+    mode: 0o755,
+  })
+  const stderrOf = (cli: string) =>
+    spawnSync('sh', ['-c', versionProbe(cli)], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    })
+  const ok = stderrOf('fakecli')
+  expect(ok.stdout).toBe('')
+  expect(takeHarnessVersion(ok.stderr)).toEqual({ version: '9.8.7', stderr: '' })
+  const missing = stderrOf('tiller-no-such-cli')
+  expect(missing.status).toBe(0)
+  expect(takeHarnessVersion(missing.stderr)).toEqual({ stderr: '' })
 })

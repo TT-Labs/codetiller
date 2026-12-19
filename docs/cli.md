@@ -118,7 +118,7 @@ Options of `tiller task enqueue`:
 | `tiller task list` | All tasks with their state. |
 | `tiller task show <id>` | The timeline of a task: human messages, agent questions and summaries, runs. The preflight's size limits and each run's limits, with where each came from (`model`, `config`, `project`, …). A run manifest that is there but cannot be read gets a one-line warning. |
 | `tiller task diff <id>` | The change on the task branch against its base, as a patch for `git apply`. |
-| `tiller task manifest <runId>` | What a run was made of: repository commit, skills, model, image, prompt. `--check` verifies every input is still there and unchanged; exit 1 on drift. |
+| `tiller task manifest <runId>` | What a run was made of: repository commit, skills, model, the agent's command line tool and its version (`agent.harness_version`, as the container reported it), image, prompt. `--check` verifies every input is still there and unchanged; exit 1 on drift. |
 | `tiller task metrics` | Delivery, first pass, human interventions and cost, over all tasks and per repository, config and model. |
 
 ### Pull requests, verification, CI

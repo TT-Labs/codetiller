@@ -79,6 +79,10 @@ export class Launcher {
     ) =>
       writeManifest(r.dir, {
         ...inputs,
+        agent: {
+          ...inputs.agent,
+          ...(agent.harness_version ? { harness_version: agent.harness_version } : {}),
+        },
         result: {
           exit: agent.exit,
           ...costOf(agent, usage),
