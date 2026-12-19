@@ -133,7 +133,7 @@ Where it shows: under `Resolved version, checked against the alerts and the regi
 
 ## The proof of a security fix
 
-A security task claims to fix something, and the verdict says whether the change proves it: **`proven`**, **`unproven`** or, for any other task, `not_applicable`. The evidence depends on where the task came from:
+A security task claims to fix something, and the verdict says whether the change proves it: **`proven`**, **`unproven`** or, for any other task, `not_applicable`. Only a change that passed verification can be `proven`. One that failed or errored is `unproven`, also when verification stopped before the tests ran (conflict markers, a failed lockfile step or resolved-version check). On top of that, the evidence depends on where the task came from:
 
 - **From Dependabot alerts:** `proven` when the [resolved-version check](#the-resolved-version-check) passed. A check that failed, or was skipped, leaves the task `unproven`.
 - **From code scanning** (a vulnerability in the repository's own code): `proven` when at least one test the change added fails against the base code and passes with the change, that is `failsWithoutChange: yes` from the [extra run of the added tests](#does-an-added-test-fail-without-the-change). An added test that also passes without the change (`no`) or that could not run there (`could_not_run`) is no proof. No second run is made for this; it is the same run.

@@ -3154,7 +3154,7 @@ it('resolved-version check: a deprecated version the lockfile resolves to fails 
     passes: true,
   })
   const verdict = items.lastVerified(item.id)
-  expect(verdict?.verdict).toEqual(bareVerdict('fail'))
+  expect(verdict?.verdict).toEqual(bareVerdict('fail', 'dependabot'))
   expect(verdict?.text).toMatch(
     /^verification failed: lodash resolved to 4\.18\.0, which is not allowed\n/,
   )
@@ -3193,6 +3193,8 @@ it("resolved-version check: a version inside an alert's vulnerable range fails v
   })
   const verdict = items.lastVerified(item.id)
   expect(verdict?.verdict?.status).toBe('fail')
+  // the early stop still says the fix is not proven
+  expect(verdict?.verdict?.proof).toBe('unproven')
   expect(verdict?.text).toContain(
     '- resolved lodash 4.17.21: not allowed (inside the vulnerable range < 4.17.22 of alert #1)',
   )

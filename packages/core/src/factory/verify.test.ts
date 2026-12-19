@@ -1063,7 +1063,7 @@ it('a security task is proven by its own evidence: the resolved version, or a te
     origin: 'original',
     outcome: 'pass',
   } as const
-  const of = (...tests: TestRecord[]) => ({ tests })
+  const of = (...tests: TestRecord[]) => ({ status: 'pass' as const, tests })
   // dependabot: the resolved-version check decides, not the tests
   expect(proof(of(added('pass', 'yes')), { status: 'pass' }, 'dependabot')).toBe('proven')
   expect(proof(of(), { status: 'fail' }, 'dependabot')).toBe('unproven')
@@ -1080,6 +1080,18 @@ it('a security task is proven by its own evidence: the resolved version, or a te
   // any other task has nothing to prove
   for (const source of ['github', 'issues', 'split', ''])
     expect(proof(of(added('pass', 'yes')), { status: 'pass' }, source)).toBe('not_applicable')
+  // only a verification that passed proves anything, whatever the evidence
+  for (const status of ['fail', 'error'] as const) {
+    const failed = { status, tests: [added('pass', 'yes')] }
+    expect(proof(failed, { status: 'pass' }, 'dependabot')).toBe('unproven')
+    expect(proof(failed, { status: 'pass' }, 'code-scanning')).toBe('unproven')
+    expect(proof(failed, { status: 'pass' }, 'github')).toBe('not_applicable')
+  }
+  // a verdict of an early stop (conflict markers, lockfile, resolved version, a crash) is never proven
+  expect(bareVerdict('fail', 'dependabot').proof).toBe('unproven')
+  expect(bareVerdict('error', 'code-scanning').proof).toBe('unproven')
+  expect(bareVerdict('fail', 'github').proof).toBe('not_applicable')
+  expect(bareVerdict('fail')).not.toHaveProperty('proof')
 })
 
 it('the proof shows in the verdict text and in the stored verdict', () => {

@@ -399,8 +399,15 @@ export const VerdictSchema = z.object({
 })
 export type Verdict = z.infer<typeof VerdictSchema>
 
-/** A verdict that names nothing: the commit could not be verified at all, or trivially fails. */
-export const bareVerdict = (status: Verdict['status']): Verdict => VerdictSchema.parse({ status })
+/**
+ * A verdict that names nothing: the commit could not be verified at all, or trivially fails.
+ * With the task's `source` it also says the {@link proof}: never proven, as nothing passed.
+ */
+export const bareVerdict = (status: Verdict['status'], source?: string): Verdict =>
+  VerdictSchema.parse({
+    status,
+    ...(source === undefined ? {} : { proof: proof({ status, tests: [] }, undefined, source) }),
+  })
 
 /** ids of the added tests that pass against the base code */
 export const unproven = (v: Verification) =>
@@ -409,7 +416,8 @@ export const unproven = (v: Verification) =>
     .map((t) => `${t.suite === 'main' ? '' : `${t.suite}: `}${t.id}`)
 
 /**
- * Does the change prove the fix of a security task (#84)? A Dependabot task: the resolved-version
+ * Does the change prove the fix of a security task (#84)? Only a verification that passed can
+ * prove anything; on top of that, a Dependabot task: the resolved-version
  * check passed (`undefined` = it did not run, a skipped one said nothing). A code-scanning task:
  * at least one added test fails against the base code (`failsWithoutChange: 'yes'`, from the run
  * `verify.ts` already makes) and passes with the change; `no` and `could_not_run` are no
@@ -417,18 +425,18 @@ export const unproven = (v: Verification) =>
  */
 export type Proof = 'proven' | 'unproven' | 'not_applicable'
 export function proof(
-  verdict: Pick<Verification, 'tests'>,
+  verdict: Pick<Verification, 'tests' | 'status'>,
   resolvedCheck: { status: 'pass' | 'fail' | 'skipped' } | undefined,
   source: string,
 ): Proof {
+  if (source !== 'dependabot' && source !== 'code-scanning') return 'not_applicable'
+  if (verdict.status !== 'pass') return 'unproven'
   if (source === 'dependabot') return resolvedCheck?.status === 'pass' ? 'proven' : 'unproven'
-  if (source === 'code-scanning')
-    return verdict.tests.some(
-      (t) => t.origin === 'added' && t.failsWithoutChange === 'yes' && t.outcome === 'pass',
-    )
-      ? 'proven'
-      : 'unproven'
-  return 'not_applicable'
+  return verdict.tests.some(
+    (t) => t.origin === 'added' && t.failsWithoutChange === 'yes' && t.outcome === 'pass',
+  )
+    ? 'proven'
+    : 'unproven'
 }
 
 export function verdictOf(v: Verification): Verdict {
