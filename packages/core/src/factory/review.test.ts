@@ -2,6 +2,9 @@ import { expect, it } from 'vitest'
 import {
   concernsMessage,
   diffForPrompt,
+  factorySection,
+  lockfileWritten,
+  lockfileWrittenText,
   MAX_DIFF_CHARS,
   parseReview,
   REVIEW_DEFAULTS,
@@ -82,6 +85,36 @@ it('a diff too long for the prompt is cut, and the reader is told', () => {
   const long = diffForPrompt('x'.repeat(MAX_DIFF_CHARS + 500))
   expect(long.length).toBeLessThan(MAX_DIFF_CHARS + 200)
   expect(long).toContain('500 more characters; read the files in /workspace')
+})
+
+it("the lockfile step's timeline line reads back; other lines do not", () => {
+  const w = {
+    files: ['pnpm-lock.yaml', 'web/package-lock.json'],
+    commands: ['pnpm install --lockfile-only', 'cd web && npm install --package-lock-only'],
+    commit: 'abcdef12',
+  }
+  const text = lockfileWrittenText(w)
+  expect(text).toBe(
+    'lockfile written by the factory through the registry proxy: pnpm-lock.yaml, web/package-lock.json (`pnpm install --lockfile-only`, `cd web && npm install --package-lock-only`) → abcdef12',
+  )
+  expect(lockfileWritten(text)).toEqual(w)
+  expect(lockfileWritten('lockfile in step with the manifests (`pnpm i`)')).toBeUndefined()
+})
+
+it("the reader's factory section: what the factory wrote and checked, nothing when it did neither", () => {
+  expect(factorySection({ written: [] })).toBe('')
+  expect(factorySection({ written: [], resolved: [] })).toBe('')
+  const written = [{ files: ['pnpm-lock.yaml'], commands: ['pnpm i'], commit: 'abcdef12' }]
+  const both = factorySection({
+    written,
+    resolved: ['resolved lodash 4.18.1: allowed (target)'],
+  })
+  expect(both).toContain('## What the factory wrote and checked after the agent')
+  expect(both).toContain('- `pnpm-lock.yaml`: `pnpm i`, commit abcdef12')
+  expect(both).toContain('need no check by hand')
+  expect(both).toContain('Whether the manifest change that caused them is right is still yours')
+  expect(both).toContain('- resolved lodash 4.18.1: allowed (target)')
+  expect(factorySection({ written })).not.toContain('resolved-version')
 })
 
 const auto = { enabled: true, fix: 'auto' as const, max_rounds: 1 }

@@ -34,6 +34,10 @@ import { checkResolved, checksResolved, type ResolvedCheck } from './resolved-ch
 import {
   concernsMessage,
   diffForPrompt,
+  factorySection,
+  type LockfileWrite,
+  lockfileWritten,
+  lockfileWrittenText,
   parseReview,
   REVIEW_DEFAULTS,
   type ReviewReport,
@@ -138,7 +142,7 @@ export class Delivery {
     const read = await this.reviewFor(item)
       .then((s) => {
         settings = s
-        return this.secondRead(item, head, log, s)
+        return this.secondRead(item, head, log, s, resolved?.lines)
       })
       .catch((e: Error) => {
         const text = `second reader failed: ${e.message.slice(0, 300)}`
@@ -281,7 +285,7 @@ export class Delivery {
       item.id,
       'factory',
       'state',
-      `lockfile written by the factory through the registry proxy: ${r.files.join(', ')} (${ran}) → ${after.slice(0, 8)}`,
+      lockfileWrittenText({ files: r.files, commands: r.commands, commit: after.slice(0, 8) }),
       of.run?.id,
     )
     log(`lockfile: ${r.files.join(', ')} → ${after.slice(0, 8)}`)
@@ -448,6 +452,8 @@ export class Delivery {
     head: string,
     log: (m: string) => void,
     settings: ReviewSettings,
+    /** the resolved-version check's result at `head`, when there was one */
+    resolved?: string[],
   ): Promise<{ text: string; verdict: ReviewVerdict; report: ReviewReport | null } | undefined> {
     const env = this.deps.env
     if (!settings.enabled || !env) return undefined
@@ -455,7 +461,10 @@ export class Delivery {
     const last = items.pulls.review(item.id)
     if (last?.head === head && last.report)
       return { text: renderReview(last.report), verdict: last.verdict, report: last.report }
-    const result = await this.readChange(item, item.base_commit, head, { model: settings.model })
+    const result = await this.readChange(item, item.base_commit, head, {
+      model: settings.model,
+      resolved,
+    })
     items.pulls.addReview({ item_id: item.id, head, ...result.stored })
     items.event(item.id, 'factory', 'review', result.text, result.stored.run_id)
     log(`second reader: ${result.stored.verdict}`)
@@ -506,9 +515,10 @@ export class Delivery {
     head: string,
     /**
      * `messages: false`: the task text alone, without what the human said later (for trying the
-     * reader on a past state); `model`: read with this model in place of the task's
+     * reader on a past state); `model`: read with this model in place of the task's;
+     * `resolved`: the resolved-version check's result at `head`
      */
-    opts: { messages?: boolean; model?: string } = {},
+    opts: { messages?: boolean; model?: string; resolved?: string[] } = {},
   ) {
     this.base.launcher.modelEnv()
     const { items } = this.deps
@@ -526,8 +536,13 @@ export class Delivery {
             .map((e) => e.text ?? '')
     const issue = issueText(item, said)
     const diff = await repo.diff(base, head)
+    const factory = factorySection({
+      written: await this.lockfilesWritten(item.id, repo, base, head),
+      resolved: opts.resolved,
+    })
     const text = (await this.base.paths.prompt('review.md'))
       .replace('{{issue}}', () => issue)
+      .replace('{{factory}}', () => factory)
       .replace('{{diff}}', () => diffForPrompt(diff))
     const runId = runIdFor(`${item.id}-review`)
     const dir = await items.store.runDir(runId)
@@ -578,6 +593,26 @@ export class Delivery {
         duration_s: agent.duration_s,
       },
     }
+  }
+
+  /**
+   * The lockfiles the factory's lockfile step committed in `base..head`, as the timeline names
+   * them: those of an earlier round too (a later step finds the lockfile in step and writes
+   * nothing), none of a commit that is no longer on the branch.
+   */
+  private async lockfilesWritten(
+    id: string,
+    repo: TaskRepo,
+    base: string,
+    head: string,
+  ): Promise<LockfileWrite[]> {
+    const written = this.items
+      .events(id)
+      .filter((e) => e.actor === 'factory' && e.kind === 'state')
+      .flatMap((e) => lockfileWritten(e.text ?? '') ?? [])
+    if (!written.length) return []
+    const commits = (await repo.git(['rev-list', `${base}..${head}`])).split('\n').filter(Boolean)
+    return written.filter((w) => commits.some((c) => c.startsWith(w.commit)))
   }
 
   /** Tell the PR what a run did. A failed comment is a timeline note, never a failed run. */

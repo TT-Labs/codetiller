@@ -34,6 +34,7 @@ import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
 import type { RegistryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
+import type { ReviewSettings } from './review.js'
 import { repoSettings } from './security.js'
 import { bareVerdict } from './verdict.js'
 
@@ -2172,6 +2173,8 @@ async function lockfileTask(
     prs?: string[]
     /** GitHub's answer when an alert is asked for again (throws = it cannot be asked) */
     alertApi?: (n: number) => Promise<DependabotAlert>
+    /** the second reader reads the change once it passes */
+    review?: boolean
   } = {},
 ) {
   const fx = await preflightFactory('unused')
@@ -2285,6 +2288,12 @@ async function lockfileTask(
     },
   }
   const { prs, alertApi } = pm
+  if (pm.review)
+    (deps as unknown as { review: ReviewSettings }).review = {
+      enabled: true,
+      fix: 'off',
+      max_rounds: 1,
+    }
   if (alertApi)
     (deps as unknown as { tracker: unknown }).tracker = {
       ready: async () => [],
@@ -2750,6 +2759,52 @@ it('resolved-version check: the target passes, and is said so', async () => {
   expect(verdict?.verdict?.status).toBe('pass')
   expect(verdict?.text).toContain('- resolved lodash 4.18.1: allowed (target)')
   expect(prs[0]).toContain('- resolved lodash 4.18.1: allowed (target)')
+})
+
+it('the second reader is told which files the factory wrote and what the resolved-version check said', async () => {
+  const { items, factory, item, prompts } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: true,
+  })
+  const head = await (
+    factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths
+    .repo(item.id)
+    .head()
+  const review = prompts.find((p) => p.includes('You are the second reader')) as string
+  expect(review).toBeDefined()
+  expect(review).toContain('## What the factory wrote and checked after the agent')
+  expect(review).toContain(
+    `- \`pnpm-lock.yaml\`: \`pnpm install --lockfile-only --ignore-scripts\`, commit ${head.slice(0, 8)}`,
+  )
+  expect(review).toContain('not by the agent')
+  expect(review).toContain('- resolved lodash 4.18.1: allowed (target)')
+  // the section comes before the diff, which carries the lockfile
+  expect(review.indexOf('What the factory wrote')).toBeLessThan(review.indexOf('```diff'))
+  expect(review).toContain('+++ b/pnpm-lock.yaml')
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    `lockfile written by the factory through the registry proxy: pnpm-lock.yaml (\`pnpm install --lockfile-only --ignore-scripts\`) → ${head.slice(0, 8)}`,
+  )
+})
+
+it('without a lockfile step the second reader gets no section on what the factory wrote', async () => {
+  const { prompts } = await lockfileTask({
+    passes: true,
+    review: true,
+    // the agent leaves the manifest as it was: nothing for the lockfile step to do
+    agent: (ws) => {
+      writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.17.20"}}\n')
+      writeFileSync(join(ws, 'a.txt'), 'changed\n')
+    },
+  })
+  const review = prompts.find((p) => p.includes('You are the second reader')) as string
+  expect(review).toContain('+changed')
+  expect(review).not.toContain('What the factory wrote')
+  expect(review).not.toContain('{{factory}}')
 })
 
 it('a dependency nothing imports is noted on the timeline, in the facts and on the pull request, never failed', async () => {

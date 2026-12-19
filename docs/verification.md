@@ -137,6 +137,8 @@ When enabled, a **second reader** runs after a change passes verification: a rea
 
 Each finding is either a `change` — the reader would not approve without it — or a `note`.
 
+The reader sees only the diff, so it is also told what the factory itself did after the agent's run. When the [lockfile step](#what-verification-does) committed lockfiles that are in the diff (in this delivery or an earlier review round), the prompt lists each file with the command that wrote it and the commit. It says that these files came from the package manager through the registry proxy, not from the agent, so integrity hashes and resolved entries need no check by hand. The reader still judges whether the manifest change that caused them is right. For a task of npm Dependabot alerts, the prompt also carries the result of the resolved-version check (allowed, target), so the reader does not work it out again. Without a lockfile step and a check, the prompt has no such section.
+
 By default the second reader is **advisory**. Its findings are shown on the task and in the pull request and never block anything, because it is an agent reading text an agent wrote. Treat it as a reviewer's first pass, not as a gate.
 
 ### A review round before the pull request
