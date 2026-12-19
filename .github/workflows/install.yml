@@ -1,7 +1,8 @@
 name: Install
 
-# install.sh on a clean ubuntu runner, the way docs/install-docker.md says, then tiller doctor and
-# the dashboard. No secrets: the model key and the GitHub token stay unconfigured.
+# install.sh on a clean ubuntu runner, the way docs/install-docker.md says, then tiller doctor, tiller
+# audit (placeholder model key) and the dashboard. No secrets: the model key and the GitHub token
+# stay unconfigured.
 # A release installs its own published images (called from release.yml); started by hand, the
 # given release; a change of deploy/ or images/ builds the images from the checkout.
 on:
