@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { type Db, fromJson, toJson } from '../store/db.js'
-import { testUnit } from './onboard.js'
+import { isCut } from './onboard.js'
 
 export interface RepoEntry {
   /** GitHub owner/name */
@@ -92,6 +92,7 @@ export class Repos {
 
   remove(repo: string) {
     this.db.raw.transaction(() => {
+      this.db.run('DELETE FROM repo_unstable_clean WHERE repo = ?', repo)
       this.db.run('DELETE FROM repo_unstable_tests WHERE repo = ?', repo)
       this.db.run('DELETE FROM repos WHERE repo = ?', repo)
     })()
@@ -116,7 +117,7 @@ export class Repos {
    * what the runs saw, their count of clean runs starts again. A known test that neither run
    * reported (renamed, deleted) is forgotten; one that was reported stays as it was. `reported`
    * null = the runs cannot tell (no report, timed out): the suite's rows stay as they are. `cut` =
-   * files and packages a run did not get through (`testUnit` of an id): their rows stay too.
+   * files, packages and modules a run did not get through (`cutShort`): their rows stay too.
    */
   recordBaseline(
     repo: string,
@@ -136,22 +137,101 @@ export class Repos {
             repo,
             s.suite,
           ))
-            if (!s.reported.has(id) && !s.cut?.has(testUnit(id)))
-              this.db.run(
-                'DELETE FROM repo_unstable_tests WHERE repo = ? AND suite = ? AND test_id = ?',
-                repo,
-                s.suite,
-                id,
-              )
-        for (const t of s.unstable)
+            if (!s.reported.has(id) && !isCut(id, s.cut)) this.forget(repo, s.suite, id)
+        for (const t of s.unstable) {
+          this.startOver(repo, s.suite, t.id)
           this.db.run(
             `INSERT INTO repo_unstable_tests (repo, suite, test_id, outcomes, seen_at, clean_runs)
              VALUES (@repo, @suite, @test_id, @outcomes, @at, 0)
              ON CONFLICT(repo, suite, test_id) DO UPDATE SET outcomes = @outcomes, seen_at = @at, clean_runs = 0`,
             { repo, suite: s.suite, test_id: t.id, outcomes: JSON.stringify(t.outcomes), at },
           )
+        }
       }
     })()
+  }
+
+  /** an unstable test taken off the list, with the clean runs it counted */
+  private forget(repo: string, suite: string, id: string) {
+    this.startOver(repo, suite, id)
+    this.db.run(
+      'DELETE FROM repo_unstable_tests WHERE repo = ? AND suite = ? AND test_id = ?',
+      repo,
+      suite,
+      id,
+    )
+  }
+
+  /** the clean runs a test counted, forgotten: it was seen differ */
+  private startOver(repo: string, suite: string, id: string) {
+    this.db.run(
+      'DELETE FROM repo_unstable_clean WHERE repo = ? AND suite = ? AND test_id = ?',
+      repo,
+      suite,
+      id,
+    )
+  }
+
+  /**
+   * What the verification of task `of.task` at base commit `of.base` saw of the repository's
+   * unstable tests. A `clean` test (passed at the base commit and with the change) counts a clean
+   * run, once per task and base commit however often it is verified; at `clearAfter` it is taken
+   * off the list. A test seen `differ` (failed, then passed when run once more) starts its count
+   * again, with what the runs saw. Returns the tests taken off.
+   */
+  recordCleanRuns(
+    repo: string,
+    of: { task: string; base: string },
+    seen: { clean: { suite: string; id: string }[]; differ: { suite: string; id: string }[] },
+    clearAfter: number,
+  ): { suite: string; id: string }[] {
+    const at = this.db.now()
+    const cleared: { suite: string; id: string }[] = []
+    this.db.raw.transaction(() => {
+      for (const t of seen.clean) {
+        const listed = this.db.one(
+          'SELECT 1 FROM repo_unstable_tests WHERE repo = ? AND suite = ? AND test_id = ?',
+          repo,
+          t.suite,
+          t.id,
+        )
+        if (!listed) continue
+        this.db.run(
+          `INSERT OR IGNORE INTO repo_unstable_clean (repo, suite, test_id, item_id, base_commit, at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          repo,
+          t.suite,
+          t.id,
+          of.task,
+          of.base,
+          at,
+        )
+        const row = this.db.one<{ clean_runs: number }>(
+          `UPDATE repo_unstable_tests SET clean_runs = (
+             SELECT count(*) FROM repo_unstable_clean c
+             WHERE c.repo = @repo AND c.suite = @suite AND c.test_id = @id)
+           WHERE repo = @repo AND suite = @suite AND test_id = @id RETURNING clean_runs`,
+          { repo, suite: t.suite, id: t.id },
+        )
+        if (row && row.clean_runs >= clearAfter) {
+          this.forget(repo, t.suite, t.id)
+          cleared.push(t)
+        }
+      }
+      for (const t of seen.differ) {
+        const changed = this.db.run(
+          `UPDATE repo_unstable_tests SET outcomes = ?, seen_at = ?, clean_runs = 0
+           WHERE repo = ? AND suite = ? AND test_id = ?`,
+          JSON.stringify(['fail', 'pass']),
+          at,
+          repo,
+          t.suite,
+          t.id,
+        )
+        if (changed) this.startOver(repo, t.suite, t.id)
+      }
+    })()
+    return cleared
   }
 }
 

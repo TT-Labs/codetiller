@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { DEFAULT_IMAGE, LOCAL_IMAGE } from '../sandbox/image.js'
-import { cutShort, repoSandbox, sandboxYaml, testUnit, unstableTests } from './onboard.js'
+import { cutShort, isCut, repoSandbox, sandboxYaml, testUnit, unstableTests } from './onboard.js'
 
 const sandbox = {
   toolchains: [{ lockfile: 'pnpm-lock.yaml', setup: 'pnpm install', test: 'pnpm test' }],
@@ -94,4 +94,26 @@ it('names the files and packages a run did not get through', () => {
     ]),
   ).toEqual(new Set(['m/cart', 'a.test.ts']))
   expect(testUnit('a.test.ts > suite > adds')).toBe('a.test.ts')
+})
+
+it('a JUnit case that errored outside a test (a pytest collection error) cuts its module short', () => {
+  // pytest names the module alone, or after the report's suite name
+  for (const id of ['tests.test_cart', 'pytest > tests.test_cart']) {
+    const cut = cutShort([
+      { id, passed: false, errored: true },
+      { id: 'tests.test_shop > test_x', passed: false },
+    ])
+    expect(isCut('tests.test_cart > test_total', cut)).toBe(true)
+    expect(isCut('tests.test_cart.TestCart > test_total', cut)).toBe(true)
+    expect(isCut('tests.test_cart_extra > test_total', cut)).toBe(false)
+    expect(isCut('tests.test_shop > test_x', cut)).toBe(false)
+  }
+  // a setup error of one test: its class
+  const setup = cutShort([{ id: 'tests.test_a.TestA > test_x', passed: false, errored: true }])
+  expect(isCut('tests.test_a.TestA > test_y', setup)).toBe(true)
+  expect(isCut('tests.test_a > test_z', setup)).toBe(false)
+  expect(isCut('m/cart > TestTotal', cutShort([{ id: 'm/cart > (package)', passed: false }]))).toBe(
+    true,
+  )
+  expect(isCut('a > x', undefined)).toBe(false)
 })

@@ -1,6 +1,13 @@
-import { type FactorySettings, useRepos, useSetDefaultModel, useSettings } from '../api'
+import {
+  type FactorySettings,
+  type KnownRepo,
+  useRepos,
+  useSetDefaultModel,
+  useSettings,
+} from '../api'
 import { Badge } from '../components/ui/Badge'
 import { Field, Select } from '../components/ui/form'
+import { ChevronRight } from '../components/ui/icons'
 import { Card, PageHeader } from '../components/ui/layout'
 import { ErrorBox, Loading } from '../components/ui/states'
 import { usePageTitle } from '../title'
@@ -107,7 +114,7 @@ function Repositories() {
           <h2 className="font-medium text-13 text-fg">Repositories</h2>
           <p className="text-fg-subtle text-xs leading-relaxed">
             Security work switched on per repository. Set in tiller.yaml under factory.repos; off
-            unless set there.
+            unless set there. Below each, its tests known to be unstable.
           </p>
         </div>
         {repos.error ? <ErrorBox error={repos.error} /> : null}
@@ -118,17 +125,20 @@ function Repositories() {
         ) : repos.data.repos.length ? (
           <ul className="divide-y divide-line">
             {repos.data.repos.map((r) => (
-              <li key={r.repo} className="flex flex-wrap items-center gap-2 py-2">
-                <span className="font-mono text-13 text-fg">{r.repo}</span>
-                {r.on.length ? (
-                  r.on.map((o) => (
-                    <Badge key={o} tone="warning">
-                      {o}
-                    </Badge>
-                  ))
-                ) : (
-                  <Badge>security off</Badge>
-                )}
+              <li key={r.repo} className="py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-13 text-fg">{r.repo}</span>
+                  {r.on.length ? (
+                    r.on.map((o) => (
+                      <Badge key={o} tone="warning">
+                        {o}
+                      </Badge>
+                    ))
+                  ) : (
+                    <Badge>security off</Badge>
+                  )}
+                </div>
+                <UnstableTests tests={r.unstable} />
               </li>
             ))}
           </ul>
@@ -139,5 +149,35 @@ function Repositories() {
         )}
       </div>
     </Card>
+  )
+}
+
+/**
+ * A repository's tests known to be unstable, closed by default. Each leaves the list after
+ * `verify.unstable_clear_after` clean runs (the repository's .factory/factory.yaml, default 10).
+ */
+export function UnstableTests({ tests }: { tests: KnownRepo['unstable'] }) {
+  if (!tests.length) return <p className="mt-1 text-fg-subtle text-xs">no unstable tests</p>
+  return (
+    <details className="group mt-1">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded text-fg-muted text-xs hover:text-accent-text [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="size-3.5 shrink-0 text-fg-subtle transition-transform group-open:rotate-90" />
+        {tests.length} unstable {tests.length === 1 ? 'test' : 'tests'}
+      </summary>
+      <ul className="mt-1.5 space-y-1 pl-5">
+        {tests.map((t) => (
+          <li key={`${t.suite}:${t.test_id}`} className="text-xs">
+            <span className="break-all font-mono text-fg">
+              {t.suite === 'main' ? '' : `${t.suite}: `}
+              {t.test_id}
+            </span>{' '}
+            <span className="text-fg-subtle">
+              ({t.outcomes.join(' then ')}; {t.clean_runs} clean{' '}
+              {t.clean_runs === 1 ? 'run' : 'runs'} since)
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
   )
 }

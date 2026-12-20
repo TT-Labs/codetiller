@@ -11,6 +11,7 @@ import {
   cutShort,
   type Onboarding,
   onboardingOk,
+  reportedTests,
   repoSandbox,
   type SuiteCheck,
   unstableTests,
@@ -119,11 +120,7 @@ export async function onboardRepo(
         }
         baseline.push({
           suite: name,
-          // every run made wrote a complete report: a test in none of them is gone
-          reported:
-            complete && (opts.single || again)
-              ? new Set([...complete, ...(again ?? [])].map((c) => c.id))
-              : null,
+          reported: reportedTests(complete, again, Boolean(opts.single)),
           cut: new Set([...cutShort(complete ?? []), ...cutShort(again ?? [])]),
           unstable: check.rerun?.unstable ?? [],
         })
