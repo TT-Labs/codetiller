@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest'
-import { AutoMergeRefused, type CiCheck, GitHubForge, logTail } from './forge.js'
+import {
+  AutoMergeRefused,
+  AutoMergeUnreached,
+  type CiCheck,
+  GitHubForge,
+  logTail,
+} from './forge.js'
 import { GitHubApi } from './github.js'
 
 it('opens a draft PR against the default branch; token only in headers', async () => {
@@ -716,4 +722,44 @@ it("tiller doctor: whether an app may enable auto-merge comes from the app's own
   )
   const granted = app({ contents: 'write', pull_requests: 'write' })
   expect((await granted.access('o/r', { autoMerge: true })).autoMerge?.may).toBe(true)
+})
+
+it("tells GitHub's refusal from not reaching it: before asking it is AutoMergeUnreached, while asking the error as it came", async () => {
+  const status = (code: number) => () => new Response('{"message":"x"}', { status: code })
+  const failing = (fail: string, answer: () => Response) => {
+    const pr = { isDraft: true, state: 'DRAFT', ready: 'BLOCKED' }
+    const ok = prGraphql(pr)
+    const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const query: string = JSON.parse(init?.body as string).query
+      if (query.includes(fail)) return answer()
+      return new Response(JSON.stringify(ok(query)), { status: 200 })
+    }) as typeof fetch
+    return new GitHubForge('tok', fetcher).enableAutoMerge('o/r', 7, HEAD).catch((e) => e)
+  }
+  // the read, or marking it ready: a 5xx, a rate limit or the network is not reaching GitHub
+  for (const step of ['pullRequest(number', 'markPullRequestReadyForReview'])
+    for (const answer of [status(502), status(429), status(408)])
+      expect(await failing(step, answer)).toBeInstanceOf(AutoMergeUnreached)
+  const network = await failing('pullRequest(number', () => {
+    throw new TypeError('fetch failed')
+  })
+  expect(network).toBeInstanceOf(AutoMergeUnreached)
+  expect(network.message).toBe('GitHub POST /graphql: fetch failed')
+  // a 4xx or a GraphQL error is GitHub's answer
+  expect(await failing('markPullRequestReadyForReview', status(403))).toBeInstanceOf(
+    AutoMergeRefused,
+  )
+  const graphqlError = () =>
+    new Response(JSON.stringify({ errors: [{ message: 'no' }] }), { status: 200 })
+  expect(await failing('pullRequest(number', graphqlError)).toBeInstanceOf(AutoMergeRefused)
+  // asking for auto-merge itself: a refusal is one, after the PR was marked ready
+  expect(await failing('enablePullRequestAutoMerge', graphqlError)).toMatchObject({
+    readied: true,
+  })
+  expect(await failing('enablePullRequestAutoMerge', graphqlError)).toBeInstanceOf(AutoMergeRefused)
+  // not reached: GitHub may have done it, so neither a refusal nor "nothing changed"
+  const lost = await failing('enablePullRequestAutoMerge', status(502))
+  expect(lost).not.toBeInstanceOf(AutoMergeRefused)
+  expect(lost).not.toBeInstanceOf(AutoMergeUnreached)
+  expect(lost.message).toMatch(/^GitHub POST \/graphql: 502 /)
 })

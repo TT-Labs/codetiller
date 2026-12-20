@@ -33,6 +33,7 @@ import { type FactoryDeps, MAX_CONCURRENT, maxConcurrentSetting } from './deps.j
 import { Factory } from './factory.js'
 import {
   AutoMergeRefused,
+  AutoMergeUnreached,
   type CiStatus,
   type Forge,
   type PrComment,
@@ -3352,10 +3353,76 @@ it('a crash while asking GitHub never leaves the factory auto-merge looking like
   )
   await lost.factory.syncPrs()
   expect(lost.timeline().at(1)).toBe(
-    `auto-merge not confirmed on PR #7 at ${lost.head.slice(0, 7)}: the factory stopped before GitHub's answer was recorded, and auto-merge is off`,
+    `auto-merge not confirmed on PR #7 at ${lost.head.slice(0, 7)}: no answer from GitHub was recorded (the factory stopped, or the request failed), and auto-merge is off; decided again`,
   )
-  await lost.factory.syncPrs()
+  // decided again in the same pass
   expect(lost.calls).toEqual(['gate main', `enable #7 ${lost.head}`])
+})
+
+it('no answer to the request for auto-merge keeps the factory the owner: on GitHub it is confirmed, off it is decided again', async () => {
+  const { factory, head, calls, timeline, pr, deps } = await eligibleTask()
+  const at = head.slice(0, 7)
+  const enable = deps.forge.enableAutoMerge
+  // the request times out, and GitHub did turn it on
+  deps.forge.enableAutoMerge = async () => {
+    calls.push('enable (no answer)')
+    pr.autoMerge = true
+    pr.draft = false
+    throw new Error('GitHub POST /graphql: fetch failed')
+  }
+  await factory.syncPrs()
+  // the entry stays open: no "not enabled"
+  expect(timeline()).toEqual([`enabling auto-merge on PR #7 at ${at}: asking GitHub`])
+  deps.forge.enableAutoMerge = enable
+  await factory.syncPrs()
+  expect(timeline().at(-1)).toMatch(
+    new RegExp(`^auto-merge enabled on PR #7 at ${at}: GitHub shows it on`),
+  )
+  // a later switch-off is someone's
+  pr.autoMerge = false
+  await factory.syncPrs()
+  expect(timeline().at(-1)).toMatch(
+    new RegExp(`^auto-merge turned off on GitHub on PR #7 at ${at}`),
+  )
+  expect(calls).toEqual(['gate main', 'enable (no answer)'])
+
+  // the request fails with a 502, and GitHub did not turn it on: decided again, and turned on
+  const off = await eligibleTask()
+  const enableOff = off.deps.forge.enableAutoMerge
+  off.deps.forge.enableAutoMerge = async () => {
+    off.calls.push('enable (502)')
+    throw new Error('GitHub POST /graphql: 502 bad gateway')
+  }
+  await off.factory.syncPrs()
+  off.deps.forge.enableAutoMerge = enableOff
+  await off.factory.syncPrs()
+  const at2 = off.head.slice(0, 7)
+  expect(off.calls).toEqual(['gate main', 'enable (502)', 'gate main', `enable #7 ${off.head}`])
+  expect(off.timeline().map((t) => t?.split('\n')[0])).toEqual([
+    `enabling auto-merge on PR #7 at ${at2}: asking GitHub`,
+    `auto-merge not confirmed on PR #7 at ${at2}: no answer from GitHub was recorded (the factory stopped, or the request failed), and auto-merge is off; decided again`,
+    `enabling auto-merge on PR #7 at ${at2}: asking GitHub`,
+    `auto-merge enabled on PR #7 at ${at2} (squash): tiller.yaml factory.repos.o/r.security.merge is auto, merge_only allows patch`,
+  ])
+})
+
+it('GitHub not reached before auto-merge is asked for is tried again, and after 3 times at a head left to a human', async () => {
+  const { factory, head, calls, timeline, deps } = await eligibleTask()
+  const at = head.slice(0, 7)
+  deps.forge.enableAutoMerge = async () => {
+    calls.push('read')
+    throw new AutoMergeUnreached('GitHub POST /graphql: 503 unavailable')
+  }
+  for (let i = 0; i < 4; i++) await factory.syncPrs()
+  // asked three times, then not again
+  expect(calls).toEqual(['gate main', 'read', 'gate main', 'read', 'gate main', 'read'])
+  const lines = timeline().filter((t) => !t?.startsWith('enabling'))
+  expect(lines).toEqual([
+    `auto-merge could not reach GitHub on PR #7 at ${at}: GitHub POST /graphql: 503 unavailable; tried again on the next sync (1 of 3)`,
+    `auto-merge could not reach GitHub on PR #7 at ${at}: GitHub POST /graphql: 503 unavailable; tried again on the next sync (2 of 3)`,
+    `auto-merge could not reach GitHub on PR #7 at ${at}: GitHub POST /graphql: 503 unavailable; tried again on the next sync (3 of 3)`,
+    `auto-merge not enabled on PR #7 at ${at}: could not reach GitHub 3 times (last: GitHub POST /graphql: 503 unavailable); the pull request stays a draft, a human merges`,
+  ])
 })
 
 it('/tiller ci on the pull request sends the failing checks to the agent', async () => {

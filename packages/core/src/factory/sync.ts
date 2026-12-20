@@ -14,9 +14,13 @@ import {
   interruptedText,
   leftComment,
   leftText,
+  MAX_UNREACHED,
   notEnabledText,
   refusedText,
   settled,
+  unreachableText,
+  unreachedAt,
+  unreachedText,
   waitText,
 } from './auto-merge.js'
 import {
@@ -43,6 +47,7 @@ import { feedbackMessage } from './feedback.js'
 import {
   AutoMergeRefused,
   type AutoMergeResult,
+  AutoMergeUnreached,
   type CiStatus,
   type PrComment,
   type PrStatus,
@@ -686,95 +691,150 @@ export class Sync {
           this.items.event(item.id, 'factory', 'pr', confirmedText(number, mine.head))
           mine.confirmed = true
         }
-        if (status.autoMerge === false) {
-          // never confirmed: the factory stopped while asking, and GitHub did not turn it on
-          const text = mine.confirmed
-            ? humanOffText(number, mine.head)
-            : interruptedText(number, mine.head)
+        if (status.autoMerge === false && mine.confirmed) {
+          const text = humanOffText(number, mine.head)
           this.items.event(item.id, 'factory', 'pr', text)
           this.base.log(`${item.id}: ${text}`)
           return
         }
-        let why: string | undefined
-        if (!head.startsWith(mine.head))
-          why = `the pull request moved to ${head.slice(0, 7)}; the new head is decided anew`
-        else if (live) {
-          const d = await this.decisionFor(item, head, live)
-          if (d?.decision === 'human')
-            why = `the merge decision no longer holds; a human merges\n${d.failed.map((f) => `- ${f.rule}: ${f.why}`).join('\n')}`
-        }
-        if (!why) return
-        await forge.disableAutoMerge(item.repo, number)
-        this.items.event(item.id, 'factory', 'pr', disabledText(number, mine.head, why))
-        this.base.log(`${item.id}: auto-merge disabled on PR #${number}`)
-        return
+        if (status.autoMerge === false) {
+          // never confirmed (the factory stopped, or GitHub did not answer the request), and
+          // GitHub did not turn it on: closed, and decided again below, up to the cap
+          this.items.event(item.id, 'factory', 'pr', interruptedText(number, mine.head))
+          if (unreachedAt(this.items.events(item.id), number, mine.head) >= MAX_UNREACHED) {
+            const text = unreachableText(
+              number,
+              mine.head,
+              'no answer to the request for auto-merge',
+              status.draft !== false,
+            )
+            this.items.event(item.id, 'factory', 'pr', text)
+            this.base.log(`${item.id}: ${text}`)
+          }
+        } else return this.keepOrDisable(item, number, head, mine.head, live)
       }
       if (!live || status.autoMerge) return
       if (this.items.get(item.id)?.state !== 'PR_OPEN') return
       // turned off on GitHub once (never again on this PR), or this head already left to a human
       if (settled(this.items.events(item.id), number, head)) return
+      return this.enable(item, number, status, head, live)
+    } catch (e) {
+      this.base.log(`${item.id}: auto-merge not acted on: ${(e as Error).message}`)
+    }
+  }
+
+  /**
+   * Auto-merge the factory turned on for `mine`: turned off once the head moved, or when the
+   * decision on the head, with this pass's CI reading, no longer says `merge`
+   */
+  private async keepOrDisable(
+    item: WorkItem,
+    number: number,
+    head: string,
+    mine: string,
+    live: CiStatus | undefined,
+  ) {
+    const { forge } = this.deps
+    if (!forge?.disableAutoMerge) return
+    let why: string | undefined
+    if (!head.startsWith(mine))
+      why = `the pull request moved to ${head.slice(0, 7)}; the new head is decided anew`
+    else if (live) {
       const d = await this.decisionFor(item, head, live)
-      if (d?.decision !== 'merge') return
-      const gate = await forge.autoMergeGate(item.repo, status.base ?? this.base.branchOf(item))
-      const step = autoMergeStep(gate, live)
-      const draft = status.draft !== false
-      if (step.action === 'refuse')
-        return this.sayOnce(item.id, refusedText(number, head, step.why, draft))
-      if (step.action === 'wait') return this.sayOnce(item.id, waitText(number, head, step.why))
-      const settings = this.base.security(item.repo)
-      // before GitHub is asked: a crash after it must not leave the factory's auto-merge looking
-      // like a human's
-      this.items.event(item.id, 'factory', 'pr', enablingText(number, head))
-      let result: AutoMergeResult
-      try {
-        result = await forge.enableAutoMerge(item.repo, number, head)
-      } catch (e) {
-        const readied = e instanceof AutoMergeRefused && e.readied
-        const message = (e as Error).message.slice(0, 300)
+      if (d?.decision === 'human')
+        why = `the merge decision no longer holds; a human merges\n${d.failed.map((f) => `- ${f.rule}: ${f.why}`).join('\n')}`
+    }
+    if (!why) return
+    await forge.disableAutoMerge(item.repo, number)
+    this.items.event(item.id, 'factory', 'pr', disabledText(number, mine, why))
+    this.base.log(`${item.id}: auto-merge disabled on PR #${number}`)
+  }
+
+  /**
+   * The decision on `head` says merge and the repository allows auto-merge: mark the draft ready
+   * and turn auto-merge on, or leave a pull request GitHub could merge at once to a human. Only
+   * GitHub's refusal closes the `enabling` entry as not enabled; not reaching GitHub before
+   * asking is tried again (at most {@link MAX_UNREACHED} times at a head); any other failure
+   * leaves the entry open, and the next pass reads whether GitHub turned it on.
+   */
+  private async enable(
+    item: WorkItem,
+    number: number,
+    status: PrStatus,
+    head: string,
+    live: CiStatus,
+  ) {
+    const { forge } = this.deps
+    if (!forge?.autoMergeGate || !forge.enableAutoMerge) return
+    const d = await this.decisionFor(item, head, live)
+    if (d?.decision !== 'merge') return
+    const gate = await forge.autoMergeGate(item.repo, status.base ?? this.base.branchOf(item))
+    const step = autoMergeStep(gate, live)
+    const draft = status.draft !== false
+    if (step.action === 'refuse')
+      return this.sayOnce(item.id, refusedText(number, head, step.why, draft))
+    if (step.action === 'wait') return this.sayOnce(item.id, waitText(number, head, step.why))
+    const settings = this.base.security(item.repo)
+    // before GitHub is asked: a crash after it must not leave the factory's auto-merge looking
+    // like a human's
+    this.items.event(item.id, 'factory', 'pr', enablingText(number, head))
+    let result: AutoMergeResult
+    try {
+      result = await forge.enableAutoMerge(item.repo, number, head)
+    } catch (e) {
+      const message = (e as Error).message.slice(0, 300)
+      if (e instanceof AutoMergeRefused) {
         this.items.event(
           item.id,
           'factory',
           'pr',
-          notEnabledText(number, head, message, draft && !readied),
+          notEnabledText(number, head, message, draft && !e.readied),
         )
         this.base.log(`${item.id}: auto-merge not enabled on PR #${number}: ${message}`)
-        return
+      } else if (e instanceof AutoMergeUnreached) {
+        // nothing changed: tried again on the next sync, a human takes it after the cap
+        const n = unreachedAt(this.items.events(item.id), number, head) + 1
+        this.items.event(item.id, 'factory', 'pr', unreachedText(number, head, message, n))
+        if (n >= MAX_UNREACHED)
+          this.items.event(item.id, 'factory', 'pr', unreachableText(number, head, message, draft))
+        this.base.log(`${item.id}: auto-merge: could not reach GitHub (${n}): ${message}`)
       }
-      if (!result.enabled) {
-        // GitHub could merge it at once: no auto-merge; the timeline first, so never two comments
-        this.items.event(item.id, 'factory', 'pr', leftText(number, head, result.state))
-        const body = leftComment({
-          repo: item.repo,
-          head,
-          settings,
-          decision: d,
-          state: result.state,
-        })
-        await forge
-          .comment(item.repo, number, body)
-          .catch((e: Error) => this.base.log(`${item.id}: comment not posted: ${e.message}`))
-        this.base.log(`${item.id}: PR #${number} may merge, left to a human (${result.state})`)
-        return
-      }
-      this.items.event(
-        item.id,
-        'factory',
-        'pr',
-        enabledText({
-          repo: item.repo,
-          number,
-          head,
-          settings,
-          decision: d,
-          branch: gate.branch,
-          required: step.required,
-          readied: result.readied,
-        }),
-      )
-      this.base.log(`${item.id}: auto-merge enabled on PR #${number}`)
-    } catch (e) {
-      this.base.log(`${item.id}: auto-merge not acted on: ${(e as Error).message}`)
+      // GitHub may have turned it on: the `enabling` entry stays open, the next pass reads it
+      else this.base.log(`${item.id}: auto-merge asked for, no answer: ${message}`)
+      return
     }
+    if (!result.enabled) {
+      // GitHub could merge it at once: no auto-merge; the timeline first, so never two comments
+      this.items.event(item.id, 'factory', 'pr', leftText(number, head, result.state))
+      const body = leftComment({
+        repo: item.repo,
+        head,
+        settings,
+        decision: d,
+        state: result.state,
+      })
+      await forge
+        .comment(item.repo, number, body)
+        .catch((e: Error) => this.base.log(`${item.id}: comment not posted: ${e.message}`))
+      this.base.log(`${item.id}: PR #${number} may merge, left to a human (${result.state})`)
+      return
+    }
+    this.items.event(
+      item.id,
+      'factory',
+      'pr',
+      enabledText({
+        repo: item.repo,
+        number,
+        head,
+        settings,
+        decision: d,
+        branch: gate.branch,
+        required: step.required,
+        readied: result.readied,
+      }),
+    )
+    this.base.log(`${item.id}: auto-merge enabled on PR #${number}`)
   }
 
   /** a factory entry on the timeline, unless the same text is already there */

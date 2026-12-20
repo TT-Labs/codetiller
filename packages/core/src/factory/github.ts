@@ -3,6 +3,9 @@ import { type GitHubAuth, repoOfPath, tokenAuth } from './github-auth.js'
 const PAGE = 100
 const MAX_PAGES = 10
 
+/** GitHub answered a GraphQL call, with errors: an answer, not a failure to reach it */
+export class GraphQLError extends Error {}
+
 /** Minimal GitHub REST client shared by the forge and tracker adapters; the token never leaves the host. */
 export class GitHubApi {
   readonly auth: GitHubAuth
@@ -68,7 +71,7 @@ export class GitHubApi {
     const out = (await res.json()) as { data?: T | null; errors?: { message?: string }[] }
     if (out.errors?.length || !out.data) {
       const why = out.errors?.map((e) => e.message ?? '?').join('; ') || 'no data'
-      throw new Error(`GitHub GraphQL: ${why.slice(0, 300)}`)
+      throw new GraphQLError(`GitHub GraphQL: ${why.slice(0, 300)}`)
     }
     return out.data
   }

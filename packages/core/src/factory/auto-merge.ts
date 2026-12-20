@@ -57,6 +57,10 @@ const ENABLED = 'auto-merge enabled'
 const DISABLED = 'auto-merge disabled'
 const NOT_ENABLED = 'auto-merge not enabled'
 const INTERRUPTED = 'auto-merge not confirmed'
+const UNREACHED = 'auto-merge could not reach GitHub'
+
+/** times GitHub may not be reached while asking for auto-merge at one head before a human takes it */
+export const MAX_UNREACHED = 3
 const HUMAN_OFF = 'auto-merge turned off on GitHub'
 const LEFT = 'merge decision: merge; GitHub has nothing to wait for, left to a human'
 
@@ -101,9 +105,23 @@ export const waitText = (number: number, head: string, why: string) =>
 export const notEnabledText = (number: number, head: string, why: string, draft: boolean) =>
   `${NOT_ENABLED} ${at(number, head)}: GitHub refused (${why}); ${humanMerges(draft)}`
 
-/** the factory asked, and no answer was recorded; GitHub shows auto-merge off: asked again */
+/**
+ * GitHub was not reached before auto-merge was asked for (reading the pull request, marking it
+ * ready): nothing changed, tried again on the next sync. `n` = how often at this head.
+ */
+export const unreachedText = (number: number, head: string, why: string, n: number) =>
+  `${UNREACHED} ${at(number, head)}: ${why}; tried again on the next sync (${n} of ${MAX_UNREACHED})`
+
+/** GitHub could not be reached {@link MAX_UNREACHED} times at this head: a human takes it */
+export const unreachableText = (number: number, head: string, why: string, draft: boolean) =>
+  `${NOT_ENABLED} ${at(number, head)}: could not reach GitHub ${MAX_UNREACHED} times (last: ${why}); ${humanMerges(draft)}`
+
+/**
+ * the factory asked, and no answer was recorded (it stopped, or GitHub did not answer); GitHub
+ * shows auto-merge off: decided again, up to {@link MAX_UNREACHED} times at a head
+ */
 export const interruptedText = (number: number, head: string) =>
-  `${INTERRUPTED} ${at(number, head)}: the factory stopped before GitHub's answer was recorded, and auto-merge is off`
+  `${INTERRUPTED} ${at(number, head)}: no answer from GitHub was recorded (the factory stopped, or the request failed), and auto-merge is off; decided again`
 
 /** `head` = the commit auto-merge was enabled for */
 export const disabledText = (number: number, head: string, why: string) =>
@@ -133,7 +151,15 @@ export function leftComment(o: {
 }
 
 type Entry = {
-  kind: 'enabling' | 'enabled' | 'disabled' | 'not_enabled' | 'interrupted' | 'human_off' | 'left'
+  kind:
+    | 'enabling'
+    | 'enabled'
+    | 'disabled'
+    | 'not_enabled'
+    | 'interrupted'
+    | 'unreached'
+    | 'human_off'
+    | 'left'
   head: string
 }
 
@@ -148,6 +174,7 @@ function entries(
     ['disabled', DISABLED],
     ['not_enabled', NOT_ENABLED],
     ['interrupted', INTERRUPTED],
+    ['unreached', UNREACHED],
     ['human_off', HUMAN_OFF],
   ]
   const out: Entry[] = []
@@ -182,6 +209,20 @@ export function enabledAt(
   if (last?.kind === 'enabling') return { head: last.head, confirmed: false }
   if (last?.kind === 'enabled') return { head: last.head, confirmed: true }
   return undefined
+}
+
+/**
+ * How often asking for auto-merge at `head` ended without an answer from GitHub: not reached
+ * before asking, or no answer to the request itself (GitHub then showed auto-merge off)
+ */
+export function unreachedAt(
+  events: { actor: string; text?: string | null | undefined }[],
+  number: number,
+  head: string,
+): number {
+  return entries(events, number).filter(
+    (e) => (e.kind === 'unreached' || e.kind === 'interrupted') && head.startsWith(e.head),
+  ).length
 }
 
 /**

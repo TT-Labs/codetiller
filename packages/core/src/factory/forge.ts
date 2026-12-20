@@ -1,5 +1,5 @@
 import { COMMAND, MAINTAINER_ASSOCIATIONS } from './feedback.js'
-import { GitHubApi } from './github.js'
+import { GitHubApi, GraphQLError } from './github.js'
 import type { GitHubAuth } from './github-auth.js'
 import type { GitIdentity } from './repo.js'
 
@@ -102,7 +102,7 @@ export interface AutoMergeResult {
   state: string
 }
 
-/** GitHub did not enable auto-merge; `readied` = the pull request was marked ready before */
+/** GitHub answered, and did not enable auto-merge; `readied` = the pull request was marked ready before */
 export class AutoMergeRefused extends Error {
   constructor(
     message: string,
@@ -110,6 +110,26 @@ export class AutoMergeRefused extends Error {
   ) {
     super(message)
   }
+}
+
+/**
+ * GitHub could not be reached (the network, a timeout, a 5xx, a rate limit) before auto-merge was
+ * asked for: nothing about auto-merge changed, the factory may try again. A failure to reach
+ * GitHub while auto-merge itself is asked for is the error as it came: GitHub may have done it.
+ */
+export class AutoMergeUnreached extends Error {}
+
+/** an error that is GitHub's answer (a GraphQL error, a 4xx other than a timeout or rate limit) */
+const answered = (e: unknown) => {
+  if (e instanceof GraphQLError || e instanceof AutoMergeRefused) return true
+  const code = /^GitHub \w+ \S+: (\d{3}) /.exec((e as Error).message)?.[1]
+  return code?.startsWith('4') === true && code !== '408' && code !== '429'
+}
+
+/** before auto-merge is asked for: GitHub's answer is a refusal, anything else is not reaching it */
+const beforeAsking = (readied: boolean) => (e: unknown) => {
+  const message = (e as Error).message
+  throw answered(e) ? new AutoMergeRefused(message, readied) : new AutoMergeUnreached(message)
 }
 
 /** merge states in which GitHub could merge at once, and so refuses auto-merge */
@@ -150,7 +170,8 @@ export interface Forge {
    * it, for the commit `head` only. GitHub merges it once its branch protection is satisfied;
    * the factory never merges. A pull request GitHub could merge at once (merge state CLEAN or
    * UNSTABLE) takes no auto-merge: `enabled: false`, it is only marked ready. `readied` = it was
-   * a draft. A refusal is an {@link AutoMergeRefused}.
+   * a draft. A refusal is an {@link AutoMergeRefused}; GitHub not reached before auto-merge was
+   * asked for an {@link AutoMergeUnreached}; any other error leaves open whether it is on.
    */
   enableAutoMerge?(repo: string, number: number, head: string): Promise<AutoMergeResult>
   /** turn auto-merge off on the pull request */
@@ -369,7 +390,7 @@ export class GitHubForge implements Forge {
       return pr
     }
     // read before anything changes: the head, and for a ready pull request what GitHub waits for
-    const pr = await read()
+    const pr = await read().catch(beforeAsking(false))
     if (pr.headRefOid !== head)
       throw new AutoMergeRefused(
         `the pull request is at ${pr.headRefOid.slice(0, 8)}, not ${head.slice(0, 8)}`,
@@ -383,9 +404,7 @@ export class GitHubForge implements Forge {
         .graphql<{
           markPullRequestReadyForReview: { pullRequest: { mergeStateStatus: string } }
         }>(repo, READY, { id: pr.id })
-        .catch((e: Error) => {
-          throw new AutoMergeRefused(e.message, false)
-        })
+        .catch(beforeAsking(false))
       state = r.markPullRequestReadyForReview.pullRequest.mergeStateStatus
       if (state === 'DRAFT' || state === 'UNKNOWN')
         state = await read().then(
@@ -400,7 +419,9 @@ export class GitHubForge implements Forge {
       // the state was not known yet (UNKNOWN), and GitHub says it could merge at once
       const at = /\b(clean|unstable) status\b/i.exec((e as Error).message)?.[1]
       if (at) return { readied, enabled: false, state: at.toUpperCase() }
-      throw new AutoMergeRefused((e as Error).message, readied)
+      // GitHub's answer is a refusal; not reached, it may have turned it on all the same
+      if (answered(e)) throw new AutoMergeRefused((e as Error).message, readied)
+      throw e
     }
     return { readied, enabled: true, state }
   }
