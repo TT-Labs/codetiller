@@ -49,8 +49,15 @@ const OPENAI_ALLOWED = [
 const OPENAI_BILLED = '/openai/v1/responses'
 export const OPENAI_UPSTREAM = 'https://api.openai.com'
 export const OPENAI_NOT_CONFIGURED = 'OpenAI models are not configured (OPENAI_API_KEY)'
-// besides DROPPED: headers that pick the organization or project the key is billed to
-const OPENAI_DROPPED = new Set(['openai-organization', 'openai-project', 'chatgpt-account-id'])
+// the only agent headers OpenAI gets: none picks an organization, a project, a beta or a session
+const OPENAI_HEADERS = ['content-type', 'accept', 'user-agent']
+// never passed back to the agent: which organization and project the key is of, OpenAI's cookies
+const OPENAI_ANSWER_DROPPED = new Set(['openai-organization', 'openai-project', 'set-cookie'])
+// a tool_choice that names no tool, or only function tools
+const OPENAI_TOOL_CHOICES = new Set(['none', 'auto', 'required'])
+// fields that pull in state stored at OpenAI: an earlier response or conversation, or a prompt
+// kept there (which may carry server-side tools of its own)
+const OPENAI_STORED = ['previous_response_id', 'conversation', 'prompt']
 // Tools a Responses client runs itself. Every other type (web_search*, file_search,
 // code_interpreter, image_generation, computer_use*, mcp, and whatever comes next) OpenAI might
 // run on its own servers: refused.
@@ -143,7 +150,60 @@ export function responsesForbidden(body) {
     return 'background responses (not budgeted)'
   if (body.service_tier !== undefined && !OPENAI_TIERS.has(body.service_tier))
     return `service_tier ${JSON.stringify(body.service_tier)} (not budgeted)`
+  const choice = body.tool_choice
+  if (choice !== undefined && !OPENAI_TOOL_CHOICES.has(choice)) {
+    const functions = (tools) => Array.isArray(tools) && tools.every((t) => t?.type === 'function')
+    const ok =
+      choice !== null &&
+      typeof choice === 'object' &&
+      (choice.type === 'function' || (choice.type === 'allowed_tools' && functions(choice.tools)))
+    if (!ok) return 'tool_choice other than a function tool'
+  }
+  for (const field of OPENAI_STORED)
+    if (body[field] !== undefined && body[field] !== null)
+      return `${field} (state stored at OpenAI)`
+  return inputForbidden(body.input)
+}
+
+/**
+ * why the `input` of a Responses body may not pass, or null. Anything OpenAI would fetch or look
+ * up for the agent is refused, at any depth (message content, a function call's output): an
+ * image by URL (a way out: the URL can carry data), a file by URL, by id or inline (its pages
+ * are billed as images, past what the reservation counts), a reference to a stored item.
+ */
+function inputForbidden(input) {
+  if (input === undefined || typeof input === 'string') return null
+  if (!Array.isArray(input)) return 'input is not a string or a list'
+  // iterative: a deeply nested body must not run the stack out
+  const todo = [input]
+  while (todo.length) {
+    const v = todo.pop()
+    if (Array.isArray(v)) {
+      todo.push(...v)
+      continue
+    }
+    if (!v || typeof v !== 'object') continue
+    if (v.type === 'item_reference') return 'input item_reference (state stored at OpenAI)'
+    for (const field of ['file_url', 'file_id', 'file_data'])
+      if (Object.hasOwn(v, field)) return `input ${field} (files are not served)`
+    if (Object.hasOwn(v, 'image_url')) {
+      const url = v.image_url
+      if (!(typeof url === 'string' && /^data:/i.test(url)))
+        return 'input image_url other than a data: URL'
+    }
+    todo.push(...Object.values(v))
+  }
   return null
+}
+
+/**
+ * The body OpenAI gets: nothing stored there (`store: false`), and no `metadata` (a label the
+ * agent would leave in the factory's account).
+ */
+function responsesBody(parsed) {
+  const { metadata: _, ...body } = parsed
+  body.store = false
+  return Buffer.from(JSON.stringify(body))
 }
 
 /** why a /v1/messages body may not pass, or null */
@@ -658,6 +718,7 @@ export function createGateway({
         run.reserved_usd += reserve
       }
       if (isLocal) body = localBody(parsed)
+      else if (isOpenai) body = responsesBody(parsed)
     }
     let open = billed
     /**
@@ -691,7 +752,8 @@ export function createGateway({
       Object.entries(req.headers).filter(([name]) => {
         const lower = name.toLowerCase()
         if (isLocal) return LOCAL_HEADERS.includes(lower)
-        return !DROPPED.has(lower) && !(isOpenai && OPENAI_DROPPED.has(lower))
+        if (isOpenai) return OPENAI_HEADERS.includes(lower)
+        return !DROPPED.has(lower)
       }),
     )
     const dest = isLocal ? localTarget : isOpenai ? openaiTarget : target
@@ -718,12 +780,21 @@ export function createGateway({
       },
       (answer) => {
         forwarded++
-        res.writeHead(answer.statusCode ?? 502, answer.headers)
+        res.writeHead(
+          answer.statusCode ?? 502,
+          isOpenai
+            ? Object.fromEntries(
+                Object.entries(answer.headers).filter(
+                  ([name]) => !OPENAI_ANSWER_DROPPED.has(name.toLowerCase()),
+                ),
+              )
+            : answer.headers,
+        )
         if (!billed) return answer.pipe(res)
         const tap = usageTap(answer.headers['content-type'], api)
         const ok = (answer.statusCode ?? 502) < 300
         // OpenAI reports a response's usage only at its end. One that is billed but cut off
-        // before it (the agent hangs up) is charged its reservation, its most possible cost:
+        // before it (the agent hangs up) is charged its reservation, an estimate on the high side:
         // otherwise cutting every answer short would make every one free.
         const count = () => {
           const usage = tap.end()
