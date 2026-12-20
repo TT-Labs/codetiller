@@ -1,4 +1,4 @@
-import type { AutoMergeGate, CiStatus } from './forge.js'
+import type { AutoMergeEvent, AutoMergeGate, CiStatus, PrComment, PrReview } from './forge.js'
 import { type MergeDecision, stepText } from './merge-decision.js'
 import type { SecuritySettings } from './security.js'
 
@@ -20,6 +20,10 @@ import type { SecuritySettings } from './security.js'
  * `enabling` entry before GitHub is asked, so a crash in between never leaves the factory's
  * auto-merge looking like a human's. Auto-merge a human turned off on GitHub is never turned on
  * again on that pull request.
+ *
+ * A human on the pull request takes it over (#89): a comment or review by an account that is not
+ * a bot and not the factory's, or a head the factory did not push. The factory then turns its
+ * auto-merge off, says so on the timeline, and never turns auto-merge on again for that task.
  */
 
 export type AutoMergeStep =
@@ -62,6 +66,7 @@ const UNREACHED = 'auto-merge could not reach GitHub'
 /** times GitHub may not be reached while asking for auto-merge at one head before a human takes it */
 export const MAX_UNREACHED = 3
 const HUMAN_OFF = 'auto-merge turned off on GitHub'
+const HUMAN = 'auto-merge stays off'
 const LEFT = 'merge decision: merge; GitHub has nothing to wait for, left to a human'
 
 /** written before GitHub is asked: from here on a crash leaves the factory's auto-merge known as its own */
@@ -128,8 +133,22 @@ export const disabledText = (number: number, head: string, why: string) =>
   `${DISABLED} ${at(number, head)}: ${why}`
 
 /** auto-merge the factory enabled is off on GitHub, and the factory did not turn it off */
-export const humanOffText = (number: number, head: string) =>
-  `${HUMAN_OFF} ${at(number, head)}: someone turned it off; the factory does not turn auto-merge on again for this pull request, a human merges`
+export const humanOffText = (number: number, head: string, who = 'someone') =>
+  `${HUMAN_OFF} ${at(number, head)}: ${who} turned it off; the factory does not turn auto-merge on again for this pull request, a human merges`
+
+/**
+ * A human is on the pull request (`why`: who commented or reviewed, or the head the factory did not
+ * push): `turnedOff` = the factory's auto-merge was on and the factory turned it off
+ */
+export const humanText = (number: number, head: string, why: string, turnedOff: boolean) =>
+  `${HUMAN} ${at(number, head)}: ${why}; ${turnedOff ? 'the factory turned its auto-merge off and does not turn it on again' : 'the factory does not turn auto-merge on'} for this task, a human merges`
+
+/**
+ * The factory asked for auto-merge at `head`, no answer was recorded, GitHub shows it off, and
+ * whether someone turned it off could not be told (`why`): not asked again for this head
+ */
+export const unsureText = (number: number, head: string, why: string, draft: boolean) =>
+  `${NOT_ENABLED} ${at(number, head)}: no answer from GitHub was recorded and auto-merge is off; ${why}, so the factory does not ask again; ${humanMerges(draft)}`
 
 /** GitHub could merge the pull request at once: no auto-merge to wait with, a human merges */
 export const leftText = (number: number, head: string, state: string) =>
@@ -159,15 +178,17 @@ type Entry = {
     | 'interrupted'
     | 'unreached'
     | 'human_off'
+    | 'human'
     | 'left'
   head: string
+  /** when the entry was written (ISO) */
+  at?: string | undefined
 }
 
+type Event = { actor: string; text?: string | null | undefined; at?: string | undefined }
+
 /** the factory's own auto-merge entries about pull request `number`, oldest first */
-function entries(
-  events: { actor: string; text?: string | null | undefined }[],
-  number: number,
-): Entry[] {
+function entries(events: Event[], number: number): Entry[] {
   const kinds: [Entry['kind'], string][] = [
     ['enabling', ENABLING],
     ['enabled', ENABLED],
@@ -176,18 +197,19 @@ function entries(
     ['interrupted', INTERRUPTED],
     ['unreached', UNREACHED],
     ['human_off', HUMAN_OFF],
+    ['human', HUMAN],
   ]
   const out: Entry[] = []
   for (const e of events) {
     if (e.actor !== 'factory' || !e.text) continue
     const left = new RegExp(`^${escapeRe(LEFT)} \\(PR #${number} at (\\w+)`).exec(e.text)
     if (left?.[1]) {
-      out.push({ kind: 'left', head: left[1] })
+      out.push({ kind: 'left', head: left[1], at: e.at })
       continue
     }
     for (const [kind, prefix] of kinds) {
       const m = new RegExp(`^${prefix} on PR #${number} at (\\w+)`).exec(e.text)
-      if (m?.[1]) out.push({ kind, head: m[1] })
+      if (m?.[1]) out.push({ kind, head: m[1], at: e.at })
     }
   }
   return out
@@ -202,12 +224,15 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
  * the factory's to turn off.
  */
 export function enabledAt(
-  events: { actor: string; text?: string | null | undefined }[],
+  events: Event[],
   number: number,
-): { head: string; confirmed: boolean } | undefined {
-  const last = entries(events, number).at(-1)
-  if (last?.kind === 'enabling') return { head: last.head, confirmed: false }
-  if (last?.kind === 'enabled') return { head: last.head, confirmed: true }
+): { head: string; confirmed: boolean; since?: string | undefined } | undefined {
+  const all = entries(events, number)
+  const last = all.at(-1)
+  // the `enabling` entry this auto-merge began with: GitHub's events about it come after it
+  const since = all.findLast((e) => e.kind === 'enabling')?.at
+  if (last?.kind === 'enabling') return { head: last.head, confirmed: false, since }
+  if (last?.kind === 'enabled') return { head: last.head, confirmed: true, since }
   return undefined
 }
 
@@ -215,29 +240,92 @@ export function enabledAt(
  * How often asking for auto-merge at `head` ended without an answer from GitHub: not reached
  * before asking, or no answer to the request itself (GitHub then showed auto-merge off)
  */
-export function unreachedAt(
-  events: { actor: string; text?: string | null | undefined }[],
-  number: number,
-  head: string,
-): number {
+export function unreachedAt(events: Event[], number: number, head: string): number {
   return entries(events, number).filter(
     (e) => (e.kind === 'unreached' || e.kind === 'interrupted') && head.startsWith(e.head),
   ).length
 }
 
+/** a human on a pull request of this task took it over: auto-merge is never turned on again for the task */
+export const tookOver = (events: Event[]) =>
+  events.some(
+    (e) => e.actor === 'factory' && e.text && new RegExp(`^${HUMAN} on PR #\\d+ at `).test(e.text),
+  )
+
 /**
- * Why the factory does not turn auto-merge on at `head`: someone turned the factory's auto-merge
- * off on GitHub (never again on this pull request), or this head was already left to a human
- * (GitHub refused, nothing to wait for, or auto-merge turned off for it); undefined = it may.
+ * Why the factory does not turn auto-merge on at `head`: a human took the task over, or someone
+ * turned the factory's auto-merge off on GitHub (never again on this pull request), or this head
+ * was already left to a human (GitHub refused, nothing to wait for, or auto-merge turned off for
+ * it); undefined = it may.
  */
 export function settled(
-  events: { actor: string; text?: string | null | undefined }[],
+  events: Event[],
   number: number,
   head: string,
 ): 'pull request' | 'head' | undefined {
+  if (tookOver(events)) return 'pull request'
   const all = entries(events, number)
   if (all.some((e) => e.kind === 'human_off')) return 'pull request'
   const final = new Set<Entry['kind']>(['disabled', 'not_enabled', 'left'])
   if (all.some((e) => final.has(e.kind) && head.startsWith(e.head))) return 'head'
   return undefined
+}
+
+/**
+ * A human on the pull request, in words, or undefined: a comment or review by an account that is
+ * neither a bot nor `self` (the account that opened the pull request: the factory's), else a head
+ * the factory did not push (`pushed` false; undefined = could not be told, not taken as a push).
+ * A head someone else pushed comes first, then the oldest comment, then the oldest review.
+ */
+export function humanOnPr(o: {
+  head: string
+  pushed: boolean | undefined
+  self: string | undefined
+  comments: PrComment[]
+  reviews: PrReview[]
+}): string | undefined {
+  if (o.pushed === false) return `the head ${o.head.slice(0, 7)} was not pushed by the factory`
+  const person = (v: { author: string; bot?: boolean }) =>
+    v.author !== '' && v.bot !== true && !v.author.endsWith('[bot]') && v.author !== o.self
+  const c = o.comments.find(person)
+  if (c)
+    return c.source === 'review'
+      ? `${c.author} commented on the diff (comment ${c.id})`
+      : `${c.author} commented on the pull request (comment ${c.id})`
+  const r = o.reviews.find(person)
+  if (r)
+    return `${r.author} reviewed the pull request (${r.state.toLowerCase().replace(/_/g, ' ')})`
+  return undefined
+}
+
+/** how far GitHub's clock may be behind the factory's when its events are matched to an entry */
+const SKEW_MS = 2 * 60 * 1000
+
+/**
+ * The factory asked for auto-merge (its `enabling` entry written at `since`), no answer was
+ * recorded, and GitHub shows auto-merge off. From GitHub's auto-merge events on the pull request
+ * (undefined = not read):
+ * - `human`: after the entry, a person (not a bot, not `self`) turned auto-merge off;
+ * - `retry`: GitHub shows no auto-merge event after the entry: it never turned it on, asked again;
+ * - `unsure`: anything else (events not read, turned on and off by no person anyone can name):
+ *   the head is left to a human, never asked again, so that no one's switch-off is undone.
+ */
+export function unconfirmedOff(
+  events: AutoMergeEvent[] | undefined,
+  since: string | undefined,
+  self: string | undefined,
+): { verdict: 'human'; actor: string } | { verdict: 'retry' } | { verdict: 'unsure'; why: string } {
+  if (!events) return { verdict: 'unsure', why: "GitHub's auto-merge events could not be read" }
+  if (!events.length) return { verdict: 'retry' }
+  const from = since ? Date.parse(since) - SKEW_MS : Number.NaN
+  if (Number.isNaN(from))
+    return { verdict: 'unsure', why: 'when the factory asked is not on the timeline' }
+  const after = events.filter((e) => Date.parse(e.at) >= from)
+  const person = after.find(
+    (e) => e.kind === 'disabled' && e.actor !== null && !e.bot && e.actor !== self,
+  )
+  if (person?.actor) return { verdict: 'human', actor: person.actor }
+  if (!after.length) return { verdict: 'retry' }
+  const seen = after.map((e) => `${e.kind} by ${e.actor ?? 'nobody GitHub names'}`).join(', ')
+  return { verdict: 'unsure', why: `GitHub shows auto-merge ${seen} since the factory asked` }
 }

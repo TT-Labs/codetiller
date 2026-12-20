@@ -71,6 +71,9 @@ import { unstableSection } from './unstable.js'
  */
 const MOVES_TO_HEAD = ['github', 'split', 'dependabot', 'code-scanning']
 
+/** why the factory's auto-merge is turned off as a run starts: the run may push another head */
+const RUN_STARTS = 'a run of the task starts; the head it pushes is decided anew'
+
 /** an agent that did not finish: its message is already what the timeline shows */
 class AgentFailed extends Error {}
 
@@ -108,6 +111,11 @@ export class Runs {
     // who started this run decides its cap, once, as it leaves the queue
     const dailyCap = this.base.securityDay.startedByFactory(this.base.mustGet(id))
     if (dailyCap && this.dailyBudgetSpent(id, 'QUEUED')) return
+    // the run may push another head: the factory's own auto-merge is not left on meanwhile (best
+    // effort: nothing is pushed while it cannot be turned off)
+    await this.delivery
+      .autoMergeOff(this.base.mustGet(id), undefined, RUN_STARTS)
+      .catch((e: Error) => this.base.log(`${id}: auto-merge not turned off: ${e.message}`))
     if (limits && this.base.wantsPreflight(id)) {
       if (!this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
       let go: boolean
