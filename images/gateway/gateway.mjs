@@ -53,7 +53,7 @@ export const OPENAI_NOT_CONFIGURED = 'OpenAI models are not configured (OPENAI_A
 const OPENAI_HEADERS = ['content-type', 'accept', 'user-agent']
 // never passed back to the agent: which organization and project the key is of, OpenAI's cookies
 const OPENAI_ANSWER_DROPPED = new Set(['openai-organization', 'openai-project', 'set-cookie'])
-// a tool_choice that names no tool, or only function tools
+// a tool_choice that names no tool, or only client tools (function, custom)
 const OPENAI_TOOL_CHOICES = new Set(['none', 'auto', 'required'])
 // fields that pull in state stored at OpenAI: an earlier response or conversation, or a prompt
 // kept there (which may carry server-side tools of its own)
@@ -155,33 +155,52 @@ function tooDeep(body) {
 
 /** why a /openai/v1/responses body may not pass, or null */
 export function responsesForbidden(body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
-  if (body.tools !== undefined && !Array.isArray(body.tools)) return 'tools is not a list'
+  return responsesCheck(body).why
+}
+
+/**
+ * A /openai/v1/responses body checked: why it may not pass (or null), and how many `input_image`
+ * parts its `input` carries (each is billed as image tokens, not by its bytes).
+ */
+function responsesCheck(body) {
+  const no = (why) => ({ why, images: 0 })
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    return no('body is not a JSON object')
+  if (body.tools !== undefined && !Array.isArray(body.tools)) return no('tools is not a list')
   for (const tool of body.tools ?? []) {
     const type = tool?.type
     if (typeof type === 'string' && OPENAI_CLIENT_TOOLS.has(type)) continue
-    return typeof type === 'string'
-      ? `server-side tool ${JSON.stringify(type)}`
-      : 'tool without a type'
+    return no(
+      typeof type === 'string' ? `server-side tool ${JSON.stringify(type)}` : 'tool without a type',
+    )
   }
   // goes on generating after the answer, read back by a call the gateway does not serve: uncounted
   if (body.background !== undefined && body.background !== false)
-    return 'background responses (not budgeted)'
+    return no('background responses (not budgeted)')
   if (body.service_tier !== undefined && !OPENAI_TIERS.has(body.service_tier))
-    return `service_tier ${JSON.stringify(body.service_tier)} (not budgeted)`
+    return no(`service_tier ${JSON.stringify(body.service_tier)} (not budgeted)`)
   const choice = body.tool_choice
   if (choice !== undefined && !OPENAI_TOOL_CHOICES.has(choice)) {
     const functions = (tools) => Array.isArray(tools) && tools.every((t) => t?.type === 'function')
     const ok =
       choice !== null &&
       typeof choice === 'object' &&
-      (choice.type === 'function' || (choice.type === 'allowed_tools' && functions(choice.tools)))
-    if (!ok) return 'tool_choice other than a function tool'
+      (choice.type === 'function' ||
+        choice.type === 'custom' ||
+        (choice.type === 'allowed_tools' && functions(choice.tools)))
+    if (!ok) return no('tool_choice other than a function or custom tool')
   }
   for (const field of OPENAI_STORED)
     if (body[field] !== undefined && body[field] !== null)
-      return `${field} (state stored at OpenAI)`
-  return inputForbidden(body.input)
+      return no(`${field} (state stored at OpenAI)`)
+  // a string, or nothing: a list would be input items the walk below never sees
+  if (
+    body.instructions !== undefined &&
+    body.instructions !== null &&
+    typeof body.instructions !== 'string'
+  )
+    return no('instructions is not a string')
+  return inputCheck(body.input)
 }
 
 /**
@@ -190,9 +209,11 @@ export function responsesForbidden(body) {
  * image by URL (a way out: the URL can carry data), a file by URL, by id or inline (its pages
  * are billed as images, past what the reservation counts), a reference to a stored item.
  */
-function inputForbidden(input) {
-  if (input === undefined || typeof input === 'string') return null
-  if (!Array.isArray(input)) return 'input is not a string or a list'
+function inputCheck(input) {
+  const no = (why) => ({ why, images: 0 })
+  if (input === undefined || typeof input === 'string') return no(null)
+  if (!Array.isArray(input)) return no('input is not a string or a list')
+  let images = 0
   // iterative: a deeply nested body must not run the stack out
   const todo = [input]
   while (todo.length) {
@@ -202,17 +223,18 @@ function inputForbidden(input) {
       continue
     }
     if (!v || typeof v !== 'object') continue
-    if (v.type === 'item_reference') return 'input item_reference (state stored at OpenAI)'
+    if (v.type === 'item_reference') return no('input item_reference (state stored at OpenAI)')
     for (const field of ['file_url', 'file_id', 'file_data'])
-      if (Object.hasOwn(v, field)) return `input ${field} (files are not served)`
+      if (Object.hasOwn(v, field)) return no(`input ${field} (files are not served)`)
     if (Object.hasOwn(v, 'image_url')) {
       const url = v.image_url
       if (!(typeof url === 'string' && /^data:/i.test(url)))
-        return 'input image_url other than a data: URL'
+        return no('input image_url other than a data: URL')
     }
+    if (v.type === 'input_image') images++
     todo.push(...Object.values(v))
   }
-  return null
+  return { why: null, images }
 }
 
 /**
@@ -323,13 +345,22 @@ export function cost(usage, price) {
   return usd * (typeof geo === 'string' && geo !== 'global' && geo !== 'not_available' ? 1.1 : 1)
 }
 
-/** The most a request can cost: every byte of it a token at the dearest input price, all of `max_tokens` written. */
-function worstCase(bytes, maxTokens, price) {
+/**
+ * What one image is held to in a reservation, in input tokens: an image is billed by its pixels,
+ * not by the bytes of its base64 (a small, highly compressed picture can cost more than its size).
+ */
+export const IMAGE_TOKENS = 3_000
+
+/**
+ * The most a request can cost: every byte of it a token at the dearest input price, plus
+ * IMAGE_TOKENS for each image in it, all of `max_tokens` written.
+ */
+function worstCase(bytes, maxTokens, price, images = 0) {
   const each = (p) => Math.max(...PRICE_FIELDS.filter((f) => f !== 'output').map((f) => p[f]))
   const input = Math.max(each(price), price.long ? each(price.long) : 0)
   const output = Math.max(price.output, price.long?.output ?? 0)
   const tokens = Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : MAX_OUTPUT
-  return (bytes * input + Math.min(tokens, MAX_OUTPUT) * output) / 1e6
+  return ((bytes + images * IMAGE_TOKENS) * input + Math.min(tokens, MAX_OUTPUT) * output) / 1e6
 }
 
 /**
@@ -793,6 +824,8 @@ export function createGateway({
     let price
     let model
     let reserve = 0
+    // input_image parts of a Responses body: each held to IMAGE_TOKENS in its reservation
+    let images = 0
     const billed = isLocal
       ? url === LOCAL_BILLED
       : isOpenai
@@ -803,11 +836,8 @@ export function createGateway({
       let why
       try {
         parsed = JSON.parse(body.toString('utf8'))
-        why = isLocal
-          ? localForbidden(parsed)
-          : isOpenai
-            ? responsesForbidden(parsed)
-            : forbidden(parsed)
+        if (isOpenai) ({ why, images } = responsesCheck(parsed))
+        else why = isLocal ? localForbidden(parsed) : forbidden(parsed)
       } catch {
         why = 'body is not JSON'
       }
@@ -860,6 +890,7 @@ export function createGateway({
           isOpenai ? received : body.length,
           isOpenai ? parsed.max_output_tokens : parsed.max_tokens,
           price,
+          images,
         )
         if (run.active > 0 && run.spent_usd + run.reserved_usd + reserve > run.budget_usd)
           return refuse(res, 429, 'close to the budget: one request at a time', run, {
