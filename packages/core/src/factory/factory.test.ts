@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { GatewayUsage, ModelGateway, RunGrant } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
@@ -50,7 +50,7 @@ import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
 import { RateLimits } from './rate-limit.js'
 import type { RegistryFacts } from './registry-facts.js'
-import type { TaskRepo } from './repo.js'
+import { TaskRepo } from './repo.js'
 import type { ReviewSettings } from './review.js'
 import { repoSettings } from './security.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
@@ -3206,6 +3206,40 @@ it('follows CI on the pull request; a human sends a failure to the agent with th
   expect(factory.metrics().total.interventions).toBe(0)
 })
 
+it('CI failure goes to the agent on a head the factory recorded pushing, though its repository was made again', async () => {
+  const fx = await taskWithPr()
+  const { items, factory, item, repo, push, root } = fx
+  const head = await repo.head()
+  items.pulls.addPush(item.id, head)
+  const live = withCi(factory, head)
+  live.ci = FAILED_CI
+  await factory.syncPrs()
+  // the task's repository made again from a new base: its head is no longer the PR's
+  await repo.dispose()
+  await repo.init(join(root, 'remote'), push('other.txt', 'added on main\n'), item.branch)
+  expect(await repo.head()).not.toBe(head)
+  expect(await factory.fixCi(item.id, 'human')).toBe(true)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+
+  // a head the factory did not record pushing is refused, whatever the repository holds
+  const other = await taskWithPr()
+  const at = await other.repo.head()
+  other.items.pulls.addPush(other.item.id, 'e'.repeat(40))
+  withCi(other.factory, at).ci = FAILED_CI
+  await other.factory.syncPrs()
+  await expect(other.factory.fixCi(other.item.id, 'human')).rejects.toThrow(
+    'the pull request is at a commit the factory did not push',
+  )
+
+  // nothing recorded (a pull request from before): told from the repository's head, as before
+  const legacy = await taskWithPr()
+  withCi(legacy.factory, 'f'.repeat(40)).ci = FAILED_CI
+  await legacy.factory.syncPrs()
+  await expect(legacy.factory.fixCi(legacy.item.id, 'human')).rejects.toThrow(
+    'the pull request is at a commit the factory did not push',
+  )
+})
+
 it('with ci.fix auto the factory sends a failure itself, at most max_attempts times', async () => {
   const { items, factory, item, repo } = await taskWithPr()
   const deps = (factory as unknown as { deps: { ci?: object } }).deps
@@ -5521,6 +5555,35 @@ it("known-unstable tests: the run is told of them, and the repository's `verify.
   const failed = block.items.lastVerified(block.item.id)
   expect(failed?.verdict).toMatchObject({ status: 'fail', failing: ['a.test.ts > works'] })
   expect(failed?.text).toContain('- a.test.ts > works (unstable, failed 1 of 2)')
+})
+
+it('the head is recorded as the factory push before git pushes it: a sync reading the new head meanwhile knows it', async () => {
+  let seen: { items: WorkItems; item: WorkItem } | undefined
+  const during: (boolean | undefined)[] = []
+  const push = vi.spyOn(TaskRepo.prototype, 'push').mockImplementation(async function (
+    this: TaskRepo,
+  ) {
+    // GitHub may show the head before git returns: the record is there already
+    if (seen) during.push(seen.items.pulls.pushed(seen.item.id, await this.head()))
+  })
+  try {
+    const fx = await lockfileTask({
+      files: { 'pnpm-lock.yaml': T22_LOCK },
+      alerts: [t22Alert('< 4.17.22')],
+      registry: T22_LODASH,
+      write: resolvesTo('4.18.1'),
+      passes: true,
+      prs: [],
+      before: (items, item) => {
+        seen = { items, item }
+      },
+    })
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(during).toEqual([true])
+    expect(fx.items.events(fx.item.id).some((e) => e.text?.startsWith('draft PR #'))).toBe(true)
+  } finally {
+    push.mockRestore()
+  }
 })
 
 it('before a new commit is pushed, auto-merge the factory enabled is turned off; if it cannot be, nothing is pushed', async () => {
