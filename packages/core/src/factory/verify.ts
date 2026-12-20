@@ -483,6 +483,11 @@ export async function verifyCommit(
       passing: b.cases.filter((c) => c.passed).map((c) => c.id),
       ...(b.disagree.length ? { disagrees: true } : {}),
       failingChecks: b.checks.filter((c) => !c.ok).map((c) => c.name),
+      suites: b.suites.map((s) => ({
+        name: s.name,
+        failing: s.cases.filter((c) => !c.passed).map((c) => c.id),
+        passing: s.cases.filter((c) => c.passed).map((c) => c.id),
+      })),
     }
     await writeFile(cache, JSON.stringify(baseline))
   }
@@ -524,6 +529,8 @@ export async function verifyCommit(
     (await readJson<string[]>(join(deps.repo.holder, ACCEPTED_CHECKS_FILE))) ?? [],
   )
   const restore = sensitive.filter((f) => !fine.has(f) && !NOT_READ_BY_THE_SUITE.test(f))
+  /** the tests of that run, when there was one */
+  let restored: TestRecord[] = []
   if (restore.length && v.status !== 'error') {
     deps.log?.(`verify: again with ${restore.length} check file(s) as at the base commit`)
     const again = await suite(deps, commit, { base, sensitive: restore }).catch((e: Error) => ({
@@ -537,11 +544,13 @@ export async function verifyCommit(
     const usable = again.disagree.length && !baseline.disagrees ? null : again.cases
     // A known-unstable test that fails here is a failure, never excused: the change wrote the
     // configuration of the other run, so it could steer which of the two a test passes in.
-    v = withBaseChecks(v, judge(usable, baseline, { accepted }))
+    const asAtBase = judge(usable, baseline, { accepted, suites: again.suites })
+    restored = asAtBase.tests
+    v = withBaseChecks(v, asAtBase)
     v.log = `${v.log}\n\n=== with the checks as at the base commit\n${again.log}`
   }
   // the listed tests that passed at base and here: a clean run each, counted for the repository
-  if (unstable) v.clean = cleanRuns(v, baseline, known)
+  if (unstable) v.clean = cleanRuns(v, baseline, known, restored)
   const main = (Date.now() - started) / 1000
   v.seconds = { main, withoutChange: null }
   // only a change that passed is worth the extra run: a failing one is sent back either way

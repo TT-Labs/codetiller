@@ -8,6 +8,7 @@ import { git } from '../workspace/git.js'
 import type { FactoryBase } from './base.js'
 import { detectProfile } from './detect.js'
 import {
+  collectionFailed,
   cutShort,
   type Onboarding,
   onboardingOk,
@@ -119,9 +120,13 @@ export async function onboardRepo(
         }
         baseline.push({
           suite: name,
-          // every run made wrote a complete report: a test in none of them is gone
+          // every run made wrote a complete report: a test in none of them is gone. Not when
+          // pytest could not collect a module: it stopped before running any test
           reported:
-            complete && (opts.single || again)
+            complete &&
+            (opts.single || again) &&
+            !collectionFailed(complete) &&
+            !collectionFailed(again ?? [])
               ? new Set([...complete, ...(again ?? [])].map((c) => c.id))
               : null,
           cut: new Set([...cutShort(complete ?? []), ...cutShort(again ?? [])]),

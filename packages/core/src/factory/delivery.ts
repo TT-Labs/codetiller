@@ -547,7 +547,8 @@ export class Delivery {
 
   /**
    * The repository's unstable tests as this verification saw them: one that passed at the base
-   * commit and with the change counts a clean run (and is taken off the list at `clearAfter`),
+   * commit and with the change counts a clean run, once per task and base commit (and is taken
+   * off the list at `clearAfter`),
    * one that failed and passed when run once more starts counting again.
    */
   private countCleanRuns(
@@ -559,6 +560,7 @@ export class Delivery {
     const differ = (v.unstable ?? []).filter((u) => u.runs === 2 && u.failed === 1)
     const cleared = this.items.repos.recordCleanRuns(
       item.repo,
+      { task: item.id, base: item.base_commit },
       { clean: v.clean ?? [], differ },
       clearAfter,
     )

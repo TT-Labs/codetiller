@@ -125,6 +125,14 @@ export function cutShort(cases: TestCase[]): Set<string> {
 }
 
 /**
+ * A module pytest could not collect: a JUnit case that errored with pytest's `collection failure`.
+ * By default pytest then stops the session after collecting, so the report holds the errors and
+ * no test of any module: what is missing from it says nothing about a test being gone.
+ */
+export const collectionFailed = (cases: TestCase[]) =>
+  cases.some((c) => !c.passed && c.errored && /^collection failure\b/.test(c.message ?? ''))
+
+/**
  * Whether test `id` is in a unit {@link cutShort} found cut: its file or package, or (a module a
  * collection error named) that module or a class in it (`tests.test_a.TestX`).
  */

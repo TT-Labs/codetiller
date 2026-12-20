@@ -247,9 +247,10 @@ CREATE TABLE IF NOT EXISTS repos (
 -- Tests of an onboarded repository whose outcome differs between two runs at the same commit
 -- (`tiller repo add` runs every suite twice). `suite` = the suite's name (`main` = the
 -- toolchain's own test command); `outcomes` = JSON list of what the runs saw, in order (`pass` or
--- `fail`); `seen_at` = when it was last seen differ; `clean_runs` = task verifications since then
--- in which it passed at base and head. A row is deleted when its test neither run of a later
--- onboarding reported, or at `verify.unstable_clear_after` clean runs.
+-- `fail`); `seen_at` = when it was last seen differ; `clean_runs` = tasks (each at a base commit)
+-- since then whose verification saw it pass at base and head: the rows of `repo_unstable_clean`.
+-- A row is deleted when its test neither run of a later onboarding reported, or at
+-- `verify.unstable_clear_after` clean runs.
 CREATE TABLE IF NOT EXISTS repo_unstable_tests (
   repo TEXT NOT NULL,
   suite TEXT NOT NULL,
@@ -258,6 +259,19 @@ CREATE TABLE IF NOT EXISTS repo_unstable_tests (
   seen_at TEXT NOT NULL,
   clean_runs INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, suite, test_id)
+);
+
+-- The clean runs a known-unstable test counted: one per task and base commit, so verifying the
+-- same task again counts no second time. Deleted with the test's row and when its count starts
+-- over (seen differ again).
+CREATE TABLE IF NOT EXISTS repo_unstable_clean (
+  repo TEXT NOT NULL,
+  suite TEXT NOT NULL,
+  test_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  base_commit TEXT NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY (repo, suite, test_id, item_id, base_commit)
 );
 
 -- The repository's own CI on a task's pull request, as seen at the last sync. `head` = the
