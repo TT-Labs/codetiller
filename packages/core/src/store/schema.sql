@@ -140,6 +140,16 @@ CREATE TABLE IF NOT EXISTS work_prs (
   target TEXT
 );
 
+-- Every head the factory pushed to a task's branch (one row per commit): what tells a head on the
+-- pull request the factory pushed from one someone else did; the task's repository may be made
+-- again from a new base and no longer hold it.
+CREATE TABLE IF NOT EXISTS work_pushes (
+  item_id TEXT NOT NULL REFERENCES work_items(id),
+  head TEXT NOT NULL,
+  pushed_at TEXT NOT NULL,
+  PRIMARY KEY (item_id, head)
+);
+
 -- PR comments already handed to the agent as a message (each one exactly once).
 CREATE TABLE IF NOT EXISTS work_feedback (
   item_id TEXT NOT NULL REFERENCES work_items(id),

@@ -3591,6 +3591,110 @@ it('a push by someone else turns the factory auto-merge off for good, with or wi
   expect(timeline().filter((t) => t?.startsWith('auto-merge stays off'))).toHaveLength(1)
 })
 
+it('a head the factory recorded pushing is its own, though its repository was made again from a new base', async () => {
+  const { factory, calls, timeline, pr, item, items, repo, push, root } = await eligibleTask()
+  const head = pr.head
+  items.pulls.addPush(item.id, head)
+  // a run of a task that moves to its branch's head: the base moved, the task's git dir is made
+  // again from it, and the run pushes nothing; the pull request stays at the factory's commit
+  const main = push('other.txt', 'added on main\n')
+  await repo.dispose()
+  await repo.init(join(root, 'remote'), main, item.branch)
+  expect(
+    await repo.git(['cat-file', '-e', `${head}^{commit}`]).then(
+      () => true,
+      () => false,
+    ),
+  ).toBe(false)
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${head}`])
+  expect(timeline().some((t) => t?.startsWith('auto-merge stays off'))).toBe(false)
+  // a head the factory did not record pushing is someone else's, repository or not
+  pr.head = 'f'.repeat(40)
+  await factory.syncPrs()
+  expect(calls.at(-1)).toBe('disable #7')
+  expect(timeline().at(-1)).toMatch(
+    /^auto-merge stays off on PR #7 at fffffff: the head fffffff was not pushed by the factory;/,
+  )
+})
+
+it('the heads the factory pushed: undefined until one is recorded, then whether it is one', async () => {
+  const { items, item } = await taskWithPr()
+  expect(items.pulls.pushed(item.id, 'a'.repeat(40))).toBeUndefined()
+  items.pulls.addPush(item.id, 'a'.repeat(40))
+  items.pulls.addPush(item.id, 'a'.repeat(40))
+  expect(items.pulls.pushed(item.id, 'a'.repeat(40))).toBe(true)
+  expect(items.pulls.pushed(item.id, 'b'.repeat(40))).toBe(false)
+})
+
+it('the pull request moved to another head no one can be named for: the factory auto-merge is turned off, decided anew', async () => {
+  // no push recorded, and the task's repository is gone: who pushed cannot be told
+  const gone = await eligibleTask()
+  await gone.factory.syncPrs()
+  expect(gone.pr.autoMerge).toBe(true)
+  await gone.repo.dispose()
+  gone.pr.head = 'f'.repeat(40)
+  await gone.factory.syncPrs()
+  expect(gone.calls.at(-1)).toBe('disable #7')
+  expect(gone.timeline().at(-1)).toBe(
+    `auto-merge disabled on PR #7 at ${gone.head.slice(0, 7)}: the pull request moved to fffffff; the new head is decided anew`,
+  )
+  const n = gone.calls.length
+  await gone.factory.syncPrs()
+  expect(gone.calls).toHaveLength(n)
+
+  // no push recorded: a force-push back to a commit already on the task's local branch
+  const back = await eligibleTask()
+  await back.factory.syncPrs()
+  expect(back.pr.autoMerge).toBe(true)
+  back.pr.head = back.item.base_commit
+  await back.factory.syncPrs()
+  expect(back.calls.at(-1)).toBe('disable #7')
+  expect(back.timeline().at(-1)).toBe(
+    `auto-merge disabled on PR #7 at ${back.head.slice(0, 7)}: the pull request moved to ${back.item.base_commit.slice(0, 7)}; the new head is decided anew`,
+  )
+
+  // pushes recorded: a force-push back to an earlier head the factory pushed
+  const fx = await eligibleTask()
+  const { factory, calls, timeline, pr, item, items, repo, ws } = fx
+  const first = fx.head
+  writeFileSync(join(ws, 'a.txt'), 'task version, again\n')
+  await repo.commitAll('tiller: run 2')
+  const second = await repo.head()
+  items.pulls.addPush(item.id, first)
+  items.pulls.addPush(item.id, second)
+  items.verified(
+    item.id,
+    'verification passed',
+    VerdictSchema.parse({
+      status: 'pass',
+      proof: 'proven',
+      steps: [{ package: 'lodash', from: '4.17.20', to: '4.17.21', step: 'patch' }],
+      lockfiles: ['package-lock.json'],
+      head: second,
+    }),
+  )
+  items.pulls.addReview({
+    run_id: 'review-2',
+    item_id: item.id,
+    head: second,
+    verdict: 'ok',
+    report: null,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  pr.head = second
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${second}`])
+  pr.head = first
+  await factory.syncPrs()
+  expect(calls.at(-1)).toBe('disable #7')
+  expect(timeline().at(-1)).toBe(
+    `auto-merge disabled on PR #7 at ${second.slice(0, 7)}: the pull request moved to ${first.slice(0, 7)}; the new head is decided anew`,
+  )
+})
+
 it('a comment or review by a person turns the factory auto-merge off once and for good; bots and the factory do not', async () => {
   const fx = await eligibleTask()
   const { factory, calls, timeline, pr, deps, head } = fx
@@ -5465,12 +5569,17 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   )
   expect(off).toBeGreaterThan(-1)
   expect(pushed).toBeGreaterThan(off)
+  // the head it pushed is recorded: what tells the factory's heads on the pull request later
+  const verified = ok.items.lastVerified(ok.item.id)?.verdict?.head
+  expect(verified).toMatch(/^[0-9a-f]{40}$/)
+  expect(ok.items.pulls.pushed(ok.item.id, verified as string)).toBe(true)
 
   const refused = await deliver(async () => {
     throw new Error('GitHub GraphQL: Something went wrong')
   })
   expect(refused.texts.some((t) => t.startsWith('pushed run'))).toBe(false)
   expect(refused.texts.at(-1)).toContain('push / PR failed: GitHub GraphQL: Something went wrong')
+  expect(refused.items.pulls.pushed(refused.item.id, 'f'.repeat(40))).toBeUndefined()
 
   // someone turned it off on GitHub already: recorded as theirs (never on again), then pushed
   const human = await deliver(async () => {}, false)

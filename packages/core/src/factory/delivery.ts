@@ -222,6 +222,8 @@ export class Delivery {
     try {
       await this.autoMergeOff(item, run.id)
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
+      // what tells the factory's own heads on the pull request from anyone else's later
+      items.pulls.addPush(item.id, head)
       const existing = items.pulls.pr(item.id)
       if (existing) {
         items.event(item.id, 'factory', 'pr', `pushed ${of.label} to ${existing.url}`, run.id)

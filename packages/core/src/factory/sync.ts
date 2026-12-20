@@ -776,8 +776,8 @@ export class Sync {
 
   /**
    * Who is on the pull request besides the factory, in words (`humanOnPr`); undefined = nobody.
-   * The factory pushes from the task's repository only: a head that is not a commit of its branch
-   * there was pushed by someone else. Throws when GitHub could not be read.
+   * A head the factory did not record pushing was pushed by someone else ({@link factoryPushed}).
+   * Throws when GitHub could not be read.
    */
   private async humanOn(
     item: WorkItem,
@@ -800,11 +800,17 @@ export class Sync {
   }
 
   /**
-   * `head` is a commit the factory pushed: one of its task branch in the task's repository (the
-   * branch may be ahead, with commits not pushed yet). false = not there, or not on the branch;
-   * undefined = cannot be told (no repository).
+   * `head` is a commit the factory pushed: one of the heads it recorded pushing to the task's
+   * branch. The task's repository is no witness: a task that moves to its branch's head is made
+   * again from a new base, and a run that then pushes nothing leaves the pull request at a commit
+   * of the factory's that repository no longer holds. A task with no push recorded (a pull
+   * request from before pushes were recorded) is told from its repository: a commit of its task
+   * branch there (the branch may be ahead, with commits not pushed yet). false = not pushed by the
+   * factory; undefined = cannot be told (nothing recorded, and no repository).
    */
   private async factoryPushed(item: WorkItem, head: string): Promise<boolean | undefined> {
+    const recorded = this.items.pulls.pushed(item.id, head)
+    if (recorded !== undefined) return recorded
     const repo = this.base.paths.repo(item.id)
     if (!(await repo.exists())) return undefined
     const known = await repo.git(['cat-file', '-e', `${head}^{commit}`]).then(
