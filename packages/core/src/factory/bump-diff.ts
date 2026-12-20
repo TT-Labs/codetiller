@@ -213,7 +213,29 @@ interface Reading {
    * come from a host the base ones came from
    */
   artifacts?: string[]
+  /**
+   * what the alerted package's own entries ask for, `name@spec` (npm family) or `name` (uv,
+   * poetry): at head none may be new, else a non-frozen install brings it in from the registry
+   * with nothing else in the lockfile to show it
+   */
+  deps?: string[]
 }
+
+/** the maps of an entry that ask for other packages */
+const DEP_MAPS = ['dependencies', 'optionalDependencies', 'peerDependencies', 'requires'] as const
+
+/** `name@spec` for each package an entry's maps ask for (a nested installed entry is no spec) */
+const depsOf = (entry: unknown): string[] =>
+  isObject(entry)
+    ? DEP_MAPS.flatMap((m) => {
+        const map = entry[m]
+        return isObject(map)
+          ? Object.entries(map).flatMap(([n, spec]) =>
+              typeof spec === 'string' ? [`${n}@${spec}`] : [],
+            )
+          : []
+      })
+    : []
 
 type Reader = (text: string, pkg: string) => Reading
 
@@ -251,6 +273,7 @@ const packageLock: Reader = (text, pkg) => {
   if (!isObject(data)) throw new Error('not a JSON object')
   const sources: string[] = []
   const tarballs: Tarball[] = []
+  const deps: string[] = []
   const wrong = new Wrong()
   const isPkg = (key: string, value: unknown) =>
     key === pkg ||
@@ -261,6 +284,7 @@ const packageLock: Reader = (text, pkg) => {
     const at = where(path, key)
     if (!isObject(value)) return plainSpec(wrong, pkg, at, value)
     sources.push(typeof value.resolved === 'string' ? origin(value.resolved) : 'none')
+    deps.push(...depsOf(value))
     const version = lockedVersion(value.version)
     if (value.link === true || (value.name !== undefined && value.name !== pkg) || !version) {
       wrong.add(
@@ -271,7 +295,7 @@ const packageLock: Reader = (text, pkg) => {
     if (typeof value.resolved === 'string')
       ownTarball(wrong, tarballs, pkg, version, value.resolved)
   })
-  return { rest: stable(rest), sources, tarballs, ...wrong.result }
+  return { rest: stable(rest), sources, tarballs, deps, ...wrong.result }
 }
 
 /** the package a pnpm `packages`/`snapshots` key names: `/name@1.2.3(peer@1)` or `name@1.2.3` */
@@ -288,6 +312,7 @@ const pnpmLock: Reader = (text, pkg) => {
   if (!Array.isArray(docs)) throw new Error('not YAML')
   const sources: string[] = []
   const tarballs: Tarball[] = []
+  const deps: string[] = []
   const wrong = new Wrong()
   const rest: unknown[] = []
   const plain = (key: string) => key.replace(/^\//, '').replace(/\(.*$/, '')
@@ -310,6 +335,8 @@ const pnpmLock: Reader = (text, pkg) => {
           if (key !== pkg) {
             // a `packages`/`snapshots` entry: `<pkg>@<version>`
             const version = lockedVersion(splitAt(plain(key))?.[1])
+            // v9 keeps what it asks for in `snapshots`, v6 in `packages`
+            deps.push(...depsOf(value))
             if (!version) return wrong.add(`${at}: not a version of ${pkg} from the registry`)
             const r = isObject(value) && isObject(value.resolution) ? value.resolution : null
             if (path.at(-1) !== 'packages') return
@@ -344,7 +371,7 @@ const pnpmLock: Reader = (text, pkg) => {
       ),
     )
   }
-  return { rest: stable(rest), sources, tarballs, ...wrong.result }
+  return { rest: stable(rest), sources, tarballs, deps, ...wrong.result }
 }
 
 /** yarn's descriptors of an entry header: `lodash@^4, "lodash@^4.17.21":` → each unquoted */
@@ -366,14 +393,30 @@ const YARN_BLOCKS = new Set(['dependencies', 'optionalDependencies'])
  * and any key given twice, quoted or not, is a problem: yarn takes the last of a key, the check
  * takes neither.
  */
-export function yarnEntry(body: string[]): { values: Map<string, string>; problems: string[] } {
+export function yarnEntry(body: string[]): {
+  values: Map<string, string>
+  problems: string[]
+  /** `name@spec` of each line of its dependency blocks */
+  deps: string[]
+} {
   const values = new Map<string, string>()
+  const deps: string[] = []
   const seen = new Map<string, number>()
   const problems: string[] = []
   let inBlock = false
   for (const line of body) {
     if (/^ {4,}\S/.test(line)) {
-      if (!inBlock) problems.push(`a line outside a dependency block: ${line.trim()}`)
+      if (!inBlock) {
+        problems.push(`a line outside a dependency block: ${line.trim()}`)
+        continue
+      }
+      const d =
+        /^ {4,}(?:"((?:[^"\\]|\\.)*)"|([^\s"]+)) +(?:"((?:[^"\\]|\\.)*)"|([^\s"]+))\s*$/.exec(line)
+      const name = d?.[1] ?? d?.[2]
+      const spec = d?.[3] ?? d?.[4]
+      if (name === undefined || spec === undefined)
+        problems.push(`a dependency line it cannot read: ${line.trim()}`)
+      else deps.push(`${name}@${spec}`)
       continue
     }
     const m = /^ {2}(?:"((?:[^"\\]|\\.)*)"|([^\s":]+)):?(?:[ \t]+(.*?))?\s*$/.exec(line)
@@ -402,7 +445,7 @@ export function yarnEntry(body: string[]): { values: Map<string, string>; proble
   }
   const twice = [...seen].filter(([, n]) => n > 1).map(([k]) => k)
   if (twice.length) problems.unshift(`${twice.join(', ')} given more than once`)
-  return { values, problems }
+  return { values, problems, deps }
 }
 
 /**
@@ -421,6 +464,7 @@ function yarnClassic(text: string, pkg: string): Reading {
   }
   const sources: string[] = []
   const tarballs: Tarball[] = []
+  const deps: string[] = []
   const wrong = new Wrong()
   const rest: string[] = []
   for (const [header = '', ...body] of blocks) {
@@ -433,6 +477,7 @@ function yarnClassic(text: string, pkg: string): Reading {
       }
       const entry = header.replace(/:\s*$/, '')
       const own = yarnEntry(body)
+      deps.push(...own.deps)
       for (const problem of own.problems) wrong.add(`entry ${entry}: ${problem}`)
       const value = (key: string) => own.values.get(key)
       const resolved = value('resolved')
@@ -450,7 +495,7 @@ function yarnClassic(text: string, pkg: string): Reading {
     })
     rest.push([header, ...kept].join('\n'))
   }
-  return { rest: rest.sort().join('\n\n'), sources, tarballs, ...wrong.result }
+  return { rest: rest.sort().join('\n\n'), sources, tarballs, deps, ...wrong.result }
 }
 
 /**
@@ -463,6 +508,7 @@ function yarnBerry(text: string, pkg: string): Reading {
   const data: unknown = parse(text)
   if (!isObject(data)) throw new Error('not YAML')
   const sources: string[] = []
+  const deps: string[] = []
   const wrong = new Wrong()
   const entryOf = (key: string, entry: unknown) =>
     isObject(entry) &&
@@ -481,6 +527,7 @@ function yarnBerry(text: string, pkg: string): Reading {
       const [name, locator] = splitAt(resolution) ?? []
       const protocol = locator?.includes(':') ? locator.slice(0, locator.indexOf(':')) : ''
       sources.push(protocol ? `${protocol}:` : 'none')
+      deps.push(...depsOf(value))
       if (name !== pkg || protocol !== 'npm' || !lockedVersion(locator?.slice(4)))
         wrong.add(
           `entry ${key}: resolves to ${JSON.stringify(resolution)}, not ${pkg}@npm:<version>`,
@@ -492,7 +539,7 @@ function yarnBerry(text: string, pkg: string): Reading {
       }
     },
   )
-  return { rest: stable(rest), sources, ...wrong.result }
+  return { rest: stable(rest), sources, deps, ...wrong.result }
 }
 
 /**
@@ -518,11 +565,14 @@ const bunLock: Reader = (text, pkg) => {
   const data: unknown = JSON.parse(stripTrailingCommas(text))
   if (!isObject(data)) throw new Error('not a JSON object')
   const sources: string[] = []
+  const deps: string[] = []
   const wrong = new Wrong()
   const atPkg = (key: string) => lastPackage(key) === pkg
   const ofPkg = (value: unknown) =>
     Array.isArray(value) && typeof value[0] === 'string' && splitAt(value[0])?.[0] === pkg
   const installed = (key: string, entry: unknown) => {
+    // what it asks for: the third element, `{ dependencies, optionalDependencies, … }`
+    if (Array.isArray(entry)) deps.push(...depsOf(entry[2]))
     const [id, registry] = Array.isArray(entry) ? entry : []
     sources.push(typeof registry === 'string' && registry ? origin(registry) : 'default')
     const [name, version] = (typeof id === 'string' && splitAt(id)) || []
@@ -550,7 +600,7 @@ const bunLock: Reader = (text, pkg) => {
       if (!isMeta(path)) plainSpec(wrong, pkg, `${where(path, key)}`, value)
     },
   )
-  return { rest: stable(rest), sources, ...wrong.result }
+  return { rest: stable(rest), sources, deps, ...wrong.result }
 }
 
 /** the module of `pkg` among a go.mod's requirements: itself, or the longest path it is under */
@@ -701,15 +751,21 @@ function tomlLock(text: string, pkg: string, kind: 'uv' | 'poetry'): Reading {
   const tables = tomlTables(text)
   const sources: string[] = []
   const artifacts: string[] = []
+  const deps: string[] = []
   const wrong = new Wrong()
   const kept: Table[] = []
   let skipping = false
+  /** the names in an array of inline tables (`[{ name = "idna" }, …]`), normalized */
+  const named = (value: string | undefined) =>
+    tomlStrings(value ?? '', 'name').map((n) => (n === null ? '<unreadable>' : normalizeName(n)))
   for (const t of tables) {
     if (t.name === 'package') {
       const name = tomlString(t.keys.get('name'))
       skipping = name !== null && normalizeName(name) === want
       if (skipping) {
         sources.push(kind === 'uv' ? (t.keys.get('source') ?? 'none') : 'pypi')
+        // uv: what it asks for is `dependencies = [{ name = … }]` (more in sub-tables below)
+        if (kind === 'uv') deps.push(...named(t.keys.get('dependencies')))
         const version = tomlString(t.keys.get('version')) ?? ''
         const files =
           kind === 'uv'
@@ -736,6 +792,14 @@ function tomlLock(text: string, pkg: string, kind: 'uv' | 'poetry'): Reading {
     if (skipping) {
       if (kind === 'poetry' && t.name === 'package.source')
         sources[sources.length - 1] = stable(Object.fromEntries(t.keys))
+      // poetry: `[package.dependencies]` names one per key; uv: optional and dev groups
+      if (kind === 'poetry' && t.name === 'package.dependencies')
+        deps.push(...[...t.keys.keys()].map(normalizeName))
+      if (
+        kind === 'uv' &&
+        (t.name === 'package.optional-dependencies' || t.name === 'package.dev-dependencies')
+      )
+        for (const v of t.keys.values()) deps.push(...named(v))
       continue
     }
     kept.push(t)
@@ -755,7 +819,7 @@ function tomlLock(text: string, pkg: string, kind: 'uv' | 'poetry'): Reading {
       .sort()
     return `[${t.name}]\n${keys.join('\n')}`
   })
-  return { rest: rest.join('\n'), sources, artifacts, ...wrong.result }
+  return { rest: rest.join('\n'), sources, artifacts, deps, ...wrong.result }
 }
 
 /** how each kind of file is read, by its name; undefined = not one the bump may touch */
@@ -857,6 +921,11 @@ export function bumpProblems(input: BumpInput): string[] {
           ? `${c.path}: ${pkg} ${unlike.version} is locked to ${unlike.url}, which is not where ${pkg} was at base (${base.tarballs.map((b) => b.url).join(', ')}) with the version changed`
           : `${c.path}: ${pkg} ${unlike.version} is locked to ${unlike.url}, and no copy at base names a tarball to compare it with`,
       )
+    // what the alerted package asks for at head it asked for at base: a dependency added only
+    // under its entry is installed from the registry by a non-frozen install
+    const asked = new Set(base.deps ?? [])
+    for (const d of [...new Set(head.deps ?? [])].filter((d) => !asked.has(d)))
+      out.push(`${c.path}: ${pkg} at head asks for ${d}, which it did not at base`)
     // a file (uv.lock's sdist and wheels) at head comes from a host the base ones came from
     const hosts = new Set((base.artifacts ?? []).map(origin))
     const away = (head.artifacts ?? []).filter((a) => !hosts.has(origin(a)))

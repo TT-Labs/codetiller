@@ -960,7 +960,8 @@ describe('re-review at 9065397', () => {
         `yarn.lock: entry lodash@^4.17.20: ${key} given more than once`,
       )
     }
-    // a deeper-indented `resolved` is not the entry's: the entry's own is what is read
+    // a deeper-indented `resolved` is not the entry's: the entry's own is what is read (its
+    // tarball is fine), and the deeper line is what it is to yarn, a new dependency
     const deeper = run(
       entry([
         '  version "4.17.21"',
@@ -969,7 +970,9 @@ describe('re-review at 9065397', () => {
         `  resolved "${own('4.17.21')}"`,
       ]),
     )
-    expect(deeper.some((d) => d.includes('evil.example'))).toBe(false)
+    expect(deeper).toEqual([
+      'yarn.lock: lodash at head asks for resolved@https://evil.example/lodash-4.17.21.tgz, which it did not at base',
+    ])
   })
 
   it('4. requirements.txt and pyproject.toml: extras and the marker stay, only the specifier moves', () => {
@@ -1084,14 +1087,29 @@ describe('yarn classic: every line of the alerted entry is read, quoted keys too
   })
 
   it('a line the reader cannot classify fails; a dependency block is fine', () => {
+    // the same blocks at base and head
+    const blocks = [
+      '  dependencies:',
+      '    qs "^6.11.0"',
+      '  optionalDependencies:',
+      '    fsevents "^2"',
+    ]
     expect(
-      run([
-        ...good,
-        '  dependencies:',
-        '    qs "^6.11.0"',
-        '  optionalDependencies:',
-        '    fsevents "^2"',
-      ]),
+      npm(
+        [
+          {
+            path: 'yarn.lock',
+            base: entry([
+              '  version "4.17.20"',
+              `  resolved "${own('4.17.20')}"`,
+              '  integrity sha512-a',
+              ...blocks,
+            ]),
+            head: entry([...good, ...blocks]),
+          },
+        ],
+        { manifests: ['yarn.lock'], lockfiles: ['yarn.lock'] },
+      ),
     ).toEqual([])
     expect(run([...good, '  languageName node', '  linkType hard'])).toEqual([])
     const fails: [string[], string][] = [
@@ -1122,5 +1140,168 @@ describe('yarn classic: every line of the alerted entry is read, quoted keys too
     ]
     for (const [lines, says] of fails)
       expect(run(lines), says).toContain(`yarn.lock: entry lodash@^4.17.20: ${says}`)
+  })
+})
+
+describe("a dependency added only under the alerted package's entry fails", () => {
+  const tgz = (v: string) => `https://registry.npmjs.org/lodash/-/lodash-${v}.tgz`
+  const packageLock = (v: string, deps?: Record<string, string>) =>
+    json({
+      name: 'web',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'web', dependencies: { lodash: '^4.17.20' } },
+        'node_modules/lodash': {
+          version: v,
+          resolved: tgz(v),
+          integrity: `sha512-${v}`,
+          ...(deps ? { dependencies: deps } : {}),
+        },
+      },
+    })
+  const yarnV1 = (v: string, deps = '') =>
+    `# yarn lockfile v1\n\nlodash@^4.17.20:\n  version "${v}"\n  resolved "https://registry.yarnpkg.com/lodash/-/lodash-${v}.tgz#abc"\n  integrity sha512-${v}\n${deps}`
+  const berry = (v: string, deps = '') =>
+    `__metadata:\n  version: 8\n\n"lodash@npm:^4.17.20":\n  version: ${v}\n  resolution: "lodash@npm:${v}"\n${deps}`
+  const bun = (v: string, info = '{}') =>
+    `{\n  "lockfileVersion": 1,\n  "workspaces": { "": { "dependencies": { "lodash": "^4.17.20" } } },\n  "packages": {\n    "lodash": ["lodash@${v}", "", ${info}, "sha512-${v}"],\n  },\n}\n`
+  const pnpm9 = (v: string, deps = '') =>
+    `lockfileVersion: '9.0'\npackages:\n  lodash@${v}:\n    resolution: {integrity: sha512-${v}}\nsnapshots:\n  lodash@${v}:${deps ? `\n${deps}` : ' {}'}\n`
+  const pnpm6 = (v: string, deps = '') =>
+    `lockfileVersion: '6.0'\npackages:\n  /lodash@${v}:\n    resolution: {integrity: sha512-${v}}\n${deps}`
+  const files = 'https://files.pythonhosted.org/packages/ab/cd'
+  const uv = (v: string, more = '') =>
+    [
+      'version = 1',
+      '',
+      '[[package]]',
+      'name = "requests"',
+      `version = "${v}"`,
+      'source = { registry = "https://pypi.org/simple" }',
+      `dependencies = [{ name = "idna" }${more}]`,
+      `sdist = { url = "${files}/requests-${v}.tar.gz", hash = "sha256:a" }`,
+      '',
+    ].join('\n')
+  const poetry = (v: string, more = '') =>
+    [
+      '[[package]]',
+      'name = "requests"',
+      `version = "${v}"`,
+      `files = [{ file = "requests-${v}.tar.gz", hash = "sha256:a" }]`,
+      '',
+      '[package.dependencies]',
+      'idna = ">=2.5"',
+      more,
+      '',
+      '[metadata]',
+      'content-hash = "x"',
+      '',
+    ].join('\n')
+
+  /** [format, ecosystem, file, base, the genuine bump, the bump with a dependency added, what it asks for] */
+  const rows: [string, 'npm' | 'pip', string, string, string, string, string][] = [
+    [
+      'package-lock',
+      'npm',
+      'package-lock.json',
+      packageLock('4.17.20'),
+      packageLock('4.17.21'),
+      packageLock('4.17.21', { 'evil-postinstall': '^1.0.0' }),
+      'evil-postinstall@^1.0.0',
+    ],
+    [
+      'yarn v1',
+      'npm',
+      'yarn.lock',
+      yarnV1('4.17.20'),
+      yarnV1('4.17.21'),
+      yarnV1('4.17.21', '  dependencies:\n    evil-postinstall "^1.0.0"\n'),
+      'evil-postinstall@^1.0.0',
+    ],
+    [
+      'yarn berry',
+      'npm',
+      'yarn.lock',
+      berry('4.17.20'),
+      berry('4.17.21'),
+      berry('4.17.21', '  dependencies:\n    evil-postinstall: "npm:^1.0.0"\n'),
+      'evil-postinstall@npm:^1.0.0',
+    ],
+    [
+      'bun',
+      'npm',
+      'bun.lock',
+      bun('4.17.20'),
+      bun('4.17.21'),
+      bun('4.17.21', '{ "dependencies": { "evil-postinstall": "^1.0.0" } }'),
+      'evil-postinstall@^1.0.0',
+    ],
+    [
+      'pnpm v9 (snapshots)',
+      'npm',
+      'pnpm-lock.yaml',
+      pnpm9('4.17.20'),
+      pnpm9('4.17.21'),
+      pnpm9('4.17.21', '    dependencies:\n      evil-postinstall: 1.0.0'),
+      'evil-postinstall@1.0.0',
+    ],
+    [
+      'pnpm v6 (packages)',
+      'npm',
+      'pnpm-lock.yaml',
+      pnpm6('4.17.20'),
+      pnpm6('4.17.21'),
+      pnpm6('4.17.21', '    dependencies:\n      evil-postinstall: 1.0.0\n'),
+      'evil-postinstall@1.0.0',
+    ],
+    [
+      'uv',
+      'pip',
+      'uv.lock',
+      uv('2.31.0'),
+      uv('2.32.0'),
+      uv('2.32.0', ', { name = "evil-postinstall" }'),
+      'evil-postinstall',
+    ],
+    [
+      'poetry',
+      'pip',
+      'poetry.lock',
+      poetry('2.31.0'),
+      poetry('2.32.0'),
+      poetry('2.32.0', 'evil_postinstall = ">=1"'),
+      'evil-postinstall',
+    ],
+  ]
+
+  it.each(rows)('%s', (_format, ecosystem, path, base, bumped, added, asks) => {
+    const pkg = ecosystem === 'npm' ? 'lodash' : 'requests'
+    const run = (head: string) =>
+      bumpProblems({
+        ecosystem,
+        package: pkg,
+        manifests: [path],
+        lockfiles: [path],
+        changes: [{ path, base, head }],
+      })
+    expect(run(bumped)).toEqual([])
+    // the only thing that tells: nothing else in the file changed
+    expect(run(added)).toEqual([
+      `${path}: ${pkg} at head asks for ${asks}, which it did not at base`,
+    ])
+  })
+
+  it('what it asked for at base may stay, or go; a changed range is a new ask', () => {
+    const base = packageLock('4.17.20', { qs: '^6.11.0' })
+    const run = (head: string) =>
+      npm([{ path: 'package-lock.json', base, head }], {
+        manifests: ['package-lock.json'],
+        lockfiles: ['package-lock.json'],
+      })
+    expect(run(packageLock('4.17.21', { qs: '^6.11.0' }))).toEqual([])
+    expect(run(packageLock('4.17.21'))).toEqual([])
+    expect(run(packageLock('4.17.21', { qs: '^7.0.0' }))).toEqual([
+      'package-lock.json: lodash at head asks for qs@^7.0.0, which it did not at base',
+    ])
   })
 })
