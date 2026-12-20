@@ -212,6 +212,16 @@ When enabled, a **second reader** runs after a change passes verification: a rea
 - code that works on the checks instead of on the behaviour,
 - what a maintainer would ask to change although the tests pass.
 
+The reader runs on the harness of its model, not necessarily the task's:
+
+| `review.model` | Harness of the reader |
+| --- | --- |
+| not set | the task's own model and harness |
+| a local model (`factory.local_models.models`) | OpenCode, read-only |
+| any other model | Claude Code, read-only, whatever harness the task used |
+
+So a task that ran OpenCode on a local model is read by Claude Code when `review.model` is an Anthropic model. The [preflight](tasks.md#preflight) always runs on the task's model.
+
 Each finding is either a `change` — the reader would not approve without it — or a `note`.
 
 When the reader's report (a JSON block at the end of its answer) cannot be read, the change is read once more. The timeline says so, and both readings count toward the cost. If the second report cannot be read either, the reading fails (`second reader failed: …`).

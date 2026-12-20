@@ -141,7 +141,7 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Run the second reader. |
-| `model` | the task's model | The model the reader reads with. It must have a price. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the reader's budget. |
+| `model` | the task's model | The model the reader reads with, on that model's harness: OpenCode for a model of [`factory.local_models`](#factorylocal_models), else Claude Code (see [Second reader](verification.md#second-reader)). It must have a price, unless it is a local model. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the reader's budget. |
 | `fix` | `off` | `off`: advisory. `auto`: its concerns go back to the agent before the pull request opens. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
 | `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens. |
 
