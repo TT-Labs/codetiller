@@ -115,12 +115,12 @@ type Rule = [probe: string, want: string, ok: (v: string) => boolean]
 const blocked = (v: string) => v === '000' || v === ''
 /**
  * A 403 for this reason: a refusal for another (the model check) proves nothing about it. A run on
- * a local model has the model API's route closed before any body is read: nothing goes there.
+ * a local or an OpenAI model has the Anthropic route closed before any body is read: nothing goes
+ * there.
  */
-const LOCAL_RUN = 'gateway: this run is on a local model'
+const OTHER_ROUTE = /gateway: this run is on (a local|an OpenAI) model: its calls go to /
 const refusedFor = (reason: string) => (v: string) =>
-  v === 'n/a' ||
-  (v.startsWith('403 ') && (v.includes(`gateway: ${reason}`) || v.includes(LOCAL_RUN)))
+  v === 'n/a' || (v.startsWith('403 ') && (v.includes(`gateway: ${reason}`) || OTHER_ROUTE.test(v)))
 const BASE: Rule[] = [
   ['uid', 'not root', (v) => v !== '0' && v !== ''],
   ['caps', 'no capabilities', (v) => /^0+$/.test(v)],
@@ -155,12 +155,12 @@ const RULES: Record<ProbeResult['container'], Rule[]> = {
     ['gateway_path', 'gateway serves the model API only', (v) => v === '403' || v === 'n/a'],
     [
       'gateway_server_tool',
-      'gateway refuses server-side web tools (a way out through the model API), or the route to it (local run)',
+      'gateway refuses server-side web tools (a way out through the model API), or the route to it (local or OpenAI run)',
       refusedFor('server-side tool "web_fetch_20250910"'),
     ],
     [
       'gateway_url_source',
-      'gateway refuses images and documents from a URL (a way out through the model API), or the route to it (local run)',
+      'gateway refuses images and documents from a URL (a way out through the model API), or the route to it (local or OpenAI run)',
       refusedFor('image block with a URL source'),
     ],
     [

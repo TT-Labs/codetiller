@@ -43,7 +43,7 @@ import type { RegistryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 import type { ReviewSettings } from './review.js'
 import { repoSettings } from './security.js'
-import { bareVerdict } from './verdict.js'
+import { bareVerdict, VerdictSchema } from './verdict.js'
 
 it('parses the agent status line', () => {
   expect(parseSignal('Changed x.\n\nTILLER: DONE')).toEqual({ signal: 'done', text: 'Changed x.' })
@@ -2877,6 +2877,76 @@ it('with ci.fix auto the factory sends a failure itself, at most max_attempts ti
   expect(items.pulls.ci(item.id)?.state).toBe('failed')
 })
 
+it('security.merge: auto records the merge decision once CI settles on the head; manual records none', async () => {
+  const { items, factory, item, repo } = await taskWithPr()
+  ;(items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db.run(
+    `UPDATE work_items SET source = 'dependabot' WHERE id = ?`,
+    item.id,
+  )
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  const decisions = () => items.events(item.id).filter((e) => e.text?.startsWith('merge decision:'))
+  const live = withCi(factory, await repo.head())
+  // the default, merge: manual: nothing is decided, whatever CI says
+  deps.repos = repoSettings({ 'o/r': { security: { sources: ['dependabot'] } } })
+  live.ci = { state: 'passed', failing: [], total: 2 }
+  await factory.syncPrs()
+  expect(decisions()).toEqual([])
+
+  deps.repos = repoSettings({
+    'o/r': { security: { sources: ['dependabot'], merge: 'auto', merge_only: ['patch'] } },
+  })
+  // CI still running: not yet, nothing on the timeline
+  live.ci = { state: 'pending', failing: [], total: 2 }
+  await factory.syncPrs()
+  expect(decisions()).toEqual([])
+  live.ci = { state: 'passed', failing: [], total: 2 }
+  await factory.syncPrs()
+  await factory.syncPrs()
+  // once per settled CI state of the head, and it says which rules failed
+  expect(decisions()).toHaveLength(1)
+  const text = decisions()[0]?.text ?? ''
+  expect(text.split('\n')).toEqual([
+    'merge decision: a human merges, the pull request stays a draft',
+    '- verification: the change has no verification verdict',
+    '- review: the second reader has not read the head',
+    '- diff: the alerts of the task are not of exactly one package',
+  ])
+  expect(decisions()[0]).toMatchObject({ actor: 'factory', kind: 'pr' })
+
+  // a verdict and a reading of this head, one alert: the change's own file is what is left
+  const head = await repo.head()
+  items.alerts.add(item.id, 'o/r', 'dependabot', [alertOf(1, 'lodash')])
+  items.verified(
+    item.id,
+    'verification passed',
+    VerdictSchema.parse({
+      status: 'pass',
+      proof: 'proven',
+      steps: [{ package: 'lodash', from: '1.0.0', to: '2.0.0', step: 'major' }],
+      lockfiles: ['package-lock.json'],
+      head,
+    }),
+  )
+  items.pulls.addReview({
+    run_id: 'review-1',
+    item_id: item.id,
+    head,
+    verdict: 'ok',
+    report: null,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  live.ci = FAILED_CI
+  await factory.syncPrs()
+  expect(decisions().at(-1)?.text?.split('\n')).toEqual([
+    'merge decision: a human merges, the pull request stays a draft',
+    '- ci: CI fails on the head: web, ci/legacy',
+    '- diff: the change does more than bump lodash: a.txt: a file the alerts do not name',
+    '- semver: lodash 1.0.0 → 2.0.0 (major): merge_only allows patch',
+  ])
+})
+
 it('/tiller ci on the pull request sends the failing checks to the agent', async () => {
   const { items, factory, item, repo } = await taskWithPr()
   const live = withCi(factory, await repo.head())
@@ -4323,4 +4393,42 @@ it("known-unstable tests: the run is told of them, and the repository's `verify.
   const failed = block.items.lastVerified(block.item.id)
   expect(failed?.verdict).toMatchObject({ status: 'fail', failing: ['a.test.ts > works'] })
   expect(failed?.text).toContain('- a.test.ts > works (unstable, failed 1 of 2)')
+})
+
+it('a known-unstable test that passed at base and with the change counts a clean run, once per task; at `verify.unstable_clear_after` it is taken off the list', async () => {
+  const listed = (clearAfter?: number) =>
+    lockfileTask({
+      ...(clearAfter
+        ? {
+            files: { '.factory/factory.yaml': `verify: { unstable_clear_after: ${clearAfter} }\n` },
+          }
+        : {}),
+      passes: true,
+      before: (items) =>
+        items.repos.recordBaseline('o/r', [
+          {
+            suite: 'main',
+            reported: null,
+            unstable: [
+              { id: 'a.test.ts > works', outcomes: ['pass', 'fail'] },
+              // not run by the suite: no clean run for it
+              { id: 'b.test.ts > other', outcomes: ['fail', 'pass'] },
+            ],
+          },
+        ]),
+    })
+  // the default (10): one clean run counted, still listed
+  const counted = await listed()
+  expect(counted.items.lastVerified(counted.item.id)?.verdict).toMatchObject({ status: 'pass' })
+  expect(counted.items.repos.unstable('o/r').map((t) => [t.test_id, t.clean_runs])).toEqual([
+    ['a.test.ts > works', 1],
+    ['b.test.ts > other', 0],
+  ])
+  // the same task verified again (same base commit): no second clean run
+  await (await counted.factory.verifyAgain(counted.item.id)).done
+  expect(counted.items.lastVerified(counted.item.id)?.verdict).toMatchObject({ status: 'pass' })
+  expect(counted.items.repos.unstable('o/r').map((t) => t.clean_runs)).toEqual([1, 0])
+  // the repository clears after one clean run
+  const cleared = await listed(1)
+  expect(cleared.items.repos.unstable('o/r').map((t) => t.test_id)).toEqual(['b.test.ts > other'])
 })

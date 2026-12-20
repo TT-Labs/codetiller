@@ -90,6 +90,15 @@ export interface KnownRepo {
   security: SecuritySettings
   /** what of `security` is on, one phrase each; empty = all off */
   on: string[]
+  /** its tests known to be unstable, with their clean runs since last seen differ */
+  unstable: {
+    suite: string
+    test_id: string
+    /** what the runs saw when it was last seen differ, in order */
+    outcomes: ('pass' | 'fail')[]
+    seen_at: string
+    clean_runs: number
+  }[]
 }
 
 /**
@@ -344,7 +353,8 @@ export class FactoryBase {
     const settings = this.deps.repos ?? {}
     const entry = (repo: string, source: KnownRepo['source'], label: string | null) => {
       const security = settings[repo]?.security ?? SECURITY_OFF
-      return { repo, source, label, security, on: securitySummary(security) }
+      const unstable = this.items.repos.unstable(repo).map(({ repo: _, ...t }) => t)
+      return { repo, source, label, security, on: securitySummary(security), unstable }
     }
     const onboarded = this.items.repos.list().map((r) => entry(r.repo, 'onboarded', r.label))
     const listed = (this.deps.projects ?? [])

@@ -11,7 +11,7 @@ import type { LockReading } from './resolved-go.js'
 
 export const normalizeName = (name: string) => name.toLowerCase().replace(/[-_.]+/g, '-')
 
-const REQUIREMENT = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(\[[^\]]*\])?\s*(.*)$/
+export const REQUIREMENT = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(\[[^\]]*\])?\s*(.*)$/
 
 /**
  * requirements.txt: each line that names the package must pin it, `name==1.2.3` (extras,
@@ -61,7 +61,7 @@ export function requirementsVersions(
   return { versions: [...new Set(versions)] }
 }
 
-interface Table {
+export interface Table {
   /** the table's name, '' = the root; `package` for each `[[package]]` */
   name: string
   keys: Map<string, string>
@@ -88,7 +88,7 @@ function depth(text: string, start: number): number {
  * poetry and uv write (tables, arrays of tables, keys whose values span lines in arrays, inline
  * tables or multi-line strings); anything else throws.
  */
-function tomlTables(text: string): Table[] {
+export function tomlTables(text: string): Table[] {
   const tables: Table[] = [{ name: '', keys: new Map() }]
   const lines = text.split(/\r?\n/)
   for (let i = 0; i < lines.length; i++) {
@@ -126,7 +126,7 @@ function tomlTables(text: string): Table[] {
 }
 
 /** a TOML basic or literal string's value; null = not one */
-function tomlString(raw: string | undefined): string | null {
+export function tomlString(raw: string | undefined): string | null {
   const basic = /^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/.exec(raw ?? '')
   if (basic?.[1] !== undefined) {
     try {

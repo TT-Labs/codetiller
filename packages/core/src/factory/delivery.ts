@@ -121,6 +121,7 @@ export class Delivery {
       return { pushed: false, note, status: 'fail' }
     }
     let v: Verification
+    let clearAfter: number | undefined
     try {
       const profile = await this.base.profiles.forTask(item)
       const unstable = await this.unstableFor(item)
@@ -129,17 +130,26 @@ export class Delivery {
         item.base_commit,
         head,
       )
+      clearAfter = unstable?.clearAfter
     } catch (e) {
       const message = `verification error: ${(e as Error).message.slice(0, 500)}`
       items.verified(item.id, message, bareVerdict('error', item.source), run.id)
       return { pushed: false, note: message, status: 'error' }
     }
-    if (resolved) v = { ...v, resolved: resolved.lines }
+    if (clearAfter !== undefined) this.countCleanRuns(item, v, clearAfter, log)
+    if (resolved)
+      v = {
+        ...v,
+        resolved: resolved.lines,
+        ...(resolved.steps ? { steps: resolved.steps } : {}),
+        ...(resolved.lockfiles ? { lockfiles: resolved.lockfiles } : {}),
+      }
     // a security task: does the change prove its fix (the base run `verifyCommit` made, reused)
     v = { ...v, proof: proof(v, resolved, item.source) }
     await writeFile(join(dir, 'verify.log'), v.log)
     const note = verificationSummary(v, item.source)
-    items.verified(item.id, note, verdictOf(v), run.id)
+    // the commit it speaks of: the merge decision holds it against the pull request's head
+    items.verified(item.id, note, { ...verdictOf(v), head }, run.id)
     log(`verification ${v.status}`)
     const status = v.status
     if (status !== 'pass') return { pushed: false, note, status }
@@ -347,6 +357,9 @@ export class Delivery {
       const headReading = await readResolvedOf(eco, at(head), manifests, name)
       const baseReading = await readResolvedOf(eco, at(item.base_commit), manifests, name)
       check = checkResolved({ alerts, facts, head: headReading, base: baseReading.found })
+      // what the merge decision holds the lockfile changes against
+      if (check.status !== 'skipped')
+        check.lockfiles = [...new Set([...baseReading.read, ...headReading.read])].sort()
     } catch (e) {
       const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
       const line = `resolved-version check could not run: ${why}`
@@ -524,7 +537,8 @@ export class Delivery {
 
   /**
    * The repository's known-unstable tests for a task's verification, and `verify.unstable` of
-   * its `.factory/factory.yaml` at the task's base commit (from git, never the workspace).
+   * its `.factory/factory.yaml` at the task's base commit (from git, never the workspace), with
+   * `verify.unstable_clear_after` of the same file.
    * undefined = none known.
    */
   private async unstableFor(item: WorkItem) {
@@ -533,10 +547,37 @@ export class Delivery {
     const file = (await this.base.paths.repo(item.id).files(item.base_commit, '.factory')).find(
       (f) => f.path === REPO_FACTORY_FILE,
     )
+    const settings = verifySettings(file?.text)
     return {
       tests: tests.map((t) => ({ suite: t.suite, id: t.test_id })),
-      mode: verifySettings(file?.text).unstable,
+      mode: settings.unstable,
+      clearAfter: settings.unstable_clear_after,
     }
+  }
+
+  /**
+   * The repository's unstable tests as this verification saw them: one that passed at the base
+   * commit and with the change counts a clean run, once per task and base commit (and is taken
+   * off the list at `clearAfter`),
+   * one that failed and passed when run once more starts counting again.
+   */
+  private countCleanRuns(
+    item: WorkItem,
+    v: Verification,
+    clearAfter: number,
+    log: (m: string) => void,
+  ) {
+    const differ = (v.unstable ?? []).filter((u) => u.runs === 2 && u.failed === 1)
+    const cleared = this.items.repos.recordCleanRuns(
+      item.repo,
+      { task: item.id, base: item.base_commit },
+      { clean: v.clean ?? [], differ },
+      clearAfter,
+    )
+    for (const t of cleared)
+      log(
+        `verify: ${t.suite === 'main' ? '' : `${t.suite}: `}${t.id} no longer listed as unstable (${clearAfter} clean runs)`,
+      )
   }
 
   private async reviewFor(item: WorkItem): Promise<ReviewSettings> {

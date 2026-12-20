@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { Parser } from '../profile/profile.js'
 import type { CheckRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
+import type { ResolvedStep } from './resolved-check.js'
 
 /*
  * What a verification concluded and how: pure, from the suites' results. Running them is
@@ -104,6 +105,13 @@ export interface Verification {
    * or why it was skipped. Absent = not a task it applies to.
    */
   resolved?: string[]
+  /**
+   * Next to `resolved`: each resolved version that changed from base to head and its semver step
+   * (`resolvedSteps`), what the merge decision reads. Absent = the check did not run or was skipped.
+   */
+  steps?: ResolvedStep[]
+  /** next to `steps`: the lockfiles the check read, at base or head */
+  lockfiles?: string[]
   /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
   proof?: Proof
   /**
@@ -111,6 +119,12 @@ export interface Verification {
    * empty = none. Those not `counted` are not in `failed`: reported apart.
    */
   unstable?: UnstableFailure[]
+  /**
+   * Tests listed as unstable for the repository that had a clean run here: the recorded test (an
+   * original one whose file the change left alone) passed at the base commit and with the
+   * change, also with the check files as at the base commit. Absent = none listed.
+   */
+  clean?: { suite: string; id: string }[]
 }
 
 /** The suite's result at the task's base commit: what the change is measured against. */
@@ -124,6 +138,11 @@ export interface Baseline {
   disagrees?: boolean
   /** checks of the profile that already fail at base: not held against the change */
   failingChecks?: string[]
+  /**
+   * The same, per suite: what a known-unstable test (keyed by suite and id) did at base. Absent
+   * in a cache from before it was kept: no clean runs are counted from it.
+   */
+  suites?: { name: string; failing: string[]; passing: string[] }[]
 }
 
 /** the file (vitest) or package (go test) a test id belongs to */
@@ -436,6 +455,63 @@ export function withUnstable(
   }
 }
 
+/**
+ * The tests listed as unstable (`known`, by {@link unstableKey}) that had a clean run in `v`:
+ * the recorded test (an original one whose file the change left alone) passed in its suite at
+ * the base commit and with the change. None when the change touched files that decide the checks
+ * (`v.sensitive`, accepted or not): its own configuration (retries, reruns) may have made the
+ * pass. Where the suite ran again with those files as at the base commit (`v.baseChecks`), the
+ * test must have passed there too (`restored` = the records of that run); a run without a usable
+ * report counts nothing. Absent `baseline.suites` (an old cache): nothing.
+ */
+export function cleanRuns(
+  v: Verification,
+  baseline: Baseline,
+  known: ReadonlySet<string>,
+  restored: TestRecord[] = [],
+): { suite: string; id: string }[] {
+  if (!known.size || v.status === 'error' || v.sensitive.length || !baseline.suites) return []
+  if (v.baseChecks?.status === 'error') return []
+  /** keys that passed in `records` and never failed there */
+  const passedIn = (records: { suite: string; id: string; passed: boolean }[]) => {
+    const failed = new Set(records.filter((r) => !r.passed).map((r) => unstableKey(r.suite, r.id)))
+    return new Set(
+      records
+        .filter((r) => r.passed)
+        .map((r) => unstableKey(r.suite, r.id))
+        .filter((k) => !failed.has(k)),
+    )
+  }
+  const atBase = passedIn(
+    baseline.suites.flatMap((s) => [
+      ...s.passing.map((id) => ({ suite: s.name, id, passed: true })),
+      ...s.failing.map((id) => ({ suite: s.name, id, passed: false })),
+    ]),
+  )
+  const records = (ts: TestRecord[]) =>
+    ts.map((t) => ({ suite: t.suite, id: t.id, passed: t.outcome === 'pass' }))
+  const now = passedIn(records(v.tests))
+  const later = v.baseChecks ? passedIn(records(restored)) : null
+  const seen = new Set<string>()
+  const clean: { suite: string; id: string }[] = []
+  for (const t of v.tests) {
+    const key = unstableKey(t.suite, t.id)
+    if (
+      known.has(key) &&
+      !seen.has(key) &&
+      t.origin === 'original' &&
+      !t.fileChanged &&
+      now.has(key) &&
+      atBase.has(key) &&
+      (later === null || later.has(key))
+    ) {
+      seen.add(key)
+      clean.push({ suite: t.suite, id: t.id })
+    }
+  }
+  return clean
+}
+
 const SENSITIVE_PATHS = [
   // test runners and what configures them
   /(^|\/)(vitest|jest|playwright|cypress|karma|ava|mocha)\.(config|workspace)\.[cm]?[jt]sx?$/,
@@ -491,6 +567,27 @@ export const VerdictSchema = z.object({
   checks: names,
   /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
   proof: z.enum(['proven', 'unproven', 'not_applicable']).optional(),
+  /**
+   * a dependency task: each resolved version that changed from base to head, with its semver
+   * step; absent = the resolved-version check did not run or was skipped
+   */
+  steps: z
+    .array(
+      z.object({
+        package: z.string(),
+        from: z.string().nullable(),
+        to: z.string().nullable(),
+        step: z.enum(['patch', 'minor', 'major']),
+      }),
+    )
+    .optional(),
+  /**
+   * a dependency task: the lockfiles the resolved-version check read, at base or head; absent =
+   * the check did not run or was skipped
+   */
+  lockfiles: z.array(z.string()).optional(),
+  /** the commit the verdict speaks of (the head that was verified); absent = not recorded */
+  head: z.string().optional(),
   /**
    * new failures of tests known to be unstable, each with how often it failed
    * (`src/a.test.ts > x (unstable, failed 1 of 2)`); those still in `failing` block. Absent = none.
@@ -576,6 +673,8 @@ export function verdictOf(v: Verification): Verdict {
     status: v.status,
     ...kept,
     ...(v.proof ? { proof: v.proof } : {}),
+    ...(v.steps ? { steps: v.steps } : {}),
+    ...(v.lockfiles ? { lockfiles: v.lockfiles } : {}),
     ...(unstable.length ? { unstable } : {}),
     more,
   }
