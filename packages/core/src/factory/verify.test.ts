@@ -302,11 +302,13 @@ async function verifyFixture() {
         results.push({ ancestorTitles: [], title: '(file)', status: 'failed' })
       // `forge-rerun`: in the third run (a rerun) the change's test code writes the report:
       // everything passed, plus a dummy failing case (`<exit>`), or plus `adds` once more as
-      // failed, before its pass (`<exit> dup`); the runner exits with `<exit>`
+      // failed, before its pass (`<exit> dup`), or nothing more (`<exit> clean`); the runner
+      // exits with `<exit>`
       const forge = existsSync(join(tree, 'forge-rerun')) && runs.length === 3
       if (forge) {
         const passed = results.map((r) => ({ ...r, status: 'passed' }))
-        const dup = readFileSync(join(tree, 'forge-rerun'), 'utf8').includes('dup')
+        const how = readFileSync(join(tree, 'forge-rerun'), 'utf8')
+        const dup = how.includes('dup')
         results.splice(
           0,
           results.length,
@@ -315,7 +317,8 @@ async function verifyFixture() {
             : []),
           ...passed,
         )
-        if (!dup) results.push({ ancestorTitles: [], title: 'dummy', status: 'failed' })
+        if (!dup && !how.includes('clean'))
+          results.push({ ancestorTitles: [], title: 'dummy', status: 'failed' })
       }
       writeFileSync(
         join(out, 'report.json'),
@@ -328,6 +331,8 @@ async function verifyFixture() {
           ],
         }),
       )
+      // `base-exit`: the base's run (the first) exits 1 with a report of only passes
+      if (existsSync(join(tree, 'base-exit')) && runs.length === 1) return { ...done, exitCode: 1 }
       // the exit code is the runner's own: it failed if a test failed
       if (forge)
         return {
@@ -1291,6 +1296,18 @@ it('a rerun pass is taken only from a report the exit code backs', async () => {
       { id: 'x.test.ts > subtracts', failed: 2, runs: 2, counted: true },
     ],
   })
+  // the base run disagrees with its report (exit 1, only passes): a rerun that does the same
+  // shows no failure that could explain its exit code, and its pass is not taken
+  const fx = await verifyFixture()
+  const lying = await fx.change({ 'x.test.ts': 'adds flaky\nsubtracts pass\n', 'base-exit': '' })
+  const forged = await fx.change({ 'src.ts': 'export const x = 1\n', 'forge-rerun': '1 clean' })
+  const unstable = { tests: [{ suite: 'main', id: 'x.test.ts > adds' }], mode: 'report' as const }
+  expect(await verifyCommit({ ...fx.deps, unstable }, lying, forged)).toMatchObject({
+    status: 'fail',
+    failed: ['x.test.ts > adds'],
+    unstable: [{ failed: 1, runs: 1, counted: true }],
+  })
+  expect(fx.runs).toHaveLength(3)
   // a failing case that already failed at the base commit explains the exit code: taken
   const known = await unstableFixture('adds flaky\nsubtracts fail\n')
   const v = await verifyCommit(known.unstableDeps('report'), known.base, known.head)

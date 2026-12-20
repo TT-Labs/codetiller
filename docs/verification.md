@@ -68,7 +68,7 @@ verify:
   unstable_clear_after: 10   # clean runs (one per task) after which a test is no longer listed as unstable (default 10)
 ```
 
-The settings are the repository's own `.factory/factory.yaml`, read from git at the task's base commit, never from the agent's workspace. A value other than `block` or `report`, or an `unstable_clear_after` that is not a whole number of 1 or more, makes the verification an error that names the file.
+The settings are the repository's own `.factory/factory.yaml`, read from git at the task's base commit, never from the agent's workspace. A value other than `block` or `report`, or an `unstable_clear_after` that is not a whole number of 1 or more, makes the verification an error that names the file, also when no test of the repository is known to be unstable.
 
 With `block`:
 

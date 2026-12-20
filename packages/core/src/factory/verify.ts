@@ -319,13 +319,15 @@ async function rerunUnstable(
       // The change's tests run here and can write the report. It is checked against the
       // runner's exit code both ways (as the main run and the run against the base code are):
       // failed with no failure reported, passed with one. A pass of a test is taken only when
-      // nothing else could have made the runner fail: exit 0, or every failing case of the run
-      // already failed at the base commit. A failure is always taken.
+      // nothing else could have made the runner fail: exit 0, or at least one failing case and
+      // every one of them already failed at the base commit. A failure is always taken. Where the
+      // base run disagrees with its own report the main run's report is taken as it is, but a
+      // non-zero exit with only passes reported still takes no pass here.
       const failing = run.cases.filter((c) => !c.passed)
       const exit = run.exec.exitCode
       if (exit === 0 ? failing.length > 0 : !failing.length && !baseline.disagrees) continue
       const known = new Set(baseline.failing)
-      const passes = exit === 0 || failing.every((c) => known.has(c.id))
+      const passes = exit === 0 || (failing.length > 0 && failing.every((c) => known.has(c.id)))
       // an id the report names more than once passed only if it passed every time
       const at = new Map<string, boolean>()
       for (const c of run.cases) at.set(c.id, (at.get(c.id) ?? true) && c.passed)
