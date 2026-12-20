@@ -107,6 +107,9 @@ function localBody(parsed) {
   return Buffer.from(JSON.stringify(body))
 }
 
+/** deeper than any real request; far short of what JSON.stringify can take */
+const MAX_DEPTH = 128
+
 /** why a /v1/messages body may not pass, or null */
 export function forbidden(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
@@ -121,33 +124,29 @@ export function forbidden(body) {
     if (type !== undefined && !(typeof type === 'string' && CLIENT_TOOL.test(type)))
       return `server-side tool ${JSON.stringify(type)}`
   }
-  // A content block whose source is a URL makes the model API fetch that URL: a way out, as a
-  // server-side tool would be. A file id (a `file` source, or `file_id` on any block, such as
-  // container_upload) reads the Files API, which the gateway does not serve.
-  // Base64 and text sources carry their bytes and pass. Nested content (a tool_result's, a
-  // document's `content` source) is walked too; nesting deeper than any real request is refused.
-  const sourceOf = (blocks, depth) => {
-    if (!Array.isArray(blocks)) return null
-    if (depth > 16) return 'content nested too deep'
-    for (const block of blocks) {
-      if (!block || typeof block !== 'object') continue
-      const type = block.source?.type
-      if (type === 'url') return `${block.type ?? 'content'} block with a URL source`
-      if (type === 'file') return `${block.type ?? 'content'} block with a file source (Files API)`
-      // a Files API id without a source: container_upload, and any block that names one
-      if (block.file_id !== undefined || block.source?.file_id !== undefined)
-        return `${block.type ?? 'content'} block with a file_id (Files API)`
-      const why = sourceOf(block.content, depth + 1) ?? sourceOf(block.source?.content, depth + 1)
-      if (why) return why
+  // An object whose source is a URL makes the model API fetch that URL: a way out, as a
+  // server-side tool would be. A file id (a `file` source, or a `file_id` key anywhere, such as
+  // container_upload's) reads the Files API, which the gateway does not serve. Base64 and text
+  // sources carry their bytes and pass. Every object and array of the body is walked, under every
+  // key: block shapes the gateway does not know (object-shaped tool results) hide nothing. The walk
+  // is iterative and bounded: a deep body neither overflows the stack here nor later.
+  const stack = [[body, 0]]
+  while (stack.length > 0) {
+    const [value, depth] = stack.pop()
+    if (depth > MAX_DEPTH) return 'body nested too deep'
+    const children = Array.isArray(value) ? value : Object.values(value)
+    if (!Array.isArray(value)) {
+      const named = typeof value.type === 'string' && /^[a-z0-9_]{1,64}$/.test(value.type)
+      const what = named ? `${value.type} block` : 'an object'
+      const source = value.source
+      const type = source && typeof source === 'object' ? source.type : undefined
+      if (type === 'url') return `${what} with a URL source`
+      if (type === 'file') return `${what} with a file source (Files API)`
+      if (Object.hasOwn(value, 'file_id')) return `${what} with a file_id (Files API)`
     }
-    return null
+    for (const child of children)
+      if (child && typeof child === 'object') stack.push([child, depth + 1])
   }
-  const source =
-    sourceOf(body.system, 0) ??
-    (Array.isArray(body.messages)
-      ? body.messages.reduce((why, m) => why ?? sourceOf(m?.content, 0), null)
-      : null)
-  if (source) return source
   // priced differently from the table a run's budget is counted with
   if (body.speed !== undefined && body.speed !== 'standard')
     return `speed ${JSON.stringify(body.speed)} (not budgeted)`
@@ -289,6 +288,7 @@ export function withAdminToken(token) {
 }
 
 const ERROR_TYPE = {
+  400: 'invalid_request_error',
   401: 'authentication_error',
   402: 'billing_error',
   403: 'permission_error',
@@ -525,6 +525,13 @@ export function createGateway({ upstream, key, local, log = console.log, admin =
         why = 'body is not JSON'
       }
       if (why) return refuse(res, 403, why, run)
+      // What goes upstream is what was checked, never the bytes as received: with a key given
+      // twice JSON.parse keeps the last, the model API might read the first.
+      try {
+        body = isLocal ? localBody(parsed) : Buffer.from(JSON.stringify(parsed))
+      } catch {
+        return refuse(res, 400, 'body cannot be serialized (nested too deep)', run)
+      }
       model = parsed.model
       price = isLocal
         ? typeof model === 'string' && run.models.includes(model)
@@ -561,7 +568,6 @@ export function createGateway({ upstream, key, local, log = console.log, admin =
         run.active++
         run.reserved_usd += reserve
       }
-      if (isLocal) body = localBody(parsed)
     }
     let open = billed
     /** count the answer (once): what it cost, or nothing when it never came */
@@ -597,7 +603,7 @@ export function createGateway({ upstream, key, local, log = console.log, admin =
         port: dest.port || (dest.protocol === 'http:' ? 80 : 443),
         method: req.method,
         path: isLocal ? `${localBase}${localPath}` : url,
-        // the body was read whole: send it as received, with its length
+        // the body was read whole: send it (as checked, for a POST) with its length
         headers: {
           ...headers,
           host: dest.host,

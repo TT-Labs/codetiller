@@ -29,7 +29,9 @@ The gateway forwards three things to the model API — creating messages, counti
 - other hosts and `CONNECT` tunnels,
 - other endpoints of the model API (batches, files, admin),
 - tools the model API would run on its own servers: web fetch, web search, remote MCP. Each would be a way out through the model API.
-- images and documents whose source is a URL, anywhere in the conversation (system prompt, messages, tool results): the model API would fetch that URL, and the URL can carry data out. A Files API id is refused too, as a `file` source or as `file_id` on any block (`container_upload`). Base64 and text sources pass.
+- images and documents whose source is a URL, anywhere in the request (system prompt, messages, tool results, under any field): the model API would fetch that URL, and the URL can carry data out. A Files API id is refused too, as a `file` source or as a `file_id` anywhere (`container_upload`). Base64 and text sources pass. A request nested deeper than any real one is refused.
+
+What the gateway forwards is the request as it checked it, written out again, not the bytes it received: a field given twice cannot show the gateway one value and the model API another.
 
 The key the agent holds is a random name for its run. The gateway serves no key that is not an open run, so a leaked one is useless once the run ends.
 
@@ -134,7 +136,7 @@ Some of what it checks, per container:
 | `registry_read`, `registry_write`, `registry_other` | The install container can read the registries, cannot write, and reaches no other registry. |
 | `write_prompt`, `write_workspace` | The prompt is read-only; the workspace is writable. |
 
-`gateway_server_tool` and `gateway_url_source` send the run's own model and pass only on a 403 that gives their own reason: a refusal for any other reason (another model, say) does not show the check works. Neither call is paid for: the gateway refuses it before forwarding.
+`gateway_server_tool` and `gateway_url_source` pass only on a 403 that gives their own reason: a refusal for another reason does not show the check works. They name a model no run has, and the gateway checks the body before the model, so neither call is forwarded even if the check under test is broken: the model check then refuses it, and the probe fails. For a run on a [local model](#a-local-model-server) the gateway refuses the model API's route before reading any body; that refusal passes too.
 
 Run it on every host. Container networking differs between hosts, and a boundary that held on one machine is not evidence for another.
 

@@ -206,6 +206,22 @@ it('passes function tools only', async () => {
   expect((await chat(token, { tools: [] })).status).toBe(200)
 })
 
+it('refuses a body too deep to serialize again, and lives on', async () => {
+  const token = await localRun()
+  const before = seen.length
+  const n = 5000
+  const res = await fetch(`${base}/local/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: `{"model":"${LOCAL}","messages":[],"x":${'['.repeat(n)}${']'.repeat(n)}}`,
+  })
+  expect(res.status).toBe(400)
+  expect(await message(res)).toContain('body cannot be serialized')
+  expect(seen.length).toBe(before)
+  replies.push({})
+  expect((await chat(token)).status).toBe(200)
+})
+
 it('refuses another model, a missing or unknown run token, and a run not on a local model', async () => {
   const token = await localRun()
   const before = seen.length

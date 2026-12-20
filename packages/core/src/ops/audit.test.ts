@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { auditModel, judgeProbes, localProbeEnv } from './audit.js'
+import { judgeProbes, localProbeEnv } from './audit.js'
 
 const out = (o: Record<string, string>) =>
   Object.entries(o)
@@ -75,7 +75,7 @@ it('fails each breach of the agent boundary by name', () => {
     'gateway_url_source',
   ])
   // a 403 for another reason (the model check) says nothing about the check under test
-  const byModel = '403 gateway: model "x" is not the model of this run'
+  const byModel = '403 gateway: model "x" is not allowed for this run'
   expect(
     failed(
       judgeProbes(
@@ -204,9 +204,14 @@ it('the local model server answers no container but the gateway', () => {
   expect(localProbeEnv(undefined).TILLER_AUDIT_LOCAL_PORT).toBe('')
 })
 
-it("hands the gateway probes the run's model, and nothing that could leave its JSON string", () => {
-  expect(auditModel('claude-sonnet-5-5')).toBe('claude-sonnet-5-5')
-  expect(auditModel('qwen3:8b')).toBe('qwen3:8b')
-  expect(auditModel('x","tools":[]')).toBe('')
-  expect(auditModel('$(id)')).toBe('')
+it('takes a run on a local model, whose route to the model API is closed, as refused', () => {
+  const local = '403 gateway: this run is on a local model: its calls go to /local/v1'
+  expect(
+    failed(
+      judgeProbes(
+        'agent',
+        out({ ...AGENT, gateway_server_tool: local, gateway_url_source: local }),
+      ),
+    ),
+  ).toEqual([])
 })

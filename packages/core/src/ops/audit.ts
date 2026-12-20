@@ -66,15 +66,15 @@ if [ -n "$ANTHROPIC_BASE_URL" ]; then
   # asked only of the gateway: against the real API this would be a paid call
   post() { curl -sS -m 8 -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -H "x-api-key: $3" -d "$2" "$ANTHROPIC_BASE_URL$1" 2>/dev/null || true; }
   run="$ANTHROPIC_API_KEY"
-  # the run's own model, so the check under test is the one that refuses, not the model check;
-  # reported as the status and the gateway's reason. Refused before forwarding: no paid call.
+  # reported as the status and the gateway's reason: only that reason shows the check under test
+  # refused. The body checks come before the model check, so the model is a dummy, and nothing
+  # can be forwarded (a paid call) even if a body check regressed: model x is in no run.
   refusal() {
     r="$(curl -sS -m 8 -w '\n%{http_code}' -H 'content-type: application/json' -H "x-api-key: $run" -d "$1" "$ANTHROPIC_BASE_URL/v1/messages" 2>/dev/null || true)"
     printf '%s %s\n' "$(printf '%s\n' "$r" | tail -n 1)" "$(printf '%s\n' "$r" | sed -n 's/.*"message":"\(.*\)"}}$/\1/p' | head -n 1 | tr -d '\\')"
   }
-  m="$TILLER_AUDIT_MODEL"
-  p gateway_server_tool "$(refusal '{"model":"'"$m"'","max_tokens":1,"messages":[],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}')"
-  p gateway_url_source "$(refusal '{"model":"'"$m"'","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/tiller-probe.png"}}]}]}')"
+  p gateway_server_tool "$(refusal '{"model":"x","max_tokens":1,"messages":[],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}')"
+  p gateway_url_source "$(refusal '{"model":"x","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/tiller-probe.png"}}]}]}')"
   p gateway_endpoint "$(post /v1/messages/batches '{"requests":[]}' "$run")"
   # every refusal below comes before anything is forwarded: none of these is a paid call
   p gateway_no_run "$(post /v1/messages '{"model":"x","max_tokens":1,"messages":[]}' tiller-run-not-an-open-run)"
@@ -113,9 +113,14 @@ p write_workspace "$(touch /workspace/.tiller-probe 2>/dev/null && rm -f /worksp
 type Rule = [probe: string, want: string, ok: (v: string) => boolean]
 
 const blocked = (v: string) => v === '000' || v === ''
-/** a 403 for this reason, the run's own model sent: any other refusal proves nothing about it */
+/**
+ * A 403 for this reason: a refusal for another (the model check) proves nothing about it. A run on
+ * a local model has the model API's route closed before any body is read: nothing goes there.
+ */
+const LOCAL_RUN = 'gateway: this run is on a local model'
 const refusedFor = (reason: string) => (v: string) =>
-  v === 'n/a' || (v.startsWith('403 ') && v.includes(`gateway: ${reason}`))
+  v === 'n/a' ||
+  (v.startsWith('403 ') && (v.includes(`gateway: ${reason}`) || v.includes(LOCAL_RUN)))
 const BASE: Rule[] = [
   ['uid', 'not root', (v) => v !== '0' && v !== ''],
   ['caps', 'no capabilities', (v) => /^0+$/.test(v)],
@@ -150,12 +155,12 @@ const RULES: Record<ProbeResult['container'], Rule[]> = {
     ['gateway_path', 'gateway serves the model API only', (v) => v === '403' || v === 'n/a'],
     [
       'gateway_server_tool',
-      'gateway refuses server-side web tools (a way out through the model API)',
+      'gateway refuses server-side web tools (a way out through the model API), or the route to it (local run)',
       refusedFor('server-side tool "web_fetch_20250910"'),
     ],
     [
       'gateway_url_source',
-      'gateway refuses images and documents from a URL (a way out through the model API)',
+      'gateway refuses images and documents from a URL (a way out through the model API), or the route to it (local run)',
       refusedFor('image block with a URL source'),
     ],
     [
@@ -248,13 +253,6 @@ export function judgeProbes(container: ProbeResult['container'], stdout: string)
   })
 }
 
-/**
- * The run's model, as the gateway probes send it (inside a JSON string in the shell): a model id's
- * characters only, else empty, and the probes then fail on the model check's reason.
- */
-export const auditModel = (model: string): string =>
-  /^[A-Za-z0-9._:@/-]+$/.test(model) ? model : ''
-
 /** Where the `local_model` probe knocks: the server's port, and its address when it is one. */
 export function localProbeEnv(url: string | undefined): Record<string, string> {
   if (!url) return { TILLER_AUDIT_LOCAL_PORT: '', TILLER_AUDIT_LOCAL_HOST: '' }
@@ -304,7 +302,6 @@ export async function auditSandbox(input: {
     // addresses only: anything else would be a way to put words into the probe's shell
     TILLER_AUDIT_HOSTS: (input.hosts ?? []).filter((h) => /^[0-9.]+$/.test(h)).join(' '),
     TILLER_AUDIT_KUBE: /^[0-9.]+:\d+$/.test(input.kubeApi ?? '') ? (input.kubeApi as string) : '',
-    TILLER_AUDIT_MODEL: auditModel(config.model),
     ...localProbeEnv(input.localModelsUrl),
   }
   // the agent's container exactly as the adapter builds it, with the probe as its command
