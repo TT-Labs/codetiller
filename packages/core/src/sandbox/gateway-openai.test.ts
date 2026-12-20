@@ -1,0 +1,405 @@
+import http from 'node:http'
+import net, { type AddressInfo } from 'node:net'
+import { afterAll, beforeAll, expect, it } from 'vitest'
+import type { GatewayUsage } from './gateway.js'
+import { type ModelPrice, PRICES } from './prices.js'
+
+// The gateway's /openai/v1 route to the OpenAI Responses API, against stand-ins only.
+interface GatewayModule {
+  createGateway(o: {
+    upstream: string
+    key: string
+    openai?: { key?: string; upstream?: string }
+    log?: (m: string) => void
+  }): http.Server
+  responsesForbidden(body: unknown): string | null
+  responsesUsage(u: unknown): Record<string, number> | undefined
+}
+const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url).href
+let gw: GatewayModule
+const servers: http.Server[] = []
+/** what reached each stand-in */
+const seen: {
+  to: 'anthropic' | 'openai'
+  method: string
+  url: string
+  headers: http.IncomingHttpHeaders
+  body: string
+}[] = []
+/** what the OpenAI stand-in answers next (default: a response without usage) */
+const replies: { json?: unknown; sse?: { type: string; [k: string]: unknown }[] }[] = []
+const log: string[] = []
+let base: string
+let bare: string
+let n = 0
+const GPT = 'gpt-5.5'
+// a stand-in price, not OpenAI's: prices come with the run, from the host (#61)
+const PRICE: ModelPrice = {
+  input: 2,
+  output: 10,
+  cache_read: 0.5,
+  cache_write_5m: 2,
+  cache_write_1h: 2,
+}
+const SONNET = PRICES['claude-sonnet-5-5'] as ModelPrice
+
+const listen = (s: http.Server) => {
+  servers.push(s)
+  return new Promise<number>((r) =>
+    s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)),
+  )
+}
+
+const standIn = (to: 'anthropic' | 'openai') =>
+  http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => {
+      body += c
+    })
+    req.on('end', async () => {
+      seen.push({ to, method: req.method ?? '', url: req.url ?? '', headers: req.headers, body })
+      const reply = to === 'openai' ? replies.shift() : undefined
+      if (reply?.sse) {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        const text = reply.sse
+          .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+          .join('')
+        // split mid-line: chunks do not arrive aligned to events
+        res.write(text.slice(0, 41))
+        await new Promise((r) => setTimeout(r, 5))
+        return res.end(text.slice(41))
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(reply?.json ?? { object: 'response', output: [] }))
+    })
+  })
+
+beforeAll(async () => {
+  gw = (await import(/* @vite-ignore */ script)) as GatewayModule
+  const anthropic = await listen(standIn('anthropic'))
+  const openai = await listen(standIn('openai'))
+  const gateway = gw.createGateway({
+    upstream: `http://127.0.0.1:${anthropic}`,
+    key: 'REAL-KEY',
+    openai: { key: 'REAL-OPENAI-KEY', upstream: `http://127.0.0.1:${openai}` },
+    log: (m) => log.push(m),
+  })
+  base = `http://127.0.0.1:${await listen(gateway)}`
+  // an installation without OPENAI_API_KEY
+  const without = gw.createGateway({
+    upstream: `http://127.0.0.1:${anthropic}`,
+    key: 'REAL-KEY',
+    openai: { key: undefined, upstream: `http://127.0.0.1:${openai}` },
+    log: (m) => log.push(m),
+  })
+  bare = `http://127.0.0.1:${await listen(without)}`
+})
+
+afterAll(() => {
+  for (const s of servers) s.close()
+})
+
+/** open a run as the factory does; returns the key the agent would hold */
+async function openRun(grant: Record<string, unknown> = {}, at = base) {
+  const token = `tiller-run-${String(++n).padStart(24, '0')}`
+  const res = await fetch(`${at}/admin/runs`, {
+    method: 'POST',
+    body: JSON.stringify({
+      token,
+      label: `openai ${n}`,
+      budget_usd: 1,
+      models: [GPT],
+      prices: { [GPT]: PRICE },
+      openai: true,
+      ttl_s: 60,
+      ...grant,
+    }),
+  })
+  return { token, res }
+}
+const openaiRun = async (grant: Record<string, unknown> = {}) => {
+  const { token, res } = await openRun(grant)
+  expect(res.status).toBe(200)
+  return token
+}
+const usageOf = async (token: string) =>
+  (await (await fetch(`${base}/admin/runs/${token}`)).json()) as GatewayUsage
+
+const respond = (token: string | undefined, body: Record<string, unknown> = {}, at = base) =>
+  fetch(`${at}/openai/v1/responses`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ model: GPT, input: 'hi', ...body }),
+  })
+const message = async (res: Response) =>
+  ((await res.json()) as { error: { message: string } }).error.message
+
+it("forwards responses and the model list to OpenAI with the gateway's key", async () => {
+  const token = await openaiRun()
+  const before = seen.length
+  const body = {
+    model: GPT,
+    input: 'hi',
+    tools: [
+      { type: 'function', name: 'bash', parameters: {} },
+      { type: 'custom', name: 'apply_patch' },
+      { type: 'local_shell' },
+    ],
+  }
+  const res = await fetch(`${base}/openai/v1/responses`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'proxy-authorization': 'Basic eA==',
+      'content-type': 'application/json',
+      'openai-beta': 'responses=v1',
+      // the key's organization and project are the factory's to choose
+      'openai-organization': 'org-other',
+      'openai-project': 'proj-other',
+    },
+    body: JSON.stringify(body),
+  })
+  expect(res.status).toBe(200)
+  const models = await fetch(`${base}/openai/v1/models`, {
+    headers: { authorization: `Bearer ${token}` },
+  })
+  expect(models.status).toBe(200)
+  expect(seen.length).toBe(before + 2)
+  const [call, list] = seen.slice(before)
+  expect(call).toMatchObject({ to: 'openai', method: 'POST', url: '/v1/responses' })
+  expect(JSON.parse(call?.body ?? '')).toEqual(body)
+  expect(call?.headers).toMatchObject({
+    authorization: 'Bearer REAL-OPENAI-KEY',
+    'openai-beta': 'responses=v1',
+    'accept-encoding': 'identity',
+  })
+  for (const h of ['proxy-authorization', 'openai-organization', 'openai-project'])
+    expect(call?.headers[h]).toBeUndefined()
+  expect(JSON.stringify(call?.headers)).not.toContain(token)
+  expect(JSON.stringify(call?.headers)).not.toContain('REAL-KEY"')
+  expect(list).toMatchObject({ to: 'openai', method: 'GET', url: '/v1/models' })
+  expect(list?.headers.authorization).toBe('Bearer REAL-OPENAI-KEY')
+})
+
+it('refuses tools OpenAI would run on its own servers, background and dearer tiers', async () => {
+  const token = await openaiRun()
+  const before = seen.length
+  for (const [extra, why] of [
+    [{ tools: [{ type: 'web_search' }] }, 'server-side tool "web_search"'],
+    [{ tools: [{ type: 'web_search_preview_2025_03_11' }] }, 'server-side tool "web_search_'],
+    [{ tools: [{ type: 'file_search', vector_store_ids: ['vs_1'] }] }, '"file_search"'],
+    [{ tools: [{ type: 'code_interpreter', container: { type: 'auto' } }] }, '"code_interpreter"'],
+    [{ tools: [{ type: 'image_generation' }] }, '"image_generation"'],
+    [{ tools: [{ type: 'computer_use_preview' }] }, '"computer_use_preview"'],
+    [
+      {
+        tools: [
+          { type: 'function', name: 'f' },
+          { type: 'mcp', server_url: 'https://e.x/' },
+        ],
+      },
+      'server-side tool "mcp"',
+    ],
+    [{ tools: [{ type: 'something_new' }] }, 'server-side tool "something_new"'],
+    [{ tools: [{ name: 'f' }] }, 'tool without a type'],
+    [{ tools: 'web_search' }, 'tools is not a list'],
+    [{ background: true }, 'background responses (not budgeted)'],
+    [{ service_tier: 'priority' }, 'service_tier "priority" (not budgeted)'],
+  ] as const) {
+    const res = await respond(token, extra)
+    expect([why, res.status]).toEqual([why, 403])
+    expect(await message(res)).toContain(why)
+  }
+  const raw = await fetch(`${base}/openai/v1/responses`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+    body: 'not json',
+  })
+  expect(raw.status).toBe(403)
+  expect(seen.length).toBe(before)
+  expect(gw.responsesForbidden({ tools: [], service_tier: 'auto', background: false })).toBeNull()
+})
+
+it('refuses another model, a missing run, and crossing between OpenAI and Anthropic', async () => {
+  const token = await openaiRun()
+  const before = seen.length
+  const other = await respond(token, { model: 'gpt-5.5-pro' })
+  expect(other.status).toBe(403)
+  expect(await message(other)).toBe('gateway: model "gpt-5.5-pro" is not allowed for this run')
+  expect((await respond(token, { model: undefined })).status).toBe(403)
+  expect((await respond(undefined)).status).toBe(401)
+  expect((await respond('tiller-run-not-a-run-of-this-gateway')).status).toBe(401)
+  expect((await fetch(`${base}/openai/v1/models`)).status).toBe(401)
+  // an OpenAI run may not use the Anthropic route ...
+  const messages = await fetch(`${base}/v1/messages`, {
+    method: 'POST',
+    headers: { 'x-api-key': token },
+    body: JSON.stringify({ model: GPT, max_tokens: 10, messages: [] }),
+  })
+  expect(messages.status).toBe(403)
+  expect(await message(messages)).toContain('OpenAI model: its calls go to /openai/v1')
+  expect((await fetch(`${base}/v1/models`, { headers: { 'x-api-key': token } })).status).toBe(403)
+  // ... nor an Anthropic run the OpenAI one
+  const { token: anthropic } = await openRun({
+    models: ['claude-sonnet-5-5'],
+    prices: { 'claude-sonnet-5-5': SONNET },
+    openai: undefined,
+  })
+  const cross = await respond(anthropic, { model: 'claude-sonnet-5-5' })
+  expect(cross.status).toBe(403)
+  expect(await message(cross)).toContain('not on an OpenAI model')
+  expect(seen.length).toBe(before)
+  expect(await usageOf(token)).toMatchObject({ openai: true, refused: 4 })
+  // an OpenAI snapshot of the run's model is the same model
+  expect((await respond(token, { model: `${GPT}-2026-11-01` })).status).toBe(200)
+})
+
+it('serves nothing else under /openai/, and no websocket', async () => {
+  const token = await openaiRun()
+  const before = seen.length
+  for (const [method, path] of [
+    ['GET', '/openai/v1/responses'],
+    ['GET', '/openai/v1/responses/resp_1'],
+    ['POST', '/openai/v1/responses/resp_1/cancel'],
+    ['POST', '/openai/v1/responses?stream=true'],
+    ['POST', '/openai/v1/chat/completions'],
+    ['POST', '/openai/v1/files'],
+    ['POST', '/openai/v1/vector_stores'],
+    ['POST', '/openai/v1/realtime/sessions'],
+    ['GET', '/openai/v1/models/gpt-5.5'],
+    ['DELETE', '/openai/v1/models'],
+    ['POST', '/v1/responses'],
+  ] as const) {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}` },
+      ...(method === 'POST' ? { body: '{}' } : {}),
+    })
+    expect([path, res.status]).toEqual([path, 403])
+  }
+  const { port } = new URL(base)
+  const answer = await new Promise<string>((resolve) => {
+    let out = ''
+    const sock = net.connect(Number(port), '127.0.0.1', () =>
+      sock.write(
+        `GET /openai/v1/responses HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${token}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+      ),
+    )
+    sock.on('data', (c) => {
+      out += c
+    })
+    sock.on('close', () => resolve(out))
+    sock.on('error', () => resolve(out))
+  })
+  expect(answer).toMatch(/^HTTP\/1\.1 403/)
+  expect(seen.length).toBe(before)
+})
+
+it('counts usage from a JSON answer and from the response.completed event of a stream', async () => {
+  const token = await openaiRun()
+  replies.push({
+    json: {
+      object: 'response',
+      output: [],
+      usage: {
+        input_tokens: 10_000,
+        input_tokens_details: { cached_tokens: 8000 },
+        output_tokens: 1000,
+        output_tokens_details: { reasoning_tokens: 600 },
+        total_tokens: 11_000,
+      },
+    },
+  })
+  expect((await respond(token)).status).toBe(200)
+  // 2000×2 + 8000×0.5 + 1000×10, per million
+  expect((await usageOf(token)).spent_usd).toBeCloseTo(0.018, 9)
+  replies.push({
+    sse: [
+      { type: 'response.created', response: { usage: null } },
+      { type: 'response.output_text.delta', delta: 'a "usage" in the text' },
+      {
+        type: 'response.completed',
+        response: {
+          object: 'response',
+          usage: {
+            input_tokens: 500,
+            input_tokens_details: { cached_tokens: 0 },
+            output_tokens: 300,
+          },
+        },
+      },
+    ],
+  })
+  const streamed = await respond(token, { stream: true })
+  expect(await streamed.text()).toContain('event: response.completed')
+  // 500×2 + 300×10
+  const usage = await usageOf(token)
+  expect(usage.spent_usd).toBeCloseTo(0.018 + 0.004, 9)
+  expect(usage).toMatchObject({
+    openai: true,
+    requests: 2,
+    refused: 0,
+    budget_hit: false,
+    tokens: { input: 2500, output: 1300, cache_read: 8000, cache_write: 0 },
+    models: { [GPT]: { requests: 2 } },
+  })
+  // a model list costs nothing
+  await fetch(`${base}/openai/v1/models`, { headers: { authorization: `Bearer ${token}` } })
+  expect((await usageOf(token)).requests).toBe(2)
+  // an answer cut short is billed too
+  replies.push({
+    sse: [{ type: 'response.incomplete', response: { usage: { output_tokens: 100 } } }],
+  })
+  await (await respond(token, { stream: true })).text()
+  expect((await usageOf(token)).tokens.output).toBe(1400)
+  expect(
+    gw.responsesUsage({ input_tokens: 5, input_tokens_details: { cached_tokens: 9 } }),
+  ).toEqual({ input_tokens: 0, cache_read_input_tokens: 5, output_tokens: 0 })
+})
+
+it('stops an OpenAI run at its budget', async () => {
+  const token = await openaiRun({ budget_usd: 0.01 })
+  replies.push({ json: { usage: { output_tokens: 2000 } } })
+  expect((await respond(token)).status).toBe(200) // $0.02
+  const res = await respond(token)
+  expect(res.status).toBe(402)
+  expect(await usageOf(token)).toMatchObject({ budget_hit: true, requests: 1, refused: 1 })
+})
+
+it('opens an OpenAI run only with complete prices, and only where the key is set', async () => {
+  // a model without a price is refused, as on the Anthropic route
+  expect((await openRun({ prices: undefined })).res.status).toBe(400)
+  const { res: half } = await openRun({ prices: { [GPT]: { input: 2, output: 10 } } })
+  expect(half.status).toBe(400)
+  expect(await half.json()).toEqual({ error: `no complete price for ${GPT}` })
+  expect((await openRun({ local: true })).res.status).toBe(400)
+  const { res } = await openRun({}, bare)
+  expect(res.status).toBe(400)
+  expect(await res.json()).toEqual({ error: 'OpenAI models are not configured (OPENAI_API_KEY)' })
+})
+
+it('without OPENAI_API_KEY the route answers 503 and the Anthropic route is unchanged', async () => {
+  const before = seen.length
+  const res = await respond('tiller-run-whatever-000000000000000', {}, bare)
+  expect(res.status).toBe(503)
+  expect(await message(res)).toBe('gateway: OpenAI models are not configured (OPENAI_API_KEY)')
+  expect((await fetch(`${bare}/openai/v1/models`)).status).toBe(503)
+  expect(await fetch(`${bare}/healthz`).then((r) => r.json())).toMatchObject({ openai: null })
+  expect(seen.length).toBe(before)
+  const { token, res: opened } = await openRun(
+    { models: ['claude-sonnet-5-5'], prices: { 'claude-sonnet-5-5': SONNET }, openai: undefined },
+    bare,
+  )
+  expect(opened.status).toBe(200)
+  const call = await fetch(`${bare}/v1/messages`, {
+    method: 'POST',
+    headers: { 'x-api-key': token },
+    body: JSON.stringify({ model: 'claude-sonnet-5-5', max_tokens: 10, messages: [] }),
+  })
+  expect(call.status).toBe(200)
+  expect(seen.at(-1)).toMatchObject({ to: 'anthropic', url: '/v1/messages' })
+  expect(seen.at(-1)?.headers['x-api-key']).toBe('REAL-KEY')
+})

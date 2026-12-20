@@ -53,6 +53,26 @@ With [`factory.local_models`](configuration.md#factorylocal_models) set, the gat
 
 What this lets out: the conversation of a run on a local model reaches the model server, and through it whatever that server can reach. The gateway does not see past the server. A server that fetches URLs, runs tools of its own or forwards requests to a hosted model extends the boundary to wherever it goes. Point `url` at a server that only runs models, on a host you control. The address is reached from the gateway's network, which has the open internet: a wrong `url` sends conversations there.
 
+### The OpenAI Responses API
+
+When the gateway has an `OPENAI_API_KEY`, it forwards two calls of the OpenAI API to `https://api.openai.com`, under `/openai/v1`, and nothing else:
+
+| The agent calls | The gateway calls |
+| --- | --- |
+| `POST /openai/v1/responses` | `POST /v1/responses` |
+| `GET /openai/v1/models` | `GET /v1/models` |
+
+> [!NOTE]
+> This is the gateway's side only. The factory does not yet open runs on OpenAI models.
+
+- Every other path under `/openai/` is refused: files, vector stores, reading back a stored response, realtime. So is a websocket upgrade, as on every path.
+- The gateway strips the agent's auth headers, `openai-organization` and `openai-project`, and sends `Authorization: Bearer` with its own key.
+- Only a run on an OpenAI model may use this route, and only with its own model or a dated snapshot of it. Such a run cannot call the Anthropic API, and a run on any other model cannot call this route.
+- Tools the client runs pass: `function`, `custom`, `local_shell`, `apply_patch`. Any other type is refused, as a tool OpenAI would run on its own servers: `web_search*`, `file_search`, `code_interpreter`, `image_generation`, `computer_use*`, `mcp`.
+- `background: true` is refused: such a response goes on after the answer, where the gateway cannot count it. So is a `service_tier` other than `auto` and `default`, which is priced differently.
+- The spend is counted from the answer's `usage` (of a stream: from its last event, `response.completed`, or `response.incomplete` or `response.failed`), at the prices of the run, as for the Anthropic API. A run on a model without a complete price is not opened.
+- Without `OPENAI_API_KEY`, the route answers `503` and the rest of the gateway is unchanged.
+
 ## Model and budget
 
 The model and the budget of a run are enforced in the gateway, not by the agent process.
