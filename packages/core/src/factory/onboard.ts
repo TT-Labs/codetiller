@@ -133,6 +133,21 @@ export const collectionFailed = (cases: TestCase[]) =>
   cases.some((c) => !c.passed && c.errored && /^collection failure\b/.test(c.message ?? ''))
 
 /**
+ * The tests a suite's runs at onboarding reported, when they can tell which tests are gone: every
+ * run made wrote a complete report (`complete` = the first, `again` = the second, `single` = only
+ * one was made), and pytest collected every module. null = they cannot tell.
+ */
+export function reportedTests(
+  complete: TestCase[] | null,
+  again: TestCase[] | null,
+  single: boolean,
+): Set<string> | null {
+  if (!complete || !(single || again)) return null
+  if (collectionFailed(complete) || collectionFailed(again ?? [])) return null
+  return new Set([...complete, ...(again ?? [])].map((c) => c.id))
+}
+
+/**
  * Whether test `id` is in a unit {@link cutShort} found cut: its file or package, or (a module a
  * collection error named) that module or a class in it (`tests.test_a.TestX`).
  */

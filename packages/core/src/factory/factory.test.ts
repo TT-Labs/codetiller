@@ -4325,7 +4325,7 @@ it("known-unstable tests: the run is told of them, and the repository's `verify.
   expect(failed?.text).toContain('- a.test.ts > works (unstable, failed 1 of 2)')
 })
 
-it('a known-unstable test that passed at base and with the change counts a clean run; at `verify.unstable_clear_after` it is taken off the list', async () => {
+it('a known-unstable test that passed at base and with the change counts a clean run, once per task; at `verify.unstable_clear_after` it is taken off the list', async () => {
   const listed = (clearAfter?: number) =>
     lockfileTask({
       ...(clearAfter
@@ -4354,6 +4354,10 @@ it('a known-unstable test that passed at base and with the change counts a clean
     ['a.test.ts > works', 1],
     ['b.test.ts > other', 0],
   ])
+  // the same task verified again (same base commit): no second clean run
+  await (await counted.factory.verifyAgain(counted.item.id)).done
+  expect(counted.items.lastVerified(counted.item.id)?.verdict).toMatchObject({ status: 'pass' })
+  expect(counted.items.repos.unstable('o/r').map((t) => t.clean_runs)).toEqual([1, 0])
   // the repository clears after one clean run
   const cleared = await listed(1)
   expect(cleared.items.repos.unstable('o/r').map((t) => t.test_id)).toEqual(['b.test.ts > other'])

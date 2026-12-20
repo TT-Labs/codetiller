@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest'
 import { Store } from '../store/store.js'
+import { parseJUnitXml } from '../verify/junit.js'
 import { WorkItems } from './items.js'
-import { cutShort } from './onboard.js'
+import { cutShort, reportedTests } from './onboard.js'
 import { unstableSection, verifySettings } from './unstable.js'
 import {
   backsCriterion,
@@ -223,18 +224,23 @@ it('an added test listed as unstable is named as backing no criterion', () => {
   expect(verdictOf(v).unproven).toEqual(['a > new (known unstable)'])
 })
 
-it('a clean run: the recorded test passed at the base commit and with the change', () => {
-  const listed = new Set([
-    unstableKey('main', 'a > flaky'),
-    unstableKey('main', 'a > red at base'),
-    unstableKey('main', 'a > failing'),
-    unstableKey('main', 'b > edited'),
-    unstableKey('main', 'a > new'),
-    unstableKey('main', 'a > restored'),
-  ])
-  const base = {
+it('a clean run: the recorded test passed in its suite at the base commit and with the change', () => {
+  const listed = new Set(
+    ['a > flaky', 'a > red at base', 'a > failing', 'b > edited', 'a > new', 'a > other suite'].map(
+      (id) => unstableKey('main', id),
+    ),
+  )
+  const atBase = {
     failing: ['a > red at base', 'a > failing'],
-    passing: ['a > flaky', 'a > restored', 'b > edited', 'a > not listed'],
+    passing: ['a > flaky', 'b > edited', 'a > other suite'],
+  }
+  // `a > other suite` passed at base only in the suite `web`, not in `main`
+  const base = {
+    ...atBase,
+    suites: [
+      { name: 'main', failing: atBase.failing, passing: ['a > flaky', 'b > edited'] },
+      { name: 'web', failing: [], passing: ['a > other suite'] },
+    ],
   }
   const v = judge(
     [
@@ -243,27 +249,59 @@ it('a clean run: the recorded test passed at the base commit and with the change
       c('a > failing', false),
       c('b > edited', true),
       c('a > new', true),
-      c('a > restored', true),
-      c('a > not listed', true),
+      c('a > other suite', true),
     ],
     base,
     { changed: ['b'] },
   )
-  expect(cleanRuns(v, base, listed)).toEqual([
-    { suite: 'main', id: 'a > flaky' },
-    { suite: 'main', id: 'a > restored' },
-  ])
-  // one that failed with the check files as at the base commit had no clean run
-  expect(
-    cleanRuns({ ...v, baseChecks: { status: 'fail', failed: ['a > restored'] } }, base, listed),
-  ).toEqual([{ suite: 'main', id: 'a > flaky' }])
+  expect(cleanRuns(v, base, listed)).toEqual([{ suite: 'main', id: 'a > flaky' }])
   expect(cleanRuns(v, base, new Set())).toEqual([])
+  // a baseline cached before it was kept per suite: nothing is counted
+  expect(cleanRuns(v, atBase, listed)).toEqual([])
   // the same test reported twice in a suite, failing once: no clean run
   const twice = judge([c('a > flaky', true), c('a > flaky', false)], base)
   expect(cleanRuns(twice, base, listed)).toEqual([])
 })
 
-it('clean runs are counted per test, the test cleared at the limit; one seen differ starts again', () => {
+it('no clean run where the change touched the files that decide the checks, accepted or not', () => {
+  const listed = new Set([unstableKey('main', 'a > flaky')])
+  const base = {
+    failing: [],
+    passing: ['a > flaky'],
+    suites: [{ name: 'main', failing: [], passing: ['a > flaky'] }],
+  }
+  const v = judge([c('a > flaky', true)], base)
+  expect(cleanRuns(v, base, listed)).toEqual([{ suite: 'main', id: 'a > flaky' }])
+  // a human accepted the changed vitest.config.ts: no base-config run, still no clean run
+  expect(cleanRuns({ ...v, sensitive: ['vitest.config.ts'] }, base, listed)).toEqual([])
+})
+
+it('where the suite ran again with the base checks, only a positive pass there counts', () => {
+  const listed = new Set([unstableKey('main', 'a > flaky')])
+  const base = {
+    failing: [],
+    passing: ['a > flaky'],
+    suites: [{ name: 'main', failing: [], passing: ['a > flaky'] }],
+  }
+  const v = judge([c('a > flaky', true)], base)
+  const passed = judge([c('a > flaky', true)], base).tests
+  const failed = judge([c('a > flaky', false)], base).tests
+  const ran = { ...v, baseChecks: { status: 'pass' as const, failed: [] } }
+  expect(cleanRuns(ran, base, listed, passed)).toEqual([{ suite: 'main', id: 'a > flaky' }])
+  expect(cleanRuns(ran, base, listed, failed)).toEqual([])
+  // not in that run's report, or no report at all: no clean run
+  expect(cleanRuns(ran, base, listed, [])).toEqual([])
+  expect(
+    cleanRuns({ ...v, baseChecks: { status: 'error', failed: [] } }, base, listed, passed),
+  ).toEqual([])
+  // a run in another suite under the same id is not this test
+  const web = judge([c('a > flaky', true)], base, {
+    suites: [{ name: 'web', cases: [c('a > flaky', true)] }],
+  }).tests
+  expect(cleanRuns(ran, base, listed, web)).toEqual([])
+})
+
+it('clean runs are counted once per task and base commit, the test cleared at the limit; one seen differ starts again', () => {
   const items = new WorkItems(new Store(':memory:', '/tmp/unused'))
   const repos = items.repos
   repos.recordBaseline('o/r', [
@@ -279,52 +317,110 @@ it('clean runs are counted per test, the test cleared at the limit; one seen dif
   const flaky = { suite: 'main', id: 'a > flaky' }
   const other = { suite: 'main', id: 'a > other' }
   const runs = () => repos.unstable('o/r').map((t) => [t.test_id, t.clean_runs, t.outcomes])
-  expect(repos.recordCleanRuns('o/r', { clean: [flaky, other], differ: [] }, 3)).toEqual([])
-  expect(repos.recordCleanRuns('o/r', { clean: [flaky], differ: [] }, 3)).toEqual([])
+  const T1 = { task: 'T-1', base: 'b1' }
+  const clean = (of: { task: string; base: string }, ...ts: (typeof flaky)[]) =>
+    repos.recordCleanRuns('o/r', of, { clean: ts, differ: [] }, 3)
+  expect(clean(T1, flaky, other)).toEqual([])
+  // the same task verified again at the same base: no second clean run, however often
+  for (let i = 0; i < 5; i++) expect(clean(T1, flaky, other)).toEqual([])
   expect(runs()).toEqual([
-    ['a > flaky', 2, ['pass', 'fail']],
+    ['a > flaky', 1, ['pass', 'fail']],
     ['a > other', 1, ['fail', 'pass']],
   ])
-  // failed and passed when run once more: counts from 0 again, with what the runs saw
-  repos.recordCleanRuns('o/r', { clean: [], differ: [other] }, 3)
-  expect(runs()).toEqual([
-    ['a > flaky', 2, ['pass', 'fail']],
-    ['a > other', 0, ['fail', 'pass']],
+  // the same task at another base commit counts, as does another task
+  expect(clean({ task: 'T-1', base: 'b2' }, flaky)).toEqual([])
+  expect(runs()[0]).toEqual(['a > flaky', 2, ['pass', 'fail']])
+  // failed and passed when run once more: counts from 0 again, the tasks before no longer count
+  repos.recordCleanRuns('o/r', T1, { clean: [], differ: [other] }, 3)
+  expect(runs()[1]).toEqual(['a > other', 0, ['fail', 'pass']])
+  expect(clean(T1, other)).toEqual([])
+  expect(runs()[1]).toEqual(['a > other', 1, ['fail', 'pass']])
+  // the third task takes `a > flaky` off the list
+  expect(clean({ task: 'T-2', base: 'b1' }, flaky, other)).toEqual([flaky])
+  expect(runs()).toEqual([['a > other', 2, ['fail', 'pass']]])
+  // recorded again by onboarding: counted from 0, its earlier tasks count again
+  repos.recordBaseline('o/r', [
+    { suite: 'main', reported: null, unstable: [{ id: 'a > flaky', outcomes: ['fail', 'pass'] }] },
   ])
-  // the third clean run takes it off the list
-  expect(repos.recordCleanRuns('o/r', { clean: [flaky, other], differ: [] }, 3)).toEqual([flaky])
-  expect(runs()).toEqual([['a > other', 1, ['fail', 'pass']]])
-  // a test not listed (another suite, another repository, already cleared): nothing happens
+  expect(clean(T1, flaky)).toEqual([])
+  expect(runs()[0]).toEqual(['a > flaky', 1, ['fail', 'pass']])
+  // a test not listed (another suite, another repository): nothing happens
   expect(
     repos.recordCleanRuns(
       'o/r',
-      { clean: [flaky, { suite: 'web', id: 'a > other' }], differ: [flaky] },
+      { task: 'T-9', base: 'b9' },
+      { clean: [{ suite: 'web', id: 'a > other' }], differ: [] },
       1,
     ),
   ).toEqual([])
-  expect(repos.recordCleanRuns('o/x', { clean: [other], differ: [] }, 1)).toEqual([])
-  expect(runs()).toEqual([['a > other', 1, ['fail', 'pass']]])
+  expect(repos.recordCleanRuns('o/x', T1, { clean: [other], differ: [] }, 1)).toEqual([])
+  expect(runs()).toEqual([
+    ['a > flaky', 1, ['fail', 'pass']],
+    ['a > other', 2, ['fail', 'pass']],
+  ])
+  // forgetting the repository forgets what it counted
+  repos.remove('o/r')
+  expect(items.store.sql.all('SELECT * FROM repo_unstable_clean')).toEqual([])
 })
 
-it('a module pytest could not collect keeps its unstable rows at the next onboarding', () => {
+it('a module pytest could not collect keeps every unstable row of its suite at the next onboarding', () => {
   const repos = new WorkItems(new Store(':memory:', '/tmp/unused')).repos
-  const row = { id: 'tests.test_cart > test_total', outcomes: ['pass', 'fail'] as const }
-  repos.recordBaseline('o/r', [
-    { suite: 'main', reported: null, unstable: [{ ...row, outcomes: [...row.outcomes] }] },
-  ])
-  const collectionError = [{ id: 'tests.test_cart', passed: false, errored: true }]
   repos.recordBaseline('o/r', [
     {
       suite: 'main',
-      reported: new Set(['tests.test_cart', 'tests.test_shop > test_x']),
-      cut: cutShort(collectionError),
+      reported: null,
+      unstable: [
+        { id: 'tests.test_cart > test_total', outcomes: ['pass', 'fail'] },
+        { id: 'tests.test_shop > test_x', outcomes: ['fail', 'pass'] },
+      ],
+    },
+  ])
+  // pytest's default: a collection error stops the session, the report holds the error alone
+  const report = parseJUnitXml(
+    '<testsuites><testsuite name="pytest" errors="1" tests="1">' +
+      '<testcase classname="" name="tests.test_cart" time="0.0">' +
+      '<error message="collection failure">ImportError: no module named cartlib</error>' +
+      '</testcase></testsuite></testsuites>',
+  )
+  expect(report).toMatchObject([{ id: 'pytest > tests.test_cart', errored: true }])
+  expect(reportedTests(report, report, false)).toBeNull()
+  repos.recordBaseline('o/r', [
+    {
+      suite: 'main',
+      reported: reportedTests(report, report, false),
+      cut: cutShort(report),
       unstable: [],
     },
   ])
-  expect(repos.unstable('o/r').map((t) => t.test_id)).toEqual(['tests.test_cart > test_total'])
+  expect(repos.unstable('o/r').map((t) => t.test_id)).toEqual([
+    'tests.test_cart > test_total',
+    'tests.test_shop > test_x',
+  ])
+  // a setup error is no collection error: what the runs reported still decides
+  const setup = [
+    { id: 'tests.test_shop > test_x', passed: true },
+    {
+      id: 'tests.test_a > test_y',
+      passed: false,
+      errored: true,
+      message: 'failed on setup with x',
+    },
+  ]
+  expect(reportedTests(setup, setup, false)).toEqual(
+    new Set(['tests.test_shop > test_x', 'tests.test_a > test_y']),
+  )
   // collected again and gone: the row goes
   repos.recordBaseline('o/r', [
-    { suite: 'main', reported: new Set(['tests.test_shop > test_x']), unstable: [] },
+    {
+      suite: 'main',
+      reported: reportedTests(setup, setup, false),
+      cut: cutShort(setup),
+      unstable: [],
+    },
   ])
-  expect(repos.unstable('o/r')).toEqual([])
+  expect(repos.unstable('o/r').map((t) => t.test_id)).toEqual(['tests.test_shop > test_x'])
+  // one run only, or a second run without a report: nothing can be told
+  expect(reportedTests(setup, null, true)).not.toBeNull()
+  expect(reportedTests(setup, null, false)).toBeNull()
+  expect(reportedTests(null, setup, false)).toBeNull()
 })

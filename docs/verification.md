@@ -65,7 +65,7 @@ Some tests pass in one run and fail in the next with nothing changed. [Onboardin
 # .factory/factory.yaml
 verify:
   unstable: report           # block (default): still a failure, named as unstable · report: listed apart, not counted
-  unstable_clear_after: 10   # clean runs after which a test is no longer listed as unstable (default 10)
+  unstable_clear_after: 10   # clean runs (one per task) after which a test is no longer listed as unstable (default 10)
 ```
 
 The settings are the repository's own `.factory/factory.yaml`, read from git at the task's base commit, never from the agent's workspace. A value other than `block` or `report`, or an `unstable_clear_after` that is not a whole number of 1 or more, makes the verification an error that names the file.
@@ -93,9 +93,17 @@ The stored verdict keeps them as `unstable`, next to `failing`. A known-unstable
 
 ### When a test is no longer listed
 
-A test stays listed until it has shown it is stable. Each verification of a task counts a **clean run** for every listed test that passed at the task's base commit and passed with the change. Only the test onboarding recorded counts: an original test in a file the change left alone, not one the change added under a listed id. A test that failed where the suite ran [again with the check files as at the base commit](#changed-files-that-decide-the-checks) had no clean run. After `verify.unstable_clear_after` clean runs (default 10) the test is taken off the repository's list, and the task's log says so. From then on a failure of it is a plain failure.
+A test is taken off the list after it passed, at the base commit and with the change, in the verifications of `verify.unstable_clear_after` different tasks (default 10). That count says the test passed that often since it was last seen differ, not that it is stable: a test that fails one run in fifty can pass ten times in a row.
 
-A listed test that failed and passed when run once more (`unstable, failed 1 of 2`) was seen differ again: its count starts from 0. One that failed both runs, or did not run, leaves the count as it is. Every verification counts, also a second one of the same task, and also one that failed for another reason.
+What counts as a **clean run** of a listed test, in a task's verification:
+
+- **It passed in its suite at the task's base commit and with the change**, compared by suite and test id. Only the test onboarding recorded counts: an original test in a file the change left alone, not one the change added under a listed id.
+- **Once per task and base commit.** Verifying the same task again counts no second clean run, so a test is cleared only by that many different tasks or base commits; a task counts once more only when it starts again from another base commit.
+- **Not when the change touched a file that decides the checks** (test configuration, CI, package scripts: the [list](#changed-files-that-decide-the-checks)), also when a human accepted it. The change's own configuration (retries, `--reruns`) could have made the pass.
+- **Where the suite ran again with the check files as at the base commit, only a test that passed there too.** A run there without a usable report counts nothing.
+- A verification whose suites gave no report counts nothing, and neither does one of a task whose base result was cached before this was kept per suite. A verification that failed for another reason counts.
+
+At the limit the test is taken off the repository's list, and the task's log says so. From then on a failure of it is a plain failure. A listed test that failed and passed when run once more (`unstable, failed 1 of 2`) was seen differ again: its count starts from 0, and the tasks that counted before may count again. One that failed both runs, or did not run, leaves the count as it is. So does onboarding: a test it records again starts from 0.
 
 The dashboard's **Settings** page lists each repository's unstable tests under the repository, with what the runs saw and the clean runs since a test was last seen differ.
 
