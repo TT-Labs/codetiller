@@ -578,6 +578,15 @@ it('reserves a fixed allowance of input tokens for each input_image', async () =
     { type: 'function_call_output', call_id: 'c', output: [img] },
   ])
   expect(two.charged).toBeCloseTo(((two.bytes + 2 * 3000) * 2 + 10 * 10) / 1e6, 6)
+  // a computer_call_output's screenshot is an image too
+  const shot = await cutOff([
+    {
+      type: 'computer_call_output',
+      call_id: 'c',
+      output: { type: 'computer_screenshot', image_url: 'data:image/png;base64,iVBORw0KGgo=' },
+    },
+  ])
+  expect(shot.charged).toBeCloseTo(((shot.bytes + 3000) * 2 + 10 * 10) / 1e6, 6)
   const none = await cutOff('look')
   expect(none.charged).toBeCloseTo((none.bytes * 2 + 10 * 10) / 1e6, 6)
 })

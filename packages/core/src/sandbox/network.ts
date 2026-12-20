@@ -24,6 +24,8 @@ export async function createInternalNetwork(
   log: (message: string) => void = (m) => console.warn(m),
 ): Promise<boolean> {
   const version = await docker(['version', '-f', '{{.Server.Version}}']).catch(() => '')
+  // docker's reason when a daemon that knows the option refused it
+  let refused: string | undefined
   if (supportsIsolatedGateway(version)) {
     const made = await docker([
       'network',
@@ -35,15 +37,17 @@ export async function createInternalNetwork(
     ]).then(
       () => true,
       (e: unknown) => {
-        const why = (e instanceof Error ? e.message : String(e)).trim().split('\n')[0]
-        log(
-          `docker ${version.trim()} refused an isolated network ${name} (${why}): created it without ${ISOLATED_GATEWAY}, the docker host has an address on it; it stays until removed (docs: configuration.md)`,
-        )
+        refused = (e instanceof Error ? e.message : String(e)).trim().split('\n')[0]
         return false
       },
     )
     if (made) return true
   }
   await docker(['network', 'create', '--internal', name])
+  // said once the network without the option exists: it stays until removed
+  if (refused !== undefined)
+    log(
+      `docker ${version.trim()} refused an isolated network ${name} (${refused}): created it without ${ISOLATED_GATEWAY}, the docker host has an address on it; it stays until removed (docs: configuration.md)`,
+    )
   return false
 }

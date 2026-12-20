@@ -44,4 +44,23 @@ it('creates an internal network isolated from the host where the daemon can, pla
   expect(logged).toHaveLength(1)
   expect(logged[0]).toContain('docker 28.0.0 refused an isolated network n (invalid gateway mode)')
   expect(logged[0]).not.toContain('\n')
+  // said only once the plain network exists, and not at all when that create fails too
+  const order: string[] = []
+  const plain = async (args: string[], fail = false) => {
+    if (args[0] === 'version') return '28.1.0'
+    order.push(args.includes(ISOLATED_GATEWAY) ? 'isolated' : 'plain')
+    if (args.includes(ISOLATED_GATEWAY) || fail) throw new Error('no')
+    return 'id'
+  }
+  expect(await createInternalNetwork(plain, 'n', () => order.push('log'))).toBe(false)
+  expect(order).toEqual(['isolated', 'plain', 'log'])
+  order.length = 0
+  await expect(
+    createInternalNetwork(
+      (a) => plain(a, true),
+      'n',
+      () => order.push('log'),
+    ),
+  ).rejects.toThrow('no')
+  expect(order).toEqual(['isolated', 'plain'])
 })

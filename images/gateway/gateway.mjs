@@ -159,8 +159,8 @@ export function responsesForbidden(body) {
 }
 
 /**
- * A /openai/v1/responses body checked: why it may not pass (or null), and how many `input_image`
- * parts its `input` carries (each is billed as image tokens, not by its bytes).
+ * A /openai/v1/responses body checked: why it may not pass (or null), and how many images
+ * (`input_image` parts, `computer_screenshot` outputs) its `input` carries (each is billed as image tokens, not by its bytes).
  */
 function responsesCheck(body) {
   const no = (why) => ({ why, images: 0 })
@@ -231,7 +231,14 @@ function inputCheck(input) {
       if (!(typeof url === 'string' && /^data:/i.test(url)))
         return no('input image_url other than a data: URL')
     }
-    if (v.type === 'input_image') images++
+    // an image, wherever it sits (an input_image part, a computer_call_output's screenshot): once
+    // per object, by its type or its (data:) image_url
+    if (
+      Object.hasOwn(v, 'image_url') ||
+      v.type === 'input_image' ||
+      v.type === 'computer_screenshot'
+    )
+      images++
     todo.push(...Object.values(v))
   }
   return { why: null, images }
@@ -824,7 +831,7 @@ export function createGateway({
     let price
     let model
     let reserve = 0
-    // input_image parts of a Responses body: each held to IMAGE_TOKENS in its reservation
+    // images in a Responses body's input: each held to IMAGE_TOKENS in its reservation
     let images = 0
     const billed = isLocal
       ? url === LOCAL_BILLED
