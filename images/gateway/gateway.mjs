@@ -134,8 +134,24 @@ function localBody(parsed) {
   return Buffer.from(JSON.stringify(body))
 }
 
-/** deeper than any real request; far short of what JSON.stringify can take */
-const MAX_DEPTH = 128
+/** deeper than any real request; far short of what JSON.stringify can take on any host */
+export const MAX_DEPTH = 128
+
+/**
+ * whether a parsed body nests arrays and objects deeper than MAX_DEPTH (the body itself is depth
+ * 0). Iterative: a deep body must not run the stack out here, and once refused it is never
+ * serialized again, so the answer does not depend on the host's stack size.
+ */
+function tooDeep(body) {
+  const stack = [[body, 0]]
+  while (stack.length > 0) {
+    const [value, depth] = stack.pop()
+    if (depth > MAX_DEPTH) return true
+    for (const child of Array.isArray(value) ? value : Object.values(value))
+      if (child && typeof child === 'object') stack.push([child, depth + 1])
+  }
+  return false
+}
 
 /** why a /openai/v1/responses body may not pass, or null */
 export function responsesForbidden(body) {
@@ -796,6 +812,9 @@ export function createGateway({
         why = 'body is not JSON'
       }
       if (why) return refuse(res, 403, why, run)
+      // the Anthropic route's walk (forbidden) caps the depth itself; these are capped here
+      if ((isLocal || isOpenai) && tooDeep(parsed))
+        return refuse(res, 400, 'body nested too deep', run)
       // What goes upstream is what was checked, never the bytes as received: with a key given
       // twice JSON.parse keeps the last, the model API might read the first.
       const received = body.length
@@ -806,6 +825,7 @@ export function createGateway({
             ? responsesBody(parsed)
             : Buffer.from(JSON.stringify(parsed))
       } catch {
+        // a backstop: every route caps the depth before this
         return refuse(res, 400, 'body cannot be serialized (nested too deep)', run)
       }
       model = parsed.model

@@ -14,6 +14,7 @@ interface GatewayModule {
     log?: (m: string) => void
   }): http.Server
   localUpstream(raw: string): URL
+  MAX_DEPTH: number
 }
 const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url).href
 let gw: GatewayModule
@@ -206,20 +207,18 @@ it('passes function tools only', async () => {
   expect((await chat(token, { tools: [] })).status).toBe(200)
 })
 
-it('refuses a body too deep to serialize again, and lives on', async () => {
+it('refuses a body nested past the depth cap, on any host, and lives on', async () => {
   const token = await localRun()
   const before = seen.length
-  const n = 5000
-  const res = await fetch(`${base}/local/v1/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-    body: `{"model":"${LOCAL}","messages":[],"x":${'['.repeat(n)}${']'.repeat(n)}}`,
-  })
+  // `x` is depth 1 of the body; its innermost list is depth n
+  const nested = (n: number) => JSON.parse(`${'['.repeat(n)}${']'.repeat(n)}`)
+  const res = await chat(token, { x: nested(gw.MAX_DEPTH + 1) })
   expect(res.status).toBe(400)
-  expect(await message(res)).toContain('body cannot be serialized')
+  expect(await message(res)).toContain('body nested too deep')
   expect(seen.length).toBe(before)
   replies.push({})
-  expect((await chat(token)).status).toBe(200)
+  expect((await chat(token, { x: nested(gw.MAX_DEPTH) })).status).toBe(200)
+  expect(seen.length).toBe(before + 1)
 })
 
 it('refuses another model, a missing or unknown run token, and a run not on a local model', async () => {
