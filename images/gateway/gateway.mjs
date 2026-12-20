@@ -229,22 +229,38 @@ export function forbidden(body) {
   // sources carry their bytes and pass. Every object and array of the body is walked, under every
   // key: block shapes the gateway does not know (object-shaped tool results) hide nothing. The walk
   // is iterative and bounded: a deep body neither overflows the stack here nor later.
-  const stack = [[body, 0]]
+  // Not walked: the agent's own data, which the model API reads as JSON and fetches nothing for. A
+  // tool's `input_schema` (a parameter may be called `file_id`) and a call's `input` (its
+  // arguments). What a tool gave back, `tool_result.content`, is content and is walked.
+  const stack = [[body, 0, false]]
+  const push = (child, depth, tool) => {
+    if (child && typeof child === 'object') stack.push([child, depth, tool])
+  }
   while (stack.length > 0) {
-    const [value, depth] = stack.pop()
+    const [value, depth, tool] = stack.pop()
     if (depth > MAX_DEPTH) return 'body nested too deep'
-    const children = Array.isArray(value) ? value : Object.values(value)
-    if (!Array.isArray(value)) {
-      const named = typeof value.type === 'string' && /^[a-z0-9_]{1,64}$/.test(value.type)
-      const what = named ? `${value.type} block` : 'an object'
-      const source = value.source
-      const type = source && typeof source === 'object' ? source.type : undefined
-      if (type === 'url') return `${what} with a URL source`
-      if (type === 'file') return `${what} with a file source (Files API)`
-      if (Object.hasOwn(value, 'file_id')) return `${what} with a file_id (Files API)`
+    if (Array.isArray(value)) {
+      for (const child of value) push(child, depth + 1, false)
+      continue
     }
-    for (const child of children)
-      if (child && typeof child === 'object') stack.push([child, depth + 1])
+    const named = typeof value.type === 'string' && /^[a-z0-9_]{1,64}$/.test(value.type)
+    const what = named ? `${value.type} block` : 'an object'
+    const source = value.source
+    const type = source && typeof source === 'object' ? source.type : undefined
+    if (type === 'url') return `${what} with a URL source`
+    if (type === 'file') return `${what} with a file source (Files API)`
+    if (Object.hasOwn(value, 'file_id')) return `${what} with a file_id (Files API)`
+    const own = tool
+      ? 'input_schema'
+      : value.type === 'tool_use' || value.type === 'server_tool_use'
+        ? 'input'
+        : undefined
+    for (const [key, child] of Object.entries(value)) {
+      if (key === own) continue
+      if (value === body && key === 'tools' && Array.isArray(child))
+        for (const t of child) push(t, depth + 2, true)
+      else push(child, depth + 1, false)
+    }
   }
   // priced differently from the table a run's budget is counted with
   if (body.speed !== undefined && body.speed !== 'standard')

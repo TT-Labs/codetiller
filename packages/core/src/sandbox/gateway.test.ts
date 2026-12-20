@@ -245,6 +245,42 @@ it('refuses content the model API would fetch from a URL or the Files API', asyn
     ],
     // under any top-level key, and a type that is not a plain name is not echoed
     ['an object with a file_id (Files API)', { messages: [], metadata: { a: { file_id: 'f' } } }],
+    // what a tool gave back is content: walked, even beside a call whose input is not
+    [
+      'text block with a file_id (Files API)',
+      {
+        messages: [
+          {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 't1', name: 'f', input: { file_id: 'a' } }],
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 't1',
+                content: [{ type: 'text', text: 'a', file_id: 'file_011' }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    // only the call's input and the tool's schema are skipped, not the rest of either
+    [
+      'tool_use block with a file_id (Files API)',
+      msg([{ type: 'tool_use', id: 't1', name: 'f', input: {}, file_id: 'file_011' }]),
+    ],
+    [
+      'an object with a file_id (Files API)',
+      { tools: [{ name: 'f', input_schema: { type: 'object' }, x: { file_id: 'a' } }] },
+    ],
+    // a `tools` key below the top level is no tool list
+    [
+      'an object with a file_id (Files API)',
+      msg([{ type: 'x', tools: [{ input_schema: { file_id: 'a' } }] }]),
+    ],
     ['an object with a URL source', msg([{ type: ['image'], source: url('x').source }])],
   ]
   const before = seen.length
@@ -265,6 +301,44 @@ it('refuses content the model API would fetch from a URL or the Files API', asyn
   expect(res.status).toBe(403)
   expect(await res.text()).toContain('body nested too deep')
   expect((await fetch(`${base}/healthz`)).status).toBe(200)
+  // the agent's own data is not content: a tool with a `file_id` parameter, a past call with one
+  const fileParam = {
+    name: 'read_upload',
+    description: 'reads an upload',
+    input_schema: {
+      type: 'object',
+      properties: { file_id: { type: 'string' }, source: { type: 'url' } },
+      required: ['file_id'],
+    },
+  }
+  const withOwnData = {
+    model: 'claude-sonnet-5-5',
+    max_tokens: 1,
+    tools: [fileParam],
+    messages: [
+      { role: 'user', content: 'read it' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 't1', name: 'read_upload', input: { file_id: 'file_011' } },
+          {
+            type: 'server_tool_use',
+            id: 's1',
+            name: 'x',
+            input: { source: { type: 'url', url: 'https://x.example' } },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: 'ok' }] },
+        ],
+      },
+    ],
+  }
+  expect(gw.forbidden(withOwnData)).toBeNull()
+  expect((await post('/v1/messages', withOwnData)).status).toBe(200)
   // bytes carried in the request pass
   expect(
     gw.forbidden({
