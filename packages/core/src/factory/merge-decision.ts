@@ -28,6 +28,7 @@ export const MERGE_RULES = [
   'sensitive',
   'removed',
   'gone',
+  'unstable',
   'base_checks',
   'ci',
   'review',
@@ -137,6 +138,14 @@ export function mergeDecision(input: MergeInput): MergeDecision {
       }[key]
       fail(key, `${what}: ${list(names, more)}`)
     }
+    // with `unstable: report` verification passes although a known-unstable test failed once:
+    // a test that failed is for a human to weigh, never a merge without one
+    const unstable = verdict.unstable ?? []
+    if (unstable.length || verdict.more.unstable)
+      fail(
+        'unstable',
+        `tests known to be unstable failed in verification: ${list(unstable, verdict.more.unstable ?? 0)}`,
+      )
     if (verdict.baseChecks.length || verdict.more.baseChecks)
       fail(
         'base_checks',

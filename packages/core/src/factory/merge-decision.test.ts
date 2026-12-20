@@ -112,6 +112,12 @@ it('each rule failing on its own keeps the pull request for a human and names th
     ['sensitive', verdict({ sensitive: ['vitest.config.ts'] }), /vitest\.config\.ts/],
     ['removed', verdict({ removed: ['a.test.ts > x'] }), /a\.test\.ts > x/],
     ['gone', verdict({ gone: ['b.test.ts > y'] }), /b\.test\.ts > y/],
+    // a passing verdict (`unstable: report`) that excused a known-unstable failure
+    [
+      'unstable',
+      verdict({ unstable: ['src/a.test.ts > x (unstable, failed 1 of 2)'] }),
+      /known to be unstable failed in verification: src\/a\.test\.ts > x \(unstable, failed 1 of 2\)/,
+    ],
     ['base_checks', verdict({ baseChecks: ['c.test.ts > z'] }), /base commit's checks: c\.test/],
     ['ci', { ci: { state: 'failed', failing: ['lint'] } }, /CI fails on the head: lint/],
     ['review', { review: 'concerns' }, /raised concerns/],
