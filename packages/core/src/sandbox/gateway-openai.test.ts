@@ -14,6 +14,7 @@ interface GatewayModule {
   }): http.Server
   responsesForbidden(body: unknown): string | null
   responsesUsage(u: unknown): Record<string, number> | undefined
+  MAX_DEPTH: number
 }
 const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url).href
 let gw: GatewayModule
@@ -353,20 +354,18 @@ it('refuses what OpenAI would fetch or look up: URLs, files, stored state', asyn
   expect((await respond(token, { tool_choice: 'auto' })).status).toBe(200)
 })
 
-it('refuses a body too deep to serialize again, and lives on', async () => {
+it('refuses a body nested past the depth cap, on any host, and lives on', async () => {
   const token = await openaiRun()
   const before = seen.length
-  const n = 5000
-  const res = await fetch(`${base}/openai/v1/responses`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-    body: `{"model":"${GPT}","input":"hi","x":${'['.repeat(n)}${']'.repeat(n)}}`,
-  })
+  // `x` is depth 1 of the body; its innermost list is depth n
+  const nested = (n: number) => JSON.parse(`${'['.repeat(n)}${']'.repeat(n)}`)
+  const res = await respond(token, { x: nested(gw.MAX_DEPTH + 1) })
   expect(res.status).toBe(400)
-  expect(await message(res)).toContain('body cannot be serialized')
+  expect(await message(res)).toContain('body nested too deep')
   expect(seen.length).toBe(before)
   replies.push({})
-  expect((await respond(token)).status).toBe(200)
+  expect((await respond(token, { x: nested(gw.MAX_DEPTH) })).status).toBe(200)
+  expect(seen.length).toBe(before + 1)
 })
 
 it('refuses another model, a missing run, and crossing between OpenAI and Anthropic', async () => {
