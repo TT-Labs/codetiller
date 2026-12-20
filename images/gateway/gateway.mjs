@@ -246,10 +246,12 @@ const RESPONSES_END = new Set(['response.completed', 'response.incomplete', 'res
  * of `message_start` and `message_delta` of a stream, or the `usage` of a plain JSON answer.
  * `api`: 'anthropic'; 'local', an OpenAI-compatible answer whose stream carries `usage` in a
  * chunk of its own; 'openai', a Responses answer whose stream ends with the whole response.
+ * `finished()`: the answer said all it will say of its usage (a stream: its last event came).
  */
 function usageTap(contentType, api = 'anthropic') {
   const usage = {}
   let seen = false
+  let ended = false
   const merge = (raw) => {
     const u = api === 'local' ? openaiUsage(raw) : api === 'openai' ? responsesUsage(raw) : raw
     if (u && typeof u === 'object') {
@@ -271,7 +273,10 @@ function usageTap(contentType, api = 'anthropic') {
           const ev = JSON.parse(line.slice(5))
           if (api === 'local') merge(ev?.usage)
           else if (api === 'openai') {
-            if (RESPONSES_END.has(ev?.type)) merge(ev.response?.usage)
+            if (RESPONSES_END.has(ev?.type)) {
+              ended = true
+              merge(ev.response?.usage)
+            }
           } else if (ev.type === 'message_start') merge(ev.message?.usage)
           else if (ev.type === 'message_delta') merge(ev.usage)
         } catch {
@@ -289,6 +294,7 @@ function usageTap(contentType, api = 'anthropic') {
       }
       return seen ? usage : undefined
     },
+    finished: () => (stream ? ended : seen),
   }
 }
 
@@ -654,16 +660,23 @@ export function createGateway({
       if (isLocal) body = localBody(parsed)
     }
     let open = billed
-    /** count the answer (once): what it cost, or nothing when it never came */
-    const settle = (usage) => {
+    /**
+     * count the answer (once): what it cost, or nothing when it never came. `usd`: what it is
+     * charged when it came without a usage.
+     */
+    const settle = (usage, usd_ = 0) => {
       if (!open) return
       open = false
       run.active--
       run.reserved_usd = Math.max(0, run.reserved_usd - reserve)
-      if (!usage) return
-      const usd = cost(usage, price)
+      if (!usage && !(usd_ > 0)) return
+      const usd = usage ? cost(usage, price) : usd_
       run.spent_usd += usd
       run.requests++
+      if (!usage) {
+        log(`charged [${run.label}]: $${usd.toFixed(4)} for an answer cut off before its usage`)
+        usage = {}
+      }
       run.tokens.input += num(usage.input_tokens)
       run.tokens.output += num(usage.output_tokens)
       run.tokens.cache_read += num(usage.cache_read_input_tokens)
@@ -708,22 +721,30 @@ export function createGateway({
         res.writeHead(answer.statusCode ?? 502, answer.headers)
         if (!billed) return answer.pipe(res)
         const tap = usageTap(answer.headers['content-type'], api)
+        const ok = (answer.statusCode ?? 502) < 300
+        // OpenAI reports a response's usage only at its end. One that is billed but cut off
+        // before it (the agent hangs up) is charged its reservation, its most possible cost:
+        // otherwise cutting every answer short would make every one free.
+        const count = () => {
+          const usage = tap.end()
+          settle(usage, isOpenai && ok && !usage && !tap.finished() ? reserve : 0)
+        }
         answer.on('data', (c) => {
           tap.write(c)
           res.write(c)
         })
         answer.on('end', () => {
-          settle(tap.end())
+          count()
           res.end()
         })
         // cut off on the way: what was seen until then is what gets counted
         answer.on('error', () => {
-          settle(tap.end())
+          count()
           res.destroy()
         })
         res.on('close', () => {
           if (open) {
-            settle(tap.end())
+            count()
             answer.destroy()
           }
         })

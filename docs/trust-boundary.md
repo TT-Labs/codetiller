@@ -71,6 +71,7 @@ When the gateway has an `OPENAI_API_KEY`, it forwards two calls of the OpenAI AP
 - Tools the client runs pass: `function`, `custom`, `local_shell`, `apply_patch`. Any other type is refused, as a tool OpenAI would run on its own servers: `web_search*`, `file_search`, `code_interpreter`, `image_generation`, `computer_use*`, `mcp`.
 - `background: true` is refused: such a response goes on after the answer, where the gateway cannot count it. So is a `service_tier` other than `auto` and `default`, which is priced differently.
 - The spend is counted from the answer's `usage` (of a stream: from its last event, `response.completed`, or `response.incomplete` or `response.failed`), at the prices of the run, as for the Anthropic API. A run on a model without a complete price is not opened.
+- OpenAI reports a response's usage only at its end. A response that is cut off before then, for example because the agent hangs up, is charged the most it could have cost: every byte of the request at the dearest input price, plus all of `max_output_tokens` (or 128,000 tokens without it). Otherwise cutting every answer short would make every answer free.
 - Without `OPENAI_API_KEY`, the route answers `503` and the rest of the gateway is unchanged.
 
 ## Model and budget

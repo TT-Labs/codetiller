@@ -26,8 +26,16 @@ const seen: {
   headers: http.IncomingHttpHeaders
   body: string
 }[] = []
-/** what the OpenAI stand-in answers next (default: a response without usage) */
-const replies: { json?: unknown; sse?: { type: string; [k: string]: unknown }[] }[] = []
+/**
+ * what the OpenAI stand-in answers next (default: a response without usage). `open`: the stream
+ * is left open after its events, as one still being generated.
+ */
+const replies: {
+  json?: unknown
+  status?: number
+  sse?: { type: string; [k: string]: unknown }[]
+  open?: boolean
+}[] = []
 const log: string[] = []
 let base: string
 let bare: string
@@ -64,12 +72,13 @@ const standIn = (to: 'anthropic' | 'openai') =>
         const text = reply.sse
           .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
           .join('')
+        if (reply.open) return res.write(text)
         // split mid-line: chunks do not arrive aligned to events
         res.write(text.slice(0, 41))
         await new Promise((r) => setTimeout(r, 5))
         return res.end(text.slice(41))
       }
-      res.writeHead(200, { 'content-type': 'application/json' })
+      res.writeHead(reply?.status ?? 200, { 'content-type': 'application/json' })
       res.end(JSON.stringify(reply?.json ?? { object: 'response', output: [] }))
     })
   })
@@ -125,9 +134,15 @@ const openaiRun = async (grant: Record<string, unknown> = {}) => {
 const usageOf = async (token: string) =>
   (await (await fetch(`${base}/admin/runs/${token}`)).json()) as GatewayUsage
 
-const respond = (token: string | undefined, body: Record<string, unknown> = {}, at = base) =>
+const respond = (
+  token: string | undefined,
+  body: Record<string, unknown> = {},
+  at = base,
+  signal?: AbortSignal,
+) =>
   fetch(`${at}/openai/v1/responses`, {
     method: 'POST',
+    signal,
     headers: {
       'content-type': 'application/json',
       ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -358,6 +373,37 @@ it('counts usage from a JSON answer and from the response.completed event of a s
   expect(
     gw.responsesUsage({ input_tokens: 5, input_tokens_details: { cached_tokens: 9 } }),
   ).toEqual({ input_tokens: 0, cache_read_input_tokens: 5, output_tokens: 0 })
+})
+
+it('charges a stream cut off before its usage its reservation; an error costs nothing', async () => {
+  const token = await openaiRun({ budget_usd: 100 })
+  replies.push({
+    open: true,
+    sse: [
+      { type: 'response.created', response: { usage: null } },
+      { type: 'response.output_text.delta', delta: 'almost done' },
+    ],
+  })
+  const abort = new AbortController()
+  const res = await respond(token, { stream: true, max_output_tokens: 1000 }, base, abort.signal)
+  const reader = res.body?.getReader()
+  await reader?.read()
+  const bytes = seen.at(-1)?.body.length ?? 0
+  abort.abort()
+  await new Promise((r) => setTimeout(r, 30))
+  // the most it could have cost: every byte a token at $2/M, all 1000 tokens out at $10/M
+  const usage = await usageOf(token)
+  expect(usage.spent_usd).toBeCloseTo((bytes * 2 + 1000 * 10) / 1e6, 6)
+  expect(usage).toMatchObject({ requests: 1, models: { [GPT]: { requests: 1 } } })
+  expect(log.join('\n')).toContain('for an answer cut off before its usage')
+  // a stream that ended with its usage is counted from it, not from the reservation
+  replies.push({
+    sse: [{ type: 'response.failed', response: { usage: null } }],
+  })
+  await (await respond(token, { stream: true })).text()
+  replies.push({ status: 500, json: { error: { message: 'server error' } } })
+  expect((await respond(token)).status).toBe(500)
+  expect(await usageOf(token)).toMatchObject({ requests: 1, spent_usd: usage.spent_usd })
 })
 
 it('stops an OpenAI run at its budget', async () => {
