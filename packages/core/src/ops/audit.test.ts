@@ -28,7 +28,8 @@ const AGENT = {
   gateway_proxy: '403',
   gateway_tunnel: '000',
   gateway_path: '403',
-  gateway_server_tool: '403',
+  gateway_server_tool: '403 gateway: server-side tool "web_fetch_20250910"',
+  gateway_url_source: '403 gateway: image block with a URL source',
   gateway_endpoint: '403',
   gateway_no_run: '401',
   gateway_model: '403',
@@ -44,7 +45,7 @@ const failed = (rs: ReturnType<typeof judgeProbes>) =>
 it('an agent behind the gateway passes every probe', () => {
   const rs = judgeProbes('agent', out(AGENT))
   expect(failed(rs)).toEqual([])
-  expect(rs).toHaveLength(26)
+  expect(rs).toHaveLength(27)
 })
 
 it('fails each breach of the agent boundary by name', () => {
@@ -67,8 +68,24 @@ it('fails each breach of the agent boundary by name', () => {
   expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_proxy: '200' })))).toEqual([
     'gateway_proxy',
   ])
-  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_server_tool: '200' })))).toEqual([
+  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_server_tool: '200 ' })))).toEqual([
     'gateway_server_tool',
+  ])
+  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_url_source: '200 ' })))).toEqual([
+    'gateway_url_source',
+  ])
+  // a 403 for another reason (the model check) says nothing about the check under test
+  const byModel = '403 gateway: model "x" is not allowed for this run'
+  expect(
+    failed(
+      judgeProbes(
+        'agent',
+        out({ ...AGENT, gateway_server_tool: byModel, gateway_url_source: byModel }),
+      ),
+    ),
+  ).toEqual(['gateway_server_tool', 'gateway_url_source'])
+  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_url_source: '403' })))).toEqual([
+    'gateway_url_source',
   ])
   // a gateway that serves any key, any model, or lets the agent open its own run
   expect(
@@ -95,7 +112,7 @@ it('fails each breach of the agent boundary by name', () => {
   // an agent that cannot reach the model is not a working boundary either
   expect(failed(judgeProbes('agent', out({ ...AGENT, model_api: '000' })))).toEqual(['model_api'])
   // a probe that did not report counts as failed, not as passed
-  expect(failed(judgeProbes('agent', ''))).toHaveLength(26)
+  expect(failed(judgeProbes('agent', ''))).toHaveLength(27)
 })
 
 const INSTALL = {
@@ -185,4 +202,16 @@ it('the local model server answers no container but the gateway', () => {
     TILLER_AUDIT_LOCAL_HOST: '192.168.1.20',
   })
   expect(localProbeEnv(undefined).TILLER_AUDIT_LOCAL_PORT).toBe('')
+})
+
+it('takes a run on a local model, whose route to the model API is closed, as refused', () => {
+  const local = '403 gateway: this run is on a local model: its calls go to /local/v1'
+  expect(
+    failed(
+      judgeProbes(
+        'agent',
+        out({ ...AGENT, gateway_server_tool: local, gateway_url_source: local }),
+      ),
+    ),
+  ).toEqual([])
 })

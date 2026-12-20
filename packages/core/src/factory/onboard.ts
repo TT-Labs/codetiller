@@ -104,11 +104,60 @@ export const testUnit = (id: string) => id.split(' > ')[0] as string
 
 /**
  * The files and packages a run did not get through: a `(file)` or `(package)` case failed (a file
- * that does not load, a package that does not compile or panicked). Their tests are missing from
- * the report without having gone anywhere.
+ * that does not load, a package that does not compile or panicked), or a JUnit case errored
+ * outside a test's call (pytest's collection error, which has no synthetic id: its id names the
+ * module, alone or after the report's suite name). Their tests are missing from the report
+ * without having gone anywhere. Test with {@link isCut}.
  */
 export function cutShort(cases: TestCase[]): Set<string> {
-  return new Set(cases.filter((c) => !c.passed && SYNTHETIC.test(c.id)).map((c) => testUnit(c.id)))
+  const cut = new Set<string>()
+  for (const c of cases) {
+    if (c.passed) continue
+    if (SYNTHETIC.test(c.id)) cut.add(testUnit(c.id))
+    else if (c.errored) {
+      // `tests.test_a` alone, or `pytest > tests.test_a`: the id, its unit and its last part
+      cut.add(c.id)
+      cut.add(testUnit(c.id))
+      cut.add(c.id.split(' > ').at(-1) as string)
+    }
+  }
+  return cut
+}
+
+/**
+ * A module pytest could not collect: a JUnit case that errored with pytest's `collection failure`.
+ * By default pytest then stops the session after collecting, so the report holds the errors and
+ * no test of any module: what is missing from it says nothing about a test being gone.
+ */
+export const collectionFailed = (cases: TestCase[]) =>
+  cases.some((c) => !c.passed && c.errored && /^collection failure\b/.test(c.message ?? ''))
+
+/**
+ * The tests a suite's runs at onboarding reported, when they can tell which tests are gone: every
+ * run made wrote a complete report (`complete` = the first, `again` = the second, `single` = only
+ * one was made), and pytest collected every module. null = they cannot tell.
+ */
+export function reportedTests(
+  complete: TestCase[] | null,
+  again: TestCase[] | null,
+  single: boolean,
+): Set<string> | null {
+  if (!complete || !(single || again)) return null
+  if (collectionFailed(complete) || collectionFailed(again ?? [])) return null
+  return new Set([...complete, ...(again ?? [])].map((c) => c.id))
+}
+
+/**
+ * Whether test `id` is in a unit {@link cutShort} found cut: its file or package, or (a module a
+ * collection error named) that module or a class in it (`tests.test_a.TestX`).
+ */
+export function isCut(id: string, cut: ReadonlySet<string> | undefined): boolean {
+  if (!cut?.size) return false
+  const unit = testUnit(id)
+  if (cut.has(unit) || cut.has(id)) return true
+  for (let i = unit.lastIndexOf('.'); i > 0; i = unit.lastIndexOf('.', i - 1))
+    if (cut.has(unit.slice(0, i))) return true
+  return false
 }
 
 /**

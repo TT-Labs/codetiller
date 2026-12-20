@@ -81,6 +81,13 @@ export interface WorkRun {
 }
 
 export type Actor = 'human' | 'agent' | 'factory'
+
+/**
+ * How the `state` entry that marks a write run cut off by the model API's rate limit begins
+ * (`rate-limit.ts`). Such a run is neither finished nor failed: the messages it carried stay
+ * pending for its retry.
+ */
+export const RATE_LIMITED = 'model API rate limit'
 export type WorkEventKind =
   | 'created'
   | 'enqueued'

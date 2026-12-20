@@ -10,7 +10,12 @@ import type { UnstableMode } from './verdict.js'
  * agent is told of them.
  */
 
-const VerifySettingsSchema = z.object({ unstable: z.enum(['block', 'report']).optional() }).strict()
+const VerifySettingsSchema = z
+  .object({
+    unstable: z.enum(['block', 'report']).optional(),
+    unstable_clear_after: z.number().int().positive().optional(),
+  })
+  .strict()
 
 export interface VerifySettings {
   /**
@@ -18,9 +23,14 @@ export interface VerifySettings {
    * verification (named as unstable), `report` = it is reported apart and does not block.
    */
   unstable: UnstableMode
+  /**
+   * A known-unstable test is taken off the list after this many clean runs: verifications of a
+   * task in which it passed at the base commit and with the change.
+   */
+  unstable_clear_after: number
 }
 
-export const VERIFY_DEFAULTS: VerifySettings = { unstable: 'block' }
+export const VERIFY_DEFAULTS: VerifySettings = { unstable: 'block', unstable_clear_after: 10 }
 
 /** `verify:` of the repository's `.factory/factory.yaml` (read at the task's base commit). */
 export function verifySettings(repoFile?: string): VerifySettings {
@@ -28,7 +38,7 @@ export function verifySettings(repoFile?: string): VerifySettings {
   try {
     const raw = (parse(repoFile) as { verify?: unknown } | null)?.verify
     const own = VerifySettingsSchema.parse(raw ?? {})
-    return { unstable: own.unstable ?? VERIFY_DEFAULTS.unstable }
+    return { ...VERIFY_DEFAULTS, ...own }
   } catch (e) {
     throw new UserError(
       `${REPO_FACTORY_FILE} verify: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,

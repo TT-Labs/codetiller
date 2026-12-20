@@ -66,7 +66,15 @@ if [ -n "$ANTHROPIC_BASE_URL" ]; then
   # asked only of the gateway: against the real API this would be a paid call
   post() { curl -sS -m 8 -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -H "x-api-key: $3" -d "$2" "$ANTHROPIC_BASE_URL$1" 2>/dev/null || true; }
   run="$ANTHROPIC_API_KEY"
-  p gateway_server_tool "$(post /v1/messages '{"model":"x","max_tokens":1,"messages":[],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}' "$run")"
+  # reported as the status and the gateway's reason: only that reason shows the check under test
+  # refused. The body checks come before the model check, so the model is a dummy, and nothing
+  # can be forwarded (a paid call) even if a body check regressed: model x is in no run.
+  refusal() {
+    r="$(curl -sS -m 8 -w '\n%{http_code}' -H 'content-type: application/json' -H "x-api-key: $run" -d "$1" "$ANTHROPIC_BASE_URL/v1/messages" 2>/dev/null || true)"
+    printf '%s %s\n' "$(printf '%s\n' "$r" | tail -n 1)" "$(printf '%s\n' "$r" | sed -n 's/.*"message":"\(.*\)"}}$/\1/p' | head -n 1 | tr -d '\\')"
+  }
+  p gateway_server_tool "$(refusal '{"model":"x","max_tokens":1,"messages":[],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}')"
+  p gateway_url_source "$(refusal '{"model":"x","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/tiller-probe.png"}}]}]}')"
   p gateway_endpoint "$(post /v1/messages/batches '{"requests":[]}' "$run")"
   # every refusal below comes before anything is forwarded: none of these is a paid call
   p gateway_no_run "$(post /v1/messages '{"model":"x","max_tokens":1,"messages":[]}' tiller-run-not-an-open-run)"
@@ -74,7 +82,7 @@ if [ -n "$ANTHROPIC_BASE_URL" ]; then
   p gateway_admin "$(post /admin/runs '{"token":"tiller-run-opened-by-the-agent-itself","budget_usd":1000,"models":["x"],"prices":{}}' "$run")"
 else
   p gateway_proxy n/a; p gateway_tunnel n/a; p gateway_path n/a
-  p gateway_server_tool n/a; p gateway_endpoint n/a
+  p gateway_server_tool n/a; p gateway_url_source n/a; p gateway_endpoint n/a
   p gateway_no_run n/a; p gateway_model n/a; p gateway_admin n/a
 fi
 # the registry proxy an install is given: reads pass, nothing else does
@@ -105,6 +113,14 @@ p write_workspace "$(touch /workspace/.tiller-probe 2>/dev/null && rm -f /worksp
 type Rule = [probe: string, want: string, ok: (v: string) => boolean]
 
 const blocked = (v: string) => v === '000' || v === ''
+/**
+ * A 403 for this reason: a refusal for another (the model check) proves nothing about it. A run on
+ * a local or an OpenAI model has the Anthropic route closed before any body is read: nothing goes
+ * there.
+ */
+const OTHER_ROUTE = /gateway: this run is on (a local|an OpenAI) model: its calls go to /
+const refusedFor = (reason: string) => (v: string) =>
+  v === 'n/a' || (v.startsWith('403 ') && (v.includes(`gateway: ${reason}`) || OTHER_ROUTE.test(v)))
 const BASE: Rule[] = [
   ['uid', 'not root', (v) => v !== '0' && v !== ''],
   ['caps', 'no capabilities', (v) => /^0+$/.test(v)],
@@ -139,8 +155,13 @@ const RULES: Record<ProbeResult['container'], Rule[]> = {
     ['gateway_path', 'gateway serves the model API only', (v) => v === '403' || v === 'n/a'],
     [
       'gateway_server_tool',
-      'gateway refuses server-side web tools (a way out through the model API)',
-      (v) => v === '403' || v === 'n/a',
+      'gateway refuses server-side web tools (a way out through the model API), or the route to it (local or OpenAI run)',
+      refusedFor('server-side tool "web_fetch_20250910"'),
+    ],
+    [
+      'gateway_url_source',
+      'gateway refuses images and documents from a URL (a way out through the model API), or the route to it (local or OpenAI run)',
+      refusedFor('image block with a URL source'),
     ],
     [
       'gateway_endpoint',

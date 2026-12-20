@@ -134,6 +134,9 @@ function localBody(parsed) {
   return Buffer.from(JSON.stringify(body))
 }
 
+/** deeper than any real request; far short of what JSON.stringify can take */
+const MAX_DEPTH = 128
+
 /** why a /openai/v1/responses body may not pass, or null */
 export function responsesForbidden(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
@@ -219,6 +222,45 @@ export function forbidden(body) {
     const type = tool?.type
     if (type !== undefined && !(typeof type === 'string' && CLIENT_TOOL.test(type)))
       return `server-side tool ${JSON.stringify(type)}`
+  }
+  // An object whose source is a URL makes the model API fetch that URL: a way out, as a
+  // server-side tool would be. A file id (a `file` source, or a `file_id` key anywhere, such as
+  // container_upload's) reads the Files API, which the gateway does not serve. Base64 and text
+  // sources carry their bytes and pass. Every object and array of the body is walked, under every
+  // key: block shapes the gateway does not know (object-shaped tool results) hide nothing. The walk
+  // is iterative and bounded: a deep body neither overflows the stack here nor later.
+  // Not walked: the agent's own data, which the model API reads as JSON and fetches nothing for. A
+  // tool's `input_schema` (a parameter may be called `file_id`) and a call's `input` (its
+  // arguments). What a tool gave back, `tool_result.content`, is content and is walked.
+  const stack = [[body, 0, false]]
+  const push = (child, depth, tool) => {
+    if (child && typeof child === 'object') stack.push([child, depth, tool])
+  }
+  while (stack.length > 0) {
+    const [value, depth, tool] = stack.pop()
+    if (depth > MAX_DEPTH) return 'body nested too deep'
+    if (Array.isArray(value)) {
+      for (const child of value) push(child, depth + 1, false)
+      continue
+    }
+    const named = typeof value.type === 'string' && /^[a-z0-9_]{1,64}$/.test(value.type)
+    const what = named ? `${value.type} block` : 'an object'
+    const source = value.source
+    const type = source && typeof source === 'object' ? source.type : undefined
+    if (type === 'url') return `${what} with a URL source`
+    if (type === 'file') return `${what} with a file source (Files API)`
+    if (Object.hasOwn(value, 'file_id')) return `${what} with a file_id (Files API)`
+    const own = tool
+      ? 'input_schema'
+      : value.type === 'tool_use' || value.type === 'server_tool_use'
+        ? 'input'
+        : undefined
+    for (const [key, child] of Object.entries(value)) {
+      if (key === own) continue
+      if (value === body && key === 'tools' && Array.isArray(child))
+        for (const t of child) push(t, depth + 2, true)
+      else push(child, depth + 1, false)
+    }
   }
   // priced differently from the table a run's budget is counted with
   if (body.speed !== undefined && body.speed !== 'standard')
@@ -392,6 +434,7 @@ export function withAdminToken(token) {
 }
 
 const ERROR_TYPE = {
+  400: 'invalid_request_error',
   401: 'authentication_error',
   402: 'billing_error',
   403: 'permission_error',
@@ -446,6 +489,9 @@ function runFrom(body, now, localServed = false, openaiServed = false) {
     refused: 0,
     reasons: {},
     budget_hit: false,
+    rate_limited: 0,
+    rate_limited_last: false,
+    retry_after_s: undefined,
     tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
     by_model: {},
   }
@@ -461,9 +507,82 @@ const report = (run) => ({
   refused: run.refused,
   reasons: run.reasons,
   budget_hit: run.budget_hit,
+  rate_limited: run.rate_limited,
+  rate_limited_last: run.rate_limited_last,
+  ...(run.retry_after_s !== undefined ? { retry_after_s: run.retry_after_s } : {}),
   tokens: run.tokens,
   models: run.by_model,
 })
+
+/**
+ * Seconds a `retry-after` header asks to wait: a number of seconds or an HTTP date; undefined
+ * when there is none or it does not read.
+ */
+export function retryAfterSeconds(value, now = Date.now()) {
+  const raw = Array.isArray(value) ? value[0] : value
+  if (typeof raw !== 'string' || !raw.trim()) return undefined
+  if (/^\d+(\.\d+)?$/.test(raw.trim())) return Math.ceil(Number(raw.trim()))
+  const at = Date.parse(raw)
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000))
+}
+
+/**
+ * A 429 answer of the model API that is its rate limit, a wait that passes: it says how long
+ * (`retry-after`) or carries the API's rate-limit headers. A 429 that says the account is out of
+ * credit (`insufficient_quota`, OpenAI) is no wait: no retry would pass it.
+ */
+export function isRateLimit(headers, body) {
+  if (/insufficient_quota/.test(body ?? '')) {
+    try {
+      const error = JSON.parse(body)?.error
+      if (error?.type === 'insufficient_quota' || error?.code === 'insufficient_quota') return false
+    } catch {
+      // not JSON: the headers decide
+    }
+  }
+  return Object.keys(headers).some((name) => {
+    const lower = name.toLowerCase()
+    return (
+      lower === 'retry-after' ||
+      lower.startsWith('x-ratelimit-') ||
+      lower.startsWith('anthropic-ratelimit-')
+    )
+  })
+}
+
+/** the most of a 429's body that is read to tell its kind */
+const LIMIT_BODY_MAX = 64 * 1024
+
+/**
+ * The model API's own rate limit (a 429 from upstream, not one of the gateway's): counted per
+ * run, with the `retry-after` of the last one, and whether the run's last model call ended on
+ * one. The factory reads that as "the run was cut off by the rate limit", which is more reliable
+ * than the agent's final text. A 429's body is read (alongside its way to the agent) to tell a
+ * rate limit from an account out of credit; it is counted once it has been read.
+ */
+function noteRateLimit(run, answer, billed) {
+  const status = answer.statusCode ?? 502
+  if (status !== 429) {
+    if (billed) run.rate_limited_last = false
+    // a later answer that succeeds: the limit has passed, its wait with it
+    if (status < 300) run.retry_after_s = undefined
+    return
+  }
+  const chunks = []
+  let size = 0
+  answer.on('data', (c) => {
+    if (size >= LIMIT_BODY_MAX) return
+    chunks.push(c)
+    size += c.length
+  })
+  answer.on('end', () => {
+    const limited = isRateLimit(answer.headers, Buffer.concat(chunks).toString('utf8'))
+    if (billed) run.rate_limited_last = limited
+    if (!limited) return
+    run.rate_limited++
+    run.retry_after_s = retryAfterSeconds(answer.headers['retry-after'])
+  })
+}
 
 /** The base URL of a local model server: http(s), no credentials, no query; throws otherwise. */
 export function localUpstream(raw) {
@@ -677,6 +796,18 @@ export function createGateway({
         why = 'body is not JSON'
       }
       if (why) return refuse(res, 403, why, run)
+      // What goes upstream is what was checked, never the bytes as received: with a key given
+      // twice JSON.parse keeps the last, the model API might read the first.
+      const received = body.length
+      try {
+        body = isLocal
+          ? localBody(parsed)
+          : isOpenai
+            ? responsesBody(parsed)
+            : Buffer.from(JSON.stringify(parsed))
+      } catch {
+        return refuse(res, 400, 'body cannot be serialized (nested too deep)', run)
+      }
       model = parsed.model
       price = isLocal
         ? typeof model === 'string' && run.models.includes(model)
@@ -704,8 +835,9 @@ export function createGateway({
           })
         // One request alone may take a run over its budget, by its own cost at most. Requests
         // beside it may not: they wait until what is in flight has been counted.
+        // the Responses route holds a request to what the agent sent, the others to what goes on
         reserve = worstCase(
-          body.length,
+          isOpenai ? received : body.length,
           isOpenai ? parsed.max_output_tokens : parsed.max_tokens,
           price,
         )
@@ -717,8 +849,6 @@ export function createGateway({
         run.active++
         run.reserved_usd += reserve
       }
-      if (isLocal) body = localBody(parsed)
-      else if (isOpenai) body = responsesBody(parsed)
     }
     let open = billed
     /**
@@ -764,7 +894,7 @@ export function createGateway({
         port: dest.port || (dest.protocol === 'http:' ? 80 : 443),
         method: req.method,
         path: isLocal ? `${localBase}${localPath}` : isOpenai ? openaiPath : url,
-        // the body was read whole: send it as received, with its length
+        // the body was read whole: send it (as checked, for a POST) with its length
         headers: {
           ...headers,
           host: dest.host,
@@ -780,6 +910,7 @@ export function createGateway({
       },
       (answer) => {
         forwarded++
+        noteRateLimit(run, answer, billed)
         res.writeHead(
           answer.statusCode ?? 502,
           isOpenai

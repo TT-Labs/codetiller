@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
-import type { ModelGateway, RunGrant } from '../sandbox/gateway.js'
+import type { GatewayUsage, ModelGateway, RunGrant } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
 import {
   DockerSandbox,
@@ -46,6 +46,7 @@ import { parseSignal, type WorkItem } from './model.js'
 import type { ModelsByHarness } from './models.js'
 import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
+import { RateLimits } from './rate-limit.js'
 import type { RegistryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 import type { ReviewSettings } from './review.js'
@@ -1678,6 +1679,257 @@ async function failedWriteRun(fail: string | Partial<ExecResult>) {
   return run.items.events(run.item.id).findLast((e) => e.kind === 'state')?.text ?? ''
 }
 
+const RATE_LIMIT_TEXT =
+  "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later."
+
+/**
+ * A write-run task (no preflight) whose first `cutOffs` agent containers end on the model API's
+ * rate limit (`text` is Claude Code's final result then); the agents after them finish. `usage`:
+ * what a fake gateway counted for the n-th agent run (undefined = no gateway). The rate-limit
+ * clock is `clock.now`.
+ */
+async function rateLimitedTask(
+  cutOffs: number,
+  opts: { text?: string; usage?: (n: number) => GatewayUsage | undefined } = {},
+) {
+  const run = await preflightFactory('Changed it.\n\nTILLER-COMMIT: Change it\nTILLER: DONE')
+  const { root, factory, prompts } = run
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  for (const name of ['implement.md', 'continue.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  const deps = (
+    factory as unknown as { deps: { gateway?: ModelGateway; sandbox: Sandbox; prices?: Prices } }
+  ).deps
+  let left = cutOffs
+  const inner = deps.sandbox
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+      if (!promptFile || left === 0) return inner.exec(req)
+      left--
+      prompts.push(readFileSync(promptFile, 'utf8'))
+      const result = {
+        type: 'result',
+        subtype: 'success',
+        is_error: true,
+        result: opts.text ?? RATE_LIMIT_TEXT,
+        session_id: 'sess-1',
+        total_cost_usd: 0.3,
+        num_turns: 4,
+      }
+      return {
+        exitCode: 1,
+        timedOut: false,
+        stdout: JSON.stringify(result),
+        stderr: '',
+        duration_s: 3,
+      }
+    },
+  }
+  if (opts.usage) {
+    const usage = opts.usage
+    deps.prices = {
+      m: { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 },
+    }
+    let n = 0
+    deps.gateway = {
+      open: async () => {
+        const nth = ++n
+        return {
+          network: 'tiller-agents',
+          env: { ANTHROPIC_BASE_URL: 'http://tiller-gateway:8080', ANTHROPIC_API_KEY: 'run-key' },
+          close: async () => usage(nth),
+        }
+      },
+      stop: async () => {},
+    }
+  }
+  const limits = (factory as unknown as { base: FactoryBase }).base.rateLimits
+  const clock = { now: Date.parse('2026-12-20T02:00:00Z') }
+  limits.now = () => clock.now
+  const at = (s: number) => new Date(clock.now + s * 1000).toISOString()
+  const lastState = () =>
+    run.items.events(run.item.id).findLast((e) => e.kind === 'state')?.text ?? ''
+  return { ...run, limits, clock, at, lastState }
+}
+
+const gatewayUsage = (over: Partial<GatewayUsage>): GatewayUsage => ({
+  label: 'run',
+  budget_usd: 1,
+  spent_usd: 0.25,
+  requests: 2,
+  refused: 0,
+  reasons: {},
+  budget_hit: false,
+  rate_limited: 0,
+  rate_limited_last: false,
+  tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+  models: {},
+  ...over,
+})
+
+it("a write run cut off by the model API's rate limit goes back to the queue, is retried after a back-off with what it carried", async () => {
+  const t = await rateLimitedTask(1)
+  const { factory, items, item, prompts } = t
+  await factory.enqueue(item.id, 'use the existing hook', { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  const retryAt = t.at(300)
+  expect(t.lastState()).toBe(`model API rate limit on m; retrying at ${retryAt} (retry 1 of 5)`)
+  // its cost counts
+  const [cut] = items.runs(item.id)
+  expect(cut).toMatchObject({ seq: 1, agent_exit: 'error', cost_usd: 0.3 })
+  expect(items.events(item.id).map((e) => e.kind)).toContain('run_finished')
+  // nothing was delivered, no summary, no verification
+  expect(items.events(item.id).some((e) => ['summary', 'verification'].includes(e.kind))).toBe(
+    false,
+  )
+  // what it carried waits for the retry
+  expect(items.pendingMessages(item.id)).toEqual(['use the existing hook'])
+  expect(prompts).toHaveLength(1)
+
+  // before the back-off nothing starts on that model: not this task, nor another one
+  const other = await factory.create({
+    title: 'Other',
+    body: 'x',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  await factory.enqueue(other.id, undefined, { skipPreflight: true })
+  t.clock.now += 299_000
+  await factory.execute(item.id)
+  await factory.execute(other.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(items.get(other.id)?.state).toBe('QUEUED')
+  expect(prompts).toHaveLength(1)
+  // the worker does not try them again before their time
+  expect(t.limits.heldUntil(item.id)?.model).toBe('m')
+  expect(t.limits.heldUntil(other.id)?.model).toBe('m')
+  // a restarted worker reads the hold from the timeline
+  expect(new RateLimits(items, () => t.clock.now).until('m')).toBe(Date.parse(retryAt))
+
+  t.clock.now += 2000
+  expect(t.limits.heldUntil(item.id)).toBeUndefined()
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(2)
+  // the same session goes on, told what it was told before and why it stopped
+  const retry = prompts[1] as string
+  expect(retry).toContain('use the existing hook')
+  expect(retry).toContain("cut off by the model API's rate limit")
+  expect(items.runs(item.id)[1]?.session_id).toBe('sess-1')
+  expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED/)
+  expect(items.pendingMessages(item.id)).toEqual([])
+})
+
+it("the gateway's count of upstream 429 answers decides, with the retry-after it saw", async () => {
+  // the text says nothing of a limit; the gateway saw the run end on one
+  const t = await rateLimitedTask(1, {
+    text: 'API Error: Connection closed',
+    usage: (n) =>
+      n === 1
+        ? gatewayUsage({ rate_limited: 11, rate_limited_last: true, retry_after_s: 7200 })
+        : gatewayUsage({}),
+  })
+  await t.factory.enqueue(t.item.id, undefined, { skipPreflight: true })
+  await t.factory.execute(t.item.id)
+  expect(t.items.get(t.item.id)?.state).toBe('QUEUED')
+  expect(t.lastState()).toBe(`model API rate limit on m; retrying at ${t.at(7200)} (retry 1 of 5)`)
+  // what the gateway counted is the cost
+  expect(t.items.runs(t.item.id)[0]?.cost_usd).toBe(0.25)
+
+  // the text says 429, but the gateway saw the run go on after its 429s: an agent error
+  const u = await rateLimitedTask(1, {
+    usage: () => gatewayUsage({ rate_limited: 2, rate_limited_last: false }),
+  })
+  await u.factory.enqueue(u.item.id, undefined, { skipPreflight: true })
+  await u.factory.execute(u.item.id)
+  expect(u.items.get(u.item.id)?.state).toBe('FAILED')
+  expect(u.lastState().split('\n')[0]).toBe('agent error; enqueue again to retry')
+})
+
+it('after five retries in a row the task fails; enqueued again it starts anew, with its messages', async () => {
+  const t = await rateLimitedTask(6)
+  const { factory, items, item, prompts } = t
+  await factory.enqueue(item.id, 'mind the hook', { skipPreflight: true })
+  const waits: number[] = []
+  for (let n = 1; n <= 6; n++) {
+    const before = t.clock.now
+    await factory.execute(item.id)
+    const until = Date.parse(/(?:retrying at|held until) (\S+?);?\s/.exec(t.lastState())?.[1] ?? '')
+    waits.push((until - before) / 1000)
+    t.clock.now = until
+  }
+  expect(waits).toEqual([300, 600, 1200, 2400, 3600, 3600])
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(t.lastState()).toMatch(
+    /^model API rate limit on m; held until \S+; 6 runs in a row cut off; enqueue again to retry$/,
+  )
+  expect(prompts).toHaveLength(6)
+  expect(items.pendingMessages(item.id)).toEqual(['mind the hook'])
+  await factory.enqueue(item.id, 'go on', { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(7)
+  expect(prompts[6]).toContain('mind the hook')
+  expect(prompts[6]).toContain('go on')
+  expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED/)
+})
+
+it('a held task moved to another model is not held by the old model', async () => {
+  const t = await rateLimitedTask(1)
+  const { factory, items, item, prompts } = t
+  const deps = (factory as unknown as { deps: { models?: ModelsByHarness; prices?: Prices } }).deps
+  const price = { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 }
+  deps.models = { 'claude-code': ['m', 'other'] }
+  deps.prices = { m: price, other: price }
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  const worker = factory as unknown as { working: boolean }
+  worker.working = true
+  try {
+    // still on m: the worker leaves it queued
+    factory.kick()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(prompts).toHaveLength(1)
+    expect(items.get(item.id)?.state).toBe('QUEUED')
+    // on another model it starts at once; m stays held
+    await factory.setModel(item.id, 'other')
+    factory.kick()
+    for (let i = 0; i < 100 && items.get(item.id)?.state === 'QUEUED'; i++)
+      await new Promise((r) => setTimeout(r, 10))
+    await factory.idle(5000)
+    expect(prompts).toHaveLength(2)
+    expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED/)
+    expect(t.limits.until('m')).toBeDefined()
+    expect(t.limits.until('other')).toBeUndefined()
+  } finally {
+    worker.working = false
+  }
+})
+
+it('a foreground worker waits out the back-off instead of leaving the task queued', async () => {
+  const t = await rateLimitedTask(1)
+  await t.factory.enqueue(t.item.id, undefined, { skipPreflight: true })
+  const drained = t.factory.drain(5)
+  let done = false
+  void drained.then(() => {
+    done = true
+  })
+  while (t.prompts.length < 1) await new Promise((r) => setTimeout(r, 5))
+  await new Promise((r) => setTimeout(r, 50))
+  expect(done).toBe(false)
+  expect(t.items.get(t.item.id)?.state).toBe('QUEUED')
+  t.clock.now += 301_000
+  await drained
+  expect(t.prompts).toHaveLength(2)
+  expect(t.items.get(t.item.id)?.state).not.toMatch(/QUEUED|FAILED/)
+})
+
 it('a run ended by a limit names the limit and its value, not agent error', async () => {
   const maxTurns = JSON.stringify({
     type: 'result',
@@ -2135,6 +2387,106 @@ it('/tiller update on the PR runs the update instead of sending the word to the 
   expect(items.pendingMessages(item.id)).toHaveLength(1)
   expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
   expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(true)
+})
+
+it('/tiller update and /tiller ci on a queued task wait unseen until it leaves the queue', async () => {
+  const { items, factory, item, push } = await taskWithPr()
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  const acks: number[] = []
+  forge.acknowledge = async (_repo, c) => {
+    acks.push(c.id)
+  }
+  forge.comments = async () => [prComment(21, '/tiller update'), prComment(22, '/tiller ci')]
+  push('a.txt', 'main version\n')
+  // queued, e.g. held back by the model API's rate limit
+  items.transition(item.id, ['PR_OPEN'], 'QUEUED')
+  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(false)
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 22)).toBe(false)
+  expect(acks).toEqual([])
+  expect(items.pendingMessages(item.id)).toEqual([])
+  // out of the queue: the next pass acts on the update
+  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  await factory.syncPrs()
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(true)
+  expect(acks).toEqual([21])
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
+})
+
+it('a run cut off during an update from the base branch leaves the merge open for its retry', async () => {
+  const fx = await taskWithPr('Resolved the conflict.\n\nTILLER-COMMIT: Resolve it\nTILLER: DONE')
+  const { root, items, factory, item, ws, repo, push, prompts } = fx
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  for (const name of ['implement.md', 'continue.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  expect(await repo.merging()).toBe(true)
+  const merged = await repo.head()
+
+  // the first agent is cut off by the rate limit; the second resolves the conflict
+  const deps = (factory as unknown as { deps: { sandbox: Sandbox; preflight?: unknown } }).deps
+  // the task's earlier run was made by hand here: no assessment before this one
+  deps.preflight = undefined
+  const inner = deps.sandbox
+  let agents = 0
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+      if (!promptFile) return inner.exec(req)
+      if (++agents > 1) {
+        writeFileSync(join(ws, 'a.txt'), 'resolved\n')
+        return inner.exec(req)
+      }
+      prompts.push(readFileSync(promptFile, 'utf8'))
+      const result = {
+        type: 'result',
+        subtype: 'success',
+        is_error: true,
+        result: RATE_LIMIT_TEXT,
+        session_id: 'sess-1',
+        total_cost_usd: 0.3,
+      }
+      return {
+        exitCode: 1,
+        timedOut: false,
+        stdout: JSON.stringify(result),
+        stderr: '',
+        duration_s: 3,
+      }
+    },
+  }
+  const limits = (factory as unknown as { base: FactoryBase }).base.rateLimits
+  let now = Date.parse('2026-12-20T02:00:00Z')
+  limits.now = () => now
+
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  // nothing committed: the merge is still open, markers in the work tree only
+  expect(await repo.merging()).toBe(true)
+  expect(await repo.head()).toBe(merged)
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toContain('<<<<<<<')
+  expect(items.runs(item.id).at(-1)?.commit_sha).toBeNull()
+  // the same update: its conflicts are still what the next run is told
+  expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
+
+  now += 301_000
+  await factory.execute(item.id)
+  expect(agents).toBe(2)
+  // the retry's commit concludes the same merge, resolved
+  expect(await repo.merging()).toBe(false)
+  const head = await repo.head()
+  const parents = (await repo.git(['rev-list', '--parents', '-n', '1', head])).trim().split(' ')
+  expect(parents).toHaveLength(3)
+  expect(parents[1]).toBe(merged)
+  expect(await repo.markers(head)).toEqual([])
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('resolved\n')
+  expect(items.pendingMessages(item.id)).toEqual([])
 })
 
 it('a task runs on its own model, else the default, else its config; the choice is checked first', async () => {
@@ -5000,4 +5352,42 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   )
   expect(confirmed).toBeGreaterThan(-1)
   expect(turnedOff).toBeGreaterThan(confirmed)
+})
+
+it('a known-unstable test that passed at base and with the change counts a clean run, once per task; at `verify.unstable_clear_after` it is taken off the list', async () => {
+  const listed = (clearAfter?: number) =>
+    lockfileTask({
+      ...(clearAfter
+        ? {
+            files: { '.factory/factory.yaml': `verify: { unstable_clear_after: ${clearAfter} }\n` },
+          }
+        : {}),
+      passes: true,
+      before: (items) =>
+        items.repos.recordBaseline('o/r', [
+          {
+            suite: 'main',
+            reported: null,
+            unstable: [
+              { id: 'a.test.ts > works', outcomes: ['pass', 'fail'] },
+              // not run by the suite: no clean run for it
+              { id: 'b.test.ts > other', outcomes: ['fail', 'pass'] },
+            ],
+          },
+        ]),
+    })
+  // the default (10): one clean run counted, still listed
+  const counted = await listed()
+  expect(counted.items.lastVerified(counted.item.id)?.verdict).toMatchObject({ status: 'pass' })
+  expect(counted.items.repos.unstable('o/r').map((t) => [t.test_id, t.clean_runs])).toEqual([
+    ['a.test.ts > works', 1],
+    ['b.test.ts > other', 0],
+  ])
+  // the same task verified again (same base commit): no second clean run
+  await (await counted.factory.verifyAgain(counted.item.id)).done
+  expect(counted.items.lastVerified(counted.item.id)?.verdict).toMatchObject({ status: 'pass' })
+  expect(counted.items.repos.unstable('o/r').map((t) => t.clean_runs)).toEqual([1, 0])
+  // the repository clears after one clean run
+  const cleared = await listed(1)
+  expect(cleared.items.repos.unstable('o/r').map((t) => t.test_id)).toEqual(['b.test.ts > other'])
 })
