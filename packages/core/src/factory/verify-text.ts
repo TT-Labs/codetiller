@@ -58,7 +58,8 @@ export function verificationSummary(v: Verification, source = ''): string {
   if (v.status === 'pass')
     return [`verification passed: ${v.total} tests${known}`, ...flags].join('\n')
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
-  // a failing test known to be unstable says so where it is named
+  // a failing test known to be unstable says so where it is named. Keyed by id alone, not by
+  // suite and id: `failed` holds ids only, so the same id failing in another suite reads as one
   const counted = new Map(
     (v.unstable ?? []).filter((u) => u.counted).map((u) => [u.id, unstableName(u)]),
   )
