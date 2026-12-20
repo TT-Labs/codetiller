@@ -311,6 +311,20 @@ A restarted model gateway forgets the runs it had open and refuses their further
 
 On a Docker host, `tiller gateway stop` removes the model gateway and registry proxy containers; the next run starts fresh ones.
 
+## Model API rate limits
+
+A subscription token or an API key has a rate limit at the model API. A write run that ends on that limit (HTTP 429) is not a task failure. The factory recognizes it by the model gateway's count of the 429 answers the run received: did the run's last model call end on one? The gateway counts a 429 as the rate limit only when it carries a `retry-after` header or the API's rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`). A 429 that says the account is out of credit (`insufficient_quota`) is not counted: waiting does not pass it, and the run fails as before. Without a gateway, or with one older than that count, the factory reads Claude Code's own error message: a result marked as an error whose text begins with `API Error` and names the 429 or the rate limit, or with `usage limit reached`. The final text of other agents (OpenCode, Codex) is the agent's own writing and is never read for this.
+
+What happens then:
+
+- The run is recorded with its cost, which counts like the cost of any other run.
+- The task goes back to `QUEUED` with the timeline entry `model API rate limit on <model>; retrying at <time> (retry <n> of 5)`.
+- The worker starts no run on that model, for any task, before that time. Tasks on other models run as usual. The wait is 5 minutes, doubled for each further run of the task cut off in a row (10, 20, 40 minutes), up to 1 hour. If the last 429 of the run carried a `retry-after` header, the wait is at least that long (an answer that succeeds after a 429 clears it). A subscription's usage limit says when it resets, and the wait lasts until then.
+- The retry resumes the agent's session with the messages the cut-off run carried. A cut-off update from the base branch is retried as that same update. The cut-off run delivers nothing and comments on no pull request.
+- If the task's sixth run in a row is cut off (after 5 retries), the task is `FAILED` (`model API rate limit on <model>; held until <time>; 6 runs in a row cut off; enqueue again to retry`). Queuing it again starts the count over.
+
+A held task whose model is changed (`tiller task model`, the task page, `enqueue --model`) starts at once on its new model; the old model stays held. `/tiller update` and `/tiller ci` on the pull request of a queued task are left unanswered until the task leaves the queue, then carried out. The waits are read back from the timeline, so a restarted worker keeps them. `tiller task run` waits for a held task rather than exiting with it still queued. The read-only preflight assessment and the second reader are not retried. A rate limit there ends as before: the assessment stops at `WAITING_FOR_HUMAN`, and the second reader's verdict is `error`. An assessment does not start on a held model either.
+
 ## One worker at a time
 
 Runs are executed by one worker process: `tiller ui`, `tiller daemon` (the worker, issue intake and pull request sync without the UI) or `tiller task run` (the queue, in the foreground, until it is empty). Do not start two of them on one working directory. The worker runs at most [`factory.max_concurrent`](configuration.md#factorymax_concurrent) tasks at once, 2 by default; the others wait in the queue.

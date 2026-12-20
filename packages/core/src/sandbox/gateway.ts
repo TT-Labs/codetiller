@@ -53,6 +53,18 @@ export interface GatewayUsage {
   reasons: Record<string, number>
   /** the run reached its budget: calls after that were refused */
   budget_hit: boolean
+  /**
+   * answers of the model API itself with 429 (its rate limit, not the gateway's own refusals);
+   * absent from a gateway older than this count
+   */
+  rate_limited?: number
+  /** the run's last model call was answered with such a 429: the run ended on the rate limit */
+  rate_limited_last?: boolean
+  /**
+   * the `retry-after` (seconds) of the last of those answers; cleared by an answer that succeeds
+   * after it
+   */
+  retry_after_s?: number
   tokens: { input: number; output: number; cache_read: number; cache_write: number }
   models: Record<string, { requests: number; usd: number }>
 }

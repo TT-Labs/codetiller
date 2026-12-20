@@ -12,6 +12,7 @@ import { NAMING_DEFAULTS, type NamingSettings, resolveNaming } from './naming.js
 import { Paths } from './paths.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { Profiles } from './profiles.js'
+import { RateLimits } from './rate-limit.js'
 import { FACTORY_IDENTITY, type GitIdentity, type TaskRepo } from './repo.js'
 import {
   SECURITY_OFF,
@@ -117,6 +118,8 @@ export class FactoryBase {
   readonly launcher: Launcher
   /** what each repository's security tasks did today (`security.queue: auto` and its limits) */
   readonly securityDay: SecurityDay
+  /** models the model API's rate limit holds back, and the queued tasks waiting for them */
+  readonly rateLimits: RateLimits
   /** configs whose budget `configFor` cut to what is left of the daily cost limit */
   private readonly capped = new WeakSet<Config>()
 
@@ -131,6 +134,7 @@ export class FactoryBase {
     this.profiles = new Profiles(deps)
     this.launcher = new Launcher(deps)
     this.securityDay = new SecurityDay(deps.items)
+    this.rateLimits = new RateLimits(deps.items)
   }
 
   /** tiller.yaml `factory.repos.<repo>.security`; all off without an entry */

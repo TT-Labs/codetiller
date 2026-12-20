@@ -489,6 +489,9 @@ function runFrom(body, now, localServed = false, openaiServed = false) {
     refused: 0,
     reasons: {},
     budget_hit: false,
+    rate_limited: 0,
+    rate_limited_last: false,
+    retry_after_s: undefined,
     tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
     by_model: {},
   }
@@ -504,9 +507,82 @@ const report = (run) => ({
   refused: run.refused,
   reasons: run.reasons,
   budget_hit: run.budget_hit,
+  rate_limited: run.rate_limited,
+  rate_limited_last: run.rate_limited_last,
+  ...(run.retry_after_s !== undefined ? { retry_after_s: run.retry_after_s } : {}),
   tokens: run.tokens,
   models: run.by_model,
 })
+
+/**
+ * Seconds a `retry-after` header asks to wait: a number of seconds or an HTTP date; undefined
+ * when there is none or it does not read.
+ */
+export function retryAfterSeconds(value, now = Date.now()) {
+  const raw = Array.isArray(value) ? value[0] : value
+  if (typeof raw !== 'string' || !raw.trim()) return undefined
+  if (/^\d+(\.\d+)?$/.test(raw.trim())) return Math.ceil(Number(raw.trim()))
+  const at = Date.parse(raw)
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000))
+}
+
+/**
+ * A 429 answer of the model API that is its rate limit, a wait that passes: it says how long
+ * (`retry-after`) or carries the API's rate-limit headers. A 429 that says the account is out of
+ * credit (`insufficient_quota`, OpenAI) is no wait: no retry would pass it.
+ */
+export function isRateLimit(headers, body) {
+  if (/insufficient_quota/.test(body ?? '')) {
+    try {
+      const error = JSON.parse(body)?.error
+      if (error?.type === 'insufficient_quota' || error?.code === 'insufficient_quota') return false
+    } catch {
+      // not JSON: the headers decide
+    }
+  }
+  return Object.keys(headers).some((name) => {
+    const lower = name.toLowerCase()
+    return (
+      lower === 'retry-after' ||
+      lower.startsWith('x-ratelimit-') ||
+      lower.startsWith('anthropic-ratelimit-')
+    )
+  })
+}
+
+/** the most of a 429's body that is read to tell its kind */
+const LIMIT_BODY_MAX = 64 * 1024
+
+/**
+ * The model API's own rate limit (a 429 from upstream, not one of the gateway's): counted per
+ * run, with the `retry-after` of the last one, and whether the run's last model call ended on
+ * one. The factory reads that as "the run was cut off by the rate limit", which is more reliable
+ * than the agent's final text. A 429's body is read (alongside its way to the agent) to tell a
+ * rate limit from an account out of credit; it is counted once it has been read.
+ */
+function noteRateLimit(run, answer, billed) {
+  const status = answer.statusCode ?? 502
+  if (status !== 429) {
+    if (billed) run.rate_limited_last = false
+    // a later answer that succeeds: the limit has passed, its wait with it
+    if (status < 300) run.retry_after_s = undefined
+    return
+  }
+  const chunks = []
+  let size = 0
+  answer.on('data', (c) => {
+    if (size >= LIMIT_BODY_MAX) return
+    chunks.push(c)
+    size += c.length
+  })
+  answer.on('end', () => {
+    const limited = isRateLimit(answer.headers, Buffer.concat(chunks).toString('utf8'))
+    if (billed) run.rate_limited_last = limited
+    if (!limited) return
+    run.rate_limited++
+    run.retry_after_s = retryAfterSeconds(answer.headers['retry-after'])
+  })
+}
 
 /** The base URL of a local model server: http(s), no credentials, no query; throws otherwise. */
 export function localUpstream(raw) {
@@ -834,6 +910,7 @@ export function createGateway({
       },
       (answer) => {
         forwarded++
+        noteRateLimit(run, answer, billed)
         res.writeHead(
           answer.statusCode ?? 502,
           isOpenai

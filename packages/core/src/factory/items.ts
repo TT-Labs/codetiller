@@ -4,7 +4,15 @@ import { verdictOfText } from '../store/migrate-verdicts.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import { Alerts } from './dependabot.js'
-import type { Actor, WorkEvent, WorkEventKind, WorkItem, WorkRun, WorkState } from './model.js'
+import {
+  type Actor,
+  RATE_LIMITED,
+  type WorkEvent,
+  type WorkEventKind,
+  type WorkItem,
+  type WorkRun,
+  type WorkState,
+} from './model.js'
 import {
   LIMITS_SOURCES,
   PreflightLimitsSchema,
@@ -277,14 +285,40 @@ export class WorkItems {
     return this.pendingMessageEvents(itemId).map((r) => r.text)
   }
 
-  /** The same messages with their event ids (run manifest: which messages a run carried). */
+  /**
+   * The same messages with their event ids (run manifest: which messages a run carried). A run
+   * cut off by the model API's rate limit did not take them: they stay pending for its retry.
+   */
   pendingMessageEvents(itemId: string): { id: number; text: string }[] {
     return this.db.all(
       `SELECT id, text FROM work_events WHERE item_id = ? AND kind = 'message' AND id > COALESCE(
-         (SELECT MAX(id) FROM work_events WHERE item_id = ? AND kind = 'run_started'), 0)
+         (SELECT MAX(r.id) FROM work_events r WHERE r.item_id = ? AND r.kind = 'run_started'
+            AND NOT EXISTS (SELECT 1 FROM work_events m WHERE m.item_id = r.item_id
+              AND m.run_id = r.run_id AND m.kind = 'state' AND m.text LIKE ?)), 0)
        ORDER BY id`,
       itemId,
       itemId,
+      `${RATE_LIMITED}%`,
+    )
+  }
+
+  /** Runs of the task the model API's rate limit cut off (`rate-limit.ts`). */
+  cutOffRuns(itemId: string): Set<string> {
+    const rows = this.db.all<{ run_id: string }>(
+      `SELECT run_id FROM work_events WHERE item_id = ? AND kind = 'state' AND run_id IS NOT NULL
+         AND text LIKE ?`,
+      itemId,
+      `${RATE_LIMITED}%`,
+    )
+    return new Set(rows.map((r) => r.run_id))
+  }
+
+  /** Every rate-limit mark of every task, oldest first: what the back-off of each model is read from. */
+  rateLimitMarks(): { item_id: string; at: string; text: string }[] {
+    return this.db.all(
+      `SELECT item_id, at, text FROM work_events WHERE kind = 'state' AND run_id IS NOT NULL
+         AND text LIKE ? ORDER BY id`,
+      `${RATE_LIMITED}%`,
     )
   }
 
