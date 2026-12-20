@@ -31,6 +31,8 @@ export interface PrStatus {
   draft?: boolean
   /** auto-merge is enabled on it (by anyone) */
   autoMerge?: boolean
+  /** the account that opened it: the factory's own, for a pull request the factory opened */
+  author?: string
 }
 
 /** One check of the repository's CI on a commit. */
@@ -76,6 +78,29 @@ export interface PrComment {
   /** inline comments: file and line they sit on */
   path?: string
   line?: number
+  /** the author is a bot account (a GitHub App, Dependabot), not a person */
+  bot?: boolean
+}
+
+/** A review of a pull request (approval, changes requested, a comment), with or without text. */
+export interface PrReview {
+  id: number
+  author: string
+  /** the author is a bot account, not a person */
+  bot: boolean
+  /** APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED, … */
+  state: string
+}
+
+/** Auto-merge turned on or off on a pull request, from its timeline on the forge. */
+export interface AutoMergeEvent {
+  kind: 'enabled' | 'disabled'
+  /** ISO time */
+  at: string
+  /** who did it; null = the forge does not say (a deleted account, GitHub itself) */
+  actor: string | null
+  /** the actor is a bot account */
+  bot: boolean
 }
 
 /** What a repository's settings say about enabling auto-merge on a pull request into `branch`. */
@@ -166,6 +191,10 @@ export interface Forge {
   status(repo: string, number: number): Promise<PrStatus>
   /** conversation and inline comments of a PR, oldest first within each kind */
   comments(repo: string, number: number): Promise<PrComment[]>
+  /** the reviews of a PR, oldest first; absent = this forge cannot say */
+  reviews?(repo: string, number: number): Promise<PrReview[]>
+  /** auto-merge turned on and off on a PR, oldest first; absent = this forge cannot say */
+  autoMergeEvents?(repo: string, number: number): Promise<AutoMergeEvent[]>
   comment(repo: string, number: number, body: string): Promise<void>
   /** close a pull request without merging it */
   close?(repo: string, number: number): Promise<void>
@@ -217,6 +246,19 @@ const ENABLE = `mutation($id: ID!, $head: GitObjectID!) {
 const DISABLE = `mutation($id: ID!) {
   disablePullRequestAutoMerge(input: { pullRequestId: $id }) { pullRequest { number } }
 }`
+const AUTO_MERGE_EVENTS = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(last: 100, itemTypes: [AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT]) {
+        nodes {
+          __typename
+          ... on AutoMergeEnabledEvent { createdAt actor { __typename login } }
+          ... on AutoMergeDisabledEvent { createdAt actor { __typename login } }
+        }
+      }
+    }
+  }
+}`
 const MERGE_SETTINGS = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) { autoMergeAllowed squashMergeAllowed }
 }`
@@ -239,9 +281,13 @@ export function logTail(log: string, lines = 120): string {
     .trim()
 }
 
+/** a GitHub account is a bot: a GitHub App or another account of type Bot */
+const isBot = (user: { login: string; type?: string } | null | undefined) =>
+  user?.type === 'Bot' || user?.login.endsWith('[bot]') === true
+
 interface GitHubComment {
   id: number
-  user: { login: string } | null
+  user: { login: string; type?: string } | null
   author_association: string
   body: string | null
   path?: string
@@ -296,6 +342,7 @@ export class GitHubForge implements Forge {
       base?: { ref: string }
       draft?: boolean
       auto_merge?: object | null
+      user?: { login: string } | null
     }>('GET', `/repos/${repo}/pulls/${number}`)
     return {
       state: pr.state,
@@ -305,6 +352,7 @@ export class GitHubForge implements Forge {
       ...(pr.base ? { base: pr.base.ref } : {}),
       ...(typeof pr.draft === 'boolean' ? { draft: pr.draft } : {}),
       ...(pr.auto_merge === undefined ? {} : { autoMerge: pr.auto_merge !== null }),
+      ...(pr.user?.login ? { author: pr.user.login } : {}),
     }
   }
 
@@ -660,6 +708,7 @@ export class GitHubForge implements Forge {
       association: c.author_association,
       body: c.body ?? '',
       ...(c.path ? { path: c.path, line: c.line ?? c.original_line ?? undefined } : {}),
+      ...(isBot(c.user) ? { bot: true } : {}),
     })
     const [conversation, inline] = await Promise.all([
       this.api.list<GitHubComment>(`/repos/${repo}/issues/${number}/comments`),
@@ -676,6 +725,53 @@ export class GitHubForge implements Forge {
     const may = new Map<string, boolean>()
     for (const user of ask) may.set(user, await this.mayPush(repo, user))
     return all.map((c) => (may.has(c.author) ? { ...c, mayPush: may.get(c.author) } : c))
+  }
+
+  async reviews(repo: string, number: number): Promise<PrReview[]> {
+    const all = await this.api.list<{
+      id: number
+      user: { login: string; type?: string } | null
+      state: string
+    }>(`/repos/${repo}/pulls/${number}/reviews`)
+    return all.map((r) => ({
+      id: r.id,
+      author: r.user?.login ?? '',
+      bot: isBot(r.user),
+      state: r.state,
+    }))
+  }
+
+  async autoMergeEvents(repo: string, number: number): Promise<AutoMergeEvent[]> {
+    const [owner, name] = repo.split('/')
+    type Node = {
+      __typename: string
+      createdAt?: string
+      actor?: { __typename: string; login: string } | null
+    }
+    const d = await this.api.graphql<{
+      repository: { pullRequest: { timelineItems: { nodes: (Node | null)[] } } | null } | null
+    }>(repo, AUTO_MERGE_EVENTS, { owner, name, number })
+    const pr = d.repository?.pullRequest
+    if (!pr) throw new Error(`pull request #${number} not found`)
+    const out: AutoMergeEvent[] = []
+    for (const n of pr.timelineItems.nodes) {
+      if (!n?.createdAt) continue
+      const kind =
+        n.__typename === 'AutoMergeEnabledEvent'
+          ? 'enabled'
+          : n.__typename === 'AutoMergeDisabledEvent'
+            ? 'disabled'
+            : undefined
+      if (!kind) continue
+      const actor = n.actor?.login ?? null
+      out.push({
+        kind,
+        at: n.createdAt,
+        actor,
+        bot: n.actor?.__typename === 'Bot' || isBot(n.actor),
+      })
+    }
+    return out
   }
 
   /** The person's permission on the repository allows a push (write, maintain, admin). */

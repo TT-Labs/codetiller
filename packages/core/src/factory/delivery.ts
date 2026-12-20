@@ -9,11 +9,14 @@ import {
   enabledAt,
   humanOffText,
   interruptedText,
+  unconfirmedOff,
+  unsureText,
 } from './auto-merge.js'
 import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { AlertRow } from './dependabot.js'
 import { withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
+import type { PrStatus } from './forge.js'
 import {
   lastSaidNotImported,
   notImportedNote,
@@ -259,9 +262,14 @@ export class Delivery {
   /**
    * Auto-merge the factory enabled was for the commit it was enabled at (`auto-merge.ts`): before
    * another commit is pushed it is turned off, else GitHub could merge a commit no decision is
-   * of. If it cannot be turned off, nothing is pushed.
+   * of. If it cannot be turned off, nothing is pushed. Also when a run is queued or starts on the
+   * task (`why`): the run may push a commit, and the head is the agent's again until then.
    */
-  private async autoMergeOff(item: WorkItem, runId: string | undefined) {
+  async autoMergeOff(
+    item: WorkItem,
+    runId: string | undefined,
+    why = 'a new commit is pushed; the new head is decided anew',
+  ) {
     const { forge } = this.deps
     const pr = this.items.pulls.pr(item.id)
     const mine = pr && enabledAt(this.items.events(item.id), pr.number)
@@ -273,22 +281,48 @@ export class Delivery {
       mine.confirmed = true
     }
     // already off on GitHub: someone turned it off (recorded, never on again for this PR), or the
-    // factory stopped while asking and GitHub never turned it on
+    // factory stopped while asking (and whether someone turned it off is read from GitHub)
     if (status.autoMerge === false) {
-      const text = mine.confirmed
-        ? humanOffText(pr.number, mine.head)
-        : interruptedText(pr.number, mine.head)
-      this.items.event(item.id, 'factory', 'pr', text, runId)
+      if (mine.confirmed)
+        this.items.event(item.id, 'factory', 'pr', humanOffText(pr.number, mine.head), runId)
+      else await this.unconfirmedOff(item, pr.number, mine, status, runId)
       return
     }
     await forge.disableAutoMerge(item.repo, pr.number)
-    this.items.event(
-      item.id,
-      'factory',
-      'pr',
-      disabledText(pr.number, mine.head, 'a new commit is pushed; the new head is decided anew'),
-      runId,
-    )
+    this.items.event(item.id, 'factory', 'pr', disabledText(pr.number, mine.head, why), runId)
+  }
+
+  /**
+   * The factory asked for auto-merge at `mine.head`, no answer was recorded, and GitHub shows it
+   * off. GitHub's auto-merge events since the `enabling` entry tell what happened
+   * (`unconfirmedOff`): a person turned it off (recorded as a switch-off on GitHub: never on again
+   * for this pull request), GitHub never turned it on (`auto-merge not confirmed`: decided again),
+   * or it cannot be told (the head is left to a human rather than undo someone's switch-off).
+   */
+  async unconfirmedOff(
+    item: WorkItem,
+    number: number,
+    mine: { head: string; since?: string | undefined },
+    status: PrStatus,
+    runId?: string,
+  ): Promise<'human' | 'retry' | 'unsure'> {
+    const { forge } = this.deps
+    const events = forge?.autoMergeEvents
+      ? await forge.autoMergeEvents(item.repo, number).catch((e: Error) => {
+          this.base.log(`${item.id}: auto-merge events of PR #${number} not read: ${e.message}`)
+          return undefined
+        })
+      : undefined
+    const v = unconfirmedOff(events, mine.since, status.author)
+    const text =
+      v.verdict === 'human'
+        ? humanOffText(number, mine.head, v.actor)
+        : v.verdict === 'unsure'
+          ? unsureText(number, mine.head, v.why, status.draft !== false)
+          : interruptedText(number, mine.head)
+    this.items.event(item.id, 'factory', 'pr', text, runId)
+    if (v.verdict !== 'retry') this.base.log(`${item.id}: ${text}`)
+    return v.verdict
   }
 
   /**

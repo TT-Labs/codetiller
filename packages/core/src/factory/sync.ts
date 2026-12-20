@@ -11,7 +11,8 @@ import {
   enabledText,
   enablingText,
   humanOffText,
-  interruptedText,
+  humanOnPr,
+  humanText,
   leftComment,
   leftText,
   MAX_UNREACHED,
@@ -73,6 +74,9 @@ const isFile = (cache: string, base: string, path: string) =>
     (t) => t.trim() === 'blob',
     () => false,
   )
+
+/** why the factory's auto-merge is turned off when a run is queued: the run may push another head */
+const RUN_QUEUED = 'a run of the task is queued; the head it pushes is decided anew'
 
 /** What intake may cancel on its own: a task nobody has run yet. */
 const NOT_STARTED: readonly WorkState[] = ['IMPORTED', 'QUEUED']
@@ -508,7 +512,12 @@ export class Sync {
         const { failed, ci } = await this.syncCi(item, pr.number, status.head)
         // security.merge: auto: a decision to merge becomes GitHub's auto-merge, never a merge;
         // without a reading only what needs none (a moved head, a switch-off on GitHub)
-        await this.autoMerge(item, pr.number, status, ci)
+        let read: Promise<PrComment[]> | undefined
+        const comments = () => {
+          read ??= forge.comments(item.repo, pr.number)
+          return read
+        }
+        await this.autoMerge(item, pr.number, status, ci, comments)
         if (failed && (this.deps.ci?.fix ?? 'ask') === 'auto') {
           const sent = await this.fixCi(item.id, 'factory').catch((e: Error) => {
             this.base.log(`${item.id}: CI failure not sent to the agent: ${e.message}`)
@@ -519,7 +528,7 @@ export class Sync {
             continue
           }
         }
-        for (const comment of await forge.comments(item.repo, pr.number)) {
+        for (const comment of await comments()) {
           const message = feedbackMessage(comment)
           if (!message || this.items.pulls.feedbackSeen(item.id, comment.source, comment.id))
             continue
@@ -669,22 +678,25 @@ export class Sync {
   /**
    * Act on the merge decision (`auto-merge.ts`). Every pass, with or without a CI reading and
    * whatever `security.merge` says now: auto-merge the factory turned on is turned off once the
-   * head moved (a push by someone else) or the setting is no longer `auto`, and auto-merge someone
+   * head moved, a run is queued, or the setting is no longer `auto`, and auto-merge someone
    * turned off on GitHub is recorded, after which the factory never turns it on again on that pull
-   * request. With `security.merge: auto` and this pass's CI reading
+   * request. A human on the pull request (a comment or review by a person, a head the factory did
+   * not push) takes the task over: the factory's auto-merge is turned off, once, and never turned
+   * on again for the task. With `security.merge: auto` and this pass's CI reading
    * (`live`), the decision is computed again: auto-merge the factory turned on is turned off when
    * it no longer says `merge`; on a PR_OPEN task where it says `merge`, once the repository allows
    * auto-merge and squash merges and the PR's base branch requires status checks that all passed
    * on the head, the draft is marked ready and GitHub's auto-merge is turned on for that head, or,
    * when GitHub could merge it at once, left to a human with one comment. The factory never
    * merges. Auto-merge a human turned on is left alone. Errors are log lines, never a stop of
-   * the sync.
+   * the sync. `comments` reads the PR's comments (once per pass).
    */
   private async autoMerge(
     item: WorkItem,
     number: number,
     status: PrStatus,
     live: CiStatus | undefined,
+    comments: () => Promise<PrComment[]>,
   ) {
     const { forge } = this.deps
     const head = status.head
@@ -692,7 +704,7 @@ export class Sync {
     // what the factory turned on is kept up whatever the setting says now; only turning it on needs `auto`
     const auto = this.base.security(item.repo).merge === 'auto'
     try {
-      const mine = enabledAt(this.items.events(item.id), number)
+      let mine = enabledAt(this.items.events(item.id), number)
       if (mine) {
         if (!mine.confirmed && status.autoMerge === true) {
           // the factory stopped while asking, and GitHub turned it on: on, from here
@@ -707,21 +719,52 @@ export class Sync {
         }
         if (status.autoMerge === false) {
           // never confirmed (the factory stopped, or GitHub did not answer the request), and
-          // GitHub did not turn it on: closed, and decided again below, up to the cap
-          this.items.event(item.id, 'factory', 'pr', interruptedText(number, mine.head))
-          if (unreachedAt(this.items.events(item.id), number, mine.head) >= MAX_UNREACHED) {
+          // GitHub shows it off: someone turned it off, GitHub never turned it on (decided again
+          // below, up to the cap), or it cannot be told (the head left to a human)
+          const was = mine.head
+          const verdict = await this.delivery.unconfirmedOff(item, number, mine, status)
+          if (verdict === 'human') return
+          if (
+            verdict === 'retry' &&
+            unreachedAt(this.items.events(item.id), number, was) >= MAX_UNREACHED
+          ) {
             const text = unreachableText(
               number,
-              mine.head,
+              was,
               'no answer to the request for auto-merge',
               status.draft !== false,
             )
             this.items.event(item.id, 'factory', 'pr', text)
             this.base.log(`${item.id}: ${text}`)
           }
-        } else return this.keepOrDisable(item, number, head, mine.head, live, auto)
+          mine = undefined
+        }
       }
-      if (!auto || !live || status.autoMerge) return
+      // a human on the pull request: the task is theirs from here (asked only where it matters)
+      let unread = false
+      if (
+        (mine || this.decidesMerge(item)) &&
+        settled(this.items.events(item.id), number, head) !== 'pull request'
+      ) {
+        let why: string | undefined
+        try {
+          why = await this.humanOn(item, number, status, head, comments)
+        } catch (e) {
+          // not known: nothing is turned on, and the factory's own auto-merge is kept up below
+          unread = true
+          this.base.log(`${item.id}: who is on PR #${number} not read: ${(e as Error).message}`)
+        }
+        if (why) {
+          const off = mine !== undefined && status.autoMerge !== false
+          if (off) await forge.disableAutoMerge(item.repo, number)
+          const text = humanText(number, head, why, off)
+          this.items.event(item.id, 'factory', 'pr', text)
+          this.base.log(`${item.id}: ${text}`)
+          return
+        }
+      }
+      if (mine) return this.keepOrDisable(item, number, head, mine.head, live, auto)
+      if (unread || !auto || !live || status.autoMerge) return
       if (this.items.get(item.id)?.state !== 'PR_OPEN') return
       // turned off on GitHub once (never again on this PR), or this head already left to a human
       if (settled(this.items.events(item.id), number, head)) return
@@ -732,9 +775,53 @@ export class Sync {
   }
 
   /**
-   * Auto-merge the factory turned on for `mine`: turned off once the head moved, once
-   * `security.merge` is no longer `auto`, or when the decision on the head, with this pass's CI
-   * reading, no longer says `merge`
+   * Who is on the pull request besides the factory, in words (`humanOnPr`); undefined = nobody.
+   * The factory pushes from the task's repository only: a head that is not a commit of its branch
+   * there was pushed by someone else. Throws when GitHub could not be read.
+   */
+  private async humanOn(
+    item: WorkItem,
+    number: number,
+    status: PrStatus,
+    head: string,
+    comments: () => Promise<PrComment[]>,
+  ): Promise<string | undefined> {
+    const { forge } = this.deps
+    const pushed = await this.factoryPushed(item, head)
+    if (pushed === false)
+      return humanOnPr({ head, pushed, self: status.author, comments: [], reviews: [] })
+    return humanOnPr({
+      head,
+      pushed,
+      self: status.author,
+      comments: await comments(),
+      reviews: (await forge?.reviews?.(item.repo, number)) ?? [],
+    })
+  }
+
+  /**
+   * `head` is a commit the factory pushed: one of its task branch in the task's repository (the
+   * branch may be ahead, with commits not pushed yet). false = not there, or not on the branch;
+   * undefined = cannot be told (no repository).
+   */
+  private async factoryPushed(item: WorkItem, head: string): Promise<boolean | undefined> {
+    const repo = this.base.paths.repo(item.id)
+    if (!(await repo.exists())) return undefined
+    const known = await repo.git(['cat-file', '-e', `${head}^{commit}`]).then(
+      () => true,
+      () => false,
+    )
+    if (!known) return false
+    return repo.git(['merge-base', '--is-ancestor', head, 'HEAD']).then(
+      () => true,
+      (e: { code?: unknown }) => (e.code === 1 ? false : undefined),
+    )
+  }
+
+  /**
+   * Auto-merge the factory turned on for `mine`: turned off once the head moved, once a run of the
+   * task is queued, once `security.merge` is no longer `auto`, or when the decision on the head,
+   * with this pass's CI reading, no longer says `merge`
    */
   private async keepOrDisable(
     item: WorkItem,
@@ -746,9 +833,11 @@ export class Sync {
   ) {
     const { forge } = this.deps
     if (!forge?.disableAutoMerge) return
+    const state = this.items.get(item.id)?.state
     let why: string | undefined
     if (!head.startsWith(mine))
       why = `the pull request moved to ${head.slice(0, 7)}; the new head is decided anew`
+    else if (state === 'QUEUED' || state === 'PREFLIGHT') why = RUN_QUEUED
     else if (!auto)
       why = `tiller.yaml factory.repos.${item.repo}.security.merge is no longer auto; a human merges`
     else if (live) {

@@ -442,6 +442,7 @@ it('reads whether a PR is a draft, has auto-merge on, and which branch it merges
       base: { ref: 'main' },
       draft: true,
       auto_merge: null,
+      user: { login: 'tiller-bot' },
     },
   })
   expect(await forge.status('o/r', 7)).toEqual({
@@ -452,7 +453,79 @@ it('reads whether a PR is a draft, has auto-merge on, and which branch it merges
     base: 'main',
     draft: true,
     autoMerge: false,
+    author: 'tiller-bot',
   })
+})
+
+it('reads who reviewed a PR and who commented, and whether each is a bot', async () => {
+  const { forge } = fakeGitHub({
+    '/repos/o/r/pulls/7/reviews': [
+      { id: 1, user: { login: 'alice', type: 'User' }, state: 'APPROVED' },
+      { id: 2, user: { login: 'helper', type: 'Bot' }, state: 'COMMENTED' },
+      { id: 3, user: null, state: 'COMMENTED' },
+    ],
+    '/repos/o/r/issues/7/comments': [
+      {
+        id: 4,
+        user: { login: 'dependabot[bot]', type: 'Bot' },
+        author_association: 'NONE',
+        body: 'x',
+      },
+      { id: 5, user: { login: 'bob', type: 'User' }, author_association: 'NONE', body: 'y' },
+    ],
+    '/repos/o/r/pulls/7/comments': [],
+  })
+  expect(await forge.reviews('o/r', 7)).toEqual([
+    { id: 1, author: 'alice', bot: false, state: 'APPROVED' },
+    { id: 2, author: 'helper', bot: true, state: 'COMMENTED' },
+    { id: 3, author: '', bot: false, state: 'COMMENTED' },
+  ])
+  const comments = await forge.comments('o/r', 7)
+  expect(comments.map((c) => [c.author, c.bot])).toEqual([
+    ['dependabot[bot]', true],
+    ['bob', undefined],
+  ])
+})
+
+it("reads the auto-merge events of a PR's timeline: who turned it on and off, and when", async () => {
+  const { forge, bodies } = fakeGitHub({}, () => ({
+    data: {
+      repository: {
+        pullRequest: {
+          timelineItems: {
+            nodes: [
+              {
+                __typename: 'AutoMergeEnabledEvent',
+                createdAt: '2026-12-01T10:00:00Z',
+                actor: { __typename: 'Bot', login: 'tiller' },
+              },
+              {
+                __typename: 'AutoMergeDisabledEvent',
+                createdAt: '2026-12-01T10:05:00Z',
+                actor: { __typename: 'User', login: 'alice' },
+              },
+              {
+                __typename: 'AutoMergeDisabledEvent',
+                createdAt: '2026-12-01T10:06:00Z',
+                actor: null,
+              },
+              null,
+            ],
+          },
+        },
+      },
+    },
+  }))
+  expect(await forge.autoMergeEvents('o/r', 7)).toEqual([
+    { kind: 'enabled', at: '2026-12-01T10:00:00Z', actor: 'tiller', bot: true },
+    { kind: 'disabled', at: '2026-12-01T10:05:00Z', actor: 'alice', bot: false },
+    { kind: 'disabled', at: '2026-12-01T10:06:00Z', actor: null, bot: false },
+  ])
+  expect(bodies[0]?.query).toContain('AUTO_MERGE_DISABLED_EVENT')
+  expect(bodies[0]?.variables).toEqual({ owner: 'o', name: 'r', number: 7 })
+  // no such pull request: an error, not "no events"
+  const gone = fakeGitHub({}, () => ({ data: { repository: { pullRequest: null } } }))
+  await expect(gone.forge.autoMergeEvents('o/r', 7)).rejects.toThrow('not found')
 })
 
 it('auto-merge gate: allow_auto_merge, squash merges, and required checks from branch protection and rulesets together', async () => {
