@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest'
-import { type CiCheck, GitHubForge, logTail } from './forge.js'
+import {
+  AutoMergeRefused,
+  AutoMergeUnreached,
+  type CiCheck,
+  GitHubForge,
+  logTail,
+} from './forge.js'
 import { GitHubApi } from './github.js'
 
 it('opens a draft PR against the default branch; token only in headers', async () => {
@@ -146,12 +152,18 @@ it('reads CI from check runs and commit statuses: a failure decides, running che
   // nothing reported: not "pending", there is simply no CI (yet)
   runs([])
   statuses([])
-  expect(await forge.ci('o/r', 'abc')).toEqual({ state: 'none', failing: [], total: 0 })
+  expect(await forge.ci('o/r', 'abc')).toEqual({ state: 'none', failing: [], total: 0, passed: [] })
   runs([run('api', 'completed', 'success'), run('web', 'in_progress', null, 2)])
   expect((await forge.ci('o/r', 'abc')).state).toBe('pending')
   runs([run('api', 'completed', 'success'), run('web', 'completed', 'success', 2)])
   statuses([{ context: 'ci/legacy', state: 'success', target_url: null }])
-  expect(await forge.ci('o/r', 'abc')).toEqual({ state: 'passed', failing: [], total: 3 })
+  // what passed is named: a protected branch's required checks are matched against it
+  expect(await forge.ci('o/r', 'abc')).toEqual({
+    state: 'passed',
+    failing: [],
+    total: 3,
+    passed: ['api', 'web', 'ci/legacy'],
+  })
   // a failed check decides although another still runs; skipped and neutral are not failures
   runs([
     run('api', 'in_progress', null),
@@ -167,6 +179,8 @@ it('reads CI from check runs and commit statuses: a failure decides, running che
       { name: 'web', url: 'https://github.com/o/r/runs/2', job: 2 },
       { name: 'ci/legacy', url: 'https://ci.example/1' },
     ],
+    // skipped counts as passed for a required check; a running one has not passed
+    passed: ['docs'],
   })
   // the log of an Actions job: the lines up to the error, without timestamps, colours and what follows
   expect(await forge.ciLog('o/r', ci.failing[0] as CiCheck)).toBe(
@@ -232,6 +246,8 @@ it('reads every page of check runs and statuses; a reading in part says so', asy
     state: 'failed',
     failing: [{ name: 'job-120', url: null }],
     total: 150,
+    // every page counts: each job but the failed one passed
+    passed: runs.filter((r) => r.conclusion === 'success').map((r) => r.name),
   })
   expect(asked.filter((a) => a.includes('/check-runs'))).toEqual([
     '/repos/o/r/commits/abc/check-runs?per_page=100&page=1',
@@ -387,4 +403,386 @@ it('says whether the base branch is on the forge, only when asked', async () => 
   expect(await forge.access('o/r', { base: 'next' })).toEqual({ push: true, ci: true, base: true })
   expect((await forge.access('o/r', { base: 'release/1.x' })).base).toBe(true)
   expect((await forge.access('o/r', { base: 'nope' })).base).toBe('missing')
+})
+
+/** a fake GitHub: REST answers by path, GraphQL answers by the mutation or query it names */
+function fakeGitHub(
+  rest: Record<string, unknown | (() => Response)>,
+  graphql: (query: string, variables: Record<string, unknown>) => unknown = () => ({ data: {} }),
+) {
+  const calls: string[] = []
+  const bodies: { query: string; variables: Record<string, unknown> }[] = []
+  const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = new URL(String(url))
+    const path = decodeURIComponent(u.pathname)
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+    if (path === '/graphql') {
+      const body = JSON.parse(init?.body as string)
+      bodies.push(body)
+      const op = /(\w+)\s*(\(|\{)/.exec(body.query.replace(/^(mutation|query)[^{]*\{/, ''))?.[1]
+      calls.push(`graphql ${op}`)
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer tok')
+      return json(graphql(body.query, body.variables))
+    }
+    calls.push(`${init?.method ?? 'GET'} ${path}`)
+    const answer = rest[path]
+    if (typeof answer === 'function') return (answer as () => Response)()
+    return answer === undefined ? json({ message: 'Not Found' }, 404) : json(answer)
+  }) as typeof fetch
+  return { forge: new GitHubForge('tok', fetcher), calls, bodies }
+}
+
+it('reads whether a PR is a draft, has auto-merge on, and which branch it merges into', async () => {
+  const { forge } = fakeGitHub({
+    '/repos/o/r/pulls/7': {
+      state: 'open',
+      merged: false,
+      mergeable: true,
+      head: { sha: 'abc' },
+      base: { ref: 'main' },
+      draft: true,
+      auto_merge: null,
+    },
+  })
+  expect(await forge.status('o/r', 7)).toEqual({
+    state: 'open',
+    merged: false,
+    conflict: false,
+    head: 'abc',
+    base: 'main',
+    draft: true,
+    autoMerge: false,
+  })
+})
+
+it('auto-merge gate: allow_auto_merge, squash merges, and required checks from branch protection and rulesets together', async () => {
+  const { forge, calls } = fakeGitHub({
+    '/repos/o/r': { default_branch: 'main', allow_auto_merge: true, allow_squash_merge: true },
+    '/repos/o/r/branches/main': {
+      protection: {
+        required_status_checks: {
+          enforcement_level: 'everyone',
+          contexts: ['ci', 'legacy'],
+          checks: [{ context: 'ci', app_id: 15368 }],
+        },
+      },
+    },
+    '/repos/o/r/rules/branches/main': [
+      { type: 'pull_request', parameters: {} },
+      {
+        type: 'required_status_checks',
+        parameters: { required_status_checks: [{ context: 'build' }] },
+      },
+    ],
+  })
+  expect(await forge.autoMergeGate('o/r', undefined)).toEqual({
+    branch: 'main',
+    allowed: true,
+    squash: true,
+    required: ['ci', 'legacy', 'build'],
+  })
+  expect(calls).toEqual([
+    'GET /repos/o/r',
+    'GET /repos/o/r/branches/main',
+    'GET /repos/o/r/rules/branches/main',
+  ])
+})
+
+it('auto-merge gate: off, no squash, none required, or neither readable is said', async () => {
+  const unreadable = () => new Response('{"message":"Resource not accessible"}', { status: 403 })
+  const off = fakeGitHub({
+    '/repos/o/r': { default_branch: 'main', allow_auto_merge: false, allow_squash_merge: false },
+    '/repos/o/r/branches/next': {
+      protection: { required_status_checks: { enforcement_level: 'off', contexts: ['ci'] } },
+    },
+    '/repos/o/r/rules/branches/next': unreadable,
+  })
+  expect(await off.forge.autoMergeGate('o/r', 'next')).toEqual({
+    branch: 'next',
+    allowed: 'the repository does not allow auto-merge (allow_auto_merge is off)',
+    squash: 'the repository does not allow squash merges (allow_squash_merge is off)',
+    required:
+      'neither the branch protection nor the rulesets of next require a status check (rulesets: 403: not read)',
+  })
+  const neither = fakeGitHub({
+    '/repos/o/r': { default_branch: 'main', allow_auto_merge: true, allow_squash_merge: true },
+    '/repos/o/r/branches/main': unreadable,
+    '/repos/o/r/rules/branches/main': unreadable,
+  })
+  expect((await neither.forge.autoMergeGate('o/r', undefined)).required).toBe(
+    'neither the branch protection nor the rulesets of main could be read (branch protection: 403; rulesets: 403)',
+  )
+  // the settings left out of the REST answer: GraphQL is asked
+  const asked = fakeGitHub(
+    {
+      '/repos/o/r': { default_branch: 'main' },
+      '/repos/o/r/branches/main': { protection: {} },
+      '/repos/o/r/rules/branches/main': [],
+    },
+    () => ({ data: { repository: { autoMergeAllowed: true, squashMergeAllowed: false } } }),
+  )
+  expect(await asked.forge.autoMergeGate('o/r', undefined)).toEqual({
+    branch: 'main',
+    allowed: true,
+    squash: 'the repository does not allow squash merges (allow_squash_merge is off)',
+    required: 'neither the branch protection nor the rulesets of main require a status check',
+  })
+  expect(asked.calls).toContain('graphql repository')
+  const unknown = fakeGitHub({ '/repos/o/r': { default_branch: 'main' } }, () => ({
+    errors: [{ message: 'no' }],
+  }))
+  const g = await unknown.forge.autoMergeGate('o/r', undefined)
+  expect(g.allowed).toBe(
+    'whether the repository allows auto-merge (allow_auto_merge) could not be read',
+  )
+  expect(g.squash).toBe(
+    'whether the repository allows squash merges (allow_squash_merge) could not be read',
+  )
+})
+
+const HEAD = 'a'.repeat(40)
+
+/**
+ * GraphQL answers for a pull request: its merge state as read first, what the ready mutation
+ * answers (`ready`), and what a read after that says (`reread`, else `ready`)
+ */
+const prGraphql =
+  (pr: {
+    isDraft: boolean
+    state: string
+    ready?: string
+    reread?: string
+    enable?: () => unknown
+  }) =>
+  (query: string) => {
+    if (query.includes('markPullRequestReadyForReview')) {
+      pr.isDraft = false
+      pr.state = pr.ready ?? pr.state
+      const answer = { isDraft: false, mergeStateStatus: pr.state }
+      pr.state = pr.reread ?? pr.state
+      return { data: { markPullRequestReadyForReview: { pullRequest: answer } } }
+    }
+    if (query.includes('enablePullRequestAutoMerge'))
+      return pr.enable?.() ?? { data: { enablePullRequestAutoMerge: { pullRequest: {} } } }
+    if (query.includes('disablePullRequestAutoMerge'))
+      return { data: { disablePullRequestAutoMerge: { pullRequest: { number: 7 } } } }
+    const { isDraft, state } = pr
+    return {
+      data: {
+        repository: {
+          pullRequest: { id: 'PR_1', isDraft, headRefOid: HEAD, mergeStateStatus: state },
+        },
+      },
+    }
+  }
+
+it('enables auto-merge on a draft GitHub has to wait for: read first, marked ready, squash, for the head only; never the merge endpoint', async () => {
+  const pr = { isDraft: true, state: 'DRAFT', ready: 'BLOCKED' }
+  const { forge, calls, bodies } = fakeGitHub({}, prGraphql(pr))
+  expect(await forge.enableAutoMerge('o/r', 7, HEAD)).toEqual({
+    readied: true,
+    enabled: true,
+    state: 'BLOCKED',
+  })
+  expect(calls).toEqual([
+    'graphql repository',
+    'graphql markPullRequestReadyForReview',
+    'graphql enablePullRequestAutoMerge',
+  ])
+  expect(bodies[0]?.variables).toEqual({ owner: 'o', name: 'r', number: 7 })
+  expect(bodies[2]?.query).toContain('mergeMethod: SQUASH')
+  expect(bodies[2]?.variables).toEqual({ id: 'PR_1', head: HEAD })
+  expect(calls.some((c) => /\/merge\b|mergePullRequest/.test(c))).toBe(false)
+  // the PR moved: nothing changes
+  const moved = fakeGitHub({}, prGraphql({ isDraft: true, state: 'DRAFT' }))
+  const refused = await moved.forge.enableAutoMerge('o/r', 7, 'b'.repeat(40)).catch((e) => e)
+  expect(refused).toBeInstanceOf(AutoMergeRefused)
+  expect(refused).toMatchObject({
+    message: 'the pull request is at aaaaaaaa, not bbbbbbbb',
+    readied: false,
+  })
+  expect(moved.calls).toEqual(['graphql repository'])
+})
+
+it('a pull request GitHub could merge at once gets no auto-merge: only marked ready', async () => {
+  // ready already, and clean: nothing is changed at all
+  const clean = fakeGitHub({}, prGraphql({ isDraft: false, state: 'CLEAN' }))
+  expect(await clean.forge.enableAutoMerge('o/r', 7, HEAD)).toEqual({
+    readied: false,
+    enabled: false,
+    state: 'CLEAN',
+  })
+  expect(clean.calls).toEqual(['graphql repository'])
+  // a draft is DRAFT: its state is known once it is ready, read again while GitHub works it out
+  const draft = fakeGitHub(
+    {},
+    prGraphql({ isDraft: true, state: 'DRAFT', ready: 'UNKNOWN', reread: 'UNSTABLE' }),
+  )
+  expect(await draft.forge.enableAutoMerge('o/r', 7, HEAD)).toEqual({
+    readied: true,
+    enabled: false,
+    state: 'UNSTABLE',
+  })
+  expect(draft.calls).toEqual([
+    'graphql repository',
+    'graphql markPullRequestReadyForReview',
+    'graphql repository',
+  ])
+  // still unknown, and GitHub then refuses as it is clean: the same answer, not an error
+  const late = fakeGitHub(
+    {},
+    prGraphql({
+      isDraft: true,
+      state: 'DRAFT',
+      ready: 'UNKNOWN',
+      enable: () => ({ data: null, errors: [{ message: 'Pull request is in clean status' }] }),
+    }),
+  )
+  expect(await late.forge.enableAutoMerge('o/r', 7, HEAD)).toEqual({
+    readied: true,
+    enabled: false,
+    state: 'CLEAN',
+  })
+})
+
+it('a GraphQL refusal is an AutoMergeRefused that says whether the PR was marked ready; auto-merge is turned off by the PR id', async () => {
+  const refuse = () => ({
+    data: null,
+    errors: [{ type: 'UNPROCESSABLE', message: 'Auto merge is not allowed for this repository' }],
+  })
+  const ready = fakeGitHub({}, prGraphql({ isDraft: false, state: 'BLOCKED', enable: refuse }))
+  await expect(ready.forge.enableAutoMerge('o/r', 7, HEAD)).rejects.toMatchObject({
+    message: 'GitHub GraphQL: Auto merge is not allowed for this repository',
+    readied: false,
+  })
+  const draft = fakeGitHub(
+    {},
+    prGraphql({ isDraft: true, state: 'DRAFT', ready: 'BLOCKED', enable: refuse }),
+  )
+  await expect(draft.forge.enableAutoMerge('o/r', 7, HEAD)).rejects.toMatchObject({
+    readied: true,
+  })
+  const off = fakeGitHub({ '/repos/o/r/pulls/7': { node_id: 'PR_1' } })
+  await off.forge.disableAutoMerge('o/r', 7)
+  expect(off.calls).toEqual(['GET /repos/o/r/pulls/7', 'graphql disablePullRequestAutoMerge'])
+  expect(off.bodies[0]?.variables).toEqual({ id: 'PR_1' })
+})
+
+it('says for tiller doctor what auto-merge needs, only when asked', async () => {
+  const { forge } = fakeGitHub({
+    '/repos/o/r': {
+      default_branch: 'main',
+      allow_auto_merge: false,
+      allow_squash_merge: true,
+      permissions: { push: true },
+    },
+    '/repos/o/r/commits/main': { sha: 'abc' },
+    '/repos/o/r/commits/abc/check-runs': { check_runs: [] },
+    '/repos/o/r/commits/abc/status': { statuses: [] },
+    '/repos/o/r/branches/main': { protection: { required_status_checks: { contexts: ['ci'] } } },
+    '/repos/o/r/rules/branches/main': [],
+  })
+  expect((await forge.access('o/r')).autoMerge).toBeUndefined()
+  expect((await forge.access('o/r', { autoMerge: true })).autoMerge).toEqual({
+    branch: 'main',
+    allowed: 'the repository does not allow auto-merge (allow_auto_merge is off)',
+    squash: true,
+    required: ['ci'],
+    may: true,
+  })
+})
+
+it("tiller doctor: whether an app may enable auto-merge comes from the app's own permissions", async () => {
+  const rest: Record<string, unknown> = {
+    '/repos/o/r': {
+      default_branch: 'main',
+      allow_auto_merge: true,
+      allow_squash_merge: true,
+      // the role GitHub reports for the installation says nothing of what the app was granted
+      permissions: { push: true },
+    },
+    '/repos/o/r/commits/main': { sha: 'abc' },
+    '/repos/o/r/commits/abc/check-runs': { check_runs: [] },
+    '/repos/o/r/commits/abc/status': { statuses: [] },
+    '/repos/o/r/branches/main': { protection: { required_status_checks: { contexts: ['ci'] } } },
+    '/repos/o/r/rules/branches/main': [],
+  }
+  const app = (perms: Record<string, string>) => {
+    const fetcher = (async (url: string | URL | Request) => {
+      const path = decodeURIComponent(new URL(String(url)).pathname)
+      return new Response(JSON.stringify(rest[path] ?? { message: 'Not Found' }), {
+        status: rest[path] ? 200 : 404,
+      })
+    }) as typeof fetch
+    return new GitHubForge(
+      { kind: 'app', token: async () => 'tok', permissions: async () => perms } as never,
+      fetcher,
+    )
+  }
+  const lacking = app({ contents: 'write', pull_requests: 'read', metadata: 'read' })
+  expect((await lacking.access('o/r', { autoMerge: true })).autoMerge?.may).toBe(
+    'the app lacks Pull requests: write',
+  )
+  const granted = app({ contents: 'write', pull_requests: 'write' })
+  expect((await granted.access('o/r', { autoMerge: true })).autoMerge?.may).toBe(true)
+})
+
+it("tells GitHub's refusal from not reaching it: before asking it is AutoMergeUnreached, while asking the error as it came", async () => {
+  const status = (code: number) => () => new Response('{"message":"x"}', { status: code })
+  const failing = (fail: string, answer: () => Response) => {
+    const pr = { isDraft: true, state: 'DRAFT', ready: 'BLOCKED' }
+    const ok = prGraphql(pr)
+    const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const query: string = JSON.parse(init?.body as string).query
+      if (query.includes(fail)) return answer()
+      return new Response(JSON.stringify(ok(query)), { status: 200 })
+    }) as typeof fetch
+    return new GitHubForge('tok', fetcher).enableAutoMerge('o/r', 7, HEAD).catch((e) => e)
+  }
+  // the read, or marking it ready: a 5xx, a rate limit or the network is not reaching GitHub
+  for (const step of ['pullRequest(number', 'markPullRequestReadyForReview'])
+    for (const answer of [status(502), status(429), status(408)])
+      expect(await failing(step, answer)).toBeInstanceOf(AutoMergeUnreached)
+  const network = await failing('pullRequest(number', () => {
+    throw new TypeError('fetch failed')
+  })
+  expect(network).toBeInstanceOf(AutoMergeUnreached)
+  expect(network.message).toBe('GitHub POST /graphql: fetch failed')
+  // a 4xx or a GraphQL error of a refusal type is GitHub's answer
+  expect(await failing('markPullRequestReadyForReview', status(403))).toBeInstanceOf(
+    AutoMergeRefused,
+  )
+  const graphql =
+    (...errors: object[]) =>
+    () =>
+      new Response(JSON.stringify({ data: null, errors }), { status: 200 })
+  const graphqlError = graphql({ type: 'FORBIDDEN', message: 'no' })
+  // GitHub not coping, though it answered 200: a rate limit, an internal error, an error without
+  // a type, or one of those beside a refusal
+  for (const coping of [
+    graphql({ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }),
+    graphql({ message: 'Something went wrong while executing your query.' }),
+    graphql({ type: 'INTERNAL', message: 'x' }),
+    graphql({ type: 'FORBIDDEN', message: 'no' }, { message: 'Something went wrong' }),
+  ]) {
+    expect(await failing('pullRequest(number', coping)).toBeInstanceOf(AutoMergeUnreached)
+    expect(await failing('markPullRequestReadyForReview', coping)).toBeInstanceOf(
+      AutoMergeUnreached,
+    )
+    // while asking for auto-merge: GitHub may have done it, so neither
+    const asking = await failing('enablePullRequestAutoMerge', coping)
+    expect(asking).not.toBeInstanceOf(AutoMergeRefused)
+    expect(asking).not.toBeInstanceOf(AutoMergeUnreached)
+  }
+  expect(await failing('pullRequest(number', graphqlError)).toBeInstanceOf(AutoMergeRefused)
+  // asking for auto-merge itself: a refusal is one, after the PR was marked ready
+  expect(await failing('enablePullRequestAutoMerge', graphqlError)).toMatchObject({
+    readied: true,
+  })
+  expect(await failing('enablePullRequestAutoMerge', graphqlError)).toBeInstanceOf(AutoMergeRefused)
+  // not reached: GitHub may have done it, so neither a refusal nor "nothing changed"
+  const lost = await failing('enablePullRequestAutoMerge', status(502))
+  expect(lost).not.toBeInstanceOf(AutoMergeRefused)
+  expect(lost).not.toBeInstanceOf(AutoMergeUnreached)
+  expect(lost.message).toMatch(/^GitHub POST \/graphql: 502 /)
 })

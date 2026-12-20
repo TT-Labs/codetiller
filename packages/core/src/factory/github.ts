@@ -3,6 +3,20 @@ import { type GitHubAuth, repoOfPath, tokenAuth } from './github-auth.js'
 const PAGE = 100
 const MAX_PAGES = 10
 
+/**
+ * GitHub answered a GraphQL call with errors (HTTP 200). `types` = each error's `type`, in order
+ * (`FORBIDDEN`, `UNPROCESSABLE`, `RATE_LIMITED`, …); null = an error without one. Whether that is
+ * a refusal or GitHub not coping (rate limit, an internal error) is for the caller to say.
+ */
+export class GraphQLError extends Error {
+  constructor(
+    message: string,
+    readonly types: (string | null)[],
+  ) {
+    super(message)
+  }
+}
+
 /** Minimal GitHub REST client shared by the forge and tracker adapters; the token never leaves the host. */
 export class GitHubApi {
   readonly auth: GitHubAuth
@@ -56,6 +70,27 @@ export class GitHubApi {
       throw new Error(`GitHub ${method} ${path}: ${res.status} ${text.slice(0, 300)}`)
     }
     return res
+  }
+
+  /**
+   * One GraphQL call, with the token of `repo` (the path `/graphql` names no repository). GitHub
+   * answers a GraphQL error with 200 and `errors`: that is an error here too, with its messages.
+   * Never sent twice: a mutation may have arrived.
+   */
+  async graphql<T>(repo: string, query: string, variables: Record<string, unknown>): Promise<T> {
+    const res = await this.request('POST', '/graphql', { query, variables }, repo)
+    const out = (await res.json()) as {
+      data?: T | null
+      errors?: { message?: string; type?: string }[]
+    }
+    if (out.errors?.length || !out.data) {
+      const why = out.errors?.map((e) => e.message ?? '?').join('; ') || 'no data'
+      throw new GraphQLError(
+        `GitHub GraphQL: ${why.slice(0, 300)}`,
+        (out.errors ?? []).map((e) => e.type ?? null),
+      )
+    }
+    return out.data
   }
 
   /** A read whose answer is text (a job log: GitHub redirects to where it is stored). */

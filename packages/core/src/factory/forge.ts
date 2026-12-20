@@ -1,5 +1,5 @@
 import { COMMAND, MAINTAINER_ASSOCIATIONS } from './feedback.js'
-import { GitHubApi } from './github.js'
+import { GitHubApi, GraphQLError } from './github.js'
 import type { GitHubAuth } from './github-auth.js'
 import type { GitIdentity } from './repo.js'
 
@@ -25,6 +25,12 @@ export interface PrStatus {
   conflict: boolean | null
   /** commit the PR branch is at */
   head?: string
+  /** the branch it merges into */
+  base?: string
+  /** still a draft */
+  draft?: boolean
+  /** auto-merge is enabled on it (by anyone) */
+  autoMerge?: boolean
 }
 
 /** One check of the repository's CI on a commit. */
@@ -41,6 +47,11 @@ export interface CiStatus {
   state: 'none' | 'pending' | 'passed' | 'failed'
   failing: CiCheck[]
   total: number
+  /**
+   * names of the checks that finished and passed (a check run that succeeded, was neutral or
+   * skipped, as a required check counts them; a commit status `success`); absent = not said
+   */
+  passed?: string[]
   /**
    * Why the reading is not whole (one of the two kinds of result could not be read, more checks
    * than are read): a failure it shows is real, but `passed` or `none` proves nothing.
@@ -67,6 +78,80 @@ export interface PrComment {
   line?: number
 }
 
+/** What a repository's settings say about enabling auto-merge on a pull request into `branch`. */
+export interface AutoMergeGate {
+  /** the branch asked about: the one named, else the repository's default branch */
+  branch: string
+  /** the repository allows auto-merge (`allow_auto_merge`); a string = why not */
+  allowed: true | string
+  /** the repository allows squash merges (`allow_squash_merge`), the method used; a string = why not */
+  squash: true | string
+  /**
+   * the status checks the branch requires, from its classic branch protection and the rulesets
+   * that apply to it; a string = why none are known (neither readable, or neither requires one)
+   */
+  required: string[] | string
+}
+
+export interface AutoMergeResult {
+  /** it was a draft and is now ready for review */
+  readied: boolean
+  /** auto-merge is on; false = GitHub has nothing to wait for (`state`), a human merges */
+  enabled: boolean
+  /** GitHub's `mergeStateStatus` of the pull request, as last read */
+  state: string
+}
+
+/** GitHub answered, and did not enable auto-merge; `readied` = the pull request was marked ready before */
+export class AutoMergeRefused extends Error {
+  constructor(
+    message: string,
+    readonly readied: boolean,
+  ) {
+    super(message)
+  }
+}
+
+/**
+ * GitHub could not be reached (the network, a timeout, a 5xx, a rate limit) before auto-merge was
+ * asked for: nothing about auto-merge changed, the factory may try again. A failure to reach
+ * GitHub while auto-merge itself is asked for is the error as it came: GitHub may have done it.
+ */
+export class AutoMergeUnreached extends Error {}
+
+/**
+ * GraphQL error types that are GitHub refusing what was asked. Anything else (`RATE_LIMITED`, an
+ * internal error such as "Something went wrong", an error without a type) is GitHub not coping:
+ * not reached.
+ */
+const REFUSALS = new Set(['FORBIDDEN', 'NOT_FOUND', 'UNPROCESSABLE', 'INSUFFICIENT_SCOPES'])
+
+/**
+ * an error that is GitHub's answer: GraphQL errors all of a refusal type, or an HTTP 4xx other
+ * than a timeout or rate limit
+ */
+const answered = (e: unknown) => {
+  if (e instanceof AutoMergeRefused) return true
+  if (e instanceof GraphQLError)
+    return e.types.length > 0 && e.types.every((t) => t !== null && REFUSALS.has(t))
+  const code = /^GitHub \w+ \S+: (\d{3}) /.exec((e as Error).message)?.[1]
+  return code?.startsWith('4') === true && code !== '408' && code !== '429'
+}
+
+/** before auto-merge is asked for: GitHub's answer is a refusal, anything else is not reaching it */
+const beforeAsking = (readied: boolean) => (e: unknown) => {
+  const message = (e as Error).message
+  throw answered(e) ? new AutoMergeRefused(message, readied) : new AutoMergeUnreached(message)
+}
+
+/** merge states in which GitHub could merge at once, and so refuses auto-merge */
+const NOTHING_TO_WAIT = new Set(['CLEAN', 'UNSTABLE', 'HAS_HOOKS'])
+
+/** {@link AutoMergeGate} for `tiller doctor`, and whether the credential may enable auto-merge */
+export interface AutoMergeAccess extends AutoMergeGate {
+  may: true | string
+}
+
 /**
  * The factory owns forge credentials; the agent container never sees them: a personal token,
  * or short-lived installation tokens of a GitHub App minted per repository.
@@ -90,6 +175,19 @@ export interface Forge {
   ci?(repo: string, sha: string): Promise<CiStatus>
   /** the end of a failing check's log, where it says what failed; null = not available */
   ciLog?(repo: string, check: CiCheck): Promise<string | null>
+  /** what allows auto-merge into `branch` (undefined = the default branch); reads only */
+  autoMergeGate?(repo: string, branch: string | undefined): Promise<AutoMergeGate>
+  /**
+   * Mark the pull request ready for review when it is a draft, then enable auto-merge (squash) on
+   * it, for the commit `head` only. GitHub merges it once its branch protection is satisfied;
+   * the factory never merges. A pull request GitHub could merge at once (merge state CLEAN or
+   * UNSTABLE) takes no auto-merge: `enabled: false`, it is only marked ready. `readied` = it was
+   * a draft. A refusal is an {@link AutoMergeRefused}; GitHub not reached before auto-merge was
+   * asked for an {@link AutoMergeUnreached}; any other error leaves open whether it is on.
+   */
+  enableAutoMerge?(repo: string, number: number, head: string): Promise<AutoMergeResult>
+  /** turn auto-merge off on the pull request */
+  disableAutoMerge?(repo: string, number: number): Promise<void>
 }
 
 /** at most this many pages of check runs, and of statuses, are read for one commit */
@@ -97,6 +195,31 @@ const MAX_CI_PAGES = 10
 
 // conclusions of a finished check that mean it did not pass
 const FAILED = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure'])
+// conclusions of a finished check that a required status check takes as passed
+const PASSED = new Set(['success', 'neutral', 'skipped'])
+
+/** the status code of a GitHub error, else the start of its message */
+const errorCode = (e: Error) => /: (\d{3}) /.exec(e.message)?.[1] ?? e.message.slice(0, 80)
+
+const PR_STATE = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { id isDraft headRefOid mergeStateStatus }
+  }
+}`
+const READY = `mutation($id: ID!) {
+  markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft mergeStateStatus } }
+}`
+const ENABLE = `mutation($id: ID!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $head }) {
+    pullRequest { autoMergeRequest { enabledAt } }
+  }
+}`
+const DISABLE = `mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) { pullRequest { number } }
+}`
+const MERGE_SETTINGS = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { autoMergeAllowed squashMergeAllowed }
+}`
 
 /**
  * The part of a CI job log that says what failed: the lines up to the last error marker, without
@@ -170,13 +293,154 @@ export class GitHubForge implements Forge {
       merged: boolean
       mergeable: boolean | null
       head?: { sha: string }
+      base?: { ref: string }
+      draft?: boolean
+      auto_merge?: object | null
     }>('GET', `/repos/${repo}/pulls/${number}`)
     return {
       state: pr.state,
       merged: pr.merged,
       conflict: pr.mergeable === null || pr.mergeable === undefined ? null : !pr.mergeable,
       head: pr.head?.sha,
+      ...(pr.base ? { base: pr.base.ref } : {}),
+      ...(typeof pr.draft === 'boolean' ? { draft: pr.draft } : {}),
+      ...(pr.auto_merge === undefined ? {} : { autoMerge: pr.auto_merge !== null }),
     }
+  }
+
+  async autoMergeGate(repo: string, branch: string | undefined): Promise<AutoMergeGate> {
+    const r = await this.api.call<{
+      default_branch: string
+      allow_auto_merge?: boolean
+      allow_squash_merge?: boolean
+    }>('GET', `/repos/${repo}`)
+    const target = branch ?? r.default_branch
+    // the REST answer may leave the settings out (it depends on the token); GraphQL says them to readers
+    let allow = r.allow_auto_merge
+    let squash = r.allow_squash_merge
+    if (typeof allow !== 'boolean' || typeof squash !== 'boolean') {
+      const [owner, name] = repo.split('/')
+      const g = await this.api
+        .graphql<{
+          repository: { autoMergeAllowed?: boolean; squashMergeAllowed?: boolean } | null
+        }>(repo, MERGE_SETTINGS, { owner, name })
+        .then(
+          (d) => d.repository,
+          () => null,
+        )
+      allow = typeof allow === 'boolean' ? allow : g?.autoMergeAllowed
+      squash = typeof squash === 'boolean' ? squash : g?.squashMergeAllowed
+    }
+    const allowed =
+      allow === true
+        ? (true as const)
+        : allow === false
+          ? 'the repository does not allow auto-merge (allow_auto_merge is off)'
+          : 'whether the repository allows auto-merge (allow_auto_merge) could not be read'
+    const squashes =
+      squash === true
+        ? (true as const)
+        : squash === false
+          ? 'the repository does not allow squash merges (allow_squash_merge is off)'
+          : 'whether the repository allows squash merges (allow_squash_merge) could not be read'
+    const b = encodeURIComponent(target)
+    const found = new Set<string>()
+    const unread: string[] = []
+    // classic branch protection: the branch's own summary, readable without Administration
+    await this.api
+      .call<{
+        protection?: {
+          required_status_checks?: {
+            enforcement_level?: string
+            contexts?: string[]
+            checks?: { context: string }[]
+          }
+        }
+      }>('GET', `/repos/${repo}/branches/${b}`)
+      .then(
+        (br) => {
+          const rsc = br.protection?.required_status_checks
+          if (!rsc || rsc.enforcement_level === 'off') return
+          for (const c of rsc.contexts ?? []) found.add(c)
+          for (const c of rsc.checks ?? []) found.add(c.context)
+        },
+        (e: Error) => unread.push(`branch protection: ${errorCode(e)}`),
+      )
+    // rulesets: every active rule that applies to the branch, from the repository and above
+    await this.api
+      .list<{
+        type: string
+        parameters?: { required_status_checks?: { context: string }[] }
+      }>(`/repos/${repo}/rules/branches/${b}`)
+      .then(
+        (rules) => {
+          for (const rule of rules)
+            if (rule.type === 'required_status_checks')
+              for (const c of rule.parameters?.required_status_checks ?? []) found.add(c.context)
+        },
+        (e: Error) => unread.push(`rulesets: ${errorCode(e)}`),
+      )
+    const required = found.size
+      ? [...found]
+      : unread.length === 2
+        ? `neither the branch protection nor the rulesets of ${target} could be read (${unread.join('; ')})`
+        : `neither the branch protection nor the rulesets of ${target} require a status check${unread.length ? ` (${unread.join('; ')}: not read)` : ''}`
+    return { branch: target, allowed, squash: squashes, required }
+  }
+
+  async enableAutoMerge(repo: string, number: number, head: string): Promise<AutoMergeResult> {
+    const [owner, name] = repo.split('/')
+    type Pr = { id: string; isDraft: boolean; headRefOid: string; mergeStateStatus: string }
+    const read = async () => {
+      const d = await this.api.graphql<{ repository: { pullRequest: Pr | null } | null }>(
+        repo,
+        PR_STATE,
+        { owner, name, number },
+      )
+      const pr = d.repository?.pullRequest
+      if (!pr) throw new AutoMergeRefused(`pull request #${number} not found`, false)
+      return pr
+    }
+    // read before anything changes: the head, and for a ready pull request what GitHub waits for
+    const pr = await read().catch(beforeAsking(false))
+    if (pr.headRefOid !== head)
+      throw new AutoMergeRefused(
+        `the pull request is at ${pr.headRefOid.slice(0, 8)}, not ${head.slice(0, 8)}`,
+        false,
+      )
+    let state = pr.mergeStateStatus
+    const readied = pr.isDraft
+    if (readied) {
+      // a draft's state is DRAFT: GitHub works out what it waits for once the draft is ready
+      const r = await this.api
+        .graphql<{
+          markPullRequestReadyForReview: { pullRequest: { mergeStateStatus: string } }
+        }>(repo, READY, { id: pr.id })
+        .catch(beforeAsking(false))
+      state = r.markPullRequestReadyForReview.pullRequest.mergeStateStatus
+      if (state === 'DRAFT' || state === 'UNKNOWN')
+        state = await read().then(
+          (p) => p.mergeStateStatus,
+          () => state,
+        )
+    }
+    if (NOTHING_TO_WAIT.has(state)) return { readied, enabled: false, state }
+    try {
+      await this.api.graphql(repo, ENABLE, { id: pr.id, head })
+    } catch (e) {
+      // the state was not known yet (UNKNOWN), and GitHub says it could merge at once
+      const at = /\b(clean|unstable) status\b/i.exec((e as Error).message)?.[1]
+      if (at) return { readied, enabled: false, state: at.toUpperCase() }
+      // GitHub's answer is a refusal; not reached, it may have turned it on all the same
+      if (answered(e)) throw new AutoMergeRefused((e as Error).message, readied)
+      throw e
+    }
+    return { readied, enabled: true, state }
+  }
+
+  async disableAutoMerge(repo: string, number: number) {
+    const pr = await this.api.call<{ node_id: string }>('GET', `/repos/${repo}/pulls/${number}`)
+    await this.api.graphql(repo, DISABLE, { id: pr.node_id })
   }
 
   /**
@@ -185,16 +449,20 @@ export class GitHubForge implements Forge {
    * readable from the API and shows on the first push. `dependabot`: also whether its Dependabot
    * alerts are readable (`Dependabot alerts: read`), for a repository that takes work from them;
    * `codeScanning` the same for its code scanning alerts (`Code scanning alerts: read`).
+   * `autoMerge` (a repository with `security.merge: auto`): whether it allows auto-merge, the
+   * status checks `base` (else the default branch) requires, and whether the credential may
+   * enable auto-merge.
    */
   async access(
     repo: string,
-    opts: { dependabot?: boolean; codeScanning?: boolean; base?: string } = {},
+    opts: { dependabot?: boolean; codeScanning?: boolean; base?: string; autoMerge?: boolean } = {},
   ): Promise<{
     push: boolean
     ci: true | string
     dependabot?: true | string
     codeScanning?: true | string
     base?: true | string
+    autoMerge?: AutoMergeAccess
   }> {
     const r = await this.api.call<{ default_branch: string; permissions?: { push?: boolean } }>(
       'GET',
@@ -250,9 +518,37 @@ export class GitHubForge implements Forge {
           `/repos/${repo}/code-scanning/alerts?per_page=1`,
         )
       : undefined
+    const autoMerge = opts.autoMerge
+      ? await this.autoMergeGate(repo, opts.base).then(
+          (g): AutoMergeAccess => ({
+            ...g,
+            // marking ready and enabling auto-merge: the app's own grants, else the token's role
+            may: perms
+              ? perms.pull_requests === 'write' && perms.contents === 'write'
+                ? true
+                : `the app lacks ${[
+                    perms.contents === 'write' ? '' : 'Contents: write',
+                    perms.pull_requests === 'write' ? '' : 'Pull requests: write',
+                  ]
+                    .filter(Boolean)
+                    .join(' and ')}`
+              : push
+                ? true
+                : 'the token may not push to the repository',
+          }),
+          (e: Error) => ({
+            branch: opts.base ?? r.default_branch,
+            allowed: `the repository's settings were not read (${errorCode(e)})`,
+            squash: `the repository's settings were not read (${errorCode(e)})`,
+            required: `the branch's required checks were not read (${errorCode(e)})`,
+            may: push ? (true as const) : 'the credential may not push to the repository',
+          }),
+        )
+      : undefined
     return {
       push,
       ci,
+      ...(autoMerge === undefined ? {} : { autoMerge }),
       ...(dependabot === undefined ? {} : { dependabot }),
       ...(codeScanning === undefined ? {} : { codeScanning }),
       ...(base === undefined ? {} : { base }),
@@ -310,6 +606,7 @@ export class GitHubForge implements Forge {
     interface Check extends CiCheck {
       pending: boolean
       failed: boolean
+      passed: boolean
     }
     const checks: Check[] = [
       ...runs.check_runs.map((r) => ({
@@ -317,6 +614,7 @@ export class GitHubForge implements Forge {
         url: r.html_url,
         pending: r.status !== 'completed',
         failed: r.conclusion !== null && FAILED.has(r.conclusion),
+        passed: r.status === 'completed' && r.conclusion !== null && PASSED.has(r.conclusion),
         // an Actions job and its check run share the id
         ...(r.app?.slug === 'github-actions' ? { job: r.id } : {}),
       })),
@@ -325,6 +623,7 @@ export class GitHubForge implements Forge {
         url: s.target_url,
         pending: s.state === 'pending',
         failed: s.state === 'failure' || s.state === 'error',
+        passed: s.state === 'success',
       })),
     ]
     const failing: CiCheck[] = checks
@@ -341,6 +640,7 @@ export class GitHubForge implements Forge {
             : 'passed',
       failing,
       total: checks.length,
+      passed: [...new Set(checks.filter((c) => c.passed).map((c) => c.name))],
       ...(denied.length || cut.length
         ? { partial: [...denied.map((d) => `not readable: ${d}`), ...cut].join('; ') }
         : {}),
