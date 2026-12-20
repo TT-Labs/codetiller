@@ -1055,6 +1055,12 @@ export class Sync {
     const repo = this.base.paths.repo(id)
     if (!(await repo.exists()))
       throw new UserError('the task has not run yet: there is nothing to update')
+    // An earlier update whose agent run was cut short (rate limit, timeout, failure) left its
+    // merge open: committing the work in progress below would conclude it with the conflict
+    // markers in the history. The agent's next run finishes that merge instead. (A queued or
+    // running task is on its way to that run: the checks below answer for it as before.)
+    if (UPDATABLE.includes(item.state) && (await repo.merging()))
+      throw new UserError('an update is still open: enqueue the task to finish it')
     // before the pull request, the branch it will target: merging `base` into a task that started
     // elsewhere would bring that branch's commits along, and the update would hide where it began
     let branch = this.base.branchOf(item)

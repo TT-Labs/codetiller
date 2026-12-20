@@ -2362,6 +2362,26 @@ it('update: a conflict is handed to the agent with the files named; the base mov
   await expect(factory.update(item.id)).resolves.toMatchObject({ result: 'current' })
 })
 
+it('update: an update left open by a failed run is refused, not committed with its markers', async () => {
+  const { items, factory, item, ws, repo, push } = await taskWithPr()
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  const merged = await repo.head()
+  // its runs were cut off until the retries ran out: FAILED with the merge still open
+  items.transition(item.id, ['QUEUED'], 'FAILED')
+  push('other.txt', 'later on main\n')
+  for (let i = 0; i < 2; i++) {
+    await expect(factory.update(item.id)).rejects.toThrow(
+      'an update is still open: enqueue the task to finish it',
+    )
+    push(`more-${i}.txt`, 'x\n')
+  }
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(await repo.merging()).toBe(true)
+  expect(await repo.head()).toBe(merged)
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toContain('<<<<<<< ')
+})
+
 it('sync records how a PR stands against the default branch and says once when it conflicts', async () => {
   const { items, factory, item, push } = await taskWithPr()
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge

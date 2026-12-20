@@ -104,6 +104,8 @@ A human asks for the update — the button on the task, `tiller task update T-1`
 
 From then on the task is measured against the new base.
 
+If the agent's run on the conflicts did not finish, the merge stays open. For example, the [model API's rate limit](tasks.md#what-a-run-does) cut off every retry and the task is `FAILED`. A further update is refused with `an update is still open: enqueue the task to finish it`. Queue the task again (`tiller task enqueue T-1`) so the agent resolves the open merge. After that, an update can bring in what the base branch got since.
+
 ## The repository's CI
 
 The factory's verification runs before anything is pushed. Your repository's own CI runs after, on the pull request, and may check things the factory's profile does not. The factory follows it.
