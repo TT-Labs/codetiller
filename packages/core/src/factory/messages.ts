@@ -44,6 +44,19 @@ export function conflictMessage(base: string, files: string[], branch?: string):
   ].join('\n\n')
 }
 
+/**
+ * What every run is told while a merge from the base branch is open, whether or not the message
+ * of the update that opened it is still pending (a restarted worker, an update cut short).
+ */
+export function openMergeMessage(files: string[]): string {
+  return [
+    'A merge of the base branch into your branch is still open. Git still records these files as conflicting:',
+    files.map((f) => `- ${f}`).join('\n'),
+    'Look for conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) in them and resolve every one that is left, so that both your change and what the base branch changed keep working, then run the checks. Your commit concludes the merge: a marker left in a file ends up in it.',
+    'The git repository in /workspace is a scratch copy and does not show this merge: work on the files, do not use git to resolve it.',
+  ].join('\n\n')
+}
+
 /** What the agent is told when the task's branch merged without conflicts but the tests now fail. */
 export function brokenMergeMessage(base: string, verdict: string, branch?: string): string {
   const what = merged(branch)

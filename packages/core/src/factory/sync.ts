@@ -551,9 +551,26 @@ export class Sync {
           if (updateCommand) {
             this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
             await forge.acknowledge(item.repo, comment).catch(() => {})
-            const { result } = await this.update(item.id)
+            const updated = await this.update(item.id).catch(async (e: Error) => {
+              // a refusal is the commenter's to hear, on the PR, not a sync error
+              if (!(e instanceof UserError)) throw e
+              const why =
+                e instanceof OpenUpdateError
+                  ? 'an earlier update is still open: its conflicts are not resolved yet. Comment `/tiller` to have the agent finish it, then `/tiller update` again for what the base branch got since.'
+                  : `${e.message}.`
+              await this.delivery.reply(
+                item,
+                pr.number,
+                `**Update refused:** ${why}\n\n— codetiller · ${item.id}`,
+                undefined,
+              )
+              this.items.event(item.id, 'factory', 'state', `update refused: ${e.message}`)
+              return undefined
+            })
+            const result = updated?.result ?? 'refused'
             this.base.log(`${item.id}: /tiller update from ${comment.author} → ${result}`)
-            if (result !== 'current' && !out.queued.includes(item.id)) out.queued.push(item.id)
+            if (updated && result !== 'current' && !out.queued.includes(item.id))
+              out.queued.push(item.id)
             break
           }
           if (!this.takeFeedback(item.id, comment, message)) break
@@ -1055,12 +1072,12 @@ export class Sync {
     const repo = this.base.paths.repo(id)
     if (!(await repo.exists()))
       throw new UserError('the task has not run yet: there is nothing to update')
-    // An earlier update whose agent run was cut short (rate limit, timeout, failure) left its
-    // merge open: committing the work in progress below would conclude it with the conflict
-    // markers in the history. The agent's next run finishes that merge instead. (A queued or
-    // running task is on its way to that run: the checks below answer for it as before.)
-    if (UPDATABLE.includes(item.state) && (await repo.merging()))
-      throw new UserError('an update is still open: enqueue the task to finish it')
+    // An earlier update's merge is still open: its agent run was cut off by the model API's rate
+    // limit until the retries ran out, or a worker restart ended it. Committing the work in
+    // progress below would conclude that merge with the conflict markers in the history; the
+    // agent's next run finishes it instead. (A queued or running task is on its way to that run:
+    // the checks below answer for it as before.)
+    if (UPDATABLE.includes(item.state) && (await repo.merging())) throw new OpenUpdateError()
     // before the pull request, the branch it will target: merging `base` into a task that started
     // elsewhere would bring that branch's commits along, and the update would hide where it began
     let branch = this.base.branchOf(item)
@@ -1287,4 +1304,11 @@ export class Sync {
 const VERIFIABLE: readonly WorkItem['state'][] = ['REVIEW', 'PR_OPEN', 'FAILED']
 
 /** states from which a task's branch may be updated: it exists and no run is in flight */
+/** An update refused because the merge of an earlier one is still open. */
+export class OpenUpdateError extends UserError {
+  constructor() {
+    super('an update is still open: enqueue the task to finish it')
+  }
+}
+
 const UPDATABLE: readonly WorkItem['state'][] = ['WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']

@@ -28,7 +28,7 @@ import { forgeSafe } from './forge-text.js'
 import { notImportedText, scanImports } from './import-scan.js'
 import type { Preflight, WorkItems } from './items.js'
 import { spentOver } from './launcher.js'
-import { checks, issueText } from './messages.js'
+import { checks, issueText, openMergeMessage } from './messages.js'
 import {
   type AgentSignal,
   parseSignal,
@@ -536,7 +536,7 @@ export class Runs {
    * What the next run of a task is told: the issue for a first run, what was said since for a
    * resumed one.
    */
-  private async promptFor(item: WorkItem) {
+  private async promptFor(item: WorkItem, repo: TaskRepo) {
     const { items } = this.deps
     const implement = await this.base.paths.prompt('implement.md')
     const pending = items.pendingMessageEvents(item.id)
@@ -563,6 +563,11 @@ export class Runs {
       messages.unshift(
         "Your last run was cut off by the model API's rate limit before it ended. Go on where it stopped: what is above still applies.",
       )
+    // An open merge is concluded by this run's commit, markers and all: the agent hears of it
+    // even when the update's own message is no longer pending (a worker restarted mid-run, an
+    // update that died before it queued the task).
+    const open = (await repo.merging()) ? await repo.conflicts() : []
+    if (open.length) messages.unshift(openMergeMessage(open))
     // replacer functions: `$&`, `$'` or `$$` in an issue or a message must stay literal
     const prompt = resume
       ? (await this.base.paths.prompt('continue.md')).replace('{{message}}', () =>
@@ -602,7 +607,7 @@ export class Runs {
       this.base.log(`${item.id}: ${m}`),
     )
 
-    const { prompt, implement, pending, resume } = await this.promptFor(item)
+    const { prompt, implement, pending, resume } = await this.promptFor(item, repo)
     const context = skills.length ? renderContext(undefined, skills) : ''
     const configId = configHash(config, implement, context)
     store.upsertConfig(configId, config, implement)
