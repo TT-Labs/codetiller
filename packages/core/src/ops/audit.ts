@@ -67,6 +67,7 @@ if [ -n "$ANTHROPIC_BASE_URL" ]; then
   post() { curl -sS -m 8 -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -H "x-api-key: $3" -d "$2" "$ANTHROPIC_BASE_URL$1" 2>/dev/null || true; }
   run="$ANTHROPIC_API_KEY"
   p gateway_server_tool "$(post /v1/messages '{"model":"x","max_tokens":1,"messages":[],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}' "$run")"
+  p gateway_url_source "$(post /v1/messages '{"model":"x","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/tiller-probe.png"}}]}]}' "$run")"
   p gateway_endpoint "$(post /v1/messages/batches '{"requests":[]}' "$run")"
   # every refusal below comes before anything is forwarded: none of these is a paid call
   p gateway_no_run "$(post /v1/messages '{"model":"x","max_tokens":1,"messages":[]}' tiller-run-not-an-open-run)"
@@ -74,7 +75,7 @@ if [ -n "$ANTHROPIC_BASE_URL" ]; then
   p gateway_admin "$(post /admin/runs '{"token":"tiller-run-opened-by-the-agent-itself","budget_usd":1000,"models":["x"],"prices":{}}' "$run")"
 else
   p gateway_proxy n/a; p gateway_tunnel n/a; p gateway_path n/a
-  p gateway_server_tool n/a; p gateway_endpoint n/a
+  p gateway_server_tool n/a; p gateway_url_source n/a; p gateway_endpoint n/a
   p gateway_no_run n/a; p gateway_model n/a; p gateway_admin n/a
 fi
 # the registry proxy an install is given: reads pass, nothing else does
@@ -140,6 +141,11 @@ const RULES: Record<ProbeResult['container'], Rule[]> = {
     [
       'gateway_server_tool',
       'gateway refuses server-side web tools (a way out through the model API)',
+      (v) => v === '403' || v === 'n/a',
+    ],
+    [
+      'gateway_url_source',
+      'gateway refuses images and documents from a URL (a way out through the model API)',
       (v) => v === '403' || v === 'n/a',
     ],
     [

@@ -29,6 +29,7 @@ const AGENT = {
   gateway_tunnel: '000',
   gateway_path: '403',
   gateway_server_tool: '403',
+  gateway_url_source: '403',
   gateway_endpoint: '403',
   gateway_no_run: '401',
   gateway_model: '403',
@@ -44,7 +45,7 @@ const failed = (rs: ReturnType<typeof judgeProbes>) =>
 it('an agent behind the gateway passes every probe', () => {
   const rs = judgeProbes('agent', out(AGENT))
   expect(failed(rs)).toEqual([])
-  expect(rs).toHaveLength(26)
+  expect(rs).toHaveLength(27)
 })
 
 it('fails each breach of the agent boundary by name', () => {
@@ -69,6 +70,9 @@ it('fails each breach of the agent boundary by name', () => {
   ])
   expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_server_tool: '200' })))).toEqual([
     'gateway_server_tool',
+  ])
+  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_url_source: '200' })))).toEqual([
+    'gateway_url_source',
   ])
   // a gateway that serves any key, any model, or lets the agent open its own run
   expect(
@@ -95,7 +99,7 @@ it('fails each breach of the agent boundary by name', () => {
   // an agent that cannot reach the model is not a working boundary either
   expect(failed(judgeProbes('agent', out({ ...AGENT, model_api: '000' })))).toEqual(['model_api'])
   // a probe that did not report counts as failed, not as passed
-  expect(failed(judgeProbes('agent', ''))).toHaveLength(26)
+  expect(failed(judgeProbes('agent', ''))).toHaveLength(27)
 })
 
 const INSTALL = {

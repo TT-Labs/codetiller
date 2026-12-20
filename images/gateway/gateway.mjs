@@ -121,6 +121,29 @@ export function forbidden(body) {
     if (type !== undefined && !(typeof type === 'string' && CLIENT_TOOL.test(type)))
       return `server-side tool ${JSON.stringify(type)}`
   }
+  // A content block whose source is a URL makes the model API fetch that URL: a way out, as a
+  // server-side tool would be. A file id reads the Files API, which the gateway does not serve.
+  // Base64 and text sources carry their bytes and pass. Nested content (a tool_result's, a
+  // document's `content` source) is walked too; nesting deeper than any real request is refused.
+  const sourceOf = (blocks, depth) => {
+    if (!Array.isArray(blocks)) return null
+    if (depth > 16) return 'content nested too deep'
+    for (const block of blocks) {
+      if (!block || typeof block !== 'object') continue
+      const type = block.source?.type
+      if (type === 'url') return `${block.type ?? 'content'} block with a URL source`
+      if (type === 'file') return `${block.type ?? 'content'} block with a file source (Files API)`
+      const why = sourceOf(block.content, depth + 1) ?? sourceOf(block.source?.content, depth + 1)
+      if (why) return why
+    }
+    return null
+  }
+  const source =
+    sourceOf(body.system, 0) ??
+    (Array.isArray(body.messages)
+      ? body.messages.reduce((why, m) => why ?? sourceOf(m?.content, 0), null)
+      : null)
+  if (source) return source
   // priced differently from the table a run's budget is counted with
   if (body.speed !== undefined && body.speed !== 'standard')
     return `speed ${JSON.stringify(body.speed)} (not budgeted)`
