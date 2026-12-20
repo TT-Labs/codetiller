@@ -21,7 +21,7 @@ interface Replace {
 const DIRECTIVE = /^(\w+)\s*(.*)$/
 
 /** go.mod's lines with comments dropped, a block's lines prefixed with its directive */
-function statements(text: string): [string, string][] {
+export function statements(text: string): [string, string][] {
   const out: [string, string][] = []
   let block: string | null = null
   for (const raw of text.split(/\r?\n/)) {
@@ -43,7 +43,7 @@ function statements(text: string): [string, string][] {
 }
 
 const unquote = (s: string) => s.replace(/^"(.*)"$/, '$1')
-const words = (s: string) => s.split(/\s+/).filter(Boolean).map(unquote)
+export const words = (s: string) => s.split(/\s+/).filter(Boolean).map(unquote)
 
 /** `go 1.21` / `go 1.21.3` at least 1.17 */
 function prunes(version: string | undefined): boolean {

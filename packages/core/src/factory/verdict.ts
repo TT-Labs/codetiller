@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { Parser } from '../profile/profile.js'
 import type { CheckRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
+import type { ResolvedStep } from './resolved-check.js'
 
 /*
  * What a verification concluded and how: pure, from the suites' results. Running them is
@@ -104,6 +105,13 @@ export interface Verification {
    * or why it was skipped. Absent = not a task it applies to.
    */
   resolved?: string[]
+  /**
+   * Next to `resolved`: each resolved version that changed from base to head and its semver step
+   * (`resolvedSteps`), what the merge decision reads. Absent = the check did not run or was skipped.
+   */
+  steps?: ResolvedStep[]
+  /** next to `steps`: the lockfiles the check read, at base or head */
+  lockfiles?: string[]
   /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
   proof?: Proof
   /**
@@ -492,6 +500,27 @@ export const VerdictSchema = z.object({
   /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
   proof: z.enum(['proven', 'unproven', 'not_applicable']).optional(),
   /**
+   * a dependency task: each resolved version that changed from base to head, with its semver
+   * step; absent = the resolved-version check did not run or was skipped
+   */
+  steps: z
+    .array(
+      z.object({
+        package: z.string(),
+        from: z.string().nullable(),
+        to: z.string().nullable(),
+        step: z.enum(['patch', 'minor', 'major']),
+      }),
+    )
+    .optional(),
+  /**
+   * a dependency task: the lockfiles the resolved-version check read, at base or head; absent =
+   * the check did not run or was skipped
+   */
+  lockfiles: z.array(z.string()).optional(),
+  /** the commit the verdict speaks of (the head that was verified); absent = not recorded */
+  head: z.string().optional(),
+  /**
    * new failures of tests known to be unstable, each with how often it failed
    * (`src/a.test.ts > x (unstable, failed 1 of 2)`); those still in `failing` block. Absent = none.
    */
@@ -576,6 +605,8 @@ export function verdictOf(v: Verification): Verdict {
     status: v.status,
     ...kept,
     ...(v.proof ? { proof: v.proof } : {}),
+    ...(v.steps ? { steps: v.steps } : {}),
+    ...(v.lockfiles ? { lockfiles: v.lockfiles } : {}),
     ...(unstable.length ? { unstable } : {}),
     more,
   }
