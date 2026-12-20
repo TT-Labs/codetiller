@@ -65,6 +65,9 @@ function stable(v: unknown): string {
   return JSON.stringify(v) ?? 'null'
 }
 
+/** maps that force a version on the whole tree: never taken out, of any package */
+const PINS = new Set(['overrides', 'resolutions'])
+
 /**
  * `v` without the keys (anywhere) that `drop` names. Each dropped entry goes to `dropped`, with
  * the path of keys to it: what leaves the comparison is what the reader must check instead, so
@@ -72,16 +75,18 @@ function stable(v: unknown): string {
  */
 function scrub(
   v: unknown,
-  drop: (key: string, value: unknown) => boolean,
+  drop: (key: string, value: unknown, path: string[]) => boolean,
   dropped: (key: string, value: unknown, path: string[]) => void,
   path: string[] = [],
 ): unknown {
   if (Array.isArray(v)) return v.map((x, i) => scrub(x, drop, dropped, [...path, String(i)]))
   if (!isObject(v)) return v
+  // what overrides or resolutions say stays, of the alerted package too: any change there fails
+  if (path.some((p) => PINS.has(p))) return v
   return Object.fromEntries(
     Object.entries(v)
       .filter(([k, x]) => {
-        if (!drop(k, x)) return true
+        if (PINS.has(k) || !drop(k, x, path)) return true
         dropped(k, x, path)
         return false
       })
@@ -132,11 +137,54 @@ export function isOwnTarball(url: string, name: string, version: string): boolea
     return false
   }
   const base = name.split('/').at(-1) ?? name
-  return path.endsWith(`/${name}/-/${base}-${version}.tgz`)
+  if (!path.endsWith(`/${name}/-/${base}-${version}.tgz`)) return false
+  // what is in front of the name (a mirror's path) holds no scope: `/@evil/lodash/-/lodash-…`
+  // (also `/@evil%2flodash/…`, `/%40evil/lodash/…`) is @evil/lodash's, not lodash's
+  const head = path.slice(0, path.length - `/${name}/-/${base}-${version}.tgz`.length)
+  return !head.split('/').some((seg) => seg.startsWith('@'))
 }
 
-/** a tarball URL that is not the package's own (of that version) is wrong */
-const ownTarball = (wrong: Wrong, pkg: string, version: string, url: string) => {
+/**
+ * Is `head` the URL of `base` with only the version of its file changed (`…/lodash-4.17.20.tgz`
+ * → `…/lodash-4.17.21.tgz`): same origin, same path up to the file (decoded)? Query and
+ * fragment do not count.
+ */
+export function sameTarballPath(
+  base: { url: string; version: string },
+  head: { url: string; version: string },
+): boolean {
+  try {
+    const b = new URL(base.url)
+    const h = new URL(head.url)
+    // a scope's `/` written `%2f` on one side only is the same path
+    const bp = decodeURIComponent(b.pathname)
+    const hp = decodeURIComponent(h.pathname)
+    const from = `-${base.version}.tgz`
+    if (b.origin !== h.origin || !bp.endsWith(from)) return false
+    return `${bp.slice(0, -from.length)}-${head.version}.tgz` === hp
+  } catch {
+    return false
+  }
+}
+
+/** a locked copy of the alerted package that names its tarball */
+interface Tarball {
+  version: string
+  url: string
+}
+
+/**
+ * A tarball URL of the alerted package: it must be its own (of that version, under no other
+ * scope), and is kept to hold against base ({@link sameTarballPath}).
+ */
+const ownTarball = (
+  wrong: Wrong,
+  tarballs: Tarball[],
+  pkg: string,
+  version: string,
+  url: string,
+) => {
+  tarballs.push({ version, url })
   if (!isOwnTarball(url, pkg, version))
     wrong.add(`${pkg} ${version} is locked to ${url}, not its own tarball on the registry`)
 }
@@ -158,6 +206,13 @@ interface Reading {
   sources: string[]
   /** what is wrong with the alerted package's own entry at this commit (a spec of another kind) */
   wrong?: string
+  /** the tarball URLs of the alerted package's copies: at head each must be a base one's, bumped */
+  tarballs?: Tarball[]
+  /**
+   * the files of the alerted package's copies (uv.lock's sdist and wheels): at head each must
+   * come from a host the base ones came from
+   */
+  artifacts?: string[]
 }
 
 type Reader = (text: string, pkg: string) => Reading
@@ -195,6 +250,7 @@ const packageLock: Reader = (text, pkg) => {
   const data: unknown = JSON.parse(text)
   if (!isObject(data)) throw new Error('not a JSON object')
   const sources: string[] = []
+  const tarballs: Tarball[] = []
   const wrong = new Wrong()
   const isPkg = (key: string, value: unknown) =>
     key === pkg ||
@@ -212,9 +268,10 @@ const packageLock: Reader = (text, pkg) => {
       )
       return
     }
-    if (typeof value.resolved === 'string') ownTarball(wrong, pkg, version, value.resolved)
+    if (typeof value.resolved === 'string')
+      ownTarball(wrong, tarballs, pkg, version, value.resolved)
   })
-  return { rest: stable(rest), sources, ...wrong.result }
+  return { rest: stable(rest), sources, tarballs, ...wrong.result }
 }
 
 /** the package a pnpm `packages`/`snapshots` key names: `/name@1.2.3(peer@1)` or `name@1.2.3` */
@@ -230,17 +287,23 @@ const pnpmLock: Reader = (text, pkg) => {
   const docs = parseAllDocuments(text)
   if (!Array.isArray(docs)) throw new Error('not YAML')
   const sources: string[] = []
+  const tarballs: Tarball[] = []
   const wrong = new Wrong()
   const rest: unknown[] = []
   const plain = (key: string) => key.replace(/^\//, '').replace(/\(.*$/, '')
   for (const doc of docs) {
     if (doc.errors.length) throw new Error(doc.errors[0]?.message ?? 'not YAML')
     const data: unknown = doc.toJSON()
-    const named = (key: string) => key.includes('@') && key !== pkg && pnpmName(key) === pkg
+    // an entry of `packages`/`snapshots` (not, say, a `patchedDependencies` key, which stays)
+    const named = (key: string, path: string[]) =>
+      path.length === 1 &&
+      (path[0] === 'packages' || path[0] === 'snapshots') &&
+      key !== pkg &&
+      pnpmName(key) === pkg
     rest.push(
       scrub(
         data,
-        (key) => key === pkg || named(key),
+        (key, _value, path) => key === pkg || named(key, path),
         (key, value, path) => {
           if (isMeta(path)) return
           const at = where(path, key)
@@ -261,7 +324,7 @@ const pnpmLock: Reader = (text, pkg) => {
               return wrong.add(
                 `${at} resolves to ${JSON.stringify(r)}, not ${pkg} from the registry`,
               )
-            if (typeof r.tarball === 'string') ownTarball(wrong, pkg, version, r.tarball)
+            if (typeof r.tarball === 'string') ownTarball(wrong, tarballs, pkg, version, r.tarball)
             return
           }
           // a dependency: `{specifier, version}` (importers) or a version (snapshots, v5 importers)
@@ -281,7 +344,7 @@ const pnpmLock: Reader = (text, pkg) => {
       ),
     )
   }
-  return { rest: stable(rest), sources, ...wrong.result }
+  return { rest: stable(rest), sources, tarballs, ...wrong.result }
 }
 
 /** yarn's descriptors of an entry header: `lodash@^4, "lodash@^4.17.21":` → each unquoted */
@@ -306,6 +369,7 @@ function yarnClassic(text: string, pkg: string): Reading {
     else throw new Error('an indented line before any entry')
   }
   const sources: string[] = []
+  const tarballs: Tarball[] = []
   const wrong = new Wrong()
   const rest: string[] = []
   for (const [header = '', ...body] of blocks) {
@@ -316,13 +380,23 @@ function yarnClassic(text: string, pkg: string): Reading {
         if (name !== pkg || !plainRange(range))
           wrong.add(`entry ${header.replace(/:\s*$/, '')}: ${d} is not ${pkg} by a version range`)
       }
-      const value = (key: string) =>
-        body.map((l) => new RegExp(`^\\s+${key}:? +"?([^"\\s]+)"?`).exec(l)?.[1]).find(Boolean)
+      const entry = header.replace(/:\s*$/, '')
+      // the entry's own keys are indented by exactly two spaces (deeper ones are its
+      // dependencies); yarn takes the last of a key given twice, so twice is not read at all
+      const own = body.flatMap((l) => {
+        const m = /^ {2}([A-Za-z]+):? +"?([^"\s]+)"?\s*$/.exec(l)
+        return m?.[1] && m[2] ? [[m[1], m[2]] as const] : []
+      })
+      const twice = ['version', 'resolved', 'integrity'].filter(
+        (k) => own.filter(([key]) => key === k).length > 1,
+      )
+      if (twice.length) wrong.add(`entry ${entry}: ${twice.join(', ')} given more than once`)
+      const value = (key: string) => own.find(([k]) => k === key)?.[1]
       const resolved = value('resolved')
       const version = lockedVersion(value('version'))
       sources.push(resolved ? origin(resolved) : 'none')
-      if (!version) wrong.add(`entry ${header.replace(/:\s*$/, '')}: no version of ${pkg}`)
-      else if (resolved) ownTarball(wrong, pkg, version, resolved)
+      if (!version) wrong.add(`entry ${entry}: no version of ${pkg}`)
+      else if (resolved) ownTarball(wrong, tarballs, pkg, version, resolved)
       continue
     }
     const kept = body.filter((l) => {
@@ -333,7 +407,7 @@ function yarnClassic(text: string, pkg: string): Reading {
     })
     rest.push([header, ...kept].join('\n'))
   }
-  return { rest: rest.sort().join('\n\n'), sources, ...wrong.result }
+  return { rest: rest.sort().join('\n\n'), sources, tarballs, ...wrong.result }
 }
 
 /**
@@ -379,6 +453,18 @@ function yarnBerry(text: string, pkg: string): Reading {
 }
 
 /**
+ * The package a bun install path installs: its last package name, a scope taken with the name
+ * after it (`qs/lodash` → lodash, `qs/@types/lodash` → @types/lodash, `@types/lodash` →
+ * @types/lodash, never lodash).
+ */
+export function lastPackage(path: string): string {
+  const parts = path.split('/')
+  const last = parts.at(-1) ?? ''
+  const before = parts.at(-2)
+  return before?.startsWith('@') ? `${before}/${last}` : last
+}
+
+/**
  * bun.lock: `packages` maps an install path (`lodash`, `qs/lodash`, `@acme/util`) to
  * `[identifier, registry, info, integrity]`. Every entry installed at the alerted package's name,
  * and every entry whose identifier names it, must be the package itself, `<pkg>@<version>` from
@@ -390,7 +476,7 @@ const bunLock: Reader = (text, pkg) => {
   if (!isObject(data)) throw new Error('not a JSON object')
   const sources: string[] = []
   const wrong = new Wrong()
-  const atPkg = (key: string) => key === pkg || key.endsWith(`/${pkg}`)
+  const atPkg = (key: string) => lastPackage(key) === pkg
   const ofPkg = (value: unknown) =>
     Array.isArray(value) && typeof value[0] === 'string' && splitAt(value[0])?.[0] === pkg
   const installed = (key: string, entry: unknown) => {
@@ -456,15 +542,48 @@ const goSum: Reader = (text, pkg) => {
   return { rest: rest.join('\n'), sources: [] }
 }
 
-/** a requirement string that names the package; its spec must be a plain one (no URL) */
-const requirementOf = (text: string, pkg: string): { spec: string } | null => {
+/**
+ * A requirement that names the package, split into its version specifier and the shape around
+ * it: the name (normalized), the extras, the environment marker and any option other than
+ * `--hash` (hashes change with the version). The shape must stay; only the specifier may move.
+ * Null = it names another package.
+ */
+const requirementOf = (text: string, pkg: string): { spec: string; shape: string } | null => {
   const m = REQUIREMENT.exec(text.trim())
   if (!m?.[1] || normalizeName(m[1]) !== normalizeName(pkg)) return null
-  return { spec: (m[3] ?? '').trim() }
+  const extras = (m[2] ?? '')
+    .replace(/^\[|\]$/g, '')
+    .split(',')
+    .map((e) => normalizeName(e.trim()))
+    .filter(Boolean)
+    .sort()
+  let rest = (m[3] ?? '').replace(/(^|\s)--hash[=\s]\S+/g, ' ')
+  const options = [...rest.matchAll(/(?:^|\s)(--?[a-z][a-z-]*(?:[=\s]\S+)?)/gi)].map((o) =>
+    (o[1] ?? '').trim(),
+  )
+  for (const o of options) rest = rest.replace(o, ' ')
+  const semi = rest.indexOf(';')
+  const spec = (semi < 0 ? rest : rest.slice(0, semi)).trim()
+  const marker =
+    semi < 0
+      ? ''
+      : rest
+          .slice(semi + 1)
+          .replace(/\s+/g, ' ')
+          .trim()
+  const shape = [
+    `${normalizeName(m[1])}[${extras.join(',')}]<spec>`,
+    ...(marker ? [`; ${marker}`] : []),
+    ...options,
+  ].join(' ')
+  return { spec, shape }
 }
 const plainPip = (spec: string) => !spec.includes('@') && !/^-/.test(spec)
 
-/** requirements.txt: each logical line that names the package is the bump; nothing else moves */
+/**
+ * requirements.txt: in each logical line that names the package only the version specifier may
+ * move (extras, marker and options stay); nothing else moves.
+ */
 const requirements: Reader = (text, pkg) => {
   let wrong: string | undefined
   const lines = text
@@ -475,9 +594,8 @@ const requirements: Reader = (text, pkg) => {
     .map((l) => {
       const r = l.startsWith('-') ? null : requirementOf(l, pkg)
       if (!r) return l
-      const spec = r.spec.replace(/\s--hash[=\s]\S+/g, '').trim()
-      if (!plainPip(spec)) wrong = `${pkg} is asked for as ${l}`
-      return `<${normalizeName(pkg)}>`
+      if (!plainPip(r.spec)) wrong = `${pkg} is asked for as ${l}`
+      return r.shape
     })
   return { rest: lines.sort().join('\n'), sources: [], ...(wrong ? { wrong } : {}) }
 }
@@ -502,24 +620,75 @@ const pyproject: Reader = (text, pkg) => {
       const r = requirementOf(a ?? b ?? '', pkg)
       if (!r) return all
       if (!plainPip(r.spec)) wrong = `${pkg} is asked for as ${all}`
-      return `"<${want}>"`
+      return JSON.stringify(r.shape)
     })
   })
   return { rest: lines.join('\n'), sources: [], ...(wrong ? { wrong } : {}) }
 }
 
-/** uv.lock / poetry.lock: the alerted package's tables out, and every mention of it in others */
+/**
+ * Is `file` (an sdist or a wheel) a file of `name` at `version`: `<name>-<version>` then `-…`
+ * (a wheel's tags) or `.tar.gz`/`.zip` (an sdist), the name compared normalized (wheels write
+ * `_` for `-`)? `requests-2.32.0.post1.tar.gz` is not a file of 2.32.0.
+ */
+export function isDistFile(file: string, name: string, version: string): boolean {
+  for (let i = file.indexOf('-'); i > 0; i = file.indexOf('-', i + 1)) {
+    if (normalizeName(file.slice(0, i)) !== normalizeName(name)) continue
+    const after = file.slice(i + 1)
+    if (!after.toLowerCase().startsWith(version.toLowerCase())) continue
+    return /^(-.+\.whl|\.tar\.gz|\.tar\.bz2|\.tgz|\.zip|\.tar)$/i.test(after.slice(version.length))
+  }
+  return false
+}
+
+/** each string a TOML value gives `key` (`url = "…"` in `sdist = {…}` or `wheels = [{…}, …]`) */
+const tomlStrings = (value: string, key: string) =>
+  [...value.matchAll(new RegExp(`\\b${key}\\s*=\\s*("(?:[^"\\\\]|\\\\.)*"|'[^']*')`, 'g'))].map(
+    (m) => tomlString(m[1]),
+  )
+
+/**
+ * uv.lock / poetry.lock: the alerted package's tables out, and every mention of it in others.
+ * Its own files must be its own: in uv.lock each `sdist.url` and `wheels[].url` (kept, for head
+ * to come from a host base came from) and in poetry.lock each `files[].file` names
+ * `<name>-<version>` of the version the table locks.
+ */
 function tomlLock(text: string, pkg: string, kind: 'uv' | 'poetry'): Reading {
   const want = normalizeName(pkg)
   const tables = tomlTables(text)
   const sources: string[] = []
+  const artifacts: string[] = []
+  const wrong = new Wrong()
   const kept: Table[] = []
   let skipping = false
   for (const t of tables) {
     if (t.name === 'package') {
       const name = tomlString(t.keys.get('name'))
       skipping = name !== null && normalizeName(name) === want
-      if (skipping) sources.push(kind === 'uv' ? (t.keys.get('source') ?? 'none') : 'pypi')
+      if (skipping) {
+        sources.push(kind === 'uv' ? (t.keys.get('source') ?? 'none') : 'pypi')
+        const version = tomlString(t.keys.get('version')) ?? ''
+        const files =
+          kind === 'uv'
+            ? ['sdist', 'wheels'].flatMap((k) => tomlStrings(t.keys.get(k) ?? '', 'url'))
+            : tomlStrings(t.keys.get('files') ?? '', 'file')
+        for (const f of files) {
+          if (f === null) {
+            wrong.add(`${pkg} ${version}: a file of it cannot be read`)
+            continue
+          }
+          if (kind === 'uv') artifacts.push(f)
+          let file = f
+          if (kind === 'uv')
+            try {
+              file = decodeURIComponent(new URL(f).pathname.split('/').at(-1) ?? '')
+            } catch {
+              file = ''
+            }
+          if (!isDistFile(file, name ?? pkg, version))
+            wrong.add(`${pkg} ${version} is locked to ${f}, not a file of ${pkg} ${version}`)
+        }
+      }
     } else if (!t.name.startsWith('package.')) skipping = false
     if (skipping) {
       if (kind === 'poetry' && t.name === 'package.source')
@@ -543,7 +712,7 @@ function tomlLock(text: string, pkg: string, kind: 'uv' | 'poetry'): Reading {
       .sort()
     return `[${t.name}]\n${keys.join('\n')}`
   })
-  return { rest: rest.join('\n'), sources }
+  return { rest: rest.join('\n'), sources, artifacts, ...wrong.result }
 }
 
 /** how each kind of file is read, by its name; undefined = not one the bump may touch */
@@ -634,6 +803,23 @@ export function bumpProblems(input: BumpInput): string[] {
         from.size
           ? `${c.path}: locks ${pkg} from ${elsewhere.join(', ')}, not from where it came from at base (${[...from].join(', ')})`
           : `${c.path}: locks ${pkg}, which it did not lock at base`,
+      )
+    // a tarball at head is a base copy's URL with only the version of its file changed
+    const unlike = (head.tarballs ?? []).find(
+      (h) => !(base.tarballs ?? []).some((b) => sameTarballPath(b, h)),
+    )
+    if (unlike)
+      out.push(
+        base.tarballs?.length
+          ? `${c.path}: ${pkg} ${unlike.version} is locked to ${unlike.url}, which is not where ${pkg} was at base (${base.tarballs.map((b) => b.url).join(', ')}) with the version changed`
+          : `${c.path}: ${pkg} ${unlike.version} is locked to ${unlike.url}, and no copy at base names a tarball to compare it with`,
+      )
+    // a file (uv.lock's sdist and wheels) at head comes from a host the base ones came from
+    const hosts = new Set((base.artifacts ?? []).map(origin))
+    const away = (head.artifacts ?? []).filter((a) => !hosts.has(origin(a)))
+    if (away.length)
+      out.push(
+        `${c.path}: ${pkg} is locked to ${away.join(', ')}, not from a host it came from at base (${[...hosts].join(', ') || 'none'})`,
       )
   }
   return out

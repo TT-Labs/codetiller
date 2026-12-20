@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { type BumpInput, bumpProblems, type FileChange } from './bump-diff.js'
+import {
+  type BumpInput,
+  bumpProblems,
+  type FileChange,
+  isDistFile,
+  isOwnTarball,
+  lastPackage,
+  sameTarballPath,
+} from './bump-diff.js'
 
 const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`
 const reg = (name: string, v: string) =>
@@ -128,6 +136,7 @@ describe('npm', () => {
     expect(npm([pkg, elsewhere])).toEqual([
       'web/package-lock.json: lodash 4.17.21 is locked to https://evil.example/lodash-4.17.21.tgz, not its own tarball on the registry',
       'web/package-lock.json: locks lodash from https://evil.example, not from where it came from at base (https://registry.npmjs.org)',
+      'web/package-lock.json: lodash 4.17.21 is locked to https://evil.example/lodash-4.17.21.tgz, which is not where lodash was at base (https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz) with the version changed',
     ])
   })
 
@@ -144,11 +153,13 @@ describe('npm', () => {
     const evil = (n: string, v: string) => (n === 'lodash' ? reg('evil', v) : reg(n, v))
     expect(npm(head(evil))).toEqual([
       'web/package-lock.json: lodash 4.17.21 is locked to https://registry.npmjs.org/evil/-/evil-4.17.21.tgz, not its own tarball on the registry',
+      'web/package-lock.json: lodash 4.17.21 is locked to https://registry.npmjs.org/evil/-/evil-4.17.21.tgz, which is not where lodash was at base (https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz) with the version changed',
     ])
     // lodash's own tarball of another version
     const old = (n: string, v: string) => (n === 'lodash' ? reg(n, '4.17.20') : reg(n, v))
     expect(npm(head(old))).toEqual([
       'web/package-lock.json: lodash 4.17.21 is locked to https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz, not its own tarball on the registry',
+      'web/package-lock.json: lodash 4.17.21 is locked to https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz, which is not where lodash was at base (https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz) with the version changed',
     ])
     // a path that merely contains it
     const tail = (n: string, v: string) => `${reg(n, v)}/../../evil-${v}.tgz`
@@ -169,24 +180,31 @@ describe('npm', () => {
     expect(
       scoped([lk('1.2.4', (_n, v) => `https://registry.npmjs.org/@acme%2futil/-/util-${v}.tgz`)]),
     ).toEqual([])
-    // a mirror with a path of its own in front, as an Artifactory remote has
-    expect(
-      scoped([
-        lk('1.2.4', (n, v) =>
-          reg(n, v).replace('registry.npmjs.org', 'registry.npmjs.org/api/npm/remote'),
-        ),
-      ]),
-    ).toEqual([])
+    // a mirror with a path of its own in front, as an Artifactory remote has: the same at base
+    const mirror = (n: string, v: string) =>
+      reg(n, v).replace('registry.npmjs.org', 'registry.npmjs.org/api/npm/remote')
+    const viaMirror = (v: string) => ({
+      path: 'web/package-lock.json',
+      base: lock({ '@acme/util': '1.2.3' }, { '@acme/util': '^1.2.3' }, mirror),
+      head: lock({ '@acme/util': v }, { '@acme/util': '^1.2.3' }, mirror),
+    })
+    expect(scoped([viaMirror('1.2.4')])).toEqual([])
+    // moving to the mirror's path between base and head is not the bump
+    expect(scoped([lk('1.2.4', mirror)])).toEqual([
+      'web/package-lock.json: @acme/util 1.2.4 is locked to https://registry.npmjs.org/api/npm/remote/@acme/util/-/util-1.2.4.tgz, which is not where @acme/util was at base (https://registry.npmjs.org/@acme/util/-/util-1.2.3.tgz) with the version changed',
+    ])
     // the unscoped `util` (another package) is not @acme/util
     expect(
       scoped([lk('1.2.4', (_n, v) => `https://registry.npmjs.org/util/-/util-${v}.tgz`)]),
     ).toEqual([
       'web/package-lock.json: @acme/util 1.2.4 is locked to https://registry.npmjs.org/util/-/util-1.2.4.tgz, not its own tarball on the registry',
+      'web/package-lock.json: @acme/util 1.2.4 is locked to https://registry.npmjs.org/util/-/util-1.2.4.tgz, which is not where @acme/util was at base (https://registry.npmjs.org/@acme/util/-/util-1.2.3.tgz) with the version changed',
     ])
     expect(
       scoped([lk('1.2.4', (_n, v) => `https://registry.npmjs.org/@evil/util/-/util-${v}.tgz`)]),
     ).toEqual([
       'web/package-lock.json: @acme/util 1.2.4 is locked to https://registry.npmjs.org/@evil/util/-/util-1.2.4.tgz, not its own tarball on the registry',
+      'web/package-lock.json: @acme/util 1.2.4 is locked to https://registry.npmjs.org/@evil/util/-/util-1.2.4.tgz, which is not where @acme/util was at base (https://registry.npmjs.org/@acme/util/-/util-1.2.3.tgz) with the version changed',
     ])
   })
 
@@ -249,6 +267,7 @@ describe('npm', () => {
     ).toEqual([
       'pnpm-lock.yaml: lodash 4.17.21 is locked to https://evil.example/l.tgz, not its own tarball on the registry',
       'pnpm-lock.yaml: locks lodash from https://evil.example, not from where it came from at base (registry)',
+      'pnpm-lock.yaml: lodash 4.17.21 is locked to https://evil.example/l.tgz, and no copy at base names a tarball to compare it with',
     ])
   })
 
@@ -281,14 +300,17 @@ describe('npm', () => {
     )
     expect(npm(change(evil), o)).toEqual([
       'yarn.lock: lodash 4.17.21 is locked to https://registry.yarnpkg.com/evil/-/evil-4.17.21.tgz#abc, not its own tarball on the registry',
+      'yarn.lock: lodash 4.17.21 is locked to https://registry.yarnpkg.com/evil/-/evil-4.17.21.tgz#abc, which is not where lodash was at base (https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#abc) with the version changed',
     ])
     // lodash's tarball, but not of the version the entry locks
     const stale = yarn('4.17.21').replace('lodash-4.17.21.tgz', 'lodash-4.17.20.tgz')
     expect(npm(change(stale), o)).toEqual([
       'yarn.lock: lodash 4.17.21 is locked to https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#abc, not its own tarball on the registry',
+      'yarn.lock: lodash 4.17.21 is locked to https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#abc, which is not where lodash was at base (https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#abc) with the version changed',
     ])
     expect(npm(change(yarn('4.17.21', '6.11.0', 'https://evil.example')), o)).toEqual([
       'yarn.lock: locks lodash from https://evil.example, not from where it came from at base (https://registry.yarnpkg.com)',
+      'yarn.lock: lodash 4.17.21 is locked to https://evil.example/lodash/-/lodash-4.17.21.tgz#abc, which is not where lodash was at base (https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#abc) with the version changed',
     ])
   })
 
@@ -757,5 +779,264 @@ describe('pip', () => {
       'pyproject.toml: changes more than the version of requests',
       'uv.lock: changes more than the version of requests',
     ])
+  })
+})
+
+describe('re-review at 9065397', () => {
+  it("1. another scope's tarball is not an unscoped package's, and head keeps base's path", () => {
+    const scoped = [
+      'https://registry.npmjs.org/@evil/lodash/-/lodash-4.17.21.tgz',
+      'https://registry.npmjs.org/@evil%2flodash/-/lodash-4.17.21.tgz',
+      'https://registry.npmjs.org/%40evil/lodash/-/lodash-4.17.21.tgz',
+    ]
+    expect(isOwnTarball(reg('lodash', '4.17.21'), 'lodash', '4.17.21')).toBe(true)
+    for (const url of scoped) expect(isOwnTarball(url, 'lodash', '4.17.21'), url).toBe(false)
+    // a scoped package's own scope is fine, another scope in front of it is not
+    expect(isOwnTarball(reg('@acme/util', '1.2.4'), '@acme/util', '1.2.4')).toBe(true)
+    expect(
+      isOwnTarball('https://r.example/@evil/@acme/util/-/util-1.2.4.tgz', '@acme/util', '1.2.4'),
+    ).toBe(false)
+    expect(
+      sameTarballPath(
+        { url: reg('lodash', '4.17.20'), version: '4.17.20' },
+        { url: reg('lodash', '4.17.21'), version: '4.17.21' },
+      ),
+    ).toBe(true)
+    expect(
+      sameTarballPath(
+        { url: reg('lodash', '4.17.20'), version: '4.17.20' },
+        { url: scoped[0] as string, version: '4.17.21' },
+      ),
+    ).toBe(false)
+
+    // package-lock (and shrinkwrap, the same reader)
+    const pkgLock = (url: string) => [
+      {
+        path: 'web/package-lock.json',
+        base: lock({ lodash: '4.17.20' }, { lodash: '^4.17.20' }),
+        head: lock({ lodash: '4.17.21' }, { lodash: '^4.17.20' }, (n, v) =>
+          n === 'lodash' ? url : reg(n, v),
+        ),
+      },
+    ]
+    for (const url of scoped) {
+      const problems = npm(pkgLock(url))
+      expect(problems[0], url).toBe(
+        `web/package-lock.json: lodash 4.17.21 is locked to ${url}, not its own tarball on the registry`,
+      )
+      expect(problems.at(-1)).toMatch(
+        /which is not where lodash was at base .* with the version changed$/,
+      )
+    }
+    expect(npm(pkgLock(reg('lodash', '4.17.21')))).toEqual([])
+
+    // yarn classic
+    const yarn = (url: string) =>
+      `# yarn lockfile v1\n\nlodash@^4.17.20:\n  version "${url.includes('4.17.21') ? '4.17.21' : '4.17.20'}"\n  resolved "${url}#abc"\n`
+    const y = (url: string) =>
+      npm([{ path: 'yarn.lock', base: yarn(reg('lodash', '4.17.20')), head: yarn(url) }], {
+        manifests: ['yarn.lock'],
+        lockfiles: ['yarn.lock'],
+      })
+    expect(y(reg('lodash', '4.17.21'))).toEqual([])
+    expect(y(scoped[0] as string)[0]).toMatch(/not its own tarball on the registry$/)
+
+    // pnpm resolution.tarball
+    const pnpm = (url: string, v: string) =>
+      `lockfileVersion: '9.0'\npackages:\n  lodash@${v}:\n    resolution: {integrity: sha512-${v}, tarball: '${url}'}\n`
+    const p = (url: string) =>
+      npm(
+        [
+          {
+            path: 'pnpm-lock.yaml',
+            base: pnpm(reg('lodash', '4.17.20'), '4.17.20'),
+            head: pnpm(url, '4.17.21'),
+          },
+        ],
+        { manifests: ['pnpm-lock.yaml'], lockfiles: ['pnpm-lock.yaml'] },
+      )
+    expect(p(reg('lodash', '4.17.21'))).toEqual([])
+    expect(p(scoped[1] as string)[0]).toMatch(/not its own tarball on the registry$/)
+  })
+
+  it("2. uv.lock: the alerted package's sdist and wheels must be its files, from a host it came from", () => {
+    const uv = (version: string, sdist: string, wheel: string) =>
+      [
+        'version = 1',
+        '',
+        '[[package]]',
+        'name = "requests"',
+        `version = "${version}"`,
+        'source = { registry = "https://pypi.org/simple" }',
+        `sdist = { url = "${sdist}", hash = "sha256:a", size = 1 }`,
+        'wheels = [',
+        `    { url = "${wheel}", hash = "sha256:b", size = 2 },`,
+        ']',
+        '',
+      ].join('\n')
+    const files = 'https://files.pythonhosted.org/packages/ab/cd'
+    const base = uv(
+      '2.31.0',
+      `${files}/requests-2.31.0.tar.gz`,
+      `${files}/requests-2.31.0-py3-none-any.whl`,
+    )
+    const run = (head: string) =>
+      bumpProblems({
+        ecosystem: 'pip',
+        package: 'requests',
+        manifests: ['uv.lock'],
+        lockfiles: ['uv.lock'],
+        changes: [{ path: 'uv.lock', base, head }],
+      })
+    expect(
+      run(
+        uv(
+          '2.32.0',
+          `${files}/requests-2.32.0.tar.gz`,
+          `${files}/requests-2.32.0-py3-none-any.whl`,
+        ),
+      ),
+    ).toEqual([])
+    // the reviewer's case: a wheel from another host
+    expect(
+      run(
+        uv(
+          '2.32.0',
+          `${files}/requests-2.32.0.tar.gz`,
+          'https://evil.example/requests-2.32.0-py3-none-any.whl',
+        ),
+      ),
+    ).toEqual([
+      'uv.lock: requests is locked to https://evil.example/requests-2.32.0-py3-none-any.whl, not from a host it came from at base (https://files.pythonhosted.org)',
+    ])
+    // the same host, but another package's file, or another version's
+    expect(
+      run(uv('2.32.0', `${files}/evil-2.32.0.tar.gz`, `${files}/requests-2.32.0-py3-none-any.whl`)),
+    ).toEqual([
+      `uv.lock: requests 2.32.0 is locked to ${files}/evil-2.32.0.tar.gz, not a file of requests 2.32.0`,
+    ])
+    expect(
+      run(
+        uv(
+          '2.32.0',
+          `${files}/requests-2.32.0.tar.gz`,
+          `${files}/requests-2.31.0-py3-none-any.whl`,
+        ),
+      ),
+    ).toEqual([
+      `uv.lock: requests 2.32.0 is locked to ${files}/requests-2.31.0-py3-none-any.whl, not a file of requests 2.32.0`,
+    ])
+    expect(isDistFile('Requests-2.32.0.tar.gz', 'requests', '2.32.0')).toBe(true)
+    expect(
+      isDistFile('typing_extensions-4.12.0-py3-none-any.whl', 'typing-extensions', '4.12.0'),
+    ).toBe(true)
+    expect(isDistFile('python-dateutil-2.9.0.tar.gz', 'python_dateutil', '2.9.0')).toBe(true)
+    expect(isDistFile('requests-2.32.0.post1.tar.gz', 'requests', '2.32.0')).toBe(false)
+    expect(isDistFile('requests-2.32.01.tar.gz', 'requests', '2.32.0')).toBe(false)
+  })
+
+  it('3. yarn classic: only the entry’s own keys count, and a key given twice fails', () => {
+    const own = (v: string) => `https://registry.yarnpkg.com/lodash/-/lodash-${v}.tgz#abc`
+    const base = `# yarn lockfile v1\n\nlodash@^4.17.20:\n  version "4.17.20"\n  resolved "${own('4.17.20')}"\n  integrity sha512-a\n`
+    const run = (head: string) =>
+      npm([{ path: 'yarn.lock', base, head }], {
+        manifests: ['yarn.lock'],
+        lockfiles: ['yarn.lock'],
+      })
+    const entry = (lines: string[]) =>
+      `# yarn lockfile v1\n\nlodash@^4.17.20:\n${lines.join('\n')}\n`
+    expect(
+      run(entry(['  version "4.17.21"', `  resolved "${own('4.17.21')}"`, '  integrity sha512-b'])),
+    ).toEqual([])
+    // yarn takes the last of a key given twice; the check takes neither
+    for (const key of ['version', 'resolved', 'integrity']) {
+      const lines = [
+        '  version "4.17.21"',
+        `  resolved "${own('4.17.21')}"`,
+        '  integrity sha512-b',
+      ]
+      const twice = lines.find((l) => l.startsWith(`  ${key}`)) as string
+      expect(run(entry([...lines, twice]))[0], key).toBe(
+        `yarn.lock: entry lodash@^4.17.20: ${key} given more than once`,
+      )
+    }
+    // a deeper-indented `resolved` is not the entry's: the entry's own is what is read
+    const deeper = run(
+      entry([
+        '  version "4.17.21"',
+        '  dependencies:',
+        '    resolved "https://evil.example/lodash-4.17.21.tgz"',
+        `  resolved "${own('4.17.21')}"`,
+      ]),
+    )
+    expect(deeper.some((d) => d.includes('evil.example'))).toBe(false)
+  })
+
+  it('4. requirements.txt and pyproject.toml: extras and the marker stay, only the specifier moves', () => {
+    const run = (path: string, base: string, head: string) =>
+      bumpProblems({
+        ecosystem: 'pip',
+        package: 'requests',
+        manifests: [path],
+        lockfiles: [path],
+        changes: [{ path, base, head }],
+      })
+    const req = (line: string) => `flask==3.0.0\n${line}\n`
+    expect(run('requirements.txt', req('requests==2.31.0'), req('requests==2.32.0'))).toEqual([])
+    expect(
+      run(
+        'requirements.txt',
+        req('requests[socks]==2.31.0 ; python_version >= "3.8"'),
+        req('Requests[SOCKS]==2.32.0 ; python_version >= "3.8"'),
+      ),
+    ).toEqual([])
+    // the reviewer's case: extras added
+    expect(
+      run('requirements.txt', req('requests==2.31.0'), req('requests[socks]==2.32.0')),
+    ).toEqual(['requirements.txt: changes more than the version of requests'])
+    // a marker added, or changed
+    expect(
+      run(
+        'requirements.txt',
+        req('requests==2.31.0'),
+        req('requests==2.32.0 ; sys_platform == "win32"'),
+      ),
+    ).toEqual(['requirements.txt: changes more than the version of requests'])
+    const py = (dep: string) => `[project]\nname = "app"\ndependencies = [\n  "${dep}",\n]\n`
+    expect(run('pyproject.toml', py('requests>=2.31.0'), py('requests>=2.32.0'))).toEqual([])
+    expect(run('pyproject.toml', py('requests>=2.31.0'), py('requests[socks]>=2.32.0'))).toEqual([
+      'pyproject.toml: changes more than the version of requests',
+    ])
+  })
+
+  it('5. overrides of the alerted package stay in the comparison; bun tells @types/lodash from lodash', () => {
+    const o = { manifests: ['pnpm-lock.yaml'], lockfiles: ['pnpm-lock.yaml'] }
+    const pnpm = (v: string, overrides = '') =>
+      `lockfileVersion: '9.0'\n${overrides}packages:\n  lodash@${v}:\n    resolution: {integrity: sha512-${v}}\n`
+    const run = (head: string) => npm([{ path: 'pnpm-lock.yaml', base: pnpm('4.17.20'), head }], o)
+    expect(run(pnpm('4.17.21'))).toEqual([])
+    expect(run(pnpm('4.17.21', 'overrides:\n  lodash: 4.17.21\n'))).toEqual([
+      'pnpm-lock.yaml: changes more than the version of lodash',
+    ])
+    // bun: overrides the same
+    const bun = (v: string, types: string, overrides = '') =>
+      `{\n  "lockfileVersion": 1,\n  "workspaces": { "": { "dependencies": { "lodash": "^4.17.20", "@types/lodash": "^4.14.0" } } },${overrides}\n  "packages": {\n    "lodash": ["lodash@${v}", "", {}, "sha512-${v}"],\n    "@types/lodash": ["@types/lodash@${types}", "", {}, "sha512-t${types}"],\n  },\n}\n`
+    const b = (head: string) =>
+      npm([{ path: 'bun.lock', base: bun('4.17.20', '4.14.0'), head }], {
+        manifests: ['bun.lock'],
+        lockfiles: ['bun.lock'],
+      })
+    // @types/lodash is another package: unchanged it is nothing to say, changed it is more than the bump
+    expect(b(bun('4.17.21', '4.14.0'))).toEqual([])
+    expect(b(bun('4.17.21', '4.17.0'))).toEqual([
+      'bun.lock: changes more than the version of lodash',
+    ])
+    expect(b(bun('4.17.21', '4.14.0', '\n  "overrides": { "lodash": "4.17.21" },'))).toEqual([
+      'bun.lock: changes more than the version of lodash',
+    ])
+    expect(lastPackage('lodash')).toBe('lodash')
+    expect(lastPackage('qs/lodash')).toBe('lodash')
+    expect(lastPackage('@types/lodash')).toBe('@types/lodash')
+    expect(lastPackage('qs/@types/lodash')).toBe('@types/lodash')
   })
 })
