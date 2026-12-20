@@ -221,6 +221,10 @@ export class Delivery {
     }
     try {
       await this.autoMergeOff(item, run.id)
+      // what tells the factory's own heads on the pull request from anyone else's later; before
+      // the push: GitHub shows the new head before git returns, and a sync reading it then must
+      // know it (a head recorded but never pushed is still the factory's own commit)
+      items.pulls.addPush(item.id, head)
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
       const existing = items.pulls.pr(item.id)
       if (existing) {

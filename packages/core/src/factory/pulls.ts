@@ -88,6 +88,28 @@ export class Pulls {
     return row ? row.target : undefined
   }
 
+  /** `head` was pushed by the factory to the task's branch */
+  addPush(itemId: string, head: string) {
+    this.db.run(
+      'INSERT OR IGNORE INTO work_pushes (item_id, head, pushed_at) VALUES (?, ?, ?)',
+      itemId,
+      head,
+      this.db.now(),
+    )
+  }
+
+  /**
+   * Whether the factory pushed `head` to the task's branch, from the heads it recorded pushing;
+   * undefined = it recorded no push of the task at all (a pull request from before pushes were
+   * recorded).
+   */
+  pushed(itemId: string, head: string): boolean | undefined {
+    const heads = this.db
+      .all<{ head: string }>('SELECT head FROM work_pushes WHERE item_id = ?', itemId)
+      .map((r) => r.head)
+    return heads.length ? heads.includes(head) : undefined
+  }
+
   /** Open items that have a PR, with it: what the PR sync watches. */
   open(): { item: WorkItem; pr: PrRef }[] {
     return this.db
