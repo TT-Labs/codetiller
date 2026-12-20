@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { AgentResult } from '../agents/agent.js'
 import { configHash } from '../config/config.js'
 import { runIdFor } from '../util/ids.js'
+import { disabledText, enabledAt } from './auto-merge.js'
 import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { AlertRow } from './dependabot.js'
 import { withRegistryFacts } from './dependabot.js'
@@ -207,6 +208,7 @@ export class Delivery {
       return { pushed: false, note, status, reading, refused: opening.refused }
     }
     try {
+      await this.autoMergeOff(item, run.id)
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
       const existing = items.pulls.pr(item.id)
       if (existing) {
@@ -243,6 +245,27 @@ export class Delivery {
       items.event(item.id, 'factory', 'pr', message, run.id)
       return { pushed: false, note: `${note}\n\n${message}`, status, reading }
     }
+  }
+
+  /**
+   * Auto-merge the factory enabled was for the commit it was enabled at (`auto-merge.ts`): before
+   * another commit is pushed it is turned off, else GitHub could merge a commit no decision is
+   * of. If it cannot be turned off, nothing is pushed.
+   */
+  private async autoMergeOff(item: WorkItem, runId: string | undefined) {
+    const { forge } = this.deps
+    const pr = this.items.pulls.pr(item.id)
+    const head = pr && enabledAt(this.items.events(item.id), pr.number)
+    if (!pr || !head || !forge?.disableAutoMerge) return
+    const status = await forge.status(item.repo, pr.number)
+    if (status.autoMerge !== false) await forge.disableAutoMerge(item.repo, pr.number)
+    this.items.event(
+      item.id,
+      'factory',
+      'pr',
+      disabledText(pr.number, head, 'a new commit is pushed; the new head is decided anew'),
+      runId,
+    )
   }
 
   /**

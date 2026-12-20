@@ -8,15 +8,15 @@ import type { Verdict } from './verdict.js'
 
 /*
  * Whether a security task's pull request may merge without a human (#89, #84): pure, from what
- * the factory already stores. Nothing here merges; #164 acts on the decision. Every rule must
+ * the factory already stores. Nothing here merges; `auto-merge.ts` acts on the decision. Every rule must
  * hold, else the pull request stays a draft for a human and the decision names each rule that
  * failed. CI that has not finished on the head is no failure: the decision is `not_yet`.
  *
  * The factory records a decision only when CI on the head changes (`sync.ts`), so the timeline
- * may be behind what is stored now: whoever acts on it (#164) computes the decision again, from
- * a fresh CI reading, rather than reading the timeline. Nor does `passed` here say the checks the
- * branch protection requires ran: an early status (a CLA bot) can be all there is. #164 must also
- * require the protected branch's required checks.
+ * may be behind what is stored now: whoever acts on it (`sync.ts` → `auto-merge.ts`) computes
+ * the decision again, from a fresh CI reading, rather than reading the timeline. Nor does `passed`
+ * here say the checks the branch protection requires ran: an early status (a CLA bot) can be all
+ * there is; `auto-merge.ts` also requires the protected branch's required checks.
  */
 
 /** the rules, in the order the decision names them */

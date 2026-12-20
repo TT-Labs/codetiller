@@ -37,6 +37,16 @@ export interface RepoAccess {
    * (`missing` = no such branch); absent = not asked (no `base`)
    */
   base?: true | string
+  /**
+   * with `security.merge: auto`: what auto-merge needs on GitHub (the repository allows it, the
+   * base branch requires status checks, the credential may enable it); absent = not asked
+   */
+  autoMerge?: {
+    branch: string
+    allowed: true | string
+    required: string[] | string
+    may: true | string
+  }
 }
 
 export interface DoctorInput {
@@ -72,9 +82,11 @@ export interface DoctorInput {
   codeScanningRepos?: string[]
   /** of those, the ones with tiller.yaml `factory.repos.<repo>.base`, and that branch */
   bases?: Record<string, string>
+  /** of those, the ones with `security.merge: auto`: what auto-merge needs must be there */
+  autoMergeRepos?: string[]
   repoAccess?: (
     repo: string,
-    opts: { dependabot: boolean; codeScanning?: boolean; base?: string },
+    opts: { dependabot: boolean; codeScanning?: boolean; base?: string; autoMerge?: boolean },
   ) => Promise<RepoAccess>
   /** tiller.yaml `factory.repos` entries for repositories the factory does not know yet */
   pendingRepoSettings?: string[]
@@ -825,10 +837,12 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
       }
       const lacking = viaApp?.lacking ?? []
       const base = input.bases?.[repo]
+      const autoMerge = input.autoMergeRepos?.includes(repo) ?? false
       const asked = {
         dependabot,
         ...(codeScanning ? { codeScanning } : {}),
         ...(base ? { base } : {}),
+        ...(autoMerge ? { autoMerge } : {}),
       }
       const access = await input.repoAccess(repo, asked).catch((e: unknown) => {
         add({
@@ -898,6 +912,8 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
                 fix: `create the branch ${base} in ${repo}, or correct or remove factory.repos.${repo}.base in tiller.yaml`,
               },
         )
+      // asked only where tiller.yaml factory.repos.<repo>.security.merge is auto
+      if (autoMerge) add(autoMergeCheck(repo, access.autoMerge, forge, about))
       // asked only where tiller.yaml factory.repos.<repo>.security.sources has dependabot
       if (dependabot)
         add(
@@ -930,6 +946,54 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
         )
     }
   return checks
+}
+
+/** `auto-merge <repo>`: what enabling auto-merge on an eligible pull request needs on GitHub */
+function autoMergeCheck(
+  repo: string,
+  am: RepoAccess['autoMerge'],
+  forge: 'app' | 'token',
+  about: AppAbout | undefined,
+): DoctorCheck {
+  const name = `auto-merge ${repo}`
+  if (!am)
+    return {
+      name,
+      status: 'warn',
+      detail: 'security.merge is auto, and what auto-merge needs was not checked',
+    }
+  const missing: string[] = []
+  const fixes: string[] = []
+  if (am.allowed !== true) {
+    missing.push(am.allowed)
+    fixes.push(`turn on Settings → General → Allow auto-merge in ${repo}`)
+  }
+  if (typeof am.required === 'string') {
+    missing.push(am.required)
+    fixes.push(
+      `require at least one status check on ${am.branch} (branch protection or a ruleset: Require status checks to pass)`,
+    )
+  }
+  if (am.may !== true) {
+    missing.push(am.may)
+    fixes.push(
+      forge === 'app'
+        ? grantFix(['Contents: write', 'Pull requests: write'], about)
+        : 'give the token Contents: write and Pull requests: write on this repository',
+    )
+  }
+  if (!missing.length)
+    return {
+      name,
+      status: 'ok',
+      detail: `allowed; ${am.branch} requires ${(am.required as string[]).join(', ')}`,
+    }
+  return {
+    name,
+    status: 'warn',
+    detail: `security.merge is auto, and ${missing.join('; ')}: its pull requests stay with a human`,
+    fix: fixes.join('; '),
+  }
 }
 
 export const freeBytesOf = (dir: string) => () =>

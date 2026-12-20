@@ -79,7 +79,13 @@ Only a comment from someone who **may push to the repository** queues a run: its
 
 ## Merging and closing
 
-Merging stays with you. The factory never merges.
+Merging stays with you. The factory never merges. The one exception is opt-in per repository: with [`security.merge: auto`](configuration.md#auto-merge), the factory marks a Dependabot task's pull request ready for review and turns on GitHub's auto-merge (squash) when the [merge decision](configuration.md#merge-decision) allows it. GitHub then merges it once the base branch's protection is satisfied, so its required checks stay the last gate. The factory turns auto-merge on only when:
+
+- the repository allows auto-merge (**Settings → General → Allow auto-merge**),
+- the branch the pull request merges into requires at least one status check, through classic branch protection or a ruleset, and
+- each of those required checks has passed on the pull request's head.
+
+Otherwise the pull request stays a draft for a human, and the timeline says why (`auto-merge refused on PR #7 at 1a2b3c4: the repository does not allow auto-merge …`). While a required check has not reported yet, the timeline says `auto-merge waits …`. When the factory turns auto-merge on, the timeline names the setting that allowed it: `auto-merge enabled on PR #7 at 1a2b3c4 (squash): tiller.yaml factory.repos.acme/shop.security.merge is auto, merge_only allows patch`. See [Auto-merge](configuration.md#auto-merge) for when it is turned off again.
 
 - A merged pull request sets its task to `COMPLETED`, whether it was merged into the default branch or into the repository's `base`.
 - A pull request merged into `base` does not close its issue: GitHub ignores `Closes #N` outside the default branch. The issue closes when `base` reaches the default branch.

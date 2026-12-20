@@ -12,6 +12,7 @@ import {
   olderImages,
   parseDockerSize,
   parseSystemDf,
+  type RepoAccess,
   renderDoctor,
 } from './doctor.js'
 
@@ -616,6 +617,51 @@ it('fails a repository whose base branch is not on the forge, and asks only wher
   )
   expect(gone?.fix).toMatch(/create the branch nope in o\/gone, or correct or remove/)
   expect(doctorOk(checks)).toBe(false)
+})
+
+it('security.merge: auto: checks allow_auto_merge, required checks on the base branch and that the credential may enable it', async () => {
+  const asked: [string, boolean | undefined][] = []
+  const gates: Record<string, NonNullable<RepoAccess['autoMerge']>> = {
+    'o/ok': { branch: 'main', allowed: true, required: ['ci', 'build'], may: true },
+    'o/bare': {
+      branch: 'next',
+      allowed: 'the repository does not allow auto-merge (allow_auto_merge is off)',
+      required: 'neither the branch protection nor the rulesets of next require a status check',
+      may: 'the token may not push to the repository',
+    },
+  }
+  const checks = await doctor(
+    await input({
+      repos: ['o/r', 'o/ok', 'o/bare'],
+      autoMergeRepos: ['o/ok', 'o/bare'],
+      repoAccess: async (repo, opts) => {
+        asked.push([repo, opts.autoMerge])
+        return {
+          push: true,
+          ci: true,
+          ...(opts.autoMerge ? { autoMerge: gates[repo] } : {}),
+        }
+      },
+    }),
+  )
+  expect(asked).toEqual([
+    ['o/r', undefined],
+    ['o/ok', true],
+    ['o/bare', true],
+  ])
+  expect(by(checks)).toMatchObject({ 'auto-merge o/ok': 'ok', 'auto-merge o/bare': 'warn' })
+  expect(by(checks)['auto-merge o/r']).toBeUndefined()
+  expect(checks.find((c) => c.name === 'auto-merge o/ok')?.detail).toBe(
+    'allowed; main requires ci, build',
+  )
+  const bare = checks.find((c) => c.name === 'auto-merge o/bare')
+  // what is missing, each of it
+  expect(bare?.detail).toBe(
+    'security.merge is auto, and the repository does not allow auto-merge (allow_auto_merge is off); neither the branch protection nor the rulesets of next require a status check; the token may not push to the repository: its pull requests stay with a human',
+  )
+  expect(bare?.fix).toContain('Allow auto-merge in o/bare')
+  expect(bare?.fix).toContain('require at least one status check on next')
+  expect(bare?.fix).toContain('Contents: write and Pull requests: write')
 })
 
 it('local models: the server answers where the gateway asks it, and serves the listed models', async () => {

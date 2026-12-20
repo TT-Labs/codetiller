@@ -10,7 +10,8 @@ import { UserError } from '../util/errors.js'
  * code scanning alerts of `code_scanning_tools` at `min_severity` or above (`code-scanning.ts`);
  * `queue: auto` queues those tasks within `max_per_day` and `max_cost_usd_per_day`
  * (`auto-queue.ts`). `merge: auto` and `merge_only` decide whether a pull request may merge
- * without a human (`merge-decision.ts`); the decision is recorded, nothing merges yet.
+ * without a human (`merge-decision.ts`); one that may gets GitHub's auto-merge (`auto-merge.ts`),
+ * the factory never merges itself.
  */
 export const SECURITY_SOURCES = ['dependabot', 'code-scanning', 'issues'] as const
 export const SEMVER_RANGES = ['patch', 'minor', 'major'] as const

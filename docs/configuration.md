@@ -300,7 +300,7 @@ How much security work the factory may do on the repository without a human. Eve
 | --- | --- | --- |
 | `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. `dependabot` imports the repository's open [Dependabot alerts](tasks.md#from-dependabot-alerts) as tasks, whatever its issue label; `code-scanning` its open [code scanning alerts](tasks.md#from-code-scanning-alerts), one task each. |
 | `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues tasks from structured sources (Dependabot and code scanning alerts), within the daily limits below. See [Automatic queueing](#automatic-queueing). |
-| `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory decides for each pull request of a Dependabot task whether it may merge without a human; never for tasks from code scanning alerts. See [Merge decision](#merge-decision). |
+| `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory decides for each pull request of a Dependabot task whether it may merge without a human, and turns on GitHub's auto-merge for one that may; never for tasks from code scanning alerts. See [Merge decision](#merge-decision) and [Auto-merge](#auto-merge). |
 | `merge_only` | `[]` | With `merge: auto`: the semver steps a dependency bump may take and still merge without a human: any of `patch`, `minor`, `major`. None = no bump merges without a human. |
 | `max_per_day` | none | With `queue: auto`: the factory queues at most this many tasks a day, a positive whole number. |
 | `code_scanning_tools` | `[CodeQL]` | With `sources: [code-scanning]`: only alerts of these tools (the tool name GitHub shows, such as `CodeQL`) are imported. |
@@ -326,14 +326,14 @@ The block is checked when `tiller.yaml` is read: an unknown key, source or value
 > Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.
 
 > [!NOTE]
-> `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), `sources: [code-scanning]` [code scanning alerts](tasks.md#from-code-scanning-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. With `merge: auto` the factory records on the timeline whether a pull request [may merge without a human](#merge-decision), and does not merge it yet.
+> `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), `sources: [code-scanning]` [code scanning alerts](tasks.md#from-code-scanning-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. With `merge: auto` the factory records on the timeline whether a pull request [may merge without a human](#merge-decision), and turns on GitHub's [auto-merge](#auto-merge) for one that may. It never merges itself.
 
 #### Merge decision
 
-With `merge: auto`, the factory decides whether the pull request of a security task may merge without a human. It decides when CI on the pull request's head changes to passed or failed, and the timeline says `merge decision: may merge without a human` or `merge decision: a human merges, the pull request stays a draft`, with each rule that failed. The factory does not merge anything yet: the decision is only recorded. With `merge: manual`, the default, the factory records no decision.
+With `merge: auto`, the factory decides whether the pull request of a security task may merge without a human. It decides when CI on the pull request's head changes to passed or failed, and the timeline says `merge decision: may merge without a human` or `merge decision: a human merges, the pull request stays a draft`, with each rule that failed. A pull request that may merge gets GitHub's [auto-merge](#auto-merge). With `merge: manual`, the default, the factory records no decision.
 
 > [!NOTE]
-> The timeline records a decision only when CI on the head changes. It can lag behind what the factory knows now, such as a later verification or reading. Whatever acts on the decision computes it again from a fresh CI reading and does not read it from the timeline. CI `passed` also does not mean that the checks the protected branch requires have run: an early status, such as a CLA bot's, can be the only one. Acting on the decision must also require those checks.
+> The timeline records a decision only when CI on the head changes. It can lag behind what the factory knows now, such as a later verification or reading. [Auto-merge](#auto-merge) computes the decision again on every sync, from a fresh CI reading, and does not read it from the timeline. CI `passed` also does not mean that the checks the protected branch requires have run: an early status, such as a CLA bot's, can be the only one. Auto-merge also requires those checks.
 
 The pull request may merge without a human only if every one of these rules holds:
 
@@ -353,6 +353,42 @@ The pull request may merge without a human only if every one of these rules hold
 | `semver` | The semver step of every resolved version that changed, base → head, is in `merge_only`. The factory compares each lockfile separately. A version new at head is measured from the highest version that lockfile resolved at base below it. A version gone at head is measured to the lowest version the lockfile resolves at head at or above it. Every step counts, so base `1.2.3` and `2.0.0` → head `2.0.1` is a patch step and a major step. These count as `major`: an unknown version (no version on one side, or a version that is not a release, such as a Go pseudo-version or a Python local version), a prerelease on either side (for Python also a dev release), a step down, another Python epoch, in 0.x a minor step (`0.2.3` → `0.3.0`), and in 0.0.x any step (`0.0.3` → `0.0.4`). |
 
 The verdict of the verification records each changed resolved version and its step as data, next to the lines of the resolved-version check: the package, the version at base (none if the lockfile did not lock it), the version at head (none if it is gone), and `patch`, `minor` or `major`. The verdict also records the lockfiles the check read and the commit it verified.
+
+#### Auto-merge
+
+With `merge: auto`, each pull request sync computes the [merge decision](#merge-decision) again for each open pull request of a security task, from the CI reading of that pass. When the decision is "may merge without a human", the factory marks the draft ready for review and turns on GitHub's auto-merge with the squash method, for the pull request's head commit only. The factory never calls GitHub's merge endpoint. GitHub merges the pull request once the base branch's protection is satisfied, so its required checks and reviews stay the last gate.
+
+Before turning auto-merge on, the factory checks on GitHub:
+
+| Requirement | Without it |
+| --- | --- |
+| The repository allows auto-merge (`allow_auto_merge`, **Settings → General → Allow auto-merge**). | Refused: `auto-merge refused on PR #7 at 1a2b3c4: the repository does not allow auto-merge (allow_auto_merge is off); the pull request stays a draft, a human merges`. |
+| The branch the pull request merges into requires at least one status check. The factory reads both the branch's classic protection and the rulesets that apply to the branch (`required_status_checks` rules), and takes the checks of both. | Refused, with `neither the branch protection nor the rulesets of main require a status check`, or `… could not be read` when the credential can read neither. |
+| Each required check has passed on the pull request's head. A check run counts when it succeeded, was neutral or was skipped; a commit status when it is `success`. | The factory waits: `auto-merge waits on PR #7 at 1a2b3c4: required checks of main have not passed on the head yet: build`. It tries again on the next sync. |
+
+Each of these lines appears once on the timeline. Fix the setting on GitHub and the next sync turns auto-merge on. When it does, the timeline names the setting that allowed it, the decision, and the required checks:
+
+```text
+auto-merge enabled on PR #7 at 1a2b3c4 (squash): tiller.yaml factory.repos.acme/shop.security.merge is auto, merge_only allows patch
+- merge decision: may merge without a human (lodash 4.17.20 → 4.17.21 (patch))
+- marked ready for review
+- GitHub merges it once the branch protection of main is satisfied; required checks: build
+```
+
+If GitHub refuses to turn auto-merge on, the timeline says `auto-merge not enabled … GitHub refused (…); a human merges`. The factory does not ask again for that commit. GitHub refuses, for example, a pull request that it could merge right away (`Pull request is in clean status`): nothing else is pending, so a human merges it.
+
+Auto-merge applies to the commit it was turned on for. The factory turns it off again (`auto-merge disabled on PR #7 at 1a2b3c4: …`):
+
+- before the factory pushes another commit to the branch. If GitHub does not turn it off, nothing is pushed.
+- when the pull request's head moves, such as after a push by someone else. The new head is decided anew.
+- when the decision on the same head no longer says "may merge", for example when the second reader raises concerns or a CI check fails on a rerun. That commit then stays with a human.
+
+If someone turns auto-merge off on GitHub, the factory leaves it off for that commit. It never touches auto-merge that a human turned on.
+
+The credential needs `Contents: write` and `Pull requests: write`, as for any task, and must be able to read the repository's settings and the base branch's protection or rulesets. [`tiller doctor`](operations.md#doctor) checks all of this for each repository with `merge: auto`.
+
+> [!NOTE]
+> The factory matches required checks by name. A ruleset or classic protection that also requires the check to come from a specific app is enforced by GitHub, not by the factory. If only one of classic protection and rulesets can be read, the factory uses the checks it can read, and GitHub still enforces the rest.
 
 #### Automatic queueing
 

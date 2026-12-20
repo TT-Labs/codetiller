@@ -25,6 +25,12 @@ export interface PrStatus {
   conflict: boolean | null
   /** commit the PR branch is at */
   head?: string
+  /** the branch it merges into */
+  base?: string
+  /** still a draft */
+  draft?: boolean
+  /** auto-merge is enabled on it (by anyone) */
+  autoMerge?: boolean
 }
 
 /** One check of the repository's CI on a commit. */
@@ -41,6 +47,11 @@ export interface CiStatus {
   state: 'none' | 'pending' | 'passed' | 'failed'
   failing: CiCheck[]
   total: number
+  /**
+   * names of the checks that finished and passed (a check run that succeeded, was neutral or
+   * skipped, as a required check counts them; a commit status `success`); absent = not said
+   */
+  passed?: string[]
   /**
    * Why the reading is not whole (one of the two kinds of result could not be read, more checks
    * than are read): a failure it shows is real, but `passed` or `none` proves nothing.
@@ -67,6 +78,24 @@ export interface PrComment {
   line?: number
 }
 
+/** What a repository's settings say about enabling auto-merge on a pull request into `branch`. */
+export interface AutoMergeGate {
+  /** the branch asked about: the one named, else the repository's default branch */
+  branch: string
+  /** the repository allows auto-merge (`allow_auto_merge`); a string = why not */
+  allowed: true | string
+  /**
+   * the status checks the branch requires, from its classic branch protection and the rulesets
+   * that apply to it; a string = why none are known (neither readable, or neither requires one)
+   */
+  required: string[] | string
+}
+
+/** {@link AutoMergeGate} for `tiller doctor`, and whether the credential may enable auto-merge */
+export interface AutoMergeAccess extends AutoMergeGate {
+  may: true | string
+}
+
 /**
  * The factory owns forge credentials; the agent container never sees them: a personal token,
  * or short-lived installation tokens of a GitHub App minted per repository.
@@ -90,6 +119,16 @@ export interface Forge {
   ci?(repo: string, sha: string): Promise<CiStatus>
   /** the end of a failing check's log, where it says what failed; null = not available */
   ciLog?(repo: string, check: CiCheck): Promise<string | null>
+  /** what allows auto-merge into `branch` (undefined = the default branch); reads only */
+  autoMergeGate?(repo: string, branch: string | undefined): Promise<AutoMergeGate>
+  /**
+   * Mark the pull request ready for review when it is a draft, then enable auto-merge (squash) on
+   * it, for the commit `head` only. GitHub merges it once its branch protection is satisfied;
+   * the factory never merges. `readied` = it was a draft.
+   */
+  enableAutoMerge?(repo: string, number: number, head: string): Promise<{ readied: boolean }>
+  /** turn auto-merge off on the pull request */
+  disableAutoMerge?(repo: string, number: number): Promise<void>
 }
 
 /** at most this many pages of check runs, and of statuses, are read for one commit */
@@ -97,6 +136,26 @@ const MAX_CI_PAGES = 10
 
 // conclusions of a finished check that mean it did not pass
 const FAILED = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure'])
+// conclusions of a finished check that a required status check takes as passed
+const PASSED = new Set(['success', 'neutral', 'skipped'])
+
+/** the status code of a GitHub error, else the start of its message */
+const errorCode = (e: Error) => /: (\d{3}) /.exec(e.message)?.[1] ?? e.message.slice(0, 80)
+
+const READY = `mutation($id: ID!) {
+  markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } }
+}`
+const ENABLE = `mutation($id: ID!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $head }) {
+    pullRequest { autoMergeRequest { enabledAt } }
+  }
+}`
+const DISABLE = `mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) { pullRequest { number } }
+}`
+const AUTO_MERGE_ALLOWED = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { autoMergeAllowed }
+}`
 
 /**
  * The part of a CI job log that says what failed: the lines up to the last error marker, without
@@ -170,13 +229,113 @@ export class GitHubForge implements Forge {
       merged: boolean
       mergeable: boolean | null
       head?: { sha: string }
+      base?: { ref: string }
+      draft?: boolean
+      auto_merge?: object | null
     }>('GET', `/repos/${repo}/pulls/${number}`)
     return {
       state: pr.state,
       merged: pr.merged,
       conflict: pr.mergeable === null || pr.mergeable === undefined ? null : !pr.mergeable,
       head: pr.head?.sha,
+      ...(pr.base ? { base: pr.base.ref } : {}),
+      ...(typeof pr.draft === 'boolean' ? { draft: pr.draft } : {}),
+      ...(pr.auto_merge === undefined ? {} : { autoMerge: pr.auto_merge !== null }),
     }
+  }
+
+  async autoMergeGate(repo: string, branch: string | undefined): Promise<AutoMergeGate> {
+    const r = await this.api.call<{ default_branch: string; allow_auto_merge?: boolean }>(
+      'GET',
+      `/repos/${repo}`,
+    )
+    const target = branch ?? r.default_branch
+    // the REST answer may leave the setting out (it depends on the token); GraphQL says it to readers
+    let allow = r.allow_auto_merge
+    if (typeof allow !== 'boolean') {
+      const [owner, name] = repo.split('/')
+      allow = await this.api
+        .graphql<{ repository: { autoMergeAllowed?: boolean } | null }>(repo, AUTO_MERGE_ALLOWED, {
+          owner,
+          name,
+        })
+        .then(
+          (d) => d.repository?.autoMergeAllowed,
+          () => undefined,
+        )
+    }
+    const allowed =
+      allow === true
+        ? (true as const)
+        : allow === false
+          ? 'the repository does not allow auto-merge (allow_auto_merge is off)'
+          : 'whether the repository allows auto-merge (allow_auto_merge) could not be read'
+    const b = encodeURIComponent(target)
+    const found = new Set<string>()
+    const unread: string[] = []
+    // classic branch protection: the branch's own summary, readable without Administration
+    await this.api
+      .call<{
+        protection?: {
+          required_status_checks?: {
+            enforcement_level?: string
+            contexts?: string[]
+            checks?: { context: string }[]
+          }
+        }
+      }>('GET', `/repos/${repo}/branches/${b}`)
+      .then(
+        (br) => {
+          const rsc = br.protection?.required_status_checks
+          if (!rsc || rsc.enforcement_level === 'off') return
+          for (const c of rsc.contexts ?? []) found.add(c)
+          for (const c of rsc.checks ?? []) found.add(c.context)
+        },
+        (e: Error) => unread.push(`branch protection: ${errorCode(e)}`),
+      )
+    // rulesets: every active rule that applies to the branch, from the repository and above
+    await this.api
+      .list<{
+        type: string
+        parameters?: { required_status_checks?: { context: string }[] }
+      }>(`/repos/${repo}/rules/branches/${b}`)
+      .then(
+        (rules) => {
+          for (const rule of rules)
+            if (rule.type === 'required_status_checks')
+              for (const c of rule.parameters?.required_status_checks ?? []) found.add(c.context)
+        },
+        (e: Error) => unread.push(`rulesets: ${errorCode(e)}`),
+      )
+    const required = found.size
+      ? [...found]
+      : unread.length === 2
+        ? `neither the branch protection nor the rulesets of ${target} could be read (${unread.join('; ')})`
+        : `neither the branch protection nor the rulesets of ${target} require a status check${unread.length ? ` (${unread.join('; ')}: not read)` : ''}`
+    return { branch: target, allowed, required }
+  }
+
+  async enableAutoMerge(repo: string, number: number, head: string) {
+    const pr = await this.api.call<{ node_id: string; draft?: boolean; head: { sha: string } }>(
+      'GET',
+      `/repos/${repo}/pulls/${number}`,
+    )
+    if (pr.head.sha !== head)
+      throw new Error(`the pull request is at ${pr.head.sha.slice(0, 8)}, not ${head.slice(0, 8)}`)
+    const readied = pr.draft === true
+    if (readied) await this.api.graphql(repo, READY, { id: pr.node_id })
+    try {
+      await this.api.graphql(repo, ENABLE, { id: pr.node_id, head })
+    } catch (e) {
+      if (!readied) throw e
+      throw new Error(`${(e as Error).message} (it was marked ready for review)`)
+    }
+    return { readied }
+  }
+
+  async disableAutoMerge(repo: string, number: number) {
+    const pr = await this.api.call<{ node_id: string }>('GET', `/repos/${repo}/pulls/${number}`)
+    await this.api.graphql(repo, DISABLE, { id: pr.node_id })
   }
 
   /**
@@ -185,16 +344,20 @@ export class GitHubForge implements Forge {
    * readable from the API and shows on the first push. `dependabot`: also whether its Dependabot
    * alerts are readable (`Dependabot alerts: read`), for a repository that takes work from them;
    * `codeScanning` the same for its code scanning alerts (`Code scanning alerts: read`).
+   * `autoMerge` (a repository with `security.merge: auto`): whether it allows auto-merge, the
+   * status checks `base` (else the default branch) requires, and whether the credential may
+   * enable auto-merge.
    */
   async access(
     repo: string,
-    opts: { dependabot?: boolean; codeScanning?: boolean; base?: string } = {},
+    opts: { dependabot?: boolean; codeScanning?: boolean; base?: string; autoMerge?: boolean } = {},
   ): Promise<{
     push: boolean
     ci: true | string
     dependabot?: true | string
     codeScanning?: true | string
     base?: true | string
+    autoMerge?: AutoMergeAccess
   }> {
     const r = await this.api.call<{ default_branch: string; permissions?: { push?: boolean } }>(
       'GET',
@@ -250,9 +413,31 @@ export class GitHubForge implements Forge {
           `/repos/${repo}/code-scanning/alerts?per_page=1`,
         )
       : undefined
+    const autoMerge = opts.autoMerge
+      ? await this.autoMergeGate(repo, opts.base).then(
+          (g): AutoMergeAccess => ({
+            branch: g.branch,
+            allowed: g.allowed,
+            required: g.required,
+            // marking ready and enabling auto-merge is a write to the pull request
+            may: push
+              ? true
+              : perms
+                ? 'the app lacks Contents: write or Pull requests: write'
+                : 'the token may not push to the repository',
+          }),
+          (e: Error) => ({
+            branch: opts.base ?? r.default_branch,
+            allowed: `not read (${errorCode(e)})`,
+            required: `not read (${errorCode(e)})`,
+            may: push ? (true as const) : 'the credential may not push to the repository',
+          }),
+        )
+      : undefined
     return {
       push,
       ci,
+      ...(autoMerge === undefined ? {} : { autoMerge }),
       ...(dependabot === undefined ? {} : { dependabot }),
       ...(codeScanning === undefined ? {} : { codeScanning }),
       ...(base === undefined ? {} : { base }),
@@ -310,6 +495,7 @@ export class GitHubForge implements Forge {
     interface Check extends CiCheck {
       pending: boolean
       failed: boolean
+      passed: boolean
     }
     const checks: Check[] = [
       ...runs.check_runs.map((r) => ({
@@ -317,6 +503,7 @@ export class GitHubForge implements Forge {
         url: r.html_url,
         pending: r.status !== 'completed',
         failed: r.conclusion !== null && FAILED.has(r.conclusion),
+        passed: r.status === 'completed' && r.conclusion !== null && PASSED.has(r.conclusion),
         // an Actions job and its check run share the id
         ...(r.app?.slug === 'github-actions' ? { job: r.id } : {}),
       })),
@@ -325,6 +512,7 @@ export class GitHubForge implements Forge {
         url: s.target_url,
         pending: s.state === 'pending',
         failed: s.state === 'failure' || s.state === 'error',
+        passed: s.state === 'success',
       })),
     ]
     const failing: CiCheck[] = checks
@@ -341,6 +529,7 @@ export class GitHubForge implements Forge {
             : 'passed',
       failing,
       total: checks.length,
+      passed: [...new Set(checks.filter((c) => c.passed).map((c) => c.name))],
       ...(denied.length || cut.length
         ? { partial: [...denied.map((d) => `not readable: ${d}`), ...cut].join('; ') }
         : {}),

@@ -300,6 +300,7 @@ export function register(program: Command) {
         codeScanningRepos: repos.filter((r) =>
           config.repos[r]?.security.sources.includes('code-scanning'),
         ),
+        autoMergeRepos: repos.filter((r) => config.repos[r]?.security.merge === 'auto'),
         bases: Object.fromEntries(
           repos.flatMap((r) => {
             const base = config.repos[r]?.base

@@ -58,6 +58,21 @@ export class GitHubApi {
     return res
   }
 
+  /**
+   * One GraphQL call, with the token of `repo` (the path `/graphql` names no repository). GitHub
+   * answers a GraphQL error with 200 and `errors`: that is an error here too, with its messages.
+   * Never sent twice: a mutation may have arrived.
+   */
+  async graphql<T>(repo: string, query: string, variables: Record<string, unknown>): Promise<T> {
+    const res = await this.request('POST', '/graphql', { query, variables }, repo)
+    const out = (await res.json()) as { data?: T | null; errors?: { message?: string }[] }
+    if (out.errors?.length || !out.data) {
+      const why = out.errors?.map((e) => e.message ?? '?').join('; ') || 'no data'
+      throw new Error(`GitHub GraphQL: ${why.slice(0, 300)}`)
+    }
+    return out.data
+  }
+
   /** A read whose answer is text (a job log: GitHub redirects to where it is stored). */
   async text(path: string): Promise<string> {
     const token = await this.auth.token(repoOfPath(path))
