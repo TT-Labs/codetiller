@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import {
   autoMergeStep,
+  confirmedText,
   disabledText,
   enabledAt,
   enablingText,
@@ -80,6 +81,11 @@ it("the head the factory's own auto-merge is for: from the moment it asks, until
   expect(enabledAt([asking], 7)).toEqual({ head: 'abc1234', confirmed: false })
   const on = f('auto-merge enabled on PR #7 at abc1234 (squash): …')
   expect(enabledAt([asking, on], 7)).toEqual({ head: 'abc1234', confirmed: true })
+  // GitHub showed it on after an interruption: confirmed
+  expect(enabledAt([asking, f(confirmedText(7, 'abc1234'))], 7)).toEqual({
+    head: 'abc1234',
+    confirmed: true,
+  })
   // another pull request, or a human's words, say nothing
   expect(enabledAt([on], 8)).toBeUndefined()
   expect(enabledAt([f('auto-merge enabled on PR #7 at abc1234', 'human')], 7)).toBeUndefined()

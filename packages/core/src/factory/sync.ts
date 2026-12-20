@@ -5,6 +5,7 @@ import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
 import {
   autoMergeStep,
+  confirmedText,
   disabledText,
   enabledAt,
   enabledText,
@@ -680,6 +681,11 @@ export class Sync {
     try {
       const mine = enabledAt(this.items.events(item.id), number)
       if (mine) {
+        if (!mine.confirmed && status.autoMerge === true) {
+          // the factory stopped while asking, and GitHub turned it on: on, from here
+          this.items.event(item.id, 'factory', 'pr', confirmedText(number, mine.head))
+          mine.confirmed = true
+        }
         if (status.autoMerge === false) {
           // never confirmed: the factory stopped while asking, and GitHub did not turn it on
           const text = mine.confirmed

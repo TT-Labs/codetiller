@@ -3317,6 +3317,31 @@ it('a crash while asking GitHub never leaves the factory auto-merge looking like
   await asked.factory.syncPrs()
   // still the factory's: turned off once the head moved
   expect(asked.calls).toEqual(['disable #7'])
+
+  // the same, on the same head: GitHub's "on" is recorded, so a later switch-off is someone's
+  const seen = await eligibleTask()
+  const at2 = seen.head.slice(0, 7)
+  seen.items.event(
+    seen.item.id,
+    'factory',
+    'pr',
+    `enabling auto-merge on PR #7 at ${at2}: asking GitHub`,
+  )
+  seen.pr.autoMerge = true
+  await seen.factory.syncPrs()
+  expect(seen.timeline().at(-1)).toBe(
+    `auto-merge enabled on PR #7 at ${at2}: GitHub shows it on; the factory had stopped before its answer was recorded`,
+  )
+  await seen.factory.syncPrs()
+  expect(seen.timeline()).toHaveLength(2)
+  seen.pr.autoMerge = false
+  await seen.factory.syncPrs()
+  expect(seen.timeline().at(-1)).toMatch(
+    new RegExp(`^auto-merge turned off on GitHub on PR #7 at ${at2}: someone turned it off`),
+  )
+  // and it is never turned on again
+  await seen.factory.syncPrs()
+  expect(seen.calls).toEqual([])
   // GitHub never turned it on: asked again, not taken for a human's switch-off
   const lost = await eligibleTask()
   lost.items.event(
@@ -4785,7 +4810,11 @@ it("known-unstable tests: the run is told of them, and the repository's `verify.
 })
 
 it('before a new commit is pushed, auto-merge the factory enabled is turned off; if it cannot be, nothing is pushed', async () => {
-  const deliver = async (disable: () => Promise<void>, onGitHub = true) => {
+  const deliver = async (
+    disable: () => Promise<void>,
+    onGitHub = true,
+    entry = 'auto-merge enabled on PR #1 at abc1234 (squash): …',
+  ) => {
     const calls: string[] = []
     const fx = await lockfileTask({
       files: { 'pnpm-lock.yaml': T22_LOCK },
@@ -4797,7 +4826,7 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
       // the pull request is open, with auto-merge the factory enabled for an earlier head
       before: (items, item) => {
         items.pulls.setPr(item.id, { number: 1, url: 'https://github.com/o/r/pull/1' })
-        items.event(item.id, 'factory', 'pr', 'auto-merge enabled on PR #1 at abc1234 (squash): …')
+        items.event(item.id, 'factory', 'pr', entry)
       },
       forge: {
         status: async () => ({
@@ -4842,4 +4871,20 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
     ),
   ).toBe(true)
   expect(human.texts.some((t) => t.startsWith('pushed run 1'))).toBe(true)
+
+  // the factory stopped while asking, and GitHub turned it on: recorded as on, then turned off
+  const crashed = await deliver(
+    async () => {},
+    true,
+    'enabling auto-merge on PR #1 at abc1234: asking GitHub',
+  )
+  expect(crashed.calls).toEqual(['disable'])
+  const confirmed = crashed.texts.findIndex((t) =>
+    t.startsWith('auto-merge enabled on PR #1 at abc1234: GitHub shows it on'),
+  )
+  const turnedOff = crashed.texts.findIndex((t) =>
+    t.startsWith('auto-merge disabled on PR #1 at abc1234'),
+  )
+  expect(confirmed).toBeGreaterThan(-1)
+  expect(turnedOff).toBeGreaterThan(confirmed)
 })

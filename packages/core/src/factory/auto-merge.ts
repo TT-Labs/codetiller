@@ -83,6 +83,13 @@ export function enabledText(o: {
   ].join('\n')
 }
 
+/**
+ * The factory stopped after asking, and GitHub shows auto-merge on: recorded as on, so that a
+ * later switch-off on GitHub is someone's, not an interruption (an `enabled` entry)
+ */
+export const confirmedText = (number: number, head: string) =>
+  `${ENABLED} ${at(number, head)}: GitHub shows it on; the factory had stopped before its answer was recorded`
+
 /** `draft`: the pull request is still a draft */
 export const refusedText = (number: number, head: string, why: string, draft: boolean) =>
   `auto-merge refused ${at(number, head)}: ${why}; ${humanMerges(draft)}`
