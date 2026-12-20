@@ -188,6 +188,27 @@ it('refuses content the model API would fetch from a URL or the Files API', asyn
       msg([{ type: 'image', source: { type: 'file', file_id: 'file_011' } }]),
     ],
     ['document block with a URL source', { system: [url('document')], messages: [] }],
+    [
+      'container_upload block with a file_id (Files API)',
+      msg([{ type: 'container_upload', file_id: 'file_011' }]),
+    ],
+    [
+      'container_upload block with a file_id (Files API)',
+      msg([
+        {
+          type: 'tool_result',
+          tool_use_id: 't1',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 't2',
+              content: [{ type: 'container_upload', file_id: 'file_011' }],
+            },
+          ],
+        },
+      ]),
+    ],
+    ['text block with a file_id (Files API)', msg([{ type: 'text', text: 'a', file_id: null }])],
   ]
   const before = seen.length
   for (const [why, body] of cases) {

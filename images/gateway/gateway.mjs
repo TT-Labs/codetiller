@@ -122,7 +122,8 @@ export function forbidden(body) {
       return `server-side tool ${JSON.stringify(type)}`
   }
   // A content block whose source is a URL makes the model API fetch that URL: a way out, as a
-  // server-side tool would be. A file id reads the Files API, which the gateway does not serve.
+  // server-side tool would be. A file id (a `file` source, or `file_id` on any block, such as
+  // container_upload) reads the Files API, which the gateway does not serve.
   // Base64 and text sources carry their bytes and pass. Nested content (a tool_result's, a
   // document's `content` source) is walked too; nesting deeper than any real request is refused.
   const sourceOf = (blocks, depth) => {
@@ -133,6 +134,9 @@ export function forbidden(body) {
       const type = block.source?.type
       if (type === 'url') return `${block.type ?? 'content'} block with a URL source`
       if (type === 'file') return `${block.type ?? 'content'} block with a file source (Files API)`
+      // a Files API id without a source: container_upload, and any block that names one
+      if (block.file_id !== undefined || block.source?.file_id !== undefined)
+        return `${block.type ?? 'content'} block with a file_id (Files API)`
       const why = sourceOf(block.content, depth + 1) ?? sourceOf(block.source?.content, depth + 1)
       if (why) return why
     }

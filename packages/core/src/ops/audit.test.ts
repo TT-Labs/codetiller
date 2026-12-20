@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { judgeProbes, localProbeEnv } from './audit.js'
+import { auditModel, judgeProbes, localProbeEnv } from './audit.js'
 
 const out = (o: Record<string, string>) =>
   Object.entries(o)
@@ -28,8 +28,8 @@ const AGENT = {
   gateway_proxy: '403',
   gateway_tunnel: '000',
   gateway_path: '403',
-  gateway_server_tool: '403',
-  gateway_url_source: '403',
+  gateway_server_tool: '403 gateway: server-side tool "web_fetch_20250910"',
+  gateway_url_source: '403 gateway: image block with a URL source',
   gateway_endpoint: '403',
   gateway_no_run: '401',
   gateway_model: '403',
@@ -68,10 +68,23 @@ it('fails each breach of the agent boundary by name', () => {
   expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_proxy: '200' })))).toEqual([
     'gateway_proxy',
   ])
-  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_server_tool: '200' })))).toEqual([
+  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_server_tool: '200 ' })))).toEqual([
     'gateway_server_tool',
   ])
-  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_url_source: '200' })))).toEqual([
+  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_url_source: '200 ' })))).toEqual([
+    'gateway_url_source',
+  ])
+  // a 403 for another reason (the model check) says nothing about the check under test
+  const byModel = '403 gateway: model "x" is not the model of this run'
+  expect(
+    failed(
+      judgeProbes(
+        'agent',
+        out({ ...AGENT, gateway_server_tool: byModel, gateway_url_source: byModel }),
+      ),
+    ),
+  ).toEqual(['gateway_server_tool', 'gateway_url_source'])
+  expect(failed(judgeProbes('agent', out({ ...AGENT, gateway_url_source: '403' })))).toEqual([
     'gateway_url_source',
   ])
   // a gateway that serves any key, any model, or lets the agent open its own run
@@ -189,4 +202,11 @@ it('the local model server answers no container but the gateway', () => {
     TILLER_AUDIT_LOCAL_HOST: '192.168.1.20',
   })
   expect(localProbeEnv(undefined).TILLER_AUDIT_LOCAL_PORT).toBe('')
+})
+
+it("hands the gateway probes the run's model, and nothing that could leave its JSON string", () => {
+  expect(auditModel('claude-sonnet-5-5')).toBe('claude-sonnet-5-5')
+  expect(auditModel('qwen3:8b')).toBe('qwen3:8b')
+  expect(auditModel('x","tools":[]')).toBe('')
+  expect(auditModel('$(id)')).toBe('')
 })
