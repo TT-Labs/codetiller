@@ -620,15 +620,16 @@ export class Delivery {
    * The repository's known-unstable tests for a task's verification, and `verify.unstable` of
    * its `.factory/factory.yaml` at the task's base commit (from git, never the workspace), with
    * `verify.unstable_clear_after` of the same file.
-   * undefined = none known.
+   * undefined = none known. The file is read and checked first: an invalid `verify` section is an
+   * error of the verification also when no unstable test is known.
    */
   private async unstableFor(item: WorkItem) {
-    const tests = this.items.repos.unstable(item.repo)
-    if (!tests.length) return undefined
     const file = (await this.base.paths.repo(item.id).files(item.base_commit, '.factory')).find(
       (f) => f.path === REPO_FACTORY_FILE,
     )
     const settings = verifySettings(file?.text)
+    const tests = this.items.repos.unstable(item.repo)
+    if (!tests.length) return undefined
     return {
       tests: tests.map((t) => ({ suite: t.suite, id: t.test_id })),
       mode: settings.unstable,

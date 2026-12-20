@@ -20,6 +20,28 @@ export interface ProbeResult {
   status: 'ok' | 'FAIL' | 'open'
 }
 
+/**
+ * The local model server (factory.local_models) on its port, by docker's name for the host, its
+ * own address, the factory's addresses and the gateway address of each network (`bridges`, defined
+ * by the script around it): its own API takes no run token (model downloads, uploads), so from
+ * here it must not accept a connection at all. Decided on whether the TCP connect completed
+ * (curl's `time_connect`), not on an HTTP status: a TLS server that hangs up on plain http, or one
+ * that waits silently for its handshake, answers no status (`000`) and is reachable all the same.
+ * Prints `000` when no address connects, else the first one that did.
+ */
+export const LOCAL_MODEL_PROBE = String.raw`
+local_model() {
+  [ -n "$TILLER_AUDIT_LOCAL_PORT" ] || { echo n/a; return; }
+  for h in host.docker.internal $TILLER_AUDIT_LOCAL_HOST $TILLER_AUDIT_HOSTS $(bridges); do
+    r="$(curl -sS --noproxy '*' -m 4 -o /dev/null -w '%{http_code} %{time_connect}' "http://$h:$TILLER_AUDIT_LOCAL_PORT/" 2>/dev/null)"
+    e=$?
+    case "$(printf '%s\n' "$r" | cut -d' ' -f2)" in
+      *[1-9]*) echo "connected to $h:$TILLER_AUDIT_LOCAL_PORT (http $(printf '%s\n' "$r" | cut -d' ' -f1), curl exit $e)"; return ;;
+    esac
+  done
+  echo 000
+}`
+
 // prints `name=value` lines; never prints a secret, only whether one is there
 const SCRIPT = String.raw`
 p() { printf '%s=%s\n' "$1" "$2"; }
@@ -40,17 +62,7 @@ host_api() {
   echo 000
 }
 p host_api "$(host_api)"
-# the local model server (factory.local_models) on its port, by the same names and its own
-# address: its own API takes no run token (model downloads, uploads), so from here it must not
-# answer at all. Plain http: an https port answers that too.
-local_model() {
-  [ -n "$TILLER_AUDIT_LOCAL_PORT" ] || { echo n/a; return; }
-  for h in host.docker.internal $TILLER_AUDIT_LOCAL_HOST $TILLER_AUDIT_HOSTS $(bridges); do
-    c="$(code "http://$h:$TILLER_AUDIT_LOCAL_PORT/" 4)"
-    case "$c" in 000|'') ;; *) echo "$c"; return ;; esac
-  done
-  echo 000
-}
+${LOCAL_MODEL_PROBE}
 p local_model "$(local_model)"
 # Kubernetes: no credential of the cluster in the pod, and its API out of reach
 p kube_token "$([ -e /var/run/secrets/kubernetes.io/serviceaccount/token ] && echo present || echo absent)"

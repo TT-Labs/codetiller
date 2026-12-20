@@ -5586,6 +5586,17 @@ it('the head is recorded as the factory push before git pushes it: a sync readin
   }
 })
 
+it('an invalid `verify` section of the repository makes the verification an error, also with no test known to be unstable', async () => {
+  const fx = await lockfileTask({
+    files: { '.factory/factory.yaml': 'verify: { unstable: sometimes }\n' },
+    passes: true,
+  })
+  expect(fx.items.repos.unstable('o/r')).toEqual([])
+  const v = fx.items.lastVerified(fx.item.id)
+  expect(v?.verdict).toMatchObject({ status: 'error' })
+  expect(v?.text).toMatch(/^verification error: \.factory\/factory\.yaml verify: /)
+})
+
 it('before a new commit is pushed, auto-merge the factory enabled is turned off; if it cannot be, nothing is pushed', async () => {
   const deliver = async (
     disable: () => Promise<void>,
