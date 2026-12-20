@@ -18,6 +18,11 @@ import { GitWorkspaces } from '../workspace/git.js'
 import { AUTO_QUEUED, SecurityDay } from './auto-queue.js'
 import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import {
+  type CodeScanningAlert,
+  type CodeScanningState,
+  codeScanningTask,
+} from './code-scanning.js'
+import {
   type AlertGroup,
   type AlertState,
   alertTask,
@@ -970,6 +975,209 @@ it('dependabot intake is off without the source, whatever the label', async () =
   })
 })
 
+const scanOf = (number: number, more: Partial<CodeScanningAlert> = {}): CodeScanningAlert => ({
+  number,
+  state: 'open',
+  rule: 'js/sql-injection',
+  severity: 'high',
+  tool: 'CodeQL',
+  path: 'src/db.ts',
+  startLine: 10,
+  endLine: 12,
+  message: 'This query depends on a user-provided value.',
+  url: `https://github.com/o/r/security/code-scanning/${number}`,
+  ...more,
+})
+
+/** A factory whose o/r takes code scanning alerts from a fake tracker: `live` is what GitHub says. */
+function scanIntake(
+  open: CodeScanningAlert[],
+  security: Record<string, unknown> = {},
+  /** the repository takes Dependabot alerts too, read by this */
+  dependabot?: () => Promise<{ alerts: DependabotAlert[]; problems: string[] }>,
+) {
+  const { root, remote, g } = intakeRoot()
+  // the files the alerts name, on the default branch
+  mkdirSync(join(remote, 'src'))
+  for (const f of ['src/db.ts', 'src/view.ts']) writeFileSync(join(remote, f), 'x')
+  g(remote, 'add', '-A')
+  g(remote, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'src')
+  const store = new Store(':memory:', join(root, 'artifacts'))
+  const items = new WorkItems(store)
+  const profile = RepoProfileSchema.parse({
+    image: 'i',
+    toolchains: [{ lockfile: 'l', setup: 's', test: 't', cache: { volume: 'v', path: '/p' } }],
+    parser: 'vitest-json',
+  })
+  items.repos.set({ repo: 'o/r', profile, config: 'c', label: null, checked: null })
+  const live: {
+    open: CodeScanningAlert[]
+    problems: string[]
+    states: Record<number, CodeScanningState>
+  } = { open, problems: [], states: {} }
+  const stated: number[] = []
+  const tools: (readonly string[])[] = []
+  const factory = new Factory({
+    items,
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces(join(root, 'cache')),
+    root,
+    tracker: {
+      ready: async () => [],
+      codeScanning: {
+        open: async (_repo, t) => {
+          tools.push(t)
+          return { alerts: live.open, problems: live.problems }
+        },
+        state: async (_repo, n) => {
+          stated.push(n)
+          return live.states[n] ?? 'open'
+        },
+      },
+      ...(dependabot
+        ? { dependabot: { open: dependabot, state: async () => 'open' as const } }
+        : {}),
+    },
+    repos: repoSettings({
+      'o/r': {
+        security: {
+          sources: dependabot ? ['dependabot', 'code-scanning'] : ['code-scanning'],
+          ...security,
+        },
+      },
+    }),
+  })
+  const ran = (id: string) => {
+    if (!store.getConfig('cfg'))
+      store.sql.run(
+        `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+         VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+      )
+    items.startRun({ id: `run-${id}`, item_id: id, config_id: 'cfg', session_id: null })
+  }
+  return { items, factory, live, stated, ran, tools }
+}
+
+it('code scanning intake: one alert, one task, once; of the listed tools, at the minimum severity', async () => {
+  const { items, factory, live, tools } = scanIntake([
+    scanOf(1),
+    scanOf(2, { severity: 'low', rule: 'js/unused' }),
+    scanOf(3, { tool: 'Semgrep', rule: 'semgrep.rule' }),
+    scanOf(4, { rule: 'js/xss', path: 'src/view.ts', startLine: 5, endLine: 5 }),
+  ])
+  live.problems = ['Code scanning alert 9 is not imported: unexpected rule.id']
+  expect(factory.canImport).toBe(true)
+  const first = await factory.importIssues()
+  expect(tools).toEqual([['CodeQL']])
+  expect(first.errors).toEqual(['o/r: Code scanning alert 9 is not imported: unexpected rule.id'])
+  expect(first.created.map((i) => [i.id, i.title, i.state, i.source, i.external_url])).toEqual([
+    [
+      'T-1',
+      'Fix `js/sql-injection` in `db.ts`',
+      'IMPORTED',
+      'code-scanning',
+      'https://github.com/o/r/security/code-scanning/1',
+    ],
+    [
+      'T-2',
+      'Fix `js/xss` in `view.ts`',
+      'IMPORTED',
+      'code-scanning',
+      'https://github.com/o/r/security/code-scanning/4',
+    ],
+  ])
+  expect(items.get('T-1')?.body).toBe(codeScanningTask(scanOf(1)).body)
+  // rule id in `package`, tool in `ecosystem`, path in `manifest`
+  expect(items.alerts.forItem('T-2')).toMatchObject([
+    {
+      source: 'code-scanning',
+      number: 4,
+      package: 'js/xss',
+      ecosystem: 'CodeQL',
+      manifest: 'src/view.ts',
+    },
+  ])
+  expect(items.queued()).toEqual([])
+  // the same alerts again: nothing new
+  expect((await factory.importIssues()).created).toEqual([])
+  expect(items.list()).toHaveLength(2)
+})
+
+it('code scanning intake: an alert fixed or dismissed elsewhere cancels its task that has not run', async () => {
+  const { items, factory, live, stated, ran } = scanIntake([scanOf(1), scanOf(2), scanOf(3)])
+  await factory.importIssues()
+  // T-1 has run: it stays whatever its alert does
+  items.transition('T-1', ['IMPORTED'], 'QUEUED')
+  ran('T-1')
+  live.open = [scanOf(3)]
+  live.states = { 1: 'fixed', 2: 'dismissed' }
+  const r = await factory.importIssues()
+  expect(r.closed).toEqual(['T-2'])
+  expect(stated).toEqual([2])
+  expect(items.get('T-2')?.state).toBe('CANCELLED')
+  expect(items.events('T-2').at(-1)?.text).toBe('Code scanning alert 2 dismissed → CANCELLED')
+  expect(items.get('T-1')?.state).toBe('QUEUED')
+  // gone from the list and still open (say, below the minimum severity now): the task stays
+  live.open = []
+  expect((await factory.importIssues()).closed).toEqual([])
+  expect(items.get('T-3')?.state).toBe('IMPORTED')
+  // the alert of a cancelled task, open again, is a task of its own
+  live.open = [scanOf(2)]
+  expect((await factory.importIssues()).created.map((i) => i.id)).toEqual(['T-4'])
+})
+
+it('code scanning intake: an alert whose path is no file of the repository is not imported', async () => {
+  const { items, factory } = scanIntake([
+    scanOf(1, { path: 'src/missing.ts' }),
+    scanOf(2, { path: 'src' }),
+    scanOf(3),
+  ])
+  const r = await factory.importIssues()
+  expect(r.created.map((i) => i.title)).toEqual(['Fix `js/sql-injection` in `db.ts`'])
+  expect(r.errors).toHaveLength(2)
+  expect(r.errors[0]).toMatch(
+    /^o\/r: Code scanning alert 1 is not imported: its path is not a file of the repository at [0-9a-f]{8}$/,
+  )
+  expect(r.errors[1]).toMatch(/alert 2 is not imported/)
+  expect(items.alerts.of('o/r', 'code-scanning').map((a) => a.number)).toEqual([3])
+})
+
+it('code scanning intake: queued automatically with security.queue: auto', async () => {
+  const { items, factory } = scanIntake([scanOf(1)], { queue: 'auto' })
+  const r = await factory.importIssues()
+  expect(r.queued).toEqual(['T-1'])
+  expect(items.get('T-1')?.state).toBe('QUEUED')
+  expect(items.events('T-1').at(-1)?.text).toContain(AUTO_QUEUED)
+})
+
+// a source not read this pass has not had its fixed or dismissed alerts cancel their tasks
+it('security.queue: auto queues only the tasks of a source read this pass', async () => {
+  const { items, factory } = scanIntake([scanOf(1)], { queue: 'auto' }, async () => {
+    throw new Error('GitHub 502')
+  })
+  const d = items.create({
+    title: 'Update vulnerable lodash (npm)',
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: 'abc',
+    source: 'dependabot',
+    external_url: null,
+  }).id
+  const r = await factory.importIssues()
+  expect(r.errors).toEqual(['o/r: Dependabot alerts: GitHub 502'])
+  expect(r.queued).toEqual(['T-2'])
+  expect(items.get('T-2')?.source).toBe('code-scanning')
+  expect(items.get(d)?.state).toBe('IMPORTED')
+})
+
+it('code scanning intake is off without the source or without the tracker reading them', async () => {
+  const off = scanIntake([scanOf(1)], { sources: ['dependabot'] })
+  // the tracker reads no Dependabot alerts here: nothing to import from
+  expect(off.factory.canImport).toBe(false)
+})
+
 it('links the PR to the source issue of the same repo', () => {
   expect(issueRef({ repo: 'o/r', external_url: 'https://github.com/o/r/issues/3' })).toBe(
     '\n\nCloses #3',
@@ -1188,7 +1396,8 @@ async function preflightFactory(
         exitCode: req.cmd[0] === 'test' ? 1 : 0,
         timedOut: false,
         stdout: JSON.stringify(result),
-        stderr: '',
+        // what the adapter's version probe writes before the agent starts
+        stderr: promptFile ? 'tiller-harness-version: 2.1.325 (Claude Code)\n' : '',
         duration_s: 9,
       }
     },
@@ -1590,7 +1799,13 @@ it('an imported task starts from the current default branch, reads the repositor
     run: { id: runId, kind: 'preflight', seq: null },
     task: { id: item.id, source: 'github', external_url: 'https://github.com/o/r/issues/9' },
     repo: { name: 'o/r', branch: item.branch, base_commit: head, head_before: head },
-    agent: { harness: 'claude-code', model: 'm', config: 'c', resumed_session: null },
+    agent: {
+      harness: 'claude-code',
+      model: 'm',
+      config: 'c',
+      resumed_session: null,
+      harness_version: '2.1.325',
+    },
     sandbox: {
       image: 'img',
       image_id: null,
@@ -1951,12 +2166,12 @@ it('a task runs on its own model, else the default, else its config; the choice 
 
   // each harness has a default of its own; without a harness, the one offering the model
   expect(factory.setDefaultModel('gpt-x')).toEqual({
-    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'] },
-    default_model: { 'claude-code': null, codex: 'gpt-x' },
+    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'], opencode: [] },
+    default_model: { 'claude-code': null, codex: 'gpt-x', opencode: null },
   })
   expect(factory.setDefaultModel('small')).toEqual({
-    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'] },
-    default_model: { 'claude-code': 'small', codex: 'gpt-x' },
+    models: { 'claude-code': ['big', 'small', 'unpriced'], codex: ['gpt-x'], opencode: [] },
+    default_model: { 'claude-code': 'small', codex: 'gpt-x', opencode: null },
   })
   // the claude-code default is the key a default was stored under before there were harnesses
   expect(items.settings.get('default_model')).toBe('small')
@@ -1983,7 +2198,11 @@ it('a task runs on its own model, else the default, else its config; the choice 
   )
   expect((await factory.options()).harnesses).toMatchObject({ c: 'claude-code', cx: 'codex' })
   factory.setDefaultModel(null, 'codex')
-  expect(factory.modelSettings().default_model).toEqual({ 'claude-code': 'small', codex: null })
+  expect(factory.modelSettings().default_model).toEqual({
+    'claude-code': 'small',
+    codex: null,
+    opencode: null,
+  })
 
   await factory.enqueue(item.id, undefined, { model: 'big' })
   expect(await factory.modelOf(item.id)).toEqual({
@@ -2180,6 +2399,61 @@ it("the second reader can read with a model of its own, and that model's limits"
   expect((requests.at(-1) as ExecRequest).cmd.join(' ')).toContain('reader-model')
 })
 
+it("the second reader runs on the harness of its own model, not the task's", async () => {
+  const report = { summary: '', findings: [] }
+  const { root, items, factory, item, repo, requests } = await taskWithPr(answerWith(report))
+  // the task runs OpenCode on a local model
+  writeFileSync(
+    join(root, 'configs', 'c.yaml'),
+    'name: c\nharness: opencode\nmodel: qwen3-coder:30b\nskills: []\nprompt_template: prompts/default.md\nlimits: { max_turns: 1, timeout_s: 1, budget_usd: 1 }\n',
+  )
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.localModels = { url: 'http://host.docker.internal:11434/v1', models: ['qwen3-coder:30b'] }
+  deps.gateway = {
+    open: async () => ({
+      network: 'tiller-agents',
+      env: { ANTHROPIC_BASE_URL: 'http://tiller-gateway:8080', ANTHROPIC_API_KEY: 'run-key' },
+      close: async () => undefined,
+    }),
+    stop: async () => {},
+  }
+  deps.prices = {
+    'claude-opus-5-5': {
+      input: 5,
+      output: 25,
+      cache_read: 0.5,
+      cache_write_5m: 6.25,
+      cache_write_1h: 10,
+    },
+  }
+  // an Anthropic review model: Claude Code, read-only, on that model
+  const r = await factory.readChange(item, item.base_commit, await repo.head(), {
+    model: 'claude-opus-5-5',
+  })
+  expect(r.stored.verdict).toBe('ok')
+  const claude = (requests.at(-1) as ExecRequest).cmd.join(' ')
+  expect(claude).toContain('claude -p')
+  expect(claude).toContain('claude-opus-5-5')
+  expect(claude).toContain('Edit Write NotebookEdit')
+  expect(claude).not.toContain('opencode run')
+  const manifest = await readManifest(join(items.store.artifactsDir, r.stored.run_id))
+  expect(manifest.agent).toMatchObject({ harness: 'claude-code', model: 'claude-opus-5-5' })
+  // a local review model: OpenCode, read-only
+  const local = await factory.readChange(item, item.base_commit, await repo.head(), {
+    model: 'qwen3-coder:30b',
+  })
+  const opencode = (requests.at(-1) as ExecRequest).cmd.join(' ')
+  expect(opencode).toContain('opencode run')
+  expect(opencode).toContain('tiller/qwen3-coder:30b')
+  expect(opencode).toContain('"edit": "deny"')
+  const localManifest = await readManifest(join(items.store.artifactsDir, local.stored.run_id))
+  expect(localManifest.agent).toMatchObject({ harness: 'opencode', model: 'qwen3-coder:30b' })
+  // no review model: the task's own model and harness
+  const own = await factory.readChange(item, item.base_commit, await repo.head())
+  const ownManifest = await readManifest(join(items.store.artifactsDir, own.stored.run_id))
+  expect(ownManifest.agent).toMatchObject({ harness: 'opencode', model: 'qwen3-coder:30b' })
+})
+
 it('a second reader that cannot be understood twice says so and decides nothing', async () => {
   const { factory, item, repo, requests } = await taskWithPr('I think it is fine.')
   const before = requests.length
@@ -2334,6 +2608,192 @@ it('onboarding proposes a profile from what is in the repository, runs it once a
   expect(items.repos.get('o/r')).toMatchObject({ profile: null, label: null, checked: null })
   expect(factory.projects()).toEqual([])
   await expect(factory.onboard('o/r', { config: 'nope' })).rejects.toThrow()
+})
+
+it('onboarding runs every suite twice and records a test whose outcome differs as unstable', async () => {
+  const root = fixtureRoot()
+  // a fake sandbox: `main` has a test that fails every second run, `api` is stable; `act`
+  // changes what a run does (`n` counts the runs of the suite)
+  const runs: Record<string, number> = {}
+  let act: (suite: string, n: number) => 'timeout' | 'throw' | 'renamed' | 'noload' | undefined =
+    () => undefined
+  const sawStray: boolean[] = []
+  // the host directories the deps volumes mount on, as the container runtime makes them
+  const mountpoints = ['node_modules', 'apps/web/node_modules']
+  const sawMountpoints: boolean[] = []
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 1 }
+      // `test -f <marker>`: the dependency volume is empty, an install follows
+      if (req.cmd[0] === 'test') return { ...done, exitCode: 1 }
+      const suite = req.cmd.join(' ').match(/RUN (\w+)/)?.[1]
+      const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host
+      const tree = req.mounts?.find((m) => m.container === '/workspace')?.host
+      if (!suite || !out || !tree) return done
+      runs[suite] = (runs[suite] ?? 0) + 1
+      const n = runs[suite]
+      const what = act(suite, n)
+      if (what === 'throw') throw new Error('container runtime went away')
+      // a run leaves a file in the tree; the second one must not see it
+      sawStray.push(existsSync(join(tree, 'stray.txt')))
+      writeFileSync(join(tree, 'stray.txt'), 'x')
+      sawMountpoints.push(mountpoints.every((p) => existsSync(join(tree, p))))
+      for (const p of mountpoints) mkdirSync(join(tree, p), { recursive: true })
+      const flaky = n % 2 === 0 ? 'failed' : 'passed'
+      const tests: Record<string, string> =
+        suite === 'api'
+          ? { serves: 'passed' }
+          : what === 'renamed'
+            ? { adds: 'passed', renamed: 'passed' }
+            : // a timed-out run got only as far as `adds`, in a flipped state
+              what === 'timeout'
+              ? { adds: 'failed' }
+              : { adds: 'passed', flaky }
+      // the test file does not load: no test of it is reported, only the file
+      if (what === 'noload') {
+        writeFileSync(
+          join(out, 'report.json'),
+          JSON.stringify({
+            testResults: [
+              { name: `/workspace/${suite}.test.ts`, status: 'failed', assertionResults: [] },
+            ],
+          }),
+        )
+        return { ...done, exitCode: 1 }
+      }
+      writeFileSync(
+        join(out, 'report.json'),
+        JSON.stringify({
+          testResults: [
+            {
+              name: `/workspace/${suite}.test.ts`,
+              assertionResults: Object.entries(tests).map(([title, status]) => ({
+                ancestorTitles: [],
+                title,
+                status,
+              })),
+            },
+          ],
+        }),
+      )
+      return what === 'timeout' ? { ...done, exitCode: 137, timedOut: true } : done
+    },
+  }
+  const items = new WorkItems(new Store(':memory:', join(root, 'artifacts')))
+  const factory = new Factory({
+    items,
+    sandbox,
+    workspaces: new GitWorkspaces(join(root, 'cache')),
+    root,
+    env: {},
+    preflight: PreflightLimitsSchema.parse({}),
+  })
+  pushFiles(root, {
+    '.factory/factory.yaml':
+      'sandbox:\n  image: img\n  toolchains:\n    - { lockfile: a.txt, setup: s, test: "RUN main {{out}}", deps: [node_modules, apps/web/node_modules] }\n  parser: vitest-json\n  suites:\n    - { name: api, test: "RUN api {{out}}", parser: vitest-json }\n',
+  })
+  const log: string[] = []
+  const o = await factory.onboard('o/r', { config: 'c', log: (m) => log.push(m) })
+  expect(runs).toEqual({ main: 2, api: 2 })
+  expect(log).toEqual(
+    expect.arrayContaining(['running suite main again', 'running suite api again']),
+  )
+  // the second run of each suite found the tree as it was checked out, but for the mountpoints
+  // of the deps volumes, which stay
+  expect(sawStray).toEqual([false, false, true, false])
+  expect(sawMountpoints).toEqual([false, true, true, true])
+  expect(o.check?.suites).toMatchObject([
+    {
+      name: 'main',
+      tests: 2,
+      failing: 0,
+      rerun: { tests: 2, unstable: [{ id: 'main.test.ts > flaky', outcomes: ['pass', 'fail'] }] },
+    },
+    { name: 'api', tests: 1, rerun: { tests: 1, unstable: [] } },
+  ])
+  expect(onboardingOk(o)).toBe(true)
+  const recorded = {
+    repo: 'o/r',
+    suite: 'main',
+    test_id: 'main.test.ts > flaky',
+    outcomes: ['pass', 'fail'],
+    seen_at: expect.any(String),
+    clean_runs: 0,
+  }
+  expect(items.repos.unstable('o/r')).toEqual([recorded])
+
+  // a second run cut off at its limit: its partial report is not compared, nothing changes
+  act = (suite, n) => (suite === 'main' && n % 2 === 0 ? 'timeout' : undefined)
+  const timedOut = await factory.onboard('o/r', { config: 'c' })
+  expect(timedOut.check?.suites[0]).toMatchObject({
+    rerun: { tests: 1, unstable: [] },
+    log: expect.stringMatching(/^the second run timed out/),
+  })
+  expect(items.repos.unstable('o/r')).toEqual([recorded])
+  // so is a first run cut off, and then there is no second one
+  act = (suite) => (suite === 'main' ? 'timeout' : undefined)
+  runs.main = 0
+  const first = await factory.onboard('o/r', { config: 'c' })
+  expect(runs.main).toBe(1)
+  expect(first.check?.suites[0]).toMatchObject({ log: expect.stringMatching(/^timed out/) })
+  expect(first.check?.suites[0]?.rerun).toBeUndefined()
+  expect(items.repos.unstable('o/r')).toEqual([recorded])
+
+  // a second run that throws is a run without a report: the suites stay, onboarding holds
+  act = (suite, n) => (suite === 'api' && n % 2 === 0 ? 'throw' : undefined)
+  runs.api = 0
+  runs.main = 0
+  const thrown = await factory.onboard('o/r', { config: 'c' })
+  expect(thrown.check).toMatchObject({
+    installed: true,
+    suites: [
+      { name: 'main', rerun: { unstable: [{ id: 'main.test.ts > flaky' }] } },
+      {
+        name: 'api',
+        tests: 1,
+        rerun: { tests: null, unstable: [] },
+        log: 'the second run failed: container runtime went away: nothing compared',
+      },
+    ],
+  })
+  expect(onboardingOk(thrown)).toBe(true)
+
+  // the test file does not load in either run: its tests are not reported, but not gone either
+  act = (suite) => (suite === 'main' ? 'noload' : undefined)
+  const noload = await factory.onboard('o/r', { config: 'c' })
+  expect(noload.check?.suites[0]).toMatchObject({
+    tests: 1,
+    failing: 1,
+    rerun: { tests: 1, unstable: [] },
+  })
+  expect(items.repos.unstable('o/r')).toHaveLength(1)
+  // nor when only one of the runs did not get through it
+  act = (suite, n) => (suite === 'main' && n % 2 === 0 ? 'noload' : undefined)
+  runs.main = 0
+  await factory.onboard('o/r', { config: 'c' })
+  expect(items.repos.unstable('o/r')).toHaveLength(1)
+
+  // `--single-baseline`: each suite once, nothing compared; a test it still reports stays
+  act = () => undefined
+  runs.main = 0
+  runs.api = 0
+  const single = await factory.onboard('o/r', { config: 'c', single: true })
+  expect(runs).toEqual({ main: 1, api: 1 })
+  expect(single.check?.suites.map((c) => c.rerun)).toEqual([undefined, undefined])
+  expect(items.repos.unstable('o/r')).toHaveLength(1)
+
+  // the test was renamed: neither run reports it any more, its row goes
+  act = (suite) => (suite === 'main' ? 'renamed' : undefined)
+  await factory.onboard('o/r', { config: 'c' })
+  expect(items.repos.unstable('o/r')).toEqual([])
+
+  // forgetting the repository forgets its unstable tests
+  act = () => undefined
+  runs.main = 0
+  await factory.onboard('o/r', { config: 'c' })
+  expect(items.repos.unstable('o/r')).toHaveLength(1)
+  items.repos.remove('o/r')
+  expect(items.repos.unstable('o/r')).toEqual([])
 })
 
 /** the fixture's forge with a CI whose state the test sets */
@@ -3881,4 +4341,56 @@ it('a second reader that cannot run says so on the timeline and on the pull requ
   const skipped = 'second reader skipped: this process has no model credentials to run it'
   expect(items.events(item.id).map((e) => e.text)).toContain(skipped)
   expect(comments.join('\n')).toContain(skipped)
+})
+
+it("known-unstable tests: the run is told of them, and the repository's `verify.unstable: report` lets one that failed once through", async () => {
+  const tests = (mode: 'block' | 'report') =>
+    lockfileTask({
+      files: { '.factory/factory.yaml': `verify: { unstable: ${mode} }\n` },
+      passes: true,
+      before: (items) =>
+        items.repos.recordBaseline('o/r', [
+          {
+            suite: 'main',
+            reported: null,
+            unstable: [{ id: 'a.test.ts > works', outcomes: ['pass', 'fail'] }],
+          },
+        ]),
+      // from the agent's run on, the second run of the suite (the change's) fails the test
+      agent: (_ws, fx) => {
+        const { sandbox } = (fx as unknown as { factory: { deps: { sandbox: Sandbox } } }).factory
+          .deps
+        const exec = sandbox.exec.bind(sandbox)
+        let n = 0
+        sandbox.exec = async (req) => {
+          const r = await exec(req)
+          const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host
+          if (out && req.cmd.join(' ') === 'sh -c t' && ++n === 2) {
+            const failed = [{ ancestorTitles: [], title: 'works', status: 'failed' }]
+            writeFileSync(
+              join(out, 'report.json'),
+              JSON.stringify({
+                testResults: [{ name: '/workspace/a.test.ts', assertionResults: failed }],
+              }),
+            )
+            return { ...r, exitCode: 1 }
+          }
+          return r
+        }
+      },
+    })
+  const report = await tests('report')
+  expect(report.prompts[0]).toContain('## Known unstable tests')
+  expect(report.prompts[0]).toContain('- a.test.ts > works')
+  const passed = report.items.lastVerified(report.item.id)
+  expect(passed?.verdict).toMatchObject({
+    status: 'pass',
+    unstable: ['a.test.ts > works (unstable, failed 1 of 2)'],
+  })
+  expect(passed?.text).toContain('Known unstable, not counted')
+
+  const block = await tests('block')
+  const failed = block.items.lastVerified(block.item.id)
+  expect(failed?.verdict).toMatchObject({ status: 'fail', failing: ['a.test.ts > works'] })
+  expect(failed?.text).toContain('- a.test.ts > works (unstable, failed 1 of 2)')
 })

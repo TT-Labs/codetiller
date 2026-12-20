@@ -14,7 +14,7 @@ An agent in your terminal works with your credentials, on your network, and deci
 
 ## Which coding agents does it run?
 
-Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token). It is the only agent that runs. The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex has a shipped config, but its adapter refuses to run. OpenCode and local models are planned.
+Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token), for Anthropic models. The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex has a shipped config, but its adapter refuses to run. Local models run on OpenCode through the model gateway (see [the opencode harness](configuration.md#the-opencode-harness)).
 
 ## Which languages and repositories work?
 
@@ -58,7 +58,7 @@ Yes, side by side: `tiller task attempts T-1 --models claude-opus-5-5,claude-son
 
 ## What does it need from GitHub?
 
-A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, read access to checks if the factory should follow the repository's CI, and `Dependabot alerts` read, needed only for a repository that takes work from its alerts. Or a [GitHub App](configuration.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
+A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, read access to checks if the factory should follow the repository's CI, and `Dependabot alerts` or `Code scanning alerts` read, needed only for a repository that takes work from those alerts. Or a [GitHub App](configuration.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
 
 ## How do I improve how the agent works?
 

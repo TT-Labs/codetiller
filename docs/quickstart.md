@@ -11,7 +11,7 @@ On a clean Docker (Colima, 4 CPUs, 8 GB, Apple silicon) the steps below took abo
 | --- | --- |
 | 1. Clone, `pnpm install`, `pnpm build` | about 1 minute (longer with an empty pnpm store) |
 | 3. `pnpm tiller setup` (builds the sandbox image) | about 10½ minutes |
-| 4. `pnpm tiller repo add` (one install and every test suite) | about 1 minute |
+| 4. `pnpm tiller repo add` (one install and every test suite) | about 1 minute, measured when each suite ran once; it now runs twice, so add the test time once more (`--single-baseline`: once) |
 | 5. `pnpm tiller ui` | seconds |
 | 6. A small task, from `enqueue` to the draft pull request | about 2½ minutes |
 
@@ -58,7 +58,7 @@ With a subscription token, put `CLAUDE_CODE_OAUTH_TOKEN=...` in place of `ANTHRO
 pnpm tiller setup
 ```
 
-From a clone, `setup` builds the sandbox image `codetiller/base:dev` from `images/base` when it is missing (a [server installation](install-docker.md) pulls a published one instead). The image holds Node (npm, pnpm, yarn, bun), Go, Python (venv, pip, uv) and the agents' command line tools (Claude Code, and OpenCode 2.2.5 for when its adapter lands), and is a few gigabytes. It then runs `tiller doctor`, which measures what a task needs: Docker answers, the image is there, a container sees a workspace where the factory put it, the credentials are set.
+From a clone, `setup` builds the sandbox image `codetiller/base:dev` from `images/base` when it is missing (a [server installation](install-docker.md) pulls a published one instead). The image holds Node (npm, pnpm, yarn, bun), Go, Python (venv, pip, uv) and the agents' command line tools (Claude Code, and OpenCode 2.2.5 and Codex 0.177.4 for when their adapters land), and is a few gigabytes. It then runs `tiller doctor`, which measures what a task needs: Docker answers, the image is there, a container sees a workspace where the factory put it, the credentials are set.
 
 ```text
 ok   docker         daemon 29.1.3 linux/amd64

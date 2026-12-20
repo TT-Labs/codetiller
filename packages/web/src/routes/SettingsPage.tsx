@@ -13,7 +13,11 @@ type Harness = keyof FactorySettings['models']
 /** a harness whose agent has no adapter yet: its models can be listed, a run on it stops */
 const NOT_RUNNABLE: ReadonlySet<string> = new Set(['codex'])
 
-const LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
+const LABEL: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+}
 
 /** What a human sets for the whole factory. Per-task choices live on the task. */
 export function SettingsPage() {

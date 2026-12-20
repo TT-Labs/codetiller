@@ -2,11 +2,19 @@ import { loadConfig } from '../config/config.js'
 import type { RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import { UserError } from '../util/errors.js'
-import { runCheck, runTests } from '../verify/tests.js'
+import { CONTAINER_ROOT, runCheck, runTests, type TestRun } from '../verify/tests.js'
+import type { TestCase } from '../verify/vitest.js'
 import { git } from '../workspace/git.js'
 import type { FactoryBase } from './base.js'
 import { detectProfile } from './detect.js'
-import { type Onboarding, onboardingOk, repoSandbox, type SuiteCheck } from './onboard.js'
+import {
+  cutShort,
+  type Onboarding,
+  onboardingOk,
+  repoSandbox,
+  type SuiteCheck,
+  unstableTests,
+} from './onboard.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
@@ -14,13 +22,22 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 /**
  * Onboarding: look at a repository, take its own sandbox profile or propose one from what is
  * in it, and check the profile by running it: dependencies installed (through the registry
- * proxy), every suite run once at the head of the default branch. The result is remembered,
- * so tasks of the repository can run before its `.factory/factory.yaml` is merged.
+ * proxy), every suite run twice at the head of the default branch. A test whose outcome differs
+ * between the two runs is remembered as unstable for the repository (`single: true` runs each
+ * suite once and finds none). The result is remembered, so tasks of the repository can run
+ * before its `.factory/factory.yaml` is merged.
  */
 export async function onboardRepo(
   base: FactoryBase,
   repo: string,
-  opts: { config: string; label?: string | null; check?: boolean; log?: (m: string) => void },
+  opts: {
+    config: string
+    label?: string | null
+    check?: boolean
+    /** run every suite once: no second baseline, no unstable tests found */
+    single?: boolean
+    log?: (m: string) => void
+  },
 ): Promise<Onboarding> {
   if (!REPO.test(repo)) throw new UserError('repo must be owner/name')
   await loadConfig(await base.paths.configPath(opts.config))
@@ -54,22 +71,63 @@ export async function onboardRepo(
       )
     const ws = await workspaces.create(repo, head, `onboard-${repo.replace('/', '-')}`)
     const suites: SuiteCheck[] = []
+    const baseline: Parameters<typeof base.items.repos.recordBaseline>[1] = []
     try {
       log(`installing dependencies (${profile.toolchains.map((t) => t.lockfile).join(' | ')})`)
       const nm = await ensureDeps(sandbox, profile, ws, repo, log)
       const runs = [undefined, ...profile.suites]
+      // the deps volumes mounted inside the tree: their mountpoints survive the reset
+      const keep = nm.volumes
+        .map((v) => v.container)
+        .filter((c) => c.startsWith(`${CONTAINER_ROOT}/`))
+        .map((c) => c.slice(CONTAINER_ROOT.length))
       for (const suite of runs) {
         const name = suite?.name ?? 'main'
         log(`running suite ${name}`)
-        const started = Date.now()
+        let started = Date.now()
         const t = await runTests(sandbox, profile, ws, [], { deps: nm, suite })
-        suites.push({
+        const check: SuiteCheck = {
           name,
           tests: t.cases ? t.cases.length : null,
           failing: t.cases ? t.cases.filter((c) => !c.passed).length : 0,
           seconds: Math.round((Date.now() - started) / 1000),
-          ...(t.cases ? {} : { log: `${t.exec.stdout}\n${t.exec.stderr}`.trim().slice(-1200) }),
+          ...(t.cases ? {} : { log: tail(t.exec) }),
+        }
+        // a suite without a complete report has nothing to compare: it is fixed first
+        if (t.cases && t.exec.timedOut) {
+          check.log = `timed out: the report is partial, nothing compared\n${tail(t.exec)}`
+          log(`suite ${name} timed out: nothing compared`)
+        }
+        const complete = t.cases && !t.exec.timedOut ? t.cases : null
+        let again: TestCase[] | null = null
+        if (complete && !opts.single) {
+          log(`running suite ${name} again`)
+          started = Date.now()
+          const second = await rerun(ws, keep, () =>
+            runTests(sandbox, profile, ws, [], { deps: nm, suite }),
+          )
+          again = second.cases
+          check.rerun = {
+            tests: second.tests,
+            seconds: Math.round((Date.now() - started) / 1000),
+            unstable: again ? unstableTests(complete, again) : [],
+          }
+          if (second.why) {
+            check.log = `the second run ${second.why}: nothing compared`
+            log(`suite ${name}: the second run ${second.why.split('\n')[0]}, nothing compared`)
+          }
+        }
+        baseline.push({
+          suite: name,
+          // every run made wrote a complete report: a test in none of them is gone
+          reported:
+            complete && (opts.single || again)
+              ? new Set([...complete, ...(again ?? [])].map((c) => c.id))
+              : null,
+          cut: new Set([...cutShort(complete ?? []), ...cutShort(again ?? [])]),
+          unstable: check.rerun?.unstable ?? [],
         })
+        suites.push(check)
       }
       const checks: { name: string; ok: boolean; seconds: number }[] = []
       for (const c of profile.checks) {
@@ -88,6 +146,7 @@ export async function onboardRepo(
     } finally {
       await workspaces.dispose(ws)
     }
+    base.items.repos.recordBaseline(repo, baseline)
   }
   const ok = onboardingOk(out)
   base.items.repos.set({
@@ -114,3 +173,33 @@ export async function onboardRepo(
   })
   return out
 }
+
+/**
+ * The second run of a suite, on the tree as it was checked out: what the first run wrote into it
+ * is cleared, as verification runs on a fresh export (dependencies live in volumes, not in the
+ * tree). `keep` = the paths (from the root, `/node_modules`) the deps volumes mount on: the host
+ * directories stay, as a mountpoint deleted and made again intermittently fails with ENOENT
+ * through Colima virtiofs. Its cases only when its report is complete; `why` = what went wrong
+ * otherwise.
+ */
+async function rerun(
+  ws: string,
+  keep: string[],
+  run: () => Promise<TestRun>,
+): Promise<{ cases: TestCase[] | null; tests: number | null; why?: string }> {
+  try {
+    await git(ws, 'checkout', '--quiet', '--', '.')
+    await git(ws, 'clean', '-fdxq', ...keep.flatMap((p) => ['-e', p]))
+    const r = await run()
+    if (!r.cases) return { cases: null, tests: null, why: `wrote no report:\n${tail(r.exec)}` }
+    if (r.exec.timedOut)
+      return { cases: null, tests: r.cases.length, why: `timed out:\n${tail(r.exec)}` }
+    return { cases: r.cases, tests: r.cases.length }
+  } catch (e) {
+    return { cases: null, tests: null, why: `failed: ${(e as Error).message.slice(-1200)}` }
+  }
+}
+
+/** the end of a run's output: what to fix */
+const tail = (exec: { stdout: string; stderr: string }) =>
+  `${exec.stdout}\n${exec.stderr}`.trim().slice(-1200)

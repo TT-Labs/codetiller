@@ -6,13 +6,17 @@ import { UserError } from '../util/errors.js'
  * tiller.yaml `factory.repos.<owner/name>.security`: how much the factory may do on a repository
  * of its own accord (security work, #84). Everything is off by default, and only the factory's
  * operator grants it: a repository's own `.factory/factory.yaml` may not set any of it.
- * `sources: [dependabot]` imports Dependabot alerts (`dependabot.ts`); `queue: auto` queues
- * those tasks within `max_per_day` and `max_cost_usd_per_day` (`auto-queue.ts`). `merge: auto`
- * and `merge_only` decide whether a pull request may merge without a human
- * (`merge-decision.ts`); the decision is recorded, nothing merges yet.
+ * `sources: [dependabot]` imports Dependabot alerts (`dependabot.ts`), `sources: [code-scanning]`
+ * code scanning alerts of `code_scanning_tools` at `min_severity` or above (`code-scanning.ts`);
+ * `queue: auto` queues those tasks within `max_per_day` and `max_cost_usd_per_day`
+ * (`auto-queue.ts`). `merge: auto` and `merge_only` decide whether a pull request may merge
+ * without a human (`merge-decision.ts`); the decision is recorded, nothing merges yet.
  */
 export const SECURITY_SOURCES = ['dependabot', 'code-scanning', 'issues'] as const
 export const SEMVER_RANGES = ['patch', 'minor', 'major'] as const
+/** severities of an alert, lowest first */
+export const ALERT_SEVERITIES = ['low', 'medium', 'high', 'critical'] as const
+export type AlertSeverity = (typeof ALERT_SEVERITIES)[number]
 
 export const SecuritySettingsSchema = z
   .object({
@@ -34,6 +38,17 @@ export const SecuritySettingsSchema = z
     max_per_day: z.number().int().positive().optional(),
     /** at most this much spent a day, in USD; none = no cap of its own */
     max_cost_usd_per_day: z.number().positive().optional(),
+    /** `sources: [code-scanning]`: only alerts raised by these tools (`tool.name`) are imported */
+    code_scanning_tools: z
+      .array(z.string().min(1))
+      .min(1)
+      .default(['CodeQL'])
+      .refine((s) => new Set(s).size === s.length, 'a tool is listed twice'),
+    /**
+     * `sources: [code-scanning]`: only alerts at this `rule.security_severity_level` or above are
+     * imported; an alert without one counts as `low`
+     */
+    min_severity: z.enum(ALERT_SEVERITIES).default('medium'),
   })
   .strict()
 

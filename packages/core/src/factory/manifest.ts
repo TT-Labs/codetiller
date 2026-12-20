@@ -43,6 +43,11 @@ export interface RunManifest {
     limits_from?: RunLimitSources
     /** follow-up runs continue the agent's session; its earlier turns are part of the input */
     resumed_session: string | null
+    /**
+     * the harness CLI's version (`claude --version`), as the container reported it at the start.
+     * Known once the agent ran: set with the result. Absent = unknown, or an older manifest.
+     */
+    harness_version?: string
   }
   sandbox: {
     image: string

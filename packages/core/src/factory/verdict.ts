@@ -28,14 +28,35 @@ export interface TestRecord {
    * happens only after the change passed verification.
    */
   failsWithoutChange?: 'yes' | 'no' | 'could_not_run'
+  /** listed as unstable for the repository (`repo_unstable_tests`); absent = not listed */
+  unstable?: true
 }
 
 /**
  * An added test that passes without the change says nothing about the change: the verdict lists
- * it as no evidence ({@link unproven}).
+ * it as no evidence ({@link unproven}). Nor does a test known to be unstable, whatever it did.
  */
 export const backsCriterion = (t: TestRecord) =>
-  !(t.origin === 'added' && t.failsWithoutChange === 'no')
+  !t.unstable && !(t.origin === 'added' && t.failsWithoutChange === 'no')
+
+/**
+ * What verification does with a known-unstable test that failed and passed when run once more:
+ * `block` = it fails verification all the same, `report` = it is reported apart and does not.
+ */
+export type UnstableMode = 'block' | 'report'
+
+/**
+ * A test listed as unstable for the repository that failed in verification, newly: of `runs`
+ * runs of it, `failed` failed. `counted` = it is among the verdict's failures; a test that
+ * failed every run is, whatever the mode.
+ */
+export interface UnstableFailure {
+  suite: string
+  id: string
+  failed: number
+  runs: number
+  counted: boolean
+}
 
 export interface Verification {
   /** error = the suite produced no usable report (setup/crash): nothing can be said about the change */
@@ -93,6 +114,11 @@ export interface Verification {
   lockfiles?: string[]
   /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
   proof?: Proof
+  /**
+   * New failures of tests listed as unstable for the repository, each run once more; absent or
+   * empty = none. Those not `counted` are not in `failed`: reported apart.
+   */
+  unstable?: UnstableFailure[]
 }
 
 /** The suite's result at the task's base commit: what the change is measured against. */
@@ -347,6 +373,77 @@ export function withBaseChecks(v: Verification, base: Verification): Verificatio
   }
 }
 
+/** how a known-unstable test is keyed: by suite and id, as `repo_unstable_tests` keeps it */
+export const unstableKey = (suite: string, id: string) => `${suite}\0${id}`
+
+/**
+ * The new failures of `v` that are tests listed as unstable (`known`, by {@link unstableKey}).
+ * Only the test that was recorded qualifies: an original one whose file the change left alone.
+ * An added test with a listed id, or a listed test in a file the change edited, is another test.
+ */
+export function unstableFailures(v: Verification, known: ReadonlySet<string>): TestRecord[] {
+  const failed = new Set(v.failed)
+  return v.tests.filter(
+    (t) =>
+      t.outcome === 'fail' &&
+      t.origin === 'original' &&
+      !t.fileChanged &&
+      failed.has(t.id) &&
+      known.has(unstableKey(t.suite, t.id)),
+  )
+}
+
+/**
+ * The verdict once the new failures of known-unstable tests ran once more. `again` = what that
+ * run saw of each (by {@link unstableKey}: true = passed); a test missing from it has a single
+ * run. A test that failed every run counts as a failure; one that also passed counts with
+ * `block` and is reported apart with `report`.
+ */
+export function withUnstable(
+  v: Verification,
+  known: ReadonlySet<string>,
+  again: ReadonlyMap<string, boolean>,
+  mode: UnstableMode,
+): Verification {
+  const first = unstableFailures(v, known)
+  if (!first.length) return v
+  const seen = new Set((v.unstable ?? []).map((u) => unstableKey(u.suite, u.id)))
+  const entries = first
+    .filter((t) => !seen.has(unstableKey(t.suite, t.id)))
+    .map((t): UnstableFailure => {
+      const passed = again.get(unstableKey(t.suite, t.id))
+      const runs = passed === undefined ? 1 : 2
+      const failed = passed === false ? 2 : 1
+      return {
+        suite: t.suite,
+        id: t.id,
+        failed,
+        runs,
+        counted: mode === 'block' || failed === runs,
+      }
+    })
+  // `failed` holds ids only: an id is excused only when every failing record of it is (the same
+  // id in another suite that counts, or that does not qualify, keeps it a failure)
+  const excused = new Set(entries.filter((u) => !u.counted).map((u) => unstableKey(u.suite, u.id)))
+  const apart = (id: string) => {
+    // a placeholder (a file or package failing as a whole) has no record: never excused
+    const records = v.tests.filter((t) => t.id === id && t.outcome === 'fail')
+    return records.length > 0 && records.every((t) => excused.has(unstableKey(t.suite, t.id)))
+  }
+  const failed = v.failed.filter((id) => !excused.size || !apart(id))
+  const blocked =
+    failed.length > 0 ||
+    v.removed.length > 0 ||
+    v.checks.length > 0 ||
+    (v.baseChecks !== null && v.baseChecks.status !== 'pass')
+  return {
+    ...v,
+    status: v.status === 'fail' && !blocked ? 'pass' : v.status,
+    failed,
+    unstable: [...(v.unstable ?? []), ...entries],
+  }
+}
+
 const SENSITIVE_PATHS = [
   // test runners and what configures them
   /(^|\/)(vitest|jest|playwright|cypress|karma|ava|mocha)\.(config|workspace)\.[cm]?[jt]sx?$/,
@@ -423,6 +520,11 @@ export const VerdictSchema = z.object({
   lockfiles: z.array(z.string()).optional(),
   /** the commit the verdict speaks of (the head that was verified); absent = not recorded */
   head: z.string().optional(),
+  /**
+   * new failures of tests known to be unstable, each with how often it failed
+   * (`src/a.test.ts > x (unstable, failed 1 of 2)`); those still in `failing` block. Absent = none.
+   */
+  unstable: z.array(z.string()).optional(),
   /** per list, how many names it leaves out (a list keeps a bounded number of them) */
   more: z.record(z.string(), z.number().int().positive()).default({}),
 })
@@ -438,11 +540,17 @@ export const bareVerdict = (status: Verdict['status'], source?: string): Verdict
     ...(source === undefined ? {} : { proof: proof({ status, tests: [] }, undefined, source) }),
   })
 
-/** ids of the added tests that pass against the base code */
+/**
+ * ids of the added tests that back no criterion: they pass against the base code, or their id is
+ * listed as unstable for the repository (named so)
+ */
 export const unproven = (v: Verification) =>
   v.tests
-    .filter((t) => !backsCriterion(t))
-    .map((t) => `${t.suite === 'main' ? '' : `${t.suite}: `}${t.id}`)
+    .filter((t) => t.origin === 'added' && !backsCriterion(t))
+    .map(
+      (t) =>
+        `${t.suite === 'main' ? '' : `${t.suite}: `}${t.id}${t.unstable ? ' (known unstable)' : ''}`,
+    )
 
 /**
  * Does the change prove the fix of a security task (#84)? Only a verification that passed can
@@ -462,11 +570,16 @@ export function proof(
   if (verdict.status !== 'pass') return 'unproven'
   if (source === 'dependabot') return resolvedCheck?.status === 'pass' ? 'proven' : 'unproven'
   return verdict.tests.some(
-    (t) => t.origin === 'added' && t.failsWithoutChange === 'yes' && t.outcome === 'pass',
+    (t) =>
+      t.origin === 'added' && t.failsWithoutChange === 'yes' && t.outcome === 'pass' && !t.unstable,
   )
     ? 'proven'
     : 'unproven'
 }
+
+/** a known-unstable failure as the verdict and its text name it */
+export const unstableName = (u: UnstableFailure) =>
+  `${u.suite === 'main' ? '' : `${u.suite}: `}${u.id} (unstable, failed ${u.failed} of ${u.runs})`
 
 export function verdictOf(v: Verification): Verdict {
   const base = v.baseChecks && v.baseChecks.status !== 'pass' ? v.baseChecks : null
@@ -486,12 +599,15 @@ export function verdictOf(v: Verification): Verdict {
       return [list, all.slice(0, MAX_NAMED)]
     }),
   ) as typeof lists
+  const unstable = (v.unstable ?? []).slice(0, MAX_NAMED).map(unstableName)
+  if ((v.unstable?.length ?? 0) > MAX_NAMED) more.unstable = (v.unstable?.length ?? 0) - MAX_NAMED
   return {
     status: v.status,
     ...kept,
     ...(v.proof ? { proof: v.proof } : {}),
     ...(v.steps ? { steps: v.steps } : {}),
     ...(v.lockfiles ? { lockfiles: v.lockfiles } : {}),
+    ...(unstable.length ? { unstable } : {}),
     more,
   }
 }

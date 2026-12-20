@@ -6,6 +6,7 @@ import type { Config } from '../config/config.js'
 import type { RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { ModelGateway } from '../sandbox/gateway.js'
+import type { LocalModels } from '../sandbox/local-models.js'
 import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { sha256 } from '../util/hash.js'
@@ -36,6 +37,7 @@ export async function generateSkill(
     env: Record<string, string>
     gateway?: ModelGateway
     prices?: Prices
+    localModels?: LocalModels
     log?: (m: string) => void
   },
 ) {
@@ -63,6 +65,7 @@ export async function generateSkill(
       env: deps.env,
       gateway: deps.gateway,
       prices: deps.prices,
+      localModels: deps.localModels,
       label: `skill ${spec.name} v${version}`,
       dir: runDir,
       image: spec.profile.image,

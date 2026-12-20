@@ -302,6 +302,52 @@ it('says whether the Dependabot alerts are readable, only when asked', async () 
   )
 })
 
+it('says whether the code scanning alerts are readable, only when asked', async () => {
+  const paths: string[] = []
+  const gh = (alerts: number) =>
+    (async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname
+      paths.push(path)
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+      if (path === '/repos/o/r')
+        return json({ default_branch: 'main', permissions: { push: true } })
+      if (path === '/repos/o/r/commits/main') return json({ sha: 'abc' })
+      if (path.endsWith('/check-runs')) return json({ check_runs: [] })
+      if (path.endsWith('/status')) return json({ statuses: [] })
+      if (path === '/repos/o/r/code-scanning/alerts')
+        return alerts === 200 ? json([]) : json({ message: 'Resource not accessible' }, alerts)
+      return json({ message: 'unexpected' }, 500)
+    }) as typeof fetch
+  expect(await new GitHubForge('t', gh(200)).access('o/r', { dependabot: false })).toEqual({
+    push: true,
+    ci: true,
+  })
+  expect(paths.some((p) => p.includes('code-scanning'))).toBe(false)
+  expect(await new GitHubForge('t', gh(200)).access('o/r', { codeScanning: true })).toEqual({
+    push: true,
+    ci: true,
+    codeScanning: true,
+  })
+  expect(
+    (await new GitHubForge('t', gh(403)).access('o/r', { codeScanning: true })).codeScanning,
+  ).toBe('403')
+  const app = (perms: Record<string, string>) => ({
+    kind: 'app' as const,
+    token: async () => 'ghs',
+    permissions: async () => ({ contents: 'write', pull_requests: 'write', ...perms }),
+  })
+  expect(
+    (
+      await new GitHubForge(app({ security_events: 'read' }), gh(500)).access('o/r', {
+        codeScanning: true,
+      })
+    ).codeScanning,
+  ).toBe(true)
+  expect(
+    (await new GitHubForge(app({}), gh(500)).access('o/r', { codeScanning: true })).codeScanning,
+  ).toBe('the app has no Code scanning alerts: read')
+})
+
 it('opens a draft PR against the base it is given, without asking for the default branch', async () => {
   const calls: { url: string; init: RequestInit }[] = []
   const fetcher = (async (url: string, init: RequestInit) => {

@@ -1,6 +1,8 @@
 // Model gateway: the only thing an agent container can reach. It forwards the
 // model API calls an agent needs to one fixed upstream and adds the API key itself, so the agent
-// holds no credential and has no other way out. It also holds what the agent must not be able to
+// holds no credential and has no other way out. Optionally a second upstream, a local model
+// server with an OpenAI-compatible API (Ollama, llama.cpp), is served under /local/v1, keyless, and
+// the OpenAI Responses API under /openai/v1, with the gateway's OpenAI key. It also holds what the agent must not be able to
 // change: which models a run may call and how much it may spend. Runs in its own container; no
 // dependencies.
 import crypto from 'node:crypto'
@@ -16,6 +18,52 @@ const ALLOWED = [
   ['GET', /^\/v1\/models(\/[\w.-]+)?(\?.*)?$/],
 ]
 const BILLED = /^\/v1\/messages(\?.*)?$/
+
+// The local route: the two calls of an OpenAI-compatible chat API an agent needs, each mapped to
+// the path under the local server's base URL. Everything else under /local/ is refused.
+const LOCAL_ALLOWED = [
+  ['POST', '/local/v1/chat/completions', '/chat/completions'],
+  ['GET', '/local/v1/models', '/models'],
+]
+const LOCAL_BILLED = '/local/v1/chat/completions'
+// the only agent headers a local server gets: nothing that names a client, a route or a session
+// to a server behind a proxy that trusts such headers (cookie, forwarded, x-forwarded-*)
+const LOCAL_HEADERS = ['content-type', 'accept', 'user-agent']
+export const LOCAL_NOT_CONFIGURED = 'local models are not configured (factory.local_models.url)'
+// a local model costs nothing: its runs count tokens, not money
+const FREE = {
+  input: 0,
+  output: 0,
+  cache_read: 0,
+  cache_write_5m: 0,
+  cache_write_1h: 0,
+}
+
+// The OpenAI route: the Responses API and the model list, each mapped to its path at OpenAI.
+// Everything else under /openai/ is refused (files, vector stores, containers, realtime, a stored
+// response read back: places to park data, or spend that is never counted).
+const OPENAI_ALLOWED = [
+  ['POST', '/openai/v1/responses', '/v1/responses'],
+  ['GET', '/openai/v1/models', '/v1/models'],
+]
+const OPENAI_BILLED = '/openai/v1/responses'
+export const OPENAI_UPSTREAM = 'https://api.openai.com'
+export const OPENAI_NOT_CONFIGURED = 'OpenAI models are not configured (OPENAI_API_KEY)'
+// the only agent headers OpenAI gets: none picks an organization, a project, a beta or a session
+const OPENAI_HEADERS = ['content-type', 'accept', 'user-agent']
+// never passed back to the agent: which organization and project the key is of, OpenAI's cookies
+const OPENAI_ANSWER_DROPPED = new Set(['openai-organization', 'openai-project', 'set-cookie'])
+// a tool_choice that names no tool, or only function tools
+const OPENAI_TOOL_CHOICES = new Set(['none', 'auto', 'required'])
+// fields that pull in state stored at OpenAI: an earlier response or conversation, or a prompt
+// kept there (which may carry server-side tools of its own)
+const OPENAI_STORED = ['previous_response_id', 'conversation', 'prompt']
+// Tools a Responses client runs itself. Every other type (web_search*, file_search,
+// code_interpreter, image_generation, computer_use*, mcp, and whatever comes next) OpenAI might
+// run on its own servers: refused.
+const OPENAI_CLIENT_TOOLS = new Set(['function', 'custom', 'local_shell', 'apply_patch'])
+// service tiers billed at the standard prices a run's budget is counted with
+const OPENAI_TIERS = new Set(['auto', 'default'])
 
 // Tools the model API runs on its own servers can reach the internet for the agent (web search,
 // web fetch, remote MCP servers): a way out that no network rule on the container closes. Only
@@ -36,6 +84,7 @@ const DROPPED = new Set([
   'content-length',
   'transfer-encoding',
   'accept-encoding',
+  'upgrade',
 ])
 
 // a Claude subscription token (`claude setup-token`) is OAuth: a bearer and its beta flag
@@ -50,6 +99,111 @@ export function credential(key, beta) {
     .filter(Boolean)
   if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA)
   return { authorization: `Bearer ${key}`, 'anthropic-beta': betas.join(',') }
+}
+
+/**
+ * why a /local/v1/chat/completions body may not pass, or null. Function tools are run by the
+ * client; any other type is a tool a server might run itself, and is refused.
+ */
+function localForbidden(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
+  if (body.tools !== undefined && !Array.isArray(body.tools)) return 'tools is not a list'
+  for (const tool of body.tools ?? []) {
+    const type = tool?.type
+    if (type === 'function') continue
+    return typeof type === 'string'
+      ? `server-side tool ${JSON.stringify(type)} (function tools only)`
+      : 'tool without a type (function tools only)'
+  }
+  return null
+}
+
+/**
+ * The body a local server gets: `web_search_options` dropped (a search the server might run for
+ * the agent), and a stream asked to end with its `usage` (what the run is counted from).
+ */
+function localBody(parsed) {
+  const { web_search_options: _, ...body } = parsed
+  if (body.stream === true) {
+    const own = body.stream_options
+    body.stream_options = {
+      ...(own && typeof own === 'object' && !Array.isArray(own) ? own : {}),
+      include_usage: true,
+    }
+  }
+  return Buffer.from(JSON.stringify(body))
+}
+
+/** why a /openai/v1/responses body may not pass, or null */
+export function responsesForbidden(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
+  if (body.tools !== undefined && !Array.isArray(body.tools)) return 'tools is not a list'
+  for (const tool of body.tools ?? []) {
+    const type = tool?.type
+    if (typeof type === 'string' && OPENAI_CLIENT_TOOLS.has(type)) continue
+    return typeof type === 'string'
+      ? `server-side tool ${JSON.stringify(type)}`
+      : 'tool without a type'
+  }
+  // goes on generating after the answer, read back by a call the gateway does not serve: uncounted
+  if (body.background !== undefined && body.background !== false)
+    return 'background responses (not budgeted)'
+  if (body.service_tier !== undefined && !OPENAI_TIERS.has(body.service_tier))
+    return `service_tier ${JSON.stringify(body.service_tier)} (not budgeted)`
+  const choice = body.tool_choice
+  if (choice !== undefined && !OPENAI_TOOL_CHOICES.has(choice)) {
+    const functions = (tools) => Array.isArray(tools) && tools.every((t) => t?.type === 'function')
+    const ok =
+      choice !== null &&
+      typeof choice === 'object' &&
+      (choice.type === 'function' || (choice.type === 'allowed_tools' && functions(choice.tools)))
+    if (!ok) return 'tool_choice other than a function tool'
+  }
+  for (const field of OPENAI_STORED)
+    if (body[field] !== undefined && body[field] !== null)
+      return `${field} (state stored at OpenAI)`
+  return inputForbidden(body.input)
+}
+
+/**
+ * why the `input` of a Responses body may not pass, or null. Anything OpenAI would fetch or look
+ * up for the agent is refused, at any depth (message content, a function call's output): an
+ * image by URL (a way out: the URL can carry data), a file by URL, by id or inline (its pages
+ * are billed as images, past what the reservation counts), a reference to a stored item.
+ */
+function inputForbidden(input) {
+  if (input === undefined || typeof input === 'string') return null
+  if (!Array.isArray(input)) return 'input is not a string or a list'
+  // iterative: a deeply nested body must not run the stack out
+  const todo = [input]
+  while (todo.length) {
+    const v = todo.pop()
+    if (Array.isArray(v)) {
+      todo.push(...v)
+      continue
+    }
+    if (!v || typeof v !== 'object') continue
+    if (v.type === 'item_reference') return 'input item_reference (state stored at OpenAI)'
+    for (const field of ['file_url', 'file_id', 'file_data'])
+      if (Object.hasOwn(v, field)) return `input ${field} (files are not served)`
+    if (Object.hasOwn(v, 'image_url')) {
+      const url = v.image_url
+      if (!(typeof url === 'string' && /^data:/i.test(url)))
+        return 'input image_url other than a data: URL'
+    }
+    todo.push(...Object.values(v))
+  }
+  return null
+}
+
+/**
+ * The body OpenAI gets: nothing stored there (`store: false`), and no `metadata` (a label the
+ * agent would leave in the factory's account).
+ */
+function responsesBody(parsed) {
+  const { metadata: _, ...body } = parsed
+  body.store = false
+  return Buffer.from(JSON.stringify(body))
 }
 
 /** why a /v1/messages body may not pass, or null */
@@ -75,11 +229,15 @@ export function forbidden(body) {
 const PRICE_FIELDS = ['input', 'output', 'cache_read', 'cache_write_5m', 'cache_write_1h']
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
 
+const DATED = /^(.+)-\d{8}$/
+// an OpenAI snapshot: gpt-5-2025-08-07
+const OPENAI_DATED = /^(.+)-\d{4}-\d{2}-\d{2}$/
+
 /** The price entry for a model id: its own, or the one it is a dated snapshot of. */
-export function priceOf(prices, model) {
+export function priceOf(prices, model, dated_ = DATED) {
   if (typeof model !== 'string') return undefined
   if (Object.hasOwn(prices, model)) return prices[model]
-  const dated = /^(.+)-\d{8}$/.exec(model)
+  const dated = dated_.exec(model)
   return dated && Object.hasOwn(prices, dated[1]) ? prices[dated[1]] : undefined
 }
 
@@ -117,13 +275,45 @@ function worstCase(bytes, maxTokens, price) {
 }
 
 /**
+ * What a local (OpenAI-compatible) server's `usage` says, in the fields the gateway counts:
+ * `prompt_tokens` are input, `completion_tokens` output.
+ */
+function openaiUsage(u) {
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return undefined
+  return { input_tokens: num(u.prompt_tokens), output_tokens: num(u.completion_tokens) }
+}
+
+/**
+ * What a Responses API `usage` says, in the fields the gateway counts: its `input_tokens`
+ * include the cached ones, which are counted as cache reads.
+ */
+export function responsesUsage(u) {
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return undefined
+  const input = num(u.input_tokens)
+  const cached = Math.min(num(u.input_tokens_details?.cached_tokens), input)
+  return {
+    input_tokens: input - cached,
+    cache_read_input_tokens: cached,
+    output_tokens: num(u.output_tokens),
+  }
+}
+
+// the events that end a Responses stream, each with the whole response and its `usage`
+const RESPONSES_END = new Set(['response.completed', 'response.incomplete', 'response.failed'])
+
+/**
  * Follows an answer on its way to the agent and keeps the last `usage` it carried: the fields
  * of `message_start` and `message_delta` of a stream, or the `usage` of a plain JSON answer.
+ * `api`: 'anthropic'; 'local', an OpenAI-compatible answer whose stream carries `usage` in a
+ * chunk of its own; 'openai', a Responses answer whose stream ends with the whole response.
+ * `finished()`: the answer said all it will say of its usage (a stream: its last event came).
  */
-function usageTap(contentType) {
+function usageTap(contentType, api = 'anthropic') {
   const usage = {}
   let seen = false
-  const merge = (u) => {
+  let ended = false
+  const merge = (raw) => {
+    const u = api === 'local' ? openaiUsage(raw) : api === 'openai' ? responsesUsage(raw) : raw
     if (u && typeof u === 'object') {
       Object.assign(usage, u)
       seen = true
@@ -141,7 +331,13 @@ function usageTap(contentType) {
         if (!line.startsWith('data:') || !line.includes('"usage"')) continue
         try {
           const ev = JSON.parse(line.slice(5))
-          if (ev.type === 'message_start') merge(ev.message?.usage)
+          if (api === 'local') merge(ev?.usage)
+          else if (api === 'openai') {
+            if (RESPONSES_END.has(ev?.type)) {
+              ended = true
+              merge(ev.response?.usage)
+            }
+          } else if (ev.type === 'message_start') merge(ev.message?.usage)
           else if (ev.type === 'message_delta') merge(ev.usage)
         } catch {
           // not an event of ours
@@ -158,6 +354,7 @@ function usageTap(contentType) {
       }
       return seen ? usage : undefined
     },
+    finished: () => (stream ? ended : seen),
   }
 }
 
@@ -202,8 +399,12 @@ const ERROR_TYPE = {
   429: 'rate_limit_error',
 }
 
-/** What the factory may set for a run; throws on anything else. */
-function runFrom(body, now) {
+/**
+ * What the factory may set for a run; throws on anything else. A `local` run is on a model of the
+ * local server: it needs no price, and only where that server is configured. An `openai` run is on
+ * an OpenAI model, priced as any other, and only where the gateway has an OpenAI key.
+ */
+function runFrom(body, now, localServed = false, openaiServed = false) {
   const fail = (why) => {
     throw new Error(why)
   }
@@ -213,8 +414,13 @@ function runFrom(body, now) {
   const models = body.models
   if (!Array.isArray(models) || !models.length || models.some((m) => typeof m !== 'string'))
     fail('models must be a list of model ids')
+  const local = body.local === true
+  if (local && !localServed) fail(LOCAL_NOT_CONFIGURED)
+  const openai = body.openai === true
+  if (openai && local) fail('a run is local or openai, not both')
+  if (openai && !openaiServed) fail(OPENAI_NOT_CONFIGURED)
   const prices = {}
-  for (const model of models) {
+  for (const model of local ? [] : models) {
     const price = body.prices?.[model]
     const complete = (p) => p && PRICE_FIELDS.every((f) => num(p[f]) > 0)
     if (!complete(price) || (price.long && !(complete(price.long) && num(price.long.over) > 0)))
@@ -227,6 +433,8 @@ function runFrom(body, now) {
     budget_usd: body.budget_usd,
     models,
     prices,
+    local,
+    openai,
     max_parallel:
       Number.isInteger(body.max_parallel) && body.max_parallel > 0 ? body.max_parallel : 8,
     // a run nobody closed (factory died) stops being served
@@ -245,6 +453,8 @@ function runFrom(body, now) {
 
 const report = (run) => ({
   label: run.label,
+  ...(run.local ? { local: true } : {}),
+  ...(run.openai ? { openai: true } : {}),
   budget_usd: run.budget_usd,
   spent_usd: Math.round(run.spent_usd * 1e6) / 1e6,
   requests: run.requests,
@@ -255,13 +465,36 @@ const report = (run) => ({
   models: run.by_model,
 })
 
+/** The base URL of a local model server: http(s), no credentials, no query; throws otherwise. */
+export function localUpstream(raw) {
+  const url = new URL(raw)
+  if (url.protocol !== 'http:' && url.protocol !== 'https:')
+    throw new Error(`local upstream must be http or https, not ${url.protocol}`)
+  if (url.username || url.password) throw new Error('local upstream must carry no credentials')
+  if (url.search || url.hash) throw new Error('local upstream must be a base URL only')
+  return url
+}
+
 /**
  * The gateway as an http server (not listening yet). `upstream` is where calls go, `key` what
- * they carry. `admin` says which requests may open and close runs.
+ * they carry. `local`: base URL of an OpenAI-compatible model server served at /local/v1 without
+ * a key; absent = that route answers 503. `openai`: `{ key, upstream }` of the OpenAI API served at
+ * /openai/v1; without a key that route answers 503. `admin` says which requests may open and
+ * close runs.
  */
-export function createGateway({ upstream, key, log = console.log, admin = fromLoopback }) {
+export function createGateway({
+  upstream,
+  key,
+  local,
+  openai,
+  log = console.log,
+  admin = fromLoopback,
+}) {
   const target = new URL(upstream)
-  const transport = target.protocol === 'http:' ? http : https
+  const localTarget = local ? localUpstream(local) : undefined
+  const localBase = localTarget?.pathname.replace(/\/+$/, '') ?? ''
+  const openaiKey = openai?.key || undefined
+  const openaiTarget = openaiKey ? new URL(openai.upstream ?? OPENAI_UPSTREAM) : undefined
   let forwarded = 0
   let refused = 0
   /** token → run: the agent's "API key" is the name of its run, nothing more */
@@ -308,9 +541,13 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
         const run = runFrom(
           JSON.parse((await readBody(req, 1024 * 1024)).toString('utf8')),
           Date.now(),
+          Boolean(localTarget),
+          Boolean(openaiTarget),
         )
         runs.set(run.token, run)
-        log(`run opened [${run.label}]: $${run.budget_usd} on ${run.models.join(', ')}`)
+        log(
+          `run opened [${run.label}]: $${run.budget_usd} on ${run.models.join(', ')}${run.local ? ' (local)' : run.openai ? ' (openai)' : ''}`,
+        )
         return json(200, { ok: true })
       } catch (e) {
         return json(400, { error: e.message })
@@ -335,7 +572,15 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
     if (req.method === 'GET' && url === '/healthz') {
       res.writeHead(200, { 'content-type': 'application/json' })
       return res.end(
-        JSON.stringify({ ok: true, upstream: target.host, forwarded, refused, runs: runs.size }),
+        JSON.stringify({
+          ok: true,
+          upstream: target.host,
+          local: localTarget?.host ?? null,
+          openai: openaiTarget?.host ?? null,
+          forwarded,
+          refused,
+          runs: runs.size,
+        }),
       )
     }
     if (url.startsWith('/admin/')) {
@@ -343,17 +588,66 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
       req.resume()
       return refuse(res, 403, 'run administration is not reachable from here')
     }
+    // a websocket would be a channel the gateway cannot read: no protocol switch, on any route
+    if (req.headers.upgrade !== undefined) {
+      req.resume()
+      return refuse(res, 403, 'protocol upgrades (websockets) are not served')
+    }
     // origin-form paths of the allowed endpoints only: no absolute URLs (proxy use), no traversal
-    const allowed = ALLOWED.some(([method, path]) => req.method === method && path.test(url))
+    const isLocal = url.startsWith('/local/')
+    const isOpenai = url.startsWith('/openai/')
+    // 'anthropic', 'local' or 'openai': the API of this call, and the upstream it goes to
+    const api = isLocal ? 'local' : isOpenai ? 'openai' : 'anthropic'
+    const mapped = (list) =>
+      list.find(([method, path]) => req.method === method && url === path)?.[2]
+    const localPath = isLocal ? mapped(LOCAL_ALLOWED) : undefined
+    const openaiPath = isOpenai ? mapped(OPENAI_ALLOWED) : undefined
+    const allowed = isLocal
+      ? localPath !== undefined
+      : isOpenai
+        ? openaiPath !== undefined
+        : ALLOWED.some(([method, path]) => req.method === method && path.test(url))
     if (!allowed || url.includes('..')) {
       req.resume()
       const what = `${req.method} ${url.split('?')[0].slice(0, 80)}`
       return refuse(res, 403, `${what} is not an allowed model API call`)
     }
+    if (isLocal && !localTarget) {
+      req.resume()
+      return refuse(res, 503, LOCAL_NOT_CONFIGURED)
+    }
+    if (isOpenai && !openaiTarget) {
+      req.resume()
+      return refuse(res, 503, OPENAI_NOT_CONFIGURED)
+    }
     const run = runOf(req)
     if (!run) {
       req.resume()
       return refuse(res, 401, 'no open run for this key')
+    }
+    // a run on a local model goes to the local server only, and no other run goes there
+    if (isLocal !== run.local) {
+      req.resume()
+      return refuse(
+        res,
+        403,
+        run.local
+          ? `this run is on a local model: its calls go to /local/v1`
+          : `this run is not on a local model: /local/v1 is not for it`,
+        run,
+      )
+    }
+    // a run on an OpenAI model goes to OpenAI only, and no other run goes there
+    if (isOpenai !== run.openai) {
+      req.resume()
+      return refuse(
+        res,
+        403,
+        run.openai
+          ? `this run is on an OpenAI model: its calls go to /openai/v1`
+          : `this run is not on an OpenAI model: /openai/v1 is not for it`,
+        run,
+      )
     }
     let body
     try {
@@ -364,19 +658,31 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
     let price
     let model
     let reserve = 0
-    const billed = BILLED.test(url)
+    const billed = isLocal
+      ? url === LOCAL_BILLED
+      : isOpenai
+        ? url === OPENAI_BILLED
+        : BILLED.test(url)
     if (req.method === 'POST') {
       let parsed
       let why
       try {
         parsed = JSON.parse(body.toString('utf8'))
-        why = forbidden(parsed)
+        why = isLocal
+          ? localForbidden(parsed)
+          : isOpenai
+            ? responsesForbidden(parsed)
+            : forbidden(parsed)
       } catch {
         why = 'body is not JSON'
       }
       if (why) return refuse(res, 403, why, run)
       model = parsed.model
-      price = priceOf(run.prices, model)
+      price = isLocal
+        ? typeof model === 'string' && run.models.includes(model)
+          ? FREE
+          : undefined
+        : priceOf(run.prices, model, isOpenai ? OPENAI_DATED : DATED)
       if (!price)
         return refuse(
           res,
@@ -398,7 +704,11 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
           })
         // One request alone may take a run over its budget, by its own cost at most. Requests
         // beside it may not: they wait until what is in flight has been counted.
-        reserve = worstCase(body.length, parsed.max_tokens, price)
+        reserve = worstCase(
+          body.length,
+          isOpenai ? parsed.max_output_tokens : parsed.max_tokens,
+          price,
+        )
         if (run.active > 0 && run.spent_usd + run.reserved_usd + reserve > run.budget_usd)
           return refuse(res, 429, 'close to the budget: one request at a time', run, {
             'x-should-retry': 'true',
@@ -407,18 +717,27 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
         run.active++
         run.reserved_usd += reserve
       }
+      if (isLocal) body = localBody(parsed)
+      else if (isOpenai) body = responsesBody(parsed)
     }
     let open = billed
-    /** count the answer (once): what it cost, or nothing when it never came */
-    const settle = (usage) => {
+    /**
+     * count the answer (once): what it cost, or nothing when it never came. `usd`: what it is
+     * charged when it came without a usage.
+     */
+    const settle = (usage, usd_ = 0) => {
       if (!open) return
       open = false
       run.active--
       run.reserved_usd = Math.max(0, run.reserved_usd - reserve)
-      if (!usage) return
-      const usd = cost(usage, price)
+      if (!usage && !(usd_ > 0)) return
+      const usd = usage ? cost(usage, price) : usd_
       run.spent_usd += usd
       run.requests++
+      if (!usage) {
+        log(`charged [${run.label}]: $${usd.toFixed(4)} for an answer cut off before its usage`)
+        usage = {}
+      }
       run.tokens.input += num(usage.input_tokens)
       run.tokens.output += num(usage.output_tokens)
       run.tokens.cache_read += num(usage.cache_read_input_tokens)
@@ -430,45 +749,73 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
       if (run.spent_usd >= run.budget_usd) run.budget_hit = true
     }
     const headers = Object.fromEntries(
-      Object.entries(req.headers).filter(([name]) => !DROPPED.has(name.toLowerCase())),
+      Object.entries(req.headers).filter(([name]) => {
+        const lower = name.toLowerCase()
+        if (isLocal) return LOCAL_HEADERS.includes(lower)
+        if (isOpenai) return OPENAI_HEADERS.includes(lower)
+        return !DROPPED.has(lower)
+      }),
     )
-    const up = transport.request(
+    const dest = isLocal ? localTarget : isOpenai ? openaiTarget : target
+    const up = (dest.protocol === 'http:' ? http : https).request(
       {
-        protocol: target.protocol,
-        host: target.hostname,
-        port: target.port || (target.protocol === 'http:' ? 80 : 443),
+        protocol: dest.protocol,
+        host: dest.hostname,
+        port: dest.port || (dest.protocol === 'http:' ? 80 : 443),
         method: req.method,
-        path: url,
+        path: isLocal ? `${localBase}${localPath}` : isOpenai ? openaiPath : url,
         // the body was read whole: send it as received, with its length
         headers: {
           ...headers,
-          host: target.host,
-          ...credential(key, headers['anthropic-beta']),
+          host: dest.host,
+          // a local server gets no key: the gateway has none for it, and the agent's is stripped
+          ...(isLocal
+            ? {}
+            : isOpenai
+              ? { authorization: `Bearer ${openaiKey}` }
+              : credential(key, headers['anthropic-beta'])),
           'content-length': body.length,
           'accept-encoding': 'identity',
         },
       },
       (answer) => {
         forwarded++
-        res.writeHead(answer.statusCode ?? 502, answer.headers)
+        res.writeHead(
+          answer.statusCode ?? 502,
+          isOpenai
+            ? Object.fromEntries(
+                Object.entries(answer.headers).filter(
+                  ([name]) => !OPENAI_ANSWER_DROPPED.has(name.toLowerCase()),
+                ),
+              )
+            : answer.headers,
+        )
         if (!billed) return answer.pipe(res)
-        const tap = usageTap(answer.headers['content-type'])
+        const tap = usageTap(answer.headers['content-type'], api)
+        const ok = (answer.statusCode ?? 502) < 300
+        // OpenAI reports a response's usage only at its end. One that is billed but cut off
+        // before it (the agent hangs up) is charged its reservation, an estimate on the high side:
+        // otherwise cutting every answer short would make every one free.
+        const count = () => {
+          const usage = tap.end()
+          settle(usage, isOpenai && ok && !usage && !tap.finished() ? reserve : 0)
+        }
         answer.on('data', (c) => {
           tap.write(c)
           res.write(c)
         })
         answer.on('end', () => {
-          settle(tap.end())
+          count()
           res.end()
         })
         // cut off on the way: what was seen until then is what gets counted
         answer.on('error', () => {
-          settle(tap.end())
+          count()
           res.destroy()
         })
         res.on('close', () => {
           if (open) {
-            settle(tap.end())
+            count()
             answer.destroy()
           }
         })
@@ -491,6 +838,12 @@ export function createGateway({ upstream, key, log = console.log, admin = fromLo
     log('refused 403: CONNECT')
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
   })
+  // nor a websocket: a channel the gateway would pass without reading
+  server.on('upgrade', (_req, socket) => {
+    refused++
+    log('refused 403: protocol upgrade')
+    socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n')
+  })
   return server
 }
 
@@ -501,12 +854,33 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(1)
   }
   const upstream = process.env.TILLER_UPSTREAM ?? 'https://api.anthropic.com'
+  const local = process.env.TILLER_LOCAL_UPSTREAM || undefined
+  try {
+    if (local) localUpstream(local)
+  } catch (e) {
+    console.error(`gateway: TILLER_LOCAL_UPSTREAM: ${e.message}`)
+    process.exit(1)
+  }
+  const openai = {
+    key: process.env.OPENAI_API_KEY || undefined,
+    upstream: process.env.TILLER_OPENAI_UPSTREAM || OPENAI_UPSTREAM,
+  }
+  if (!URL.canParse(openai.upstream)) {
+    console.error('gateway: TILLER_OPENAI_UPSTREAM is not a URL')
+    process.exit(1)
+  }
   const port = Number(process.env.PORT ?? 8080)
   const server = createGateway({
     upstream,
     key,
+    local,
+    openai,
     admin: withAdminToken(process.env.TILLER_ADMIN_TOKEN),
   })
-  server.listen(port, '0.0.0.0', () => console.log(`gateway: :${port} → ${new URL(upstream).host}`))
+  server.listen(port, '0.0.0.0', () =>
+    console.log(
+      `gateway: :${port} → ${new URL(upstream).host}${local ? `, /local/v1 → ${new URL(local).host}` : ''}${openai.key ? `, /openai/v1 → ${new URL(openai.upstream).host}` : ''}`,
+    ),
+  )
   for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => server.close(() => process.exit(0)))
 }

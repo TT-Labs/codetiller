@@ -48,6 +48,11 @@ factory:
   models:
     claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
 
+  # a local model server (OpenAI-compatible) and the models it runs. Default: off.
+  # local_models:
+  #   url: http://host.docker.internal:11434/v1
+  #   models: [qwen3-coder:30b]
+
   # repositories whose sandbox profile lives in this working directory
   projects:
     - repo: acme/shop
@@ -136,7 +141,7 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Run the second reader. |
-| `model` | the task's model | The model the reader reads with. It must have a price. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the reader's budget. |
+| `model` | the task's model | The model the reader reads with, on that model's harness: OpenCode for a model of [`factory.local_models`](#factorylocal_models), else Claude Code (see [Second reader](verification.md#second-reader)). It must have a price, unless it is a local model. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the reader's budget. |
 | `fix` | `off` | `off`: advisory. `auto`: its concerns go back to the agent before the pull request opens. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
 | `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens. |
 
@@ -189,13 +194,14 @@ What happens when the repository's CI fails on a task's pull request. `ask`: a h
 
 ### factory.models
 
-The models a human may choose as the default or for one task, listed per harness. A task offers only the models of the harness its [agent config](#agent-configs) runs: Claude Code runs Anthropic models, Codex runs OpenAI models. Choosing a model of another harness for a task, in the UI or with `tiller task model`, is refused with a message that names the harness the model belongs to. Without a list for a harness no model is on offer for it and its tasks run on the model of their agent config. A model must have a price, built in or under `prices`, to run.
+The models a human may choose as the default or for one task, listed per harness. A task offers only the models of the harness its [agent config](#agent-configs) runs: Claude Code runs Anthropic models, Codex runs OpenAI models, OpenCode runs local models. Choosing a model of another harness for a task, in the UI or with `tiller task model`, is refused with a message that names the harness the model belongs to. Without a list for a harness no model is on offer for it and its tasks run on the model of their agent config. A model must have a price, built in or under `prices`, to run, unless it is a [local model](#factorylocal_models).
 
 ```yaml
 factory:
   models:
     claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
     codex: [gpt-5-codex]
+    opencode: [qwen3-coder:30b]
 ```
 
 Each harness has a default model of its own, set on the settings page or with `tiller task model`. See [Choose the model](tasks.md#choose-the-model).
@@ -209,6 +215,48 @@ factory:
 
 > [!NOTE]
 > The `codex` harness is not runnable yet: there is no Codex adapter, the model gateway forwards to the Anthropic API only, and there are no built-in Codex prices. Its models can be listed, but a Codex model without a price is refused, and a run on a `codex` config stops before the agent starts.
+
+### factory.local_models
+
+A model server on your own hardware with an OpenAI-compatible chat API, such as Ollama or llama.cpp. The [model gateway](trust-boundary.md#a-local-model-server) forwards an agent's calls to it, so an agent can run on a local model with no key and without the internet. Off without the section; nothing changes for an installation without it.
+
+```yaml
+factory:
+  local_models:
+    url: http://host.docker.internal:11434/v1   # the OpenAI-compatible base URL
+    models: [qwen3-coder:30b]                    # model ids as the server names them
+```
+
+| Key | Meaning |
+| --- | --- |
+| `url` | The base URL of the server's OpenAI-compatible API: Ollama's is `http://<host>:11434/v1`. `http` or `https`, with no user name or password and no query in it. The gateway reaches it from Docker's default bridge network, where `host.docker.internal` is the Docker host, also on Linux. |
+| `models` | The model ids that run on that server. A model in this list is **local**. |
+
+A local model:
+
+- needs no price. Its runs cost 0: they are recorded with their tokens, a cost of 0 and `cost_source: gateway`. Its run limits still apply, and `timeout_s` matters most.
+- may be named as an agent config's `model`, listed in [`factory.models`](#factorymodels) and chosen for a task like any other. Model ids stay as the server names them, without a prefix.
+- runs on the `opencode` harness (the shipped `opencode-local` config), which speaks the OpenAI-compatible API. Claude Code speaks the Anthropic API only: choosing a local model for a `claude-code` task is refused, and a run of a `claude-code` config on a local model stops before its agent starts.
+- is served by the gateway on its local route only. A run on it cannot call the Anthropic API, and a run on any other model cannot call the local server.
+
+A model that is not in `models` keeps the rule of [`prices`](#prices): without a price it does not run.
+
+A broken `url` or `models` is an error when `tiller.yaml` is read. `tiller doctor` asks the server for its models from the network the gateway uses and says how many it serves, and warns about a model in `models` that it does not serve. See [Doctor](operations.md#doctor).
+
+#### Keep the server out of the agents' reach
+
+The gateway must be the only way to the server. The server's own API takes no key: Ollama's `/api/pull` downloads from any registry, and `/api/create` with `/api/push` uploads data. An agent that reaches the server directly, without the gateway, has a way to the internet. Do not let the server listen on every address (`OLLAMA_HOST=0.0.0.0`).
+
+1. **Bind the server to an address only the gateway reaches.** The gateway reaches the Docker host as `host.docker.internal`. That is the address of Docker's default bridge, usually `172.17.0.1`. For Ollama: `OLLAMA_HOST=172.17.0.1:11434`.
+2. **On Linux, binding to an address is not enough.** The host answers a connection to any of its addresses, whichever network it arrives from. An agent container that connects to the `.1` address of its own network still reaches a server bound to `172.17.0.1`. Close that in one of two ways:
+   - **An isolated agents' network.** With Docker 28 or later the factory creates `tiller-agents`, and the install network `tiller-install`, with `com.docker.network.bridge.gateway_mode_ipv4=isolated`: the Docker host has no address on them. An older daemon cannot do this, and the factory creates the networks without the option. A network that already exists keeps its form. To recreate it, stop the running tasks, run `tiller gateway stop` and `docker network rm tiller-agents tiller-install`, and the next run creates both again. Check it with `docker network inspect -f '{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}' tiller-agents`, which prints `isolated`.
+   - **A firewall rule** that drops input to the host from the agents' bridge, for example `iptables -I INPUT -i br-$(docker network inspect -f '{{printf "%.12s" .Id}}' tiller-agents) -j DROP`, and the same for `tiller-install`. Traffic between the agent and the gateway does not pass the host's input chain and is not affected. The rule is lost on a reboot or when the network is recreated: make it persistent the way your host keeps its firewall.
+3. **Run `tiller audit`.** Its `local_model` probe knocks on the server's port from the agent's container, from an install container and from a verification container, by `host.docker.internal`, the factory's addresses and the `.1` of each network the container is on. It must be `ok` on every host. On Docker Desktop and Colima the host's networking is a VM's; the audit is how you find out there.
+
+The gateway container is replaced when `url` changes.
+
+> [!NOTE]
+> Local models run on a Docker host only: on Kubernetes the gateway has no local route, a run on a local model fails before its agent starts, and `tiller doctor` warns. An installation still needs `ANTHROPIC_API_KEY` for the gateway to start, even if all its tasks run on local models. Both may be lifted later.
 
 ### factory.projects
 
@@ -238,6 +286,8 @@ With `base` set, for that repository:
 
 A task records the branch its pull request targets when the pull request is opened. Changing `base` later applies to new pull requests only: an open one keeps the branch it targets, and the factory keeps comparing it with that branch. A pull request opened before `base` was set keeps targeting the default branch.
 
+A task that started from another branch is not opened against `base`. If it started from the default branch, its pull request targets the default branch. If it started from any other branch, its run does not start and no pull request opens; recreate it with `--ref <base>`. See [The draft pull request](pull-requests.md#the-draft-pull-request). `Closes #N` in a pull request into `base` does not close the issue; see the same section.
+
 Onboarding and its baseline check (`tiller repo add`) stay at the default branch.
 
 `base` is checked when `tiller.yaml` is read: a value that is not a valid branch name (`a..b`, `next/`, `-x`, `HEAD`, a space) is an error that names the repository. `tiller doctor` checks that the branch exists on GitHub and fails with `FAIL base <owner/name>` when it does not. Without the branch, a new task of the repository cannot be created.
@@ -248,11 +298,20 @@ How much security work the factory may do on the repository without a human. Eve
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+<<<<<<< HEAD
 | `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. `dependabot` imports the repository's open [Dependabot alerts](tasks.md#from-dependabot-alerts) as tasks, whatever its issue label. |
 | `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues tasks from structured sources (Dependabot alerts), within the daily limits below. See [Automatic queueing](#automatic-queueing). |
 | `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory decides for each pull request of a Dependabot task whether it may merge without a human. See [Merge decision](#merge-decision). |
 | `merge_only` | `[]` | With `merge: auto`: the semver steps a dependency bump may take and still merge without a human: any of `patch`, `minor`, `major`. None = no bump merges without a human. |
+=======
+| `sources` | `[]` | Where security work may come from: any of `dependabot`, `code-scanning`, `issues`. None = none. `dependabot` imports the repository's open [Dependabot alerts](tasks.md#from-dependabot-alerts) as tasks, whatever its issue label; `code-scanning` its open [code scanning alerts](tasks.md#from-code-scanning-alerts), one task each. |
+| `queue` | `manual` | `manual`: a human queues such work. `auto`: the factory queues tasks from structured sources (Dependabot and code scanning alerts), within the daily limits below. See [Automatic queueing](#automatic-queueing). |
+| `merge` | `manual` | `manual`: a human merges its pull requests. `auto`: the factory may merge them, never those of tasks from code scanning alerts. |
+| `merge_only` | `[]` | Dependency bumps that may merge on their own, by semver range: any of `patch`, `minor`, `major`. |
+>>>>>>> 138a95bdb5a1983ec4d98a67fc744ce788b4679f
 | `max_per_day` | none | With `queue: auto`: the factory queues at most this many tasks a day, a positive whole number. |
+| `code_scanning_tools` | `[CodeQL]` | With `sources: [code-scanning]`: only alerts of these tools (the tool name GitHub shows, such as `CodeQL`) are imported. |
+| `min_severity` | `medium` | With `sources: [code-scanning]`: only alerts at this security severity or above are imported: `low`, `medium`, `high` or `critical`. An alert without a security severity counts as `low`. |
 | `max_cost_usd_per_day` | none | With `queue: auto`: the factory queues no more tasks once the repository's security tasks have spent this much in the day, in USD, a positive number. It also caps the budget of each run that follows an automatic queueing. |
 
 ```yaml
@@ -274,6 +333,7 @@ The block is checked when `tiller.yaml` is read: an unknown key, source or value
 > Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.
 
 > [!NOTE]
+<<<<<<< HEAD
 > `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. With `merge: auto` the factory records on the timeline whether a pull request [may merge without a human](#merge-decision), and does not merge it yet.
 
 #### Merge decision
@@ -300,10 +360,13 @@ The pull request may merge without a human only if every one of these rules hold
 | `semver` | The semver step of every resolved version that changed, base → head, is in `merge_only`. The factory compares each lockfile separately. A version new at head is measured from the highest version that lockfile resolved at base below it. A version gone at head is measured to the lowest version the lockfile resolves at head at or above it. Every step counts, so base `1.2.3` and `2.0.0` → head `2.0.1` is a patch step and a major step. These count as `major`: an unknown version (no version on one side, or a version that is not a release, such as a Go pseudo-version or a Python local version), a prerelease on either side (for Python also a dev release), a step down, another Python epoch, in 0.x a minor step (`0.2.3` → `0.3.0`), and in 0.0.x any step (`0.0.3` → `0.0.4`). |
 
 The verdict of the verification records each changed resolved version and its step as data, next to the lines of the resolved-version check: the package, the version at base (none if the lockfile did not lock it), the version at head (none if it is gone), and `patch`, `minor` or `major`. The verdict also records the lockfiles the check read and the commit it verified.
+=======
+> `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), `sources: [code-scanning]` [code scanning alerts](tasks.md#from-code-scanning-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. `merge` and `merge_only` are read and shown, and nothing acts on them yet.
+>>>>>>> 138a95bdb5a1983ec4d98a67fc744ce788b4679f
 
 #### Automatic queueing
 
-With `queue: auto`, each pass of the intake queues the repository's `IMPORTED` tasks from Dependabot alerts, oldest first, the way a human would. The preflight still runs first and may stop the task. The timeline entry says what queued it: `queued automatically: tiller.yaml factory.repos.acme/shop.security.queue is auto`.
+With `queue: auto`, each pass of the intake queues the repository's `IMPORTED` tasks from Dependabot and code scanning alerts, oldest first, the way a human would. The preflight still runs first and may stop the task. The timeline entry says what queued it: `queued automatically: tiller.yaml factory.repos.acme/shop.security.queue is auto`.
 
 - **Never an issue.** A task imported from an issue is never queued by the factory, whatever the settings say, `sources: [issues]` included. An issue's text is untrusted input, and a human reads it before it runs.
 - **Never after a failure.** A task that failed is not queued again by itself. A task made from alerts whose earlier task failed or was cancelled stays `IMPORTED` until a human queues it, and its timeline names the earlier task. A task that has run before is never queued by the factory either.
@@ -326,7 +389,7 @@ prices:
 ```
 
 > [!NOTE]
-> A model without a price cannot run behind the gateway. That is deliberate: a budget that cannot be counted cannot be enforced.
+> A model without a price cannot run behind the gateway. That is deliberate: a budget that cannot be counted cannot be enforced. The exception is a model of [`factory.local_models`](#factorylocal_models), which costs nothing.
 
 ### server.auth.proxy
 
@@ -391,6 +454,7 @@ Permissions the factory needs on GitHub, for the app or for a fine-grained perso
 | `Pull requests: read and write` | Opening draft pull requests, reading and answering comments. |
 | `Issues: read` | Importing labelled issues. |
 | `Dependabot alerts: read` | Importing [Dependabot alerts](tasks.md#from-dependabot-alerts), for a repository with `dependabot` in [`security.sources`](#security). `tiller doctor` checks it for such a repository. |
+| `Code scanning alerts: read` | Importing [code scanning alerts](tasks.md#from-code-scanning-alerts), for a repository with `code-scanning` in [`security.sources`](#security). `tiller doctor` checks it for such a repository. |
 | `Checks: read`, `Commit statuses: read` | Following the repository's CI. |
 | `Actions: read` | The logs of failing CI jobs. |
 
@@ -405,7 +469,7 @@ Create the app once per installation. Each factory has its own app and its own k
 
 1. On GitHub open **Settings → Developer settings → GitHub Apps → New GitHub App**, in the organization that owns the repositories.
 2. Give it a name and a homepage URL. Leave the callback URL empty and turn the webhook off: the factory polls.
-3. Under **Repository permissions** set `Contents`, `Pull requests` and `Issues` to read and write, and `Checks`, `Commit statuses` and `Actions` to read-only. Add `Dependabot alerts` read-only if a repository takes work from them (`security.sources: [dependabot]`). An app that is already installed gets a new permission only once its installation accepts it.
+3. Under **Repository permissions** set `Contents`, `Pull requests` and `Issues` to read and write, and `Checks`, `Commit statuses` and `Actions` to read-only. Add `Dependabot alerts` read-only if a repository takes work from them (`security.sources: [dependabot]`), and `Code scanning alerts` read-only for `security.sources: [code-scanning]`. An app that is already installed gets a new permission only once its installation accepts it.
 4. Let it be installed only on this account, and create it.
 5. Note the **App ID** and generate a **private key**. GitHub downloads it as a `.pem` file.
 6. **Install App** on the repositories the factory works on.
@@ -475,11 +539,11 @@ limits: { max_turns: 150, timeout_s: 1800, budget_usd: 5 }
 | Key | Meaning |
 | --- | --- |
 | `name` | The name tasks and commands refer to. |
-| `harness` | The agent: `claude-code` or `codex`. `claude-code` is the one that runs; `codex` is [not runnable yet](#shipped-configs). The harness decides which models of [`factory.models`](#factorymodels) a task may choose. |
+| `harness` | The agent: `claude-code`, `opencode` or `codex`. `claude-code` runs Anthropic models; `opencode` runs [local models](#the-opencode-harness) through the model gateway; `codex` is [not runnable yet](#shipped-configs). The harness decides which models of [`factory.models`](#factorymodels) a task may choose. |
 | `model` | The model, unless the task or the factory default of its harness says otherwise. |
 | `skills` | Factory skills as `name@N`, rendered after the factory's and the repository's. |
 | `prompt_template` | The prompt file. |
-| `limits.max_turns` | The most turns the agent may take in one run. A backstop against a loop, set high: a turn costs nothing by itself. |
+| `limits.max_turns` | The most turns the agent may take in one run. A backstop against a loop, set high: a turn costs nothing by itself. OpenCode has no turn limit, so on `opencode` it is not enforced and `timeout_s` stops the run. |
 | `limits.timeout_s` | The longest a run may take, in seconds. |
 | `limits.budget_usd` | The most a run may spend. Enforced by the model gateway. With `timeout_s` it is the limit that should stop a run. |
 
@@ -500,11 +564,45 @@ model: claude-opus-5-5
 | `default` | `claude-code` | `claude-sonnet-5-5` | The default of every task. |
 | `opus` | `claude-code` | `claude-opus-5-5` | `default` on a larger model. |
 | `codex` | `codex` | `gpt-5-codex` | `default` on Codex. Not runnable yet. |
+| `opencode-local` | `opencode` | `qwen3-coder:30b` | `default` on OpenCode with a local model. Limits: 60 turns, 1800 s, $1. Needs the model gateway. |
 
 > [!WARNING]
 > **The codex harness is not runnable yet**
 >
 > `configs/codex.yaml` loads, gets a hash and can be named for a task, but a run on it stops with `the codex harness is not runnable yet`. What is missing: the Codex adapter (`codex exec --json` and its transcript), an OpenAI route in the model gateway, and Codex prices. Until then a task on `codex` cannot run; create tasks with a `claude-code` config.
+
+### The opencode harness
+
+`harness: opencode` runs [OpenCode](https://opencode.ai) on a model you run yourself, for example `qwen3-coder:30b`. The shipped `opencode-local` config is the starting point:
+
+```yaml
+name: opencode-local
+extends: default
+harness: opencode
+model: qwen3-coder:30b
+limits: { max_turns: 60, timeout_s: 1800, budget_usd: 1 }
+```
+
+How a run works:
+
+- The agent reaches the model through the model gateway's local route (`/local/v1`, OpenAI-compatible), with the run's token like every other run. It holds no other credential and may call only the run's model. Without the gateway (direct model access) a run on `opencode` stops before the agent starts.
+- Before the agent starts, the factory writes OpenCode's config file with one provider, `tiller`, that points at the gateway. The token is not in the file: OpenCode reads it from the environment. The agent runs as `opencode run --standalone --auto --format json -m tiller/<model>`.
+- Web lookups are denied. A read-only run (the [preflight](tasks.md#preflight), the second reader) also has no file edits and no shell, on top of the read-only workspace.
+- The repository's own OpenCode config (`opencode.json`, `.opencode/`) is ignored, so a repository cannot allow tools again, add MCP servers or replace the provider. OpenCode also does not look up model lists, updates or free models; the container has no route out for them.
+- OpenCode's sessions are kept per task, like Claude Code's, so a follow-up run continues the same session (`--session`).
+- The context file the agent reads is `AGENTS.md`, as for Codex.
+- A local model costs nothing per token: the gateway counts the run at $0. `budget_usd` must still be a positive number.
+- OpenCode has no turn limit. `limits.max_turns` is not enforced on this harness; `timeout_s` is what stops a run that does not finish.
+
+A local model needs smaller tasks than a hosted one. Give it tight preflight limits and a short `timeout_s` in its [`factory.model_limits`](#factorymodel_limits) entry, as described under [Small or local models](#small-or-local-models):
+
+```yaml
+factory:
+  models:
+    opencode: [qwen3-coder:30b]
+  model_limits:
+    qwen3-coder:30b: { max_files: 5, max_concepts: 2, timeout_s: 900 }
+```
 
 ### The config hash
 
@@ -558,5 +656,6 @@ A large model keeps a change across 20 files and several concepts together in on
 ## Limits
 
 - Settings are files and environment variables. The UI's settings page covers the default model of each harness; the rest is edited on disk and read at start.
-- One model provider: the Anthropic API.
+- One hosted model provider: the Anthropic API. Local models run on the `opencode` harness through the gateway's local route only, from a [local model server](#factorylocal_models) with an OpenAI-compatible API (Docker hosts only, and still with an `ANTHROPIC_API_KEY`).
+- The `opencode` harness has no turn limit: `limits.max_turns` is not enforced there.
 - The `codex` harness has a shipped config and a list in `factory.models` and is not runnable yet: no adapter, no OpenAI route in the gateway, no Codex prices.

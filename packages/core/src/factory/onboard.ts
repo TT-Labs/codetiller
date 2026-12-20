@@ -2,7 +2,9 @@ import { parse, stringify } from 'yaml'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { currentImage, DEFAULT_IMAGE } from '../sandbox/image.js'
 import { UserError } from '../util/errors.js'
+import type { TestCase } from '../verify/vitest.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
+import type { TestOutcome } from './registry.js'
 import { rejectRepoSecurity } from './security.js'
 
 /**
@@ -68,8 +70,62 @@ export interface SuiteCheck {
   tests: number | null
   failing: number
   seconds: number
+  /**
+   * the second run at the same commit; absent = run once (`--single-baseline`, the first run
+   * wrote no report or timed out)
+   */
+  rerun?: {
+    /** tests it reported; null = no report */
+    tests: number | null
+    seconds: number
+    /** tests whose outcome differs from the first run, with what each run saw */
+    unstable: { id: string; outcomes: TestOutcome[] }[]
+  }
   /** the end of the output when there was no report: what to fix */
   log?: string
+}
+
+/** what a run saw of each test; a test reported more than once failed when one of them did */
+function outcomes(cases: TestCase[]): Map<string, TestOutcome> {
+  const seen = new Map<string, TestOutcome>()
+  for (const c of cases) if (seen.get(c.id) !== 'fail') seen.set(c.id, c.passed ? 'pass' : 'fail')
+  return seen
+}
+
+/**
+ * the ids parsers make up for a failure outside any test: a package that does not compile, a file
+ * that does not load. They fail along with whatever test failed in them, so they say nothing of
+ * their own about a test being unstable.
+ */
+const SYNTHETIC = / > \((package|file)\)$/
+
+/** the file or package of a test id: what comes before the first ` > ` */
+export const testUnit = (id: string) => id.split(' > ')[0] as string
+
+/**
+ * The files and packages a run did not get through: a `(file)` or `(package)` case failed (a file
+ * that does not load, a package that does not compile or panicked). Their tests are missing from
+ * the report without having gone anywhere.
+ */
+export function cutShort(cases: TestCase[]): Set<string> {
+  return new Set(cases.filter((c) => !c.passed && SYNTHETIC.test(c.id)).map((c) => testUnit(c.id)))
+}
+
+/**
+ * Tests whose outcome differs between two complete runs of the same suite at the same commit:
+ * passed in one, failed in the other. A test only one run reported is not compared: it may have
+ * been cut off (a panic takes the rest of a Go package with it). Sorted by id.
+ */
+export function unstableTests(
+  first: TestCase[],
+  second: TestCase[],
+): { id: string; outcomes: TestOutcome[] }[] {
+  const a = outcomes(first)
+  const b = outcomes(second)
+  return [...a]
+    .filter(([id, first]) => !SYNTHETIC.test(id) && b.has(id) && b.get(id) !== first)
+    .map(([id, first]) => ({ id, outcomes: [first, b.get(id) as TestOutcome] }))
+    .sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
 }
 
 export interface Onboarding {

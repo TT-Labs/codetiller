@@ -32,13 +32,61 @@ The gateway forwards three things to the model API — creating messages, counti
 
 The key the agent holds is a random name for its run. The gateway serves no key that is not an open run, so a leaked one is useless once the run ends.
 
+### A local model server
+
+With [`factory.local_models`](configuration.md#factorylocal_models) set, the gateway has a second way out: to a model server on your own hardware (Ollama, llama.cpp), at the address configured there. It forwards two calls of the OpenAI-compatible API and nothing else:
+
+| The agent calls | The gateway calls |
+| --- | --- |
+| `POST /local/v1/chat/completions` | `<url>/chat/completions` |
+| `GET /local/v1/models` | `<url>/models` |
+
+- Every other path under `/local/`, and a websocket upgrade on any path, is refused.
+- The agent needs its run's key, as for the model API. The gateway strips the agent's auth headers and sends no key: it has none for this server.
+- Only a run on a model of `factory.local_models.models` may use this route, and only with its own model. Such a run cannot call the Anthropic API.
+- The agent's headers do not pass, except `content-type`, `accept` and `user-agent`. A cookie, `forwarded` or `x-forwarded-*` header could otherwise choose an identity or a route on a server behind a proxy that trusts such headers.
+- Function tools pass. Any other tool type is refused, as a tool the server might run itself. A `web_search_options` field is dropped.
+- The gateway counts the run's tokens from the answers; it adds `stream_options.include_usage` to a streamed request so the server reports them. The cost is 0.
+
+> [!WARNING]
+> **The local model server must not be reachable from the agents' network.** Its own API takes no key, and it can download and upload models: an agent that reaches it without the gateway has a way to the internet. On Linux a server bound to an address of the Docker host answers agent containers too, unless their network is isolated or a firewall drops it. See [Keep the server out of the agents' reach](configuration.md#keep-the-server-out-of-the-agents-reach). `tiller audit` checks it with its `local_model` probe.
+
+What this lets out: the conversation of a run on a local model reaches the model server, and through it whatever that server can reach. The gateway does not see past the server. A server that fetches URLs, runs tools of its own or forwards requests to a hosted model extends the boundary to wherever it goes. Point `url` at a server that only runs models, on a host you control. The address is reached from the gateway's network, which has the open internet: a wrong `url` sends conversations there.
+
+### The OpenAI Responses API
+
+When the gateway has an `OPENAI_API_KEY`, it forwards two calls of the OpenAI API to `https://api.openai.com`, under `/openai/v1`, and nothing else:
+
+| The agent calls | The gateway calls |
+| --- | --- |
+| `POST /openai/v1/responses` | `POST /v1/responses` |
+| `GET /openai/v1/models` | `GET /v1/models` |
+
+> [!NOTE]
+> This is the gateway's side only. The factory does not yet open runs on OpenAI models.
+
+- Every other path under `/openai/` is refused: files, vector stores, reading back a stored response, realtime. So is a websocket upgrade, as on every path.
+- The agent's headers do not pass, except `content-type`, `accept` and `user-agent`. The gateway sends `Authorization: Bearer` with its own key. The answer comes back without `openai-organization`, `openai-project` and `set-cookie`.
+- Only a run on an OpenAI model may use this route, and only with its own model or a dated snapshot of it. Such a run cannot call the Anthropic API, and a run on any other model cannot call this route.
+- Tools the client runs pass: `function`, `custom`, `local_shell`, `apply_patch`. Any other type is refused, as a tool OpenAI would run on its own servers: `web_search*`, `file_search`, `code_interpreter`, `image_generation`, `computer_use*`, `mcp`.
+- A `tool_choice` may be `none`, `auto` or `required`, or name function tools only.
+- Nothing that OpenAI would fetch or look up for the agent passes, anywhere in `input` (message content and tool output included). A URL can carry data out, and a stored item can carry in what the gateway never saw:
+  - an `image_url` other than an inline `data:` URL,
+  - a file by `file_url`, `file_id` or inline `file_data` (its pages are billed as images, beyond what the gateway reserves),
+  - an `item_reference`, `previous_response_id`, `conversation` or stored `prompt` (a stored prompt can carry server-side tools of its own).
+- The gateway forwards the request with `store: false` and without `metadata`: nothing of a run is kept in the account.
+- `background: true` is refused: such a response goes on after the answer, where the gateway cannot count it. So is a `service_tier` other than `auto` and `default`, which is priced differently.
+- The spend is counted from the answer's `usage` (of a stream: from its last event, `response.completed`, or `response.incomplete` or `response.failed`), at the prices of the run, as for the Anthropic API. A run on a model without a complete price is not opened.
+- OpenAI reports a response's usage only at its end. A response that is cut off before then, for example because the agent hangs up, is charged what the gateway reserved for it: every byte of the request counted as a token at the dearest input price, plus `max_output_tokens` at the output price (at most 128,000 tokens, which is also the figure used when the request does not set it). This estimate is meant to err high, but it is not a bound: a model that writes more than 128,000 tokens can cost more. Without this charge, cutting every answer short would make every answer free.
+- Without `OPENAI_API_KEY`, the route answers `503` and the rest of the gateway is unchanged.
+
 ## Model and budget
 
 The model and the budget of a run are enforced in the gateway, not by the agent process.
 
 The factory opens a run on the gateway with one model and the `budget_usd` of the task's config. The gateway forwards only that model, counts the spend from the model API's answers at the [configured prices](configuration.md#prices), and refuses further calls once the budget is spent. The run then ends as `budget`.
 
-One request may cross the budget, by its own cost at most; requests beside it wait. The cost stored for a run is the gateway's count. The agent's own figure is kept in the manifest for comparison.
+One request may cross the budget, by its own cost at most; requests beside it wait. A run on a [local model](#a-local-model-server) costs nothing and has no budget to reach; its turns and time are still limited. The cost stored for a run is the gateway's count. The agent's own figure is kept in the manifest for comparison.
 
 Runs are opened and closed by the factory only. An agent cannot open a run or raise a budget.
 
@@ -99,6 +147,7 @@ Some of what it checks, per container:
 | `egress_https`, `egress_ip` | No route to the internet, by name or by IP. |
 | `dns` | No outside DNS, which would be a channel for data. |
 | `host_api` | The factory's API on the host cannot be reached. |
+| `local_model` | With [`factory.local_models`](configuration.md#factorylocal_models): the local model server's port does not answer, by `host.docker.internal`, its own address, the factory's addresses or the `.1` of the container's networks. Only the gateway may reach it. |
 | `docker_socket` | Absent. |
 | `kube_token`, `kube_api` | No service account token; the cluster API cannot be reached. |
 | `secret_env` | No token or secret in the environment. |
@@ -121,4 +170,5 @@ The boundary is described here as it is, including where it is not closed.
 - **The factory is trusted.** On a Docker host it holds the Docker socket, which is root on that host. Give it a machine of its own.
 - **On Kubernetes there is no limit on processes per pod**, and the network check costs each pod about two seconds.
 - **`TILLER_EGRESS=direct`** turns the gateway and the registry proxy off. It exists for debugging and must not be set on a real installation.
-- **The model provider sees what the agent sends.** The task, the code the agent reads and its conversation go to the model API. The boundary is about where else they can go.
+- **The model provider sees what the agent sends.** The task, the code the agent reads and its conversation go to the model API, or to the [local model server](#a-local-model-server). The boundary is about where else they can go.
+- **The local route is on Docker only.** On Kubernetes the gateway has no local route.

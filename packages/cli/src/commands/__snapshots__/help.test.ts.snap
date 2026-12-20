@@ -32,8 +32,8 @@ Commands:
                                          them (the next run starts fresh ones)
   doctor                                 check this installation: docker, the sandbox image,
                                          workspaces shared with the docker daemon, free disk
-                                         (working dir and docker's), credentials, repositories; exit
-                                         1 when a check fails
+                                         (working dir and docker's), credentials, repositories, the
+                                         local model server; exit 1 when a check fails
   setup [options]                        prepare a docker host for tiller: pull the sandbox base
                                          image when it is missing (build it, from a checkout), then
                                          \`tiller doctor\`
@@ -262,7 +262,8 @@ $ tiller doctor --help
 Usage: tiller doctor [options]
 
 check this installation: docker, the sandbox image, workspaces shared with the docker daemon, free
-disk (working dir and docker's), credentials, repositories; exit 1 when a check fails
+disk (working dir and docker's), credentials, repositories, the local model server; exit 1 when a
+check fails
 
 Options:
   -h, --help  display help for command
@@ -309,10 +310,12 @@ Options:
 Commands:
   add [options] <owner/name>  onboard a repository: take its .factory/factory.yaml or propose a
                               sandbox profile from what is in it, install its dependencies and run
-                              its tests once; exit 2 when the profile does not run
+                              its tests twice (a test whose outcome differs is recorded as
+                              unstable); exit 2 when the profile does not run
   list                        repositories the factory knows (onboarded or a tiller.yaml project):
-                              their sandbox profile, the last baseline check and what security work
-                              is switched on (tiller.yaml factory.repos)
+                              their sandbox profile, the last baseline check, the tests found
+                              unstable and what security work is switched on (tiller.yaml
+                              factory.repos)
   remove <owner/name>         forget an onboarded repository (its tasks stay)
   help [command]              display help for command
 
@@ -320,19 +323,22 @@ $ tiller repo add --help
 Usage: tiller repo add [options] <owner/name>
 
 onboard a repository: take its .factory/factory.yaml or propose a sandbox profile from what is in
-it, install its dependencies and run its tests once; exit 2 when the profile does not run
+it, install its dependencies and run its tests twice (a test whose outcome differs is recorded as
+unstable); exit 2 when the profile does not run
 
 Options:
-  --config <name>  agent config of its tasks (configs/<name>.yaml) (default: "default")
-  --label <label>  issues with this label are imported (\`none\`: no intake) (default: "tiller")
-  --no-check       do not install and run the tests
-  -h, --help       display help for command
+  --config <name>    agent config of its tasks (configs/<name>.yaml) (default: "default")
+  --label <label>    issues with this label are imported (\`none\`: no intake) (default: "tiller")
+  --no-check         do not install and run the tests
+  --single-baseline  run each suite once: faster, finds no unstable tests
+  -h, --help         display help for command
 
 $ tiller repo list --help
 Usage: tiller repo list [options]
 
 repositories the factory knows (onboarded or a tiller.yaml project): their sandbox profile, the last
-baseline check and what security work is switched on (tiller.yaml factory.repos)
+baseline check, the tests found unstable and what security work is switched on (tiller.yaml
+factory.repos)
 
 Options:
   -h, --help  display help for command
@@ -387,7 +393,7 @@ Commands:
                                        above 1
   pick <id>                            this attempt is the one: the other attempts of its group are
                                        cancelled and their pull requests closed
-  import                               import labelled issues and Dependabot alerts
+  import                               import labelled issues, Dependabot and code scanning alerts
                                        (security.sources) now (IMPORTED, not queued)
   manifest [options] <runId>           what a run was made of (repo commit, skills, model, image,
                                        prompt); --check: can it still be rebuilt
@@ -472,8 +478,8 @@ set the default of the harness that offers it (\`none\` = each config decides). 
 one task, one of its config's harness (\`default\` = no own choice)
 
 Options:
-  --harness <name>  whose default to set: claude-code, codex; default: the harness that offers the
-                    model (claude-code for none)
+  --harness <name>  whose default to set: claude-code, codex, opencode; default: the harness that
+                    offers the model (claude-code for none)
   -h, --help        display help for command
 
 $ tiller task review --help
@@ -551,7 +557,8 @@ Options:
 $ tiller task import --help
 Usage: tiller task import [options]
 
-import labelled issues and Dependabot alerts (security.sources) now (IMPORTED, not queued)
+import labelled issues, Dependabot and code scanning alerts (security.sources) now (IMPORTED, not
+queued)
 
 Options:
   -h, --help  display help for command

@@ -7,7 +7,7 @@ The [architecture diagrams](https://codetiller.ai/architecture) show the parts n
 
 ## Task and run
 
-A **task** is a piece of work: a title, a description, a repository. It comes from a GitHub issue, from Dependabot alerts (`security.sources: [dependabot]`), grouped per package (see [From Dependabot alerts](tasks.md#from-dependabot-alerts)), or from `tiller task create`, and it is identified as `T-1`, `T-2`, and so on.
+A **task** is a piece of work: a title, a description, a repository. It comes from a GitHub issue, from Dependabot alerts (`security.sources: [dependabot]`), grouped per package (see [From Dependabot alerts](tasks.md#from-dependabot-alerts)), from code scanning alerts (`security.sources: [code-scanning]`, see [From code scanning alerts](tasks.md#from-code-scanning-alerts)), or from `tiller task create`, and it is identified as `T-1`, `T-2`, and so on.
 
 A **run** is one execution of the agent on a task. A task usually has several: the first attempt, then one for each answer or review comment a human sends back. A task survives its runs. It keeps its workspace, its branch, its pull request and the agent's session, so a follow-up run continues where the last one stopped instead of starting over.
 
@@ -19,7 +19,7 @@ This split is the main idea of the factory. Questions, answers and review are pa
 - **The factory decides whether a change is verified.** The agent saying it is done is the start of verification, not the result.
 - **A human merges.** The factory opens draft pull requests and never merges one.
 
-Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration.md#security) for a repository, the factory queues the tasks it made from that repository's Dependabot alerts, within daily limits. A task from an issue is never queued by the factory.
+Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration.md#security) for a repository, the factory queues the tasks it made from that repository's Dependabot and code scanning alerts, within daily limits. A task from an issue is never queued by the factory.
 
 ## States of a task
 

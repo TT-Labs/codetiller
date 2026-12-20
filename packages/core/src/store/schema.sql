@@ -244,6 +244,21 @@ CREATE TABLE IF NOT EXISTS repos (
   added_at TEXT NOT NULL
 );
 
+-- Tests of an onboarded repository whose outcome differs between two runs at the same commit
+-- (`tiller repo add` runs every suite twice). `suite` = the suite's name (`main` = the
+-- toolchain's own test command); `outcomes` = JSON list of what the runs saw, in order (`pass` or
+-- `fail`); `seen_at` = when it was last seen differ; `clean_runs` = runs since then in which it
+-- did not. A row whose test neither run of a later onboarding reported is deleted.
+CREATE TABLE IF NOT EXISTS repo_unstable_tests (
+  repo TEXT NOT NULL,
+  suite TEXT NOT NULL,
+  test_id TEXT NOT NULL,
+  outcomes TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  clean_runs INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (repo, suite, test_id)
+);
+
 -- The repository's own CI on a task's pull request, as seen at the last sync. `head` = the
 -- commit it speaks about; `failing` = JSON list of failed checks; `sent_head` = the commit whose
 -- failure was last handed to the agent (never twice for the same commit); `attempts` = how often.
@@ -259,10 +274,13 @@ CREATE TABLE IF NOT EXISTS work_ci (
 );
 
 -- Where a task from a structured source came from, so it is told apart from an issue: the
--- Dependabot alerts (`source` = dependabot) it was made of. An alert is in one open task at most;
--- a later task may take it again once the earlier one was cancelled or failed.
--- `ecosystem` and `package` are what alerts are grouped into one task by (per repository);
--- `manifest` = the file the alert was raised for, one of the paths the task names.
+-- Dependabot alerts (`source` = dependabot) or the code scanning alert (`source` = code-scanning)
+-- it was made of. An alert is in one open task at most; a later task may take it again once the
+-- earlier one was cancelled or failed.
+-- Dependabot: `ecosystem` and `package` are what alerts are grouped into one task by (per
+-- repository); `manifest` = the file the alert was raised for, one of the paths the task names.
+-- Code scanning (one alert per task): `ecosystem` = the tool, `package` = the rule id,
+-- `manifest` = the file's path; no range.
 -- `vulnerable_range` (GitHub's form, `>= 4.0.0, < 4.17.21`) and `first_patched` (NULL = none yet)
 -- are what the target version is chosen against; NULL range = a row from before they were kept.
 CREATE TABLE IF NOT EXISTS work_alerts (

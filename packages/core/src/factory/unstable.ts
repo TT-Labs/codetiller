@@ -1,0 +1,58 @@
+import { parse } from 'yaml'
+import { z } from 'zod'
+import { UserError } from '../util/errors.js'
+import { REPO_FACTORY_FILE } from './preflight.js'
+import type { UnstableMode } from './verdict.js'
+
+/*
+ * Known-unstable tests of a repository (`repo_unstable_tests`, found by onboarding) in a task:
+ * what its own `.factory/factory.yaml` says verification does with their failures, and what the
+ * agent is told of them.
+ */
+
+const VerifySettingsSchema = z.object({ unstable: z.enum(['block', 'report']).optional() }).strict()
+
+export interface VerifySettings {
+  /**
+   * A known-unstable test that failed once and passed when run again: `block` = it still fails
+   * verification (named as unstable), `report` = it is reported apart and does not block.
+   */
+  unstable: UnstableMode
+}
+
+export const VERIFY_DEFAULTS: VerifySettings = { unstable: 'block' }
+
+/** `verify:` of the repository's `.factory/factory.yaml` (read at the task's base commit). */
+export function verifySettings(repoFile?: string): VerifySettings {
+  if (repoFile === undefined) return VERIFY_DEFAULTS
+  try {
+    const raw = (parse(repoFile) as { verify?: unknown } | null)?.verify
+    const own = VerifySettingsSchema.parse(raw ?? {})
+    return { unstable: own.unstable ?? VERIFY_DEFAULTS.unstable }
+  } catch (e) {
+    throw new UserError(
+      `${REPO_FACTORY_FILE} verify: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
+    )
+  }
+}
+
+/** how many unstable tests the instructions name; the rest are counted */
+const MAX_LISTED = 50
+
+/**
+ * The section of a run's instructions that names the repository's known-unstable tests, so a
+ * failure of one is not chased. Empty when there are none.
+ */
+export function unstableSection(tests: { suite: string; test_id: string }[]): string {
+  if (!tests.length) return ''
+  const name = (t: { suite: string; test_id: string }) =>
+    `- ${t.suite === 'main' ? '' : `${t.suite}: `}${t.test_id}`
+  return [
+    '## Known unstable tests',
+    '',
+    'These tests of the repository pass in one run and fail in the next with nothing changed. A failure of one of them is not caused by your change: do not chase it, and do not rely on one of them as evidence for your change.',
+    '',
+    ...tests.slice(0, MAX_LISTED).map(name),
+    ...(tests.length > MAX_LISTED ? [`- … ${tests.length - MAX_LISTED} more`] : []),
+  ].join('\n')
+}

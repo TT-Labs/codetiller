@@ -30,6 +30,8 @@ export interface RepoAccess {
    * takes no work from them)
    */
   dependabot?: true | string
+  /** the same for its code scanning alerts (`security.sources: [code-scanning]`) */
+  codeScanning?: true | string
   /**
    * the branch tiller.yaml `factory.repos.<repo>.base` names is on the forge; a string = why not
    * (`missing` = no such branch); absent = not asked (no `base`)
@@ -66,9 +68,14 @@ export interface DoctorInput {
   repos: string[]
   /** of those, the ones with `security.sources: [dependabot]`: their alerts must be readable */
   dependabotRepos?: string[]
+  /** of those, the ones with `security.sources: [code-scanning]`: their alerts must be readable */
+  codeScanningRepos?: string[]
   /** of those, the ones with tiller.yaml `factory.repos.<repo>.base`, and that branch */
   bases?: Record<string, string>
-  repoAccess?: (repo: string, opts: { dependabot: boolean; base?: string }) => Promise<RepoAccess>
+  repoAccess?: (
+    repo: string,
+    opts: { dependabot: boolean; codeScanning?: boolean; base?: string },
+  ) => Promise<RepoAccess>
   /** tiller.yaml `factory.repos` entries for repositories the factory does not know yet */
   pendingRepoSettings?: string[]
   /** schema version of the database */
@@ -89,6 +96,66 @@ export interface DoctorInput {
   dockerDisk?: DockerDaemonDisk
   /** how long `docker system df` may take (it sizes every volume); default 20 s */
   systemDfTimeoutMs?: number
+  /**
+   * tiller.yaml `factory.local_models`, with `probe`: the body of `GET <url>/models` as asked
+   * from the network the model gateway reaches it from (rejects when it does not answer);
+   * no probe = it cannot be asked from here (Kubernetes); absent = off
+   */
+  localModels?: { url: string; models: string[]; probe?: () => Promise<string> }
+}
+
+/**
+ * The local model server answers where the gateway asks it, and serves the models tiller.yaml
+ * lists as local. `GET <url>/models` of an OpenAI-compatible server: `{ data: [{ id }] }`.
+ */
+export async function localModelsCheck(
+  l: NonNullable<DoctorInput['localModels']>,
+): Promise<DoctorCheck> {
+  const name = 'local models'
+  if (!l.probe)
+    return {
+      name,
+      status: 'warn',
+      detail: `factory.local_models is set (${l.url}); the local route is served by the docker gateway only`,
+      fix: 'run local models on a docker host; on Kubernetes the gateway has no local route yet',
+    }
+  let body: string
+  try {
+    body = await l.probe()
+  } catch (e) {
+    return {
+      name,
+      status: 'FAIL',
+      detail: `${l.url}/models does not answer from the gateway's network: ${message(e)}`,
+      fix: 'start the model server on an address the gateway reaches and no agent does, then run tiller audit (configuration.md#keep-the-server-out-of-the-agents-reach); or correct factory.local_models.url in tiller.yaml',
+    }
+  }
+  let ids: string[] | undefined
+  try {
+    const data = (JSON.parse(body) as { data?: unknown }).data
+    if (Array.isArray(data)) ids = data.map((m) => String((m as { id?: unknown } | null)?.id ?? ''))
+  } catch {}
+  if (!ids)
+    return {
+      name,
+      status: 'FAIL',
+      detail: `${l.url}/models answers, and not with an OpenAI-compatible model list`,
+      fix: 'factory.local_models.url is the base of the OpenAI-compatible API, e.g. http://host.docker.internal:11434/v1 for Ollama',
+    }
+  const served = `${l.url} serves ${ids.length} model${ids.length === 1 ? '' : 's'}`
+  const missing = l.models.filter((m) => !ids.includes(m))
+  if (missing.length)
+    return {
+      name,
+      status: 'warn',
+      detail: `${served}, not ${missing.join(', ')}: a run on ${missing.length === 1 ? 'it' : 'them'} fails`,
+      fix: `load ${missing.length === 1 ? 'it' : 'them'} on the server (ollama pull ${missing[0]}), or remove ${missing.length === 1 ? 'it' : 'them'} from factory.local_models.models`,
+    }
+  return {
+    name,
+    status: 'ok',
+    detail: `${served}${l.models.length ? `; ${l.models.join(', ')} among them` : ''}`,
+  }
 }
 
 /**
@@ -684,6 +751,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
           fix: `put it into ${join(input.home, '.env')}`,
         },
   )
+  if (input.localModels) add(await localModelsCheck(input.localModels))
   const forge = input.forge
   // the app as GitHub knows it: its slug names the pages to install and configure it on
   let about: AppAbout | undefined
@@ -747,6 +815,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
     for (const repo of input.repos) {
       const name = `repo ${repo}`
       const dependabot = input.dependabotRepos?.includes(repo) ?? false
+      const codeScanning = input.codeScanningRepos?.includes(repo) ?? false
       // an app: installed there, with what a task needs, before anything is asked with its token
       const viaApp =
         forge === 'app' && input.app ? await appRepoCheck(input.app, about, repo) : undefined
@@ -756,7 +825,11 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
       }
       const lacking = viaApp?.lacking ?? []
       const base = input.bases?.[repo]
-      const asked = { dependabot, ...(base ? { base } : {}) }
+      const asked = {
+        dependabot,
+        ...(codeScanning ? { codeScanning } : {}),
+        ...(base ? { base } : {}),
+      }
       const access = await input.repoAccess(repo, asked).catch((e: unknown) => {
         add({
           name,
@@ -838,6 +911,21 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
                   forge === 'app'
                     ? grantFix(['Dependabot alerts: read'], about)
                     : 'give the token Dependabot alerts: read on this repository',
+              },
+        )
+      // asked only where tiller.yaml factory.repos.<repo>.security.sources has code-scanning
+      if (codeScanning)
+        add(
+          access.codeScanning === true
+            ? { name: `code-scanning ${repo}`, status: 'ok', detail: 'alerts readable' }
+            : {
+                name: `code-scanning ${repo}`,
+                status: 'warn',
+                detail: `security.sources has code-scanning, and the alerts are not readable (${access.codeScanning ?? 'not checked'}): no task comes from them`,
+                fix:
+                  forge === 'app'
+                    ? grantFix(['Code scanning alerts: read'], about)
+                    : 'give the token Code scanning alerts: read on this repository (a 404: code scanning is not set up there)',
               },
         )
     }

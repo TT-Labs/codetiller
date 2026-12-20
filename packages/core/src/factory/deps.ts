@@ -1,4 +1,5 @@
 import type { ModelGateway } from '../sandbox/gateway.js'
+import type { LocalModels } from '../sandbox/local-models.js'
 import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { UserError } from '../util/errors.js'
@@ -47,6 +48,11 @@ export interface FactoryDeps {
   models?: ModelsByHarness
   /** model prices the gateway budgets with; default: the built-in list */
   prices?: Prices
+  /**
+   * tiller.yaml `factory.local_models`: a local model server and the models it runs; those need
+   * no price and cost nothing. Absent = off
+   */
+  localModels?: LocalModels
   /** forge credentials stay here, on the host; undefined = no push / PR, human reviews locally */
   forge?: Forge
   /**
@@ -127,7 +133,15 @@ export interface CreateWorkItem {
    * alerts): when it throws, there is no task either
    */
   record?: (item: WorkItem) => void
+  /**
+   * asked once the base commit is known, before the task is made: a string = why it is not
+   * made (thrown as {@link NotCreated}); `cache` = the repository's clone, fetched
+   */
+  check?: (cache: string, base: string) => Promise<string | undefined>
 }
+
+/** a task {@link CreateWorkItem.check} refused: nothing is wrong but the input */
+export class NotCreated extends Error {}
 
 /** Which model a task's next run uses and where that comes from. */
 export interface ModelChoice {

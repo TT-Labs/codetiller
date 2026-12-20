@@ -43,7 +43,7 @@ Options of `tiller ui`:
 | Command | What it does |
 | --- | --- |
 | `tiller --version` | Prints the release of this installation (`-V` for short). A clone prints `dev`. |
-| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, free space in the working directory and on Docker's disk, credentials (for a GitHub App: the key, that GitHub accepts it, its installation and permissions on every repository), repositories (and their Dependabot alerts, where `security.sources` has `dependabot`). Warns about a `factory.repos` entry for a repository the factory does not know, and, with [proxy sign-in](configuration.md#serverauthproxy), about `tiller ui` listening outside its trusted addresses. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
+| `tiller doctor` | Checks the installation: runtime, sandbox image, workspaces, free space in the working directory and on Docker's disk, credentials (for a GitHub App: the key, that GitHub accepts it, its installation and permissions on every repository), repositories (and their Dependabot and code scanning alerts, where `security.sources` has `dependabot` or `code-scanning`). With [`factory.local_models`](configuration.md#factorylocal_models), checks that the local model server answers from the gateway's network. Warns about a `factory.repos` entry for a repository the factory does not know, and, with [proxy sign-in](configuration.md#serverauthproxy), about `tiller ui` listening outside its trusted addresses. Exit 1 when a check fails. See [Operations](operations.md#doctor). |
 | `tiller setup` | Docker hosts: gets the sandbox image when it is missing, then runs `doctor`. A release pulls the published image, a clone builds it. `--rebuild` builds it from `images/base` even when there is one. |
 | `tiller audit` | Probes the trust boundary inside the containers the factory starts, without a model call. Exit 1 on a failed probe. See [Operations](operations.md#audit). |
 | `tiller gateway stop` | Docker hosts: removes the model gateway and registry proxy containers. The next run starts fresh ones. |
@@ -62,8 +62,8 @@ Options of `tiller audit`:
 
 | Command | What it does |
 | --- | --- |
-| `tiller repo add <owner/name>` | Onboards a repository: takes its `.factory/factory.yaml` or proposes a sandbox profile, installs its dependencies and runs its tests once. Exit 2 when the profile does not run. |
-| `tiller repo list` | Repositories the factory knows (onboarded or in `factory.projects`), how their last baseline check went and what security work is switched on (`factory.repos`). Warns about a `factory.repos` entry for a repository the factory does not know. |
+| `tiller repo add <owner/name>` | Onboards a repository: takes its `.factory/factory.yaml` or proposes a sandbox profile, installs its dependencies and runs its tests twice, recording a test whose outcome differs as [unstable](repositories.md#unstable-tests). Exit 2 when the profile does not run. |
+| `tiller repo list` | Repositories the factory knows (onboarded or in `factory.projects`), how their last baseline check went, their unstable tests and what security work is switched on (`factory.repos`). Warns about a `factory.repos` entry for a repository the factory does not know. |
 | `tiller repo remove <owner/name>` | Forgets an onboarded repository. Its tasks stay. |
 
 Options of `tiller repo add`:
@@ -73,6 +73,7 @@ Options of `tiller repo add`:
 | `--config <name>` | `default` | The agent config of its tasks. |
 | `--label <label>` | `tiller` | Issues with this label are imported. `none`: no intake. |
 | `--no-check` | | Do not install and run the tests. |
+| `--single-baseline` | | Run each suite once: no unstable tests are found. |
 
 See [Add a repository](repositories.md).
 
@@ -83,7 +84,7 @@ See [Add a repository](repositories.md).
 | Command | What it does |
 | --- | --- |
 | `tiller task create --repo <owner/name> --title <title>` | Creates a task in state `IMPORTED`. Nothing runs until it is queued. |
-| `tiller task import` | Imports labelled issues, and the Dependabot alerts of repositories with `dependabot` in [`security.sources`](configuration.md#security), now. Imported tasks are not queued, except tasks from Dependabot alerts of a repository with [`security.queue: auto`](configuration.md#automatic-queueing), within its daily limits. A task made from alerts that are all fixed or dismissed, and that has not run, is cancelled. |
+| `tiller task import` | Imports labelled issues, and the Dependabot and code scanning alerts of repositories with `dependabot` or `code-scanning` in [`security.sources`](configuration.md#security), now. Imported tasks are not queued, except tasks from alerts of a repository with [`security.queue: auto`](configuration.md#automatic-queueing), within its daily limits. A task made from alerts that are all fixed or dismissed, and that has not run, is cancelled. |
 | `tiller task enqueue <id> [message...]` | Queues a run. The message — an answer, feedback — goes to the agent. |
 | `tiller task split <id>` | Approves the split the preflight proposed: its parts become tasks, the original is cancelled. |
 | `tiller task complete <id>` | Marks a task completed. |
@@ -98,7 +99,7 @@ Options of `tiller task create`:
 | `--body <text>` | | The description. |
 | `--body-file <file>` | | Read the description from a file. |
 | `--config <name>` | `default` | The agent config. |
-| `--ref <ref>` | the default branch | The branch to start from. |
+| `--ref <ref>` | the base branch ([`base`](configuration.md#base), else the default branch) | The branch to start from. A task that starts from another branch gets no pull request against `base`; see [The draft pull request](pull-requests.md#the-draft-pull-request). |
 | `--model <id>` | | Run on this model instead of the default. One of `factory.models` for the harness of `--config`. |
 | `--enqueue` | | Queue the first run right away. |
 | `--dataset <name>` | | Use the sandbox profile `datasets/<name>/profile.yaml` of the working directory instead of the repository's own. |
@@ -118,7 +119,7 @@ Options of `tiller task enqueue`:
 | `tiller task list` | All tasks with their state. |
 | `tiller task show <id>` | The timeline of a task: human messages, agent questions and summaries, runs. The preflight's size limits and each run's limits, with where each came from (`model`, `config`, `project`, …). A run manifest that is there but cannot be read gets a one-line warning. |
 | `tiller task diff <id>` | The change on the task branch against its base, as a patch for `git apply`. |
-| `tiller task manifest <runId>` | What a run was made of: repository commit, skills, model, image, prompt. `--check` verifies every input is still there and unchanged; exit 1 on drift. |
+| `tiller task manifest <runId>` | What a run was made of: repository commit, skills, model, the agent's command line tool and its version (`agent.harness_version`, as the container reported it), image, prompt. `--check` verifies every input is still there and unchanged; exit 1 on drift. |
 | `tiller task metrics` | Delivery, first pass, human interventions and cost, over all tasks and per repository, config and model. |
 
 ### Pull requests, verification, CI
@@ -126,7 +127,7 @@ Options of `tiller task enqueue`:
 | Command | What it does |
 | --- | --- |
 | `tiller task sync` | Reads pull request feedback now: queues tasks with a new `/tiller` comment, closes merged and closed ones. |
-| `tiller task update <id>` | Brings the default branch into the task. A clean merge is verified and pushed; conflicts are queued for the agent. |
+| `tiller task update <id>` | Brings the base branch (the one the pull request targets) into the task. A clean merge is verified and pushed; conflicts are queued for the agent. Before a pull request exists it merges the branch the task started from, and refuses for a task that started on neither the base nor the default branch. |
 | `tiller task verify <id>` | Verifies the task branch again without an agent run, and pushes when it passes. |
 | `tiller task ci <id>` | What the repository's CI says about the task's pull request. `--fix` sends the failing checks and the end of their logs to the agent. |
 | `tiller task review <id>` | Runs the second reader on its own. Nothing is recorded on the task. When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |

@@ -1,4 +1,4 @@
-import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 import type { Parser, RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
@@ -21,8 +21,12 @@ import {
   TEST_FILE,
   type TestRecord,
   testFileAtBase,
+  type UnstableMode,
+  unstableFailures,
+  unstableKey,
   type Verification,
   withBaseChecks,
+  withUnstable,
 } from './verdict.js'
 
 /**
@@ -43,6 +47,11 @@ export interface VerifyDeps {
   /** GitHub owner/name (deps volume key) */
   repoName: string
   log?: (m: string) => void
+  /**
+   * The repository's tests known to be unstable, and what a failure of one that passes when run
+   * again does (`.factory/factory.yaml` `verify.unstable`). Absent = none known.
+   */
+  unstable?: { tests: { suite: string; id: string }[]; mode: UnstableMode }
 }
 
 /** files only a CI service or the factory reads: restoring them changes nothing in a local suite */
@@ -262,6 +271,75 @@ async function againstBase(
 }
 
 /**
+ * The failing known-unstable tests once more, on a fresh export of `commit`: per suite, only
+ * their files when every id names a file of the tree, else the whole suite. Returns what the run
+ * saw of each (by {@link unstableKey}, true = passed); a test the run did not report is missing.
+ */
+async function rerunUnstable(
+  deps: VerifyDeps,
+  commit: string,
+  flaky: TestRecord[],
+  baseline: Baseline,
+): Promise<{ passed: Map<string, boolean>; log: string }> {
+  const passed = new Map<string, boolean>()
+  let log = ''
+  const tree = await deps.repo.exportTree(commit)
+  try {
+    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
+    for (const name of new Set(flaky.map((t) => t.suite))) {
+      const mine = flaky.filter((t) => t.suite === name)
+      const suite = name === 'main' ? undefined : deps.profile.suites.find((s) => s.name === name)
+      const command = suite?.test ?? nm.toolchain.test
+      const files = [...new Set(mine.map((t) => fileOf(t.id)))]
+      const isFile = (f: string) =>
+        !f.startsWith('/') && !f.split('/').includes('..')
+          ? stat(join(tree, f)).then(
+              (s) => s.isFile(),
+              () => false,
+            )
+          : Promise.resolve(false)
+      const all = (await Promise.all(files.map(isFile))).every(Boolean)
+      const run = await runTests(
+        deps.sandbox,
+        deps.profile,
+        tree,
+        all ? suiteFiles(command, files) : [],
+        {
+          deps: nm,
+          ...(suite ? { suite } : {}),
+        },
+      ).catch((e: Error) => {
+        log += `=== suite ${name}\ncould not run: ${e.message}\n`
+        return null
+      })
+      if (!run) continue
+      log += `=== suite ${name}\n${run.exec.stdout}\n${run.exec.stderr}\n`
+      if (!run.cases) continue
+      // The change's tests run here and can write the report. It is checked against the
+      // runner's exit code both ways (as the main run and the run against the base code are):
+      // failed with no failure reported, passed with one. A pass of a test is taken only when
+      // nothing else could have made the runner fail: exit 0, or every failing case of the run
+      // already failed at the base commit. A failure is always taken.
+      const failing = run.cases.filter((c) => !c.passed)
+      const exit = run.exec.exitCode
+      if (exit === 0 ? failing.length > 0 : !failing.length && !baseline.disagrees) continue
+      const known = new Set(baseline.failing)
+      const passes = exit === 0 || failing.every((c) => known.has(c.id))
+      // an id the report names more than once passed only if it passed every time
+      const at = new Map<string, boolean>()
+      for (const c of run.cases) at.set(c.id, (at.get(c.id) ?? true) && c.passed)
+      for (const t of mine) {
+        const p = at.get(t.id)
+        if (p === false || (p === true && passes)) passed.set(unstableKey(t.suite, t.id), p)
+      }
+    }
+  } finally {
+    await rm(tree, { recursive: true, force: true })
+  }
+  return { passed, log }
+}
+
+/**
  * What stopped Go packages from building against the base code (`go test` prints it to stderr
  * before 1.24, into the report's package result since): each error, and whether the symbol it
  * misses is one the change adds.
@@ -423,6 +501,21 @@ export async function verifyCommit(
       ...judge(null, baseline, { log: r.log, sensitive }),
       error: `the test command failed but its report shows no failing test: ${r.disagree.join(', ')}`,
     }
+  // A test known to be unstable says nothing about the change: one that failed runs once more,
+  // and can back no criterion and no proof whatever it did.
+  const unstable = deps.unstable
+  const known = new Set((unstable?.tests ?? []).map((t) => unstableKey(t.suite, t.id)))
+  for (const t of v.tests) if (known.has(unstableKey(t.suite, t.id))) t.unstable = true
+  const flaky = v.status === 'fail' ? unstableFailures(v, known) : []
+  if (unstable && flaky.length) {
+    deps.log?.(`verify: ${flaky.length} failing known-unstable test(s) once more`)
+    const again = await rerunUnstable(deps, commit, flaky, baseline).catch((e: Error) => ({
+      passed: new Map<string, boolean>(),
+      log: `could not run: ${e.message}`,
+    }))
+    v = withUnstable(v, known, again.passed, unstable.mode)
+    v.log = `${v.log}\n\n=== known-unstable failing tests once more\n${again.log}`
+  }
   // The suite just ran with the test configuration the change itself wrote, which can make any
   // report. Where the change touched such files, the suite runs once more with them as they
   // were at the base commit; the change has to pass that too, unless a human accepted the files.
@@ -441,6 +534,8 @@ export async function verifyCommit(
     }))
     // the same disagreement in the second run means the same: no report to go by
     const usable = again.disagree.length && !baseline.disagrees ? null : again.cases
+    // A known-unstable test that fails here is a failure, never excused: the change wrote the
+    // configuration of the other run, so it could steer which of the two a test passes in.
     v = withBaseChecks(v, judge(usable, baseline, { accepted }))
     v.log = `${v.log}\n\n=== with the checks as at the base commit\n${again.log}`
   }

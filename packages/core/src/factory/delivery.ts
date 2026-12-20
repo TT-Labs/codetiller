@@ -44,11 +44,13 @@ import {
   type ReviewReport,
   type ReviewSettings,
   type ReviewVerdict,
+  readerHarness,
   renderReview,
   resolveReview,
   reviewVerdict,
   sendsBack,
 } from './review.js'
+import { verifySettings } from './unstable.js'
 import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
 import { RESOLVED, verificationSummary } from './verify-text.js'
@@ -84,6 +86,8 @@ export class Delivery {
     status: Verdict['status'] | 'none'
     reading?: string
     requeued?: boolean
+    /** no pull request can be opened, and what to do instead: the task started from another branch */
+    refused?: string
   }> {
     const { items, sandbox, forge } = this.deps
     const run = { id: of.run?.id }
@@ -119,8 +123,9 @@ export class Delivery {
     let v: Verification
     try {
       const profile = await this.base.profiles.forTask(item)
+      const unstable = await this.unstableFor(item)
       v = await verifyCommit(
-        { sandbox, profile, repo, repoName: item.repo, log },
+        { sandbox, profile, repo, repoName: item.repo, log, ...(unstable ? { unstable } : {}) },
         item.base_commit,
         head,
       )
@@ -194,6 +199,13 @@ export class Delivery {
     // what the delivered change imports: the facts, the timeline and the pull request agree
     const importNote = await this.importsDelivered(item, run.id)
     if (!forge) return { pushed: false, note, status, reading }
+    // the first PR: the branch it targets must be the one the task started from
+    const opening = items.pulls.pr(item.id) ? undefined : await this.base.prTarget(item, repo, head)
+    if (opening && 'refused' in opening) {
+      items.event(item.id, 'factory', 'pr', `no pull request: ${opening.refused}`, run.id)
+      log(`no pull request: ${opening.refused}`)
+      return { pushed: false, note, status, reading, refused: opening.refused }
+    }
     try {
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
       const existing = items.pulls.pr(item.id)
@@ -208,8 +220,9 @@ export class Delivery {
         if (seen === item.base_commit) items.pulls.setState(item.id, 'current')
         return { pushed: true, note, status, reading }
       }
-      // the repository's `base` as it is now: the PR keeps targeting it if `base` changes later
-      const target = this.base.branchOf(item)
+      // the repository's `base` as it is now (or the default branch, where the task started from
+      // there): the PR keeps targeting it if `base` changes later
+      const target = opening?.target
       const pr = await forge.openDraft({
         repo: item.repo,
         head: item.branch,
@@ -519,6 +532,23 @@ export class Delivery {
     return attemptNote(id, group)
   }
 
+  /**
+   * The repository's known-unstable tests for a task's verification, and `verify.unstable` of
+   * its `.factory/factory.yaml` at the task's base commit (from git, never the workspace).
+   * undefined = none known.
+   */
+  private async unstableFor(item: WorkItem) {
+    const tests = this.items.repos.unstable(item.repo)
+    if (!tests.length) return undefined
+    const file = (await this.base.paths.repo(item.id).files(item.base_commit, '.factory')).find(
+      (f) => f.path === REPO_FACTORY_FILE,
+    )
+    return {
+      tests: tests.map((t) => ({ suite: t.suite, id: t.test_id })),
+      mode: verifySettings(file?.text).unstable,
+    }
+  }
+
   private async reviewFor(item: WorkItem): Promise<ReviewSettings> {
     const factory = this.deps.review ?? REVIEW_DEFAULTS
     const repo = this.base.paths.repo(item.id)
@@ -558,7 +588,9 @@ export class Delivery {
     const profile = await this.base.profiles.forTask(item)
     // a reader with a model of its own runs with that model's limits
     const config = await this.base.configFor(item, opts.model)
-    const read = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
+    // ...on that model's harness: an OpenCode task read by an Anthropic model reads on Claude Code
+    const harness = readerHarness(opts.model, config.harness, this.deps.localModels)
+    const read = { ...config, harness, limits: { ...config.limits, ...PREFLIGHT_RUN } }
     const repo = this.base.paths.repo(item.id)
     const said =
       opts.messages === false

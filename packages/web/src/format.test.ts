@@ -66,14 +66,15 @@ it('says what an import made and what it cancelled', () => {
   expect(importNotice({ imported: [], closed: [] })).toBe('Nothing new to import.')
   expect(importNotice({ imported: ['T-4', 'T-5'], closed: [] })).toBe('Imported T-4, T-5.')
   expect(importNotice({ imported: [], closed: ['T-2'] })).toBe(
-    'Nothing new to import. Cancelled T-2: their Dependabot alerts are fixed or dismissed.',
+    'Nothing new to import. Cancelled T-2: their alerts are fixed or dismissed.',
   )
   expect(importNotice({ imported: ['T-4'], closed: ['T-2', 'T-3'] })).toBe(
-    'Imported T-4. Cancelled T-2, T-3: their Dependabot alerts are fixed or dismissed.',
+    'Imported T-4. Cancelled T-2, T-3: their alerts are fixed or dismissed.',
   )
 })
 
 it("labels a task's external link by its source", () => {
   expect(sourceLinkLabel('dependabot')).toBe('Alert')
+  expect(sourceLinkLabel('code-scanning')).toBe('Alert')
   expect(sourceLinkLabel('github')).toBe('Issue')
 })
