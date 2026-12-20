@@ -4,14 +4,22 @@ import {
   goRangeReadable,
   inGoVulnerableRange,
   isGoVersion,
+  isPseudoVersion,
 } from './go-versions.js'
 import {
   compareVersions,
   githubRangeToSemver,
   inVulnerableRange,
   isVersion,
+  parseVersion,
 } from './npm-versions.js'
-import { comparePep440, inPipVulnerableRange, isPep440, pipRangeReadable } from './pep440.js'
+import {
+  comparePep440,
+  inPipVulnerableRange,
+  isPep440,
+  parsePep440,
+  pipRangeReadable,
+} from './pep440.js'
 import { type ResolvedReading, readResolved } from './registry-facts.js'
 import { goModVersions, type LockReading } from './resolved-go.js'
 import {
@@ -40,6 +48,11 @@ export interface Ecosystem {
   reads: string
   /** what is not checked without registry facts (npm reads the registry; the others do not) */
   noRegistry: string | null
+  /**
+   * the parts of a version a semver step is told by (#89); null = not a release the step can be
+   * told of (not a version, a Go pseudo-version, a Python local version)
+   */
+  release(version: string): Release | null
   /** whether the check can read the version for an alert on this manifest */
   covers(manifest: string): boolean
   /**
@@ -51,6 +64,50 @@ export interface Ecosystem {
     manifests: string[],
     name: string,
   ): Promise<ResolvedReading>
+}
+
+/**
+ * A version as a semver step reads it: major, minor, patch, and whether it is a prerelease.
+ * `epoch` = PEP 440's epoch (0 elsewhere).
+ */
+export interface Release {
+  epoch: number
+  major: number
+  minor: number
+  patch: number
+  prerelease: boolean
+}
+
+const semverRelease = (version: string): Release | null => {
+  const v = parseVersion(version)
+  return (
+    v && {
+      epoch: 0,
+      major: v.major,
+      minor: v.minor,
+      patch: v.patch,
+      prerelease: v.prerelease.length > 0,
+    }
+  )
+}
+
+const goRelease = (version: string): Release | null => {
+  if (isPseudoVersion(version)) return null
+  const m = /^v?(.*?)(?:\+incompatible)?$/.exec(version)
+  return m?.[1] ? semverRelease(m[1]) : null
+}
+
+/** a dev release counts as a prerelease; a local version (`+cpu`) is not a release of the index */
+const pipRelease = (version: string): Release | null => {
+  const v = parsePep440(version)
+  if (!v || v.local.length) return null
+  return {
+    epoch: v.epoch,
+    major: v.release[0] ?? 0,
+    minor: v.release[1] ?? 0,
+    patch: v.release[2] ?? 0,
+    prerelease: v.pre !== null || v.dev !== null,
+  }
 }
 
 const JS_FILES = [
@@ -172,6 +229,7 @@ export const ECOSYSTEMS: Record<Ecosystem['id'], Ecosystem> = {
     reads:
       'package.json, pnpm-lock.yaml, npm-shrinkwrap.json and package-lock.json (v2/v3), yarn.lock and bun.lock',
     noRegistry: null,
+    release: semverRelease,
     covers: (m) => JS_FILES.includes(basename(m)),
     read: readResolved,
   },
@@ -184,6 +242,7 @@ export const ECOSYSTEMS: Record<Ecosystem['id'], Ecosystem> = {
     reads:
       'the go.mod beside each go.mod or go.sum an alert names, as `go mod tidy` left it (release versions only, no pseudo-versions or replacements by a directory or another module)',
     noRegistry: 'the factory reads no Go module proxy, so not checked for retracted versions',
+    release: goRelease,
     covers: (m) => ['go.mod', 'go.sum'].includes(basename(m)),
     async read(read, manifests, name) {
       const r = reader(read, name, (_path, text, n) => goModVersions(text, n))
@@ -200,6 +259,7 @@ export const ECOSYSTEMS: Record<Ecosystem['id'], Ecosystem> = {
     reads:
       'uv.lock, poetry.lock, requirements files (each line that names the package pinned with ==) and, without a lockfile, == pins in pyproject.toml',
     noRegistry: 'the factory reads no Python package index, so not checked for yanked releases',
+    release: pipRelease,
     covers: (m) => isRequirements(m) || [...PY_LOCKFILES, 'pyproject.toml'].includes(basename(m)),
     async read(read, manifests, name) {
       const r = reader(read, name, pythonFile)

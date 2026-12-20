@@ -41,6 +41,12 @@ export interface CiStatus {
   state: 'none' | 'pending' | 'passed' | 'failed'
   failing: CiCheck[]
   total: number
+  /**
+   * Why the reading is not whole (one of the two kinds of result could not be read, more checks
+   * than are read): a failure it shows is real, but `passed` or `none` proves nothing.
+   * Absent = whole.
+   */
+  partial?: string
 }
 
 export interface PrComment {
@@ -85,6 +91,9 @@ export interface Forge {
   /** the end of a failing check's log, where it says what failed; null = not available */
   ciLog?(repo: string, check: CiCheck): Promise<string | null>
 }
+
+/** at most this many pages of check runs, and of statuses, are read for one commit */
+const MAX_CI_PAGES = 10
 
 // conclusions of a finished check that mean it did not pass
 const FAILED = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure'])
@@ -255,28 +264,48 @@ export class GitHubForge implements Forge {
     // A token may be allowed to read one of the two and not the other (check runs need
     // "Checks", statuses "Commit statuses"): what it can read is used; none at all is an error.
     const denied: string[] = []
-    const read = <T>(path: string, empty: T) =>
-      this.api.call<T>('GET', path).catch((e: Error) => {
-        if (!/: 40[34] /.test(e.message)) throw e
-        denied.push(e.message.slice(0, 200))
-        return empty
-      })
-    const [runs, combined] = await Promise.all([
+    const cut: string[] = []
+    // both lists page (100 per page); a list longer than MAX_CI_PAGES pages is cut, and said so
+    const read = async <T>(path: string, key: string): Promise<T[]> => {
+      const out: T[] = []
+      try {
+        for (let page = 1; ; page++) {
+          const r = await this.api.call<Record<string, unknown>>(
+            'GET',
+            `${path}?per_page=100&page=${page}`,
+          )
+          const batch = (Array.isArray(r[key]) ? r[key] : []) as T[]
+          out.push(...batch)
+          const total = typeof r.total_count === 'number' ? r.total_count : out.length
+          if (batch.length < 100 || out.length >= total) break
+          if (page === MAX_CI_PAGES) {
+            cut.push(`${key}: ${out.length} of ${total} read`)
+            break
+          }
+        }
+      } catch (e) {
+        if (!/: 40[34] /.test((e as Error).message)) throw e
+        denied.push((e as Error).message.slice(0, 200))
+        return []
+      }
+      return out
+    }
+    const [checkRuns, statuses] = await Promise.all([
       read<{
-        check_runs: {
-          id: number
-          name: string
-          status: string
-          conclusion: string | null
-          html_url: string | null
-          app?: { slug?: string } | null
-        }[]
-      }>(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, { check_runs: [] }),
-      read<{ statuses: { context: string; state: string; target_url: string | null }[] }>(
+        id: number
+        name: string
+        status: string
+        conclusion: string | null
+        html_url: string | null
+        app?: { slug?: string } | null
+      }>(`/repos/${repo}/commits/${sha}/check-runs`, 'check_runs'),
+      read<{ context: string; state: string; target_url: string | null }>(
         `/repos/${repo}/commits/${sha}/status`,
-        { statuses: [] },
+        'statuses',
       ),
     ])
+    const runs = { check_runs: checkRuns }
+    const combined = { statuses }
     if (denied.length === 2) throw new Error(`CI is not readable with this token: ${denied[0]}`)
     interface Check extends CiCheck {
       pending: boolean
@@ -312,6 +341,9 @@ export class GitHubForge implements Forge {
             : 'passed',
       failing,
       total: checks.length,
+      ...(denied.length || cut.length
+        ? { partial: [...denied.map((d) => `not readable: ${d}`), ...cut].join('; ') }
+        : {}),
     }
   }
 

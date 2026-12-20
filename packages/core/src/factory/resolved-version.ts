@@ -42,7 +42,7 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /** `name@rest` → [name, rest]; the `@` of a scope is not the separator. */
-function splitAt(spec: string): [string, string] | null {
+export function splitAt(spec: string): [string, string] | null {
   const i = spec.indexOf('@', 1)
   return i > 0 ? [spec.slice(0, i), spec.slice(i + 1)] : null
 }
@@ -98,7 +98,7 @@ function fromPackageLock(text: string, name: string): string[] | null {
 const unquote = (s: string) => s.trim().replace(/^"(.*)"$/, '$1')
 
 /** the package a yarn descriptor installs: `lodash@^4`, `alias@npm:real@^1` → `real` */
-function descriptorName(descriptor: string): string | null {
+export function descriptorName(descriptor: string): string | null {
   const parts = splitAt(unquote(descriptor))
   if (!parts) return null
   const [own, range] = parts
@@ -152,7 +152,7 @@ function fromYarnBerry(text: string, name: string): string[] | null {
 }
 
 /** JSON with trailing commas (bun.lock's form) to JSON: drops a comma before `}` or `]`. */
-function stripTrailingCommas(text: string): string {
+export function stripTrailingCommas(text: string): string {
   let out = ''
   let inString = false
   for (let i = 0; i < text.length; i++) {

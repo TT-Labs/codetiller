@@ -12,6 +12,7 @@ import {
   utcDay,
 } from './auto-queue.js'
 import { branchWords, type FactoryBase } from './base.js'
+import type { FileChange } from './bump-diff.js'
 import { codeScanningTask, wanted } from './code-scanning.js'
 import type { Delivery } from './delivery.js'
 import { alertTask, groupAlerts, groupKey } from './dependabot.js'
@@ -25,6 +26,7 @@ import {
 import { feedbackMessage } from './feedback.js'
 import type { CiStatus, PrComment } from './forge.js'
 import type { WorkItems } from './items.js'
+import { ciForDecision, mergeDecision, mergeDecisionText } from './merge-decision.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
 import { CLOSABLE, QUEUEABLE, type WorkItem, type WorkState } from './model.js'
 import { commitMessage } from './naming.js'
@@ -545,7 +547,7 @@ export class Sync {
       return false
     }
     const before = this.items.pulls.ci(item.id)
-    this.items.pulls.setCi(item.id, { head, ...ci })
+    this.items.pulls.setCi(item.id, { head, state: ci.state, failing: ci.failing, total: ci.total })
     if (before?.head !== head || before.state !== ci.state) {
       const at = head.slice(0, 7)
       if (ci.state === 'failed')
@@ -557,8 +559,65 @@ export class Sync {
         )
       else if (ci.state === 'passed')
         this.items.event(item.id, 'factory', 'pr', `CI passed on PR #${number} at ${at}`)
+      if (ci.state === 'failed' || ci.state === 'passed') await this.decideMerge(item, head, ci)
     }
     return ci.state === 'failed' && this.items.pulls.ci(item.id)?.sent_head !== head
+  }
+
+  /**
+   * With `security.merge: auto`, once CI settled on the PR's head: whether a security task's PR
+   * may merge without a human (`merge-decision.ts`), on the timeline. Nothing merges here (#164
+   * acts on it); with `merge: manual` nothing is written. A decision that cannot be made is a
+   * log line, never a stop of the sync. Written only when CI on the head changes: the timeline
+   * is a record, not the state to act on, and #164 computes the decision again.
+   */
+  private async decideMerge(item: WorkItem, head: string, live: CiStatus) {
+    const settings = this.base.security(item.repo)
+    if (settings.merge !== 'auto') return
+    if (item.source !== 'dependabot' && item.source !== 'code-scanning') return
+    try {
+      const verdict =
+        this.items
+          .events(item.id)
+          .findLast((e) => e.kind === 'verification' && e.actor === 'factory')?.verdict ?? null
+      const review = this.items.pulls.review(item.id)
+      const d = mergeDecision({
+        repo: item.repo,
+        settings,
+        source: item.source,
+        head,
+        verdict,
+        ci: ciForDecision(live),
+        review: review?.head === head ? review.verdict : null,
+        changes: await this.changesOf(item, head).catch(() => null),
+        alerts: this.items.alerts.forItem(item.id),
+      })
+      this.items.event(item.id, 'factory', 'pr', mergeDecisionText(d))
+    } catch (e) {
+      this.base.log(`${item.id}: merge decision not made: ${(e as Error).message}`)
+    }
+  }
+
+  /** each file the task's change touches, base to `head`, with its text on both sides */
+  private async changesOf(item: WorkItem, head: string): Promise<FileChange[]> {
+    const repo = this.base.paths.repo(item.id)
+    const paths = (
+      await repo.git(['diff', '--name-only', '--no-renames', '-z', item.base_commit, head])
+    )
+      .split('\0')
+      .filter(Boolean)
+    // not in the tree = not there; there but `git show` fails = the whole reading fails
+    const at = async (commit: string, path: string) => {
+      const listed = await repo.git(['ls-tree', '--name-only', commit, '--', path])
+      return listed.trim() ? repo.git(['show', `${commit}:${path}`]) : null
+    }
+    return Promise.all(
+      paths.map(async (path) => ({
+        path,
+        base: await at(item.base_commit, path),
+        head: await at(head, path),
+      })),
+    )
   }
 
   /**
