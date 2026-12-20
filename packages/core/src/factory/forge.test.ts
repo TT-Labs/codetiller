@@ -646,10 +646,13 @@ it('a pull request GitHub could merge at once gets no auto-merge: only marked re
 })
 
 it('a GraphQL refusal is an AutoMergeRefused that says whether the PR was marked ready; auto-merge is turned off by the PR id', async () => {
-  const refuse = () => ({ data: null, errors: [{ message: 'Something went wrong' }] })
+  const refuse = () => ({
+    data: null,
+    errors: [{ type: 'UNPROCESSABLE', message: 'Auto merge is not allowed for this repository' }],
+  })
   const ready = fakeGitHub({}, prGraphql({ isDraft: false, state: 'BLOCKED', enable: refuse }))
   await expect(ready.forge.enableAutoMerge('o/r', 7, HEAD)).rejects.toMatchObject({
-    message: 'GitHub GraphQL: Something went wrong',
+    message: 'GitHub GraphQL: Auto merge is not allowed for this repository',
     readied: false,
   })
   const draft = fakeGitHub(
@@ -745,12 +748,32 @@ it("tells GitHub's refusal from not reaching it: before asking it is AutoMergeUn
   })
   expect(network).toBeInstanceOf(AutoMergeUnreached)
   expect(network.message).toBe('GitHub POST /graphql: fetch failed')
-  // a 4xx or a GraphQL error is GitHub's answer
+  // a 4xx or a GraphQL error of a refusal type is GitHub's answer
   expect(await failing('markPullRequestReadyForReview', status(403))).toBeInstanceOf(
     AutoMergeRefused,
   )
-  const graphqlError = () =>
-    new Response(JSON.stringify({ errors: [{ message: 'no' }] }), { status: 200 })
+  const graphql =
+    (...errors: object[]) =>
+    () =>
+      new Response(JSON.stringify({ data: null, errors }), { status: 200 })
+  const graphqlError = graphql({ type: 'FORBIDDEN', message: 'no' })
+  // GitHub not coping, though it answered 200: a rate limit, an internal error, an error without
+  // a type, or one of those beside a refusal
+  for (const coping of [
+    graphql({ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }),
+    graphql({ message: 'Something went wrong while executing your query.' }),
+    graphql({ type: 'INTERNAL', message: 'x' }),
+    graphql({ type: 'FORBIDDEN', message: 'no' }, { message: 'Something went wrong' }),
+  ]) {
+    expect(await failing('pullRequest(number', coping)).toBeInstanceOf(AutoMergeUnreached)
+    expect(await failing('markPullRequestReadyForReview', coping)).toBeInstanceOf(
+      AutoMergeUnreached,
+    )
+    // while asking for auto-merge: GitHub may have done it, so neither
+    const asking = await failing('enablePullRequestAutoMerge', coping)
+    expect(asking).not.toBeInstanceOf(AutoMergeRefused)
+    expect(asking).not.toBeInstanceOf(AutoMergeUnreached)
+  }
   expect(await failing('pullRequest(number', graphqlError)).toBeInstanceOf(AutoMergeRefused)
   // asking for auto-merge itself: a refusal is one, after the PR was marked ready
   expect(await failing('enablePullRequestAutoMerge', graphqlError)).toMatchObject({

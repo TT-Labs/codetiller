@@ -661,10 +661,11 @@ export class Sync {
   }
 
   /**
-   * Act on the merge decision (`auto-merge.ts`) with `security.merge: auto`. Every pass, with or
-   * without a CI reading: auto-merge the factory turned on is turned off once the head moved (a
-   * push by someone else), and auto-merge someone turned off on GitHub is recorded, after which
-   * the factory never turns it on again on that pull request. With this pass's CI reading
+   * Act on the merge decision (`auto-merge.ts`). Every pass, with or without a CI reading and
+   * whatever `security.merge` says now: auto-merge the factory turned on is turned off once the
+   * head moved (a push by someone else) or the setting is no longer `auto`, and auto-merge someone
+   * turned off on GitHub is recorded, after which the factory never turns it on again on that pull
+   * request. With `security.merge: auto` and this pass's CI reading
    * (`live`), the decision is computed again: auto-merge the factory turned on is turned off when
    * it no longer says `merge`; on a PR_OPEN task where it says `merge`, once the repository allows
    * auto-merge and squash merges and the PR's base branch requires status checks that all passed
@@ -682,7 +683,8 @@ export class Sync {
     const { forge } = this.deps
     const head = status.head
     if (!forge?.autoMergeGate || !forge.enableAutoMerge || !forge.disableAutoMerge || !head) return
-    if (this.base.security(item.repo).merge !== 'auto') return
+    // what the factory turned on is kept up whatever the setting says now; only turning it on needs `auto`
+    const auto = this.base.security(item.repo).merge === 'auto'
     try {
       const mine = enabledAt(this.items.events(item.id), number)
       if (mine) {
@@ -711,9 +713,9 @@ export class Sync {
             this.items.event(item.id, 'factory', 'pr', text)
             this.base.log(`${item.id}: ${text}`)
           }
-        } else return this.keepOrDisable(item, number, head, mine.head, live)
+        } else return this.keepOrDisable(item, number, head, mine.head, live, auto)
       }
-      if (!live || status.autoMerge) return
+      if (!auto || !live || status.autoMerge) return
       if (this.items.get(item.id)?.state !== 'PR_OPEN') return
       // turned off on GitHub once (never again on this PR), or this head already left to a human
       if (settled(this.items.events(item.id), number, head)) return
@@ -724,8 +726,9 @@ export class Sync {
   }
 
   /**
-   * Auto-merge the factory turned on for `mine`: turned off once the head moved, or when the
-   * decision on the head, with this pass's CI reading, no longer says `merge`
+   * Auto-merge the factory turned on for `mine`: turned off once the head moved, once
+   * `security.merge` is no longer `auto`, or when the decision on the head, with this pass's CI
+   * reading, no longer says `merge`
    */
   private async keepOrDisable(
     item: WorkItem,
@@ -733,12 +736,15 @@ export class Sync {
     head: string,
     mine: string,
     live: CiStatus | undefined,
+    auto: boolean,
   ) {
     const { forge } = this.deps
     if (!forge?.disableAutoMerge) return
     let why: string | undefined
     if (!head.startsWith(mine))
       why = `the pull request moved to ${head.slice(0, 7)}; the new head is decided anew`
+    else if (!auto)
+      why = `tiller.yaml factory.repos.${item.repo}.security.merge is no longer auto; a human merges`
     else if (live) {
       const d = await this.decisionFor(item, head, live)
       if (d?.decision === 'human')

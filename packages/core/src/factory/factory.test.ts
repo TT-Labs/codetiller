@@ -3296,6 +3296,52 @@ it('auto-merge someone turned off on GitHub is never turned on again on that pul
   expect(calls).toHaveLength(2)
 })
 
+it('auto-merge the factory turned on is kept up after security.merge goes back to manual', async () => {
+  const manual = () =>
+    repoSettings({ 'o/r': { security: { sources: ['dependabot'], merge: 'manual' } } })
+  // the setting alone: turned off, with the setting named
+  const set = await eligibleTask()
+  await set.factory.syncPrs()
+  expect(set.pr.autoMerge).toBe(true)
+  set.deps.repos = manual()
+  await set.factory.syncPrs()
+  expect(set.calls.at(-1)).toBe('disable #7')
+  expect(set.timeline().at(-1)).toBe(
+    `auto-merge disabled on PR #7 at ${set.head.slice(0, 7)}: tiller.yaml factory.repos.o/r.security.merge is no longer auto; a human merges`,
+  )
+  // off now: nothing more, and nothing turned on
+  const n = set.calls.length
+  await set.factory.syncPrs()
+  expect(set.calls).toHaveLength(n)
+
+  // the head moves under manual, with CI not read at all (ci.fix: off): still turned off
+  const moved = await eligibleTask()
+  await moved.factory.syncPrs()
+  moved.deps.repos = manual()
+  ;(moved.deps as unknown as { ci: object }).ci = { fix: 'off', max_attempts: 2 }
+  moved.pr.head = 'f'.repeat(40)
+  await moved.factory.syncPrs()
+  expect(moved.calls.at(-1)).toBe('disable #7')
+  expect(moved.timeline().at(-1)).toBe(
+    `auto-merge disabled on PR #7 at ${moved.head.slice(0, 7)}: the pull request moved to fffffff; the new head is decided anew`,
+  )
+
+  // turned off on GitHub under manual: recorded, so it stays off when the setting comes back
+  const human = await eligibleTask()
+  await human.factory.syncPrs()
+  human.deps.repos = manual()
+  human.pr.autoMerge = false
+  await human.factory.syncPrs()
+  expect(human.timeline().at(-1)).toMatch(
+    new RegExp(`^auto-merge turned off on GitHub on PR #7 at ${human.head.slice(0, 7)}`),
+  )
+  human.deps.repos = repoSettings({
+    'o/r': { security: { sources: ['dependabot'], merge: 'auto', merge_only: ['patch'] } },
+  })
+  await human.factory.syncPrs()
+  expect(human.calls).toEqual(['gate main', `enable #7 ${human.head}`])
+})
+
 it('auto-merge a human turned on is left alone', async () => {
   const { factory, calls, pr } = await eligibleTask()
   pr.autoMerge = true

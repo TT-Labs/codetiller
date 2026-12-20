@@ -3,8 +3,19 @@ import { type GitHubAuth, repoOfPath, tokenAuth } from './github-auth.js'
 const PAGE = 100
 const MAX_PAGES = 10
 
-/** GitHub answered a GraphQL call, with errors: an answer, not a failure to reach it */
-export class GraphQLError extends Error {}
+/**
+ * GitHub answered a GraphQL call with errors (HTTP 200). `types` = each error's `type`, in order
+ * (`FORBIDDEN`, `UNPROCESSABLE`, `RATE_LIMITED`, …); null = an error without one. Whether that is
+ * a refusal or GitHub not coping (rate limit, an internal error) is for the caller to say.
+ */
+export class GraphQLError extends Error {
+  constructor(
+    message: string,
+    readonly types: (string | null)[],
+  ) {
+    super(message)
+  }
+}
 
 /** Minimal GitHub REST client shared by the forge and tracker adapters; the token never leaves the host. */
 export class GitHubApi {
@@ -68,10 +79,16 @@ export class GitHubApi {
    */
   async graphql<T>(repo: string, query: string, variables: Record<string, unknown>): Promise<T> {
     const res = await this.request('POST', '/graphql', { query, variables }, repo)
-    const out = (await res.json()) as { data?: T | null; errors?: { message?: string }[] }
+    const out = (await res.json()) as {
+      data?: T | null
+      errors?: { message?: string; type?: string }[]
+    }
     if (out.errors?.length || !out.data) {
       const why = out.errors?.map((e) => e.message ?? '?').join('; ') || 'no data'
-      throw new GraphQLError(`GitHub GraphQL: ${why.slice(0, 300)}`)
+      throw new GraphQLError(
+        `GitHub GraphQL: ${why.slice(0, 300)}`,
+        (out.errors ?? []).map((e) => e.type ?? null),
+      )
     }
     return out.data
   }

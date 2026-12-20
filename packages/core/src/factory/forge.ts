@@ -119,9 +119,21 @@ export class AutoMergeRefused extends Error {
  */
 export class AutoMergeUnreached extends Error {}
 
-/** an error that is GitHub's answer (a GraphQL error, a 4xx other than a timeout or rate limit) */
+/**
+ * GraphQL error types that are GitHub refusing what was asked. Anything else (`RATE_LIMITED`, an
+ * internal error such as "Something went wrong", an error without a type) is GitHub not coping:
+ * not reached.
+ */
+const REFUSALS = new Set(['FORBIDDEN', 'NOT_FOUND', 'UNPROCESSABLE', 'INSUFFICIENT_SCOPES'])
+
+/**
+ * an error that is GitHub's answer: GraphQL errors all of a refusal type, or an HTTP 4xx other
+ * than a timeout or rate limit
+ */
 const answered = (e: unknown) => {
-  if (e instanceof GraphQLError || e instanceof AutoMergeRefused) return true
+  if (e instanceof AutoMergeRefused) return true
+  if (e instanceof GraphQLError)
+    return e.types.length > 0 && e.types.every((t) => t !== null && REFUSALS.has(t))
   const code = /^GitHub \w+ \S+: (\d{3}) /.exec((e as Error).message)?.[1]
   return code?.startsWith('4') === true && code !== '408' && code !== '429'
 }
