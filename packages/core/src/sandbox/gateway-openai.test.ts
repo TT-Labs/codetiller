@@ -306,7 +306,10 @@ it('refuses what OpenAI would fetch or look up: URLs, files, stored state', asyn
     [{ previous_response_id: 'resp_1' }, 'previous_response_id (state stored at OpenAI)'],
     [{ conversation: 'conv_1' }, 'conversation (state stored at OpenAI)'],
     [{ prompt: { id: 'pmpt_1' } }, 'prompt (state stored at OpenAI)'],
-    [{ tool_choice: { type: 'web_search_preview' } }, 'tool_choice other than a function tool'],
+    [
+      { tool_choice: { type: 'web_search_preview' } },
+      'tool_choice other than a function or custom tool',
+    ],
     [{ tool_choice: { type: 'mcp', server_label: 'x' } }, 'tool_choice'],
     [
       {
@@ -320,6 +323,15 @@ it('refuses what OpenAI would fetch or look up: URLs, files, stored state', asyn
     ],
     [{ tool_choice: 'web_search' }, 'tool_choice'],
     [{ tool_choice: null }, 'tool_choice'],
+    // input items where the walk of `input` does not look: refused before it
+    [{ instructions: [{ type: 'item_reference', id: 'msg_1' }] }, 'instructions is not a string'],
+    [
+      {
+        instructions: { role: 'user', content: 'x' },
+        input: [{ type: 'item_reference', id: 'msg_1' }],
+      },
+      'instructions is not a string',
+    ],
   ] as const) {
     const res = await respond(token, extra)
     expect([why, res.status]).toEqual([why, 403])
@@ -339,6 +351,9 @@ it('refuses what OpenAI would fetch or look up: URLs, files, stored state', asyn
     },
     { tool_choice: 'required' },
     { tool_choice: { type: 'function', name: 'bash' } },
+    { tools: [{ type: 'custom', name: 'patch' }], tool_choice: { type: 'custom', name: 'patch' } },
+    { instructions: 'be brief' },
+    { instructions: null },
     {
       tool_choice: {
         type: 'allowed_tools',
@@ -537,6 +552,43 @@ it('charges a stream cut off before its usage its reservation; an error costs no
   replies.push({ status: 500, json: { error: { message: 'server error' } } })
   expect((await respond(token)).status).toBe(500)
   expect(await usageOf(token)).toMatchObject({ requests: 1, spent_usd: usage.spent_usd })
+})
+
+it('reserves a fixed allowance of input tokens for each input_image', async () => {
+  const token = await openaiRun({ budget_usd: 100 })
+  const img = { type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgo=' }
+  const cutOff = async (input: unknown) => {
+    const before = (await usageOf(token)).spent_usd
+    replies.push({ open: true, sse: [{ type: 'response.created', response: { usage: null } }] })
+    const abort = new AbortController()
+    const res = await respond(token, { input, max_output_tokens: 10 }, base, abort.signal)
+    await res.body?.getReader().read()
+    const sent = { ...JSON.parse(seen.at(-1)?.body ?? '{}') }
+    delete sent.store
+    abort.abort()
+    await new Promise((r) => setTimeout(r, 30))
+    return {
+      charged: (await usageOf(token)).spent_usd - before,
+      bytes: JSON.stringify(sent).length,
+    }
+  }
+  // two images, one of them in a tool's output: each is 3,000 input tokens on top of the bytes
+  const two = await cutOff([
+    { role: 'user', content: [{ type: 'input_text', text: 'look' }, img] },
+    { type: 'function_call_output', call_id: 'c', output: [img] },
+  ])
+  expect(two.charged).toBeCloseTo(((two.bytes + 2 * 3000) * 2 + 10 * 10) / 1e6, 6)
+  // a computer_call_output's screenshot is an image too
+  const shot = await cutOff([
+    {
+      type: 'computer_call_output',
+      call_id: 'c',
+      output: { type: 'computer_screenshot', image_url: 'data:image/png;base64,iVBORw0KGgo=' },
+    },
+  ])
+  expect(shot.charged).toBeCloseTo(((shot.bytes + 3000) * 2 + 10 * 10) / 1e6, 6)
+  const none = await cutOff('look')
+  expect(none.charged).toBeCloseTo((none.bytes * 2 + 10 * 10) / 1e6, 6)
 })
 
 it('stops an OpenAI run at its budget', async () => {

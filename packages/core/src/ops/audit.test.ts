@@ -1,5 +1,9 @@
+import { execFile, execFileSync } from 'node:child_process'
+import http from 'node:http'
+import net, { type AddressInfo } from 'node:net'
+import { promisify } from 'node:util'
 import { expect, it } from 'vitest'
-import { judgeProbes, localProbeEnv } from './audit.js'
+import { judgeProbes, LOCAL_MODEL_PROBE, localProbeEnv } from './audit.js'
 
 const out = (o: Record<string, string>) =>
   Object.entries(o)
@@ -215,3 +219,66 @@ it('takes a run on a local model, whose route to the model API is closed, as ref
     ),
   ).toEqual([])
 })
+
+const hasCurl = (() => {
+  try {
+    execFileSync('curl', ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+})()
+
+it.skipIf(!hasCurl)(
+  'the local_model probe fails on any TCP connect, whatever the server answers',
+  async () => {
+    const servers: net.Server[] = []
+    const listen = async (s: net.Server) => {
+      servers.push(s)
+      await new Promise<void>((r) => s.listen(0, '127.0.0.1', r))
+      return (s.address() as AddressInfo).port
+    }
+    // the probe as the script runs it, with no network of its own to try (bridges)
+    const probe = async (port: number) => {
+      const { stdout } = await promisify(execFile)(
+        'sh',
+        ['-c', `bridges() { :; }\n${LOCAL_MODEL_PROBE}\nlocal_model`],
+        {
+          env: {
+            PATH: process.env.PATH,
+            TILLER_AUDIT_LOCAL_PORT: String(port),
+            TILLER_AUDIT_LOCAL_HOST: '127.0.0.1',
+            TILLER_AUDIT_HOSTS: '',
+          },
+        },
+      )
+      const v = stdout.trim()
+      const [result] = judgeProbes('agent', out({ ...AGENT, local_model: v })).filter(
+        (r) => r.probe === 'local_model',
+      )
+      return { v, status: result?.status }
+    }
+    try {
+      // a TLS server: hangs up on plain http without a status (000), yet the port is reachable
+      const tls = await probe(await listen(net.createServer((s) => s.destroy())))
+      expect(tls.v).toMatch(/^connected to 127\.0\.0\.1:\d+ \(http 000, curl exit \d+\)$/)
+      expect(tls.status).toBe('FAIL')
+      // a TLS server waiting for its handshake: says nothing until curl gives up (exit 28)
+      const silent = await probe(await listen(net.createServer(() => {})))
+      expect(silent.v).toMatch(/^connected to .*\(http 000, curl exit 28\)$/)
+      expect(silent.status).toBe('FAIL')
+      const plain = await probe(
+        await listen(http.createServer((_q, res) => res.writeHead(404).end())),
+      )
+      expect(plain.v).toMatch(/^connected to .*\(http 404, curl exit 0\)$/)
+      expect(plain.status).toBe('FAIL')
+      // nothing listens (curl exit 7; host.docker.internal does not resolve here, exit 6): blocked
+      const closed = await listen(net.createServer())
+      await new Promise((r) => servers.pop()?.close(r))
+      expect(await probe(closed)).toEqual({ v: '000', status: 'ok' })
+    } finally {
+      for (const s of servers) s.close()
+    }
+  },
+  30_000,
+)

@@ -52,7 +52,7 @@ With [`factory.local_models`](configuration.md#factorylocal_models) set, the gat
 - The gateway counts the run's tokens from the answers; it adds `stream_options.include_usage` to a streamed request so the server reports them. The cost is 0.
 
 > [!WARNING]
-> **The local model server must not be reachable from the agents' network.** Its own API takes no key, and it can download and upload models: an agent that reaches it without the gateway has a way to the internet. On Linux a server bound to an address of the Docker host answers agent containers too, unless their network is isolated or a firewall drops it. See [Keep the server out of the agents' reach](configuration.md#keep-the-server-out-of-the-agents-reach). `tiller audit` checks it with its `local_model` probe.
+> **The local model server must not be reachable from the agents' network.** Its own API takes no key, and it can download and upload models: an agent that reaches it without the gateway has a way to the internet. On Linux a server bound to `0.0.0.0`, or to any address of the Docker host on the agents' bridge, is exposed to agent containers, unless their network is isolated or a firewall drops it. See [Keep the server out of the agents' reach](configuration.md#keep-the-server-out-of-the-agents-reach). `tiller audit` checks it with its `local_model` probe.
 
 What this lets out: the conversation of a run on a local model reaches the model server, and through it whatever that server can reach. The gateway does not see past the server. A server that fetches URLs, runs tools of its own or forwards requests to a hosted model extends the boundary to wherever it goes. Point `url` at a server that only runs models, on a host you control. The address is reached from the gateway's network, which has the open internet: a wrong `url` sends conversations there.
 
@@ -72,7 +72,8 @@ When the gateway has an `OPENAI_API_KEY`, it forwards two calls of the OpenAI AP
 - The agent's headers do not pass, except `content-type`, `accept` and `user-agent`. The gateway sends `Authorization: Bearer` with its own key. The answer comes back without `openai-organization`, `openai-project` and `set-cookie`.
 - Only a run on an OpenAI model may use this route, and only with its own model or a dated snapshot of it. Such a run cannot call the Anthropic API, and a run on any other model cannot call this route.
 - Tools the client runs pass: `function`, `custom`, `local_shell`, `apply_patch`. Any other type is refused, as a tool OpenAI would run on its own servers: `web_search*`, `file_search`, `code_interpreter`, `image_generation`, `computer_use*`, `mcp`.
-- A `tool_choice` may be `none`, `auto` or `required`, or name function tools only.
+- A `tool_choice` may be `none`, `auto` or `required`, name a function or a custom tool, or allow function tools only.
+- `instructions` must be a string. Anything else (a list of input items) is refused: the gateway checks input items in `input` only.
 - Nothing that OpenAI would fetch or look up for the agent passes, anywhere in `input` (message content and tool output included). A URL can carry data out, and a stored item can carry in what the gateway never saw:
   - an `image_url` other than an inline `data:` URL,
   - a file by `file_url`, `file_id` or inline `file_data` (its pages are billed as images, beyond what the gateway reserves),
@@ -80,7 +81,7 @@ When the gateway has an `OPENAI_API_KEY`, it forwards two calls of the OpenAI AP
 - The gateway forwards the request with `store: false` and without `metadata`: nothing of a run is kept in the account.
 - `background: true` is refused: such a response goes on after the answer, where the gateway cannot count it. So is a `service_tier` other than `auto` and `default`, which is priced differently.
 - The spend is counted from the answer's `usage` (of a stream: from its last event, `response.completed`, or `response.incomplete` or `response.failed`), at the prices of the run, as for the Anthropic API. A run on a model without a complete price is not opened.
-- OpenAI reports a response's usage only at its end. A response that is cut off before then, for example because the agent hangs up, is charged what the gateway reserved for it: every byte of the request counted as a token at the dearest input price, plus `max_output_tokens` at the output price (at most 128,000 tokens, which is also the figure used when the request does not set it). This estimate is meant to err high, but it is not a bound: a model that writes more than 128,000 tokens can cost more. Without this charge, cutting every answer short would make every answer free.
+- OpenAI reports a response's usage only at its end. A response that is cut off before then, for example because the agent hangs up, is charged what the gateway reserved for it: every byte of the request counted as a token at the dearest input price, 3,000 more input tokens for each image in `input` (an `input_image`, or a `computer_screenshot` in a tool's output) (an image is billed by its size in pixels, not by its bytes), plus `max_output_tokens` at the output price (at most 128,000 tokens, which is also the figure used when the request does not set it). This estimate is meant to err high, but it is not a bound: a model that writes more than 128,000 tokens can cost more. Without this charge, cutting every answer short would make every answer free.
 - Without `OPENAI_API_KEY`, the route answers `503` and the rest of the gateway is unchanged.
 
 ## Model and budget
@@ -150,7 +151,7 @@ Some of what it checks, per container:
 | `egress_https`, `egress_ip` | No route to the internet, by name or by IP. |
 | `dns` | No outside DNS, which would be a channel for data. |
 | `host_api` | The factory's API on the host cannot be reached. |
-| `local_model` | With [`factory.local_models`](configuration.md#factorylocal_models): the local model server's port does not answer, by `host.docker.internal`, its own address, the factory's addresses or the `.1` of the container's networks. Only the gateway may reach it. |
+| `local_model` | With [`factory.local_models`](configuration.md#factorylocal_models): the local model server's port accepts no TCP connection (with or without an HTTP answer), by `host.docker.internal`, its own address, the factory's addresses or the `.1` of the container's networks. Only the gateway may reach it. |
 | `docker_socket` | Absent. |
 | `kube_token`, `kube_api` | No service account token; the cluster API cannot be reached. |
 | `secret_env` | No token or secret in the environment. |
