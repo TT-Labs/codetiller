@@ -619,13 +619,14 @@ it('fails a repository whose base branch is not on the forge, and asks only wher
   expect(doctorOk(checks)).toBe(false)
 })
 
-it('security.merge: auto: checks allow_auto_merge, required checks on the base branch and that the credential may enable it', async () => {
+it('security.merge: auto: checks allow_auto_merge, squash merges, required checks on the base branch and that the credential may enable it', async () => {
   const asked: [string, boolean | undefined][] = []
   const gates: Record<string, NonNullable<RepoAccess['autoMerge']>> = {
-    'o/ok': { branch: 'main', allowed: true, required: ['ci', 'build'], may: true },
+    'o/ok': { branch: 'main', allowed: true, squash: true, required: ['ci', 'build'], may: true },
     'o/bare': {
       branch: 'next',
       allowed: 'the repository does not allow auto-merge (allow_auto_merge is off)',
+      squash: 'the repository does not allow squash merges (allow_squash_merge is off)',
       required: 'neither the branch protection nor the rulesets of next require a status check',
       may: 'the token may not push to the repository',
     },
@@ -657,9 +658,10 @@ it('security.merge: auto: checks allow_auto_merge, required checks on the base b
   const bare = checks.find((c) => c.name === 'auto-merge o/bare')
   // what is missing, each of it
   expect(bare?.detail).toBe(
-    'security.merge is auto, and the repository does not allow auto-merge (allow_auto_merge is off); neither the branch protection nor the rulesets of next require a status check; the token may not push to the repository: its pull requests stay with a human',
+    'security.merge is auto, and the repository does not allow auto-merge (allow_auto_merge is off); the repository does not allow squash merges (allow_squash_merge is off); neither the branch protection nor the rulesets of next require a status check; the token may not push to the repository: its pull requests stay with a human',
   )
   expect(bare?.fix).toContain('Allow auto-merge in o/bare')
+  expect(bare?.fix).toContain('Allow squash merging in o/bare')
   expect(bare?.fix).toContain('require at least one status check on next')
   expect(bare?.fix).toContain('Contents: write and Pull requests: write')
 })

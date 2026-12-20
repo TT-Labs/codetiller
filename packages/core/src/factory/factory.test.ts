@@ -31,7 +31,13 @@ import {
 } from './dependabot.js'
 import { type FactoryDeps, MAX_CONCURRENT, maxConcurrentSetting } from './deps.js'
 import { Factory } from './factory.js'
-import type { CiStatus, Forge, PrComment, PrStatus } from './forge.js'
+import {
+  AutoMergeRefused,
+  type CiStatus,
+  type Forge,
+  type PrComment,
+  type PrStatus,
+} from './forge.js'
 import { WorkItems } from './items.js'
 import { readManifest } from './manifest.js'
 import { attemptNote, issueRef } from './messages.js'
@@ -2975,7 +2981,8 @@ const lodashBump = () => {
 /**
  * A Dependabot task whose pull request may merge without a human: `merge: auto` for patch steps,
  * a passing verdict and a reading of the head, a lodash patch bump, CI passed with `ci` and
- * `cla`. `forge` records what the factory asked of GitHub; `gate` is what GitHub's settings say.
+ * `cla`. `forge` records what the factory asked of GitHub; `gate` is what GitHub's settings say;
+ * `pr` is the pull request as GitHub has it (`state`: its merge state once it is ready).
  */
 async function eligibleTask() {
   const fx = await taskWithPr()
@@ -3019,17 +3026,20 @@ async function eligibleTask() {
   const live = withCi(factory, head)
   live.ci = { state: 'passed', failing: [], total: 2, passed: ['ci', 'cla'] }
   const forge = internals.deps.forge
-  const pr: Pick<PrStatus, 'head' | 'draft' | 'autoMerge'> = { head, draft: true, autoMerge: false }
+  const pr = { head, draft: true, autoMerge: false, state: 'BLOCKED' }
   forge.status = async () => ({
     state: 'open',
     merged: false,
     conflict: false,
     base: 'main',
-    ...pr,
+    head: pr.head,
+    draft: pr.draft,
+    autoMerge: pr.autoMerge,
   })
   const gate: Awaited<ReturnType<NonNullable<Forge['autoMergeGate']>>> = {
     branch: 'main',
     allowed: true,
+    squash: true,
     required: ['ci'],
   }
   const calls: string[] = []
@@ -3039,10 +3049,11 @@ async function eligibleTask() {
   }
   forge.enableAutoMerge = async (_repo, number, at) => {
     calls.push(`enable #${number} ${at}`)
-    const readied = pr.draft === true
+    const readied = pr.draft
     pr.draft = false
+    if (pr.state === 'CLEAN') return { readied, enabled: false, state: 'CLEAN' }
     pr.autoMerge = true
-    return { readied }
+    return { readied, enabled: true, state: pr.state }
   }
   forge.disableAutoMerge = async (_repo, number) => {
     calls.push(`disable #${number}`)
@@ -3051,7 +3062,11 @@ async function eligibleTask() {
   const timeline = () =>
     items
       .events(item.id)
-      .filter((e) => e.actor === 'factory' && e.text?.startsWith('auto-merge'))
+      .filter(
+        (e) =>
+          e.actor === 'factory' &&
+          /^(auto-merge|enabling auto-merge|merge decision: merge;)/.test(e.text ?? ''),
+      )
       .map((e) => e.text)
   return { ...fx, head, live, pr, gate, calls, timeline, deps: internals.deps }
 }
@@ -3061,21 +3076,43 @@ it('security.merge: auto: an eligible pull request is marked ready and gets auto
   await factory.syncPrs()
   expect(calls).toEqual(['gate main', `enable #7 ${head}`])
   expect(pr).toMatchObject({ draft: false, autoMerge: true })
-  const [text] = timeline()
-  // the timeline names the setting that allowed it
-  expect(text?.split('\n')).toEqual([
-    `auto-merge enabled on PR #7 at ${head.slice(0, 7)} (squash): tiller.yaml factory.repos.o/r.security.merge is auto, merge_only allows patch`,
-    '- merge decision: may merge without a human (lodash 4.17.20 → 4.17.21 (patch))',
-    '- marked ready for review',
-    '- GitHub merges it once the branch protection of main is satisfied; required checks: ci',
+  const at = head.slice(0, 7)
+  // first that it asks (a crash after it leaves the auto-merge known as the factory's), then
+  // the setting that allowed it
+  expect(timeline().map((t) => t?.split('\n'))).toEqual([
+    [`enabling auto-merge on PR #7 at ${at}: asking GitHub`],
+    [
+      `auto-merge enabled on PR #7 at ${at} (squash): tiller.yaml factory.repos.o/r.security.merge is auto, merge_only allows patch`,
+      '- merge decision: may merge without a human (lodash 4.17.20 → 4.17.21 (patch))',
+      '- marked ready for review',
+      '- GitHub merges it once the branch protection of main is satisfied; required checks: ci',
+    ],
   ])
   // on: not asked again
   await factory.syncPrs()
   expect(calls).toHaveLength(2)
-  expect(timeline()).toHaveLength(1)
+  expect(timeline()).toHaveLength(2)
 })
 
-it('security.merge: auto: without allow_auto_merge or required checks auto-merge is refused, with the reason', async () => {
+it('security.merge: auto: a pull request GitHub could merge at once is marked ready and left to a human, with one comment', async () => {
+  const { factory, head, calls, timeline, pr, comments } = await eligibleTask()
+  pr.state = 'CLEAN'
+  await factory.syncPrs()
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${head}`])
+  expect(pr).toMatchObject({ draft: false, autoMerge: false })
+  expect(timeline().at(-1)).toBe(
+    `merge decision: merge; GitHub has nothing to wait for, left to a human (PR #7 at ${head.slice(0, 7)}, merge state CLEAN)`,
+  )
+  // once for the head, and it says every rule passed and that a human may merge
+  expect(comments).toHaveLength(1)
+  expect(comments[0]).toContain(
+    `Every rule of the factory's merge decision passed for ${head.slice(0, 8)} (tiller.yaml factory.repos.o/r.security.merge is auto, merge_only allows patch): lodash 4.17.20 → 4.17.21 (patch).`,
+  )
+  expect(comments[0]).toContain('the factory never merges. A human may merge it.')
+})
+
+it('security.merge: auto: without allow_auto_merge, squash merges or required checks auto-merge is refused, with the reason', async () => {
   const { factory, head, calls, timeline, gate, pr } = await eligibleTask()
   gate.allowed = 'the repository does not allow auto-merge (allow_auto_merge is off)'
   await factory.syncPrs()
@@ -3088,10 +3125,18 @@ it('security.merge: auto: without allow_auto_merge or required checks auto-merge
     `auto-merge refused on PR #7 at ${at}: the repository does not allow auto-merge (allow_auto_merge is off); the pull request stays a draft, a human merges`,
   ])
   gate.allowed = true
-  gate.required = 'neither the branch protection nor the rulesets of main require a status check'
+  gate.squash = 'the repository does not allow squash merges (allow_squash_merge is off)'
   await factory.syncPrs()
   expect(timeline().at(-1)).toBe(
-    `auto-merge refused on PR #7 at ${at}: neither the branch protection nor the rulesets of main require a status check; the pull request stays a draft, a human merges`,
+    `auto-merge refused on PR #7 at ${at}: the repository does not allow squash merges (allow_squash_merge is off); the pull request stays a draft, a human merges`,
+  )
+  gate.squash = true
+  gate.required = 'neither the branch protection nor the rulesets of main require a status check'
+  // a human marked it ready meanwhile: no word of a draft
+  pr.draft = false
+  await factory.syncPrs()
+  expect(timeline().at(-1)).toBe(
+    `auto-merge refused on PR #7 at ${at}: neither the branch protection nor the rulesets of main require a status check; a human merges`,
   )
   expect(calls.some((c) => c.startsWith('enable'))).toBe(false)
   // the settings fixed: the next pass enables it
@@ -3133,25 +3178,44 @@ it('security.merge: auto: nothing is enabled unless the decision, computed again
   expect(timeline()).toEqual([])
 })
 
+it('security.merge: auto decides with ci.fix: off too: CI is read for it, and no failure goes to the agent', async () => {
+  const { factory, head, calls, deps, items, item, live } = await eligibleTask()
+  ;(deps as unknown as { ci: object }).ci = { fix: 'off', max_attempts: 2 }
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${head}`])
+  // a failure is followed (and turns the factory's auto-merge off), but not sent to the agent
+  live.ci = { state: 'failed', failing: [{ name: 'ci', url: null }], total: 2, passed: ['cla'] }
+  expect((await factory.syncPrs()).queued).toEqual([])
+  expect(calls.at(-1)).toBe('disable #7')
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(items.pulls.ci(item.id)).toMatchObject({ state: 'failed', attempts: 0 })
+})
+
 it('security.merge: auto: GitHub refusing auto-merge leaves the head to a human, asked once', async () => {
   const { factory, head, calls, timeline, deps } = await eligibleTask()
   deps.forge.enableAutoMerge = async () => {
     calls.push('enable')
-    throw new Error('GitHub GraphQL: Pull request is in clean status')
+    throw new AutoMergeRefused('GitHub GraphQL: Something went wrong', true)
   }
   await factory.syncPrs()
   await factory.syncPrs()
   expect(calls).toEqual(['gate main', 'enable'])
+  const at = head.slice(0, 7)
+  // it was marked ready before GitHub refused: no word of a draft
   expect(timeline()).toEqual([
-    `auto-merge not enabled on PR #7 at ${head.slice(0, 7)}: GitHub refused (GitHub GraphQL: Pull request is in clean status); a human merges`,
+    `enabling auto-merge on PR #7 at ${at}: asking GitHub`,
+    `auto-merge not enabled on PR #7 at ${at}: GitHub refused (GitHub GraphQL: Something went wrong); a human merges`,
   ])
 })
 
-it('auto-merge the factory enabled is turned off when the head moves, for that head', async () => {
-  const { factory, head, calls, timeline, pr } = await eligibleTask()
+it('auto-merge the factory enabled is turned off when the head moves, with or without a CI reading', async () => {
+  const { factory, head, calls, timeline, pr, deps } = await eligibleTask()
   await factory.syncPrs()
   expect(pr.autoMerge).toBe(true)
-  // someone pushed to the branch: the auto-merge was for the head it was enabled at
+  // someone pushed to the branch, and CI cannot be read for it: still turned off
+  ;(deps.forge as { ci?: unknown }).ci = async () => {
+    throw new Error('GitHub GET …/check-runs: 502 bad gateway')
+  }
   const other = 'f'.repeat(40)
   pr.head = other
   await factory.syncPrs()
@@ -3159,10 +3223,6 @@ it('auto-merge the factory enabled is turned off when the head moves, for that h
   expect(timeline().at(-1)).toBe(
     `auto-merge disabled on PR #7 at ${head.slice(0, 7)}: the pull request moved to fffffff; the new head is decided anew`,
   )
-  // back at that head (a force-push): auto-merge was turned off for it, a human merges it
-  pr.head = head
-  await factory.syncPrs()
-  expect(calls.at(-1)).toBe('disable #7')
 })
 
 it('auto-merge the factory enabled is turned off when the decision on the head no longer holds', async () => {
@@ -3191,20 +3251,86 @@ it('auto-merge the factory enabled is turned off when the decision on the head n
   expect(calls).toHaveLength(n)
 })
 
-it('auto-merge a human turned off on GitHub is not turned on again; one a human enabled is left alone', async () => {
-  const { factory, head, calls, timeline, pr } = await eligibleTask()
+it('auto-merge someone turned off on GitHub is never turned on again on that pull request, on any head', async () => {
+  const { factory, head, calls, timeline, pr, deps, items, item } = await eligibleTask()
   await factory.syncPrs()
+  // turned off on GitHub; CI cannot be read this pass: still seen and recorded
   pr.autoMerge = false
+  const read = deps.forge.ci
+  deps.forge.ci = async () => {
+    throw new Error('GitHub GET …/check-runs: 502 bad gateway')
+  }
   await factory.syncPrs()
+  deps.forge.ci = read
   await factory.syncPrs()
   expect(calls).toEqual(['gate main', `enable #7 ${head}`])
   expect(timeline().at(-1)).toBe(
-    `auto-merge disabled on PR #7 at ${head.slice(0, 7)}: it was turned off on GitHub; a human merges`,
+    `auto-merge turned off on GitHub on PR #7 at ${head.slice(0, 7)}: someone turned it off; the factory does not turn auto-merge on again for this pull request, a human merges`,
   )
-  const other = await eligibleTask()
-  other.pr.autoMerge = true
-  await other.factory.syncPrs()
-  expect(other.calls).toEqual([])
+  // a new head, verified and read again (as the factory's own push would bring): still not
+  const next = 'e'.repeat(40)
+  pr.head = next
+  items.verified(
+    item.id,
+    'verification passed',
+    VerdictSchema.parse({
+      status: 'pass',
+      proof: 'proven',
+      steps: [{ package: 'lodash', from: '4.17.20', to: '4.17.21', step: 'patch' }],
+      lockfiles: ['package-lock.json'],
+      head: next,
+    }),
+  )
+  items.pulls.addReview({
+    run_id: 'review-2',
+    item_id: item.id,
+    head: next,
+    verdict: 'ok',
+    report: null,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  await factory.syncPrs()
+  expect(calls).toHaveLength(2)
+})
+
+it('auto-merge a human turned on is left alone', async () => {
+  const { factory, calls, pr } = await eligibleTask()
+  pr.autoMerge = true
+  await factory.syncPrs()
+  expect(calls).toEqual([])
+})
+
+it('a crash while asking GitHub never leaves the factory auto-merge looking like a human one', async () => {
+  const asked = await eligibleTask()
+  const at = asked.head.slice(0, 7)
+  // the factory stopped after asking: GitHub turned it on, no answer was recorded
+  asked.items.event(
+    asked.item.id,
+    'factory',
+    'pr',
+    `enabling auto-merge on PR #7 at ${at}: asking GitHub`,
+  )
+  asked.pr.autoMerge = true
+  asked.pr.head = 'f'.repeat(40)
+  await asked.factory.syncPrs()
+  // still the factory's: turned off once the head moved
+  expect(asked.calls).toEqual(['disable #7'])
+  // GitHub never turned it on: asked again, not taken for a human's switch-off
+  const lost = await eligibleTask()
+  lost.items.event(
+    lost.item.id,
+    'factory',
+    'pr',
+    `enabling auto-merge on PR #7 at ${lost.head.slice(0, 7)}: asking GitHub`,
+  )
+  await lost.factory.syncPrs()
+  expect(lost.timeline().at(1)).toBe(
+    `auto-merge not confirmed on PR #7 at ${lost.head.slice(0, 7)}: the factory stopped before GitHub's answer was recorded, and auto-merge is off`,
+  )
+  await lost.factory.syncPrs()
+  expect(lost.calls).toEqual(['gate main', `enable #7 ${lost.head}`])
 })
 
 it('/tiller ci on the pull request sends the failing checks to the agent', async () => {
@@ -4659,7 +4785,7 @@ it("known-unstable tests: the run is told of them, and the repository's `verify.
 })
 
 it('before a new commit is pushed, auto-merge the factory enabled is turned off; if it cannot be, nothing is pushed', async () => {
-  const deliver = async (disable: () => Promise<void>) => {
+  const deliver = async (disable: () => Promise<void>, onGitHub = true) => {
     const calls: string[] = []
     const fx = await lockfileTask({
       files: { 'pnpm-lock.yaml': T22_LOCK },
@@ -4674,7 +4800,12 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
         items.event(item.id, 'factory', 'pr', 'auto-merge enabled on PR #1 at abc1234 (squash): …')
       },
       forge: {
-        status: async () => ({ state: 'open', merged: false, conflict: false, autoMerge: true }),
+        status: async () => ({
+          state: 'open',
+          merged: false,
+          conflict: false,
+          autoMerge: onGitHub,
+        }),
         disableAutoMerge: async () => {
           calls.push('disable')
           await disable()
@@ -4701,4 +4832,14 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   })
   expect(refused.texts.some((t) => t.startsWith('pushed run'))).toBe(false)
   expect(refused.texts.at(-1)).toContain('push / PR failed: GitHub GraphQL: Something went wrong')
+
+  // someone turned it off on GitHub already: recorded as theirs (never on again), then pushed
+  const human = await deliver(async () => {}, false)
+  expect(human.calls).toEqual([])
+  expect(
+    human.texts.some((t) =>
+      t.startsWith('auto-merge turned off on GitHub on PR #1 at abc1234: someone turned it off'),
+    ),
+  ).toBe(true)
+  expect(human.texts.some((t) => t.startsWith('pushed run 1'))).toBe(true)
 })

@@ -38,12 +38,14 @@ export interface RepoAccess {
    */
   base?: true | string
   /**
-   * with `security.merge: auto`: what auto-merge needs on GitHub (the repository allows it, the
-   * base branch requires status checks, the credential may enable it); absent = not asked
+   * with `security.merge: auto`: what auto-merge needs on GitHub (the repository allows it and
+   * squash merges, the base branch requires status checks, the credential may enable it: for an
+   * app its own Contents and Pull requests write); absent = not asked
    */
   autoMerge?: {
     branch: string
     allowed: true | string
+    squash: true | string
     required: string[] | string
     may: true | string
   }
@@ -948,6 +950,9 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
   return checks
 }
 
+/** what marking a pull request ready and enabling auto-merge on it needs of an app */
+const WRITES = ['Contents: write', 'Pull requests: write']
+
 /** `auto-merge <repo>`: what enabling auto-merge on an eligible pull request needs on GitHub */
 function autoMergeCheck(
   repo: string,
@@ -968,6 +973,10 @@ function autoMergeCheck(
     missing.push(am.allowed)
     fixes.push(`turn on Settings → General → Allow auto-merge in ${repo}`)
   }
+  if (am.squash !== true) {
+    missing.push(am.squash)
+    fixes.push(`turn on Settings → General → Allow squash merging in ${repo}`)
+  }
   if (typeof am.required === 'string') {
     missing.push(am.required)
     fixes.push(
@@ -978,7 +987,12 @@ function autoMergeCheck(
     missing.push(am.may)
     fixes.push(
       forge === 'app'
-        ? grantFix(['Contents: write', 'Pull requests: write'], about)
+        ? grantFix(
+            WRITES.filter((p) => String(am.may).includes(p)).length
+              ? WRITES.filter((p) => String(am.may).includes(p))
+              : WRITES,
+            about,
+          )
         : 'give the token Contents: write and Pull requests: write on this repository',
     )
   }

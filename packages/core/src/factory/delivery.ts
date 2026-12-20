@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { AgentResult } from '../agents/agent.js'
 import { configHash } from '../config/config.js'
 import { runIdFor } from '../util/ids.js'
-import { disabledText, enabledAt } from './auto-merge.js'
+import { disabledText, enabledAt, humanOffText, interruptedText } from './auto-merge.js'
 import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { AlertRow } from './dependabot.js'
 import { withRegistryFacts } from './dependabot.js'
@@ -255,15 +255,24 @@ export class Delivery {
   private async autoMergeOff(item: WorkItem, runId: string | undefined) {
     const { forge } = this.deps
     const pr = this.items.pulls.pr(item.id)
-    const head = pr && enabledAt(this.items.events(item.id), pr.number)
-    if (!pr || !head || !forge?.disableAutoMerge) return
+    const mine = pr && enabledAt(this.items.events(item.id), pr.number)
+    if (!pr || !mine || !forge?.disableAutoMerge) return
     const status = await forge.status(item.repo, pr.number)
-    if (status.autoMerge !== false) await forge.disableAutoMerge(item.repo, pr.number)
+    // already off on GitHub: someone turned it off (recorded, never on again for this PR), or the
+    // factory stopped while asking and GitHub never turned it on
+    if (status.autoMerge === false) {
+      const text = mine.confirmed
+        ? humanOffText(pr.number, mine.head)
+        : interruptedText(pr.number, mine.head)
+      this.items.event(item.id, 'factory', 'pr', text, runId)
+      return
+    }
+    await forge.disableAutoMerge(item.repo, pr.number)
     this.items.event(
       item.id,
       'factory',
       'pr',
-      disabledText(pr.number, head, 'a new commit is pushed; the new head is decided anew'),
+      disabledText(pr.number, mine.head, 'a new commit is pushed; the new head is decided anew'),
       runId,
     )
   }

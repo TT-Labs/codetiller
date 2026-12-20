@@ -5,13 +5,17 @@ import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
 import {
   autoMergeStep,
-  disabledPrefix,
   disabledText,
   enabledAt,
   enabledText,
-  notEnabledPrefix,
+  enablingText,
+  humanOffText,
+  interruptedText,
+  leftComment,
+  leftText,
   notEnabledText,
   refusedText,
+  settled,
   waitText,
 } from './auto-merge.js'
 import {
@@ -35,7 +39,13 @@ import {
   type PrSync,
 } from './deps.js'
 import { feedbackMessage } from './feedback.js'
-import type { CiStatus, PrComment, PrStatus } from './forge.js'
+import {
+  AutoMergeRefused,
+  type AutoMergeResult,
+  type CiStatus,
+  type PrComment,
+  type PrStatus,
+} from './forge.js'
 import type { WorkItems } from './items.js'
 import {
   ciForDecision,
@@ -490,8 +500,9 @@ export class Sync {
         // what the repository's own CI says about the commit on the PR; a failure can go back
         // to the agent (on its own with `ci.fix: auto`, else when a human asks)
         const { failed, ci } = await this.syncCi(item, pr.number, status.head)
-        // security.merge: auto: a decision to merge becomes GitHub's auto-merge, never a merge
-        if (ci) await this.autoMerge(item, pr.number, status, ci)
+        // security.merge: auto: a decision to merge becomes GitHub's auto-merge, never a merge;
+        // without a reading only what needs none (a moved head, a switch-off on GitHub)
+        await this.autoMerge(item, pr.number, status, ci)
         if (failed && (this.deps.ci?.fix ?? 'ask') === 'auto') {
           const sent = await this.fixCi(item.id, 'factory').catch((e: Error) => {
             this.base.log(`${item.id}: CI failure not sent to the agent: ${e.message}`)
@@ -546,7 +557,8 @@ export class Sync {
   /**
    * Read the repository's CI for the commit on the PR and remember it; a change goes on the
    * timeline. `failed` when CI failed on a commit whose failure has not been handed to the
-   * agent; `ci` = the reading, when there is one.
+   * agent (never with `ci.fix: off`); `ci` = the reading, when there is one. With `ci.fix: off`
+   * CI is read only for a task whose merge `security.merge: auto` decides.
    */
   private async syncCi(
     item: WorkItem,
@@ -554,7 +566,9 @@ export class Sync {
     head: string | undefined,
   ): Promise<{ failed: boolean; ci?: CiStatus }> {
     const { forge } = this.deps
-    if (!forge?.ci || !head || this.deps.ci?.fix === 'off' || this.ciUnreadable)
+    // `ci.fix: off` sends nothing to the agent; CI is still read where it decides a merge
+    const off = this.deps.ci?.fix === 'off'
+    if (!forge?.ci || !head || this.ciUnreadable || (off && !this.decidesMerge(item)))
       return { failed: false }
     let ci: CiStatus
     try {
@@ -585,7 +599,18 @@ export class Sync {
         this.items.event(item.id, 'factory', 'pr', `CI passed on PR #${number} at ${at}`)
       if (ci.state === 'failed' || ci.state === 'passed') await this.decideMerge(item, head, ci)
     }
-    return { failed: ci.state === 'failed' && this.items.pulls.ci(item.id)?.sent_head !== head, ci }
+    return {
+      failed: !off && ci.state === 'failed' && this.items.pulls.ci(item.id)?.sent_head !== head,
+      ci,
+    }
+  }
+
+  /** `security.merge: auto` decides on this task's pull request */
+  private decidesMerge(item: WorkItem): boolean {
+    return (
+      this.base.security(item.repo).merge === 'auto' &&
+      (item.source === 'dependabot' || item.source === 'code-scanning')
+    )
   }
 
   /**
@@ -610,9 +635,8 @@ export class Sync {
     head: string,
     live: CiStatus,
   ): Promise<MergeDecision | undefined> {
+    if (!this.decidesMerge(item)) return undefined
     const settings = this.base.security(item.repo)
-    if (settings.merge !== 'auto') return undefined
-    if (item.source !== 'dependabot' && item.source !== 'code-scanning') return undefined
     const verdict =
       this.items.events(item.id).findLast((e) => e.kind === 'verification' && e.actor === 'factory')
         ?.verdict ?? null
@@ -631,15 +655,24 @@ export class Sync {
   }
 
   /**
-   * Act on the merge decision (`auto-merge.ts`), each pass, computed again from this pass's CI
-   * reading. `merge` on a PR_OPEN task: once the repository allows auto-merge and the PR's base
-   * branch requires status checks that all passed on the head, mark the draft ready and enable
-   * GitHub's auto-merge for that head; else say on the timeline why not (each text once). The
-   * factory never merges. Auto-merge the factory enabled is turned off again when the head moved
-   * or the decision on it no longer says `merge`; one a human enabled is left alone. Errors are
-   * log lines, never a stop of the sync.
+   * Act on the merge decision (`auto-merge.ts`) with `security.merge: auto`. Every pass, with or
+   * without a CI reading: auto-merge the factory turned on is turned off once the head moved (a
+   * push by someone else), and auto-merge someone turned off on GitHub is recorded, after which
+   * the factory never turns it on again on that pull request. With this pass's CI reading
+   * (`live`), the decision is computed again: auto-merge the factory turned on is turned off when
+   * it no longer says `merge`; on a PR_OPEN task where it says `merge`, once the repository allows
+   * auto-merge and squash merges and the PR's base branch requires status checks that all passed
+   * on the head, the draft is marked ready and GitHub's auto-merge is turned on for that head, or,
+   * when GitHub could merge it at once, left to a human with one comment. The factory never
+   * merges. Auto-merge a human turned on is left alone. Errors are log lines, never a stop of
+   * the sync.
    */
-  private async autoMerge(item: WorkItem, number: number, status: PrStatus, live: CiStatus) {
+  private async autoMerge(
+    item: WorkItem,
+    number: number,
+    status: PrStatus,
+    live: CiStatus | undefined,
+  ) {
     const { forge } = this.deps
     const head = status.head
     if (!forge?.autoMergeGate || !forge.enableAutoMerge || !forge.disableAutoMerge || !head) return
@@ -647,49 +680,76 @@ export class Sync {
     try {
       const mine = enabledAt(this.items.events(item.id), number)
       if (mine) {
+        if (status.autoMerge === false) {
+          // never confirmed: the factory stopped while asking, and GitHub did not turn it on
+          const text = mine.confirmed
+            ? humanOffText(number, mine.head)
+            : interruptedText(number, mine.head)
+          this.items.event(item.id, 'factory', 'pr', text)
+          this.base.log(`${item.id}: ${text}`)
+          return
+        }
         let why: string | undefined
-        // a human (or GitHub, on a push) turned it off: not the factory's to turn on again
-        if (status.autoMerge === false) why = 'it was turned off on GitHub; a human merges'
-        else if (!head.startsWith(mine))
+        if (!head.startsWith(mine.head))
           why = `the pull request moved to ${head.slice(0, 7)}; the new head is decided anew`
-        else {
+        else if (live) {
           const d = await this.decisionFor(item, head, live)
           if (d?.decision === 'human')
             why = `the merge decision no longer holds; a human merges\n${d.failed.map((f) => `- ${f.rule}: ${f.why}`).join('\n')}`
         }
         if (!why) return
-        if (status.autoMerge !== false) await forge.disableAutoMerge(item.repo, number)
-        this.items.event(item.id, 'factory', 'pr', disabledText(number, mine, why))
+        await forge.disableAutoMerge(item.repo, number)
+        this.items.event(item.id, 'factory', 'pr', disabledText(number, mine.head, why))
         this.base.log(`${item.id}: auto-merge disabled on PR #${number}`)
         return
       }
-      if (status.autoMerge) return
+      if (!live || status.autoMerge) return
       if (this.items.get(item.id)?.state !== 'PR_OPEN') return
-      // GitHub refused enabling at this head, or it was enabled and turned off again: a human
-      // merges this commit, the factory does not ask again
-      const done = [notEnabledPrefix(number, head), disabledPrefix(number, head)]
-      if (
-        this.items
-          .events(item.id)
-          .some((e) => e.actor === 'factory' && done.some((p) => e.text?.startsWith(p)))
-      )
-        return
+      // turned off on GitHub once (never again on this PR), or this head already left to a human
+      if (settled(this.items.events(item.id), number, head)) return
       const d = await this.decisionFor(item, head, live)
       if (d?.decision !== 'merge') return
       const gate = await forge.autoMergeGate(item.repo, status.base ?? this.base.branchOf(item))
       const step = autoMergeStep(gate, live)
+      const draft = status.draft !== false
       if (step.action === 'refuse')
-        return this.sayOnce(item.id, refusedText(number, head, step.why))
+        return this.sayOnce(item.id, refusedText(number, head, step.why, draft))
       if (step.action === 'wait') return this.sayOnce(item.id, waitText(number, head, step.why))
       const settings = this.base.security(item.repo)
-      const enabled = await forge.enableAutoMerge(item.repo, number, head).then(
-        (r) => r,
-        (e: Error) => {
-          this.sayOnce(item.id, notEnabledText(number, head, e.message.slice(0, 300)))
-          return undefined
-        },
-      )
-      if (!enabled) return
+      // before GitHub is asked: a crash after it must not leave the factory's auto-merge looking
+      // like a human's
+      this.items.event(item.id, 'factory', 'pr', enablingText(number, head))
+      let result: AutoMergeResult
+      try {
+        result = await forge.enableAutoMerge(item.repo, number, head)
+      } catch (e) {
+        const readied = e instanceof AutoMergeRefused && e.readied
+        const message = (e as Error).message.slice(0, 300)
+        this.items.event(
+          item.id,
+          'factory',
+          'pr',
+          notEnabledText(number, head, message, draft && !readied),
+        )
+        this.base.log(`${item.id}: auto-merge not enabled on PR #${number}: ${message}`)
+        return
+      }
+      if (!result.enabled) {
+        // GitHub could merge it at once: no auto-merge; the timeline first, so never two comments
+        this.items.event(item.id, 'factory', 'pr', leftText(number, head, result.state))
+        const body = leftComment({
+          repo: item.repo,
+          head,
+          settings,
+          decision: d,
+          state: result.state,
+        })
+        await forge
+          .comment(item.repo, number, body)
+          .catch((e: Error) => this.base.log(`${item.id}: comment not posted: ${e.message}`))
+        this.base.log(`${item.id}: PR #${number} may merge, left to a human (${result.state})`)
+        return
+      }
       this.items.event(
         item.id,
         'factory',
@@ -702,7 +762,7 @@ export class Sync {
           decision: d,
           branch: gate.branch,
           required: step.required,
-          readied: enabled.readied,
+          readied: result.readied,
         }),
       )
       this.base.log(`${item.id}: auto-merge enabled on PR #${number}`)
