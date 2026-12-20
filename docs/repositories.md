@@ -64,9 +64,9 @@ acme/shop                        onboarding profile         label tiller  ok at 
 ```
 
 > [!NOTE]
-> Two runs find a test only when it happens to differ between them: a test that fails one run in twenty is likely missed. Onboarding again (`tiller repo add`) runs the suites twice more; a test found then is added, and one found before stays recorded as long as a run still reports it. One that neither run reports any more (renamed or deleted) is forgotten, unless its file or package did not get through in one of the runs (a file that does not load, a package that does not compile or panicked): its tests are then missing without being gone, and their records stay. A suite whose runs did not complete keeps its records. `tiller repo remove` forgets them with the repository.
+> Two runs find a test only when it happens to differ between them: a test that fails one run in twenty is likely missed. Onboarding again (`tiller repo add`) runs the suites twice more; a test found then is added, and one found before stays recorded as long as a run still reports it. One that neither run reports any more (renamed or deleted) is forgotten, unless its file or package did not get through in one of the runs (a file that does not load, a package that does not compile or panicked, a Python module pytest could not collect): its tests are then missing without being gone, and their records stay. A suite whose runs did not complete keeps its records. `tiller repo remove` forgets them with the repository.
 
-Verification runs a failing one once more and reports it apart; the run's instructions name them. See [Known-unstable tests](verification.md#known-unstable-tests).
+Verification runs a failing one once more and reports it apart; the run's instructions name them. A test that passes at the base commit and with the change in `verify.unstable_clear_after` verifications (default 10) is taken off the list. The dashboard's Settings page lists them under each repository. See [Known-unstable tests](verification.md#known-unstable-tests) and [When a test is no longer listed](verification.md#when-a-test-is-no-longer-listed).
 
 ## What is recognised
 
@@ -130,7 +130,7 @@ preflight:
 | `checks` | Commands that must exit 0 for a change to pass verification, beyond the tests: a type check, a linter, a build. |
 | `sensitive_paths` | Regular expressions over changed paths: files of this repository that decide how a change is checked, on top of the built-in list. A change to one is flagged for review. |
 
-The same file carries the repository's [preflight limits](tasks.md#limits-per-repository-and-per-model) under `preflight:`, its [second reader settings](verification.md#a-review-round-before-the-pull-request) under `review:`, what verification does with a [known-unstable test](verification.md#known-unstable-tests) under `verify:` (`unstable: block` or `report`), and the directory `.factory/skills/` holds the repository's [skills](skills.md).
+The same file carries the repository's [preflight limits](tasks.md#limits-per-repository-and-per-model) under `preflight:`, its [second reader settings](verification.md#a-review-round-before-the-pull-request) under `review:`, what verification does with a [known-unstable test](verification.md#known-unstable-tests) under `verify:` (`unstable: block` or `report`, and `unstable_clear_after`, the [clean runs](verification.md#when-a-test-is-no-longer-listed) after which a test is no longer listed), and the directory `.factory/skills/` holds the repository's [skills](skills.md).
 
 A `security:` section is refused: what the factory may do on a repository of its own accord is granted by the factory's operator in [tiller.yaml](configuration.md#security), not by the repository.
 

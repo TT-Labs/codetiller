@@ -4324,3 +4324,37 @@ it("known-unstable tests: the run is told of them, and the repository's `verify.
   expect(failed?.verdict).toMatchObject({ status: 'fail', failing: ['a.test.ts > works'] })
   expect(failed?.text).toContain('- a.test.ts > works (unstable, failed 1 of 2)')
 })
+
+it('a known-unstable test that passed at base and with the change counts a clean run; at `verify.unstable_clear_after` it is taken off the list', async () => {
+  const listed = (clearAfter?: number) =>
+    lockfileTask({
+      ...(clearAfter
+        ? {
+            files: { '.factory/factory.yaml': `verify: { unstable_clear_after: ${clearAfter} }\n` },
+          }
+        : {}),
+      passes: true,
+      before: (items) =>
+        items.repos.recordBaseline('o/r', [
+          {
+            suite: 'main',
+            reported: null,
+            unstable: [
+              { id: 'a.test.ts > works', outcomes: ['pass', 'fail'] },
+              // not run by the suite: no clean run for it
+              { id: 'b.test.ts > other', outcomes: ['fail', 'pass'] },
+            ],
+          },
+        ]),
+    })
+  // the default (10): one clean run counted, still listed
+  const counted = await listed()
+  expect(counted.items.lastVerified(counted.item.id)?.verdict).toMatchObject({ status: 'pass' })
+  expect(counted.items.repos.unstable('o/r').map((t) => [t.test_id, t.clean_runs])).toEqual([
+    ['a.test.ts > works', 1],
+    ['b.test.ts > other', 0],
+  ])
+  // the repository clears after one clean run
+  const cleared = await listed(1)
+  expect(cleared.items.repos.unstable('o/r').map((t) => t.test_id)).toEqual(['b.test.ts > other'])
+})

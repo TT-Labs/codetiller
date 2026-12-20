@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { type Db, fromJson, toJson } from '../store/db.js'
-import { testUnit } from './onboard.js'
+import { isCut } from './onboard.js'
 
 export interface RepoEntry {
   /** GitHub owner/name */
@@ -116,7 +116,7 @@ export class Repos {
    * what the runs saw, their count of clean runs starts again. A known test that neither run
    * reported (renamed, deleted) is forgotten; one that was reported stays as it was. `reported`
    * null = the runs cannot tell (no report, timed out): the suite's rows stay as they are. `cut` =
-   * files and packages a run did not get through (`testUnit` of an id): their rows stay too.
+   * files, packages and modules a run did not get through (`cutShort`): their rows stay too.
    */
   recordBaseline(
     repo: string,
@@ -136,7 +136,7 @@ export class Repos {
             repo,
             s.suite,
           ))
-            if (!s.reported.has(id) && !s.cut?.has(testUnit(id)))
+            if (!s.reported.has(id) && !isCut(id, s.cut))
               this.db.run(
                 'DELETE FROM repo_unstable_tests WHERE repo = ? AND suite = ? AND test_id = ?',
                 repo,
@@ -152,6 +152,52 @@ export class Repos {
           )
       }
     })()
+  }
+
+  /**
+   * What a task's verification saw of the repository's unstable tests. A `clean` test (passed at
+   * the base commit and with the change) counts one more clean run; at `clearAfter` it is taken
+   * off the list. A test seen `differ` (failed, then passed when run once more) starts its count
+   * again, with what the runs saw. Returns the tests taken off.
+   */
+  recordCleanRuns(
+    repo: string,
+    seen: { clean: { suite: string; id: string }[]; differ: { suite: string; id: string }[] },
+    clearAfter: number,
+  ): { suite: string; id: string }[] {
+    const at = this.db.now()
+    const cleared: { suite: string; id: string }[] = []
+    this.db.raw.transaction(() => {
+      for (const t of seen.clean) {
+        const row = this.db.one<{ clean_runs: number }>(
+          `UPDATE repo_unstable_tests SET clean_runs = clean_runs + 1
+           WHERE repo = ? AND suite = ? AND test_id = ? RETURNING clean_runs`,
+          repo,
+          t.suite,
+          t.id,
+        )
+        if (row && row.clean_runs >= clearAfter) {
+          this.db.run(
+            'DELETE FROM repo_unstable_tests WHERE repo = ? AND suite = ? AND test_id = ?',
+            repo,
+            t.suite,
+            t.id,
+          )
+          cleared.push(t)
+        }
+      }
+      for (const t of seen.differ)
+        this.db.run(
+          `UPDATE repo_unstable_tests SET outcomes = ?, seen_at = ?, clean_runs = 0
+           WHERE repo = ? AND suite = ? AND test_id = ?`,
+          JSON.stringify(['fail', 'pass']),
+          at,
+          repo,
+          t.suite,
+          t.id,
+        )
+    })()
+    return cleared
   }
 }
 

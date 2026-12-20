@@ -64,10 +64,11 @@ Some tests pass in one run and fail in the next with nothing changed. [Onboardin
 ```yaml
 # .factory/factory.yaml
 verify:
-  unstable: report   # block (default): still a failure, named as unstable · report: listed apart, not counted
+  unstable: report           # block (default): still a failure, named as unstable · report: listed apart, not counted
+  unstable_clear_after: 10   # clean runs after which a test is no longer listed as unstable (default 10)
 ```
 
-The setting is the repository's own `.factory/factory.yaml`, read from git at the task's base commit, never from the agent's workspace. A value other than `block` or `report` makes the verification an error that names the file.
+The settings are the repository's own `.factory/factory.yaml`, read from git at the task's base commit, never from the agent's workspace. A value other than `block` or `report`, or an `unstable_clear_after` that is not a whole number of 1 or more, makes the verification an error that names the file.
 
 With `block`:
 
@@ -89,6 +90,14 @@ The stored verdict keeps them as `unstable`, next to `failing`. A known-unstable
 
 > [!WARNING]
 > The second run runs the test's file alone. A failure the change causes through the order of tests or state they share (a test of another file that leaves a global, a port or a temp file behind) can pass when the file runs alone, and with `report` it is then listed apart instead of failing. That is one more reason `block` is the default: `report` trades that risk for not being held up by a known flaky test.
+
+### When a test is no longer listed
+
+A test stays listed until it has shown it is stable. Each verification of a task counts a **clean run** for every listed test that passed at the task's base commit and passed with the change. Only the test onboarding recorded counts: an original test in a file the change left alone, not one the change added under a listed id. A test that failed where the suite ran [again with the check files as at the base commit](#changed-files-that-decide-the-checks) had no clean run. After `verify.unstable_clear_after` clean runs (default 10) the test is taken off the repository's list, and the task's log says so. From then on a failure of it is a plain failure.
+
+A listed test that failed and passed when run once more (`unstable, failed 1 of 2`) was seen differ again: its count starts from 0. One that failed both runs, or did not run, leaves the count as it is. Every verification counts, also a second one of the same task, and also one that failed for another reason.
+
+The dashboard's **Settings** page lists each repository's unstable tests under the repository, with what the runs saw and the clean runs since a test was last seen differ.
 
 The agent is told too. The instructions of a task's first run end with a section **Known unstable tests** that names the repository's unstable tests (the first 50), so the agent does not chase a failure of one.
 

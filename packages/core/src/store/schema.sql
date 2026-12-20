@@ -247,8 +247,9 @@ CREATE TABLE IF NOT EXISTS repos (
 -- Tests of an onboarded repository whose outcome differs between two runs at the same commit
 -- (`tiller repo add` runs every suite twice). `suite` = the suite's name (`main` = the
 -- toolchain's own test command); `outcomes` = JSON list of what the runs saw, in order (`pass` or
--- `fail`); `seen_at` = when it was last seen differ; `clean_runs` = runs since then in which it
--- did not. A row whose test neither run of a later onboarding reported is deleted.
+-- `fail`); `seen_at` = when it was last seen differ; `clean_runs` = task verifications since then
+-- in which it passed at base and head. A row is deleted when its test neither run of a later
+-- onboarding reported, or at `verify.unstable_clear_after` clean runs.
 CREATE TABLE IF NOT EXISTS repo_unstable_tests (
   repo TEXT NOT NULL,
   suite TEXT NOT NULL,

@@ -111,6 +111,12 @@ export interface Verification {
    * empty = none. Those not `counted` are not in `failed`: reported apart.
    */
   unstable?: UnstableFailure[]
+  /**
+   * Tests listed as unstable for the repository that had a clean run here: the recorded test (an
+   * original one whose file the change left alone) passed at the base commit and with the
+   * change, also with the check files as at the base commit. Absent = none listed.
+   */
+  clean?: { suite: string; id: string }[]
 }
 
 /** The suite's result at the task's base commit: what the change is measured against. */
@@ -434,6 +440,45 @@ export function withUnstable(
     failed,
     unstable: [...(v.unstable ?? []), ...entries],
   }
+}
+
+/**
+ * The tests listed as unstable (`known`, by {@link unstableKey}) that had a clean run in `v`:
+ * the recorded test passed at the base commit and with the change, and did not fail where the
+ * suite ran again with the check files as at the base commit.
+ */
+export function cleanRuns(
+  v: Verification,
+  baseline: Baseline,
+  known: ReadonlySet<string>,
+): { suite: string; id: string }[] {
+  if (!known.size) return []
+  const atBase = new Set(baseline.passing)
+  for (const id of baseline.failing) atBase.delete(id)
+  const later = new Set(v.baseChecks?.failed ?? [])
+  const seen = new Set<string>()
+  const clean: { suite: string; id: string }[] = []
+  // a test reported twice (one id, one suite) is clean only when every record of it passed
+  const failed = new Set(
+    v.tests.filter((t) => t.outcome === 'fail').map((t) => unstableKey(t.suite, t.id)),
+  )
+  for (const t of v.tests) {
+    const key = unstableKey(t.suite, t.id)
+    if (
+      known.has(key) &&
+      !seen.has(key) &&
+      t.outcome === 'pass' &&
+      !failed.has(key) &&
+      t.origin === 'original' &&
+      !t.fileChanged &&
+      atBase.has(t.id) &&
+      !later.has(t.id)
+    ) {
+      seen.add(key)
+      clean.push({ suite: t.suite, id: t.id })
+    }
+  }
+  return clean
 }
 
 const SENSITIVE_PATHS = [

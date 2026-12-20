@@ -1,7 +1,11 @@
 import { expect, it } from 'vitest'
+import { Store } from '../store/store.js'
+import { WorkItems } from './items.js'
+import { cutShort } from './onboard.js'
 import { unstableSection, verifySettings } from './unstable.js'
 import {
   backsCriterion,
+  cleanRuns,
   judge,
   proof,
   unproven,
@@ -112,9 +116,19 @@ it('an unstable test backs no criterion and is no proof', () => {
 })
 
 it('`verify.unstable` of the repository: block by default, report when set, an error when broken', () => {
-  expect(verifySettings(undefined)).toEqual({ unstable: 'block' })
-  expect(verifySettings('preflight: { max_files: 3 }\n')).toEqual({ unstable: 'block' })
-  expect(verifySettings('verify: { unstable: report }\n')).toEqual({ unstable: 'report' })
+  const defaults = { unstable: 'block', unstable_clear_after: 10 }
+  expect(verifySettings(undefined)).toEqual(defaults)
+  expect(verifySettings('preflight: { max_files: 3 }\n')).toEqual(defaults)
+  expect(verifySettings('verify: { unstable: report }\n')).toEqual({
+    ...defaults,
+    unstable: 'report',
+  })
+  expect(verifySettings('verify: { unstable_clear_after: 3 }\n')).toEqual({
+    ...defaults,
+    unstable_clear_after: 3,
+  })
+  for (const n of ['0', '-1', '2.5', 'many'])
+    expect(() => verifySettings(`verify: { unstable_clear_after: ${n} }\n`)).toThrow(/verify/)
   expect(() => verifySettings('verify: { unstable: ignore }\n')).toThrow(
     /\.factory\/factory\.yaml verify/,
   )
@@ -207,4 +221,110 @@ it('an added test listed as unstable is named as backing no criterion', () => {
   if (t) t.unstable = true
   expect(unproven(v)).toEqual(['a > new (known unstable)'])
   expect(verdictOf(v).unproven).toEqual(['a > new (known unstable)'])
+})
+
+it('a clean run: the recorded test passed at the base commit and with the change', () => {
+  const listed = new Set([
+    unstableKey('main', 'a > flaky'),
+    unstableKey('main', 'a > red at base'),
+    unstableKey('main', 'a > failing'),
+    unstableKey('main', 'b > edited'),
+    unstableKey('main', 'a > new'),
+    unstableKey('main', 'a > restored'),
+  ])
+  const base = {
+    failing: ['a > red at base', 'a > failing'],
+    passing: ['a > flaky', 'a > restored', 'b > edited', 'a > not listed'],
+  }
+  const v = judge(
+    [
+      c('a > flaky', true),
+      c('a > red at base', true),
+      c('a > failing', false),
+      c('b > edited', true),
+      c('a > new', true),
+      c('a > restored', true),
+      c('a > not listed', true),
+    ],
+    base,
+    { changed: ['b'] },
+  )
+  expect(cleanRuns(v, base, listed)).toEqual([
+    { suite: 'main', id: 'a > flaky' },
+    { suite: 'main', id: 'a > restored' },
+  ])
+  // one that failed with the check files as at the base commit had no clean run
+  expect(
+    cleanRuns({ ...v, baseChecks: { status: 'fail', failed: ['a > restored'] } }, base, listed),
+  ).toEqual([{ suite: 'main', id: 'a > flaky' }])
+  expect(cleanRuns(v, base, new Set())).toEqual([])
+  // the same test reported twice in a suite, failing once: no clean run
+  const twice = judge([c('a > flaky', true), c('a > flaky', false)], base)
+  expect(cleanRuns(twice, base, listed)).toEqual([])
+})
+
+it('clean runs are counted per test, the test cleared at the limit; one seen differ starts again', () => {
+  const items = new WorkItems(new Store(':memory:', '/tmp/unused'))
+  const repos = items.repos
+  repos.recordBaseline('o/r', [
+    {
+      suite: 'main',
+      reported: null,
+      unstable: [
+        { id: 'a > flaky', outcomes: ['pass', 'fail'] },
+        { id: 'a > other', outcomes: ['fail', 'pass'] },
+      ],
+    },
+  ])
+  const flaky = { suite: 'main', id: 'a > flaky' }
+  const other = { suite: 'main', id: 'a > other' }
+  const runs = () => repos.unstable('o/r').map((t) => [t.test_id, t.clean_runs, t.outcomes])
+  expect(repos.recordCleanRuns('o/r', { clean: [flaky, other], differ: [] }, 3)).toEqual([])
+  expect(repos.recordCleanRuns('o/r', { clean: [flaky], differ: [] }, 3)).toEqual([])
+  expect(runs()).toEqual([
+    ['a > flaky', 2, ['pass', 'fail']],
+    ['a > other', 1, ['fail', 'pass']],
+  ])
+  // failed and passed when run once more: counts from 0 again, with what the runs saw
+  repos.recordCleanRuns('o/r', { clean: [], differ: [other] }, 3)
+  expect(runs()).toEqual([
+    ['a > flaky', 2, ['pass', 'fail']],
+    ['a > other', 0, ['fail', 'pass']],
+  ])
+  // the third clean run takes it off the list
+  expect(repos.recordCleanRuns('o/r', { clean: [flaky, other], differ: [] }, 3)).toEqual([flaky])
+  expect(runs()).toEqual([['a > other', 1, ['fail', 'pass']]])
+  // a test not listed (another suite, another repository, already cleared): nothing happens
+  expect(
+    repos.recordCleanRuns(
+      'o/r',
+      { clean: [flaky, { suite: 'web', id: 'a > other' }], differ: [flaky] },
+      1,
+    ),
+  ).toEqual([])
+  expect(repos.recordCleanRuns('o/x', { clean: [other], differ: [] }, 1)).toEqual([])
+  expect(runs()).toEqual([['a > other', 1, ['fail', 'pass']]])
+})
+
+it('a module pytest could not collect keeps its unstable rows at the next onboarding', () => {
+  const repos = new WorkItems(new Store(':memory:', '/tmp/unused')).repos
+  const row = { id: 'tests.test_cart > test_total', outcomes: ['pass', 'fail'] as const }
+  repos.recordBaseline('o/r', [
+    { suite: 'main', reported: null, unstable: [{ ...row, outcomes: [...row.outcomes] }] },
+  ])
+  const collectionError = [{ id: 'tests.test_cart', passed: false, errored: true }]
+  repos.recordBaseline('o/r', [
+    {
+      suite: 'main',
+      reported: new Set(['tests.test_cart', 'tests.test_shop > test_x']),
+      cut: cutShort(collectionError),
+      unstable: [],
+    },
+  ])
+  expect(repos.unstable('o/r').map((t) => t.test_id)).toEqual(['tests.test_cart > test_total'])
+  // collected again and gone: the row goes
+  repos.recordBaseline('o/r', [
+    { suite: 'main', reported: new Set(['tests.test_shop > test_x']), unstable: [] },
+  ])
+  expect(repos.unstable('o/r')).toEqual([])
 })

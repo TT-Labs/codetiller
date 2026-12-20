@@ -9,6 +9,7 @@ import type { TaskRepo } from './repo.js'
 import {
   type Baseline,
   changedFor,
+  cleanRuns,
   commandDir,
   fileOf,
   IN_SOURCE,
@@ -539,6 +540,8 @@ export async function verifyCommit(
     v = withBaseChecks(v, judge(usable, baseline, { accepted }))
     v.log = `${v.log}\n\n=== with the checks as at the base commit\n${again.log}`
   }
+  // the listed tests that passed at base and here: a clean run each, counted for the repository
+  if (unstable) v.clean = cleanRuns(v, baseline, known)
   const main = (Date.now() - started) / 1000
   v.seconds = { main, withoutChange: null }
   // only a change that passed is worth the extra run: a failing one is sent back either way
