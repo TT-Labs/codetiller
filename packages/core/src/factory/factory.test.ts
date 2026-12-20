@@ -2407,6 +2407,81 @@ it('/tiller update and /tiller ci on a queued task wait unseen until it leaves t
   expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
 })
 
+it('a run cut off during an update from the base branch leaves the merge open for its retry', async () => {
+  const fx = await taskWithPr('Resolved the conflict.\n\nTILLER-COMMIT: Resolve it\nTILLER: DONE')
+  const { root, items, factory, item, ws, repo, push, prompts } = fx
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  for (const name of ['implement.md', 'continue.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  expect(await repo.merging()).toBe(true)
+  const merged = await repo.head()
+
+  // the first agent is cut off by the rate limit; the second resolves the conflict
+  const deps = (factory as unknown as { deps: { sandbox: Sandbox; preflight?: unknown } }).deps
+  // the task's earlier run was made by hand here: no assessment before this one
+  deps.preflight = undefined
+  const inner = deps.sandbox
+  let agents = 0
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+      if (!promptFile) return inner.exec(req)
+      if (++agents > 1) {
+        writeFileSync(join(ws, 'a.txt'), 'resolved\n')
+        return inner.exec(req)
+      }
+      prompts.push(readFileSync(promptFile, 'utf8'))
+      const result = {
+        type: 'result',
+        subtype: 'success',
+        is_error: true,
+        result: RATE_LIMIT_TEXT,
+        session_id: 'sess-1',
+        total_cost_usd: 0.3,
+      }
+      return {
+        exitCode: 1,
+        timedOut: false,
+        stdout: JSON.stringify(result),
+        stderr: '',
+        duration_s: 3,
+      }
+    },
+  }
+  const limits = (factory as unknown as { base: FactoryBase }).base.rateLimits
+  let now = Date.parse('2026-12-20T02:00:00Z')
+  limits.now = () => now
+
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  // nothing committed: the merge is still open, markers in the work tree only
+  expect(await repo.merging()).toBe(true)
+  expect(await repo.head()).toBe(merged)
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toContain('<<<<<<<')
+  expect(items.runs(item.id).at(-1)?.commit_sha).toBeNull()
+  // the same update: its conflicts are still what the next run is told
+  expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
+
+  now += 301_000
+  await factory.execute(item.id)
+  expect(agents).toBe(2)
+  // the retry's commit concludes the same merge, resolved
+  expect(await repo.merging()).toBe(false)
+  const head = await repo.head()
+  const parents = (await repo.git(['rev-list', '--parents', '-n', '1', head])).trim().split(' ')
+  expect(parents).toHaveLength(3)
+  expect(parents[1]).toBe(merged)
+  expect(await repo.markers(head)).toEqual([])
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('resolved\n')
+  expect(items.pendingMessages(item.id)).toEqual([])
+})
+
 it('a task runs on its own model, else the default, else its config; the choice is checked first', async () => {
   const { items, factory, item, requests } = await preflightFactory(
     answerWith({ summary: 's', files: ['a.txt'], concepts: ['x'], questions: ['A or B?'] }),

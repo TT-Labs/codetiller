@@ -666,7 +666,13 @@ export class Runs {
     const { signal, text, subject } = parseSignal(agent.finalText)
     const naming = await this.base.naming(item.repo, item.base_commit)
     repo.author = await this.base.author()
-    const after = await repo.commitAll(commitMessage(naming, item, subject, run.seq))
+    // A run cut off during an update from the base branch leaves the merge open (MERGE_HEAD and
+    // the work tree as they are): committing would conclude it with the conflict markers in the
+    // history. Its retry goes on with the same merge, and its commit concludes it.
+    const leaveMergeOpen = cut !== undefined && (await repo.merging())
+    const after = leaveMergeOpen
+      ? undefined
+      : await repo.commitAll(commitMessage(naming, item, subject, run.seq))
     const patch = after ? await repo.diff(before, after) : ''
     await writeFile(join(dir, 'diff.patch'), patch)
     const stats = diffStats(patch)

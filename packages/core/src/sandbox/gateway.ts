@@ -60,7 +60,10 @@ export interface GatewayUsage {
   rate_limited?: number
   /** the run's last model call was answered with such a 429: the run ended on the rate limit */
   rate_limited_last?: boolean
-  /** the longest `retry-after` (seconds) one of those answers asked for */
+  /**
+   * the `retry-after` (seconds) of the last of those answers; cleared by an answer that succeeds
+   * after it
+   */
   retry_after_s?: number
   tokens: { input: number; output: number; cache_read: number; cache_write: number }
   models: Record<string, { requests: number; usd: number }>
