@@ -44,6 +44,7 @@ import {
   type ReviewReport,
   type ReviewSettings,
   type ReviewVerdict,
+  readerHarness,
   renderReview,
   resolveReview,
   reviewVerdict,
@@ -577,7 +578,9 @@ export class Delivery {
     const profile = await this.base.profiles.forTask(item)
     // a reader with a model of its own runs with that model's limits
     const config = await this.base.configFor(item, opts.model)
-    const read = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
+    // ...on that model's harness: an OpenCode task read by an Anthropic model reads on Claude Code
+    const harness = readerHarness(opts.model, config.harness, this.deps.localModels)
+    const read = { ...config, harness, limits: { ...config.limits, ...PREFLIGHT_RUN } }
     const repo = this.base.paths.repo(item.id)
     const said =
       opts.messages === false

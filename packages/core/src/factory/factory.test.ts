@@ -2399,6 +2399,61 @@ it("the second reader can read with a model of its own, and that model's limits"
   expect((requests.at(-1) as ExecRequest).cmd.join(' ')).toContain('reader-model')
 })
 
+it("the second reader runs on the harness of its own model, not the task's", async () => {
+  const report = { summary: '', findings: [] }
+  const { root, items, factory, item, repo, requests } = await taskWithPr(answerWith(report))
+  // the task runs OpenCode on a local model
+  writeFileSync(
+    join(root, 'configs', 'c.yaml'),
+    'name: c\nharness: opencode\nmodel: qwen3-coder:30b\nskills: []\nprompt_template: prompts/default.md\nlimits: { max_turns: 1, timeout_s: 1, budget_usd: 1 }\n',
+  )
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.localModels = { url: 'http://host.docker.internal:11434/v1', models: ['qwen3-coder:30b'] }
+  deps.gateway = {
+    open: async () => ({
+      network: 'tiller-agents',
+      env: { ANTHROPIC_BASE_URL: 'http://tiller-gateway:8080', ANTHROPIC_API_KEY: 'run-key' },
+      close: async () => undefined,
+    }),
+    stop: async () => {},
+  }
+  deps.prices = {
+    'claude-opus-5-5': {
+      input: 5,
+      output: 25,
+      cache_read: 0.5,
+      cache_write_5m: 6.25,
+      cache_write_1h: 10,
+    },
+  }
+  // an Anthropic review model: Claude Code, read-only, on that model
+  const r = await factory.readChange(item, item.base_commit, await repo.head(), {
+    model: 'claude-opus-5-5',
+  })
+  expect(r.stored.verdict).toBe('ok')
+  const claude = (requests.at(-1) as ExecRequest).cmd.join(' ')
+  expect(claude).toContain('claude -p')
+  expect(claude).toContain('claude-opus-5-5')
+  expect(claude).toContain('Edit Write NotebookEdit')
+  expect(claude).not.toContain('opencode run')
+  const manifest = await readManifest(join(items.store.artifactsDir, r.stored.run_id))
+  expect(manifest.agent).toMatchObject({ harness: 'claude-code', model: 'claude-opus-5-5' })
+  // a local review model: OpenCode, read-only
+  const local = await factory.readChange(item, item.base_commit, await repo.head(), {
+    model: 'qwen3-coder:30b',
+  })
+  const opencode = (requests.at(-1) as ExecRequest).cmd.join(' ')
+  expect(opencode).toContain('opencode run')
+  expect(opencode).toContain('tiller/qwen3-coder:30b')
+  expect(opencode).toContain('"edit": "deny"')
+  const localManifest = await readManifest(join(items.store.artifactsDir, local.stored.run_id))
+  expect(localManifest.agent).toMatchObject({ harness: 'opencode', model: 'qwen3-coder:30b' })
+  // no review model: the task's own model and harness
+  const own = await factory.readChange(item, item.base_commit, await repo.head())
+  const ownManifest = await readManifest(join(items.store.artifactsDir, own.stored.run_id))
+  expect(ownManifest.agent).toMatchObject({ harness: 'opencode', model: 'qwen3-coder:30b' })
+})
+
 it('a second reader that cannot be understood twice says so and decides nothing', async () => {
   const { factory, item, repo, requests } = await taskWithPr('I think it is fine.')
   const before = requests.length
