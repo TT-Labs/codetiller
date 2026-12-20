@@ -1,0 +1,160 @@
+import type { AgentResult } from '../agents/agent.js'
+import type { GatewayUsage } from '../sandbox/gateway.js'
+import type { WorkItems } from './items.js'
+import { RATE_LIMITED, type WorkEvent } from './model.js'
+
+/**
+ * A write run cut off by the model API's rate limit (HTTP 429) is not a task failure: the task
+ * goes back to QUEUED, and no run on that model starts before a back-off. Everything here is read
+ * from the timeline, so a restarted worker keeps it: each cut-off run has one `state` entry
+ * (run id set) that begins with `RATE_LIMITED`:
+ *
+ * - `model API rate limit on <model>; retrying at <ISO time> (retry <n> of <max>)`, or
+ * - `model API rate limit on <model>; held until <ISO time>; <n> runs in a row cut off; enqueue
+ *   again to retry` when the retries are used up (FAILED, as any other failed run).
+ */
+
+/** retries of a task after the rate limit cut off its run, in a row, before it is FAILED */
+export const RATE_LIMIT_RETRIES = 5
+/** the first back-off; doubles with each cut-off run in a row */
+export const RATE_LIMIT_BACKOFF_S = 300
+/** the longest back-off of the doubling (a `retry-after` of the model API may ask for longer) */
+export const RATE_LIMIT_BACKOFF_MAX_S = 3600
+
+/** Claude Code's final text when the model API refused it for the rate limit */
+const LIMIT_TEXTS = [
+  // `API Error: Request rejected (429) · This request would exceed your account's rate limit…`
+  /^API Error\b.*(\b429\b|rate.?limit)/im,
+  // a subscription's usage limit: `Claude AI usage limit reached|1766224800`
+  /usage limit reached/i,
+]
+
+/**
+ * Did the model API's rate limit end this run? Undefined when not; else how long it asked to
+ * wait, if it said. The gateway's count decides when it has one (it saw the 429 answers
+ * themselves); without it (no gateway, or one older than the count), Claude Code's final text.
+ * Only a run that ended in an error counts: one that ran into a limit of its own (turns, time,
+ * budget) ended on that.
+ */
+export function rateLimited(
+  agent: Pick<AgentResult, 'exit' | 'limit' | 'finalText'>,
+  usage: GatewayUsage | undefined,
+  now = Date.now(),
+): { retryAfterS?: number } | undefined {
+  if (agent.exit !== 'error' || agent.limit) return undefined
+  if (usage?.rate_limited_last !== undefined)
+    return usage.rate_limited_last
+      ? usage.retry_after_s !== undefined
+        ? { retryAfterS: usage.retry_after_s }
+        : {}
+      : undefined
+  const text = agent.finalText ?? ''
+  if (!LIMIT_TEXTS.some((re) => re.test(text))) return undefined
+  // the usage limit names when it resets (epoch seconds)
+  const reset = /usage limit reached\|(\d{9,11})/i.exec(text)?.[1]
+  if (reset) return { retryAfterS: Math.max(0, Math.ceil(Number(reset) - now / 1000)) }
+  return {}
+}
+
+/** The back-off after the `n`-th cut-off run in a row: doubling, at most an hour, at least what the API asked for. */
+export function backoffSeconds(n: number, retryAfterS?: number): number {
+  const doubling = Math.min(
+    RATE_LIMIT_BACKOFF_S * 2 ** Math.max(0, n - 1),
+    RATE_LIMIT_BACKOFF_MAX_S,
+  )
+  return Math.max(doubling, retryAfterS ?? 0)
+}
+
+const MARK = /^model API rate limit on (\S+); (?:retrying at|held until) ([^\s;]+)/
+
+/** the timeline entry of a cut-off run that will be retried */
+export function retryText(model: string, until: Date, n: number): string {
+  return `${RATE_LIMITED} on ${model}; retrying at ${until.toISOString()} (retry ${n} of ${RATE_LIMIT_RETRIES})`
+}
+
+/** the timeline entry of a cut-off run after which the retries are used up */
+export function exhaustedText(model: string, until: Date, n: number): string {
+  return `${RATE_LIMITED} on ${model}; held until ${until.toISOString()}; ${n} runs in a row cut off; enqueue again to retry`
+}
+
+/**
+ * How many runs of the task in a row, up to now, the rate limit cut off: counted back from the
+ * end of the timeline to the last run that was not cut off, or to the last time the task was
+ * enqueued (a human asking again starts the count anew).
+ */
+export function cutOffStreak(events: WorkEvent[], cutOff: Set<string>): number {
+  let n = 0
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i] as WorkEvent
+    if (e.kind === 'enqueued') break
+    if (e.kind !== 'run_started' || !e.run_id) continue
+    if (!cutOff.has(e.run_id)) break
+    n++
+  }
+  return n
+}
+
+/**
+ * Which models are held back, until when, read from the timeline; a cache on top, kept by the
+ * worker that writes the marks. Also which queued tasks the worker found held (so it does not
+ * try them again before their time).
+ */
+export class RateLimits {
+  private models: Map<string, number> | undefined
+  private readonly tasks = new Map<string, number>()
+
+  constructor(
+    private readonly items: WorkItems,
+    public now: () => number = Date.now,
+  ) {}
+
+  private holds(): Map<string, number> {
+    if (this.models) return this.models
+    const models = new Map<string, number>()
+    for (const mark of this.items.rateLimitMarks()) {
+      const m = MARK.exec(mark.text)
+      const until = m ? Date.parse(m[2] as string) : Number.NaN
+      if (!m || Number.isNaN(until)) continue
+      const model = m[1] as string
+      models.set(model, Math.max(models.get(model) ?? 0, until))
+    }
+    this.models = models
+    return models
+  }
+
+  /** when runs on `model` may start again; undefined = now */
+  until(model: string): number | undefined {
+    const until = this.holds().get(model)
+    return until !== undefined && until > this.now() ? until : undefined
+  }
+
+  /** runs on `model` wait until `until` (ms); the timeline mark is written by the caller */
+  hold(model: string, until: number) {
+    const holds = this.holds()
+    holds.set(model, Math.max(holds.get(model) ?? 0, until))
+  }
+
+  /** the queued task `id` waits until `until` (ms) for its model */
+  holdTask(id: string, until: number) {
+    this.tasks.set(id, until)
+  }
+
+  /** the worker should not try task `id` yet */
+  taskHeld(id: string): boolean {
+    const until = this.tasks.get(id)
+    if (until === undefined) return false
+    if (until > this.now()) return true
+    this.tasks.delete(id)
+    return false
+  }
+
+  /** queued tasks the worker holds back: a foreground worker waits for them */
+  heldTasks(): string[] {
+    return [...this.tasks.keys()]
+  }
+
+  /** the task is no longer held (it ran, or left the queue) */
+  release(id: string) {
+    this.tasks.delete(id)
+  }
+}

@@ -49,6 +49,14 @@ import {
   tolerated,
 } from './preflight.js'
 import {
+  backoffSeconds,
+  cutOffStreak,
+  exhaustedText,
+  RATE_LIMIT_RETRIES,
+  rateLimited,
+  retryText,
+} from './rate-limit.js'
+import {
   blocked,
   describeFacts,
   type RegistryFactsResult,
@@ -95,6 +103,8 @@ export class Runs {
       this.items.event(id, 'factory', 'state', `run error: ${(e as Error).message.slice(0, 500)}`)
       return false
     }
+    // the model API's rate limit holds runs on this model back: the task stays queued
+    if (await this.heldBack(id)) return
     // who started this run decides its cap, once, as it leaves the queue
     const dailyCap = this.base.securityDay.startedByFactory(this.base.mustGet(id))
     if (dailyCap && this.dailyBudgetSpent(id, 'QUEUED')) return
@@ -121,6 +131,32 @@ export class Runs {
       if (fail(e)) return
       throw e
     }
+  }
+
+  /**
+   * The model the task's next run uses is held back by the model API's rate limit (a run on it
+   * was cut off, `rate-limit.ts`): the task stays QUEUED, and the worker does not try it again
+   * before the back-off ends. True = held.
+   */
+  private async heldBack(id: string): Promise<boolean> {
+    const limits = this.base.rateLimits
+    let model: string
+    try {
+      model = (await this.base.modelOf(id)).model
+    } catch {
+      // a config that does not load fails the run below, as it always did
+      return false
+    }
+    const until = limits.until(model)
+    if (until === undefined) {
+      limits.release(id)
+      return false
+    }
+    limits.holdTask(id, until)
+    this.base.log(
+      `${id}: ${model} held back by its rate limit until ${new Date(until).toISOString()}`,
+    )
+    return true
   }
 
   /**
@@ -500,7 +536,10 @@ export class Runs {
     const resume = item.session_id ?? undefined
     // The agent's last commit did not pass verification and a human sends it back: it has to
     // know what failed, whatever the human wrote. (An update or a CI failure says so itself.)
-    const lastRun = items.runs(item.id).at(-1)
+    // a run the rate limit cut off said nothing: the one before it is the last
+    const cutOff = items.cutOffRuns(item.id)
+    const runs = items.runs(item.id)
+    const lastRun = runs.filter((r) => !cutOff.has(r.id)).at(-1)
     const verdict = items.lastVerified(item.id)
     const failedLast =
       verdict?.text &&
@@ -509,6 +548,12 @@ export class Runs {
     if (resume && failedLast && !messages.some((m) => m.includes('verification')))
       messages.unshift(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
+      )
+    // the same session goes on: it has to know why it stopped
+    const last = runs.at(-1)
+    if (resume && last && cutOff.has(last.id))
+      messages.unshift(
+        "Your last run was cut off by the model API's rate limit before it ended. Go on where it stopped: what is above still applies.",
       )
     // replacer functions: `$&`, `$'` or `$$` in an issue or a message must stay literal
     const prompt = resume
@@ -608,6 +653,8 @@ export class Runs {
       cleanup: overlay.restore,
     })
     this.noteGateway(item.id, runId, usage)
+    // the model API's rate limit ended the run: not the task's failure, it is retried
+    const cut = rateLimited(agent, usage, this.base.rateLimits.now())
     // a tool the image lacks costs the agent turns: surface it as a sandbox defect
     const missing = missingCommands(agent.transcript)
     if (missing.length) {
@@ -646,6 +693,24 @@ export class Runs {
       runId,
     )
 
+    // Neither finished nor failed: no delivery, no PR comment, no outcome of an update from the
+    // base branch. What it cost counts (above); its messages stay pending for the retry.
+    if (cut) {
+      const retried = this.cutOff(item, run, config.model, cut.retryAfterS)
+      await record({ signal, commit: after ?? null, verification: null })
+      if (!retried && openPr)
+        await this.delivery.reply(
+          item,
+          openPr.number,
+          `**Run ${run.seq} failed** (the model API's rate limit cut off ${RATE_LIMIT_RETRIES + 1} runs in a row). Comment \`/tiller\` to retry.\n\n— codetiller · ${item.id}`,
+          runId,
+        )
+      this.base.log(
+        `${item.id}: run ${run.seq} cut off by the rate limit → ${this.base.mustGet(item.id).state}`,
+      )
+      return
+    }
+
     const reply = await this.settle(item, {
       run,
       dir,
@@ -669,6 +734,29 @@ export class Runs {
     if (openPr)
       await this.delivery.reply(item, openPr.number, `${reply}\n\n— codetiller · ${item.id}`, runId)
     this.base.log(`${item.id}: run ${run.seq} → ${this.base.mustGet(item.id).state}`)
+  }
+
+  /**
+   * A run the model API's rate limit cut off: the task goes back to QUEUED and no run on `model`
+   * starts before the back-off (doubling with each cut-off run of the task in a row, at least the
+   * `retry-after` the API asked for). After `RATE_LIMIT_RETRIES` retries in a row it is FAILED.
+   * The timeline entry, on the run, is what marks it cut off. True = queued for a retry.
+   */
+  private cutOff(item: WorkItem, run: WorkRun, model: string, retryAfterS?: number): boolean {
+    const { items } = this.deps
+    const limits = this.base.rateLimits
+    const n = cutOffStreak(items.events(item.id), new Set([...items.cutOffRuns(item.id), run.id]))
+    const until = new Date(limits.now() + backoffSeconds(n, retryAfterS) * 1000)
+    limits.hold(model, until.getTime())
+    if (n > RATE_LIMIT_RETRIES) {
+      items.event(item.id, 'factory', 'state', exhaustedText(model, until, n), run.id)
+      items.transition(item.id, ['RUNNING'], 'FAILED')
+      return false
+    }
+    items.event(item.id, 'factory', 'state', retryText(model, until, n), run.id)
+    items.transition(item.id, ['RUNNING'], 'QUEUED')
+    limits.holdTask(item.id, until.getTime())
+    return true
   }
 
   /**

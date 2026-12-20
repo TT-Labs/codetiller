@@ -446,6 +446,9 @@ function runFrom(body, now, localServed = false, openaiServed = false) {
     refused: 0,
     reasons: {},
     budget_hit: false,
+    rate_limited: 0,
+    rate_limited_last: false,
+    retry_after_s: undefined,
     tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
     by_model: {},
   }
@@ -461,9 +464,39 @@ const report = (run) => ({
   refused: run.refused,
   reasons: run.reasons,
   budget_hit: run.budget_hit,
+  rate_limited: run.rate_limited,
+  rate_limited_last: run.rate_limited_last,
+  ...(run.retry_after_s !== undefined ? { retry_after_s: run.retry_after_s } : {}),
   tokens: run.tokens,
   models: run.by_model,
 })
+
+/**
+ * Seconds a `retry-after` header asks to wait: a number of seconds or an HTTP date; undefined
+ * when there is none or it does not read.
+ */
+export function retryAfterSeconds(value, now = Date.now()) {
+  const raw = Array.isArray(value) ? value[0] : value
+  if (typeof raw !== 'string' || !raw.trim()) return undefined
+  if (/^\d+(\.\d+)?$/.test(raw.trim())) return Math.ceil(Number(raw.trim()))
+  const at = Date.parse(raw)
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000))
+}
+
+/**
+ * The model API's own rate limit (a 429 from upstream, not one of the gateway's): counted per
+ * run, with the longest `retry-after` it asked for, and whether the run's last model call ended
+ * on one. The factory reads that as "the run was cut off by the rate limit", which is more
+ * reliable than the agent's final text.
+ */
+function noteRateLimit(run, answer, billed) {
+  const limited = answer.statusCode === 429
+  if (billed) run.rate_limited_last = limited
+  if (!limited) return
+  run.rate_limited++
+  const after = retryAfterSeconds(answer.headers['retry-after'])
+  if (after !== undefined) run.retry_after_s = Math.max(run.retry_after_s ?? 0, after)
+}
 
 /** The base URL of a local model server: http(s), no credentials, no query; throws otherwise. */
 export function localUpstream(raw) {
@@ -780,6 +813,7 @@ export function createGateway({
       },
       (answer) => {
         forwarded++
+        noteRateLimit(run, answer, billed)
         res.writeHead(
           answer.statusCode ?? 502,
           isOpenai

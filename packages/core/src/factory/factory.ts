@@ -624,6 +624,8 @@ export class Factory {
       if (this.base.active.has(item.id)) continue
       // queued behind the part before it: stays queued until that one is merged
       if (this.waitsFor(item.id)) continue
+      // its model is held back by the model API's rate limit: tried again after the back-off
+      if (this.base.rateLimits.taskHeld(item.id)) continue
       this.base.active.add(item.id)
       this.execute(item.id)
         .catch((e: Error) => this.base.log(`${item.id}: ${e.message}`))
@@ -634,14 +636,30 @@ export class Factory {
     }
   }
 
-  /** Run until the queue is empty (CLI foreground mode). One worker process at a time. */
-  async drain() {
+  /**
+   * Run until the queue is empty (CLI foreground mode). One worker process at a time. A task
+   * held back by the model API's rate limit is waited for: it runs after its back-off.
+   */
+  async drain(pollMs = 500) {
     for (const id of this.items.recoverInterrupted())
       this.base.log(`${id}: interrupted run → FAILED`)
     this.working = true
     this.kick()
-    while (this.base.active.size > 0) await new Promise((r) => setTimeout(r, 500))
+    while (this.base.active.size > 0 || this.heldQueued()) {
+      await new Promise((r) => setTimeout(r, pollMs))
+      this.kick()
+    }
     this.working = false
+  }
+
+  /** a queued task waits for the back-off of the rate limit of its model */
+  private heldQueued(): boolean {
+    const limits = this.base.rateLimits
+    let held = false
+    for (const id of limits.heldTasks())
+      if (this.items.get(id)?.state === 'QUEUED') held = true
+      else limits.release(id)
+    return held
   }
 
   /** Head of the task's branch in its trusted git dir. */

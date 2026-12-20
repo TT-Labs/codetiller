@@ -17,6 +17,7 @@ interface GatewayModule {
     admin?: (req: http.IncomingMessage) => boolean
   }): http.Server
   withAdminToken(token?: string): (req: http.IncomingMessage) => boolean
+  retryAfterSeconds(value: unknown, now?: number): number | undefined
 }
 const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url).href
 let gw: GatewayModule
@@ -29,6 +30,7 @@ const refusals: string[] = []
 const replies: {
   json?: unknown
   status?: number
+  headers?: Record<string, string>
   sse?: { type: string; [k: string]: unknown }[]
   hold?: Promise<void>
 }[] = []
@@ -84,6 +86,7 @@ beforeAll(async () => {
       res.writeHead(reply?.status ?? 200, {
         'content-type': 'application/json',
         'request-id': 'req_1',
+        ...reply?.headers,
       })
       res.end(JSON.stringify(reply?.json ?? { ok: true }))
     })
@@ -308,6 +311,42 @@ it('counts what a run spends from the answers, plain and streamed', async () => 
   replies.push({ status: 529, json: { type: 'error', error: { type: 'overloaded_error' } } })
   expect((await ask(token)).status).toBe(529)
   expect((await usageOf(token)).requests).toBe(2)
+})
+
+it("counts the model API's own 429 answers, the longest retry-after, and whether the run ended on one", async () => {
+  const token = await openRun()
+  expect(await usageOf(token)).toMatchObject({ rate_limited: 0, rate_limited_last: false })
+  const limit = { type: 'error', error: { type: 'rate_limit_error', message: 'limit' } }
+  replies.push(
+    { status: 429, json: limit, headers: { 'retry-after': '120' } },
+    { status: 429, json: limit, headers: { 'retry-after': '30' } },
+  )
+  expect((await ask(token)).status).toBe(429)
+  expect((await ask(token)).status).toBe(429)
+  const limited = await usageOf(token)
+  expect(limited).toMatchObject({
+    rate_limited: 2,
+    rate_limited_last: true,
+    retry_after_s: 120,
+    requests: 0,
+    refused: 0,
+  })
+  // an answer after it: the run did not end on the limit
+  replies.push({ json: { usage: { output_tokens: 10 } } })
+  expect((await ask(token)).status).toBe(200)
+  expect(await usageOf(token)).toMatchObject({ rate_limited: 2, rate_limited_last: false })
+  // the gateway's own 429 (too many at once) is not the model API's limit
+  expect(limited.reasons).toEqual({})
+})
+
+it('reads retry-after as seconds or as an HTTP date', () => {
+  expect(gw.retryAfterSeconds('90')).toBe(90)
+  expect(gw.retryAfterSeconds(['7'])).toBe(7)
+  const now = Date.parse('2026-12-20T10:00:00Z')
+  expect(gw.retryAfterSeconds('Sun, 20 Dec 2026 10:05:00 GMT', now)).toBe(300)
+  expect(gw.retryAfterSeconds('Sun, 20 Dec 2026 09:05:00 GMT', now)).toBe(0)
+  expect(gw.retryAfterSeconds(undefined)).toBeUndefined()
+  expect(gw.retryAfterSeconds('soon')).toBeUndefined()
 })
 
 it('stops a run at its budget: one request may cross it, none starts after', async () => {

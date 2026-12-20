@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
-import type { ModelGateway, RunGrant } from '../sandbox/gateway.js'
+import type { GatewayUsage, ModelGateway, RunGrant } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
 import {
   DockerSandbox,
@@ -39,6 +39,7 @@ import { parseSignal, type WorkItem } from './model.js'
 import type { ModelsByHarness } from './models.js'
 import { onboardingOk } from './onboard.js'
 import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
+import { RateLimits } from './rate-limit.js'
 import type { RegistryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 import type { ReviewSettings } from './review.js'
@@ -1670,6 +1671,224 @@ async function failedWriteRun(fail: string | Partial<ExecResult>) {
   expect(run.items.get(run.item.id)?.state).toBe('FAILED')
   return run.items.events(run.item.id).findLast((e) => e.kind === 'state')?.text ?? ''
 }
+
+const RATE_LIMIT_TEXT =
+  "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later."
+
+/**
+ * A write-run task (no preflight) whose first `cutOffs` agent containers end on the model API's
+ * rate limit (`text` is Claude Code's final result then); the agents after them finish. `usage`:
+ * what a fake gateway counted for the n-th agent run (undefined = no gateway). The rate-limit
+ * clock is `clock.now`.
+ */
+async function rateLimitedTask(
+  cutOffs: number,
+  opts: { text?: string; usage?: (n: number) => GatewayUsage | undefined } = {},
+) {
+  const run = await preflightFactory('Changed it.\n\nTILLER-COMMIT: Change it\nTILLER: DONE')
+  const { root, factory, prompts } = run
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  for (const name of ['implement.md', 'continue.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  const deps = (
+    factory as unknown as { deps: { gateway?: ModelGateway; sandbox: Sandbox; prices?: Prices } }
+  ).deps
+  let left = cutOffs
+  const inner = deps.sandbox
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+      if (!promptFile || left === 0) return inner.exec(req)
+      left--
+      prompts.push(readFileSync(promptFile, 'utf8'))
+      const result = {
+        type: 'result',
+        subtype: 'success',
+        is_error: true,
+        result: opts.text ?? RATE_LIMIT_TEXT,
+        session_id: 'sess-1',
+        total_cost_usd: 0.3,
+        num_turns: 4,
+      }
+      return {
+        exitCode: 1,
+        timedOut: false,
+        stdout: JSON.stringify(result),
+        stderr: '',
+        duration_s: 3,
+      }
+    },
+  }
+  if (opts.usage) {
+    const usage = opts.usage
+    deps.prices = {
+      m: { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 },
+    }
+    let n = 0
+    deps.gateway = {
+      open: async () => {
+        const nth = ++n
+        return {
+          network: 'tiller-agents',
+          env: { ANTHROPIC_BASE_URL: 'http://tiller-gateway:8080', ANTHROPIC_API_KEY: 'run-key' },
+          close: async () => usage(nth),
+        }
+      },
+      stop: async () => {},
+    }
+  }
+  const limits = (factory as unknown as { base: FactoryBase }).base.rateLimits
+  const clock = { now: Date.parse('2026-12-20T02:00:00Z') }
+  limits.now = () => clock.now
+  const at = (s: number) => new Date(clock.now + s * 1000).toISOString()
+  const lastState = () =>
+    run.items.events(run.item.id).findLast((e) => e.kind === 'state')?.text ?? ''
+  return { ...run, limits, clock, at, lastState }
+}
+
+const gatewayUsage = (over: Partial<GatewayUsage>): GatewayUsage => ({
+  label: 'run',
+  budget_usd: 1,
+  spent_usd: 0.25,
+  requests: 2,
+  refused: 0,
+  reasons: {},
+  budget_hit: false,
+  rate_limited: 0,
+  rate_limited_last: false,
+  tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+  models: {},
+  ...over,
+})
+
+it("a write run cut off by the model API's rate limit goes back to the queue, is retried after a back-off with what it carried", async () => {
+  const t = await rateLimitedTask(1)
+  const { factory, items, item, prompts } = t
+  await factory.enqueue(item.id, 'use the existing hook', { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  const retryAt = t.at(300)
+  expect(t.lastState()).toBe(`model API rate limit on m; retrying at ${retryAt} (retry 1 of 5)`)
+  // its cost counts
+  const [cut] = items.runs(item.id)
+  expect(cut).toMatchObject({ seq: 1, agent_exit: 'error', cost_usd: 0.3 })
+  expect(items.events(item.id).map((e) => e.kind)).toContain('run_finished')
+  // nothing was delivered, no summary, no verification
+  expect(items.events(item.id).some((e) => ['summary', 'verification'].includes(e.kind))).toBe(
+    false,
+  )
+  // what it carried waits for the retry
+  expect(items.pendingMessages(item.id)).toEqual(['use the existing hook'])
+  expect(prompts).toHaveLength(1)
+
+  // before the back-off nothing starts on that model: not this task, nor another one
+  const other = await factory.create({
+    title: 'Other',
+    body: 'x',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  await factory.enqueue(other.id, undefined, { skipPreflight: true })
+  t.clock.now += 299_000
+  await factory.execute(item.id)
+  await factory.execute(other.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(items.get(other.id)?.state).toBe('QUEUED')
+  expect(prompts).toHaveLength(1)
+  // the worker does not try them again before their time
+  expect(t.limits.taskHeld(item.id)).toBe(true)
+  expect(t.limits.taskHeld(other.id)).toBe(true)
+  // a restarted worker reads the hold from the timeline
+  expect(new RateLimits(items, () => t.clock.now).until('m')).toBe(Date.parse(retryAt))
+
+  t.clock.now += 2000
+  expect(t.limits.taskHeld(item.id)).toBe(false)
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(2)
+  // the same session goes on, told what it was told before and why it stopped
+  const retry = prompts[1] as string
+  expect(retry).toContain('use the existing hook')
+  expect(retry).toContain("cut off by the model API's rate limit")
+  expect(items.runs(item.id)[1]?.session_id).toBe('sess-1')
+  expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED/)
+  expect(items.pendingMessages(item.id)).toEqual([])
+})
+
+it("the gateway's count of upstream 429 answers decides, with the retry-after it saw", async () => {
+  // the text says nothing of a limit; the gateway saw the run end on one
+  const t = await rateLimitedTask(1, {
+    text: 'API Error: Connection closed',
+    usage: (n) =>
+      n === 1
+        ? gatewayUsage({ rate_limited: 11, rate_limited_last: true, retry_after_s: 7200 })
+        : gatewayUsage({}),
+  })
+  await t.factory.enqueue(t.item.id, undefined, { skipPreflight: true })
+  await t.factory.execute(t.item.id)
+  expect(t.items.get(t.item.id)?.state).toBe('QUEUED')
+  expect(t.lastState()).toBe(`model API rate limit on m; retrying at ${t.at(7200)} (retry 1 of 5)`)
+  // what the gateway counted is the cost
+  expect(t.items.runs(t.item.id)[0]?.cost_usd).toBe(0.25)
+
+  // the text says 429, but the gateway saw the run go on after its 429s: an agent error
+  const u = await rateLimitedTask(1, {
+    usage: () => gatewayUsage({ rate_limited: 2, rate_limited_last: false }),
+  })
+  await u.factory.enqueue(u.item.id, undefined, { skipPreflight: true })
+  await u.factory.execute(u.item.id)
+  expect(u.items.get(u.item.id)?.state).toBe('FAILED')
+  expect(u.lastState().split('\n')[0]).toBe('agent error; enqueue again to retry')
+})
+
+it('after five retries in a row the task fails; enqueued again it starts anew, with its messages', async () => {
+  const t = await rateLimitedTask(6)
+  const { factory, items, item, prompts } = t
+  await factory.enqueue(item.id, 'mind the hook', { skipPreflight: true })
+  const waits: number[] = []
+  for (let n = 1; n <= 6; n++) {
+    const before = t.clock.now
+    await factory.execute(item.id)
+    const until = Date.parse(/(?:retrying at|held until) (\S+?);?\s/.exec(t.lastState())?.[1] ?? '')
+    waits.push((until - before) / 1000)
+    t.clock.now = until
+  }
+  expect(waits).toEqual([300, 600, 1200, 2400, 3600, 3600])
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(t.lastState()).toMatch(
+    /^model API rate limit on m; held until \S+; 6 runs in a row cut off; enqueue again to retry$/,
+  )
+  expect(prompts).toHaveLength(6)
+  expect(items.pendingMessages(item.id)).toEqual(['mind the hook'])
+  await factory.enqueue(item.id, 'go on', { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(7)
+  expect(prompts[6]).toContain('mind the hook')
+  expect(prompts[6]).toContain('go on')
+  expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED/)
+})
+
+it('a foreground worker waits out the back-off instead of leaving the task queued', async () => {
+  const t = await rateLimitedTask(1)
+  await t.factory.enqueue(t.item.id, undefined, { skipPreflight: true })
+  const drained = t.factory.drain(5)
+  let done = false
+  void drained.then(() => {
+    done = true
+  })
+  while (t.prompts.length < 1) await new Promise((r) => setTimeout(r, 5))
+  await new Promise((r) => setTimeout(r, 50))
+  expect(done).toBe(false)
+  expect(t.items.get(t.item.id)?.state).toBe('QUEUED')
+  t.clock.now += 301_000
+  await drained
+  expect(t.prompts).toHaveLength(2)
+  expect(t.items.get(t.item.id)?.state).not.toMatch(/QUEUED|FAILED/)
+})
 
 it('a run ended by a limit names the limit and its value, not agent error', async () => {
   const maxTurns = JSON.stringify({
