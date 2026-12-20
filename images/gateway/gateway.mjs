@@ -134,6 +134,9 @@ function localBody(parsed) {
   return Buffer.from(JSON.stringify(body))
 }
 
+/** deeper than any real request; far short of what JSON.stringify can take */
+const MAX_DEPTH = 128
+
 /** why a /openai/v1/responses body may not pass, or null */
 export function responsesForbidden(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
@@ -219,6 +222,45 @@ export function forbidden(body) {
     const type = tool?.type
     if (type !== undefined && !(typeof type === 'string' && CLIENT_TOOL.test(type)))
       return `server-side tool ${JSON.stringify(type)}`
+  }
+  // An object whose source is a URL makes the model API fetch that URL: a way out, as a
+  // server-side tool would be. A file id (a `file` source, or a `file_id` key anywhere, such as
+  // container_upload's) reads the Files API, which the gateway does not serve. Base64 and text
+  // sources carry their bytes and pass. Every object and array of the body is walked, under every
+  // key: block shapes the gateway does not know (object-shaped tool results) hide nothing. The walk
+  // is iterative and bounded: a deep body neither overflows the stack here nor later.
+  // Not walked: the agent's own data, which the model API reads as JSON and fetches nothing for. A
+  // tool's `input_schema` (a parameter may be called `file_id`) and a call's `input` (its
+  // arguments). What a tool gave back, `tool_result.content`, is content and is walked.
+  const stack = [[body, 0, false]]
+  const push = (child, depth, tool) => {
+    if (child && typeof child === 'object') stack.push([child, depth, tool])
+  }
+  while (stack.length > 0) {
+    const [value, depth, tool] = stack.pop()
+    if (depth > MAX_DEPTH) return 'body nested too deep'
+    if (Array.isArray(value)) {
+      for (const child of value) push(child, depth + 1, false)
+      continue
+    }
+    const named = typeof value.type === 'string' && /^[a-z0-9_]{1,64}$/.test(value.type)
+    const what = named ? `${value.type} block` : 'an object'
+    const source = value.source
+    const type = source && typeof source === 'object' ? source.type : undefined
+    if (type === 'url') return `${what} with a URL source`
+    if (type === 'file') return `${what} with a file source (Files API)`
+    if (Object.hasOwn(value, 'file_id')) return `${what} with a file_id (Files API)`
+    const own = tool
+      ? 'input_schema'
+      : value.type === 'tool_use' || value.type === 'server_tool_use'
+        ? 'input'
+        : undefined
+    for (const [key, child] of Object.entries(value)) {
+      if (key === own) continue
+      if (value === body && key === 'tools' && Array.isArray(child))
+        for (const t of child) push(t, depth + 2, true)
+      else push(child, depth + 1, false)
+    }
   }
   // priced differently from the table a run's budget is counted with
   if (body.speed !== undefined && body.speed !== 'standard')
@@ -392,6 +434,7 @@ export function withAdminToken(token) {
 }
 
 const ERROR_TYPE = {
+  400: 'invalid_request_error',
   401: 'authentication_error',
   402: 'billing_error',
   403: 'permission_error',
@@ -677,6 +720,18 @@ export function createGateway({
         why = 'body is not JSON'
       }
       if (why) return refuse(res, 403, why, run)
+      // What goes upstream is what was checked, never the bytes as received: with a key given
+      // twice JSON.parse keeps the last, the model API might read the first.
+      const received = body.length
+      try {
+        body = isLocal
+          ? localBody(parsed)
+          : isOpenai
+            ? responsesBody(parsed)
+            : Buffer.from(JSON.stringify(parsed))
+      } catch {
+        return refuse(res, 400, 'body cannot be serialized (nested too deep)', run)
+      }
       model = parsed.model
       price = isLocal
         ? typeof model === 'string' && run.models.includes(model)
@@ -704,8 +759,9 @@ export function createGateway({
           })
         // One request alone may take a run over its budget, by its own cost at most. Requests
         // beside it may not: they wait until what is in flight has been counted.
+        // the Responses route holds a request to what the agent sent, the others to what goes on
         reserve = worstCase(
-          body.length,
+          isOpenai ? received : body.length,
           isOpenai ? parsed.max_output_tokens : parsed.max_tokens,
           price,
         )
@@ -717,8 +773,6 @@ export function createGateway({
         run.active++
         run.reserved_usd += reserve
       }
-      if (isLocal) body = localBody(parsed)
-      else if (isOpenai) body = responsesBody(parsed)
     }
     let open = billed
     /**
@@ -764,7 +818,7 @@ export function createGateway({
         port: dest.port || (dest.protocol === 'http:' ? 80 : 443),
         method: req.method,
         path: isLocal ? `${localBase}${localPath}` : isOpenai ? openaiPath : url,
-        // the body was read whole: send it as received, with its length
+        // the body was read whole: send it (as checked, for a POST) with its length
         headers: {
           ...headers,
           host: dest.host,
