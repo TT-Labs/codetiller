@@ -236,10 +236,12 @@ it('reads every page of check runs and statuses; a reading in part says so', asy
     return new Response(JSON.stringify(body), { status: 200 })
   }) as typeof fetch
   const forge = new GitHubForge('t', api, 'https://gh.test')
-  expect(await forge.ci('o/r', 'abc')).toMatchObject({
+  expect(await forge.ci('o/r', 'abc')).toEqual({
     state: 'failed',
     failing: [{ name: 'job-120', url: null }],
     total: 150,
+    // every page counts: each job but the failed one passed
+    passed: runs.filter((r) => r.conclusion === 'success').map((r) => r.name),
   })
   expect(asked.filter((a) => a.includes('/check-runs'))).toEqual([
     '/repos/o/r/commits/abc/check-runs?per_page=100&page=1',
