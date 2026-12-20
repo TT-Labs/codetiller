@@ -624,8 +624,12 @@ export class Factory {
       if (this.base.active.has(item.id)) continue
       // queued behind the part before it: stays queued until that one is merged
       if (this.waitsFor(item.id)) continue
-      // its model is held back by the model API's rate limit: tried again after the back-off
-      if (this.base.rateLimits.taskHeld(item.id)) continue
+      // its model is held back by the model API's rate limit: tried again after the back-off,
+      // or as soon as the task is moved to another model
+      if (this.base.rateLimits.heldUntil(item.id)) {
+        this.recheckHold(item.id)
+        continue
+      }
       this.base.active.add(item.id)
       this.execute(item.id)
         .catch((e: Error) => this.base.log(`${item.id}: ${e.message}`))
@@ -650,6 +654,22 @@ export class Factory {
       this.kick()
     }
     this.working = false
+  }
+
+  /** held tasks whose model is being looked up (`recheckHold`) */
+  private readonly rechecking = new Set<string>()
+
+  /** A held task whose next run is no longer on the model it was held for starts now. */
+  private recheckHold(id: string) {
+    if (this.rechecking.has(id)) return
+    this.rechecking.add(id)
+    this.base.rateLimits
+      .taskHeld(id, async (i) => (await this.base.modelOf(i)).model)
+      .then((held) => {
+        if (!held) this.kick()
+      })
+      .catch((e: Error) => this.base.log(`${id}: ${e.message}`))
+      .finally(() => this.rechecking.delete(id))
   }
 
   /** a queued task waits for the back-off of the rate limit of its model */

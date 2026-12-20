@@ -486,8 +486,14 @@ export class Sync {
           const message = feedbackMessage(comment)
           if (!message || this.items.pulls.feedbackSeen(item.id, comment.source, comment.id))
             continue
+          const ciCommand = /^(fix\s+)?ci\b[.!]?\s*(—.*)?$/is.test(message)
+          const updateCommand = /^update\b[.!]?\s*(—.*)?$/is.test(message)
+          // A queued task (waiting for its run, or held back by the model API's rate limit) cannot
+          // take these: the command stays unseen, and so do the comments after it, until a pass
+          // finds the task out of the queue.
+          if ((ciCommand || updateCommand) && item.state === 'QUEUED') break
           // `/tiller ci`: hand the failing CI checks to the agent
-          if (/^(fix\s+)?ci\b[.!]?\s*(—.*)?$/is.test(message)) {
+          if (ciCommand) {
             this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
             await forge.acknowledge(item.repo, comment).catch(() => {})
             await this.fixCi(item.id, 'human')
@@ -496,7 +502,7 @@ export class Sync {
             break
           }
           // `/tiller update`: bring the base branch in, resolve what collides
-          if (/^update\b[.!]?\s*(—.*)?$/is.test(message)) {
+          if (updateCommand) {
             this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
             await forge.acknowledge(item.repo, comment).catch(() => {})
             const { result } = await this.update(item.id)

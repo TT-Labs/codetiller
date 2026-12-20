@@ -1801,13 +1801,13 @@ it("a write run cut off by the model API's rate limit goes back to the queue, is
   expect(items.get(other.id)?.state).toBe('QUEUED')
   expect(prompts).toHaveLength(1)
   // the worker does not try them again before their time
-  expect(t.limits.taskHeld(item.id)).toBe(true)
-  expect(t.limits.taskHeld(other.id)).toBe(true)
+  expect(t.limits.heldUntil(item.id)?.model).toBe('m')
+  expect(t.limits.heldUntil(other.id)?.model).toBe('m')
   // a restarted worker reads the hold from the timeline
   expect(new RateLimits(items, () => t.clock.now).until('m')).toBe(Date.parse(retryAt))
 
   t.clock.now += 2000
-  expect(t.limits.taskHeld(item.id)).toBe(false)
+  expect(t.limits.heldUntil(item.id)).toBeUndefined()
   await factory.execute(item.id)
   expect(prompts).toHaveLength(2)
   // the same session goes on, told what it was told before and why it stopped
@@ -1870,6 +1870,39 @@ it('after five retries in a row the task fails; enqueued again it starts anew, w
   expect(prompts[6]).toContain('mind the hook')
   expect(prompts[6]).toContain('go on')
   expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED/)
+})
+
+it('a held task moved to another model is not held by the old model', async () => {
+  const t = await rateLimitedTask(1)
+  const { factory, items, item, prompts } = t
+  const deps = (factory as unknown as { deps: { models?: ModelsByHarness; prices?: Prices } }).deps
+  const price = { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 }
+  deps.models = { 'claude-code': ['m', 'other'] }
+  deps.prices = { m: price, other: price }
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  const worker = factory as unknown as { working: boolean }
+  worker.working = true
+  try {
+    // still on m: the worker leaves it queued
+    factory.kick()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(prompts).toHaveLength(1)
+    expect(items.get(item.id)?.state).toBe('QUEUED')
+    // on another model it starts at once; m stays held
+    await factory.setModel(item.id, 'other')
+    factory.kick()
+    for (let i = 0; i < 100 && items.get(item.id)?.state === 'QUEUED'; i++)
+      await new Promise((r) => setTimeout(r, 10))
+    await factory.idle(5000)
+    expect(prompts).toHaveLength(2)
+    expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED/)
+    expect(t.limits.until('m')).toBeDefined()
+    expect(t.limits.until('other')).toBeUndefined()
+  } finally {
+    worker.working = false
+  }
 })
 
 it('a foreground worker waits out the back-off instead of leaving the task queued', async () => {
@@ -2347,6 +2380,31 @@ it('/tiller update on the PR runs the update instead of sending the word to the 
   expect(items.pendingMessages(item.id)).toHaveLength(1)
   expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
   expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(true)
+})
+
+it('/tiller update and /tiller ci on a queued task wait unseen until it leaves the queue', async () => {
+  const { items, factory, item, push } = await taskWithPr()
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  const acks: number[] = []
+  forge.acknowledge = async (_repo, c) => {
+    acks.push(c.id)
+  }
+  forge.comments = async () => [prComment(21, '/tiller update'), prComment(22, '/tiller ci')]
+  push('a.txt', 'main version\n')
+  // queued, e.g. held back by the model API's rate limit
+  items.transition(item.id, ['PR_OPEN'], 'QUEUED')
+  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(false)
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 22)).toBe(false)
+  expect(acks).toEqual([])
+  expect(items.pendingMessages(item.id)).toEqual([])
+  // out of the queue: the next pass acts on the update
+  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  await factory.syncPrs()
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(true)
+  expect(acks).toEqual([21])
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
 })
 
 it('a task runs on its own model, else the default, else its config; the choice is checked first', async () => {

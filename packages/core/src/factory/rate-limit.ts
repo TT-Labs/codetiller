@@ -21,23 +21,28 @@ export const RATE_LIMIT_BACKOFF_S = 300
 /** the longest back-off of the doubling (a `retry-after` of the model API may ask for longer) */
 export const RATE_LIMIT_BACKOFF_MAX_S = 3600
 
-/** Claude Code's final text when the model API refused it for the rate limit */
+/**
+ * Claude Code's own error message when the model API refused it for the rate limit: what its
+ * result event's text begins with
+ */
 const LIMIT_TEXTS = [
   // `API Error: Request rejected (429) · This request would exceed your account's rate limit…`
-  /^API Error\b.*(\b429\b|rate.?limit)/im,
+  /^API Error\b.*(\b429\b|rate.?limit)/i,
   // a subscription's usage limit: `Claude AI usage limit reached|1766224800`
-  /usage limit reached/i,
+  /^(Claude AI )?usage limit reached/i,
 ]
 
 /**
  * Did the model API's rate limit end this run? Undefined when not; else how long it asked to
  * wait, if it said. The gateway's count decides when it has one (it saw the 429 answers
- * themselves); without it (no gateway, or one older than the count), Claude Code's final text.
- * Only a run that ended in an error counts: one that ran into a limit of its own (turns, time,
- * budget) ended on that.
+ * themselves). Without it (no gateway, or one older than the count), Claude Code's own error
+ * message: only a result event with `is_error`, whose text is Claude Code's and not the agent's
+ * (another harness's final text is the agent's prose, never read for this). Only a run that
+ * ended in an error counts: one that ran into a limit of its own (turns, time, budget) ended on
+ * that.
  */
 export function rateLimited(
-  agent: Pick<AgentResult, 'exit' | 'limit' | 'finalText'>,
+  agent: Pick<AgentResult, 'exit' | 'limit' | 'finalText' | 'result_is_error'>,
   usage: GatewayUsage | undefined,
   now = Date.now(),
 ): { retryAfterS?: number } | undefined {
@@ -48,10 +53,11 @@ export function rateLimited(
         ? { retryAfterS: usage.retry_after_s }
         : {}
       : undefined
-  const text = agent.finalText ?? ''
+  if (!agent.result_is_error) return undefined
+  const text = (agent.finalText ?? '').trimStart()
   if (!LIMIT_TEXTS.some((re) => re.test(text))) return undefined
   // the usage limit names when it resets (epoch seconds)
-  const reset = /usage limit reached\|(\d{9,11})/i.exec(text)?.[1]
+  const reset = /^(?:Claude AI )?usage limit reached\|(\d{9,11})/i.exec(text)?.[1]
   if (reset) return { retryAfterS: Math.max(0, Math.ceil(Number(reset) - now / 1000)) }
   return {}
 }
@@ -101,7 +107,7 @@ export function cutOffStreak(events: WorkEvent[], cutOff: Set<string>): number {
  */
 export class RateLimits {
   private models: Map<string, number> | undefined
-  private readonly tasks = new Map<string, number>()
+  private readonly tasks = new Map<string, { model: string; until: number }>()
 
   constructor(
     private readonly items: WorkItems,
@@ -134,17 +140,36 @@ export class RateLimits {
     holds.set(model, Math.max(holds.get(model) ?? 0, until))
   }
 
-  /** the queued task `id` waits until `until` (ms) for its model */
-  holdTask(id: string, until: number) {
-    this.tasks.set(id, until)
+  /** the queued task `id` waits until `until` (ms) for `model`, the model of its next run */
+  holdTask(id: string, model: string, until: number) {
+    this.tasks.set(id, { model, until })
   }
 
-  /** the worker should not try task `id` yet */
-  taskHeld(id: string): boolean {
-    const until = this.tasks.get(id)
-    if (until === undefined) return false
-    if (until > this.now()) return true
+  /** the hold of task `id` whose time has not come, whatever its model is now */
+  heldUntil(id: string): { model: string; until: number } | undefined {
+    const hold = this.tasks.get(id)
+    if (!hold) return undefined
+    if (hold.until > this.now()) return hold
     this.tasks.delete(id)
+    return undefined
+  }
+
+  /**
+   * The worker should not try task `id` yet: its hold has not run out and its next run is still
+   * on the model it was held for (`modelOf`). A task moved to another model is let go.
+   */
+  async taskHeld(id: string, modelOf: (id: string) => Promise<string>): Promise<boolean> {
+    const hold = this.heldUntil(id)
+    if (!hold) return false
+    let model: string | undefined
+    try {
+      model = await modelOf(id)
+    } catch {
+      // a config that does not load: the run says so when it starts
+    }
+    // still the same hold (not replaced meanwhile), on the same model
+    if (model === hold.model) return true
+    if (this.tasks.get(id) === hold) this.tasks.delete(id)
     return false
   }
 

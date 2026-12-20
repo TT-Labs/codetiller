@@ -18,6 +18,7 @@ interface GatewayModule {
   }): http.Server
   withAdminToken(token?: string): (req: http.IncomingMessage) => boolean
   retryAfterSeconds(value: unknown, now?: number): number | undefined
+  isRateLimit(headers: Record<string, unknown>, body: string): boolean
 }
 const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url).href
 let gw: GatewayModule
@@ -313,7 +314,7 @@ it('counts what a run spends from the answers, plain and streamed', async () => 
   expect((await usageOf(token)).requests).toBe(2)
 })
 
-it("counts the model API's own 429 answers, the longest retry-after, and whether the run ended on one", async () => {
+it("counts the model API's own 429 answers, the retry-after of the last, and whether the run ended on one", async () => {
   const token = await openRun()
   expect(await usageOf(token)).toMatchObject({ rate_limited: 0, rate_limited_last: false })
   const limit = { type: 'error', error: { type: 'rate_limit_error', message: 'limit' } }
@@ -322,21 +323,62 @@ it("counts the model API's own 429 answers, the longest retry-after, and whether
     { status: 429, json: limit, headers: { 'retry-after': '30' } },
   )
   expect((await ask(token)).status).toBe(429)
-  expect((await ask(token)).status).toBe(429)
+  const second = await ask(token)
+  expect(second.status).toBe(429)
+  // the agent gets the answer as it came
+  expect(await second.json()).toEqual(limit)
   const limited = await usageOf(token)
+  // the wait the last one asked for, not the longest
   expect(limited).toMatchObject({
     rate_limited: 2,
     rate_limited_last: true,
-    retry_after_s: 120,
+    retry_after_s: 30,
     requests: 0,
     refused: 0,
   })
-  // an answer after it: the run did not end on the limit
-  replies.push({ json: { usage: { output_tokens: 10 } } })
-  expect((await ask(token)).status).toBe(200)
-  expect(await usageOf(token)).toMatchObject({ rate_limited: 2, rate_limited_last: false })
   // the gateway's own 429 (too many at once) is not the model API's limit
   expect(limited.reasons).toEqual({})
+  // an answer that succeeds after it: the run did not end on the limit, and its wait is over
+  replies.push({ json: { usage: { output_tokens: 10 } } })
+  expect((await ask(token)).status).toBe(200)
+  const after = await usageOf(token)
+  expect(after).toMatchObject({ rate_limited: 2, rate_limited_last: false })
+  expect(after.retry_after_s).toBeUndefined()
+  // the API's rate-limit headers without a retry-after: a limit, of no stated length
+  replies.push({
+    status: 429,
+    json: limit,
+    headers: { 'anthropic-ratelimit-unified-status': 'rejected' },
+  })
+  expect((await ask(token)).status).toBe(429)
+  const headed = await usageOf(token)
+  expect(headed).toMatchObject({ rate_limited: 3, rate_limited_last: true })
+  expect(headed.retry_after_s).toBeUndefined()
+})
+
+it('a 429 that is no passing rate limit is not counted as one', async () => {
+  const token = await openRun()
+  // out of credit: no retry passes it, whatever headers it carries
+  replies.push({
+    status: 429,
+    json: { error: { type: 'insufficient_quota', code: 'insufficient_quota', message: 'quota' } },
+    headers: { 'x-ratelimit-remaining-requests': '0' },
+  })
+  expect((await ask(token)).status).toBe(429)
+  replies.push({
+    status: 429,
+    json: { error: { type: 'requests', code: 'insufficient_quota', message: 'quota' } },
+    headers: { 'retry-after': '60' },
+  })
+  expect((await ask(token)).status).toBe(429)
+  // neither a retry-after nor rate-limit headers
+  replies.push({ status: 429, json: { type: 'error', error: { type: 'rate_limit_error' } } })
+  expect((await ask(token)).status).toBe(429)
+  const usage = await usageOf(token)
+  expect(usage).toMatchObject({ rate_limited: 0, rate_limited_last: false })
+  expect(usage.retry_after_s).toBeUndefined()
+  expect(gw.isRateLimit({ 'X-RateLimit-Limit-Requests': '5' }, 'not json')).toBe(true)
+  expect(gw.isRateLimit({ 'content-type': 'application/json' }, '{}')).toBe(false)
 })
 
 it('reads retry-after as seconds or as an HTTP date', () => {

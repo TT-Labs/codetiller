@@ -27,31 +27,41 @@ const usage = (over: Partial<GatewayUsage>): GatewayUsage => ({
   ...over,
 })
 
-it("recognizes a run that ended on the model API's rate limit from Claude Code's final text", () => {
-  expect(rateLimited({ exit: 'error', finalText: LIMIT_TEXT }, undefined)).toEqual({})
+/** Claude Code's result event with `is_error`: its text is Claude Code's own message */
+const cc = (over: {
+  exit?: 'ok' | 'error' | 'timeout'
+  finalText?: string
+  limit?: 'max_turns'
+}) => ({ exit: 'error' as const, result_is_error: true as const, ...over })
+
+it("recognizes a run that ended on the model API's rate limit from Claude Code's own error", () => {
+  expect(rateLimited(cc({ finalText: LIMIT_TEXT }), undefined)).toEqual({})
   // a subscription's usage limit says when it resets
   const now = Date.parse('2026-12-20T10:00:00Z')
   const reset = Math.floor(now / 1000) + 3 * 3600
   expect(
-    rateLimited(
-      { exit: 'error', finalText: `Claude AI usage limit reached|${reset}` },
-      undefined,
-      now,
-    ),
+    rateLimited(cc({ finalText: `Claude AI usage limit reached|${reset}` }), undefined, now),
   ).toEqual({ retryAfterS: 3 * 3600 })
   // not an error, another limit, another error
-  expect(rateLimited({ exit: 'ok', finalText: LIMIT_TEXT }, undefined)).toBeUndefined()
-  expect(rateLimited({ exit: 'timeout', finalText: LIMIT_TEXT }, undefined)).toBeUndefined()
+  expect(rateLimited(cc({ exit: 'ok', finalText: LIMIT_TEXT }), undefined)).toBeUndefined()
+  expect(rateLimited(cc({ exit: 'timeout', finalText: LIMIT_TEXT }), undefined)).toBeUndefined()
+  expect(rateLimited(cc({ limit: 'max_turns', finalText: LIMIT_TEXT }), undefined)).toBeUndefined()
+  expect(rateLimited(cc({ finalText: 'API Error: 500 overloaded' }), undefined)).toBeUndefined()
+  // only at the start of the text: a message that quotes one is not one
   expect(
-    rateLimited({ exit: 'error', limit: 'max_turns', finalText: LIMIT_TEXT }, undefined),
+    rateLimited(cc({ finalText: `Retried the build.\n${LIMIT_TEXT}` }), undefined),
   ).toBeUndefined()
-  expect(rateLimited({ exit: 'error', finalText: 'API Error: 500 overloaded' }, undefined)).toBe(
-    undefined,
-  )
-  // an agent that wrote about rate limits in its work did not hit one
+  expect(
+    rateLimited(cc({ finalText: 'Note: the usage limit reached its cap in the test.' }), undefined),
+  ).toBeUndefined()
+})
+
+it("never reads the agent's own prose: no is_error result, or another harness", () => {
+  // the same text without Claude Code's is_error (OpenCode, Codex: the agent's final message)
+  expect(rateLimited({ exit: 'error', finalText: LIMIT_TEXT }, undefined)).toBeUndefined()
   expect(
     rateLimited(
-      { exit: 'error', finalText: 'Added a rate limit of 429 answers per minute.' },
+      { exit: 'error', finalText: 'Claude AI usage limit reached|1766224800' },
       undefined,
     ),
   ).toBeUndefined()
@@ -67,9 +77,9 @@ it("the gateway's count of upstream 429 answers decides over the text when it ha
   ).toEqual({})
   // recovered from the 429s, then failed otherwise: not the rate limit, whatever the text says
   const recovered = usage({ rate_limited: 3, rate_limited_last: false })
-  expect(rateLimited({ exit: 'error', finalText: LIMIT_TEXT }, recovered)).toBeUndefined()
+  expect(rateLimited(cc({ finalText: LIMIT_TEXT }), recovered)).toBeUndefined()
   // a gateway without the count: the text
-  expect(rateLimited({ exit: 'error', finalText: LIMIT_TEXT }, usage({}))).toEqual({})
+  expect(rateLimited(cc({ finalText: LIMIT_TEXT }), usage({}))).toEqual({})
 })
 
 it('backs off 5 minutes, doubling up to an hour, or longer when the API asks', () => {
@@ -124,7 +134,7 @@ it('a cut-off run leaves the messages it carried pending; counts the cut-off run
   expect(items.pendingMessages(id)).toEqual([])
 })
 
-it('holds a model until the latest time on the timeline: a restarted worker reads it back', () => {
+it('holds a model until the latest time on the timeline: a restarted worker reads it back', async () => {
   const { items, id, run } = task()
   run(1, false)
   const now = Date.parse('2026-12-20T10:00:00Z')
@@ -138,11 +148,19 @@ it('holds a model until the latest time on the timeline: a restarted worker read
   expect(limits.until('free')).toBeUndefined()
   limits.now = () => now + 11 * 60_000
   expect(limits.until('m')).toBeUndefined()
-  // a task held back is skipped until its time
-  limits.holdTask(id, at(20).getTime())
-  expect(limits.taskHeld(id)).toBe(true)
+  // a task held back is skipped until its time, while its next run is on the held model
+  limits.holdTask(id, 'm', at(20).getTime())
+  let model = 'm'
+  const modelOf = async () => model
+  expect(await limits.taskHeld(id, modelOf)).toBe(true)
   expect(limits.heldTasks()).toEqual([id])
+  // moved to another model: let go
+  model = 'free'
+  expect(await limits.taskHeld(id, modelOf)).toBe(false)
+  expect(limits.heldTasks()).toEqual([])
+  model = 'm'
+  limits.holdTask(id, 'm', at(20).getTime())
   limits.now = () => now + 21 * 60_000
-  expect(limits.taskHeld(id)).toBe(false)
+  expect(await limits.taskHeld(id, modelOf)).toBe(false)
   expect(limits.heldTasks()).toEqual([])
 })

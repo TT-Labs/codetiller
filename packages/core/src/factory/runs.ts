@@ -152,7 +152,7 @@ export class Runs {
       limits.release(id)
       return false
     }
-    limits.holdTask(id, until)
+    limits.holdTask(id, model, until)
     this.base.log(
       `${id}: ${model} held back by its rate limit until ${new Date(until).toISOString()}`,
     )
@@ -755,7 +755,7 @@ export class Runs {
     }
     items.event(item.id, 'factory', 'state', retryText(model, until, n), run.id)
     items.transition(item.id, ['RUNNING'], 'QUEUED')
-    limits.holdTask(item.id, until.getTime())
+    limits.holdTask(item.id, model, until.getTime())
     return true
   }
 

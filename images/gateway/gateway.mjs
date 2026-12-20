@@ -484,18 +484,61 @@ export function retryAfterSeconds(value, now = Date.now()) {
 }
 
 /**
+ * A 429 answer of the model API that is its rate limit, a wait that passes: it says how long
+ * (`retry-after`) or carries the API's rate-limit headers. A 429 that says the account is out of
+ * credit (`insufficient_quota`, OpenAI) is no wait: no retry would pass it.
+ */
+export function isRateLimit(headers, body) {
+  if (/insufficient_quota/.test(body ?? '')) {
+    try {
+      const error = JSON.parse(body)?.error
+      if (error?.type === 'insufficient_quota' || error?.code === 'insufficient_quota') return false
+    } catch {
+      // not JSON: the headers decide
+    }
+  }
+  return Object.keys(headers).some((name) => {
+    const lower = name.toLowerCase()
+    return (
+      lower === 'retry-after' ||
+      lower.startsWith('x-ratelimit-') ||
+      lower.startsWith('anthropic-ratelimit-')
+    )
+  })
+}
+
+/** the most of a 429's body that is read to tell its kind */
+const LIMIT_BODY_MAX = 64 * 1024
+
+/**
  * The model API's own rate limit (a 429 from upstream, not one of the gateway's): counted per
- * run, with the longest `retry-after` it asked for, and whether the run's last model call ended
- * on one. The factory reads that as "the run was cut off by the rate limit", which is more
- * reliable than the agent's final text.
+ * run, with the `retry-after` of the last one, and whether the run's last model call ended on
+ * one. The factory reads that as "the run was cut off by the rate limit", which is more reliable
+ * than the agent's final text. A 429's body is read (alongside its way to the agent) to tell a
+ * rate limit from an account out of credit; it is counted once it has been read.
  */
 function noteRateLimit(run, answer, billed) {
-  const limited = answer.statusCode === 429
-  if (billed) run.rate_limited_last = limited
-  if (!limited) return
-  run.rate_limited++
-  const after = retryAfterSeconds(answer.headers['retry-after'])
-  if (after !== undefined) run.retry_after_s = Math.max(run.retry_after_s ?? 0, after)
+  const status = answer.statusCode ?? 502
+  if (status !== 429) {
+    if (billed) run.rate_limited_last = false
+    // a later answer that succeeds: the limit has passed, its wait with it
+    if (status < 300) run.retry_after_s = undefined
+    return
+  }
+  const chunks = []
+  let size = 0
+  answer.on('data', (c) => {
+    if (size >= LIMIT_BODY_MAX) return
+    chunks.push(c)
+    size += c.length
+  })
+  answer.on('end', () => {
+    const limited = isRateLimit(answer.headers, Buffer.concat(chunks).toString('utf8'))
+    if (billed) run.rate_limited_last = limited
+    if (!limited) return
+    run.rate_limited++
+    run.retry_after_s = retryAfterSeconds(answer.headers['retry-after'])
+  })
 }
 
 /** The base URL of a local model server: http(s), no credentials, no query; throws otherwise. */

@@ -129,6 +129,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ...(exit === 'error' && ev?.subtype === 'error_max_turns'
         ? { limit: 'max_turns' as const }
         : {}),
+      ...(ev?.is_error ? { result_is_error: true as const } : {}),
       session_id: ev?.session_id,
     }
   }

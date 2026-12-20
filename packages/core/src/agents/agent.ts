@@ -21,6 +21,11 @@ export interface AgentResult {
   stderr?: string
   /** the run ended at its turn limit (`limits.max_turns`); its exit stays `error` */
   limit?: 'max_turns'
+  /**
+   * Claude Code's result event said `is_error`: its `finalText` is then Claude Code's own error
+   * message (`API Error: …`), not the agent's prose. Set by the Claude Code adapter only.
+   */
+  result_is_error?: true
   session_id?: string // harness session, for resuming later (factory)
 }
 
