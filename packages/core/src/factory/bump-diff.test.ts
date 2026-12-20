@@ -1040,3 +1040,87 @@ describe('re-review at 9065397', () => {
     expect(lastPackage('qs/@types/lodash')).toBe('@types/lodash')
   })
 })
+
+describe('yarn classic: every line of the alerted entry is read, quoted keys too', () => {
+  const own = (v: string) => `https://registry.yarnpkg.com/lodash/-/lodash-${v}.tgz#abc`
+  const entry = (lines: string[]) => `# yarn lockfile v1\n\nlodash@^4.17.20:\n${lines.join('\n')}\n`
+  const base = entry([
+    '  version "4.17.20"',
+    `  resolved "${own('4.17.20')}"`,
+    '  integrity sha512-a',
+  ])
+  const run = (lines: string[]) =>
+    npm([{ path: 'yarn.lock', base, head: entry(lines) }], {
+      manifests: ['yarn.lock'],
+      lockfiles: ['yarn.lock'],
+    })
+  const good = ['  version "4.17.21"', `  resolved "${own('4.17.21')}"`, '  integrity sha512-b']
+
+  it('quoted keys are the same keys: read, and a duplicate across both forms fails', () => {
+    // all quoted, as yarn also writes them: the bump passes
+    expect(
+      run(['  "version" "4.17.21"', `  "resolved" "${own('4.17.21')}"`, '  "integrity" sha512-b']),
+    ).toEqual([])
+    // the reviewer's case: a quoted `resolved` next to the genuine one
+    expect(run([...good, '  "resolved" "https://evil.example/evil.tgz"'])[0]).toBe(
+      'yarn.lock: entry lodash@^4.17.20: resolved given more than once',
+    )
+    // the quoted one first, the plain one after: the same
+    expect(run(['  "resolved" "https://evil.example/evil.tgz"', ...good])[0]).toBe(
+      'yarn.lock: entry lodash@^4.17.20: resolved given more than once',
+    )
+    expect(run([...good, '  "version" "4.17.21"'])[0]).toBe(
+      'yarn.lock: entry lodash@^4.17.20: version given more than once',
+    )
+    // a quoted `resolved` alone is read as the resolved: an evil one fails as any would
+    expect(
+      run([
+        '  version "4.17.21"',
+        '  "resolved" "https://registry.yarnpkg.com/evil/-/evil-4.17.21.tgz"',
+      ]),
+    ).toContain(
+      'yarn.lock: lodash 4.17.21 is locked to https://registry.yarnpkg.com/evil/-/evil-4.17.21.tgz, not its own tarball on the registry',
+    )
+  })
+
+  it('a line the reader cannot classify fails; a dependency block is fine', () => {
+    expect(
+      run([
+        ...good,
+        '  dependencies:',
+        '    qs "^6.11.0"',
+        '  optionalDependencies:',
+        '    fsevents "^2"',
+      ]),
+    ).toEqual([])
+    expect(run([...good, '  languageName node', '  linkType hard'])).toEqual([])
+    const fails: [string[], string][] = [
+      [[...good, '  tarball "https://evil.example/evil.tgz"'], 'an unknown key "tarball"'],
+      [[...good, '  "uid" "x"'], 'an unknown key "uid"'],
+      [
+        [...good, '    resolved "https://evil.example/evil.tgz"'],
+        'a line outside a dependency block: resolved "https://evil.example/evil.tgz"',
+      ],
+      [
+        [...good, '   resolved "https://evil.example/evil.tgz"'],
+        'a line it cannot read: resolved "https://evil.example/evil.tgz"',
+      ],
+      [
+        [...good, '\tresolved "https://evil.example/evil.tgz"'],
+        'a line it cannot read: resolved "https://evil.example/evil.tgz"',
+      ],
+      [[...good, '  dependencies "x"'], 'dependencies is not a block: dependencies "x"'],
+      [
+        ['  version "4.17.21" extra', `  resolved "${own('4.17.21')}"`],
+        'version has no value it can read: version "4.17.21" extra',
+      ],
+      // a block ends at the next own key: a deeper line after it is outside one
+      [
+        [...good, '  dependencies:', '    qs "^6"', '  languageName node', '    evil "^1"'],
+        'a line outside a dependency block: evil "^1"',
+      ],
+    ]
+    for (const [lines, says] of fails)
+      expect(run(lines), says).toContain(`yarn.lock: entry lodash@^4.17.20: ${says}`)
+  })
+})

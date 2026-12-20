@@ -354,6 +354,57 @@ const descriptors = (header: string) =>
     .split(',')
     .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
 
+/** an alerted entry's own keys that hold a value, and those that open a dependency block */
+const YARN_VALUES = new Set(['version', 'resolved', 'integrity', 'languageName', 'linkType'])
+const YARN_BLOCKS = new Set(['dependencies', 'optionalDependencies'])
+
+/**
+ * The body of a yarn.lock v1 entry, read strictly: each line is one of the entry's own keys
+ * (two spaces in, `version "…"` or `"version" "…"`, yarn reads both) with a value, a dependency
+ * block's header (`dependencies:`), or a line of that block (four spaces or more in). Anything
+ * else (an unknown key, another indentation, a value that is not one word or one quoted string)
+ * and any key given twice, quoted or not, is a problem: yarn takes the last of a key, the check
+ * takes neither.
+ */
+export function yarnEntry(body: string[]): { values: Map<string, string>; problems: string[] } {
+  const values = new Map<string, string>()
+  const seen = new Map<string, number>()
+  const problems: string[] = []
+  let inBlock = false
+  for (const line of body) {
+    if (/^ {4,}\S/.test(line)) {
+      if (!inBlock) problems.push(`a line outside a dependency block: ${line.trim()}`)
+      continue
+    }
+    const m = /^ {2}(?:"((?:[^"\\]|\\.)*)"|([^\s":]+)):?(?:[ \t]+(.*?))?\s*$/.exec(line)
+    const key = m?.[1] ?? m?.[2]
+    if (!m || key === undefined) {
+      problems.push(`a line it cannot read: ${line.trim()}`)
+      inBlock = false
+      continue
+    }
+    seen.set(key, (seen.get(key) ?? 0) + 1)
+    const raw = m[3]
+    if (YARN_BLOCKS.has(key)) {
+      inBlock = raw === undefined
+      if (!inBlock) problems.push(`${key} is not a block: ${line.trim()}`)
+      continue
+    }
+    inBlock = false
+    if (!YARN_VALUES.has(key)) {
+      problems.push(`an unknown key ${JSON.stringify(key)}`)
+      continue
+    }
+    const v = raw === undefined ? null : /^"((?:[^"\\]|\\.)*)"$|^([^\s"]+)$/.exec(raw)
+    const text = v?.[1] ?? v?.[2]
+    if (text === undefined) problems.push(`${key} has no value it can read: ${line.trim()}`)
+    else if (!values.has(key)) values.set(key, text)
+  }
+  const twice = [...seen].filter(([, n]) => n > 1).map(([k]) => k)
+  if (twice.length) problems.unshift(`${twice.join(', ')} given more than once`)
+  return { values, problems }
+}
+
 /**
  * yarn.lock v1: entries by their header. An entry of the alerted package (by its first
  * descriptor) must ask for it by plain ranges only (`lodash@^4`, not `lodash@npm:evil@^1`, a URL or
@@ -381,17 +432,9 @@ function yarnClassic(text: string, pkg: string): Reading {
           wrong.add(`entry ${header.replace(/:\s*$/, '')}: ${d} is not ${pkg} by a version range`)
       }
       const entry = header.replace(/:\s*$/, '')
-      // the entry's own keys are indented by exactly two spaces (deeper ones are its
-      // dependencies); yarn takes the last of a key given twice, so twice is not read at all
-      const own = body.flatMap((l) => {
-        const m = /^ {2}([A-Za-z]+):? +"?([^"\s]+)"?\s*$/.exec(l)
-        return m?.[1] && m[2] ? [[m[1], m[2]] as const] : []
-      })
-      const twice = ['version', 'resolved', 'integrity'].filter(
-        (k) => own.filter(([key]) => key === k).length > 1,
-      )
-      if (twice.length) wrong.add(`entry ${entry}: ${twice.join(', ')} given more than once`)
-      const value = (key: string) => own.find(([k]) => k === key)?.[1]
+      const own = yarnEntry(body)
+      for (const problem of own.problems) wrong.add(`entry ${entry}: ${problem}`)
+      const value = (key: string) => own.values.get(key)
       const resolved = value('resolved')
       const version = lockedVersion(value('version'))
       sources.push(resolved ? origin(resolved) : 'none')
