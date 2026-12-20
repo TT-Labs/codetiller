@@ -2362,6 +2362,96 @@ it('update: a conflict is handed to the agent with the files named; the base mov
   await expect(factory.update(item.id)).resolves.toMatchObject({ result: 'current' })
 })
 
+it('update: an update left open by a failed run is refused, not committed with its markers', async () => {
+  const { items, factory, item, ws, repo, push } = await taskWithPr()
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  const merged = await repo.head()
+  // its runs were cut off until the retries ran out: FAILED with the merge still open
+  items.transition(item.id, ['QUEUED'], 'FAILED')
+  push('other.txt', 'later on main\n')
+  for (let i = 0; i < 2; i++) {
+    await expect(factory.update(item.id)).rejects.toThrow(
+      'an update is still open: enqueue the task to finish it',
+    )
+    push(`more-${i}.txt`, 'x\n')
+  }
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(await repo.merging()).toBe(true)
+  expect(await repo.head()).toBe(merged)
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toContain('<<<<<<< ')
+})
+
+it('/tiller update on a task whose update is still open is refused on the PR, naming `/tiller`', async () => {
+  const { items, factory, item, repo, push, comments } = await taskWithPr()
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  const merged = await repo.head()
+  items.transition(item.id, ['QUEUED'], 'FAILED')
+  push('other.txt', 'later on main\n')
+  forge.comments = async () => [prComment(21, '/tiller update')]
+  const out = await factory.syncPrs()
+  expect(out).toMatchObject({ queued: [], errors: [] })
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(true)
+  expect(comments.at(-1)).toContain('**Update refused:** an earlier update is still open')
+  expect(comments.at(-1)).toContain('Comment `/tiller` to have the agent finish it')
+  expect(comments.at(-1)).not.toContain('enqueue')
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(await repo.merging()).toBe(true)
+  expect(await repo.head()).toBe(merged)
+  // said once: the comment is seen
+  await factory.syncPrs()
+  expect(comments.filter((c) => c.includes('Update refused'))).toHaveLength(1)
+})
+
+it('a merge left open without its message: the update is refused, the next run is told and concludes it', async () => {
+  const fx = await taskWithPr('Resolved the conflict.\n\nTILLER-COMMIT: Resolve it\nTILLER: DONE')
+  const { root, items, factory, item, ws, repo, push, prompts } = fx
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  for (const name of ['implement.md', 'continue.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  // an update that died between its merge and queuing the task: the merge is open, no message
+  const main = push('a.txt', 'main version\n')
+  await repo.fetch(join(root, 'remote'), main)
+  expect(await repo.merge(main, 'Merge the default branch')).toEqual({ conflicts: ['a.txt'] })
+  const merged = await repo.head()
+  items.transition(item.id, ['PR_OPEN'], 'FAILED')
+  expect(items.pendingMessages(item.id)).toEqual([])
+  await expect(factory.update(item.id)).rejects.toThrow('an update is still open')
+  expect(await repo.head()).toBe(merged)
+
+  const deps = (factory as unknown as { deps: { sandbox: Sandbox; preflight?: unknown } }).deps
+  deps.preflight = undefined
+  const inner = deps.sandbox
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+      if (promptFile) {
+        prompts.push(readFileSync(promptFile, 'utf8'))
+        writeFileSync(join(ws, 'a.txt'), 'resolved\n')
+      }
+      return inner.exec(req)
+    },
+  }
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  // the agent was told the merge is open, and which files git still records as conflicting
+  expect(prompts.at(-1)).toContain('A merge of the base branch into your branch is still open')
+  expect(prompts.at(-1)).toContain('- a.txt')
+  // its commit concludes that merge, without markers
+  expect(await repo.merging()).toBe(false)
+  const head = await repo.head()
+  const parents = (await repo.git(['rev-list', '--parents', '-n', '1', head])).trim().split(' ')
+  expect(parents).toEqual([head, merged, main])
+  expect(await repo.markers(head)).toEqual([])
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('resolved\n')
+})
+
 it('sync records how a PR stands against the default branch and says once when it conflicts', async () => {
   const { items, factory, item, push } = await taskWithPr()
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge

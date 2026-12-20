@@ -107,6 +107,12 @@ export class TaskRepo {
     return exists(join(this.gitDir, 'MERGE_HEAD'))
   }
 
+  /** Paths git still records as unmerged: the conflicts of an open merge not yet committed. */
+  async conflicts(): Promise<string[]> {
+    const unmerged = await this.git(['diff', '--name-only', '--diff-filter=U'])
+    return unmerged.split('\n').filter(Boolean)
+  }
+
   /** Bring `commit` from another local repository (the repo cache) into this git dir. */
   async fetch(src: string, commit: string) {
     await this.git(['fetch', '--quiet', src, commit])
@@ -126,8 +132,7 @@ export class TaskRepo {
       await this.git([...ident(this.author), ...args, commit])
       return { head: await this.head() }
     } catch (e) {
-      const unmerged = await this.git(['diff', '--name-only', '--diff-filter=U'])
-      const conflicts = unmerged.split('\n').filter(Boolean)
+      const conflicts = await this.conflicts()
       // not a conflict (unrelated histories, a dirty tree): that is an error, not work for the agent
       if (conflicts.length === 0) throw e
       return { conflicts }
