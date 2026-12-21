@@ -215,16 +215,20 @@ const DEEP_SENT_BY_HAND = 'findings of the deep reader sent to the agent by hand
  * The review loop's cap within a round (`review.budget_usd`): is the task's budget spent, so that
  * no deep reading and no second try of a reading that did not parse is made? Only while the loop
  * runs (`fix: auto`) and no pull request is open; `spent` is what the task's readings and round
- * runs cost (`ReviewLoops.spent`), `extra` what a reading under way has cost so far.
- * `budget_usd: 0` starts no round, so there is no round to cap: the first readings (the deep
- * reading, a second try) are made as without the loop.
+ * runs cost (`ReviewLoops.spent`), `extra` what a reading under way has cost so far, `rounds`
+ * the rounds the task has had. Where no round can start there is no round to cap, and the first
+ * readings (the deep reading, a second try) are made as without the loop: at `budget_usd: 0`, and
+ * on a task without a round whose budget is below a round's expected cost (`round_cost_usd`,
+ * which {@link expectedRoundCost} stays at until a first round ran).
  */
 export function budgetSpentWithin(
-  settings: Pick<ReviewSettings, 'enabled' | 'fix' | 'budget_usd'>,
-  at: { prOpen: boolean; spent: number; extra: number },
+  settings: Pick<ReviewSettings, 'enabled' | 'fix' | 'budget_usd' | 'round_cost_usd'>,
+  at: { prOpen: boolean; spent: number; extra: number; rounds: number },
 ): boolean {
-  if (!settings.enabled || settings.fix !== 'auto' || at.prOpen || settings.budget_usd <= 0)
-    return false
+  if (!settings.enabled || settings.fix !== 'auto' || at.prOpen) return false
+  const noRound =
+    settings.budget_usd <= 0 || (!at.rounds && settings.budget_usd < roundCost(settings))
+  if (noRound) return false
   return at.spent + at.extra >= settings.budget_usd
 }
 
@@ -892,6 +896,7 @@ export class Delivery {
         prOpen: Boolean(this.items.pulls.pr(item.id)),
         spent: this.items.loops.spent(item.id),
         extra,
+        rounds: this.items.loops.rounds(item.id).length,
       })
   }
 

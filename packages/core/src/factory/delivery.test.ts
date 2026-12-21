@@ -198,7 +198,7 @@ it('proven findings carried past their reading: none with prove_after_fix off, e
 
 it('the review budget within a round: spent once what was spent reaches it, only while the loop runs before the pull request', () => {
   const loop = { ...REVIEW_DEFAULTS, enabled: true, fix: 'auto' as const, budget_usd: 1 }
-  const at = { prOpen: false, spent: 0.6, extra: 0 }
+  const at = { prOpen: false, spent: 0.6, extra: 0, rounds: 1 }
   expect(budgetSpentWithin(loop, at)).toBe(false)
   // the reading under way counts: its first try's cost reaches the budget
   expect(budgetSpentWithin(loop, { ...at, extra: 0.4 })).toBe(true)
@@ -213,4 +213,16 @@ it('the review budget within a round: spent once what was spent reaches it, only
     false,
   )
   expect(budgetSpentWithin({ ...loop, budget_usd: 0 }, { ...at, spent: 2 })).toBe(false)
+  // a budget below a round's expected cost (round_cost_usd, default 1): no round can start on a
+  // task without one, so nothing to cap either; once a round ran (settings changed), the cap holds
+  const low = { ...loop, budget_usd: 0.5 }
+  expect(budgetSpentWithin(low, { ...at, spent: 0.6, rounds: 0 })).toBe(false)
+  expect(budgetSpentWithin(low, { ...at, spent: 0.6, rounds: 1 })).toBe(true)
+  expect(budgetSpentWithin({ ...low, round_cost_usd: 0.4 }, { ...at, spent: 0.6, rounds: 0 })).toBe(
+    true,
+  )
+  // at round_cost_usd exactly, a round could start: the cap holds
+  expect(budgetSpentWithin({ ...loop, round_cost_usd: 1 }, { ...at, spent: 1, rounds: 0 })).toBe(
+    true,
+  )
 })
