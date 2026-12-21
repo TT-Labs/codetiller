@@ -1,0 +1,146 @@
+import { expect, it } from 'vitest'
+import { answersSentFindings } from './delivery.js'
+import type { WorkEvent } from './model.js'
+
+let id = 0
+const ev = (
+  actor: WorkEvent['actor'],
+  kind: WorkEvent['kind'],
+  text: string | null = null,
+  run_id: string | null = null,
+): WorkEvent => ({
+  id: ++id,
+  item_id: 'T',
+  at: '2026-12-01T00:00:00Z',
+  actor,
+  kind,
+  text,
+  run_id,
+  verdict: null,
+  person: null,
+})
+
+const BY_HAND = 'findings of the second reader sent to the agent by hand: 1 concern ([quality] x)'
+const run1 = () => [ev('human', 'enqueued'), ev('factory', 'run_started', 'run 1', 'r1')]
+const run2 = () => ev('factory', 'run_started', 'run 2', 'r2')
+
+it('a run is a round only when findings sent to the agent queued it, and nothing else did', () => {
+  // findings a person sent
+  expect(
+    answersSentFindings(
+      [
+        ...run1(),
+        ev('human', 'message', 'A human sends…'),
+        ev('human', 'enqueued', BY_HAND),
+        run2(),
+      ],
+      'r2',
+    ),
+  ).toBe(true)
+  // the factory's automatic round
+  const auto = 'second reader: 1 concern ([quality] x) sent to the agent (round 1 of 1)'
+  expect(
+    answersSentFindings(
+      [
+        ...run1(),
+        ev('factory', 'message', 'A second reader…'),
+        ev('factory', 'enqueued', auto),
+        run2(),
+      ],
+      'r2',
+    ),
+  ).toBe(true)
+  // a human message (or a /tiller comment) on top of them: read in full
+  expect(
+    answersSentFindings(
+      [
+        ...run1(),
+        ev('human', 'message', 'A human sends…'),
+        ev('human', 'enqueued', BY_HAND),
+        ev('human', 'message', 'and rename it'),
+        run2(),
+      ],
+      'r2',
+    ),
+  ).toBe(false)
+  // a human message, a CI failure, a base update
+  for (const queued of [
+    () => [ev('human', 'message', 'rename it'), ev('human', 'enqueued')],
+    () => [
+      ev('factory', 'message', 'CI failed: …'),
+      ev('factory', 'enqueued', 'CI failed on PR #1'),
+    ],
+    () => [ev('factory', 'enqueued', 'update from main')],
+  ]) {
+    const before = run1()
+    expect(answersSentFindings([...before, ...queued(), run2()], 'r2')).toBe(false)
+  }
+  // a retry: nothing queued it since the run before
+  expect(
+    answersSentFindings(
+      [
+        ...run1(),
+        ev('human', 'message', 'A human sends…'),
+        ev('human', 'enqueued', BY_HAND),
+        ev('factory', 'run_started', 'run 2', 'r2'),
+        ev('factory', 'run_started', 'run 3', 'r3'),
+      ],
+      'r3',
+    ),
+  ).toBe(false)
+  // the first run, and a run not on the timeline
+  expect(answersSentFindings(run1(), 'r1')).toBe(false)
+  expect(answersSentFindings(run1(), 'nope')).toBe(false)
+})
+
+it('a run the rate limit cut off since the last run: its messages and an open merge reach this run, so it is no round', () => {
+  // PR open; `/tiller do X` queues run B, the rate limit cuts it off (until FAILED); a person
+  // sends the old reading's findings, run C carries "do X" too
+  const doX = () => [
+    ...run1(),
+    ev('human', 'message', 'do X'),
+    ev('human', 'enqueued', 'PR comment'),
+    ev('factory', 'run_started', 'run 2', 'rB'),
+    ev('factory', 'state', 'model API rate limit on m …', 'rB'),
+    ev('human', 'message', 'A human sends…'),
+    ev('human', 'enqueued', BY_HAND),
+    ev('factory', 'run_started', 'run 3', 'rC'),
+  ]
+  expect(answersSentFindings(doX(), 'rC', new Set(['rB']))).toBe(false)
+  // an `/tiller update` whose merge the cut-off run left open: the base's changes are in C's diff
+  const update = [
+    ...run1(),
+    ev('factory', 'enqueued', 'update from main: conflicts in a.ts'),
+    ev('factory', 'run_started', 'run 2', 'rB'),
+    ev('factory', 'state', 'model API rate limit on m …', 'rB'),
+    ev('human', 'message', 'A human sends…'),
+    ev('human', 'enqueued', BY_HAND),
+    ev('factory', 'run_started', 'run 3', 'rC'),
+  ]
+  expect(answersSentFindings(update, 'rC', new Set(['rB']))).toBe(false)
+  // the findings run itself cut off: its retry is read in full too
+  const retried = [
+    ...run1(),
+    ev('human', 'message', 'A human sends…'),
+    ev('human', 'enqueued', BY_HAND),
+    ev('factory', 'run_started', 'run 2', 'rB'),
+    ev('factory', 'state', 'model API rate limit on m …', 'rB'),
+    ev('factory', 'run_started', 'run 3', 'rC'),
+  ]
+  expect(answersSentFindings(retried, 'rC', new Set(['rB']))).toBe(false)
+  // two sends before the run, nothing cut off: still a round
+  expect(
+    answersSentFindings(
+      [
+        ...run1(),
+        ev('human', 'message', 'A human sends…'),
+        ev('human', 'enqueued', BY_HAND),
+        ev('human', 'message', 'A human sends…'),
+        ev('human', 'enqueued', BY_HAND),
+        run2(),
+      ],
+      'r2',
+      new Set(),
+    ),
+  ).toBe(true)
+})

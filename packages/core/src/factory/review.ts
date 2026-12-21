@@ -36,6 +36,15 @@ const FindingSchema = z.object({
 export const ReviewReportSchema = z.object({
   summary: z.string().default(''),
   findings: z.array(FindingSchema).default([]),
+  /**
+   * A round reading only (see {@link roundReport}): the commit the round's change was read from
+   * (the head of the reading whose findings were sent) and the sent findings it resolved. The
+   * findings above are what stays open after it.
+   */
+  round: z
+    .object({ from: z.string(), resolved: z.array(FindingSchema).default([]) })
+    .optional()
+    .catch(undefined),
 })
 
 export type ReviewFinding = z.infer<typeof FindingSchema>
@@ -45,6 +54,11 @@ export type ReviewReport = z.infer<typeof ReviewReportSchema>
  * `error` = the reader itself failed: nothing is known, and nothing is held back because of it.
  */
 export type ReviewVerdict = 'ok' | 'notes' | 'concerns' | 'error'
+/**
+ * `full`: the whole change against the task's base commit; `round`: only the change of one round,
+ * against the findings that round was sent to answer (see {@link Delivery} for when).
+ */
+export type ReviewScope = 'full' | 'round'
 
 const FENCE = /```json\s*\n([\s\S]*?)```/g
 
@@ -93,9 +107,18 @@ export const combinedVerdict = (...verdicts: ReviewVerdict[]): ReviewVerdict =>
 const where = (f: ReviewFinding) => (f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '')
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
-/** For the timeline and the PR: the verdict line, then one entry per finding, concerns first. */
+/**
+ * For the timeline and the PR: the verdict line, then one entry per finding, concerns first. A
+ * round reading says so first, with the sent findings it resolved; its findings are those open.
+ */
 export function renderReview(r: ReviewReport, reader: Reader = 'second'): string {
   const who = readerName(reader)
+  if (r.round) {
+    const { resolved } = r.round
+    const head = `${who}, this round's change since ${r.round.from.slice(0, 7)}: ${resolved.length ? `resolved ${resolved.map((f) => `[${tagOf(f)}] ${f.title}`).join('; ')}` : 'none of the sent findings resolved'}`
+    const { round: _, ...open } = r
+    return `${head}\n${renderReview(open, reader)}`
+  }
   if (!r.findings.length) return `${who}: no concerns${r.summary ? `\n\n${r.summary}` : ''}`
   const concerns = r.findings.filter(blocking)
   const notes = r.findings.filter((f) => !blocking(f))
@@ -215,6 +238,11 @@ export interface ReviewSettings {
   level: ReviewLevel
   max_rounds: number
   /**
+   * Once the pull request is open, a run that only answered findings sent to it is read as a
+   * round: its own change, against those findings. false = every reading reads the whole change.
+   */
+  round_reading: boolean
+  /**
    * Globs of paths that guard something (`util/glob.ts`): a change touching one is read once
    * more, by the deep reader, with an adversarial brief. None or empty = no deep reading.
    */
@@ -249,6 +277,7 @@ export const ReviewSettingsSchema = z
     fix: z.enum(['off', 'auto']).optional(),
     level: z.enum(REVIEW_LEVELS).optional(),
     max_rounds: z.number().int().min(0).optional(),
+    round_reading: z.boolean().optional(),
     deep: z
       .array(
         z.string().superRefine((glob, ctx) => {
@@ -302,6 +331,7 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   fix: 'off',
   level: 'concerns',
   max_rounds: 1,
+  round_reading: true,
   ...PROVE_DEFAULTS,
 }
 
@@ -521,4 +551,92 @@ export function roundFindings(
     findings: back(read?.report, read?.verdicts?.second ?? read?.verdict),
     deep: back(read?.deep, read?.verdicts?.deep),
   }
+}
+
+/**
+ * What a round reading answers: for each sent finding (by its number in the prompt's list,
+ * 1-based) whether this round's change resolved it, and what the round's change itself brought
+ * that the reader would raise (`findings`, as in a full reading).
+ */
+const RoundAnswerSchema = z.object({
+  summary: z.string().default(''),
+  answers: z
+    .array(
+      z.object({
+        finding: z.number().int().positive(),
+        resolved: z.boolean(),
+        detail: z.string().default(''),
+      }),
+    )
+    .default([]),
+  findings: z.array(FindingSchema).default([]),
+})
+
+export type RoundAnswer = z.infer<typeof RoundAnswerSchema>
+
+/** The round reader's answer: the last fenced JSON block of its final message. */
+export function parseRoundAnswer(finalText: string | undefined): RoundAnswer {
+  const raw = [...(finalText ?? '').matchAll(FENCE)].at(-1)?.[1]
+  if (!raw) throw new Error("no JSON block in the second reader's answer")
+  return RoundAnswerSchema.parse(JSON.parse(raw))
+}
+
+/**
+ * The reading a round leaves on the task. Of the previous reading's findings, a sent one is
+ * dropped only when the round reader said it is resolved; one it said is not, or did not answer
+ * about, stays open (with the reader's word on it); one that was not sent stays as it was (the
+ * round did not set out to answer it and it was not read again). After them, what the round's
+ * change brought.
+ */
+export function roundReport(
+  previous: ReviewReport,
+  /** the numbers (in {@link orderedFindings} of `previous`) of the findings sent */
+  sent: number[],
+  answer: RoundAnswer,
+  from: string,
+): ReviewReport {
+  const all = orderedFindings(previous)
+  const resolved: ReviewFinding[] = []
+  const open: ReviewFinding[] = []
+  for (const [i, f] of all.entries()) {
+    const asked = sent.indexOf(i + 1)
+    const said = asked < 0 ? undefined : answer.answers.find((a) => a.finding === asked + 1)
+    if (said?.resolved) resolved.push(f)
+    else if (said?.detail) {
+      const why = `still open after the round: ${said.detail}`
+      open.push({ ...f, detail: f.detail ? `${f.detail} (${why})` : why })
+    } else open.push(f)
+  }
+  return {
+    summary: answer.summary,
+    findings: [...open, ...answer.findings],
+    round: { from, resolved },
+  }
+}
+
+/** The findings a round was sent to answer, numbered for the round reader's prompt. */
+export const sentFindingsList = (previous: ReviewReport, sent: number[]): string =>
+  sent
+    .flatMap((n, i) => {
+      const f = orderedFindings(previous)[n - 1]
+      return f
+        ? [`${i + 1}. [${tagOf(f)}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`]
+        : []
+    })
+    .join('\n')
+
+/**
+ * The numbers (in {@link orderedFindings}) of `picked` findings of a reading, matched by value
+ * (the reading may have been read back from the store), each number once.
+ */
+export const findingNumbers = (r: ReviewReport, picked: ReviewFinding[]): number[] => {
+  const all = orderedFindings(r).map((f) => JSON.stringify(f))
+  const used = new Set<number>()
+  return picked.flatMap((f) => {
+    const key = JSON.stringify(f)
+    const i = all.findIndex((a, j) => a === key && !used.has(j))
+    if (i < 0) return []
+    used.add(i)
+    return [i + 1]
+  })
 }

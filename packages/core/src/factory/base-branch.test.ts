@@ -55,7 +55,13 @@ function nextFactory(settings: Record<string, unknown> = { 'o/r': { base: 'next'
     'name: c\nharness: claude-code\nmodel: m\nskills: []\nprompt_template: prompts/default.md\nlimits: { max_turns: 60, timeout_s: 1200, budget_usd: 1 }\n',
   )
   mkdirSync(join(root, 'prompts', 'factory'), { recursive: true })
-  for (const name of ['preflight.md', 'review.md', 'implement.md', 'continue.md']) {
+  for (const name of [
+    'preflight.md',
+    'review.md',
+    'review-round.md',
+    'implement.md',
+    'continue.md',
+  ]) {
     const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
     writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
   }

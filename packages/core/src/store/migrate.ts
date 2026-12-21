@@ -82,6 +82,18 @@ export const MIGRATIONS: Migration[] = [
     },
   },
   {
+    name: 'a reading of the second reader keeps its scope and the findings sent from it (work_reviews.scope, .sent)',
+    // readings from before were all full ones; which of their findings went out is not known
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_reviews)').all() as { name: string }[]
+      ).map((c) => c.name)
+      if (!columns.includes('scope'))
+        db.exec("ALTER TABLE work_reviews ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'")
+      if (!columns.includes('sent')) db.exec('ALTER TABLE work_reviews ADD COLUMN sent TEXT')
+    },
+  },
+  {
     name: "a reader's test for a finding and what it proved are kept (work_proofs)",
     // schema.sql creates the table on every open, before this step; the step is the version a
     // database with proofs carries, so a tiller from before them refuses it instead of opening it

@@ -1356,7 +1356,7 @@ function fixtureRoot() {
   )
   mkdirSync(join(root, 'prompts', 'factory'), { recursive: true })
   // the real prompts: what the factory sends is what is tested
-  for (const name of ['preflight.md', 'review.md', 'review-deep.md']) {
+  for (const name of ['preflight.md', 'review.md', 'review-deep.md', 'review-round.md']) {
     const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
     writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
   }
@@ -5125,8 +5125,8 @@ async function lockfileTask(
     alertApi?: (n: number) => Promise<DependabotAlert>
     /** the second reader reads the change once it passes (with these settings over advisory) */
     review?: boolean | Partial<ReviewSettings>
-    /** what the second reader reports (else it answers as the agent does: no report) */
-    reader?: object
+    /** what the second reader reports (else it answers as the agent does: no report); a function = per prompt */
+    reader?: object | ((prompt: string) => object)
     /**
      * tiller.yaml `factory.repos.o/r.security`; with it the task is queued as intake does under
      * `queue: auto` (by `human`, too: queued by the factory before, then by a human)
@@ -5197,7 +5197,9 @@ async function lockfileTask(
       if (promptFile) {
         fx.prompts.push(readFileSync(promptFile, 'utf8'))
         if (pm.reader && fx.prompts.at(-1)?.includes('You are the second reader')) {
-          const read = { type: 'result', subtype: 'success', result: answerWith(pm.reader) }
+          const report =
+            typeof pm.reader === 'function' ? pm.reader(fx.prompts.at(-1) ?? '') : pm.reader
+          const read = { type: 'result', subtype: 'success', result: answerWith(report) }
           return { ...ok, stdout: JSON.stringify({ ...read, total_cost_usd: 0.01, num_turns: 2 }) }
         }
         if (pm.preflight && !assessed) {
@@ -6497,6 +6499,8 @@ it('fix auto at level notes: a reading with only notes goes back to the agent, o
   })
   // the rounds are used up: the next reading's notes stay with the human, the PR opens
   await factory.execute(item.id)
+  // before the pull request every reading is a full one, the round's too
+  expect(items.pulls.review(item.id)?.scope).toBe('full')
   expect(items.get(item.id)?.state).toBe('PR_OPEN')
   expect(prs).toHaveLength(1)
   expect(prs[0]).toContain('1 review round with the agent before this pull request')
@@ -6664,4 +6668,91 @@ it('findings sent by hand to a part of a split go the way of enqueue: it waits f
     person: null,
   })
   expect(factory.orderOf(item.id)?.waitsFor?.id).toBe(before.id)
+})
+
+it('on an open pull request, a run that answers findings sent by hand is read as a round: its change, those findings; anything else is read in full', async () => {
+  let fixes = 0
+  const reader = (prompt: string) =>
+    prompt.includes("This round's change")
+      ? {
+          summary: 'Half of it.',
+          answers: [
+            { finding: 1, resolved: true },
+            { finding: 2, resolved: false, detail: 'still loose' },
+          ],
+          findings: [],
+        }
+      : {
+          summary: 'Full.',
+          findings: [
+            { kind: 'quality', weight: 'change', file: 'a.txt', title: 'not asked', detail: '' },
+            { kind: 'verification', weight: 'change', file: 'b.txt', title: 'loose', detail: '' },
+            { kind: 'quality', weight: 'note', file: '', title: 'style', detail: '' },
+          ],
+        }
+  const { items, factory, item, prompts } = await lockfileTask({
+    passes: true,
+    review: true,
+    reader,
+    prs: [],
+    agent: (ws) => writeFileSync(join(ws, 'fix.txt'), `fix ${++fixes}\n`),
+  })
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  const first = items.pulls.review(item.id)
+  expect(first).toMatchObject({ scope: 'full', verdict: 'concerns', sent: null })
+  // the two concerns go back by hand; the note stays
+  await factory.sendReview(item.id, 'concerns', { reading: first?.run_id as string })
+  expect(items.pulls.review(item.id)?.sent).toEqual([1, 2])
+  await factory.execute(item.id)
+  const round = items.pulls.review(item.id)
+  expect(round?.run_id).not.toBe(first?.run_id)
+  expect(round?.scope).toBe('round')
+  const prompt = prompts.findLast((p) => p.includes('You are the second reader')) as string
+  expect(prompt).toContain(`diff against ${first?.head.slice(0, 7)}`)
+  expect(prompt).not.toContain('{{')
+  // the sent findings, numbered for the round; not the note that was not sent
+  expect(prompt).toContain('1. [quality] `a.txt` not asked\n2. [verification] `b.txt` loose')
+  expect(prompt).not.toContain('style')
+  // only the round's change: the agent's second fix, not the first run's lodash bump
+  const diff = prompt.slice(prompt.indexOf('```diff'))
+  expect(diff).toContain('-fix 1\n+fix 2')
+  expect(diff).not.toContain('lodash')
+  // what the round did not resolve stays open on the task, with the note nobody sent
+  expect(round?.report?.findings.map((f) => f.title)).toEqual(['loose', 'style'])
+  expect(round?.report?.round?.resolved.map((f) => f.title)).toEqual(['not asked'])
+  expect(round?.verdict).toBe('concerns')
+  const said = items.events(item.id).findLast((e) => e.kind === 'review')?.text ?? ''
+  expect(said).toContain("this round's change since")
+  expect(said).toContain('resolved [quality] not asked')
+
+  // a human message: the next reading reads the whole change again
+  await factory.enqueue(item.id, 'also rename it')
+  await factory.execute(item.id)
+  const full = items.pulls.review(item.id)
+  expect(full?.scope).toBe('full')
+  const fullPrompt = prompts.findLast((p) => p.includes('You are the second reader')) as string
+  expect(fullPrompt).toContain('diff against the commit the task started from')
+  expect(fullPrompt.slice(fullPrompt.indexOf('```diff'))).toContain('lodash')
+})
+
+it('review.round_reading: false reads the run that answered sent findings in full, too', async () => {
+  let fixes = 0
+  const { items, factory, item, prompts } = await lockfileTask({
+    passes: true,
+    review: { round_reading: false },
+    reader: {
+      summary: 'Full.',
+      findings: [{ kind: 'quality', weight: 'change', file: 'a.txt', title: 'x', detail: '' }],
+    },
+    prs: [],
+    agent: (ws) => writeFileSync(join(ws, 'fix.txt'), `fix ${++fixes}\n`),
+  })
+  const first = items.pulls.review(item.id)
+  await factory.sendReview(item.id, 'all', { reading: first?.run_id as string })
+  await factory.execute(item.id)
+  const second = items.pulls.review(item.id)
+  expect(second?.run_id).not.toBe(first?.run_id)
+  expect(second?.scope).toBe('full')
+  const prompt = prompts.findLast((p) => p.includes('You are the second reader')) as string
+  expect(prompt).toContain('diff against the commit the task started from')
 })

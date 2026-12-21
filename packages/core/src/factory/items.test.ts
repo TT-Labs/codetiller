@@ -1,7 +1,9 @@
 import { afterAll, expect, it } from 'vitest'
 import { onUnreadable } from '../store/db.js'
 import { Store } from '../store/store.js'
+import { answersSentFindings } from './delivery.js'
 import { WorkItems } from './items.js'
+import { exhaustedText } from './rate-limit.js'
 
 const notes: string[] = []
 const restore = onUnreadable((m) => notes.push(m))
@@ -279,4 +281,48 @@ it("a reading's proofs round-trip: the test kept as text or as a file, the resul
   expect(items.pulls.proofs('rv')[1]).toMatchObject({ detail: 'again', test_content: 'c' })
   expect(items.pulls.itemProofs(id)).toHaveLength(2)
   expect(items.pulls.itemProofs('T-none')).toEqual([])
+})
+
+it('findings sent from a reading add up: two sends before the run are both on record', () => {
+  const { items, id } = setup()
+  items.pulls.addReview({
+    run_id: 'rv-1',
+    item_id: id,
+    head: 'h',
+    verdict: 'concerns',
+    report: null,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  expect(items.pulls.review(id)).toMatchObject({ reader: 'second', scope: 'full', sent: null })
+  items.pulls.setSent('rv-1', [3, 1])
+  items.pulls.setSent('rv-1', [2, 3])
+  expect(items.pulls.review(id)?.sent).toEqual([1, 2, 3])
+})
+
+it('a run the rate limit cut off, as the timeline records it, keeps the next run from being a round', () => {
+  const { items, id } = setup()
+  const start = (run: string, seq: number) => {
+    items.event(id, 'factory', 'run_started', `run ${seq}`, run)
+  }
+  start('rA', 1)
+  // `/tiller do X`, run B cut off until FAILED
+  items.event(id, 'human', 'message', 'do X')
+  items.event(id, 'human', 'enqueued', null)
+  start('rB', 2)
+  items.event(id, 'factory', 'state', exhaustedText('m', new Date(0), 6), 'rB')
+  // the old reading's findings sent by hand
+  items.event(id, 'human', 'message', 'A human sends you these findings')
+  items.event(
+    id,
+    'human',
+    'enqueued',
+    'findings of the second reader sent to the agent by hand: 1 concern ([quality] x)',
+  )
+  // run C carries "do X" too: the messages say so, and it is no round
+  expect(items.pendingMessages(id)).toContain('do X')
+  start('rC', 3)
+  expect(items.cutOffRuns(id)).toEqual(new Set(['rB']))
+  expect(answersSentFindings(items.events(id), 'rC', items.cutOffRuns(id))).toBe(false)
 })
