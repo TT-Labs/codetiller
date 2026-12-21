@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
-import { factoryMetrics, type TaskFacts } from './metrics.js'
+import { factoryMetrics, type TaskFacts, weekOf } from './metrics.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
+import { describeHold } from './overlap.js'
 import { bareVerdict } from './verdict.js'
 
 let seq = 0
@@ -188,4 +189,62 @@ it('a message the factory itself sent to the agent is not a human intervention',
   // experiments are counted, and are in no figure
   expect(m.experiments).toBe(3)
   expect(m.total.tasks).toBe(1)
+})
+
+it('counts base merges and conflicts per task that ran, by the week it was created', () => {
+  const created = (at: string) => ({ created_at: at }) as Partial<WorkItem>
+  const at = (t: TaskFacts, c: string) => ({ ...t, item: { ...t.item, ...created(c) } })
+  const held = describeHold({ id: 'T-1', state: 'RUNNING', why: 'running', files: ['a.ts'] })
+  const m = factoryMetrics([
+    // week of Monday 2026-12-07: one clean merge, one merge with conflicts, one PR conflict
+    at(
+      task({
+        runs: [run(0.1)],
+        events: [
+          ev('state', 'update 1a2b3c4d → 5e6f7a8b: merged without conflicts'),
+          ev('state', 'update 5e6f7a8b → 9a8b7c6d: 2 file(s) conflict; queued for the agent'),
+          ev('pr', 'PR #4 conflicts with the default branch: update the task to resolve it'),
+        ],
+      }),
+      '2026-12-09T10:00:00Z',
+    ),
+    // same week, nothing moved
+    at(task({ runs: [run(0.1)] }), '2026-12-13T23:00:00Z'),
+    // next week: held back by its files, then nothing moved
+    at(task({ runs: [run(0.1)], events: [ev('state', held)] }), '2026-12-14T00:00:00Z'),
+    // never ran: not counted
+    at(
+      task({ events: [ev('state', 'update 1a2b3c4d → 5e6f7a8b: merged without conflicts')] }),
+      '2026-12-14T00:00:00Z',
+    ),
+  ])
+  expect(m.baseMoves).toEqual([
+    {
+      key: '2026-12-07',
+      tasks: 2,
+      held: 0,
+      merges: 2,
+      conflicts: 2,
+      mergesPerTask: 1,
+      conflictsPerTask: 1,
+    },
+    {
+      key: '2026-12-14',
+      tasks: 1,
+      held: 1,
+      merges: 0,
+      conflicts: 0,
+      mergesPerTask: 0,
+      conflictsPerTask: 0,
+    },
+  ])
+  // the PR-open wording counts as held too
+  const pr = describeHold({ id: 'T-1', state: 'PR_OPEN', why: 'pr', pr: 3, files: ['a.ts'] })
+  expect(
+    factoryMetrics([
+      at(task({ runs: [run(0)], events: [ev('state', pr)] }), '2026-12-14T00:00:00Z'),
+    ]).baseMoves[0]?.held,
+  ).toBe(1)
+  expect(weekOf('2026-12-20T23:59:59Z')).toBe('2026-12-14')
+  expect(weekOf('2026-12-21T00:00:00Z')).toBe('2026-12-21')
 })

@@ -395,6 +395,19 @@ export class WorkItems {
     this.db.run('UPDATE work_order SET after_id = NULL WHERE item_id = ?', itemId)
   }
 
+  /** a human sent the task out of order: its first run does not wait for overlapping work */
+  outOfOrder(itemId: string): boolean {
+    return Boolean(this.db.one('SELECT 1 AS x FROM work_out_of_order WHERE item_id = ?', itemId))
+  }
+
+  setOutOfOrder(itemId: string) {
+    this.db.run(
+      'INSERT OR IGNORE INTO work_out_of_order (item_id, at) VALUES (?, ?)',
+      itemId,
+      this.db.now(),
+    )
+  }
+
   /** The attempts of the group this task belongs to, in order; empty = not an attempt. */
   attempts(itemId: string): { item_id: string; position: number }[] {
     return this.db.all<{ item_id: string; position: number }>(

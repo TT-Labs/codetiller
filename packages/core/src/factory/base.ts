@@ -9,6 +9,7 @@ import type { WorkItem } from './model.js'
 import { type RunLimitSources, runLimitSources, runLimits } from './model-limits.js'
 import { Models } from './models.js'
 import { NAMING_DEFAULTS, type NamingSettings, resolveNaming } from './naming.js'
+import { describeHold, type FileHold, fileHold as findFileHold } from './overlap.js'
 import { Paths } from './paths.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { Profiles } from './profiles.js'
@@ -120,6 +121,8 @@ export class FactoryBase {
   readonly securityDay: SecurityDay
   /** models the model API's rate limit holds back, and the queued tasks waiting for them */
   readonly rateLimits: RateLimits
+  /** queued tasks held back by overlapping files, and what the timeline last said holds them */
+  private readonly fileHolds = new Map<string, string>()
   /** configs whose budget `configFor` cut to what is left of the daily cost limit */
   private readonly capped = new WeakSet<Config>()
 
@@ -309,6 +312,23 @@ export class FactoryBase {
       return undefined
     })
     return who ?? FACTORY_IDENTITY
+  }
+
+  /**
+   * What the task waits for by its files (`overlap.ts`); undefined = nothing. `note` (the queue
+   * holds it back): said on the timeline when the hold begins or changes, not on every pass.
+   */
+  fileHold(id: string, note = false): FileHold | undefined {
+    const hold = findFileHold(this.items, this.active, id)
+    if (!note) return hold
+    const said = hold ? `${hold.id}:${hold.why}:${hold.files.join(',')}` : undefined
+    if (said === this.fileHolds.get(id)) return hold
+    if (said && hold) {
+      this.fileHolds.set(id, said)
+      this.items.event(id, 'factory', 'state', describeHold(hold))
+      this.log(`${id}: ${describeHold(hold)}`)
+    } else this.fileHolds.delete(id)
+    return hold
   }
 
   mustGet(id: string): WorkItem {

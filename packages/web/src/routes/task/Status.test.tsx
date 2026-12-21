@@ -271,3 +271,31 @@ it('a pull request behind or in conflict names the branch it targets', () => {
   expect(screen.getByText('conflicts with the default branch')).toBeTruthy()
   expect(screen.getByText(/The pull request conflicts with the default branch\./)).toBeTruthy()
 })
+
+it('a queued task held back by overlapping files says what it waits for and can start anyway', async () => {
+  show(
+    detail({
+      item: { id: 'T-2', title: 'Add export', state: 'QUEUED', repo: 'o/r' },
+      runs: [],
+      hold: {
+        id: 'T-1',
+        state: 'PR_OPEN',
+        why: 'pr',
+        pr: 7,
+        files: ['src/a.ts'],
+        text: 'waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed',
+      },
+    }),
+  )
+  expect(
+    screen.getByText(
+      'Queued. It waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed.',
+    ),
+  ).toBeTruthy()
+  fireEvent.click(screen.getByText('Start without waiting'))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]).toEqual({
+    url: '/api/tasks/T-2/enqueue',
+    body: { message: '', outOfOrder: true },
+  })
+})

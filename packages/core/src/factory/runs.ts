@@ -129,6 +129,12 @@ export class Runs {
         throw e
       }
       if (go && dailyCap && this.dailyBudgetSpent(id, 'PREFLIGHT')) return
+      // the estimate it just got overlaps with work in flight: back to the queue, behind that
+      // work (the assessment stays: it is not run again when the task's turn comes)
+      if (go && this.base.fileHold(id) && this.items.transition(id, ['PREFLIGHT'], 'QUEUED')) {
+        this.base.fileHold(id, true)
+        return
+      }
       // the human gate: enqueue again (with answers / to run anyway), split, or cancel
       if (!this.items.transition(id, ['PREFLIGHT'], go ? 'RUNNING' : 'WAITING_FOR_HUMAN')) return
       if (!go) return this.base.log(`${id}: preflight → WAITING_FOR_HUMAN`)

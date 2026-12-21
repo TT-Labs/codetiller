@@ -458,7 +458,8 @@ queue a run; the message (answer / feedback) goes to the agent
 Options:
   --no-preflight  start the first run without the read-only assessment
   --model <id>    run on this model from now on (\`default\` = back to the default)
-  --out-of-order  a part of a split: start without waiting for the part before it
+  --out-of-order  start without waiting: for the part before it in a split, or for running work and
+                  open pull requests its files overlap with (also for a queued task)
   -h, --help      display help for command
 
 $ tiller task experiment --help
