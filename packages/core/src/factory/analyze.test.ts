@@ -14,6 +14,7 @@ import { humanMessages } from '../evals/improve/messages.js'
 import { Store } from '../store/store.js'
 import type { TranscriptEvent } from '../transcript/transcript.js'
 import {
+  type AnalyzedRun,
   type AnalyzedTask,
   analyze,
   commandKind,
@@ -448,6 +449,13 @@ describe('on a database file', () => {
       store.sql.now(),
     )
     items.event(a.id, 'human', 'message', 'please rename it')
+    // `--reread` batches: one before `at(1)`, one after that was interrupted
+    items.costs.update(items.costs.start('reread', null, at(0)), {
+      cost_usd: 2,
+      readings: 4,
+      finished: true,
+    })
+    items.costs.update(items.costs.start('reread', null, at(5)), { cost_usd: 0.5, readings: 1 })
     mkdirSync(join(artifacts, 'run-a'), { recursive: true })
     writeFileSync(
       join(artifacts, 'run-a', 'transcript.jsonl'),
@@ -480,16 +488,19 @@ describe('on a database file', () => {
     const { dbPath, artifacts, a } = seed()
     const before = hash(dbPath)
     const store = new Store(dbPath, artifacts, { readOnly: true })
-    const { tasks, experiments } = await loadAnalyzedTasks(store, { repo: 'o/a' })
+    const { tasks, experiments, factoryCosts } = await loadAnalyzedTasks(store, { repo: 'o/a' })
     expect(() => store.sql.run("UPDATE work_items SET title = 'x'")).toThrow()
     store.close()
     expect(tasks.map((t) => t.item.id)).toEqual([a.id])
     expect(experiments).toBe(1)
-    const report = analyze(tasks, { repo: 'o/a' }, experiments)
+    const report = analyze(tasks, { repo: 'o/a' }, experiments, factoryCosts)
     expect(report.spend).toMatchObject({
       runs: { count: 1, cost_usd: 1.5 },
       readings: { count: 1, cost_usd: 0.25 },
       deepReadings: { count: 1, cost_usd: 0.4 },
+      // of all repositories, apart from the tasks' total
+      reread: { count: 5, cost_usd: 2.5, batches: 2, interrupted: 1 },
+      total_usd: 2.15,
     })
     expect(tasks[0]?.readings.map((r) => r.reader)).toEqual(['second', 'deep'])
     expect(report.triggers.first).toBe(1)
@@ -521,6 +532,9 @@ describe('on a database file', () => {
     store.close()
     expect(all.tasks).toHaveLength(2)
     expect(later.tasks.map((t) => t.item.repo)).toEqual(['o/b'])
+    // `--reread` batches by when they started
+    expect(all.factoryCosts.map((c) => c.cost_usd)).toEqual([2, 0.5])
+    expect(later.factoryCosts.map((c) => c.cost_usd)).toEqual([0.5])
   })
 
   it('refuses a database at another schema version, and a missing file', () => {
@@ -534,6 +548,45 @@ describe('on a database file', () => {
     )
     expect(existsSync(`${dbPath}.missing`)).toBe(false)
   })
+})
+
+it('--reread spend is reported on its own line, in no task cost and not in the total', () => {
+  const run = (cost: number) =>
+    ({ run: { id: `run-${++seq}`, cost_usd: cost } }) as unknown as AnalyzedRun
+  const t = task({
+    state: 'COMPLETED',
+    runs: [run(1)],
+    readings: [
+      { run_id: `r-${++seq}`, verdict: 'ok', cost_usd: 0.5, duration_s: 1, created_at: at(1) },
+    ],
+  })
+  const batch = (cost_usd: number, readings: number, finished_at: string | null) => ({
+    id: ++seq,
+    kind: 'reread' as const,
+    cost_usd,
+    readings,
+    started_at: at(2),
+    finished_at,
+    artifact: null,
+  })
+  const plain = analyze([t])
+  const r = analyze([t], {}, 0, [batch(3, 6, at(3)), batch(0.5, 1, null)])
+  expect(r.spend.reread).toEqual({ count: 7, cost_usd: 3.5, batches: 2, interrupted: 1 })
+  // the tasks' figures stay what they are without it
+  expect(r.spend.total_usd).toBe(1.5)
+  expect(r.spend.costPerCompleted).toBe(plain.spend.costPerCompleted)
+  expect(r.readingCost).toEqual(plain.readingCost)
+  const text = renderAnalysis(r)
+  expect(text).toContain(
+    "reread          7  $3.50  tiller task review --reread: 2 batches (1 interrupted); not in the total, no task's cost, no budget",
+  )
+  expect(text.indexOf('reread ')).toBeGreaterThan(text.indexOf('total '))
+  expect(renderAnalysis(plain)).toContain(
+    'reread          0  $0.00  tiller task review --reread: 0 batches;',
+  )
+  expect(renderAnalysis(analyze([t], { repo: 'o/r' }))).toContain(
+    '0 batches, all repositories; not in the total',
+  )
 })
 
 it('what readings cost, full and round ones apart and per task with a reading', () => {

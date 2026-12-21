@@ -19,7 +19,12 @@ import { describeHold, type FileHold, type InFlight, idleOverlap } from './overl
 import { exists } from './paths.js'
 import { ACCEPTED_RECOMMENDATIONS, recommendsAll, withCutOff } from './preflight.js'
 import type { StoredReview } from './pulls.js'
-import { type RereadCandidate, type RereadFilter, rereadCandidates } from './reread.js'
+import {
+  type RereadCandidate,
+  type RereadFilter,
+  type RereadSpend,
+  rereadCandidates,
+} from './reread.js'
 import {
   type Classify,
   REVIEW_DEFAULTS,
@@ -989,6 +994,17 @@ export class Factory {
   /** one recorded reading read again with today's reader; nothing is recorded on the task */
   reread(c: RereadCandidate, classify?: Classify) {
     return this.delivery.reread(c, classify)
+  }
+
+  /**
+   * What a `--reread` batch has spent so far (`factory_costs`): started with no `id` (the id is
+   * returned), recorded again after each reading so an interrupted batch still counts. Counted by
+   * no budget; `tiller analyze` shows it apart from the tasks' spend.
+   */
+  recordReread(spend: RereadSpend): number {
+    const id = spend.id ?? this.items.costs.start('reread', spend.artifact, spend.started_at)
+    this.items.costs.update(id, spend)
+    return id
   }
 
   /** what the deep reader reads for `base..head` of a task (`tiller task review --deep`) */

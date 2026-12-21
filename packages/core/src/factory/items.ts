@@ -4,6 +4,7 @@ import { verdictOfText } from '../store/migrate-verdicts.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import { Alerts } from './dependabot.js'
+import { FactoryCosts } from './factory-costs.js'
 import { FindingIds } from './finding-ids.js'
 import {
   type Actor,
@@ -104,6 +105,8 @@ export class WorkItems {
   readonly loops: ReviewLoops
   /** one id per finding of a task's readings, followed across them (`work_findings`) */
   readonly findingIds: FindingIds
+  /** model spend of the factory outside any task (`tiller task review --reread`); no budget reads it */
+  readonly costs: FactoryCosts
 
   constructor(readonly store: Store) {
     this.db = store.sql
@@ -112,6 +115,7 @@ export class WorkItems {
     this.pulls = new Pulls(this.db)
     this.loops = new ReviewLoops(this.db)
     this.findingIds = new FindingIds(this.db)
+    this.costs = new FactoryCosts(this.db)
     this.repos = new Repos(this.db)
     this.settings = new Settings(this.db)
   }

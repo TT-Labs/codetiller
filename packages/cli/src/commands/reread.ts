@@ -8,6 +8,7 @@ import {
   expectedCost,
   type RereadCandidate,
   type RereadResult,
+  type RereadSpend,
   renderRereadSummary,
   rereadLine,
   rereadSummary,
@@ -34,6 +35,8 @@ export interface Rereader {
     rounds: number
   }
   reread(c: RereadCandidate, classify?: Classify): Promise<RereadResult>
+  /** records what the batch has spent so far (`factory_costs`); returns the record's id */
+  recordReread(spend: RereadSpend): number
 }
 
 /** a date option as an instant (ISO) */
@@ -74,9 +77,10 @@ const usd = (n: number) => `$${n.toFixed(2)}`
  * the back-off of the factory's runs (doubling from 5 minutes, at least the API's `retry-after`),
  * as long as the waits stay within `--max-wait` in all; else the batch stops there and the
  * readings left are not read (not errors). Prints old against new verdicts and the total spent, and writes it all to
- * `<artifacts>/reread-<time>/reread.json`. Records nothing on the tasks, and its cost counts toward
- * no budget. The question and messages go to stderr; stdout carries the readings and the summary,
- * or with `--json` the JSON alone.
+ * `<artifacts>/reread-<time>/reread.json`. Records nothing on the tasks; what it spends is recorded
+ * as the factory's (after each reading, so an interrupted batch still counts), shown by `tiller
+ * analyze` apart from the tasks' spend, and counts toward no budget. The question and messages go
+ * to stderr; stdout carries the readings and the summary, or with `--json` the JSON alone.
  */
 export async function rereadCommand(
   factory: Rereader,
@@ -142,8 +146,21 @@ export async function rereadCommand(
     return
   }
   const started = (io.now ?? (() => new Date()))()
+  const dir = join(io.artifacts, `reread-${started.toISOString().replace(/[:.]/g, '-')}`)
+  const file = join(dir, 'reread.json')
   const results: RereadResult[] = []
   let spent = 0
+  /** readings done (not skipped) */
+  let done = 0
+  const record: RereadSpend = {
+    cost_usd: 0,
+    readings: 0,
+    started_at: started.toISOString(),
+    artifact: file,
+  }
+  record.id = factory.recordReread(record)
+  const recordSpend = (finished?: boolean) =>
+    factory.recordReread({ ...record, cost_usd: spent, readings: done, finished })
   /** seconds waited for the rate limit, in all */
   let waited = 0
   /** readings cut off by the rate limit in a row: the back-off doubles with each */
@@ -158,6 +175,8 @@ export async function rereadCommand(
       }
       const read = await factory.reread(c, classify)
       spent += read.cost_usd ?? 0
+      if (!read.rateLimited && read.verdict !== 'skipped') done++
+      recordSpend()
       if (!read.rateLimited) {
         inRow = 0
         r = read
@@ -186,11 +205,8 @@ export async function rereadCommand(
   const stopped = stop
     ? `${stop}: ${notRead.length} of ${candidates.length} readings not read`
     : undefined
-  const done = results.filter((r) => r.verdict !== 'skipped').length
   const spentLine = `spent ${usd(spent)} on ${done} reading${done === 1 ? '' : 's'}`
   const summary = rereadSummary(results, rounds, notRead.length)
-  const dir = join(io.artifacts, `reread-${started.toISOString().replace(/[:.]/g, '-')}`)
-  const file = join(dir, 'reread.json')
   const batch = {
     filter,
     classify: classify ?? null,
@@ -218,6 +234,7 @@ export async function rereadCommand(
   }
   await mkdir(dir, { recursive: true })
   await writeFile(file, `${JSON.stringify(batch, null, 2)}\n`)
+  recordSpend(true)
   if (opts.json) {
     if (stopped) err(stopped)
     err(`${spentLine}; written to ${file}`)

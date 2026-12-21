@@ -23,6 +23,12 @@ function seed() {
   items.event(item.id, 'human', 'enqueued', null)
   items.event(item.id, 'factory', 'run_started', 'run 1', 'run-1')
   items.event(item.id, 'human', 'message', 'run pnpm lint before you finish; rename fooBar')
+  // a `tiller task review --reread` batch
+  items.costs.update(items.costs.start('reread', null), {
+    cost_usd: 0.75,
+    readings: 3,
+    finished: true,
+  })
   store.close()
   return { db, artifacts: join(dir, 'artifacts') }
 }
@@ -106,5 +112,23 @@ it('--messages: groups and proposals next to --artifacts, through the leak guard
   })
   expect(readFileSync(join(artifacts, dir as string, 'messages.md'), 'utf8')).toContain(
     'Removed by semantic leak guard',
+  )
+})
+
+it('reports --reread spend apart from what the tasks cost', async () => {
+  const { db, artifacts } = seed()
+  const out: string[] = []
+  await analyzeCommand({ db, artifacts, json: true }, (s) => out.push(s))
+  const report = JSON.parse(out.join('\n'))
+  expect(report.spend).toMatchObject({
+    runs: { count: 0, cost_usd: 0 },
+    reread: { count: 3, cost_usd: 0.75, batches: 1, interrupted: 0 },
+    total_usd: 0,
+  })
+  const text: string[] = []
+  await analyzeCommand({ db, artifacts }, (s) => text.push(s))
+  expect(text.join('\n')).toContain('total              $0.00')
+  expect(text.join('\n')).toContain(
+    "reread          3  $0.75  tiller task review --reread: 1 batch; not in the total, no task's cost, no budget",
   )
 })

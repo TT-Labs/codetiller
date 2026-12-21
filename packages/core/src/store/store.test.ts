@@ -17,6 +17,7 @@ it('creates schema in memory', () => {
     'benchmarks',
     'checks',
     'configs',
+    'factory_costs',
     'failure_labels',
     'repo_unstable_clean',
     'repo_unstable_tests',

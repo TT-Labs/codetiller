@@ -29,7 +29,7 @@ export function register(program: Command) {
   program
     .command('analyze')
     .description(
-      "the factory's own runs as a report: spend, time per phase, what started runs, second reader, transcripts (read-only)",
+      "the factory's own runs as a report: spend (and --reread spend apart from it), time per phase, what started runs, second reader, transcripts (read-only)",
     )
     .option('--since <date>', 'tasks created on or after this date (e.g. 2026-11-01)')
     .option('--repo <name>', 'tasks of this repository (owner/name)')
@@ -63,8 +63,8 @@ export async function analyzeCommand(
   const store = new Store(resolve(opts.db), resolve(opts.artifacts), { readOnly: true })
   try {
     const filter = { since, repo: opts.repo }
-    const { tasks, experiments } = await loadAnalyzedTasks(store, filter)
-    const report = analyze(tasks, filter, experiments)
+    const { tasks, experiments, factoryCosts } = await loadAnalyzedTasks(store, filter)
+    const report = analyze(tasks, filter, experiments, factoryCosts)
     let messages:
       | { count: number; dir: string; groups: number; proposals: unknown[]; removed: number }
       | undefined
