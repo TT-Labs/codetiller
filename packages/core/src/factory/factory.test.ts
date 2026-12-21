@@ -1672,6 +1672,52 @@ it('at the gate a human runs a too-large task as one, or accepts the recommendat
   expect(unclear.items.get(unclear.item.id)?.state).toBe('WAITING_FOR_HUMAN')
 })
 
+it('a model chosen with a gate answer is kept only with the answer: one refused after the await leaves it unchanged', async () => {
+  const big = await preflightFactory(answerWith(BIG))
+  const { items, factory, item } = big
+  const deps = (factory as unknown as { deps: { models?: ModelsByHarness; prices?: Prices } }).deps
+  const price = { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 }
+  deps.models = { 'claude-code': ['other'] }
+  deps.prices = { other: price }
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  expect(items.preflight(item.id)?.verdict).toBe('too_large')
+  const said = items.events(item.id).length
+  items.store.sql.run(
+    `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+     VALUES ('cfg-race', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+  )
+  // the task moves on while the answer waits on the harness: a run starts, the gate is gone
+  const base = (factory as unknown as { base: { harnessOf(i: WorkItem): Promise<string> } }).base
+  const harnessOf = base.harnessOf.bind(base)
+  base.harnessOf = async (i) => {
+    const h = await harnessOf(i)
+    items.startRun({ id: 'run-race', item_id: item.id, config_id: 'cfg-race', session_id: null })
+    return h
+  }
+  await expect(
+    factory.enqueue(item.id, undefined, { asOne: true, model: 'other' }),
+  ).rejects.toThrow(/not stopped by its preflight/)
+  expect(items.model(item.id)).toBeUndefined()
+  expect(
+    items
+      .events(item.id)
+      .slice(said)
+      .map((e) => e.text),
+  ).not.toContain('model for the next runs: other')
+  base.harnessOf = harnessOf
+  // a model the harness does not offer is still refused before anything changes
+  items.store.sql.run("DELETE FROM work_runs WHERE id = 'run-race'")
+  await expect(factory.enqueue(item.id, undefined, { asOne: true, model: 'nope' })).rejects.toThrow(
+    /not offered/,
+  )
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  // given with the answer, it is kept with it
+  await factory.enqueue(item.id, undefined, { asOne: true, model: 'other' })
+  expect(items.model(item.id)).toBe('other')
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+})
+
 it('a human can queue without the assessment; a disabled preflight never runs', async () => {
   const skipped = await preflightFactory('unused')
   await skipped.factory.enqueue(skipped.item.id, undefined, { skipPreflight: true })
@@ -3923,6 +3969,60 @@ it('after the fix each proven test runs again on the new head: passing closes it
   expect(seen.runs).toHaveLength(3)
   // the refusal on record stays; no second comment without a new one
   expect(comments).toHaveLength(1)
+  // a later head whose run repeats the same refusal: on the timeline again, no second comment
+  writeFileSync(join(ws, 'again.txt'), 'again\n')
+  await repo.commitAll('tiller: run 4')
+  const again = await repo.head()
+  await delivery.recheckProven(item, again, summary, () => {}, undefined, dir)
+  expect(seen.runs.length).toBeGreaterThan(3)
+  expect(items.events(item.id).findLast((e) => e.kind === 'review')?.text).toContain(
+    'the task never asked for an audit line',
+  )
+  expect(comments).toHaveLength(1)
+  // another reason is a new refusal: said once more
+  writeFileSync(join(ws, 'third.txt'), 'third\n')
+  await repo.commitAll('tiller: run 5')
+  const other = 'Refuse test `src/open.proof.test.ts`: audit lines belong to another task'
+  await delivery.recheckProven(item, await repo.head(), other, () => {}, undefined, dir)
+  expect(comments).toHaveLength(2)
+  expect(comments[1]).toContain('audit lines belong to another task')
+})
+
+it('a refusal is said on the pull request once it reached it: one recorded but never said, or whose comment failed, is said when repeated', async () => {
+  const { items, item, ws, repo, delivery, comments, factory } = await provenRound()
+  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  const summary = 'Refuse test `src/open.proof.test.ts`: the task never asked for an audit line'
+  // recorded before the pull request opened, with a head its test passed on: the opening body
+  // had no section for it, so the pull request never got it
+  items.pulls.setProofAfterFix('rv-proven', 1, 'passed', {
+    head: 'b'.repeat(40),
+    refusal: 'the task never asked for an audit line',
+  })
+  writeFileSync(join(ws, 'again.txt'), 'again\n')
+  await repo.commitAll('tiller: run 3')
+  await delivery.recheckProven(item, await repo.head(), summary, () => {}, undefined, dir)
+  expect(comments.filter((c) => c.includes('**Proven test refused.**'))).toHaveLength(1)
+  expect(items.pulls.proofs('rv-proven')[1]?.refusal_said).toBe(
+    'the task never asked for an audit line',
+  )
+  // a comment that fails is not said: the next run that repeats the refusal says it
+  const forge = (factory as unknown as { deps: FactoryDeps }).deps.forge as Forge
+  const comment = forge.comment.bind(forge)
+  forge.comment = async () => {
+    throw new Error('GitHub is down')
+  }
+  const other = 'Refuse test `src/open.proof.test.ts`: audit lines belong to another task'
+  writeFileSync(join(ws, 'third.txt'), 'third\n')
+  await repo.commitAll('tiller: run 4')
+  await delivery.recheckProven(item, await repo.head(), other, () => {}, undefined, dir)
+  expect(comments).toHaveLength(1)
+  expect(items.events(item.id).at(-1)?.text).toContain('PR comment failed: GitHub is down')
+  forge.comment = comment
+  writeFileSync(join(ws, 'fourth.txt'), 'fourth\n')
+  await repo.commitAll('tiller: run 5')
+  await delivery.recheckProven(item, await repo.head(), other, () => {}, undefined, dir)
+  expect(comments).toHaveLength(2)
+  expect(comments[1]).toContain('audit lines belong to another task')
 })
 
 it('a pass closes a proven finding only on the head it passed on: a later head that brings the bug back runs it again and it is open there', async () => {

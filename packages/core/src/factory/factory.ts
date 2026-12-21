@@ -292,8 +292,16 @@ export class Factory {
     if (!QUEUEABLE.includes(item.state) && !held)
       throw new UserError(`can't enqueue a ${item.state} task`)
     this.checkGateAnswer(id, opts)
-    if (opts.model !== undefined)
-      this.base.models.set(item, opts.model, await this.base.harnessOf(item), person)
+    const gateAnswer = Boolean(opts.asOne || opts.acceptRecommendations)
+    // a model is checked here, before anything changes; with an answer to the gate it is kept
+    // only with that answer (below), so an answer refused after the awaits leaves it unchanged
+    const harness = opts.model === undefined ? undefined : await this.base.harnessOf(item)
+    const setModel = () => {
+      if (opts.model !== undefined && harness)
+        this.base.models.set(item, opts.model, harness, person)
+    }
+    if (opts.model && harness) this.base.models.check(opts.model, harness)
+    if (!gateAnswer) setModel()
     if (opts.outOfOrder && this.waitsFor(id)) {
       const before = this.items.order(id)?.after_id
       this.items.clearAfter(id)
@@ -321,12 +329,14 @@ export class Factory {
       )
     }
     const text = message?.trim()
-    if (opts.asOne || opts.acceptRecommendations) {
+    if (gateAnswer) {
       // An answer to the gate is given once, to the gate: from WAITING_FOR_HUMAN only, checked
-      // again after the awaits above, its words written with the transition or not at all. A
-      // second click, or a task that moved on meanwhile, gets nothing twice.
+      // again after the awaits above, its words and the model chosen with it written with the
+      // transition or not at all. A second click, or a task that moved on meanwhile, gets nothing
+      // twice.
       this.items.store.db.transaction(() => {
         this.checkGateAnswer(id, opts)
+        setModel()
         if (!this.items.transition(id, ['WAITING_FOR_HUMAN'], 'QUEUED'))
           throw new UserError('task changed, retry')
         if (opts.asOne)

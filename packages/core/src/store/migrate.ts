@@ -143,6 +143,18 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    name: 'the refusal of a proven test the pull request was given is kept (work_proofs.refusal_said)',
+    // refusals from before count as not said: a run that repeats one says it once more, rather
+    // than leave one the pull request never got (one recorded before it opened, its test passing)
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_proofs)').all() as { name: string }[]
+      ).map((c) => c.name)
+      if (!columns.includes('refusal_said'))
+        db.exec('ALTER TABLE work_proofs ADD COLUMN refusal_said TEXT')
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

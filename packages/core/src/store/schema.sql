@@ -267,7 +267,9 @@ CREATE TABLE IF NOT EXISTS work_reviews (
 -- there yet. `after_fix_head` = the commit `result_after_fix` is of: the latest head it ran on
 -- after a fix (every head's result: work_proof_checks).
 -- `refusal` = the agent's reason for refusing the test (`Refuse test <path>: …` in its summary);
--- NULL = not refused.
+-- NULL = not refused. `refusal_said` = the refusal the pull request was given (in the body it
+-- opened with, or in a comment that was posted); NULL = none: a refusal is said there once per
+-- finding and reason.
 CREATE TABLE IF NOT EXISTS work_proofs (
   run_id TEXT NOT NULL,
   item_id TEXT NOT NULL REFERENCES work_items(id),
@@ -286,6 +288,7 @@ CREATE TABLE IF NOT EXISTS work_proofs (
   updated_at TEXT NOT NULL,
   after_fix_head TEXT,
   refusal TEXT,
+  refusal_said TEXT,
   PRIMARY KEY (run_id, finding)
 );
 

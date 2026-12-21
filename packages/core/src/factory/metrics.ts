@@ -169,10 +169,9 @@ function reviewOutcomes(tasks: TaskFacts[]): ReviewOutcomes {
   return { ...out, asIsRate: ratio(out.acceptedAsIs, decided) }
 }
 
-// the timeline entries of `sync.ts` (an update) and of the queue (`overlap.ts`)
-const MERGED = /^update [0-9a-f]+ → [0-9a-f]+: (merged without conflicts|\d+ file\(s\) conflict)/
+// the timeline entries of `sync.ts`: an update from the base branch, a pull request in conflict
+// (the queue's own entries are matched by `HELD` of `overlap.ts`)
 const PR_CONFLICT = /^PR #\d+ conflicts with /
-
 const UPDATE = /^update [0-9a-f]+ → ([0-9a-f]+): (merged without conflicts|\d+ file\(s\) conflict)/
 
 /** an update on the timeline: the base head it merged and whether that left conflicts */
@@ -233,7 +232,7 @@ function baseMoves(tasks: TaskFacts[]): BaseMoves[] {
   return [...new Set(ran.map((t) => weekOf(t.item.created_at)))].sort().map((key) => {
     const week = ran.filter((t) => weekOf(t.item.created_at) === key)
     const sum = (f: (t: TaskFacts) => number) => week.reduce((s, t) => s + f(t), 0)
-    const merges = sum((t) => factoryText(t, ['state'], MERGED))
+    const merges = sum((t) => factoryText(t, ['state'], UPDATE))
     const conflicted = sum(conflicts)
     return {
       key,

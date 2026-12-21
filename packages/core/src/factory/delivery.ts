@@ -401,6 +401,10 @@ export class Delivery {
       // the repository's `base` as it is now (or the default branch, where the task started from
       // there): the PR keeps targeting it if `base` changes later
       const target = opening?.target
+      // proven findings still open whose test ran again: the body's section says them
+      const stillOpen = this.openProvenFindings(item.id, head, provenRules(settings)).filter(
+        (f) => f.proof.after_fix_head !== null,
+      )
       const pr = await forge.openDraft({
         repo: item.repo,
         head: item.branch,
@@ -413,15 +417,15 @@ export class Delivery {
           reading,
           this.attemptOf(item.id),
           importNote,
-          provenSection(
-            this.openProvenFindings(item.id, head, provenRules(settings)).filter(
-              (f) => f.proof.after_fix_head !== null,
-            ),
-          ),
+          provenSection(stillOpen),
           this.loopText(item.id),
         ),
       })
       items.pulls.setPr(item.id, pr, target ?? null)
+      // a refusal in the body is said: a later run that repeats it gets no comment
+      for (const f of stillOpen)
+        if (f.proof.refusal)
+          items.pulls.setRefusalSaid(f.proof.run_id, f.proof.finding, f.proof.refusal)
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
       log(`draft PR ${pr.url}`)
       return { pushed: true, note, status, reading }
@@ -1776,9 +1780,11 @@ export class Delivery {
    * `review.prove_every_head` on any proven finding of an earlier head, sent or not: each one's
    * test runs again on `head`, unchanged, as the reader's tests ran (`fix-round.ts`), and what it did is
    * kept for that head (`work_proof_checks`). One that passes closes its finding at `head` only,
-   * one that does not keeps it open; every new head runs it again. A test the agent refused (`summary`) goes, with its refusal, to the
-   * timeline and, while the pull request is open, to a comment on it; before it opens, the pull
-   * request's body says it. A run that cannot be made leaves the findings open.
+   * one that does not keeps it open; every new head runs it again. A test the agent refused
+   * (`summary`) goes, with its refusal, to the timeline and, while the pull request is open, to a
+   * comment on it, once per finding and reason: none when the pull request was given that refusal
+   * already (`refusal_said`: its opening body, or a comment that was posted); before it opens, the
+   * pull request's body says it. A run that cannot be made leaves the findings open.
    */
   private async recheckProven(
     item: WorkItem,
@@ -1839,23 +1845,41 @@ export class Delivery {
     // before the pull request opens its body says them; after, each is a comment of its own
     const pr = items.pulls.pr(item.id)
     if (!pr) return
+    // once per finding and reason: a refusal the pull request was given already (in the body it
+    // opened with, or a comment that was posted) is not said again; one that was not, is
     for (const r of results)
-      if (r.refusal)
-        await this.reply(
+      if (
+        r.refusal &&
+        r.refusal !== r.proof.refusal_said &&
+        (await this.reply(
           item,
           pr.number,
           `**Proven test refused.** ${forgeSafe(refusalText(r, r.refusal))}\n\n— codetiller · ${item.id}`,
           runId,
-        )
+        ))
+      )
+        items.pulls.setRefusalSaid(r.proof.run_id, r.proof.finding, r.refusal)
   }
 
-  /** Tell the PR what a run did. A failed comment is a timeline note, never a failed run. */
-  async reply(item: WorkItem, number: number, body: string, runId: string | undefined) {
+  /**
+   * Tell the PR what a run did. A failed comment is a timeline note, never a failed run. True =
+   * the comment was posted.
+   */
+  async reply(
+    item: WorkItem,
+    number: number,
+    body: string,
+    runId: string | undefined,
+  ): Promise<boolean> {
+    const { forge } = this.deps
+    if (!forge) return false
     try {
-      await this.deps.forge?.comment(item.repo, number, body)
+      await forge.comment(item.repo, number, body)
+      return true
     } catch (e) {
       const message = `PR comment failed: ${(e as Error).message.slice(0, 300)}`
       this.items.event(item.id, 'factory', 'pr', message, runId)
+      return false
     }
   }
 }
