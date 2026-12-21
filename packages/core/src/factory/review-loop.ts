@@ -15,7 +15,8 @@ import {
  * findings that count go back to the agent in one message, the agent fixes each with a test or
  * refuses it, and the answer is verified and read again (a round reading: the round's change
  * against the findings it was sent to answer). It ends when no finding counts, at
- * `review.max_rounds`, at `review.budget_usd`, when a round changed nothing, or when a round's
+ * `review.max_rounds`, at `review.budget_usd` (a round that would cross it does not start, and
+ * within a round no reading is made once it is spent), when a round changed nothing, or when a round's
  * verification fails. Rounds, findings and outcomes are kept as data (`work_review_rounds`,
  * `work_review_findings`, `work_review_loops`), never parsed back from the timeline's text.
  */
@@ -212,25 +213,44 @@ export interface Candidate {
 }
 
 /**
+ * What the next round is expected to cost: the mean of the task's earlier rounds (each its write
+ * runs and the readings of the head its answer delivered, {@link RoundCost}), or `fallback`
+ * (`review.round_cost_usd`) when it has none.
+ */
+export function expectedRoundCost(
+  rounds: Pick<RoundCost, 'run_cost_usd' | 'readings_cost_usd'>[],
+  fallback: number,
+): number {
+  if (!rounds.length) return fallback
+  const sum = rounds.reduce((a, r) => a + r.run_cost_usd + r.readings_cost_usd, 0)
+  return sum / rounds.length
+}
+
+/**
  * Does the loop send another round, or why does it stop? `candidates`: the findings the readers'
  * verdicts and `review.level` would send, each with the stored finding it is: one the agent
- * refused is never sent again, one still open that counted counts again; `rounds`: rounds sent so far; `spent`: what the task's readings and round
- * runs cost; `halted`: the last round ended the loop; `readerFailed`: a reader failed and left
- * nothing to send.
+ * refused is never sent again, one still open that counted counts again; `rounds`: rounds sent so
+ * far; `spent`: what the task's readings and round runs cost; `expected`: what the next round is
+ * expected to cost ({@link expectedRoundCost}): a round whose expected cost would take `spent`
+ * past `budget_usd` does not start; `halted`: the last round ended the loop, or the budget was
+ * spent within this one (a reading left out); `readerFailed`: a reader failed and left nothing to
+ * send.
  */
 export function nextRound(i: {
   settings: Pick<ReviewSettings, 'counts' | 'classify' | 'max_rounds' | 'budget_usd'>
   candidates: Candidate[]
   rounds: number
   spent: number
-  halted?: 'no_change' | 'verification_failed'
+  expected: number
+  halted?: 'no_change' | 'verification_failed' | 'budget'
   readerFailed?: boolean
 }): { send: Candidate[] } | { stop: LoopStop } {
   if (i.halted) return { stop: i.halted }
   const send = i.candidates.filter((c) => c.row?.outcome !== 'refused' && countsNow(c, i.settings))
   if (!send.length) return { stop: i.readerFailed ? 'reader_failed' : 'no_findings' }
   if (i.rounds >= i.settings.max_rounds) return { stop: 'max_rounds' }
-  if (i.spent >= i.settings.budget_usd) return { stop: 'budget' }
+  if (i.spent >= i.settings.budget_usd || i.spent + i.expected > i.settings.budget_usd)
+    return { stop: 'budget' }
   return { send }
 }
 

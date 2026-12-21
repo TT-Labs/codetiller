@@ -8615,6 +8615,84 @@ it("the review loop: the task's budget stops it before a round; the finding stay
   ).toBe(true)
 }, 30_000)
 
+const BUDGET_SPENT = "the task's review budget (review.budget_usd) is spent"
+
+it('the review budget within a round: once it is spent, the answer gets no deep reading; the loop stops at `budget`', async () => {
+  const prs: string[] = []
+  const { items, factory, item, prompts } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    // the first head: both readings $0.02, round 1 expected at $0.01: it starts. Its run ($0.04)
+    // and round reading ($0.01) take the task past the budget
+    review: { fix: 'auto', deep: ['package.json'], budget_usd: 0.04, round_cost_usd: 0.01 },
+    reader: loopReader(
+      { summary: 's', findings: [OFF_BY_ONE] },
+      {
+        summary: 'r',
+        answers: [{ finding: 1, resolved: false, detail: 'still ends early' }],
+        findings: [],
+      },
+    ),
+    deepReader: { summary: 'd', findings: [] },
+    agent: changing,
+    prs,
+  })
+  expect(items.loops.rounds(item.id)).toMatchObject([{ n: 1, state: 'sent' }])
+  const first = items.pulls.review(item.id, 'deep')?.head
+  expect(first).toBeTruthy()
+  await factory.execute(item.id)
+  // the answer was read by the second reader (a round reading), never by the deep reader
+  expect(prompts.filter((p) => p.startsWith('You are the deep reader'))).toHaveLength(1)
+  expect(items.pulls.review(item.id, 'deep')?.head).toBe(first)
+  expect(items.loops.rounds(item.id)).toMatchObject([{ n: 1, state: 'answered' }])
+  expect(items.loops.stop(item.id)).toMatchObject({ stop: 'budget', rounds: 1 })
+  // nothing went back on it: one round's message, and the pull request opened
+  expect(items.events(item.id).filter((e) => e.kind === 'message')).toHaveLength(1)
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  const said = items.events(item.id).map((e) => e.text)
+  expect(said).toContain(`deep reader not run: ${BUDGET_SPENT}`)
+  expect(said).toContain(`review loop stopped after 1 round: ${BUDGET_SPENT}`)
+  expect(prs[0]).toContain(`stopped: ${BUDGET_SPENT}`)
+}, 30_000)
+
+it('the review budget within a round: a report that does not parse is not read once more when the budget is spent; no deep reading, nothing sent', async () => {
+  const prs: string[] = []
+  let readings = 0
+  const { items, item, prompts } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    // the first try alone ($0.01) spends the budget
+    review: { fix: 'auto', deep: ['package.json'], budget_usd: 0.01 },
+    // a report the schema refuses, then one with a finding that would go back
+    reader: () => (readings++ ? { summary: 's', findings: [OFF_BY_ONE] } : { findings: 'x' }),
+    deepReader: { summary: 'd', findings: [] },
+    prs,
+  })
+  expect(readings).toBe(1)
+  expect(prompts.filter((p) => p.startsWith('You are the deep reader'))).toEqual([])
+  expect(items.pulls.review(item.id, 'deep')).toBeUndefined()
+  // the reading failed and stands as failed: nothing goes ahead on it
+  expect(items.pulls.review(item.id)).toMatchObject({ verdict: 'error', report: null })
+  expect(items.loops.rounds(item.id)).toEqual([])
+  expect(items.loops.stop(item.id)).toMatchObject({ stop: 'budget', rounds: 0 })
+  expect(items.events(item.id).filter((e) => e.kind === 'message')).toEqual([])
+  const said = items.events(item.id).map((e) => e.text?.split('\n')[0])
+  expect(said).toContainEqual(
+    expect.stringMatching(
+      /^second reader failed: .*; not read once more: the task's review budget \(review\.budget_usd\) is spent$/,
+    ),
+  )
+  expect(said).not.toContainEqual(expect.stringMatching(/reading once more$/))
+  expect(said).toContain(`deep reader not run: ${BUDGET_SPENT}`)
+  expect(said).toContain(`review loop stopped after 0 rounds: ${BUDGET_SPENT}`)
+}, 30_000)
+
 const READING: ReviewReport = {
   summary: 's',
   findings: [

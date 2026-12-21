@@ -104,6 +104,7 @@ import {
   reopensOnFailedRerun,
   resolveReview,
   reviewVerdict,
+  roundCost,
   roundFindings,
   roundReport,
   sendsDeep,
@@ -114,6 +115,7 @@ import {
   answeredOutcome,
   type Candidate,
   countsNow,
+  expectedRoundCost,
   loopSection,
   nextRound,
   parseFindingAnswers,
@@ -162,6 +164,12 @@ export interface ReadChangeOptions {
    * never proves.
    */
   prove?: boolean
+  /**
+   * Is the review loop's budget spent once `extra` more (USD, what this reading has cost so far)
+   * is counted ({@link Delivery.budgetCheck})? Asked before a report that does not parse is read
+   * once more: when it is, the reading is not tried again. Absent = no cap.
+   */
+  budgetSpent?: (extra: number) => boolean
 }
 
 /** What a proving reading's tests showed, and the files they were (as taken from its export). */
@@ -202,6 +210,22 @@ const SENT_BY_HAND = 'findings of the second reader sent to the agent by hand'
  * ({@link answersSentFindings} does not count it)
  */
 const DEEP_SENT_BY_HAND = 'findings of the deep reader sent to the agent by hand'
+
+/**
+ * The review loop's cap within a round (`review.budget_usd`): is the task's budget spent, so that
+ * no deep reading and no second try of a reading that did not parse is made? Only while the loop
+ * runs (`fix: auto`) and no pull request is open; `spent` is what the task's readings and round
+ * runs cost (`ReviewLoops.spent`), `extra` what a reading under way has cost so far. Nothing
+ * spent is never spent: `budget_usd: 0` starts no round, but leaves the first readings alone.
+ */
+export function budgetSpentWithin(
+  settings: Pick<ReviewSettings, 'enabled' | 'fix' | 'budget_usd'>,
+  at: { prOpen: boolean; spent: number; extra: number },
+): boolean {
+  if (!settings.enabled || settings.fix !== 'auto' || at.prOpen) return false
+  const used = at.spent + at.extra
+  return used > 0 && used >= settings.budget_usd
+}
 
 /** After the agent says done: verification on a clean export, the second reader, push and draft PR. */
 export class Delivery {
@@ -336,7 +360,9 @@ export class Delivery {
     const halted = of.run
       ? await this.answerRound(item, of.run, head, summary, settings)
       : undefined
-    const { findings, deep, send } = this.loop(item, head, settings, read, at, halted, log)
+    // the budget spent within the reading (a reading left out): the loop stops at `budget`
+    const stopped = halted ?? (read && 'budget' in read && read.budget ? 'budget' : undefined)
+    const { findings, deep, send } = this.loop(item, head, settings, read, at, stopped, log)
     if (read && (findings.length || deep.length)) {
       const round = { n: rounds + 1, of: settings.max_rounds }
       // which of the second reading's findings went back (by id): the run that answers them is
@@ -780,6 +806,11 @@ export class Delivery {
         deep?: ReviewReport | null
         /** each reader's own verdict, for the review round; absent = the second reader's is `verdict` */
         verdicts?: { second: ReviewVerdict; deep: ReviewVerdict }
+        /**
+         * the review loop's budget was spent within the reading: the deep reading, or a second
+         * try of a report that did not parse, was not made (the loop stops at `budget`)
+         */
+        budget?: boolean
       }
     | undefined
   > {
@@ -814,23 +845,53 @@ export class Delivery {
       return both(second, this.deepFailed(item, head, skipped, log))
     }
     const round = settings.round_reading ? await this.roundOf(item, run, head) : undefined
+    const budgetSpent = this.budgetCheck(item, settings, run)
     const second = await this.reading(item, head, log, 'second', {
       model: settings.model,
       classify: settings.classify,
       resolved,
       prove: proves(settings, 'second'),
       ...(round ? { round } : {}),
+      ...(budgetSpent ? { budgetSpent } : {}),
     })
-    if (typeof guarded === 'string') return both(second, this.deepFailed(item, head, guarded, log))
+    const budget = second.budget ? { budget: true } : {}
+    if (typeof guarded === 'string')
+      return { ...both(second, this.deepFailed(item, head, guarded, log)), ...budget }
     if (!guarded.length) return second
+    // the budget spent (the second reading's cost recorded): no deep reading. Nothing is
+    // recorded as read: a missing deep reading of the head holds the merge, and the reading
+    // counts as failed, so no finding goes back on it.
+    if (budgetSpent?.(0)) {
+      const text = `deep reader not run: ${stopText('budget')}`
+      items.event(item.id, 'factory', 'review', text)
+      log(text)
+      return { ...both(second, { text, verdict: 'error', report: null }), budget: true }
+    }
     const deep = await this.reading(item, head, log, 'deep', {
       model: deepModel(settings),
       resolved,
       paths: guarded,
       maxDiff: deepMaxDiff(settings),
       prove: proves(settings, 'deep'),
+      ...(budgetSpent ? { budgetSpent } : {}),
     }).catch((e: Error) => this.deepFailed(item, head, `deep reader failed: ${e.message}`, log))
-    return both(second, deep)
+    const spent = second.budget || ('budget' in deep && deep.budget)
+    return { ...both(second, deep), ...(spent ? { budget: true } : {}) }
+  }
+
+  /** the review loop's cap within a round for `item` ({@link budgetSpentWithin}); undefined = none */
+  private budgetCheck(
+    item: WorkItem,
+    settings: ReviewSettings,
+    run: WorkRun | undefined,
+  ): ((extra: number) => boolean) | undefined {
+    if (!run || !settings.enabled || settings.fix !== 'auto') return undefined
+    return (extra) =>
+      budgetSpentWithin(settings, {
+        prOpen: Boolean(this.items.pulls.pr(item.id)),
+        spent: this.items.loops.spent(item.id),
+        extra,
+      })
   }
 
   /** The changed paths of the task's change up to `head` that `review.deep` lists. */
@@ -887,8 +948,16 @@ export class Delivery {
       prove?: boolean
       /** read as a round: only `from..head`, against the findings sent (see {@link roundOf}) */
       round?: { from: string; previous: ReviewReport; sent: number[] }
+      /** the review loop's budget: see {@link ReadChangeOptions.budgetSpent} */
+      budgetSpent?: (extra: number) => boolean
     },
-  ): Promise<{ text: string; verdict: ReviewVerdict; report: ReviewReport | null }> {
+  ): Promise<{
+    text: string
+    verdict: ReviewVerdict
+    report: ReviewReport | null
+    /** not read once more after a report that did not parse: the review budget is spent */
+    budget?: boolean
+  }> {
     const { items } = this.deps
     const what = reader === 'deep' ? `\n\n${deepPathsText(opts.paths ?? [])}` : ''
     const last = items.pulls.review(item.id, reader)
@@ -916,7 +985,12 @@ export class Delivery {
       })
     items.event(item.id, 'factory', 'review', text, result.stored.run_id)
     log(`${readerName(reader)}${opts.round ? ' (round)' : ''}: ${result.stored.verdict}`)
-    return { text, verdict: result.stored.verdict, report: result.report }
+    return {
+      text,
+      verdict: result.stored.verdict,
+      report: result.report,
+      ...(result.budget ? { budget: true } : {}),
+    }
   }
 
   /**
@@ -1241,7 +1315,7 @@ export class Delivery {
     settings: ReviewSettings,
     read: Awaited<ReturnType<Delivery['secondRead']>> | { verdict: 'error'; report: null },
     at: { agentRun: boolean; prOpen: boolean; rounds: number },
-    halted: 'no_change' | undefined,
+    halted: 'no_change' | 'budget' | undefined,
     log: (m: string) => void,
   ): { findings: ReviewFinding[]; deep: ReviewFinding[]; send: Candidate[] } {
     const none = { findings: [], deep: [], send: [] }
@@ -1301,6 +1375,7 @@ export class Delivery {
       candidates,
       rounds: at.rounds,
       spent: loops.spent(item.id),
+      expected: expectedRoundCost(loops.roundCosts(item.id), roundCost(settings)),
       ...(stopped ? { halted: stopped } : {}),
       readerFailed: (verdicts?.second ?? read.verdict) === 'error' || verdicts?.deep === 'error',
     })
@@ -1557,6 +1632,7 @@ export class Delivery {
           report: null,
           ...spentOver([]),
         },
+        budget: false,
         proofs: undefined as ReadingProofs | undefined,
         rateLimited: undefined as { retryAfterS?: number } | undefined,
       }
@@ -1650,6 +1726,8 @@ export class Delivery {
     let retried: { text: string; run_id: string } | null = null
     /** the model API's rate limit ended the reading (`rateLimited`): how long it asked to wait */
     let limited: { retryAfterS?: number } | undefined
+    /** the report did not parse and was not read once more: the review budget is spent */
+    let budget = false
     const agents: AgentResult[] = []
     let runId = ''
     let runDir = ''
@@ -1688,6 +1766,12 @@ export class Delivery {
           verdict = 'error'
           const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
           word = `${who} failed: ${why}`
+          if (attempt === 1 && opts.budgetSpent?.(spentOver(agents).cost_usd ?? 0)) {
+            // the budget is spent: not read once more, and the reading stays failed
+            budget = true
+            word = `${who} failed: ${why}; not read once more: ${stopText('budget')}`
+            break
+          }
           if (attempt === 1)
             retried = {
               text: `${who}'s report could not be read: ${why}; reading once more`,
@@ -1721,6 +1805,7 @@ export class Delivery {
       text: word,
       report,
       retried,
+      budget,
       proofs,
       rateLimited: limited,
       stored: {

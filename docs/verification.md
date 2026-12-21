@@ -294,7 +294,7 @@ The loop ends when:
 
 - no finding counts (`no_findings`), or a reader failed and left nothing to send (`reader_failed`);
 - `max_rounds` rounds have run (`max_rounds`, default 2);
-- the task's readings and the write runs of its rounds have cost `budget_usd` or more (`budget`, default 3 USD). A round's runs are every write run from the round's sending up to the run that answered it, including runs that failed, were cut off by the rate limit or asked a question; while a round is open, every run since it was sent. A round is not started past the budget; a round that started may end above it;
+- the task's budget is reached (`budget`, `budget_usd`, default 3 USD): a cap on what the task's readings and the write runs of its rounds cost before the pull request opens. A round's runs are every write run from the round's sending up to the run that answered it, including runs that failed, were cut off by the rate limit or asked a question; while a round is open, every run since it was sent. A round does not start when what was spent plus its expected cost would cross the budget: the expected cost is the mean of the task's earlier rounds (each its runs and the readings of the head it delivered), or `round_cost_usd` (default 1 USD) before its first. Within a round, once the budget is spent, the answer gets no deep reading, and a reader's report that does not parse is not read once more: the timeline says `the task's review budget (review.budget_usd) is spent`, no finding is sent, and the reading counts as failed (a missing deep reading of the head holds the merge). A round can still end above the budget by its run and its second reading;
 - a round changed nothing: the agent's answer left the branch where it was, or at the task's base commit (`no_change`);
 - a round's answer failed verification (`verification_failed`).
 
@@ -383,12 +383,13 @@ factory:
     level: concerns          # concerns (default) · notes: the notes go back as well
     max_rounds: 2            # default; review rounds before the pull request opens
     counts: evidence         # default: findings with a failing case or a proof (and deep concerns) start a round
-    budget_usd: 3            # default; readings and round runs of one task (tiller.yaml only)
+    budget_usd: 3            # default; cap on readings and round runs of one task before the PR (tiller.yaml only)
+    round_cost_usd: 1        # default; a round's expected cost before the task has one (tiller.yaml only)
     round_reading: true      # default; false: every reading reads the whole change
     classify: scenario       # default: a finding with a failing case is a concern · weight: as before
 ```
 
-The spend is the operator's. A repository's own `.factory/factory.yaml` may narrow these settings, field by field, but never widen them. It may switch the reader or the loop off, lower `max_rounds`, and add `deep` paths to the operator's (which add a deep reading of each change that touches them, capped by the operator's `enabled`, `deep_prove` and `budget_usd`). It cannot turn the reader or `fix: auto` on, pick a model, or go above the operator's `max_rounds`. The operator sets that per repository in `tiller.yaml` ([Who decides what](configuration.md#who-decides-what)). The settings for [proving a finding with a test](configuration.md#factoryreview) (`deep_prove`, `prove`, `prove_timeout_s`, `prove_after_fix`, `prove_every_head`) and `budget_usd` are the operator's alone. The file is read from git at the task's base commit, never from the agent's workspace:
+The spend is the operator's. A repository's own `.factory/factory.yaml` may narrow these settings, field by field, but never widen them. It may switch the reader or the loop off, lower `max_rounds`, and add `deep` paths to the operator's (which add a deep reading of each change that touches them, capped by the operator's `enabled`, `deep_prove` and `budget_usd`). It cannot turn the reader or `fix: auto` on, pick a model, or go above the operator's `max_rounds`. The operator sets that per repository in `tiller.yaml` ([Who decides what](configuration.md#who-decides-what)). The settings for [proving a finding with a test](configuration.md#factoryreview) (`deep_prove`, `prove`, `prove_timeout_s`, `prove_after_fix`, `prove_every_head`), `budget_usd` and `round_cost_usd` are the operator's alone. The file is read from git at the task's base commit, never from the agent's workspace:
 
 ```yaml
 # .factory/factory.yaml

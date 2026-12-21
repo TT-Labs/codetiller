@@ -43,8 +43,11 @@ factory:
   # fix: auto = the review loop: before the PR opens, the findings that count go back to the agent,
   # which fixes each with a test or refuses it with a reason. level (concerns | notes, default
   # concerns) = which findings go; counts (evidence | all, default evidence) = only a failing case
-  # or a proof starts a round; max_rounds (default 2); budget_usd (default 3, factory only) = the
-  # most the task's readings and round runs may cost. round_reading (default true): a run that only
+  # or a proof starts a round; max_rounds (default 2); budget_usd (default 3, factory only) = a
+  # cap on what the task's readings and round runs cost before the PR: a round that would cross it
+  # does not start, and once it is spent no deep reading or second try of a reading is made.
+  # round_cost_usd (default 1, factory only) = a round's expected cost before the task has one
+  # (after that: the mean of its rounds). round_reading (default true): a run that only
   # answered findings is read on its own change.
   # deep: [globs] = paths that guard something (auth, sandbox, gateway, merge decision,
   # verification); a change touching one is read once more with an adversarial brief, on
@@ -59,8 +62,8 @@ factory:
   # not, stays open at each later head until its test passes there. reopen_on_failed_rerun (default
   # true, recommended): a finding the review loop fixed whose proven test fails again on a later head
   # is open again, with a PR comment once the PR is open (a re-run that could not be made reopens
-  # nothing). The prove settings and
-  # budget_usd are only set here, never in a repository's .factory/factory.yaml. deep_send
+  # nothing). The prove settings,
+  # budget_usd and round_cost_usd are only set here, never in a repository's .factory/factory.yaml. deep_send
   # (default true): a person may send the deep reader's findings to the agent by hand, as the
   # second reader's.
   # A repository's .factory/factory.yaml may narrow review spend, never widen it; the bound per

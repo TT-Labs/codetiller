@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { answersSentFindings, provenRules } from './delivery.js'
+import { answersSentFindings, budgetSpentWithin, provenRules } from './delivery.js'
 import type { WorkEvent } from './model.js'
 import { REVIEW_DEFAULTS } from './review.js'
 
@@ -194,4 +194,20 @@ it('proven findings carried past their reading: none with prove_after_fix off, e
   expect(provenRules({ ...REVIEW_DEFAULTS, prove_after_fix: false })).toMatchObject({
     afterFix: false,
   })
+})
+
+it('the review budget within a round: spent once what was spent reaches it, only while the loop runs before the pull request', () => {
+  const loop = { ...REVIEW_DEFAULTS, enabled: true, fix: 'auto' as const, budget_usd: 1 }
+  const at = { prOpen: false, spent: 0.6, extra: 0 }
+  expect(budgetSpentWithin(loop, at)).toBe(false)
+  // the reading under way counts: its first try's cost reaches the budget
+  expect(budgetSpentWithin(loop, { ...at, extra: 0.4 })).toBe(true)
+  expect(budgetSpentWithin(loop, { ...at, spent: 1.2 })).toBe(true)
+  // the pull request is open, or there is no loop: no cap here
+  expect(budgetSpentWithin(loop, { ...at, spent: 1.2, prOpen: true })).toBe(false)
+  expect(budgetSpentWithin({ ...loop, fix: 'off' }, { ...at, spent: 1.2 })).toBe(false)
+  expect(budgetSpentWithin({ ...loop, enabled: false }, { ...at, spent: 1.2 })).toBe(false)
+  // budget 0: no round starts, but nothing spent leaves the first readings alone
+  expect(budgetSpentWithin({ ...loop, budget_usd: 0 }, { ...at, spent: 0 })).toBe(false)
+  expect(budgetSpentWithin({ ...loop, budget_usd: 0 }, { ...at, spent: 0, extra: 0.01 })).toBe(true)
 })

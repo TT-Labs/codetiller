@@ -1,12 +1,19 @@
 import { expect, it } from 'vitest'
 import { Store } from '../store/store.js'
 import { WorkItems } from './items.js'
-import { REVIEW_DEFAULTS, type ReviewFinding, resolveReview } from './review.js'
+import {
+  REVIEW_DEFAULTS,
+  type ReviewFinding,
+  ROUND_COST_DEFAULT,
+  resolveReview,
+  roundCost,
+} from './review.js'
 import {
   answeredOutcome,
   type Candidate,
   counts,
   countsNow,
+  expectedRoundCost,
   LINE_SLACK,
   loopSection,
   matchFindings,
@@ -101,6 +108,36 @@ it('a reading still raises a finding of the loop when it has a finding of its id
   ])
 })
 
+it('a round does not start when what was spent plus its expected cost would cross the budget', () => {
+  const settings = { ...REVIEW_DEFAULTS, budget_usd: 3 }
+  const real = c(f('real', { scenario: 'x → y' }))
+  const base = { settings, candidates: [real], rounds: 0, spent: 1.5, expected: 1 }
+  expect(nextRound(base)).toEqual({ send: [real] })
+  // exactly at the budget: it may end there
+  expect(nextRound({ ...base, spent: 2 })).toEqual({ send: [real] })
+  expect(nextRound({ ...base, spent: 2.01 })).toEqual({ stop: 'budget' })
+  expect(nextRound({ ...base, expected: 1.6 })).toEqual({ stop: 'budget' })
+  // budget 0: no round starts, also one expected to cost nothing (a local model)
+  expect(
+    nextRound({ ...base, settings: { ...settings, budget_usd: 0 }, spent: 0, expected: 0 }),
+  ).toEqual({ stop: 'budget' })
+})
+
+it("a round's expected cost: the mean of the task's earlier rounds, else the setting", () => {
+  expect(expectedRoundCost([], 1)).toBe(1)
+  expect(expectedRoundCost([], roundCost(REVIEW_DEFAULTS))).toBe(ROUND_COST_DEFAULT)
+  expect(roundCost({ round_cost_usd: 0.4 })).toBe(0.4)
+  expect(
+    expectedRoundCost(
+      [
+        { run_cost_usd: 1, readings_cost_usd: 0.5 },
+        { run_cost_usd: 0.3, readings_cost_usd: 0.2 },
+      ],
+      9,
+    ),
+  ).toBe(1)
+})
+
 it("the agent's answers by number: fixed with a test, refused with a reason", () => {
   const a = parseFindingAnswers(
     [
@@ -130,7 +167,7 @@ it('the loop goes on while a finding counts, and stops at the round limit, the b
   const settings = { ...REVIEW_DEFAULTS, counts: 'evidence' as const }
   const real = c(f('real', { scenario: 'x → y' }))
   const idea = c(f('idea'))
-  const base = { settings, candidates: [real, idea], rounds: 0, spent: 0 }
+  const base = { settings, candidates: [real, idea], rounds: 0, spent: 0, expected: 0 }
   expect(nextRound(base)).toEqual({ send: [real] })
   // a proven finding counts without words
   expect(nextRound({ ...base, candidates: [c(f('p'), { proven: true })] })).toMatchObject({
@@ -149,6 +186,7 @@ it('the loop goes on while a finding counts, and stops at the round limit, the b
   expect(nextRound({ ...base, spent: 3 })).toEqual({ stop: 'budget' })
   expect(nextRound({ ...base, spent: 2.99 })).toEqual({ send: [real] })
   expect(nextRound({ ...base, halted: 'no_change' })).toEqual({ stop: 'no_change' })
+  expect(nextRound({ ...base, halted: 'budget' })).toEqual({ stop: 'budget' })
   expect(nextRound({ ...base, halted: 'verification_failed' })).toEqual({
     stop: 'verification_failed',
   })
@@ -443,6 +481,9 @@ it("a round's cost is every write run of it: failed, cut off or asking ones too,
 it('a repository cannot raise the budget of its review rounds', () => {
   expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { budget_usd: 100 }\n')).toThrow(
     /budget_usd is a setting of the factory's tiller\.yaml/,
+  )
+  expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { round_cost_usd: 0 }\n')).toThrow(
+    /round_cost_usd is a setting of the factory's tiller\.yaml/,
   )
   expect(
     resolveReview(REVIEW_DEFAULTS, 'review: { counts: evidence, max_rounds: 1 }\n'),

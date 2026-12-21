@@ -370,10 +370,18 @@ export interface ReviewSettings {
    */
   counts: LoopCounts
   /**
-   * The most a task's readings and the runs that answered its review rounds may have cost (USD)
-   * for another round to start. Factory only. 0 = no round starts.
+   * The cap (USD) on what a task's readings and the runs that answered its review rounds cost
+   * before the pull request opens: a round starts only when what was spent plus the round's
+   * expected cost ({@link expectedRoundCost}) stays within it, and once it is spent, no deep
+   * reading and no second try of a reading is made. Factory only. 0 = no round starts.
    */
   budget_usd: number
+  /**
+   * What a round is expected to cost (USD) while the task has no earlier round to measure it by:
+   * its run and the readings of the head it delivers. Factory only. Default
+   * {@link ROUND_COST_DEFAULT}.
+   */
+  round_cost_usd?: number
   /**
    * Once the pull request is open, a run that only answered findings sent to it is read as a
    * round: its own change, against those findings. false = every reading reads the whole change.
@@ -444,6 +452,7 @@ export const ReviewSettingsSchema = z
     max_rounds: z.number().int().min(0).optional(),
     counts: z.enum(LOOP_COUNTS).optional(),
     budget_usd: z.number().min(0).optional(),
+    round_cost_usd: z.number().min(0).optional(),
     round_reading: z.boolean().optional(),
     deep: z
       .array(
@@ -477,6 +486,7 @@ export const ReviewSettingsSchema = z
  */
 export const FACTORY_ONLY_REVIEW = [
   'budget_usd',
+  'round_cost_usd',
   'deep_prove',
   'prove',
   'prove_timeout_s',
@@ -516,6 +526,16 @@ export const PROVE_DEFAULTS = {
 
 /** a person may send the deep reader's findings by hand, as the second reader's */
 export const DEEP_SEND_DEFAULT = true
+
+/**
+ * a round's expected cost (USD) before the task has one to measure: an agent run and a reading or
+ * two of its answer, on the default config's budget
+ */
+export const ROUND_COST_DEFAULT = 1
+
+/** `review.round_cost_usd`, or its default */
+export const roundCost = (s: Pick<ReviewSettings, 'round_cost_usd'>) =>
+  s.round_cost_usd ?? ROUND_COST_DEFAULT
 
 /** a fixed finding whose proven test fails again on a later head is open again */
 export const REOPEN_DEFAULT = true
@@ -643,6 +663,7 @@ export const NARROW_ONLY_REVIEW: {
   deep: null,
   // factory only: rejected before (FACTORY_ONLY_REVIEW)
   budget_usd: null,
+  round_cost_usd: null,
   deep_prove: null,
   prove: null,
   prove_timeout_s: null,
