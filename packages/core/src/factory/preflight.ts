@@ -233,7 +233,9 @@ export type PreflightReport = z.infer<typeof PreflightReportSchema>
  * recommendations, as `accept_recommendations` in tiller.yaml says. `too_large`, `unclear` and
  * `error` (the assessment itself failed: a gate that cannot answer stays closed) stop at the human
  * gate; enqueueing again runs the task anyway. `skipped` = the human queued it without the assessment. `cancelled` = the task
- * was cancelled while it ran: its answer is not read, what it spent is kept.
+ * was cancelled while it ran: its answer is not read, what it spent is kept. `rate_limited` = the
+ * model API's rate limit cut it off: the task went back to the queue, the assessment runs again
+ * after the back-off (what it spent is kept, and added to the next assessment's).
  */
 export type PreflightVerdict =
   | 'pass'
@@ -243,6 +245,7 @@ export type PreflightVerdict =
   | 'error'
   | 'skipped'
   | 'cancelled'
+  | 'rate_limited'
 
 const FENCE = /```json\s*\n([\s\S]*?)```/g
 
@@ -393,3 +396,24 @@ const workflowWarning = (files: string[]) =>
     "GitHub refuses that push unless the factory's GitHub App has the Workflows permission (a token: the `workflow` scope), which it lacks by default on purpose: a changed workflow runs on its pull request with the repository's secrets before anyone reviewed it.",
     'The run can go ahead; the branch then stays unpushed and you apply the patch yourself (`tiller task diff <id>`).',
   ].join(' ')
+
+type Spent = { cost_usd: number | null; turns: number | null; duration_s: number | null }
+
+/**
+ * What an assessment spent, plus what the one stored before it spent when the model API's rate
+ * limit cut that one off (`rate_limited`): the stored record is replaced, its cost must not be lost.
+ */
+export function withCutOff<T extends Spent>(
+  spent: T,
+  earlier: (Spent & { verdict: PreflightVerdict }) | undefined,
+): T {
+  if (earlier?.verdict !== 'rate_limited') return spent
+  const add = (a: number | null, b: number | null) =>
+    a === null && b === null ? null : (a ?? 0) + (b ?? 0)
+  return {
+    ...spent,
+    cost_usd: add(spent.cost_usd, earlier.cost_usd),
+    turns: add(spent.turns, earlier.turns),
+    duration_s: add(spent.duration_s, earlier.duration_s),
+  }
+}

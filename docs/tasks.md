@@ -222,6 +222,8 @@ The factory, not the agent, decides what happens next. It compares the estimate 
 
 The agent's report is a JSON block at the end of its answer. When that block is missing, cut off or not valid JSON, the factory runs the assessment once more with the same prompt. The timeline says so (`Preflight report could not be read: …`), and both runs count toward the task's cost. The assessment fails only when the second report cannot be read either. An agent that did not finish (a limit, a full disk) is not run again.
 
+An assessment cut off by the model API's [rate limit](operations.md#model-api-rate-limits) (HTTP 429) is not a failed assessment. The task goes back to `QUEUED` with the same back-off and the same count of retries as a write run (`model API rate limit on <model>; retrying at <time> (retry 1 of 5)`), the preflight shows as `rate_limited`, and the assessment runs again once the back-off ends. No human is needed. What the cut-off assessments spent counts toward the task's cost and is added to the preflight that follows, also when the task is queued later with `--no-preflight`. After 5 retries in a row the task is `FAILED`; queuing it again assesses it anew.
+
 A task is assessed once. When it stops, you have these choices:
 
 - **Run as one task**: the dashboard's button next to the proposed split, or `tiller task enqueue T-1 --as-one`. The task runs regardless of the limits, without the split.

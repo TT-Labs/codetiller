@@ -19,6 +19,7 @@ const VERDICT: Record<string, { label: string; tone: Tone }> = {
   error: { label: 'failed', tone: 'danger' },
   skipped: { label: 'skipped', tone: 'neutral' },
   cancelled: { label: 'cancelled', tone: 'neutral' },
+  rate_limited: { label: 'cut off by the rate limit', tone: 'neutral' },
 }
 
 export const verdictOf = (verdict: string) =>
