@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { type Config, HARNESSES, parseTranscript, UserError } from '@codetiller/core'
+import { type Config, HARNESSES, parseTranscript, recommendsAll, UserError } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
 import { type ApiEnv, failed, isSafeId, type ServerContext } from '../context.js'
 import { RUN_FILES, type RunFile } from './runs.js'
@@ -187,8 +187,17 @@ export const taskRoutes = (ctx: ServerContext) => {
           /** assessment before the first run: verdict, estimates, proposed split; null = none yet */
           preflight: factory().items.preflight(id) ?? null,
           preflightLimits: factory().preflightLimits ?? null,
+          /** every question of the preflight carries a recommendation: Accept recommendations */
+          preflightRecommends: recommendsAll(
+            factory().items.preflight(id)?.report?.questions ?? [],
+          ),
           /** a part of a split: its place in the series and the part it waits for; null = not a part */
           order: factory().orderOf(id),
+          /**
+           * what the task waits for by its files before its first run (a running task or an open
+           * pull request its preflight estimate overlaps with), and why; null = nothing
+           */
+          hold: factory().heldBy(id),
           attempts: factory().attemptsOf(id),
           /** run to try the factory itself: left out of the metrics */
           experiment: factory().items.experiments().has(id),
@@ -212,6 +221,8 @@ export const taskRoutes = (ctx: ServerContext) => {
             // absent = keep; null = back to the default
             model: b.model === null ? null : str(b.model, 120) || undefined,
             outOfOrder: b.outOfOrder === true,
+            asOne: b.asOne === true,
+            acceptRecommendations: b.acceptRecommendations === true,
             person: c.get('person'),
           }),
         )
@@ -247,6 +258,27 @@ export const taskRoutes = (ctx: ServerContext) => {
         } catch (e) {
           return failed(c, e)
         }
+      })
+      .post('/:id/review/send', async (c) => {
+        const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+        return attempt(c, () => {
+          // the findings by number (concerns first), or all / concerns / notes
+          const which =
+            Array.isArray(b.findings) && b.findings.every((n) => typeof n === 'number')
+              ? (b.findings as number[])
+              : b.findings === 'all' || b.findings === 'concerns' || b.findings === 'notes'
+                ? b.findings
+                : undefined
+          if (which === undefined)
+            throw new UserError('findings must be finding numbers, all, concerns or notes')
+          // the reading the person saw: a newer one is never sent unseen
+          const reading = str(b.reading, 200)
+          if (!reading) throw new UserError('reading (the run id of the reading shown) is required')
+          return factory().sendReview(c.req.param('id'), which, {
+            reading,
+            person: c.get('person'),
+          })
+        })
       })
       .post('/:id/verify', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>

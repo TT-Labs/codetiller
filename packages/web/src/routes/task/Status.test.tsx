@@ -273,7 +273,7 @@ it('a pull request behind or in conflict names the branch it targets', () => {
   expect(screen.getByText(/The pull request conflicts with the default branch\./)).toBeTruthy()
 })
 
-const reading = (verdict: string, findings: unknown[]) => ({
+const stored = (verdict: string, findings: unknown[]) => ({
   run_id: 'rv',
   item_id: 'T-1',
   head: 'abc',
@@ -288,8 +288,8 @@ const reading = (verdict: string, findings: unknown[]) => ({
 it("shows the deep reader's verdict and findings next to the second reader's", () => {
   show(
     detail({
-      review: reading('ok', []),
-      deepReview: reading('concerns', [
+      review: stored('ok', []),
+      deepReview: stored('concerns', [
         {
           kind: 'quality',
           weight: 'change',
@@ -308,10 +308,102 @@ it("shows the deep reader's verdict and findings next to the second reader's", (
   expect(screen.getByText('1 to change · 0 notes')).toBeTruthy()
   expect(screen.getByText('URL field leaks data')).toBeTruthy()
   expect(screen.getByText('src/gateway.ts:40')).toBeTruthy()
+  // the deep reader's findings are shown, not sent from here: no boxes
+  expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
 })
 
 it('no deep reading, no deep reader', () => {
-  show(detail({ review: reading('ok', []) }))
+  show(detail({ review: stored('ok', []) }))
   expect(screen.getByText('Second reader')).toBeTruthy()
   expect(screen.queryByText('Deep reader')).toBeNull()
+})
+
+it('a queued task held back by overlapping files says what it waits for and can start anyway', async () => {
+  show(
+    detail({
+      item: { id: 'T-2', title: 'Add export', state: 'QUEUED', repo: 'o/r' },
+      runs: [],
+      hold: {
+        id: 'T-1',
+        state: 'PR_OPEN',
+        why: 'pr',
+        pr: 7,
+        files: ['src/a.ts'],
+        waits: true,
+        text: 'waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed',
+      },
+    }),
+  )
+  expect(
+    screen.getByText(
+      'Queued. It waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed.',
+    ),
+  ).toBeTruthy()
+  fireEvent.click(screen.getByText('Start without waiting'))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]).toEqual({
+    url: '/api/tasks/T-2/enqueue',
+    body: { message: '', outOfOrder: true },
+  })
+})
+
+it('an overlap with a failed task is named, but the task does not wait for it', () => {
+  show(
+    detail({
+      item: { id: 'T-2', title: 'Add export', state: 'QUEUED', repo: 'o/r' },
+      runs: [],
+      hold: {
+        id: 'T-1',
+        state: 'FAILED',
+        why: 'pr',
+        pr: 7,
+        files: ['src/a.ts'],
+        waits: false,
+        text: 'overlaps with T-1 (FAILED, PR #7 open): both are expected to change src/a.ts. Does not wait for a failed task',
+      },
+    }),
+  )
+  expect(screen.getByText(/^Queued\. It overlaps with T-1 \(FAILED, PR #7 open\)/)).toBeTruthy()
+  expect(screen.queryByText('Start without waiting')).toBeNull()
+})
+
+const reading = (state: string) =>
+  detail({
+    item: { id: 'T-1', title: 'Fix upload', state, repo: 'o/r' },
+    review: {
+      run_id: 'rv-1',
+      verdict: 'concerns',
+      report: {
+        summary: '',
+        findings: [
+          { kind: 'quality', weight: 'note', file: '', title: 'style', detail: '' },
+          { kind: 'quality', weight: 'change', file: 'a.ts', title: 'wrong name', detail: '' },
+          { kind: 'quality', weight: 'note', file: '', title: 'naming', detail: '' },
+        ],
+      },
+    },
+  })
+
+it("the second reader's findings go to the agent in one action, the ticked ones, numbered concerns first", async () => {
+  show(reading('PR_OPEN'))
+  const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[]
+  expect(boxes).toHaveLength(3)
+  expect(boxes.every((b) => b.checked)).toBe(true)
+  // the concern is first: 2 = style, 3 = naming
+  fireEvent.click(screen.getByLabelText(/style/))
+  fireEvent.click(screen.getByText('Send 2 to the agent'))
+  await waitFor(() =>
+    expect(requests.some((r) => r.url === '/api/tasks/T-1/review/send')).toBe(true),
+  )
+  expect(requests.find((r) => r.url === '/api/tasks/T-1/review/send')?.body).toEqual({
+    reading: 'rv-1',
+    findings: [1, 3],
+  })
+})
+
+it('a task that cannot be queued shows the findings without boxes', () => {
+  show(reading('RUNNING'))
+  expect(screen.getByText('wrong name')).toBeTruthy()
+  expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+  expect(screen.queryByText(/to the agent$/)).toBeNull()
 })

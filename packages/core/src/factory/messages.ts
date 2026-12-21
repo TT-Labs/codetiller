@@ -4,8 +4,17 @@ import type { WorkItem } from './model.js'
 import type { Verification } from './verdict.js'
 import { verificationSummary } from './verify-text.js'
 
-/** Normalized task context for the agent: text only, never tracker credentials. */
-export function issueText(item: WorkItem, messages: string[], questions: string[] = []): string {
+/**
+ * Normalized task context for the agent: text only, never tracker credentials. `messages` are a
+ * human's; `fromFactory` what the factory decided or found on its own, under a heading of its own,
+ * so the agent is not told a human said it.
+ */
+export function issueText(
+  item: WorkItem,
+  messages: string[],
+  questions: string[] = [],
+  fromFactory: string[] = [],
+): string {
   // what the preflight asked, so the human's answers below make sense to the implementing agent
   const asked = questions.length
     ? `\n\n## Questions raised before the run\n\n${questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}`
@@ -13,7 +22,8 @@ export function issueText(item: WorkItem, messages: string[], questions: string[
   const extra = messages.length
     ? `\n\n## Additional instructions from the human\n\n${messages.join('\n\n')}`
     : ''
-  return `# ${item.title}\n\n${item.body}${asked}${extra}`
+  const factory = fromFactory.length ? `\n\n## From the factory\n\n${fromFactory.join('\n\n')}` : ''
+  return `# ${item.title}\n\n${item.body}${asked}${factory}${extra}`
 }
 
 /** What the agent is told when the repository's CI failed on the commit it delivered. */

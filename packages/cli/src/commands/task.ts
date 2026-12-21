@@ -5,6 +5,9 @@ import {
   type Factory,
   HARNESSES,
   manifestLimitsLine,
+  numberedFindings,
+  REVIEW_LEVELS,
+  type ReviewLevel,
   type Store,
   UserError,
 } from '@codetiller/core'
@@ -60,7 +63,15 @@ function registerTaskBasics(task: Command) {
     .description('queue a run; the message (answer / feedback) goes to the agent')
     .option('--no-preflight', 'start the first run without the read-only assessment')
     .option('--model <id>', 'run on this model from now on (`default` = back to the default)')
-    .option('--out-of-order', 'a part of a split: start without waiting for the part before it')
+    .option(
+      '--out-of-order',
+      'start without waiting: for the part before it in a split, or for running work and open pull requests its files overlap with (also for a queued task)',
+    )
+    .option('--as-one', 'preflight found it too large: run it as one task, without the split')
+    .option(
+      '--accept-recommendations',
+      "answer each of the preflight's questions with the option it recommends",
+    )
     .action(taskEnqueue)
   task
     .command('experiment <ids...>')
@@ -98,6 +109,18 @@ function registerTaskChecks(task: Command) {
     .option(
       '--deep',
       "the deep reader in place of the second: an adversarial reading of the paths the repository's review.deep lists (all changed paths when none match), on review.deep_model",
+    )
+    .option(
+      '--findings',
+      "print the findings of the task's last reading, numbered (concerns first); reads nothing",
+    )
+    .option(
+      '--send <which>',
+      "send findings of the task's last reading to the agent and queue a run: all, concerns, notes, or numbers from --findings (1,3); needs --reading; not counted as a review round",
+    )
+    .option(
+      '--reading <run>',
+      'with --send: the reading --findings printed; refused when the change was read again since',
     )
     .action(taskReview)
   task
@@ -239,8 +262,10 @@ function taskShow(id: string) {
       console.log(
         `preflight  ${preflight.verdict}  limits: ${describeSizeLimits(preflight.limits)}`,
       )
+    const hold = factory.heldBy(id)
+    if (hold) console.log(`waits      ${hold.text}`)
     await printRuns(factory, store, id)
-    if (preflight?.limits || factory.items.runs(id).length) console.log('')
+    if (hold || preflight?.limits || factory.items.runs(id).length) console.log('')
     for (const e of factory.items.events(id)) {
       const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}${e.person ? ` (${e.person})` : ''}`
       console.log(e.text ? `${head}\n${e.text.replace(/^/gm, '    ')}` : head)
@@ -271,7 +296,13 @@ function taskDiff(id: string) {
 function taskEnqueue(
   id: string,
   message: string[],
-  opts: { preflight: boolean; model?: string; outOfOrder?: boolean },
+  opts: {
+    preflight: boolean
+    model?: string
+    outOfOrder?: boolean
+    asOne?: boolean
+    acceptRecommendations?: boolean
+  },
 ) {
   return withFactory(async (factory) => {
     const model = opts.model === 'default' ? null : opts.model
@@ -279,9 +310,18 @@ function taskEnqueue(
       skipPreflight: !opts.preflight,
       model,
       outOfOrder: opts.outOfOrder,
+      asOne: opts.asOne,
+      acceptRecommendations: opts.acceptRecommendations,
     })
     const waits = factory.waitsFor(id)
-    console.log(waits ? `${item.state}: starts when ${waits.id} is merged` : item.state)
+    const hold = factory.heldBy(id)
+    console.log(
+      waits
+        ? `${item.state}: starts when ${waits.id} is merged`
+        : hold
+          ? `${item.state}: ${hold.text}`
+          : item.state,
+    )
   })
 }
 
@@ -325,13 +365,57 @@ function printModelSettings(factory: Factory) {
   }
 }
 
+/** `--send`'s value: a level, `all`, or finding numbers separated by commas */
+export function parseWhich(v: string): 'all' | ReviewLevel | number[] {
+  const t = v.trim()
+  if (t === 'all' || (REVIEW_LEVELS as readonly string[]).includes(t))
+    return t as 'all' | ReviewLevel
+  const parts = t.split(',').map((p) => p.trim())
+  if (!parts.every((p) => /^[1-9]\d*$/.test(p)))
+    throw new UserError(`--send takes all, concerns, notes or finding numbers like 1,3 (not ${v})`)
+  return parts.map(Number)
+}
+
 async function taskReview(
   id: string,
-  opts: { base?: string; head?: string; json?: boolean; taskOnly?: boolean; deep?: boolean },
+  opts: {
+    base?: string
+    head?: string
+    json?: boolean
+    taskOnly?: boolean
+    deep?: boolean
+    findings?: boolean
+    send?: string
+    reading?: string
+  },
 ) {
   await withFactory(async (factory) => {
     const item = factory.items.get(id)
     if (!item) throw new Error(`no task ${id}`)
+    if (opts.deep && (opts.findings || opts.send !== undefined))
+      throw new UserError(
+        "--deep reads the change; --findings and --send are of the second reader's last reading",
+      )
+    if (opts.findings) {
+      const last = factory.items.pulls.review(id)
+      if (!last?.report) return console.log('no reading with a report on this task')
+      const lines = numberedFindings(last.report)
+      console.log(
+        `reading ${last.run_id} of ${last.head.slice(0, 7)} (${last.verdict}, ${last.created_at})\n\n${lines.join('\n') || 'no findings'}`,
+      )
+      if (lines.length)
+        console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
+      return
+    }
+    if (opts.send !== undefined) {
+      if (!opts.reading)
+        throw new UserError(
+          '--send needs --reading <run>: the reading `--findings` printed, so no newer one is sent unseen',
+        )
+      const t = await factory.sendReview(id, parseWhich(opts.send), { reading: opts.reading })
+      console.log(`sent to the agent (${t.state}); run the worker`)
+      return
+    }
     const head = opts.head ?? (await factory.head(id))
     const base = opts.base ?? item.base_commit
     const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
@@ -486,6 +570,15 @@ function taskMetrics() {
     console.log(`\nreview        ${JSON.stringify(m.review)}`)
     console.log(`preflight     ${JSON.stringify(m.preflight)}`)
     console.log(`verification  ${JSON.stringify(m.verification)}`)
+    if (m.baseMoves.length) {
+      console.log(
+        `\n${'week of'.padEnd(12)}${'tasks'.padEnd(7)}${'held'.padEnd(6)}${'merges/task'.padEnd(13)}conflicts/task`,
+      )
+      for (const w of m.baseMoves)
+        console.log(
+          `${w.key.padEnd(12)}${String(w.tasks).padEnd(7)}${String(w.held).padEnd(6)}${num(w.mergesPerTask).padEnd(13)}${num(w.conflictsPerTask)}`,
+        )
+    }
   })
 }
 
@@ -502,6 +595,11 @@ async function taskSync() {
 async function taskRun() {
   await withFactory(async (factory) => {
     if (!factory.canRun) throw new Error('ANTHROPIC_API_KEY not set (.env)')
-    await factory.drain()
+    // what the worker could not start: it waits for other work, which a later run picks up
+    const left = await factory.drain()
+    if (left.length) {
+      console.log(`${left.length} task(s) stay queued:`)
+      for (const t of left) console.log(`  ${t.id}: ${t.waits}`)
+    }
   })
 }

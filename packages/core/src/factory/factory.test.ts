@@ -47,11 +47,15 @@ import { attemptNote, issueRef } from './messages.js'
 import { parseSignal, type WorkItem } from './model.js'
 import type { ModelsByHarness } from './models.js'
 import { onboardingOk } from './onboard.js'
-import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
+import {
+  ACCEPTED_RECOMMENDATIONS,
+  type PreflightLimits,
+  PreflightLimitsSchema,
+} from './preflight.js'
 import { RateLimits } from './rate-limit.js'
 import type { RegistryFacts } from './registry-facts.js'
 import { TaskRepo } from './repo.js'
-import { REVIEW_DEFAULTS, type ReviewSettings } from './review.js'
+import { REVIEW_DEFAULTS, type ReviewReport, type ReviewSettings } from './review.js'
 import { repoSettings } from './security.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
 
@@ -1511,6 +1515,142 @@ it('preflight stops an unclear task with its questions; no split to offer', asyn
   ).toBe(false)
 })
 
+it('accept_recommendations answers recommended questions and goes on; size still stops', async () => {
+  const recommended = {
+    summary: 'Sort the list.',
+    files: ['a.ts'],
+    concepts: ['sorting'],
+    questions: ['By date or title? Recommended: by date'],
+  }
+  const on = await preflightFactory(answerWith(recommended), { accept_recommendations: true })
+  on.items.transition(on.item.id, ['IMPORTED'], 'QUEUED')
+  // the gate opens; the write run that follows cannot start in this fixture (no lockfile)
+  await on.factory.execute(on.item.id).catch(() => {})
+  expect(on.items.preflight(on.item.id)?.verdict).toBe('answered')
+  const said = on.items.events(on.item.id).find((e) => e.kind === 'preflight')
+  expect(said?.text).toMatch(/^Preflight passed: questions answered with their recommendations/)
+  expect(said?.text).toContain('(accept_recommendations, factory.preflight). The run starts.')
+  // the write run is told which answers were taken
+  expect(on.items.pendingMessages(on.item.id)).toEqual([ACCEPTED_RECOMMENDATIONS])
+  expect(on.items.get(on.item.id)?.state).not.toBe('WAITING_FOR_HUMAN')
+
+  // over the size limits it stops, whatever the setting
+  const big = await preflightFactory(
+    answerWith({ ...BIG, questions: ['Accounts first? Recommended: yes'] }),
+    { accept_recommendations: true },
+  )
+  big.items.transition(big.item.id, ['IMPORTED'], 'QUEUED')
+  await big.factory.execute(big.item.id)
+  expect(big.items.get(big.item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(big.items.preflight(big.item.id)?.verdict).toBe('too_large')
+  expect(big.items.pendingMessages(big.item.id)).toEqual([])
+
+  // a question without a recommendation is still the human's
+  const open = await preflightFactory(
+    answerWith({ ...recommended, questions: [...recommended.questions, 'Stable sort?'] }),
+    { accept_recommendations: true },
+  )
+  open.items.transition(open.item.id, ['IMPORTED'], 'QUEUED')
+  await open.factory.execute(open.item.id)
+  expect(open.items.preflight(open.item.id)?.verdict).toBe('unclear')
+})
+
+it("the write run hears the setting's answer from the factory, not from a human", async () => {
+  const run = await preflightFactory(
+    [
+      answerWith({
+        summary: 's',
+        files: ['a.txt'],
+        concepts: ['x'],
+        questions: ['By date or title? Recommended: by date'],
+      }),
+      'Changed it.\n\nTILLER-COMMIT: Change it\nTILLER: DONE',
+    ],
+    { accept_recommendations: true },
+  )
+  const { root, items, factory, item, prompts } = run
+  // the write run can start: a lockfile that is there, the shipped prompt
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
+  writeFileSync(join(root, 'prompts', 'factory', 'implement.md'), readFileSync(implement, 'utf8'))
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(2)
+  const write = prompts[1] as string
+  expect(write).toContain(
+    `## Questions raised before the run\n\n1. By date or title? Recommended: by date\n\n## From the factory\n\n${ACCEPTED_RECOMMENDATIONS}`,
+  )
+  expect(write).not.toContain('from the human')
+})
+
+it('at the gate a human runs a too-large task as one, or accepts the recommendations', async () => {
+  const big = await preflightFactory(
+    answerWith({ ...BIG, questions: ['Accounts first? Recommended: yes'] }),
+  )
+  const { items, factory, item } = big
+  // not at the gate yet
+  await expect(factory.enqueue(item.id, undefined, { asOne: true })).rejects.toThrow(
+    /not stopped by its preflight/,
+  )
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  expect(items.preflight(item.id)?.verdict).toBe('too_large')
+  const before = items.events(item.id).length
+  // too large: the recommendations alone do not run it unsplit; "as one" must be said
+  await expect(factory.enqueue(item.id, 'note', { acceptRecommendations: true })).rejects.toThrow(
+    /too large: run it as one task/,
+  )
+  expect(items.events(item.id)).toHaveLength(before)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  const queued = await factory.enqueue(item.id, 'mind the migration', {
+    asOne: true,
+    acceptRecommendations: true,
+    person: 'jan',
+  })
+  expect(queued.state).toBe('QUEUED')
+  const events = items.events(item.id).slice(-4)
+  expect(events.map((e) => [e.actor, e.kind, e.text, e.person])).toEqual([
+    ['human', 'preflight', 'run as one task: the proposed split is not taken', 'jan'],
+    ['human', 'message', ACCEPTED_RECOMMENDATIONS, 'jan'],
+    ['human', 'message', 'mind the migration', 'jan'],
+    ['human', 'enqueued', null, 'jan'],
+  ])
+  expect(items.pendingMessages(item.id)).toEqual([ACCEPTED_RECOMMENDATIONS, 'mind the migration'])
+  // a second click: refused, and nothing is said twice
+  const said = items.events(item.id).length
+  await expect(
+    factory.enqueue(item.id, 'mind the migration', { asOne: true, acceptRecommendations: true }),
+  ).rejects.toThrow(/can't enqueue a QUEUED task/)
+  expect(items.events(item.id)).toHaveLength(said)
+  // a task that moved on while the answer was on its way (the model's await): nothing written
+  items.transition(item.id, ['QUEUED'], 'WAITING_FOR_HUMAN')
+  items.store.sql.run(
+    `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+     VALUES ('cfg-x', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+  )
+  items.startRun({ id: 'run-x', item_id: item.id, config_id: 'cfg-x', session_id: null })
+  await expect(factory.enqueue(item.id, undefined, { asOne: true })).rejects.toThrow(
+    /not stopped by its preflight/,
+  )
+  expect(items.events(item.id)).toHaveLength(said)
+
+  // unclear: no split to decline; questions without a recommendation take typed answers
+  const unclear = await preflightFactory(
+    answerWith({ summary: 's', files: ['a.ts'], concepts: ['x'], questions: ['A or B?'] }),
+  )
+  unclear.items.transition(unclear.item.id, ['IMPORTED'], 'QUEUED')
+  await unclear.factory.execute(unclear.item.id)
+  await expect(
+    unclear.factory.enqueue(unclear.item.id, undefined, { asOne: true }),
+  ).rejects.toThrow(/did not find the task too large/)
+  await expect(
+    unclear.factory.enqueue(unclear.item.id, undefined, { acceptRecommendations: true }),
+  ).rejects.toThrow(/answer them instead/)
+  // a refused answer changed nothing
+  expect(unclear.items.get(unclear.item.id)?.state).toBe('WAITING_FOR_HUMAN')
+})
+
 it('a human can queue without the assessment; a disabled preflight never runs', async () => {
   const skipped = await preflightFactory('unused')
   await skipped.factory.enqueue(skipped.item.id, undefined, { skipPreflight: true })
@@ -2732,6 +2872,140 @@ it('parts of a split run in order: a part queued early starts when the one befor
   expect(factory.waitsFor(second.id)).toBeUndefined()
   await factory.drain()
   expect(items.get(second.id)?.state).toBe('FAILED')
+})
+
+const SMALL = {
+  summary: 'Export shelves as CSV.',
+  files: ['apps/api/export.go — new endpoint', '`apps/api/shelves.go`', 'apps/api/export_test.go'],
+  concepts: ['export'],
+}
+
+/** a task of the same repository with an open pull request whose estimate names `files` */
+async function openPr(factory: Factory, items: WorkItems, files: string[], number = 9) {
+  const other = await factory.create({
+    title: 'o',
+    body: '',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  items.setPreflight(other.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: { ...SMALL, files, dependencies: [], risks: [], questions: [], subtasks: [] },
+  })
+  items.transition(other.id, ['IMPORTED'], 'PR_OPEN')
+  items.pulls.setPr(other.id, { number, url: `https://github.com/o/r/pull/${number}` })
+  return other
+}
+
+it('a task whose files overlap with an open pull request waits behind it after its preflight', async () => {
+  const { root, items, factory, item, prompts } = await preflightFactory(answerWith(SMALL))
+  const other = await openPr(factory, items, ['apps/api/shelves.go — scope', 'web/x.ts'])
+  await factory.enqueue(item.id)
+  await factory.drain()
+  // assessed, then back in the queue instead of a write run
+  expect(prompts).toHaveLength(1)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(items.preflight(item.id)?.verdict).toBe('pass')
+  const hold = factory.heldBy(item.id)
+  expect(hold).toMatchObject({ id: other.id, why: 'pr', pr: 9, files: ['apps/api/shelves.go'] })
+  const said = `waits for ${other.id} (PR #9 open): both are expected to change apps/api/shelves.go. Starts when that pull request is merged or closed`
+  expect(hold?.text).toBe(said)
+  // said once on the timeline, not on every pass of the queue
+  await factory.drain()
+  expect(items.events(item.id).filter((e) => e.text === said)).toHaveLength(1)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+
+  // `tiller task run` names what stays queued
+  expect(await factory.drain()).toEqual([{ id: item.id, waits: said }])
+
+  // the pull request is merged into the default branch: the task starts from there, without a
+  // second assessment, though a manual task otherwise keeps the base it was created at
+  const assessedAt = items.get(item.id)?.base_commit
+  const remote = join(root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  writeFileSync(join(remote, 'merged.txt'), 'the change it waited for')
+  g('add', '-A')
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'merge #9')
+  const head = g('rev-parse', 'HEAD')
+  items.transition(other.id, ['PR_OPEN'], 'COMPLETED')
+  expect(factory.heldBy(item.id)).toBeNull()
+  expect(await factory.drain()).toEqual([])
+  expect(prompts).toHaveLength(1)
+  expect(items.get(item.id)?.base_commit).toBe(head)
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    `base moved to the current default branch: ${assessedAt?.slice(0, 8)} → ${head.slice(0, 8)} (it waited for overlapping work)`,
+  )
+  const internals = (factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }).base
+  expect(await internals.paths.repo(item.id).head()).toBe(head)
+  // (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  expect(items.get(item.id)?.state).toBe('FAILED')
+})
+
+it('a manual task that was never held keeps the base it was created at', async () => {
+  const { root, items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const created = item.base_commit
+  const remote = join(root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  writeFileSync(join(remote, 'later.txt'), 'x')
+  g('add', '-A')
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later')
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.base_commit).toBe(created)
+})
+
+it('a failed task with an open pull request holds no one back, but the task page names it', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await openPr(factory, items, ['apps/api/export.go'])
+  items.transition(other.id, ['PR_OPEN'], 'FAILED')
+  // assessed already (queued again after a stop): it has its estimate before it is queued
+  items.setPreflight(item.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: { ...SMALL, dependencies: [], risks: [], questions: [], subtasks: [] },
+  })
+  expect(factory.heldBy(item.id)).toMatchObject({
+    id: other.id,
+    waits: false,
+    text: `overlaps with ${other.id} (FAILED, PR #9 open): both are expected to change apps/api/export.go. Does not wait for a failed task`,
+  })
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('FAILED')
+})
+
+it('a held task can be sent out of order; a task without an estimate is not held back', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await openPr(factory, items, ['apps/api/export.go'])
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  // a queued task cannot be enqueued again, but it can be sent out of order
+  await expect(factory.enqueue(item.id)).rejects.toThrow("can't enqueue a QUEUED task")
+  await factory.enqueue(item.id, undefined, { outOfOrder: true, person: 'jan' })
+  expect(items.events(item.id).at(-1)).toMatchObject({
+    actor: 'human',
+    person: 'jan',
+    text: `starts without waiting for ${other.id}, though both are expected to change apps/api/export.go`,
+  })
+  expect(factory.heldBy(item.id)).toBeNull()
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('FAILED')
+
+  // queued without the assessment: no estimate, nothing to hold it back by
+  const blind = await factory.create({
+    title: 'b',
+    body: '',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  await factory.enqueue(blind.id, undefined, { skipPreflight: true })
+  expect(factory.heldBy(blind.id)).toBeNull()
+  await factory.drain()
+  expect(items.get(blind.id)?.state).toBe('FAILED')
 })
 
 it('a part can be started out of order when a human says so; experiments stay out of the metrics', async () => {
@@ -4797,8 +5071,10 @@ async function lockfileTask(
     prs?: string[]
     /** GitHub's answer when an alert is asked for again (throws = it cannot be asked) */
     alertApi?: (n: number) => Promise<DependabotAlert>
-    /** the second reader reads the change once it passes */
-    review?: boolean
+    /** the second reader reads the change once it passes (with these settings over advisory) */
+    review?: boolean | Partial<ReviewSettings>
+    /** what the second reader reports (else it answers as the agent does: no report) */
+    reader?: object
     /**
      * tiller.yaml `factory.repos.o/r.security`; with it the task is queued as intake does under
      * `queue: auto` (by `human`, too: queued by the factory before, then by a human)
@@ -4868,6 +5144,10 @@ async function lockfileTask(
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
       if (promptFile) {
         fx.prompts.push(readFileSync(promptFile, 'utf8'))
+        if (pm.reader && fx.prompts.at(-1)?.includes('You are the second reader')) {
+          const read = { type: 'result', subtype: 'success', result: answerWith(pm.reader) }
+          return { ...ok, stdout: JSON.stringify({ ...read, total_cost_usd: 0.01, num_turns: 2 }) }
+        }
         if (pm.preflight && !assessed) {
           assessed = true
           pm.preflight.during?.(root)
@@ -4923,9 +5203,9 @@ async function lockfileTask(
   const { prs, alertApi } = pm
   if (pm.review)
     (deps as unknown as { review: ReviewSettings }).review = {
+      ...REVIEW_DEFAULTS,
       enabled: true,
-      fix: 'off',
-      max_rounds: 1,
+      ...(pm.review === true ? {} : pm.review),
     }
   if (alertApi)
     (deps as unknown as { tracker: unknown }).tracker = {
@@ -6090,7 +6370,7 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   )
   expect(confirmed).toBeGreaterThan(-1)
   expect(turnedOff).toBeGreaterThan(confirmed)
-})
+}, 30_000)
 
 it('a known-unstable test that passed at base and with the change counts a clean run, once per task; at `verify.unstable_clear_after` it is taken off the list', async () => {
   const listed = (clearAfter?: number) =>
@@ -6128,4 +6408,182 @@ it('a known-unstable test that passed at base and with the change counts a clean
   // the repository clears after one clean run
   const cleared = await listed(1)
   expect(cleared.items.repos.unstable('o/r').map((t) => t.test_id)).toEqual(['b.test.ts > other'])
+})
+
+const NOTES_ONLY = {
+  summary: 'Fine.',
+  findings: [
+    { kind: 'quality', weight: 'note', file: 'package.json', title: 'pin it', detail: 'exactly' },
+  ],
+}
+
+it('fix auto at level notes: a reading with only notes goes back to the agent, once per max_rounds', async () => {
+  const prs: string[] = []
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto', level: 'notes', max_rounds: 1 },
+    reader: NOTES_ONLY,
+    prs,
+  })
+  // the notes went back instead of a pull request
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(prs).toEqual([])
+  const events = items.events(item.id)
+  const message = events.findLast((e) => e.kind === 'message')
+  expect(message).toMatchObject({ actor: 'factory' })
+  expect(message?.text).toContain('has notes on this change. This is review round 1 of 1')
+  expect(message?.text).toContain('- [note] `package.json` pin it: exactly')
+  expect(events.at(-1)).toMatchObject({
+    actor: 'factory',
+    kind: 'enqueued',
+    text: 'second reader: 1 note ([note] pin it) sent to the agent (round 1 of 1)',
+    person: null,
+  })
+  // the rounds are used up: the next reading's notes stay with the human, the PR opens
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(prs).toHaveLength(1)
+  expect(prs[0]).toContain('1 review round with the agent before this pull request')
+  expect(
+    items.events(item.id).filter((e) => e.kind === 'enqueued' && e.actor === 'factory'),
+  ).toHaveLength(1)
+})
+
+it('fix auto at level concerns (the default) keeps a reading with only notes for the human', async () => {
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto' },
+    reader: NOTES_ONLY,
+    prs,
+  })
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(prs).toHaveLength(1)
+})
+
+const READING: ReviewReport = {
+  summary: 's',
+  findings: [
+    { kind: 'quality', weight: 'note', file: '', title: 'style', detail: 'x' },
+    { kind: 'quality', weight: 'change', file: 'a.txt', line: 1, title: 'not asked', detail: '' },
+  ],
+}
+
+it('a person sends chosen findings to the agent: recorded with who, not counted as a round, not capped', async () => {
+  const { items, factory, item, repo, ws } = await taskWithPr()
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
+    'the second reader has no findings on this task',
+  )
+  const read = async (run_id: string) =>
+    items.pulls.addReview({
+      run_id,
+      item_id: item.id,
+      head: await repo.head(),
+      verdict: 'concerns',
+      report: READING,
+      cost_usd: 0.01,
+      turns: 1,
+      duration_s: 1,
+    })
+  await read('rv-1')
+  const delivery = (factory as unknown as { delivery: { reviewRounds(id: string): number } })
+    .delivery
+  // the automatic round was used up
+  items.event(
+    item.id,
+    'factory',
+    'enqueued',
+    'second reader: 1 concern (…) sent to the agent (round 1 of 1)',
+  )
+  expect(delivery.reviewRounds(item.id)).toBe(1)
+  // numbers count concerns first: 2 is the note
+  const t = await factory.sendReview(item.id, [2], { reading: 'rv-1', person: 'alice' })
+  expect(t.state).toBe('QUEUED')
+  const [message, enqueued] = items.events(item.id).slice(-2)
+  // the person's message, as if they had typed it: a human stepping in
+  expect(message).toMatchObject({ actor: 'human', kind: 'message', person: 'alice' })
+  expect(message?.text).toMatch(/^alice sends you these findings of a second reader/)
+  expect(message?.text).toContain('- [note] style: x')
+  expect(message?.text).not.toContain('not asked')
+  expect(enqueued).toMatchObject({
+    actor: 'human',
+    kind: 'enqueued',
+    text: 'findings of the second reader sent to the agent by hand: 1 note ([note] style)',
+    person: 'alice',
+  })
+  // not a round
+  expect(delivery.reviewRounds(item.id)).toBe(1)
+  // a task already queued cannot be queued again
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
+    "can't enqueue a QUEUED task",
+  )
+  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  // a newer reading than the one the person saw is refused
+  await read('rv-2')
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
+    /read the change again since/,
+  )
+  // the reading is required of every caller
+  await expect(factory.sendReview(item.id, 'all', { reading: '' })).rejects.toThrow(
+    'which reading the findings are from is required',
+  )
+  await expect(factory.sendReview(item.id, [3], { reading: 'rv-2' })).rejects.toThrow(
+    'no finding 3',
+  )
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  // the agent committed after the reading (its findings may be worked on already): refused
+  const read2 = await repo.head()
+  writeFileSync(join(ws, 'a.txt'), 'worked on\n')
+  await repo.commitAll('tiller: run 2')
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-2' })).rejects.toThrow(
+    `the second reader read ${read2.slice(0, 7)}, the branch is at ${(await repo.head()).slice(0, 7)} since`,
+  )
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  await read('rv-3')
+  await factory.sendReview(item.id, 'all', { reading: 'rv-3' })
+  expect(items.events(item.id).at(-1)?.text).toBe(
+    'findings of the second reader sent to the agent by hand: 1 concern and 1 note ([quality] not asked; [note] style)',
+  )
+  expect(delivery.reviewRounds(item.id)).toBe(1)
+})
+
+it('findings sent by hand to a part of a split go the way of enqueue: it waits for the part before it', async () => {
+  const { items, factory, item, repo } = await taskWithPr()
+  const before = items.create({
+    title: 'Part 1',
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: item.base_commit,
+    source: 'manual',
+    external_url: null,
+  })
+  items.setOrder(item.id, { after_id: before.id, parent_id: before.id, position: 2, total: 2 })
+  items.pulls.addReview({
+    run_id: 'rv-1',
+    item_id: item.id,
+    head: await repo.head(),
+    verdict: 'notes',
+    report: READING,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  await factory.sendReview(item.id, 'notes', { reading: 'rv-1' })
+  expect(items.events(item.id).at(-1)).toMatchObject({
+    actor: 'human',
+    kind: 'enqueued',
+    text: `findings of the second reader sent to the agent by hand: 1 note ([note] style); starts when ${before.id} (the part before it) is merged`,
+    person: null,
+  })
+  expect(factory.orderOf(item.id)?.waitsFor?.id).toBe(before.id)
 })

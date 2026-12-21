@@ -249,13 +249,20 @@ By default the second reader is **advisory**. Its findings are shown on the task
 
 ### A review round before the pull request
 
-With `fix: auto` the reader's concerns go back to the agent before anyone sees a pull request:
+With `fix: auto` the reader's findings go back to the agent before anyone sees a pull request. `level` says which:
+
+| `level` | Starts a round | Sent to the agent |
+| --- | --- | --- |
+| `concerns` (default) | a reading with concerns | the concerns; notes stay with the human |
+| `notes` | a reading with concerns or notes | the concerns and the notes |
 
 1. The change passes verification and the reader reads it.
-2. If the reader has concerns, the task has no pull request yet, and rounds are left, nothing is pushed. The concerns become the agent's next message and a run is queued. Notes are not sent.
+2. If the reading starts a round at this level, the task has no pull request yet, and rounds are left, nothing is pushed. The findings the level sends become the agent's next message and a run is queued.
 3. That run is delivered the same way: verification, a new reading, and then the draft pull request, with the last reading and the number of rounds in its description.
 
-When the rounds are used up, the reader has only notes or no findings, or the reader itself fails, the pull request opens as usual. Once a pull request exists, the reader is advisory again: rounds after that are a human's `/tiller` comments.
+The timeline names each round, what it sent, and that the factory sent it: `second reader: 1 concern and 2 notes ([quality] …; [note] …; [note] …) sent to the agent (round 1 of 1)`.
+
+When the rounds are used up, the reading has nothing that starts a round at this level, or the reader itself fails, the pull request opens as usual. `max_rounds` holds at both levels, so notes cannot loop. Once a pull request exists, the reader is advisory again: rounds after that are a human's `/tiller` comments, or findings a person sends.
 
 > [!NOTE]
 > `fix: auto` sends text an agent wrote back to an agent. The reader is read-only and the fixing agent runs in its sandbox as always; the human still reviews the pull request. Each round costs one reading and one run.
@@ -266,7 +273,8 @@ factory:
   review:
     enabled: true
     model: claude-opus-5-5   # optional; default: the task's model
-    fix: auto                # off (default): advisory · auto: concerns go back to the agent
+    fix: auto                # off (default): advisory · auto: findings go back to the agent
+    level: concerns          # concerns (default) · notes: the notes go back as well
     max_rounds: 1            # review rounds before the pull request opens
 ```
 
@@ -282,6 +290,20 @@ tiller task review T-1                          # run it on its own; nothing is 
 tiller task review T-1 --base <sha> --head <sha>
 tiller task review T-1 --deep                   # the deep reader on its own (below)
 ```
+
+### Send findings by hand
+
+Where the round is not automatic (`fix: off`, a reading at `level: concerns` with only notes, the rounds used up, or a pull request already open), a person sends the last reading's findings to the agent in one action:
+
+- On the dashboard, the task's status block lists the findings, concerns first, each with a box. All are ticked at first. The button **Send all to the agent** (or **Send 2 to the agent** when two are ticked) sends the ticked ones.
+- On the command line, `tiller task review T-1 --findings` prints them numbered, with the reading's run id. `tiller task review T-1 --reading <run> --send <which>` sends them. `<which>` is `all`, `concerns`, `notes`, or numbers such as `1,3`.
+
+The findings become the agent's next message, from the person who sent them, and a run is queued the way `tiller task enqueue` queues it. The task must be in a state a run can be queued from. A part of a split that waits for the part before it says so and starts when that part is merged. The send is refused:
+
+- when the change was read again after the dashboard or `--findings` showed the reading, so a person never sends findings they have not seen;
+- when the branch moved on after the reading, for example when the agent committed again and verification then failed, so findings it may have worked on already are not sent again.
+
+The timeline records who sent which findings. The message is the person's, as if they had written it (it counts as a human intervention in the [metrics](tasks.md#metrics)), and the line `findings of the second reader sent to the agent by hand: 1 note ([note] …)` follows. Both are under the person's name when the [sign-in proxy](operations.md#sign-in-through-a-proxy) names them. Like a `/tiller` comment, this is not a review round: it is not counted toward `max_rounds` and not capped by it.
 
 ### A deeper reading of guarded paths
 
@@ -307,7 +329,7 @@ The deep reading is a guard itself, so it fails closed:
 
 - **When.** Only when the second reader is enabled and the change (base to head, a renamed file under both its paths) touches a path a glob matches. Otherwise nothing runs and nothing is recorded.
 - **Recorded like a reading.** Its verdict and cost are kept per head next to the second reader's, and count toward the task's cost and the day's. The timeline and the pull request show its word after the second reader's, starting `deep reader:` and ending with the guarded paths it read for. The task page shows its verdict and findings under **Deep reader**. A head already read is not read again.
-- **Its findings go the way the second reader's do.** Its concerns count as the change's concerns: with `fix: auto` they go back to the agent in the same review round, after the second reader's.
+- **Its findings go the way the second reader's do.** Its concerns count as the change's concerns: with `fix: auto` they go back to the agent in the same review round, after the second reader's, at the same `level` (with `level: notes`, its notes too). [Sending findings by hand](#send-findings-by-hand) sends the second reader's; the deep reader's are shown on the task page.
 - **A reading that cannot be made is a failed one.** It is recorded as an error for the head, said on the timeline and the pull request, and weighs like concerns in the merge decision: a deep reader that fails (`deep reader failed: …`), a process without model credentials (`deep reader skipped: this process has no model credentials to run it`, next to the second reader's skip), and changed paths that cannot be listed (`deep reader failed: the changed paths could not be read: …`).
 - **Merge decision.** The [merge decision](configuration.md#merge-decision) works out again, for the pull request's head, whether it touches a path of `review.deep` (from the base commit's `.factory/factory.yaml`, as above). If it does, it needs the deep reader's reading of exactly that head, without concerns and without an error; notes are fine. No such reading, or not being able to tell whether the head touches a guarded path, means a human decides.
 

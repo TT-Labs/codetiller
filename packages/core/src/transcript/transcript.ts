@@ -31,10 +31,15 @@ export type TranscriptEvent =
 
 export type TranscriptParser = (raw: string) => TranscriptEvent[]
 
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** The JSON objects of a JSONL transcript; any other line (noise, `null`, a bare value) is skipped. */
 const jsonLines = (raw: string) =>
   raw.split('\n').flatMap((line) => {
     try {
-      return line.trim() ? [JSON.parse(line) as Record<string, unknown>] : []
+      const v: unknown = line.trim() ? JSON.parse(line) : null
+      return isObject(v) ? [v] : []
     } catch {
       return [] // non-JSON noise from the container
     }
@@ -42,12 +47,20 @@ const jsonLines = (raw: string) =>
 
 type Block = { type: string; [k: string]: unknown }
 
+/** the content blocks of a message: a string is one text block; anything but objects is dropped */
+const blocksOf = (content: unknown): Block[] =>
+  typeof content === 'string'
+    ? [{ type: 'text', text: content }]
+    : Array.isArray(content)
+      ? (content.filter(isObject) as Block[])
+      : []
+
 const resultText = (content: unknown): string =>
   typeof content === 'string'
     ? content
-    : Array.isArray(content)
-      ? content.map((c: Block) => (c.type === 'text' ? String(c.text) : `[${c.type}]`)).join('\n')
-      : ''
+    : blocksOf(content)
+        .map((c) => (c.type === 'text' ? String(c.text) : `[${c.type}]`))
+        .join('\n')
 
 /** Claude Code `--output-format stream-json --verbose`. Progress/heartbeat events are dropped. */
 export const parseClaudeCodeTranscript: TranscriptParser = (raw) => {
@@ -57,16 +70,12 @@ export const parseClaudeCodeTranscript: TranscriptParser = (raw) => {
       out.push({
         kind: 'init',
         model: ev.model as string | undefined,
-        tools: (ev.tools as string[] | undefined) ?? [],
+        tools: Array.isArray(ev.tools) ? ev.tools.map(String) : [],
         cwd: ev.cwd as string | undefined,
         session_id: ev.session_id as string | undefined,
       })
     } else if (ev.type === 'assistant' || ev.type === 'user') {
-      const msg = ev.message as { content?: unknown } | undefined
-      const blocks: Block[] =
-        typeof msg?.content === 'string'
-          ? [{ type: 'text', text: msg.content }]
-          : ((msg?.content as Block[] | undefined) ?? [])
+      const blocks = blocksOf(isObject(ev.message) ? ev.message.content : undefined)
       for (const b of blocks) {
         if (b.type === 'text' && String(b.text).trim())
           out.push({ kind: 'text', role: ev.type, text: String(b.text) })
@@ -90,7 +99,7 @@ export const parseClaudeCodeTranscript: TranscriptParser = (raw) => {
         cost_usd: ev.total_cost_usd as number | undefined,
         turns: ev.num_turns as number | undefined,
         duration_ms: ev.duration_ms as number | undefined,
-        usage: ev.usage as Record<string, unknown> | undefined,
+        usage: isObject(ev.usage) ? ev.usage : undefined,
       })
     }
   }
@@ -109,12 +118,12 @@ export const parseOpenCodeTranscript: TranscriptParser = (raw) => {
   let reason: unknown
   let text: string | undefined
   for (const ev of jsonLines(raw)) {
-    const part = (ev.part ?? {}) as Record<string, unknown>
+    const part = isObject(ev.part) ? ev.part : {}
     if (ev.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
       out.push({ kind: 'text', role: 'assistant', text: part.text })
       text = part.text
     } else if (ev.type === 'tool_use') {
-      const state = (part.state ?? {}) as Record<string, unknown>
+      const state = isObject(part.state) ? part.state : {}
       const id = String(part.id ?? part.callID ?? part.partID ?? '')
       out.push({
         kind: 'tool_call',
@@ -134,9 +143,9 @@ export const parseOpenCodeTranscript: TranscriptParser = (raw) => {
     } else if (ev.type === 'step_finish') {
       turns++
       reason = part.reason
-      const tokens = (part.tokens ?? {}) as { input?: number; output?: number }
-      usage.input_tokens += tokens.input ?? 0
-      usage.output_tokens += tokens.output ?? 0
+      const tokens = isObject(part.tokens) ? part.tokens : {}
+      usage.input_tokens += typeof tokens.input === 'number' ? tokens.input : 0
+      usage.output_tokens += typeof tokens.output === 'number' ? tokens.output : 0
     }
   }
   if (reason === 'stop') out.push({ kind: 'result', ok: true, text, turns, usage })

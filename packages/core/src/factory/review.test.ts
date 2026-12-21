@@ -1,16 +1,19 @@
 import { expect, it } from 'vitest'
 import {
   combinedVerdict,
-  concernsMessage,
   deepModel,
   deepPaths,
   deepPathsText,
   diffForPrompt,
   factorySection,
+  findingsAt,
+  findingsMessage,
   lockfileWritten,
   lockfileWrittenText,
   MAX_DIFF_CHARS,
+  numberedFindings,
   parseReview,
+  pickFindings,
   REVIEW_DEFAULTS,
   type ReviewReport,
   renderReview,
@@ -18,6 +21,7 @@ import {
   reviewSettings,
   reviewVerdict,
   sendsBack,
+  sentFindings,
 } from './review.js'
 
 const answer = (report: unknown) => `Read it.\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``
@@ -128,19 +132,27 @@ it("the reader's factory section: what the factory wrote and checked, nothing wh
   expect(checked).not.toContain('need no check by hand')
 })
 
-const auto = { enabled: true, fix: 'auto' as const, max_rounds: 1 }
+const auto = { enabled: true, fix: 'auto' as const, level: 'concerns' as const, max_rounds: 1 }
 const fresh = { agentRun: true, prOpen: false, rounds: 0 }
 
 it('review settings: off and advisory by default; tiller.yaml sets them, unknown keys are refused', () => {
   expect(reviewSettings(undefined)).toEqual(REVIEW_DEFAULTS)
-  expect(REVIEW_DEFAULTS).toEqual({ enabled: false, fix: 'off', max_rounds: 1 })
+  expect(REVIEW_DEFAULTS).toEqual({
+    enabled: false,
+    fix: 'off',
+    level: 'concerns',
+    max_rounds: 1,
+  })
   expect(reviewSettings({ enabled: true, fix: 'auto', model: 'claude-opus-5-5' })).toEqual({
     enabled: true,
     fix: 'auto',
+    level: 'concerns',
     max_rounds: 1,
     model: 'claude-opus-5-5',
   })
+  expect(reviewSettings({ fix: 'auto', level: 'notes' }).level).toBe('notes')
   expect(() => reviewSettings({ fix: 'always' })).toThrow()
+  expect(() => reviewSettings({ level: 'all' })).toThrow()
   expect(() => reviewSettings({ rounds: 2 })).toThrow()
 })
 
@@ -152,7 +164,12 @@ it("a repository's .factory/factory.yaml overrides the factory's review settings
   expect(resolveReview(REVIEW_DEFAULTS, 'review: { enabled: true, max_rounds: 2 }\n')).toEqual({
     enabled: true,
     fix: 'off',
+    level: 'concerns',
     max_rounds: 2,
+  })
+  expect(resolveReview(factory, 'review: { level: notes }\n')).toEqual({
+    ...factory,
+    level: 'notes',
   })
   expect(() => resolveReview(factory, 'review: { fix: maybe }\n')).toThrow(
     /^\.factory\/factory\.yaml review: /,
@@ -177,34 +194,86 @@ it('concerns go back to the agent only with fix auto, before the PR, while round
   expect(sendsBack(auto, 'concerns', { ...fresh, agentRun: false })).toBe(false)
 })
 
-it('the message to the agent carries the concerns, not the notes', () => {
-  const report: ReviewReport = {
-    summary: 's',
-    findings: [
-      {
-        kind: 'quality',
-        weight: 'change',
-        file: 'a.ts',
-        line: 3,
-        title: 'wrong name',
-        detail: 'd',
-      },
-      {
-        kind: 'verification',
-        weight: 'note',
-        file: 'a.test.ts',
-        title: 'asserts nothing',
-        detail: '',
-      },
-      { kind: 'quality', weight: 'note', file: '', title: 'style', detail: 'x' },
-    ],
-  }
-  const m = concernsMessage(report, 1, 2)
-  expect(m).toContain('review round 1 of 2')
+it('at level notes a reading with only notes goes back too, under the same cap', () => {
+  const notes = { ...auto, level: 'notes' as const }
+  expect(sendsBack(notes, 'notes', fresh)).toBe(true)
+  expect(sendsBack(notes, 'concerns', fresh)).toBe(true)
+  for (const v of ['ok', 'error', undefined] as const)
+    expect(sendsBack(notes, v, fresh)).toBe(false)
+  // the limit of rounds still holds: notes cannot loop
+  expect(sendsBack(notes, 'notes', { ...fresh, rounds: 1 })).toBe(false)
+  expect(sendsBack({ ...notes, fix: 'off' }, 'notes', fresh)).toBe(false)
+  expect(sendsBack(notes, 'notes', { ...fresh, prOpen: true })).toBe(false)
+})
+
+const mixed: ReviewReport = {
+  summary: 's',
+  findings: [
+    { kind: 'quality', weight: 'note', file: '', title: 'style', detail: 'x' },
+    {
+      kind: 'quality',
+      weight: 'change',
+      file: 'a.ts',
+      line: 3,
+      title: 'wrong name',
+      detail: 'd',
+    },
+    {
+      kind: 'verification',
+      weight: 'note',
+      file: 'a.test.ts',
+      title: 'asserts nothing',
+      detail: '',
+    },
+  ],
+}
+
+it('the automatic round sends the concerns, or at level notes the notes as well', () => {
+  const m = findingsMessage(findingsAt(mixed, 'concerns'), { round: { n: 1, of: 2 } })
+  expect(m).toContain('has concerns about this change. This is review round 1 of 2')
   expect(m).toContain('- [quality] `a.ts:3` wrong name: d')
   // a finding about the checks is a concern whatever its weight
   expect(m).toContain('- [verification] `a.test.ts` asserts nothing')
   expect(m).not.toContain('style')
+  const all = findingsMessage(findingsAt(mixed, 'notes'), { round: { n: 1, of: 1 } })
+  expect(all).toContain('- [note] style: x')
+  // concerns first
+  expect(all.indexOf('wrong name')).toBeLessThan(all.indexOf('style'))
+  // only notes: the agent is told they are notes
+  const notes = findingsMessage(pickFindings(mixed, 'notes'), { round: { n: 1, of: 1 } })
+  expect(notes).toContain('has notes on this change')
+  expect(notes).toContain('Where a note is wrong or not worth a change')
+})
+
+it('a person picks findings by number, concerns first, or by kind; the message names them', () => {
+  expect(numberedFindings(mixed)).toEqual([
+    '1. [quality] `a.ts:3` wrong name: d',
+    '2. [verification] `a.test.ts` asserts nothing',
+    '3. [note] style: x',
+  ])
+  expect(pickFindings(mixed, 'all').map((f) => f.title)).toEqual([
+    'wrong name',
+    'asserts nothing',
+    'style',
+  ])
+  expect(pickFindings(mixed, 'concerns').map((f) => f.title)).toEqual([
+    'wrong name',
+    'asserts nothing',
+  ])
+  expect(pickFindings(mixed, [3, 1]).map((f) => f.title)).toEqual(['wrong name', 'style'])
+  expect(() => pickFindings(mixed, [4])).toThrow('no finding 4: the reading has 3 findings')
+  expect(() => pickFindings(mixed, [])).toThrow('no findings chosen')
+  const onlyConcern = { ...mixed, findings: mixed.findings.slice(1, 2) }
+  expect(() => pickFindings(onlyConcern, 'notes')).toThrow('the reading has no notes')
+  const m = findingsMessage(pickFindings(mixed, [1, 3]), { person: 'alice' })
+  expect(m).toMatch(/^alice sends you these findings of a second reader/)
+  expect(m).not.toContain('round')
+  expect(findingsMessage(pickFindings(mixed, [3]), {})).toMatch(/^A human sends you/)
+  // the timeline's line: how many, which
+  expect(sentFindings(pickFindings(mixed, [1, 3]))).toBe(
+    '1 concern and 1 note ([quality] wrong name; [note] style)',
+  )
+  expect(sentFindings(pickFindings(mixed, 'notes'))).toBe('1 note ([note] style)')
 })
 
 const finding = (title: string, weight: 'change' | 'note' = 'change') => ({
@@ -278,18 +347,19 @@ it("the message to the agent carries the deep reader's concerns, also without th
     summary: '',
     findings: [finding('URL field leaks'), finding('maybe', 'note')],
   }
-  const both = concernsMessage(second, 1, 1, deep)
-  expect(both).toMatch(/^A second reader and a deep reader/)
+  const round = { round: { n: 1, of: 1 } }
+  const both = findingsMessage(findingsAt(second, 'concerns'), round, findingsAt(deep, 'concerns'))
+  expect(both).toMatch(/^A second reader and a deep reader .* have concerns about this change/)
   expect(both).toContain(
     '- [quality] `gw.ts` wrong name\n\nThe deep reader:\n\n- [quality] `gw.ts` URL field leaks',
   )
   expect(both).not.toContain('maybe')
-  const deepOnly = concernsMessage(null, 1, 1, deep)
-  expect(deepOnly).toMatch(/^A deep reader \(/)
+  const deepOnly = findingsMessage([], round, findingsAt(deep, 'concerns'))
+  expect(deepOnly).toMatch(/^A deep reader \(.* has concerns about this change/)
   expect(deepOnly).toContain('- [quality] `gw.ts` URL field leaks')
   expect(deepOnly).not.toContain('The deep reader:')
+  // at level notes, the deep reader's notes go too
+  expect(findingsMessage([], round, findingsAt(deep, 'notes'))).toContain('- [note] `gw.ts` maybe')
   // the second reader alone: as before
-  expect(concernsMessage(second, 1, 1, { summary: '', findings: [] })).toMatch(
-    /^A second reader \(/,
-  )
+  expect(findingsMessage(findingsAt(second, 'concerns'), round)).toMatch(/^A second reader \(/)
 })

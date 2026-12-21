@@ -11,7 +11,7 @@ import {
   Store,
   WorkItems,
 } from '@codetiller/core'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApi } from './app.js'
 import { startServer } from './serve.js'
 
@@ -429,6 +429,7 @@ describe('sign-in through a proxy', () => {
   let own: Store
   let items: WorkItems
   let signed: ReturnType<typeof createApi>
+  let proxied: Factory
 
   beforeAll(() => {
     own = new Store(':memory:', join(root, 'artifacts'))
@@ -451,6 +452,7 @@ describe('sign-in through a proxy', () => {
       root,
       models: { 'claude-code': ['claude-sonnet-5-5'], codex: [] },
     })
+    proxied = factory
     signed = createApi({
       store: own,
       root,
@@ -581,6 +583,71 @@ describe('sign-in through a proxy', () => {
       { value: 'claude-sonnet-5-5', at: expect.any(String), person: 'bob' },
     ])
   })
+
+  it('a person sends chosen findings of the second reader to the agent, under their name', async () => {
+    const t = items.create({
+      title: 'Three',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    items.pulls.addReview({
+      run_id: 'rv-1',
+      item_id: t.id,
+      head: 'h',
+      verdict: 'concerns',
+      report: {
+        summary: '',
+        findings: [
+          { kind: 'quality', weight: 'note', file: '', title: 'style', detail: '' },
+          { kind: 'quality', weight: 'change', file: 'a.ts', title: 'wrong', detail: '' },
+        ],
+      },
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    const alice = { 'x-forwarded-user': 'alice' }
+    const path = `/api/tasks/${t.id}/review/send`
+    // the branch moved on after the reading: refused
+    const head = vi.spyOn(proxied, 'head').mockResolvedValue('later')
+    const moved = await write(PROXY, path, { findings: 'all', reading: 'rv-1' }, alice)
+    expect(moved.status).toBe(400)
+    expect(((await moved.json()) as { error: string }).error).toMatch(/the branch is at later/)
+    head.mockResolvedValue('h')
+    expect((await write(PROXY, path, { findings: 'some', reading: 'rv-1' }, alice)).status).toBe(
+      400,
+    )
+    // without the reading the person saw: refused, nothing queued
+    const unseen = await write(PROXY, path, { findings: 'all' }, alice)
+    expect(unseen.status).toBe(400)
+    expect(((await unseen.json()) as { error: string }).error).toMatch(/reading .* is required/)
+    expect(items.get(t.id)?.state).toBe('IMPORTED')
+    // a reading that is not the latest: refused
+    const stale = await write(PROXY, path, { findings: 'all', reading: 'rv-0' }, alice)
+    expect(stale.status).toBe(400)
+    expect(((await stale.json()) as { error: string }).error).toMatch(/read the change again since/)
+    expect((await write(PROXY, path, { findings: [5], reading: 'rv-1' }, alice)).status).toBe(400)
+    const r = await write(PROXY, path, { findings: [2], reading: 'rv-1' }, alice)
+    expect(r.status).toBe(200)
+    expect(((await r.json()) as { item: { state: string } }).item.state).toBe('QUEUED')
+    expect(items.events(t.id).at(-1)).toMatchObject({
+      actor: 'human',
+      kind: 'enqueued',
+      text: 'findings of the second reader sent to the agent by hand: 1 note ([note] style)',
+      person: 'alice',
+    })
+    expect(items.events(t.id).at(-2)).toMatchObject({
+      actor: 'human',
+      kind: 'message',
+      person: 'alice',
+    })
+    head.mockRestore()
+  })
 })
 
 describe('sign-in through a proxy, over HTTP', () => {
@@ -653,5 +720,69 @@ describe('sign-in through a proxy, over HTTP', () => {
     const latin1 = Buffer.concat([Buffer.from('X-Forwarded-User: Jos'), Buffer.from([0xe9])])
     expect((await raw([latin1])).status).toBe(401)
     expect((await raw([user('ad\u202Emin')])).status).toBe(401)
+  })
+})
+
+describe("answers at the preflight's gate", () => {
+  it('detail says whether every question recommends; enqueue takes the answers', async () => {
+    const own = new Store(':memory:', join(root, 'artifacts'))
+    const items = new WorkItems(own)
+    const task = items.create({
+      title: 'Sort it',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    const report = {
+      summary: 's',
+      files: ['a.ts'],
+      concepts: ['x'],
+      dependencies: [],
+      risks: [],
+      questions: ['By date or title? Recommended: by date'],
+      subtasks: [],
+    }
+    items.setPreflight(task.id, {
+      verdict: 'unclear',
+      report,
+      run_id: null,
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    items.transition(task.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+    const factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+    })
+    const ownApi = createApi({ store: own, root, factory })
+    const detail = async () =>
+      (await (await ownApi.request(`/api/tasks/${task.id}`)).json()) as {
+        preflightRecommends: boolean
+      }
+    expect((await detail()).preflightRecommends).toBe(true)
+    const post = (body: unknown) =>
+      ownApi.request(`/api/tasks/${task.id}/enqueue`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', host: 'localhost' },
+      })
+    // the split is not there to decline
+    const asOne = await post({ asOne: true })
+    expect(asOne.status).toBe(400)
+    expect(((await asOne.json()) as { error: string }).error).toMatch(/too large/)
+    const r = await post({ acceptRecommendations: true })
+    expect(r.status).toBe(200)
+    expect(((await r.json()) as { item: { state: string } }).item.state).toBe('QUEUED')
+    expect(items.pendingMessages(task.id)).toEqual([
+      'Each question raised before the run is answered with the option it recommends: implement that.',
+    ])
+    own.close()
   })
 })

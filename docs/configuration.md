@@ -23,7 +23,7 @@ factory:
   max_concurrent: 2
 
   # read-only assessment before a task's first run
-  preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2 }
+  preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
 
   # task size and run limits per model, for the model a run actually runs on. Default: none.
   model_limits:
@@ -33,7 +33,7 @@ factory:
   skills: []
 
   # second reader of every verified change. Off unless enabled here.
-  review: { enabled: false, fix: off, max_rounds: 1 }
+  review: { enabled: false, fix: off, level: concerns, max_rounds: 1 }
 
   # attempts one task may have side by side (`tiller task attempts`); 1 = off
   attempts: { max: 1 }
@@ -83,7 +83,10 @@ How many tasks the factory runs at once, a positive integer. Default `2`. Each r
 
 ### factory.preflight
 
-The limits of the [preflight](tasks.md#preflight). `tolerance` is the share of a limit an estimate may exceed and still pass: with `0.2`, a limit of 10 files tolerates 12. A repository can override the limits in its own `.factory/factory.yaml`, which wins over everything here. A model's entry in [`factory.model_limits`](#factorymodel_limits) wins over these too.
+The limits of the [preflight](tasks.md#preflight). `tolerance` is the share of a limit an estimate may exceed and still pass: with `0.2`, a limit of 10 files tolerates 12. `accept_recommendations` (default `false`) answers the preflight's questions with their recommendations instead of stopping the task, when every question carries one. A task over the size limits stops anyway. See [Answering with the recommendations by setting](tasks.md#answering-with-the-recommendations-by-setting). A repository can override the limits in its own `.factory/factory.yaml`, which wins over everything here. A model's entry in [`factory.model_limits`](#factorymodel_limits) wins over the size limits here too.
+
+> [!WARNING]
+> `accept_recommendations` is set only in `tiller.yaml`: here, or in the `preflight:` of a repository's entry under [`factory.projects`](#factoryprojects). A repository's own `.factory/factory.yaml` cannot set it, because write access to a repository must not switch off a human gate. A repository file that sets it is an error naming the key, and the task's preflight stops on it.
 
 ### factory.model_limits
 
@@ -142,8 +145,9 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | --- | --- | --- |
 | `enabled` | `false` | Run the second reader. |
 | `model` | the task's model | The model the reader reads with, on that model's harness: OpenCode for a model of [`factory.local_models`](#factorylocal_models), else Claude Code (see [Second reader](verification.md#second-reader)). It must have a price, unless it is a local model. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the reader's budget. |
-| `fix` | `off` | `off`: advisory. `auto`: its concerns go back to the agent before the pull request opens. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
-| `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens. |
+| `fix` | `off` | `off`: advisory. `auto`: its findings go back to the agent before the pull request opens, as far as `level` says. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
+| `level` | `concerns` | With `fix: auto`, which findings go back. `concerns`: the concerns only, and only a reading with concerns starts a round. `notes`: the notes as well, and a reading with only notes starts a round too. |
+| `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens, at either level. Findings a person sends from the dashboard or with `tiller task review --send` are not counted and not capped (see [Send findings by hand](verification.md#send-findings-by-hand)). |
 | `deep` | none | Globs of paths that guard something. A change that touches one gets one more reading with an adversarial brief, by the deep reader. An entry without `*` or `?` also covers everything below it, and an entry that cannot name a path (empty, `..`, `//`, a backslash, `[ ]`, `{ }`) is an error. See [A deeper reading of guarded paths](verification.md#a-deeper-reading-of-guarded-paths). |
 | `deep_model` | `model`, else the task's model | The model the deep reader reads with, on that model's harness, like `model`. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the deep reader's budget. |
 

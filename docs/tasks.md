@@ -162,7 +162,35 @@ A run can be queued when the task is `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, 
 | --- | --- |
 | `--no-preflight` | Start the first run without the assessment. |
 | `--model <id>` | Run on this model from now on. `default` goes back to the default. |
-| `--out-of-order` | For a part of a split: start without waiting for the part before it. |
+| `--out-of-order` | Start without waiting: for the part before it in a split, or for work its files [overlap](#tasks-that-touch-the-same-files) with. Also works on a task that is already queued. |
+
+### Tasks that touch the same files
+
+Two tasks that change the same files and run side by side meet again later. One of them is merged first, and the other finds its base branch moved: the factory merges the base into its branch, often with conflicts. A task therefore waits before its first run when its files overlap with work in flight on the same repository:
+
+- a task whose run is under way, or
+- a task of the factory with an open pull request.
+
+The files are the ones the [preflight](#preflight) estimated, for both tasks. A directory or a glob in the estimate stands for every file below it. Brackets that form a whole path segment, as in the dynamic routes of Next.js and SvelteKit (`app/[id]/page.tsx`), are part of the name, and so are parentheses (`app/(marketing)/page.tsx`).
+
+The task is assessed as usual. If the assessment passes and the files overlap, the task goes back to `QUEUED` instead of starting its run. It starts by itself once the other task no longer runs and has no open pull request (merged or closed). It is not assessed a second time. A task queued again later, with the assessment it already has, waits the same way.
+
+A task that was held back starts from the current head of the branch it started on, so it builds on the change it waited for. The timeline says `base moved to the current default branch: 1a2b3c4d → 5e6f7a8b (it waited for overlapping work)`. Without the hold, a task you created by hand keeps the base it was created at.
+
+The task page, `tiller task show` and the timeline say what the task waits for and why, for example:
+
+```text
+waits for T-12 (PR #48 open): both are expected to change src/export.ts. Starts when that pull request is merged or closed
+```
+
+A few rules:
+
+- **No estimate, no wait.** A task queued without the preflight (`--no-preflight`, or with the preflight off), or whose assessment failed, is never held back. It does not hold anyone else back either.
+- **Only the first run waits.** Later runs of a task (answers, review feedback, updates) are not held back.
+- **A failed task holds no one back,** even with its pull request open: nothing moves it on until a human does. The task page still names the overlap, for example `overlaps with T-12 (FAILED, PR #48 open): both are expected to change src/export.ts. Does not wait for a failed task`.
+- **`tiller task run`** ends when nothing else can start. It lists each task that stays queued and what it waits for. A later run of the queue starts it.
+- **Attempts of one task** ([`tiller task attempts`](#attempts-try-a-task-more-than-once)) do not wait for each other.
+- **Out of order.** To start a task anyway, use `tiller task enqueue T-1 --out-of-order` (also on a queued task) or **Start without waiting** on the task page. The timeline records who did it.
 
 ## Preflight
 
@@ -179,11 +207,35 @@ The factory, not the agent, decides what happens next. It compares the estimate 
 
 The agent's report is a JSON block at the end of its answer. When that block is missing, cut off or not valid JSON, the factory runs the assessment once more with the same prompt. The timeline says so (`Preflight report could not be read: …`), and both runs count toward the task's cost. The assessment fails only when the second report cannot be read either. An agent that did not finish (a limit, a full disk) is not run again.
 
-A task is assessed once. When it stops, you have three choices:
+A task is assessed once. When it stops, you have these choices:
 
-- **Queue it again**, with answers to the questions if there were any. It then runs regardless of the limits.
+- **Run as one task**: the dashboard's button next to the proposed split, or `tiller task enqueue T-1 --as-one`. The task runs regardless of the limits, without the split.
+- **Accept recommendations**: the dashboard's button next to the questions, or `tiller task enqueue T-1 --accept-recommendations`. Each question is answered with the option it recommends. It is offered only when every question carries a recommendation. A question carries one only in the form the preflight is asked for, `Recommended: <option>` after the question; a question that merely mentions the word ("the not-recommended API") does not. For a task that was also too large, accepting needs **Run as one task** too, so the timeline records that the split was not taken: the dashboard's button does both, and on the command line add `--as-one`.
+- **Queue it again** with your answers as the message.
 - **Approve the split** with `tiller task split T-1`.
 - **Cancel** it.
+
+An answer to the gate is taken once. A second click, or a task that has moved on meanwhile, is refused and nothing is written.
+
+### Answering with the recommendations by setting
+
+`accept_recommendations: true` under `preflight:` answers the questions without a human: when every question of the report carries a recommendation, the task goes on to its run, and the write run is told to implement the recommended options. The run's task text has that under `From the factory`, apart from what humans said. The preflight's verdict is then `answered`, and the timeline says so (`Preflight passed: questions answered with their recommendations … (accept_recommendations, …). The run starts.`). Off by default.
+
+It answers questions only. A task over the size limits, including the limits of its model in [`factory.model_limits`](configuration.md#factorymodel_limits), still stops at `WAITING_FOR_HUMAN`, whatever the setting says. A question without a recommendation also stops the task.
+
+It is set in the factory's `tiller.yaml` only: under `factory.preflight` for all repositories, or under `preflight:` of a repository's entry in `factory.projects` for that one:
+
+```yaml
+factory:
+  projects:
+    - repo: acme/shop
+      profile: shop
+      config: default
+      preflight: { accept_recommendations: true }
+```
+
+> [!WARNING]
+> A repository's own `.factory/factory.yaml` cannot set it. Whoever can write to the repository must not be able to switch off a human gate. A repository file that sets it, to `true` or `false`, is an error that stops the task's preflight: `.factory/factory.yaml: preflight.accept_recommendations can be set only in the factory's tiller.yaml (factory.preflight or the project's entry), not by a repository`.
 
 ### Limits per repository and per model
 
@@ -200,7 +252,7 @@ Each limit is looked up on its own, in this order, and the first level that sets
 
 The report says which model's limits applied. A task you will run on a larger model is judged against that model's limits, so choose the model before you queue the task.
 
-The keys of `preflight:` in the repository file and in a project entry are `enabled`, `max_files`, `max_concepts` and `tolerance`. A model's entry sets `max_files` and `max_concepts` only.
+The keys of `preflight:` in the repository file and in a project entry are `enabled`, `max_files`, `max_concepts` and `tolerance`. A project entry also takes [`accept_recommendations`](#answering-with-the-recommendations-by-setting); the repository file does not. A model's entry sets `max_files` and `max_concepts` only.
 
 ### Splits
 
@@ -215,7 +267,7 @@ Parts run in order. Each part waits for the one before it to be merged or cancel
 3. Questions put the task into `WAITING_FOR_HUMAN`. Answer by queuing a run with the answer as the message.
 4. A finished run is [verified](verification.md). A verified commit is pushed and a draft pull request is opened (`PR_OPEN`). Without a GitHub token, or when verification fails, the task goes to `REVIEW` and nothing is pushed.
 5. A run that errors or times out leaves the task `FAILED`. It can be queued again. A run that stops at one of its [limits](configuration.md#agent-configs) shows on the timeline which limit and its value, for example `the run hit its turn limit of 150 turns (limits.max_turns)`. The same goes for `limits.timeout_s` and `limits.budget_usd`. A limit set for the run's model is named by that setting instead, for example `(factory.model_limits.claude-opus-5-5.max_turns)`. When the agent fails with any other error (a full disk, a sandbox that did not start), the timeline shows the last lines of its `agent.stderr.log`. A failed assessment shows them too. See [Operations](operations.md#disk).
-6. A run cut off by the model API's rate limit (HTTP 429) does not fail its task. The task goes back to `QUEUED`, and its timeline says `model API rate limit on <model>; retrying at <time> (retry 1 of 5)`. No run on that model starts before that time. The wait is 5 minutes, doubled after each further cut-off run of the task in a row, up to an hour, or longer if the model API asked for longer. The retry continues the same session and gets the same messages: the human's, the second reader's concerns, or the conflicts of an [update from the base branch](pull-requests.md#when-the-base-branch-moves). The cut-off run gets no delivery and no pull request comment. Its cost counts. After 5 retries in a row the task is `FAILED`. Queue it again to start the count over. See [Operations](operations.md#model-api-rate-limits).
+6. A run cut off by the model API's rate limit (HTTP 429) does not fail its task. The task goes back to `QUEUED`, and its timeline says `model API rate limit on <model>; retrying at <time> (retry 1 of 5)`. No run on that model starts before that time. The wait is 5 minutes, doubled after each further cut-off run of the task in a row, up to an hour, or longer if the model API asked for longer. The retry continues the same session and gets the same messages: the human's, the second reader's findings, or the conflicts of an [update from the base branch](pull-requests.md#when-the-base-branch-moves). The cut-off run gets no delivery and no pull request comment. Its cost counts. After 5 retries in a row the task is `FAILED`. Queue it again to start the count over. See [Operations](operations.md#model-api-rate-limits).
 
 Follow-up runs continue the agent's session, so the agent remembers what it did and why.
 
@@ -300,8 +352,9 @@ The factory reports, over all tasks and per repository, config and model:
 
 - a funnel: created, started, stopped by preflight, agent ran, delivered (verified), pull request opened, accepted;
 - the first-pass rate: the share of delivered tasks that needed a single run and no human message;
-- human interventions per task. Only messages a human wrote count, not the factory's own messages to the agent;
-- cost per delivered task and total cost.
+- human interventions per task. Only messages from a human count (including second-reader findings a person [sent by hand](verification.md#send-findings-by-hand)), not the factory's own messages to the agent;
+- cost per delivered task and total cost;
+- a moved base, week by week: for the tasks that ran, grouped by the week they were created (starting Monday, UTC), how many the queue [held back](#tasks-that-touch-the-same-files), and the base merges and conflicts per task. A base merge is an [update from the base branch](pull-requests.md#when-the-base-branch-moves). A conflict is an update that left conflicts, or a pull request found conflicting with its base. A conflict found on the pull request and the update that merges the same base head count once, in either order. Compare the weeks before and after tasks were held back.
 
 ### Experiments
 

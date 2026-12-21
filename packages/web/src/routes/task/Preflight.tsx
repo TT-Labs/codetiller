@@ -13,6 +13,7 @@ type Preflight = NonNullable<TaskDetail['preflight']>
 // keyed by string: a verdict added on the server renders as a neutral badge
 const VERDICT: Record<string, { label: string; tone: Tone }> = {
   pass: { label: 'passed', tone: 'success' },
+  answered: { label: 'answered by recommendation', tone: 'success' },
   too_large: { label: 'too large', tone: 'warning' },
   unclear: { label: 'needs answers', tone: 'warning' },
   error: { label: 'failed', tone: 'danger' },

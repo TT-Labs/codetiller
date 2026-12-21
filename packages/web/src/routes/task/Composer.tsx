@@ -59,7 +59,7 @@ const GATE: Record<string, Mode> = {
   too_large: {
     label: 'Preflight: too large for one run',
     placeholder: 'Optional instructions if you run it as one task anyway…',
-    button: 'Run as one task anyway',
+    button: 'Run as one task',
     attention: true,
   },
   unclear: {
@@ -93,12 +93,22 @@ export function Composer({ data }: { data: TaskDetail }) {
   if (!mode) return null
   const parts = gated ? (preflight.report?.subtasks.length ?? 0) : 0
   const assessFirst = item.state === 'IMPORTED' && data.preflightLimits && !preflight
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
+  // the answers to the preflight's gate: the split declined, the questions' recommendations taken
+  const tooLarge = gated && preflight.verdict === 'too_large'
+  const recommends = gated && data.preflightRecommends
+  const send = (acceptRecommendations?: boolean) =>
     enqueue.mutate(
-      { message: text, skipPreflight: assessFirst ? skipPreflight : undefined },
+      {
+        message: text,
+        skipPreflight: assessFirst ? skipPreflight : undefined,
+        asOne: tooLarge || undefined,
+        acceptRecommendations,
+      },
       { onSuccess: () => setText('') },
     )
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    send()
   }
   const busy = enqueue.isPending || split.isPending
   return (
@@ -153,6 +163,16 @@ export function Composer({ data }: { data: TaskDetail }) {
         >
           {mode.button}
         </Button>
+        {recommends ? (
+          <Button
+            variant="secondary"
+            disabled={busy}
+            title="Answer each question with the option it recommends; the text above goes along"
+            onClick={() => send(true)}
+          >
+            {tooLarge ? 'Run as one, accept recommendations' : 'Accept recommendations'}
+          </Button>
+        ) : null}
         {assessFirst ? (
           <label className="inline-flex items-center gap-1.5 text-13 text-fg-muted">
             <input
