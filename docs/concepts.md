@@ -26,7 +26,7 @@ Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the fac
 | State | Meaning |
 | --- | --- |
 | `IMPORTED` | Created, nothing queued. |
-| `QUEUED` | A human asked for a run (or the factory did, with `security.queue: auto`); the worker will pick it up. A part of a split, or a task whose files overlap with work in flight, waits here for its turn; a run cut off by the model API's rate limit also comes back here to wait. |
+| `QUEUED` | A human asked for a run (or the factory did, with `security.queue: auto`); the worker will pick it up. A part of a split, or a task whose files overlap with work in flight (not a failed task, nor one in `REVIEW` or `WAITING_FOR_HUMAN` without activity for `factory.queue.overlap_stale_days`), waits here for its turn; a run cut off by the model API's rate limit also comes back here to wait. |
 | `PREFLIGHT` | The read-only assessment before the first run is in progress. |
 | `RUNNING` | The agent is working. |
 | `WAITING_FOR_HUMAN` | The preflight stopped the task, or the agent asked a question. |

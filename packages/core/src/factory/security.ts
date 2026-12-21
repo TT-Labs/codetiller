@@ -87,7 +87,14 @@ const RepoSettingsSchema = z
     review: ReviewSettingsSchema.optional(),
     /** overrides `factory.queue` for this repository */
     queue: z
-      .object({ overlap: z.enum(OVERLAP_MODES).optional() })
+      .object({
+        overlap: z.enum(OVERLAP_MODES).optional(),
+        overlap_stale_days: z
+          .number()
+          .int('a whole number of days (0 = never stale)')
+          .min(0, 'a whole number of days (0 = never stale)')
+          .optional(),
+      })
       .strict()
       .optional(),
   })
@@ -106,8 +113,20 @@ export interface RepoSettings {
    * the repository's own file may only lower it; undefined = `factory.review` as it is
    */
   review?: ReviewOverride
-  /** overrides `factory.queue.overlap` for this repository; undefined = the factory's */
-  queue?: { overlap?: OverlapMode }
+  /**
+   * overrides `factory.queue.overlap` and `factory.queue.overlap_stale_days` for this
+   * repository; undefined = the factory's
+   */
+  queue?: { overlap?: OverlapMode; overlap_stale_days?: number }
+}
+
+/** the repository's `queue`, the keys it sets; undefined = none */
+function queueOf(q: { overlap?: OverlapMode; overlap_stale_days?: number } | undefined) {
+  const queue = {
+    ...(q?.overlap === undefined ? {} : { overlap: q.overlap }),
+    ...(q?.overlap_stale_days === undefined ? {} : { overlap_stale_days: q.overlap_stale_days }),
+  }
+  return Object.keys(queue).length ? { queue } : undefined
 }
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
@@ -153,7 +172,7 @@ export function repoSettings(raw: unknown): Record<string, RepoSettings> {
       security: r.data.security ?? SECURITY_OFF,
       ...(r.data.base === undefined ? {} : { base: r.data.base }),
       ...(r.data.review === undefined ? {} : { review: r.data.review }),
-      ...(r.data.queue?.overlap === undefined ? {} : { queue: { overlap: r.data.queue.overlap } }),
+      ...(queueOf(r.data.queue) ?? {}),
     }
   }
   return out

@@ -307,6 +307,26 @@ export class WorkItems {
       }))
   }
 
+  /**
+   * When anything last happened to the task: the newest of its `updated_at`, its last timeline
+   * entry and its last run (started or finished). Undefined = no such task.
+   */
+  lastActivity(itemId: string): string | undefined {
+    return (
+      this.db.one<{ at: string | null }>(
+        `SELECT MAX(t) AS at FROM (
+           SELECT updated_at AS t FROM work_items WHERE id = ?
+           UNION ALL SELECT MAX(at) FROM work_events WHERE item_id = ?
+           UNION ALL SELECT MAX(started_at) FROM work_runs WHERE item_id = ?
+           UNION ALL SELECT MAX(finished_at) FROM work_runs WHERE item_id = ?)`,
+        itemId,
+        itemId,
+        itemId,
+        itemId,
+      )?.at ?? undefined
+    )
+  }
+
   /** The factory's latest verdict on the task's branch; undefined = never verified. */
   lastVerified(itemId: string): WorkEvent | undefined {
     return this.events(itemId).findLast((e) => e.kind === 'verification' && e.actor === 'factory')

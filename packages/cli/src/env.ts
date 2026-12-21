@@ -29,7 +29,6 @@ import {
   modelsByHarness,
   type NamingSettings,
   namingSettings,
-  type OverlapMode,
   PRICES,
   type PreflightLimits,
   PreflightLimitsSchema,
@@ -39,6 +38,7 @@ import {
   ProjectSchema,
   type ProxyAuth,
   proxyAuthSetting,
+  type QueueSetting,
   queueSetting,
   RepoProfileSchema,
   type RepoSettings,
@@ -264,8 +264,9 @@ export function stringList(v: unknown, what: string): string[] {
 /**
  * tiller.yaml `factory`: `projects` (intake; none = no intake) and `preflight` limits (defaults
  * apply without the section; `enabled: false` turns the assessment off), `max_concurrent` (tasks
- * at once), `queue` (the overlap hold), `repos` (per repository: `security`, `base`, `queue`). A broken value is an error here, when the
- * file is read.
+ * at once), `queue` (the overlap hold, and when a task without activity stops holding), `repos`
+ * (per repository: `security`, `base`, `queue`). A broken value is an error here, when the file
+ * is read.
  */
 function attemptsMax(raw: unknown): number {
   if (raw === undefined) return 1
@@ -285,7 +286,7 @@ export function loadFactoryConfig(): {
   attempts: { max: number }
   ci: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
   maxConcurrent: number
-  queue: { overlap: OverlapMode }
+  queue: QueueSetting
   repos: Record<string, RepoSettings>
   localModels: LocalModels | undefined
 } {
@@ -338,7 +339,8 @@ export function loadFactoryConfig(): {
     },
     // how many tasks run at once: fewer on a small host or a rate-limited token
     maxConcurrent: maxConcurrentSetting(factory?.max_concurrent),
-    // whether a task whose files overlap with work in flight waits before its first run
+    // whether a task whose files overlap with work in flight waits before its first run, and
+    // after how many days without activity a task in REVIEW or WAITING_FOR_HUMAN stops holding
     queue: queueSetting(factory?.queue),
     // what the operator grants per repository (security work); all off without an entry
     repos: repoSettings(factory?.repos),

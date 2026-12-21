@@ -16,6 +16,7 @@ import {
   type InFlight,
   inFlight,
   OVERLAP_DEFAULT,
+  OVERLAP_STALE_DEFAULT,
   type OverlapMode,
 } from './overlap.js'
 import { Paths } from './paths.js'
@@ -330,6 +331,19 @@ export class FactoryBase {
     return this.deps.repos?.[repo]?.queue?.overlap ?? this.deps.queue?.overlap ?? OVERLAP_DEFAULT
   }
 
+  /**
+   * tiller.yaml `factory.repos.<repo>.queue.overlap_stale_days`, else
+   * `factory.queue.overlap_stale_days`, else 3: after how many days without activity a task in
+   * REVIEW or WAITING_FOR_HUMAN no longer holds the repository's overlapping tasks; 0 = never
+   */
+  overlapStaleDays(repo: string): number {
+    return (
+      this.deps.repos?.[repo]?.queue?.overlap_stale_days ??
+      this.deps.queue?.overlap_stale_days ??
+      OVERLAP_STALE_DEFAULT
+    )
+  }
+
   /** the work in flight queued tasks are compared with (`overlap.ts`): read once per pass */
   inFlight(): InFlight[] {
     return inFlight(this.items, this.active)
@@ -349,7 +363,9 @@ export class FactoryBase {
     const hold =
       repo && this.overlapMode(repo) === 'off'
         ? undefined
-        : findFileHold(this.items, flight ?? this.inFlight(), id)
+        : findFileHold(this.items, flight ?? this.inFlight(), id, {
+            staleDays: this.overlapStaleDays(repo ?? ''),
+          })
     if (!note) return hold
     const said = hold ? `${hold.id}:${hold.why}:${hold.files.join(',')}` : undefined
     if (said === this.fileHolds.get(id)) return hold

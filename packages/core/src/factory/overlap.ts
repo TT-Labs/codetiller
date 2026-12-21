@@ -11,21 +11,59 @@ export const OVERLAP_MODES = ['hold', 'off'] as const
 export type OverlapMode = (typeof OVERLAP_MODES)[number]
 export const OVERLAP_DEFAULT: OverlapMode = 'hold'
 
-/** tiller.yaml `factory.queue`, checked: `overlap` is `hold` or `off`, `hold` when absent. */
-export function queueSetting(raw: unknown): { overlap: OverlapMode } {
-  if (raw === undefined || raw === null) return { overlap: OVERLAP_DEFAULT }
+/**
+ * tiller.yaml `factory.queue.overlap_stale_days` (overridable in
+ * `factory.repos.<repo>.queue.overlap_stale_days`): a task in REVIEW or WAITING_FOR_HUMAN without
+ * activity for that many days no longer holds overlapping queued tasks back (`staleness`). `0` =
+ * never stale: such a task holds until it is done.
+ */
+export const OVERLAP_STALE_DEFAULT = 3
+
+/** the states in which a task in flight goes stale: it waits for a person, nothing moves it on */
+export const STALE_STATES: readonly WorkItem['state'][] = ['REVIEW', 'WAITING_FOR_HUMAN']
+
+/** tiller.yaml `factory.queue`, as `queueSetting` checks it */
+export interface QueueSetting {
+  overlap: OverlapMode
+  overlap_stale_days: number
+}
+
+/**
+ * `overlap_stale_days` checked: a whole number of days, 0 or more (0 = never stale);
+ * undefined when absent. `where` = the key, as the error names it.
+ */
+export function staleDaysSetting(raw: unknown, where: string): number | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0)
+    throw new UserError(
+      `tiller.yaml ${where}: ${JSON.stringify(raw)} is not a whole number of days (0 = never stale)`,
+    )
+  return raw
+}
+
+/**
+ * tiller.yaml `factory.queue`, checked: `overlap` is `hold` or `off` (`hold` when absent),
+ * `overlap_stale_days` a whole number of days, 0 or more (`OVERLAP_STALE_DEFAULT` when absent).
+ */
+export function queueSetting(raw: unknown): QueueSetting {
+  const defaults = { overlap: OVERLAP_DEFAULT, overlap_stale_days: OVERLAP_STALE_DEFAULT }
+  if (raw === undefined || raw === null) return defaults
   if (typeof raw !== 'object' || Array.isArray(raw))
     throw new UserError('tiller.yaml factory.queue: a map, for example { overlap: hold }')
-  const { overlap, ...rest } = raw as Record<string, unknown>
+  const { overlap, overlap_stale_days, ...rest } = raw as Record<string, unknown>
   const unknown = Object.keys(rest)
   if (unknown.length)
     throw new UserError(`tiller.yaml factory.queue: unknown key ${unknown.join(', ')}`)
-  if (overlap === undefined || overlap === null) return { overlap: OVERLAP_DEFAULT }
-  if (!OVERLAP_MODES.includes(overlap as OverlapMode))
+  if (overlap !== undefined && overlap !== null && !OVERLAP_MODES.includes(overlap as OverlapMode))
     throw new UserError(
       `tiller.yaml factory.queue.overlap: ${JSON.stringify(overlap)} is not one of ${OVERLAP_MODES.join(', ')}`,
     )
-  return { overlap: overlap as OverlapMode }
+  return {
+    overlap: (overlap ?? OVERLAP_DEFAULT) as OverlapMode,
+    overlap_stale_days:
+      staleDaysSetting(overlap_stale_days, 'factory.queue.overlap_stale_days') ??
+      OVERLAP_STALE_DEFAULT,
+  }
 }
 
 /**
@@ -49,6 +87,11 @@ export interface FileHold {
   pr?: number
   /** the files both are expected to change, as the preflight named them */
   files: string[]
+  /**
+   * set when the task is stale (`staleness`): in REVIEW or WAITING_FOR_HUMAN without activity
+   * for `days` whole days, at least the `after` days of `overlap_stale_days`. It holds no one.
+   */
+  stale?: { days: number; after: number }
 }
 
 // what a preflight names a file by: `path — why`, `` `path` (new) ``, `./path:` … Parentheses are
@@ -136,6 +179,30 @@ export interface InFlight {
   why: FileHold['why']
   pr?: number
   paths: string[]
+  /** when anything last happened to it (`WorkItems.lastActivity`), ms since the epoch */
+  activity: number
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Whether the work in flight `f` is stale under `overlap_stale_days` = `after` at `now`: in REVIEW
+ * or WAITING_FOR_HUMAN (with or without an open pull request) and without activity for at least
+ * `after` whole days. A running task (or one taken off the queue) never is, whatever its state
+ * says; `after` 0 = never.
+ */
+export function staleness(f: InFlight, after: number, now: number): FileHold['stale'] | undefined {
+  if (after <= 0 || f.why === 'running' || !STALE_STATES.includes(f.item.state)) return undefined
+  const days = Math.floor((now - f.activity) / DAY_MS)
+  return days >= after ? { days, after } : undefined
+}
+
+/** what the queue weighs a hold with: `overlap_stale_days` of the task's repository, and the time */
+export interface HoldOptions {
+  /** `overlap_stale_days`; default `OVERLAP_STALE_DEFAULT` */
+  staleDays?: number
+  /** ms since the epoch; default now */
+  now?: number
 }
 
 /**
@@ -153,7 +220,9 @@ export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFligh
     if (seen.has(item.id)) return
     seen.add(item.id)
     const paths = estimateOf(items, item.id)
-    if (paths.length) out.push({ item, why, ...(pr ? { pr } : {}), paths })
+    if (!paths.length) return
+    const at = Date.parse(items.lastActivity(item.id) ?? item.updated_at)
+    out.push({ item, why, ...(pr ? { pr } : {}), paths, activity: Number.isNaN(at) ? 0 : at })
   }
   for (const item of items.inState('RUNNING')) add(item, 'running')
   for (const id of active) {
@@ -171,7 +240,12 @@ export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFligh
  * own. A task without an estimate overlaps with nothing: the queue cannot tell what it touches.
  * Attempts of the same group do the same work on purpose and do not count.
  */
-function overlaps(items: WorkItems, flight: readonly InFlight[], id: string): FileHold[] {
+function overlaps(
+  items: WorkItems,
+  flight: readonly InFlight[],
+  id: string,
+  { staleDays = OVERLAP_STALE_DEFAULT, now = Date.now() }: HoldOptions,
+): FileHold[] {
   if (!flight.length || items.outOfOrder(id) || items.runs(id).length > 0) return []
   const item = items.get(id)
   if (!item) return []
@@ -182,43 +256,49 @@ function overlaps(items: WorkItems, flight: readonly InFlight[], id: string): Fi
   for (const f of flight) {
     if (f.item.id === id || f.item.repo !== item.repo || group.has(f.item.id)) continue
     const files = sharedPaths(mine, f.paths)
-    if (files.length)
-      out.push({
-        id: f.item.id,
-        state: f.item.state,
-        why: f.why,
-        ...(f.pr ? { pr: f.pr } : {}),
-        files,
-      })
+    if (!files.length) continue
+    const stale = staleness(f, staleDays, now)
+    out.push({
+      id: f.item.id,
+      state: f.item.state,
+      why: f.why,
+      ...(f.pr ? { pr: f.pr } : {}),
+      files,
+      ...(stale ? { stale } : {}),
+    })
   }
   return out
 }
 
 /**
  * A failed task is not in flight: nothing moves it on until a human does, and its open pull
- * request would hold others back for as long as nobody looks. It holds no one.
+ * request would hold others back for as long as nobody looks. It holds no one. Nor does a stale
+ * one (`staleness`): a task in REVIEW or WAITING_FOR_HUMAN nobody touched for
+ * `overlap_stale_days`.
  */
-const holds = (h: FileHold) => h.state !== 'FAILED'
+const holds = (h: FileHold) => h.state !== 'FAILED' && !h.stale
 
 /** What the task `id` waits for before its first run, by its files; undefined = nothing. */
 export function fileHold(
   items: WorkItems,
   flight: readonly InFlight[],
   id: string,
+  opts: HoldOptions = {},
 ): FileHold | undefined {
-  return overlaps(items, flight, id).find(holds)
+  return overlaps(items, flight, id, opts).find(holds)
 }
 
 /**
- * A failed task the task `id` overlaps with but does not wait for: named on the task page all
- * the same, because the conflict may still come.
+ * A task the task `id` overlaps with but does not wait for (failed, or stale): named on the task
+ * page all the same, because the conflict may still come.
  */
-export function failedOverlap(
+export function idleOverlap(
   items: WorkItems,
   flight: readonly InFlight[],
   id: string,
+  opts: HoldOptions = {},
 ): FileHold | undefined {
-  return overlaps(items, flight, id).find((h) => !holds(h))
+  return overlaps(items, flight, id, opts).find((h) => !holds(h))
 }
 
 /** a timeline entry of the factory saying the queue held the task back (`describeHold`) */
@@ -232,12 +312,17 @@ export function wasHeld(items: WorkItems, id: string): boolean {
     .some((e) => e.actor === 'factory' && e.kind === 'state' && HELD.test(e.text ?? ''))
 }
 
+const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`
+
 /** How the task page and the timeline say it: what it waits for, and why. */
 export function describeHold(h: FileHold): string {
   const more = h.files.length > 5 ? ` and ${h.files.length - 5} more` : ''
   const both = `both are expected to change ${h.files.slice(0, 5).join(', ')}${more}`
+  const pr = h.pr ? `, PR #${h.pr} open` : ''
+  if (h.stale)
+    return `overlaps with ${h.id} (${h.state}${pr}, no activity for ${days(h.stale.days)}): ${both}. Does not wait for a task without activity for ${days(h.stale.after)}`
   if (!holds(h))
-    return `overlaps with ${h.id} (FAILED${h.pr ? `, PR #${h.pr} open` : ''}): ${both}. Does not wait for a failed task`
+    return `overlaps with ${h.id} (FAILED${pr}): ${both}. Does not wait for a failed task`
   if (h.why === 'running')
     return `waits for ${h.id}, which is running: ${both}. Starts once ${h.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`
   if (h.why === 'started')

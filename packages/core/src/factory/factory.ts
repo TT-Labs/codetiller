@@ -15,7 +15,7 @@ import { type FactoryMetrics, factoryMetrics } from './metrics.js'
 import { CANCELLABLE, CLOSABLE, type EventCause, QUEUEABLE, type WorkItem } from './model.js'
 import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
-import { describeHold, type FileHold, failedOverlap, type InFlight } from './overlap.js'
+import { describeHold, type FileHold, type InFlight, idleOverlap } from './overlap.js'
 import { exists } from './paths.js'
 import { ACCEPTED_RECOMMENDATIONS, recommendsAll } from './preflight.js'
 import type { StoredReview } from './pulls.js'
@@ -649,7 +649,9 @@ export class Factory {
   /**
    * What the task waits for by its files before its first run: running work or an open pull
    * request of the factory, or a task that has run and is not done, its preflight estimate
-   * overlaps with; null = nothing (no estimate, or `queue.overlap: off`).
+   * overlaps with; null = nothing (no estimate, or `queue.overlap: off`). `waits: false`: it
+   * overlaps with a task it does not wait for, a FAILED one or one in REVIEW or WAITING_FOR_HUMAN
+   * without activity for `queue.overlap_stale_days` (`stale`), named all the same.
    */
   heldBy(id: string): (FileHold & { waits: boolean; text: string }) | null {
     const item = this.items.get(id)
@@ -659,9 +661,12 @@ export class Factory {
     const flight = this.base.inFlight()
     const hold = this.base.fileHold(id, { flight })
     if (hold) return { ...hold, waits: true, text: describeHold(hold) }
-    // a failed task does not hold, but the page names it: the conflict may still come
-    const failed = failedOverlap(this.items, flight, id)
-    return failed ? { ...failed, waits: false, text: describeHold(failed) } : null
+    // a failed task, or one without activity for `queue.overlap_stale_days`, does not hold, but
+    // the page names it: the conflict may still come
+    const idle = idleOverlap(this.items, flight, id, {
+      staleDays: this.base.overlapStaleDays(item.repo),
+    })
+    return idle ? { ...idle, waits: false, text: describeHold(idle) } : null
   }
 
   /** What the task page shows of a split: place in the series, and what it waits for. */
