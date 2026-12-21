@@ -41,7 +41,15 @@ export type PreflightOverride = z.infer<typeof PreflightOverrideSchema>
 
 /** `.factory/factory.yaml` in a repository: what its maintainers set for the factory. */
 export const REPO_FACTORY_FILE = '.factory/factory.yaml'
-const RepoFactorySchema = z.object({ preflight: PreflightOverrideSchema.optional() })
+/**
+ * What a repository may set for itself: the limits, not `accept_recommendations`. Write access to
+ * a repository must not switch off a human gate; that stays with the factory's tiller.yaml.
+ */
+const RepoPreflightSchema = PreflightOverrideSchema.omit({ accept_recommendations: true }).strict()
+const RepoFactorySchema = z.object({ preflight: RepoPreflightSchema.optional() })
+
+/** the factory-only keys of `preflight:`, refused in a repository's own file */
+const FACTORY_ONLY = ['accept_recommendations'] as const
 
 /**
  * Where the limits a task was gated with came from: the most specific level that set any.
@@ -77,8 +85,16 @@ export function resolveLimits(
   let repo: PreflightOverride | undefined
   if (repoFile !== undefined) {
     try {
-      repo = RepoFactorySchema.parse(parse(repoFile) ?? {}).preflight
+      const raw = parse(repoFile) ?? {}
+      const own = (raw as { preflight?: unknown })?.preflight
+      for (const key of FACTORY_ONLY)
+        if (own && typeof own === 'object' && key in own)
+          throw new UserError(
+            `${REPO_FACTORY_FILE}: preflight.${key} can be set only in the factory's tiller.yaml (factory.preflight or the project's entry), not by a repository`,
+          )
+      repo = RepoFactorySchema.parse(raw).preflight
     } catch (e) {
+      if (e instanceof UserError) throw e
       throw new UserError(
         `${REPO_FACTORY_FILE}: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
       )
@@ -176,7 +192,7 @@ export const recommendsAll = (questions: string[]) =>
 
 /**
  * The message a run gets when the questions are answered with their recommendations, by a human
- * (Accept recommendations) or by the repository's `accept_recommendations`. The questions
+ * (Accept recommendations) or by `accept_recommendations` in tiller.yaml. The questions
  * themselves are in the task text the run gets (`issueText`).
  */
 export const ACCEPTED_RECOMMENDATIONS =
@@ -197,7 +213,7 @@ export type PreflightReport = z.infer<typeof PreflightReportSchema>
 
 /**
  * `pass` lets the write run start, and so does `answered`: the questions were answered with their
- * recommendations, as the repository's `accept_recommendations` says. `too_large`, `unclear` and
+ * recommendations, as `accept_recommendations` in tiller.yaml says. `too_large`, `unclear` and
  * `error` (the assessment itself failed: a gate that cannot answer stays closed) stop at the human
  * gate; enqueueing again runs the task anyway. `skipped` = the human queued it without the assessment. `cancelled` = the task
  * was cancelled while it ran: its answer is not read, what it spent is kept.

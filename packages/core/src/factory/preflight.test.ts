@@ -230,17 +230,14 @@ it('resolves limits per repository: repo file over project entry over default, f
   expect(resolveLimits(limits, { tolerance: 0.5 }, 'preflight: { tolerance: 0 }').tolerance).toBe(0)
   expect(resolveLimits(limits, { tolerance: 0.5 }).tolerance).toBe(0.5)
   expect(resolveLimits(limits, undefined, 'preflight: { enabled: false }').enabled).toBe(false)
-  // the repository's maintainers may let recommendations answer the questions, or forbid it
+  // tiller.yaml lets recommendations answer the questions: for all, or for one project
+  expect(resolveLimits(limits, { accept_recommendations: true })).toMatchObject({
+    accept_recommendations: true,
+    from: { accept_recommendations: 'project' },
+  })
   expect(
-    resolveLimits(limits, undefined, 'preflight: { accept_recommendations: true }'),
-  ).toMatchObject({ accept_recommendations: true, from: { accept_recommendations: 'repository' } })
-  expect(
-    resolveLimits(
-      limits,
-      { accept_recommendations: true },
-      'preflight: { accept_recommendations: false }',
-    ).accept_recommendations,
-  ).toBe(false)
+    resolveLimits({ ...limits, accept_recommendations: true }, undefined, 'preflight: {}'),
+  ).toMatchObject({ accept_recommendations: true, from: { accept_recommendations: 'default' } })
   // a file without a preflight section, or an empty one, changes nothing
   expect(resolveLimits(limits, { max_files: 15 }, 'other: 1\n').source).toBe('project')
   expect(resolveLimits(limits, undefined, '').source).toBe('default')
@@ -293,6 +290,21 @@ it('resolves size limits: repository > project > model > factory.preflight, fiel
     })
 })
 
+it("a repository cannot switch off the human gate: accept_recommendations is the factory's", () => {
+  for (const value of ['true', 'false'])
+    expect(() =>
+      resolveLimits(
+        { ...limits, accept_recommendations: true },
+        undefined,
+        `preflight:\n  max_files: 20\n  accept_recommendations: ${value}\n`,
+      ),
+    ).toThrow(
+      ".factory/factory.yaml: preflight.accept_recommendations can be set only in the factory's tiller.yaml (factory.preflight or the project's entry), not by a repository",
+    )
+  // the limits next to it stay the repository's to set
+  expect(resolveLimits(limits, undefined, 'preflight: { max_files: 20 }').max_files).toBe(20)
+})
+
 it('a broken repository config is an error that names the file, not a silent default', () => {
   expect(() => resolveLimits(limits, undefined, 'preflight:\n  max_fiels: 25\n')).toThrow(
     /^\.factory\/factory\.yaml: /,
@@ -342,12 +354,8 @@ it("says which model's limits the size was judged by", () => {
   expect(describeSizeLimits({ ...limits, source: 'project' })).toBe(
     '10 files · 3 concepts · tolerance 0.2',
   )
-  expect(
-    describeSizeLimits(
-      resolveLimits(limits, undefined, 'preflight: { accept_recommendations: true }'),
-    ),
-  ).toBe(
-    '10 files (default) · 3 concepts (default) · tolerance 0.2 (default) · accepts recommendations (repository)',
+  expect(describeSizeLimits(resolveLimits(limits, { accept_recommendations: true }))).toBe(
+    '10 files (default) · 3 concepts (default) · tolerance 0.2 (default) · accepts recommendations (project)',
   )
 })
 

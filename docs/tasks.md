@@ -195,12 +195,19 @@ An answer to the gate is taken once. A second click, or a task that has moved on
 
 It answers questions only. A task over the size limits, including the limits of its model in [`factory.model_limits`](configuration.md#factorymodel_limits), still stops at `WAITING_FOR_HUMAN`, whatever the setting says. A question without a recommendation also stops the task.
 
-It is set like the limits, per repository or for all of them:
+It is set in the factory's `tiller.yaml` only: under `factory.preflight` for all repositories, or under `preflight:` of a repository's entry in `factory.projects` for that one:
 
 ```yaml
-preflight:
-  accept_recommendations: true
+factory:
+  projects:
+    - repo: acme/shop
+      profile: shop
+      config: default
+      preflight: { accept_recommendations: true }
 ```
+
+> [!WARNING]
+> A repository's own `.factory/factory.yaml` cannot set it. Whoever can write to the repository must not be able to switch off a human gate. A repository file that sets it, to `true` or `false`, is an error that stops the task's preflight: `.factory/factory.yaml: preflight.accept_recommendations can be set only in the factory's tiller.yaml (factory.preflight or the project's entry), not by a repository`.
 
 ### Limits per repository and per model
 
@@ -217,7 +224,7 @@ Each limit is looked up on its own, in this order, and the first level that sets
 
 The report says which model's limits applied. A task you will run on a larger model is judged against that model's limits, so choose the model before you queue the task.
 
-The keys of `preflight:` in the repository file and in a project entry are `enabled`, `max_files`, `max_concepts`, `tolerance` and [`accept_recommendations`](#answering-with-the-recommendations-by-setting). A model's entry sets `max_files` and `max_concepts` only.
+The keys of `preflight:` in the repository file and in a project entry are `enabled`, `max_files`, `max_concepts` and `tolerance`. A project entry also takes [`accept_recommendations`](#answering-with-the-recommendations-by-setting); the repository file does not. A model's entry sets `max_files` and `max_concepts` only.
 
 ### Splits
 

@@ -18,7 +18,8 @@ factory:
   # Per repository: `preflight:` in a project entry below, or `.factory/factory.yaml` in the repo
   # itself (`preflight: { max_files: 20 }`), which wins.
   # accept_recommendations: questions that each carry a recommendation are answered with it and
-  # the task goes on; a task over the size limits stops whatever it says
+  # the task goes on; a task over the size limits stops whatever it says. Only here or in a
+  # project entry: a repository's .factory/factory.yaml may not set it.
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
   # limits per model, for whichever model a run actually runs on (the task's own choice, the
   # default, or its config's). Task size (max_files, max_concepts) goes between the project entry
