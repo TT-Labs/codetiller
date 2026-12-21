@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { Harness } from '../config/config.js'
 import { isLocalModel, type LocalModels } from '../sandbox/local-models.js'
 import { UserError } from '../util/errors.js'
-import { matchGlobs } from '../util/glob.js'
+import { globProblem, matchGlobs } from '../util/glob.js'
 
 /**
  * The second reader. After a change passed verification, a read-only agent reads it
@@ -107,6 +107,23 @@ export function diffForPrompt(diff: string): string {
   return `${diff.slice(0, MAX_DIFF_CHARS)}\n… (diff cut here: ${diff.length - MAX_DIFF_CHARS} more characters; read the files in /workspace for the rest)`
 }
 
+/**
+ * The deep reader's diff: that of the guarded paths first and whole, then that of the other paths
+ * of the change, cut where the prompt is full. `tooLarge` = the guarded paths' diff alone is
+ * longer than a prompt takes: the reader would answer on a diff it never saw, so it does not read.
+ */
+export function deepDiffForPrompt(
+  guarded: string,
+  rest: string,
+): { text: string } | { tooLarge: number } {
+  if (guarded.length > MAX_DIFF_CHARS) return { tooLarge: guarded.length }
+  const room = MAX_DIFF_CHARS - guarded.length
+  if (rest.length <= room) return { text: `${guarded}${rest}` }
+  return {
+    text: `${guarded}${rest.slice(0, room)}\n… (diff of the paths outside review.deep cut here: ${rest.length - room} more characters; read the files in /workspace for the rest)`,
+  }
+}
+
 /** A lockfile the factory's lockfile step wrote and committed onto the task branch. */
 export interface LockfileWrite {
   files: string[]
@@ -191,7 +208,18 @@ export const ReviewSettingsSchema = z
     model: z.string().min(1).optional(),
     fix: z.enum(['off', 'auto']).optional(),
     max_rounds: z.number().int().min(0).optional(),
-    deep: z.array(z.string().min(1)).optional(),
+    deep: z
+      .array(
+        z.string().superRefine((glob, ctx) => {
+          const problem = globProblem(glob)
+          if (problem)
+            ctx.addIssue({
+              code: 'custom',
+              message: `deep entry '${glob}' ${problem}`,
+            })
+        }),
+      )
+      .optional(),
     deep_model: z.string().min(1).optional(),
   })
   .strict()

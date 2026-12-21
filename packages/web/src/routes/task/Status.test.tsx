@@ -28,6 +28,7 @@ const detail = (over: Record<string, unknown> = {}) =>
     verification: null,
     ci: null,
     review: null,
+    deepReview: null,
     reviewCost: 0,
     preflight: null,
     order: null,
@@ -270,4 +271,47 @@ it('a pull request behind or in conflict names the branch it targets', () => {
   show(detail({ item: open, pr, prState: { sync: 'conflict' }, prTarget: null }))
   expect(screen.getByText('conflicts with the default branch')).toBeTruthy()
   expect(screen.getByText(/The pull request conflicts with the default branch\./)).toBeTruthy()
+})
+
+const reading = (verdict: string, findings: unknown[]) => ({
+  run_id: 'rv',
+  item_id: 'T-1',
+  head: 'abc',
+  verdict,
+  report: { summary: '', findings },
+  cost_usd: 0.1,
+  turns: 3,
+  duration_s: 20,
+  created_at: '2026-12-15T10:00:00Z',
+})
+
+it("shows the deep reader's verdict and findings next to the second reader's", () => {
+  show(
+    detail({
+      review: reading('ok', []),
+      deepReview: reading('concerns', [
+        {
+          kind: 'quality',
+          weight: 'change',
+          file: 'src/gateway.ts',
+          line: 40,
+          title: 'URL field leaks data',
+          detail: 'the query string is not checked',
+        },
+      ]),
+    }),
+  )
+  expect(screen.getAllByText('Second reader').length).toBe(1)
+  expect(screen.getAllByText('Deep reader').length).toBe(2)
+  expect(screen.getByText('no concerns')).toBeTruthy()
+  expect(screen.getByText('concerns')).toBeTruthy()
+  expect(screen.getByText('1 to change · 0 notes')).toBeTruthy()
+  expect(screen.getByText('URL field leaks data')).toBeTruthy()
+  expect(screen.getByText('src/gateway.ts:40')).toBeTruthy()
+})
+
+it('no deep reading, no deep reader', () => {
+  show(detail({ review: reading('ok', []) }))
+  expect(screen.getByText('Second reader')).toBeTruthy()
+  expect(screen.queryByText('Deep reader')).toBeNull()
 })

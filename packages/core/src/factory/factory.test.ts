@@ -3017,6 +3017,105 @@ it('a deep reading that cannot run is recorded as failed and weighs as an error'
   expect(items.pulls.review(item.id, 'deep')).toMatchObject({ verdict: 'error', report: null })
 })
 
+it('the deep reader reads the guarded paths first and whole, whatever a large lockfile does to the cut', async () => {
+  const empty = answerWith({ summary: '', findings: [] })
+  const { items, factory, item, ws, repo, requests, prompts } = await taskWithPr([empty, empty])
+  // sorted by path, the lockfile comes first in a plain diff and fills the prompt on its own
+  writeFileSync(join(ws, 'package-lock.json'), `${'x'.repeat(100_000)}\n`)
+  mkdirSync(join(ws, 'src'), { recursive: true })
+  writeFileSync(join(ws, 'src', 'guard.ts'), 'export const allow = () => true\n')
+  const head = (await repo.commitAll('tiller: run 2')) as string
+  const settings = { ...REVIEW_DEFAULTS, enabled: true, deep: ['src/'] }
+  const before = requests.length
+  const r = await secondRead(factory)(item, head, () => {}, settings)
+  expect(requests.length).toBe(before + 2)
+  expect(r.verdict).toBe('ok')
+  // the second reader's diff is cut inside the lockfile: the guarded hunk is not in it
+  const second = prompts.at(-2) as string
+  expect(second).toContain('You are the second reader')
+  expect(second).not.toContain('+export const allow')
+  // the deep reader's: the guarded file first, whole; then the rest, cut where the prompt is full
+  const deep = prompts.at(-1) as string
+  expect(deep).toContain('You are the deep reader')
+  const diff = deep.slice(deep.indexOf('```diff'))
+  expect(diff.indexOf('+export const allow')).toBeGreaterThan(0)
+  expect(diff.indexOf('+export const allow')).toBeLessThan(diff.indexOf('package-lock.json'))
+  expect(diff).toContain('a/a.txt')
+  expect(diff).toMatch(/… \(diff of the paths outside review\.deep cut here: \d+ more characters/)
+  expect(items.pulls.review(item.id, 'deep')).toMatchObject({ verdict: 'ok', head })
+})
+
+it('a guarded diff too large to read whole is not read: the deep reading is an error', async () => {
+  const empty = answerWith({ summary: '', findings: [] })
+  const { items, factory, item, ws, repo, requests } = await taskWithPr([empty, empty])
+  mkdirSync(join(ws, 'src'), { recursive: true })
+  writeFileSync(join(ws, 'src', 'guard.ts'), `${'// x\n'.repeat(20_000)}`)
+  const head = (await repo.commitAll('tiller: run 2')) as string
+  const settings = { ...REVIEW_DEFAULTS, enabled: true, deep: ['src/**'] }
+  const before = requests.length
+  const r = await secondRead(factory)(item, head, () => {}, settings)
+  // the second reader read; the deep reader did not start
+  expect(requests.length).toBe(before + 1)
+  expect(r.verdict).toBe('error')
+  expect(r.text).toMatch(
+    /\n\ndeep reader failed: the diff of the guarded paths is \d+ characters, more than the 80000 a reading takes whole; a human reads it\n\n\(read for the guarded paths of review\.deep: `src\/guard\.ts`\)$/,
+  )
+  expect(items.pulls.review(item.id, 'deep')).toMatchObject({
+    verdict: 'error',
+    head,
+    report: null,
+  })
+})
+
+it('without model credentials a change to a guarded path records a failed deep reading too', async () => {
+  const { items, factory, item, repo } = await taskWithPr()
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.env = undefined
+  const head = await repo.head()
+  const r = await secondRead(factory)(item, head, () => {}, {
+    ...REVIEW_DEFAULTS,
+    enabled: true,
+    deep: ['a.txt'],
+  })
+  expect(r).toMatchObject({ verdict: 'error', report: null, deep: null })
+  expect(r.text).toBe(
+    'second reader skipped: this process has no model credentials to run it\n\ndeep reader skipped: this process has no model credentials to run it',
+  )
+  expect(items.pulls.review(item.id, 'deep')).toMatchObject({ verdict: 'error', head })
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    'deep reader skipped: this process has no model credentials to run it',
+  )
+  // nothing guarded: no deep row
+  const other = await taskWithPr()
+  ;(other.factory as unknown as { deps: FactoryDeps }).deps.env = undefined
+  await secondRead(other.factory)(other.item, await other.repo.head(), () => {}, {
+    ...REVIEW_DEFAULTS,
+    enabled: true,
+    deep: ['src/**'],
+  })
+  expect(other.items.pulls.review(other.item.id, 'deep')).toBeUndefined()
+})
+
+it('changed paths that cannot be listed count as guarded: the deep reading is recorded as failed', async () => {
+  const { items, factory, item, repo } = await taskWithPr(answerWith({ summary: '', findings: [] }))
+  const delivery = (factory as unknown as { delivery: { changedPaths(): Promise<string[]> } })
+    .delivery
+  delivery.changedPaths = async () => {
+    throw new Error('git: bad object')
+  }
+  const head = await repo.head()
+  const r = await secondRead(factory)(item, head, () => {}, {
+    ...REVIEW_DEFAULTS,
+    enabled: true,
+    deep: ['a.txt'],
+  })
+  expect(r.verdict).toBe('error')
+  expect(r.text).toBe(
+    'second reader: no concerns\n\ndeep reader failed: the changed paths could not be read: git: bad object',
+  )
+  expect(items.pulls.review(item.id, 'deep')).toMatchObject({ verdict: 'error', head })
+})
+
 it('a second reader that cannot be understood twice says so and decides nothing', async () => {
   const { factory, item, repo, requests } = await taskWithPr('I think it is fine.')
   const before = requests.length
@@ -3688,42 +3787,85 @@ it('security.merge: auto: an eligible pull request is marked ready and gets auto
   expect(timeline()).toHaveLength(2)
 })
 
-it('security.merge: auto: a deep reading of the task must be of the head and without concerns', async () => {
-  const { items, item, factory, head, calls } = await eligibleTask()
-  const decision = () =>
-    items
-      .events(item.id)
-      .findLast((e) => e.text?.startsWith('merge decision:'))
-      ?.text?.split('\n')
-  const deep = (run_id: string, at: string, verdict: 'ok' | 'concerns') =>
-    items.pulls.addReview({
-      run_id,
-      item_id: item.id,
-      head: at,
-      reader: 'deep',
-      verdict,
-      report: null,
-      cost_usd: null,
-      turns: null,
-      duration_s: null,
-    })
-  // the deep reader read an earlier commit: this head is not read where it matters most
-  deep('deep-1', 'f'.repeat(40), 'ok')
+/** the merge decision's lines last written on the timeline of an eligible task */
+const lastDecision = (items: WorkItems, id: string) =>
+  items
+    .events(id)
+    .findLast((e) => e.text?.startsWith('merge decision:'))
+    ?.text?.split('\n')
+
+/** a deep reading of `at` as stored */
+const deepRow = (
+  items: WorkItems,
+  id: string,
+  run_id: string,
+  at: string,
+  verdict: 'ok' | 'notes' | 'concerns' | 'error',
+) =>
+  items.pulls.addReview({
+    run_id,
+    item_id: id,
+    head: at,
+    reader: 'deep',
+    verdict,
+    report: null,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+
+it('security.merge: auto: a head that touches a path of review.deep needs a deep reading of that head, without concerns or error', async () => {
+  const { items, item, factory, head, calls, deps } = await eligibleTask()
+  // the branch changes a.txt; the guarded paths are worked out again from the change
+  deps.review = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a.txt'] }
+  // no deep reading at all: a human decides
   await factory.syncPrs()
   expect(calls).toEqual([])
-  expect(decision()).toEqual([
+  expect(lastDecision(items, item.id)).toEqual([
     'merge decision: a human merges, the pull request stays a draft',
     '- review: the deep reader has not read the head',
   ])
   // the second reader's latest reading is still the one that counts as its own
   expect(items.pulls.review(item.id)?.run_id).toBe('review-1')
   // the timeline keeps the decision of a settled CI state; auto-merge computes it again each sync
-  deep('deep-2', head, 'concerns')
-  await factory.syncPrs()
-  expect(calls).toEqual([])
-  deep('deep-3', head, 'ok')
+  for (const [run, at, verdict] of [
+    ['deep-1', 'f'.repeat(40), 'ok'],
+    ['deep-2', head, 'concerns'],
+    ['deep-3', head, 'error'],
+  ] as const) {
+    deepRow(items, item.id, run, at, verdict)
+    await factory.syncPrs()
+    expect(calls).toEqual([])
+  }
+  deepRow(items, item.id, 'deep-4', head, 'notes')
   await factory.syncPrs()
   expect(calls).toEqual(['gate main', `enable #7 ${head}`])
+})
+
+it('security.merge: auto: a deep reading of an earlier head counts for nothing once the head no longer touches review.deep', async () => {
+  const { items, item, factory, head, calls, deps } = await eligibleTask()
+  deps.review = { ...REVIEW_DEFAULTS, enabled: true, deep: ['src/sandbox/**'] }
+  deepRow(items, item.id, 'deep-1', 'f'.repeat(40), 'concerns')
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${head}`])
+})
+
+it('security.merge: auto: when the changed paths cannot be listed after the second reading, a human decides', async () => {
+  const { items, item, factory, calls, deps } = await eligibleTask()
+  deps.review = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a.txt'] }
+  const delivery = (factory as unknown as { delivery: { changedPaths(): Promise<string[]> } })
+    .delivery
+  delivery.changedPaths = async () => {
+    throw new Error('git: object not found')
+  }
+  // the second reader read the head without concerns (eligibleTask), a deep row of the head too
+  deepRow(items, item.id, 'deep-1', 'f'.repeat(40), 'ok')
+  await factory.syncPrs()
+  expect(calls).toEqual([])
+  expect(lastDecision(items, item.id)).toEqual([
+    'merge decision: a human merges, the pull request stays a draft',
+    '- review: whether the change touches a path of review.deep could not be told',
+  ])
 })
 
 it('security.merge: auto: a pull request GitHub could merge at once is marked ready and left to a human, with one comment', async () => {

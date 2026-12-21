@@ -130,6 +130,11 @@ it('each rule failing on its own keeps the pull request for a human and names th
     ['review', { deep: 'error' }, /^the deep reader could not read the change$/],
     ['review', { deep: null }, /^the deep reader has not read the head$/],
     [
+      'review',
+      { deep: 'unknown' },
+      /^whether the change touches a path of review\.deep could not be told$/,
+    ],
+    [
       'diff',
       { changes: [...changes(), { path: 'src/a.ts', base: 'a', head: 'b' }] },
       /src\/a\.ts: a file the alerts do not name/,

@@ -45,6 +45,7 @@ import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
 import {
   combinedVerdict,
   concernsMessage,
+  deepDiffForPrompt,
   deepModel,
   deepPaths,
   deepPathsText,
@@ -53,6 +54,7 @@ import {
   type LockfileWrite,
   lockfileWritten,
   lockfileWrittenText,
+  MAX_DIFF_CHARS,
   parseReview,
   REVIEW_DEFAULTS,
   type Reader,
@@ -603,51 +605,80 @@ export class Delivery {
   > {
     if (!settings.enabled) return undefined
     const { items } = this.deps
+    const both = (
+      second: { text: string; verdict: ReviewVerdict; report: ReviewReport | null },
+      deep: { text: string; verdict: ReviewVerdict; report: ReviewReport | null },
+    ) => ({
+      text: `${second.text}\n\n${deep.text}`,
+      verdict: combinedVerdict(second.verdict, deep.verdict),
+      report: second.report,
+      deep: deep.report,
+    })
+    // A deep reading that cannot be made is said and recorded as a failed one, whatever the
+    // reason: the guarded paths were not read the way the repository asked. Paths that cannot be
+    // listed count as guarded.
+    const guarded = await this.guarded(item, head, settings).catch(
+      (e: Error) => `deep reader failed: the changed paths could not be read: ${e.message}`,
+    )
     if (!this.deps.env) {
       // switched on but not possible here: said on the timeline and, as the reading, on the PR
       const text = 'second reader skipped: this process has no model credentials to run it'
       items.event(item.id, 'factory', 'review', text)
       log(text)
-      return { text, verdict: 'error', report: null }
+      const second = { text, verdict: 'error' as const, report: null }
+      if (typeof guarded === 'string')
+        return both(second, this.deepFailed(item, head, guarded, log))
+      if (!guarded.length) return second
+      const skipped = 'deep reader skipped: this process has no model credentials to run it'
+      return both(second, this.deepFailed(item, head, skipped, log))
     }
     const second = await this.reading(item, head, log, 'second', {
       model: settings.model,
       resolved,
     })
-    const paths = settings.deep?.length
-      ? deepPaths(await this.changedPaths(item.id, item.base_commit, head), settings)
-      : []
-    if (!paths.length) return second
-    // a deep reading that cannot run is said and counts as a failed one: the guarded paths were
-    // not read the way the repository asked
+    if (typeof guarded === 'string') return both(second, this.deepFailed(item, head, guarded, log))
+    if (!guarded.length) return second
     const deep = await this.reading(item, head, log, 'deep', {
       model: deepModel(settings),
       resolved,
-      paths,
-    }).catch((e: Error) => {
-      const text = `deep reader failed: ${e.message.slice(0, 300)}`
-      const run_id = runIdFor(`${item.id}-deep-review`)
-      items.pulls.addReview({
-        item_id: item.id,
-        head,
-        reader: 'deep',
-        run_id,
-        verdict: 'error',
-        report: null,
-        cost_usd: null,
-        turns: null,
-        duration_s: null,
-      })
-      items.event(item.id, 'factory', 'review', text, run_id)
-      log(text)
-      return { text, verdict: 'error' as const, report: null }
+      paths: guarded,
+    }).catch((e: Error) => this.deepFailed(item, head, `deep reader failed: ${e.message}`, log))
+    return both(second, deep)
+  }
+
+  /** The changed paths of the task's change up to `head` that `review.deep` lists. */
+  private async guarded(item: WorkItem, head: string, settings: ReviewSettings) {
+    if (!settings.deep?.length) return []
+    return deepPaths(await this.changedPaths(item.id, item.base_commit, head), settings)
+  }
+
+  /**
+   * Whether the merge decision needs a deep reading of `head`: the paths of `review.deep` (the
+   * repository's `.factory/factory.yaml` at the task's base over tiller.yaml) the change touches,
+   * whether or not the reader is switched on. Throws when it cannot tell.
+   */
+  async deepNeeded(item: WorkItem, head: string): Promise<string[]> {
+    return this.guarded(item, head, await this.reviewFor(item))
+  }
+
+  /** a deep reading that could not be made, recorded as a failed reading of `head` */
+  private deepFailed(item: WorkItem, head: string, why: string, log: (m: string) => void) {
+    const text = why.replace(/\s+/g, ' ').slice(0, 400)
+    const run_id = runIdFor(`${item.id}-deep-review`)
+    this.items.pulls.addReview({
+      item_id: item.id,
+      head,
+      reader: 'deep',
+      run_id,
+      verdict: 'error',
+      report: null,
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
     })
-    return {
-      text: `${second.text}\n\n${deep.text}`,
-      verdict: combinedVerdict(second.verdict, deep.verdict),
-      report: second.report,
-      deep: deep.report,
-    }
+    this.items.event(item.id, 'factory', 'review', text, run_id)
+    log(text)
+    return { text, verdict: 'error' as const, report: null }
   }
 
   /** One reader's reading of `base..head`, recorded on the task; a head already read is reused. */
@@ -820,6 +851,27 @@ export class Delivery {
             .map((e) => e.text ?? '')
     const issue = issueText(item, said)
     const diff = await repo.diff(base, head)
+    // the deep reader reads the guarded paths' diff first and whole: the rest of the change (a
+    // large lockfile) must not push it past the cut. One too large to read whole is not read.
+    const guardedDiff =
+      deep && opts.paths?.length
+        ? deepDiffForPrompt(
+            await repo.diffOf(base, head, opts.paths),
+            await repo.diffOf(base, head, opts.paths, 'exclude'),
+          )
+        : undefined
+    if (guardedDiff && 'tooLarge' in guardedDiff)
+      return {
+        text: `${who} failed: the diff of the guarded paths is ${guardedDiff.tooLarge} characters, more than the ${MAX_DIFF_CHARS} a reading takes whole; a human reads it`,
+        report: null,
+        retried: null,
+        stored: {
+          run_id: runIdFor(`${item.id}-deep-review`),
+          verdict: 'error' as ReviewVerdict,
+          report: null,
+          ...spentOver([]),
+        },
+      }
     const factory = factorySection({
       written: await this.lockfilesWritten(item.id, repo, base, head),
       resolved: opts.resolved,
@@ -830,7 +882,7 @@ export class Delivery {
       .replace('{{paths}}', () => guarded || '- (none named: every path of the change)')
       .replace('{{issue}}', () => issue)
       .replace('{{factory}}', () => factory)
-      .replace('{{diff}}', () => diffForPrompt(diff))
+      .replace('{{diff}}', () => guardedDiff?.text ?? diffForPrompt(diff))
     const readOnce = async () => {
       const runId = runIdFor(`${item.id}-${deep ? 'deep-' : ''}review`)
       const dir = await items.store.runDir(runId)

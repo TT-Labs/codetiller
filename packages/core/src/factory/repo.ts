@@ -230,6 +230,18 @@ export class TaskRepo {
   }
 
   /**
+   * The diff of `from..to` limited to `paths` (each taken literally, no pathspec magic of its
+   * own), or with `exclude` of everything but them.
+   */
+  diffOf(from: string, to: string, paths: string[], mode: 'only' | 'exclude' = 'only') {
+    const magic = mode === 'exclude' ? ':(exclude,literal)' : ':(literal)'
+    // the magic must apply whatever the environment says about pathspecs
+    return this.git(['diff', '--binary', from, to, '--', ...paths.map((p) => `${magic}${p}`)], {
+      GIT_LITERAL_PATHSPECS: '0',
+    })
+  }
+
+  /**
    * Regular files directly under `dir` at `commit`, read from the git dir: what the repository
    * said there, whatever the agent has since written into the workspace. Symlinks are skipped.
    */

@@ -222,7 +222,10 @@ it('review.deep and review.deep_model: set in tiller.yaml or by the repository, 
     deep_model: 'claude-opus-5-5',
   })
   expect(() => reviewSettings({ deep: 'src/**' })).toThrow()
-  expect(() => reviewSettings({ deep: [''] })).toThrow()
+  expect(() => reviewSettings({ deep: [''] })).toThrow(/deep entry .* is empty/)
+  expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { deep: [src/../auth] }\n')).toThrow(
+    /^\.factory\/factory\.yaml review: .*deep entry 'src\/\.\.\/auth' has a \. or \.\. segment/,
+  )
   const factory = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a/**'] }
   expect(resolveReview(factory, 'review: { deep: [b/**, c.ts] }\n')).toEqual({
     ...factory,
