@@ -456,10 +456,12 @@ Usage: tiller task enqueue [options] <id> [message...]
 queue a run; the message (answer / feedback) goes to the agent
 
 Options:
-  --no-preflight  start the first run without the read-only assessment
-  --model <id>    run on this model from now on (\`default\` = back to the default)
-  --out-of-order  a part of a split: start without waiting for the part before it
-  -h, --help      display help for command
+  --no-preflight            start the first run without the read-only assessment
+  --model <id>              run on this model from now on (\`default\` = back to the default)
+  --out-of-order            a part of a split: start without waiting for the part before it
+  --as-one                  preflight found it too large: run it as one task, without the split
+  --accept-recommendations  answer each of the preflight's questions with the option it recommends
+  -h, --help                display help for command
 
 $ tiller task experiment --help
 Usage: tiller task experiment [options] <ids...>

@@ -64,9 +64,11 @@ function waitingFor(data: TaskDetail): string {
     case 'WAITING_FOR_HUMAN':
       if (runs.length === 0 && preflight)
         return preflight.verdict === 'too_large'
-          ? 'Stopped before the first run: the preflight estimates it is too large for one run. Split it, run it anyway, or cancel.'
+          ? 'Stopped before the first run: the preflight estimates it is too large for one run. Split it, run it as one task, or cancel.'
           : preflight.verdict === 'unclear'
-            ? 'Stopped before the first run: the preflight has questions. Answer them to start.'
+            ? data.preflightRecommends
+              ? 'Stopped before the first run: the preflight has questions, each with a recommendation. Accept the recommendations or answer them to start.'
+              : 'Stopped before the first run: the preflight has questions. Answer them to start.'
             : 'Stopped before the first run: the preflight failed. Run without it, or cancel.'
       return 'The agent asked a question and waits for your answer.'
     case 'PR_OPEN':

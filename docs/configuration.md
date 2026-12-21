@@ -23,7 +23,7 @@ factory:
   max_concurrent: 2
 
   # read-only assessment before a task's first run
-  preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2 }
+  preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
 
   # task size and run limits per model, for the model a run actually runs on. Default: none.
   model_limits:
@@ -83,7 +83,7 @@ How many tasks the factory runs at once, a positive integer. Default `2`. Each r
 
 ### factory.preflight
 
-The limits of the [preflight](tasks.md#preflight). `tolerance` is the share of a limit an estimate may exceed and still pass: with `0.2`, a limit of 10 files tolerates 12. A repository can override the limits in its own `.factory/factory.yaml`, which wins over everything here. A model's entry in [`factory.model_limits`](#factorymodel_limits) wins over these too.
+The limits of the [preflight](tasks.md#preflight). `tolerance` is the share of a limit an estimate may exceed and still pass: with `0.2`, a limit of 10 files tolerates 12. `accept_recommendations` (default `false`) answers the preflight's questions with their recommendations instead of stopping the task, when every question carries one. A task over the size limits stops anyway. See [Answering with the recommendations by setting](tasks.md#answering-with-the-recommendations-by-setting). A repository can override the limits in its own `.factory/factory.yaml`, which wins over everything here. A model's entry in [`factory.model_limits`](#factorymodel_limits) wins over these too.
 
 ### factory.model_limits
 

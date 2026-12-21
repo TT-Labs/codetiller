@@ -16,8 +16,9 @@ Report these facts:
 - `risks`: architectural impact a reviewer must know about (data migration, breaking API change,
   security-sensitive code). Empty if none.
 - `questions`: only questions where a wrong guess would waste the implementation, each with the
-  options you see. Empty if the task is clear enough to implement; do not ask about details a
-  competent engineer decides alone.
+  options you see and, when you favour one, `Recommended: <option>` at the end of the same string.
+  Empty if the task is clear enough to implement; do not ask about details a competent engineer
+  decides alone.
 - `subtasks`: only if the task needs more than {{max_files}} files or more than {{max_concepts}}
   concepts: a decomposition into parts that each stay under those limits, in the order they should
   be done, each mergeable on its own and leaving the product working. Give each a `title` and a

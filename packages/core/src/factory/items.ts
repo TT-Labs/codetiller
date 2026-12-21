@@ -37,6 +37,8 @@ const LimitsSchema = PreflightLimitsSchema.extend({
       max_files: SourceSchema,
       max_concepts: SourceSchema,
       tolerance: SourceSchema,
+      // records from before the setting have none
+      accept_recommendations: SourceSchema.optional(),
     })
     .optional(),
 })

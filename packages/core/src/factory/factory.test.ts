@@ -47,7 +47,11 @@ import { attemptNote, issueRef } from './messages.js'
 import { parseSignal, type WorkItem } from './model.js'
 import type { ModelsByHarness } from './models.js'
 import { onboardingOk } from './onboard.js'
-import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
+import {
+  ACCEPTED_RECOMMENDATIONS,
+  type PreflightLimits,
+  PreflightLimitsSchema,
+} from './preflight.js'
 import { RateLimits } from './rate-limit.js'
 import type { RegistryFacts } from './registry-facts.js'
 import { TaskRepo } from './repo.js'
@@ -1509,6 +1513,89 @@ it('preflight stops an unclear task with its questions; no split to offer', asyn
       item.id,
     ),
   ).toBe(false)
+})
+
+it('accept_recommendations answers recommended questions and goes on; size still stops', async () => {
+  const recommended = {
+    summary: 'Sort the list.',
+    files: ['a.ts'],
+    concepts: ['sorting'],
+    questions: ['By date or title? Recommended: by date'],
+  }
+  const on = await preflightFactory(answerWith(recommended), { accept_recommendations: true })
+  on.items.transition(on.item.id, ['IMPORTED'], 'QUEUED')
+  // the gate opens; the write run that follows cannot start in this fixture (no lockfile)
+  await on.factory.execute(on.item.id).catch(() => {})
+  expect(on.items.preflight(on.item.id)?.verdict).toBe('answered')
+  const said = on.items.events(on.item.id).find((e) => e.kind === 'preflight')
+  expect(said?.text).toMatch(/^Preflight passed: questions answered with their recommendations/)
+  expect(said?.text).toContain('(accept_recommendations, factory.preflight). The run starts.')
+  // the write run is told which answers were taken
+  expect(on.items.pendingMessages(on.item.id)).toEqual([ACCEPTED_RECOMMENDATIONS])
+  expect(on.items.get(on.item.id)?.state).not.toBe('WAITING_FOR_HUMAN')
+
+  // over the size limits it stops, whatever the setting
+  const big = await preflightFactory(
+    answerWith({ ...BIG, questions: ['Accounts first? Recommended: yes'] }),
+    { accept_recommendations: true },
+  )
+  big.items.transition(big.item.id, ['IMPORTED'], 'QUEUED')
+  await big.factory.execute(big.item.id)
+  expect(big.items.get(big.item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(big.items.preflight(big.item.id)?.verdict).toBe('too_large')
+  expect(big.items.pendingMessages(big.item.id)).toEqual([])
+
+  // a question without a recommendation is still the human's
+  const open = await preflightFactory(
+    answerWith({ ...recommended, questions: [...recommended.questions, 'Stable sort?'] }),
+    { accept_recommendations: true },
+  )
+  open.items.transition(open.item.id, ['IMPORTED'], 'QUEUED')
+  await open.factory.execute(open.item.id)
+  expect(open.items.preflight(open.item.id)?.verdict).toBe('unclear')
+})
+
+it('at the gate a human runs a too-large task as one, or accepts the recommendations', async () => {
+  const big = await preflightFactory(
+    answerWith({ ...BIG, questions: ['Accounts first? Recommended: yes'] }),
+  )
+  const { items, factory, item } = big
+  // not at the gate yet
+  await expect(factory.enqueue(item.id, undefined, { asOne: true })).rejects.toThrow(
+    /not stopped by its preflight/,
+  )
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  expect(items.preflight(item.id)?.verdict).toBe('too_large')
+  const queued = await factory.enqueue(item.id, 'mind the migration', {
+    asOne: true,
+    acceptRecommendations: true,
+    person: 'jan',
+  })
+  expect(queued.state).toBe('QUEUED')
+  const events = items.events(item.id).slice(-4)
+  expect(events.map((e) => [e.actor, e.kind, e.text, e.person])).toEqual([
+    ['human', 'preflight', 'run as one task: the proposed split is not taken', 'jan'],
+    ['human', 'message', ACCEPTED_RECOMMENDATIONS, 'jan'],
+    ['human', 'message', 'mind the migration', 'jan'],
+    ['human', 'enqueued', null, 'jan'],
+  ])
+  expect(items.pendingMessages(item.id)).toEqual([ACCEPTED_RECOMMENDATIONS, 'mind the migration'])
+
+  // unclear: no split to decline; questions without a recommendation take typed answers
+  const unclear = await preflightFactory(
+    answerWith({ summary: 's', files: ['a.ts'], concepts: ['x'], questions: ['A or B?'] }),
+  )
+  unclear.items.transition(unclear.item.id, ['IMPORTED'], 'QUEUED')
+  await unclear.factory.execute(unclear.item.id)
+  await expect(
+    unclear.factory.enqueue(unclear.item.id, undefined, { asOne: true }),
+  ).rejects.toThrow(/did not find the task too large/)
+  await expect(
+    unclear.factory.enqueue(unclear.item.id, undefined, { acceptRecommendations: true }),
+  ).rejects.toThrow(/answer them instead/)
+  // a refused answer changed nothing
+  expect(unclear.items.get(unclear.item.id)?.state).toBe('WAITING_FOR_HUMAN')
 })
 
 it('a human can queue without the assessment; a disabled preflight never runs', async () => {

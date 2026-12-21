@@ -39,6 +39,7 @@ import {
 import type { RunLimitSources } from './model-limits.js'
 import { commitMessage } from './naming.js'
 import {
+  ACCEPTED_RECOMMENDATIONS,
   gate,
   type PreflightLimits,
   parsePreflight,
@@ -513,8 +514,11 @@ export class Runs {
     // every attempt counts: the stored run is the one whose report decided
     items.setPreflight(item.id, { verdict, report, limits, run_id: runId, ...spentOver(agents) })
     items.event(item.id, 'factory', 'preflight', text, runId)
+    // the repository's setting answered the questions: the write run hears it as a message
+    if (verdict === 'answered')
+      items.event(item.id, 'factory', 'message', ACCEPTED_RECOMMENDATIONS, runId)
     this.base.log(`${item.id}: preflight ${verdict}`)
-    return verdict === 'pass'
+    return verdict === 'pass' || verdict === 'answered'
   }
 
   /**

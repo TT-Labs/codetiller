@@ -78,10 +78,13 @@ it('reads the preflight records of older builds: the bare report, and no report 
   expect(old).toMatchObject({ max_files: 10, source: 'project' })
   expect(old?.model).toBeUndefined()
   expect(old?.from).toBeUndefined()
+  // records from before the setting: recommendations were never accepted
+  expect(old?.accept_recommendations).toBe(false)
   // and what this build writes reads back whole
   const now = {
     ...limits,
     max_files: 20,
+    accept_recommendations: true,
     source: 'model' as const,
     model: 'claude-opus-5-5',
     from: {
@@ -89,6 +92,7 @@ it('reads the preflight records of older builds: the bare report, and no report 
       max_files: 'model' as const,
       max_concepts: 'default' as const,
       tolerance: 'default' as const,
+      accept_recommendations: 'project' as const,
     },
   }
   items.setPreflight(id, {

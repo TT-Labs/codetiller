@@ -15,6 +15,7 @@ import { CANCELLABLE, CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
 import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { exists } from './paths.js'
+import { ACCEPTED_RECOMMENDATIONS, recommendsAll } from './preflight.js'
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
 import { Sync } from './sync.js'
@@ -256,17 +257,23 @@ export class Factory {
     /**
      * `model`: run on this model from now on (null = back to the default); omitted = no change.
      * `outOfOrder`: a part of a split starts without waiting for the part before it.
+     * `asOne`: at the preflight's gate, run a task it found too large as one task, not split.
+     * `acceptRecommendations`: at the preflight's gate, answer each of its questions with the
+     * option the question recommends.
      */
     opts: {
       skipPreflight?: boolean
       model?: string | null
       outOfOrder?: boolean
+      asOne?: boolean
+      acceptRecommendations?: boolean
       person?: string
     } = {},
   ) {
     const { person } = opts
     const item = this.base.mustGet(id)
     if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
+    this.checkGateAnswer(id, opts)
     if (opts.model !== undefined)
       this.base.models.set(item, opts.model, await this.base.harnessOf(item), person)
     if (opts.outOfOrder && this.waitsFor(id)) {
@@ -281,6 +288,17 @@ export class Factory {
         person,
       )
     }
+    if (opts.asOne)
+      this.items.event(
+        id,
+        'human',
+        'preflight',
+        'run as one task: the proposed split is not taken',
+        undefined,
+        person,
+      )
+    if (opts.acceptRecommendations)
+      this.items.event(id, 'human', 'message', ACCEPTED_RECOMMENDATIONS, undefined, person)
     const text = message?.trim()
     if (text) this.items.event(id, 'human', 'message', text, undefined, person)
     if (!this.items.transition(id, QUEUEABLE, 'QUEUED')) throw new UserError('task changed, retry')
@@ -306,6 +324,29 @@ export class Factory {
     )
     this.kick()
     return this.base.mustGet(id)
+  }
+
+  /**
+   * The answers to the preflight's gate make sense only at that gate: before any run, stopped by
+   * a preflight that found the task too large (`asOne`) or asked questions that each carry a
+   * recommendation (`acceptRecommendations`).
+   */
+  private checkGateAnswer(id: string, opts: { asOne?: boolean; acceptRecommendations?: boolean }) {
+    if (!opts.asOne && !opts.acceptRecommendations) return
+    const p = this.items.preflight(id)
+    const gated =
+      this.base.mustGet(id).state === 'WAITING_FOR_HUMAN' &&
+      this.items.runs(id).length === 0 &&
+      (p?.verdict === 'too_large' || p?.verdict === 'unclear')
+    if (!gated) throw new UserError('the task is not stopped by its preflight')
+    if (opts.asOne && p?.verdict !== 'too_large')
+      throw new UserError('the preflight did not find the task too large')
+    if (opts.acceptRecommendations && !recommendsAll(p?.report?.questions ?? []))
+      throw new UserError(
+        p?.report?.questions.length
+          ? 'not every question of the preflight carries a recommendation: answer them instead'
+          : 'the preflight asked no questions',
+      )
   }
 
   /**

@@ -17,6 +17,11 @@ export const PreflightLimitsSchema = z.object({
    * splitting: the split costs more than the overrun.
    */
   tolerance: z.number().min(0).max(1).default(0.2),
+  /**
+   * Questions that each carry a recommendation are answered with it and the task goes on, instead
+   * of stopping at the human gate. A task over the size limits stops whatever this says.
+   */
+  accept_recommendations: z.boolean().default(false),
 })
 
 export type PreflightLimits = z.infer<typeof PreflightLimitsSchema>
@@ -28,6 +33,7 @@ export const PreflightOverrideSchema = z
     max_files: z.number().int().positive().optional(),
     max_concepts: z.number().int().positive().optional(),
     tolerance: z.number().min(0).max(1).optional(),
+    accept_recommendations: z.boolean().optional(),
   })
   .strict()
 
@@ -50,8 +56,8 @@ export interface ResolvedLimits extends PreflightLimits {
   source: LimitsSource
   /** the model of the run the size was judged for; absent on older records */
   model?: string | null
-  /** where each limit came from; absent on older records */
-  from?: Record<SizeKey, LimitsSource>
+  /** where each limit came from; absent on older records (and `accept_recommendations` on some) */
+  from?: Partial<Record<SizeKey, LimitsSource>>
 }
 
 /**
@@ -104,6 +110,7 @@ export function resolveLimits(
     max_files: pick('max_files'),
     max_concepts: pick('max_concepts'),
     tolerance: pick('tolerance'),
+    accept_recommendations: pick('accept_recommendations'),
   }
   const set = (o?: PreflightOverride) =>
     o !== undefined && Object.values(o).some((v) => v !== undefined)
@@ -123,12 +130,43 @@ const text = (v: unknown): string =>
           ? ''
           : String(v)
 
+/** an entry of the questions list: a `recommendation` key of a structured one keeps its label */
+const question = (v: unknown): string =>
+  v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.entries(v)
+        .map(([k, x]) => (RECOMMENDS.test(k) && text(x) ? `Recommended: ${text(x)}` : text(x)))
+        .filter(Boolean)
+        .join(' — ')
+    : text(v)
+
 // agents structure list entries on their own (`{question, options}`, `{path, reason}`): a shape
 // slip in one entry must not cost the whole assessment
-const texts = z
-  .array(z.unknown())
-  .default([])
-  .transform((xs) => xs.map(text).filter(Boolean))
+const listOf = (f: (v: unknown) => string) =>
+  z
+    .array(z.unknown())
+    .default([])
+    .transform((xs) => xs.map(f).filter(Boolean))
+const texts = listOf(text)
+
+const RECOMMENDS = /recommend/i
+
+/**
+ * A question carries a recommendation when its text names one (`Recommended: …`, as
+ * prompts/factory/preflight.md asks for, or "I recommend …").
+ */
+export const hasRecommendation = (q: string) => RECOMMENDS.test(q)
+
+/** Every question of the report carries a recommendation, and there is at least one. */
+export const recommendsAll = (questions: string[]) =>
+  questions.length > 0 && questions.every(hasRecommendation)
+
+/**
+ * The message a run gets when the questions are answered with their recommendations, by a human
+ * (Accept recommendations) or by the repository's `accept_recommendations`. The questions
+ * themselves are in the task text the run gets (`issueText`).
+ */
+export const ACCEPTED_RECOMMENDATIONS =
+  'Each question raised before the run is answered with the option it recommends: implement that.'
 
 /** What the read-only agent reports (prompts/factory/preflight.md); estimates, never a verdict. */
 export const PreflightReportSchema = z.object({
@@ -137,19 +175,27 @@ export const PreflightReportSchema = z.object({
   concepts: texts,
   dependencies: texts,
   risks: texts,
-  questions: texts,
+  questions: listOf(question),
   subtasks: z.array(z.object({ title: z.string().min(1), body: z.string() })).default([]),
 })
 
 export type PreflightReport = z.infer<typeof PreflightReportSchema>
 
 /**
- * `pass` lets the write run start. `too_large`, `unclear` and `error` (the assessment itself
- * failed: a gate that cannot answer stays closed) stop at the human gate; enqueueing again runs
- * the task anyway. `skipped` = the human queued it without the assessment. `cancelled` = the task
+ * `pass` lets the write run start, and so does `answered`: the questions were answered with their
+ * recommendations, as the repository's `accept_recommendations` says. `too_large`, `unclear` and
+ * `error` (the assessment itself failed: a gate that cannot answer stays closed) stop at the human
+ * gate; enqueueing again runs the task anyway. `skipped` = the human queued it without the assessment. `cancelled` = the task
  * was cancelled while it ran: its answer is not read, what it spent is kept.
  */
-export type PreflightVerdict = 'pass' | 'too_large' | 'unclear' | 'error' | 'skipped' | 'cancelled'
+export type PreflightVerdict =
+  | 'pass'
+  | 'answered'
+  | 'too_large'
+  | 'unclear'
+  | 'error'
+  | 'skipped'
+  | 'cancelled'
 
 const FENCE = /```json\s*\n([\s\S]*?)```/g
 
@@ -165,11 +211,15 @@ export function parsePreflight(finalText: string | undefined): PreflightReport {
  * The factory decides from the estimates, so the threshold can later be calibrated
  * against real outcomes. Size wins over questions: a decomposition changes what there is to ask.
  */
-export function gate(r: PreflightReport, l: PreflightLimits): 'pass' | 'too_large' | 'unclear' {
+export function gate(r: PreflightReport, l: PreflightLimits): GateVerdict {
   const most = tolerated(l)
+  // over the size limits nothing goes on by itself, whatever the questions recommend
   if (r.files.length > most.files || r.concepts.length > most.concepts) return 'too_large'
-  return r.questions.length > 0 ? 'unclear' : 'pass'
+  if (r.questions.length === 0) return 'pass'
+  return l.accept_recommendations && recommendsAll(r.questions) ? 'answered' : 'unclear'
 }
+
+export type GateVerdict = 'pass' | 'answered' | 'too_large' | 'unclear'
 
 /** The largest estimates that still pass: each limit plus its tolerance, rounded down. */
 export function tolerated(l: Pick<PreflightLimits, 'max_files' | 'max_concepts' | 'tolerance'>) {
@@ -177,8 +227,9 @@ export function tolerated(l: Pick<PreflightLimits, 'max_files' | 'max_concepts' 
   return { files: up(l.max_files), concepts: up(l.max_concepts) }
 }
 
-const HEAD: Record<'pass' | 'too_large' | 'unclear', string> = {
+const HEAD: Record<GateVerdict, string> = {
   pass: 'Preflight passed',
+  answered: 'Preflight passed: questions answered with their recommendations',
   too_large: 'Preflight: too large for one run',
   unclear: 'Preflight: needs answers first',
 }
@@ -196,7 +247,7 @@ const listed = (files: string[]) =>
 /** Timeline text: the verdict with its numbers, then what the human needs to decide. */
 export function renderPreflight(
   r: PreflightReport,
-  verdict: 'pass' | 'too_large' | 'unclear',
+  verdict: GateVerdict,
   l: PreflightLimits & Partial<Pick<ResolvedLimits, 'source' | 'model' | 'from'>>,
 ): string {
   const from =
@@ -225,12 +276,31 @@ export function renderPreflight(
   if (verdict === 'too_large')
     parts.push(
       r.subtasks.length
-        ? 'Next: split into these tasks, enqueue again to run it as one anyway, or cancel.'
-        : 'Next: enqueue again to run it as one anyway, or cancel.',
+        ? 'Next: split into these tasks, run it as one task anyway, or cancel.'
+        : 'Next: run it as one task anyway, or cancel.',
     )
-  if (verdict === 'unclear') parts.push('Next: enqueue with your answers, or cancel.')
+  if (verdict === 'unclear')
+    parts.push(
+      recommendsAll(r.questions)
+        ? 'Next: accept the recommendations, enqueue with your answers, or cancel.'
+        : 'Next: enqueue with your answers, or cancel.',
+    )
+  if (verdict === 'answered')
+    parts.push(
+      `Each question is answered with its recommendation (accept_recommendations${l.from?.accept_recommendations ? `, ${settingAt(l.from.accept_recommendations)}` : ''}). The run starts.`,
+    )
   return parts.filter(Boolean).join('\n\n')
 }
+
+/** where a setting of the gate was read from, in words */
+const settingAt = (s: LimitsSource) =>
+  s === 'repository'
+    ? REPO_FACTORY_FILE
+    : s === 'project'
+      ? 'the project in tiller.yaml'
+      : s === 'default'
+        ? 'factory.preflight'
+        : `factory.model_limits`
 
 /**
  * One line for `tiller task show`: the size limits a task was judged by, each with where it came
@@ -244,7 +314,11 @@ export function describeSizeLimits(l: ResolvedLimits): string {
   }
   if (!l.enabled) return `off${at('enabled')}`
   const judged = l.model ? ` · judged for ${l.model}` : ''
-  return `${l.max_files} files${at('max_files')} · ${l.max_concepts} concepts${at('max_concepts')} · tolerance ${l.tolerance}${at('tolerance')}${judged}`
+  // said only when on: older records have no such key
+  const accepts = l.accept_recommendations
+    ? ` · accepts recommendations${at('accept_recommendations')}`
+    : ''
+  return `${l.max_files} files${at('max_files')} · ${l.max_concepts} concepts${at('max_concepts')} · tolerance ${l.tolerance}${at('tolerance')}${accepts}${judged}`
 }
 
 /**

@@ -17,7 +17,9 @@ factory:
   # tolerance: share of a limit an estimate may exceed and still pass (0.2: 10 files tolerate 12).
   # Per repository: `preflight:` in a project entry below, or `.factory/factory.yaml` in the repo
   # itself (`preflight: { max_files: 20 }`), which wins.
-  preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2 }
+  # accept_recommendations: questions that each carry a recommendation are answered with it and
+  # the task goes on; a task over the size limits stops whatever it says
+  preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
   # limits per model, for whichever model a run actually runs on (the task's own choice, the
   # default, or its config's). Task size (max_files, max_concepts) goes between the project entry
   # and `preflight` above: repository > project > model > preflight. Run limits (max_turns,

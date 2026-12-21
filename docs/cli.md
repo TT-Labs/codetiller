@@ -111,6 +111,8 @@ Options of `tiller task enqueue`:
 | `--no-preflight` | Start the first run without the read-only assessment. |
 | `--model <id>` | Run on this model from now on. `default`: back to the default. |
 | `--out-of-order` | A part of a split: start without waiting for the part before it. |
+| `--as-one` | The [preflight](tasks.md#preflight) found the task too large: run it as one task, without the proposed split. The timeline records it. |
+| `--accept-recommendations` | Answer each of the preflight's questions with the option it recommends. Refused when a question carries no recommendation. A message goes along with it. |
 
 ### Look
 
