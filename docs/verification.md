@@ -277,7 +277,7 @@ With `fix: auto`, the factory runs the review rounds a person would otherwise ru
    - it counted before and is still open, for example a proven finding whose test still fails, which a round reading does not prove again.
 
    Under `classify: scenario` a note with a failing case is a concern already, so at `level: notes` with `counts: evidence` a note goes back only when proven. Style, naming and ideas start no round: they go to the pull request's section. With `counts: all`, every finding `level` sends counts, as before the loop. The findings are numbered in the message, the second reader's first, then the deep reader's.
-3. **The agent fixes or refuses each one.** The message asks the agent to fix a finding that is right with a test that fails without the fix, and to say so in its summary, one line per finding: `Fixed finding <n>: <test path>`. Where a finding is wrong, or asks for what the task does not, it leaves the code and writes `Refuse finding <n>: <reason>`. A refusal is not overruled: that finding is never sent again, and it goes to the person with the agent's reason. A finding of a later reading is the same finding when it has the same reader, file and title (ignoring case and spacing) and its line is the nearest within 10 lines of the stored one; each stored finding is matched once per reading. So two concerns of the same title in one file, at lines 3 and 9, are two findings: a refusal of one says nothing of the other. A later finding of a refused one's title further away, or in another file, is a new finding and counts on its own. For a proven finding, `Refuse test <path>: <reason>` refuses it as well (see [A proven finding in the round](#a-proven-finding-in-the-round)).
+3. **The agent fixes or refuses each one.** The message asks the agent to fix a finding that is right with a test that fails without the fix, and to say so in its summary, one line per finding: `Fixed finding <n>: <test path>`. Where a finding is wrong, or asks for what the task does not, it leaves the code and writes `Refuse finding <n>: <reason>`. A refusal is not overruled: that finding is never sent again, and it goes to the person with the agent's reason. The number the agent answers by is the finding's place in that round's message; the factory keeps which finding each number is, and from there follows the finding by its id (see [How a finding is followed across readings](#how-a-finding-is-followed-across-readings)). So two concerns of the same title in one file, at lines 3 and 9, are two findings: a refusal of one says nothing of the other. A later finding of a refused one's title further away, or in another file, is a new finding and counts on its own. For a proven finding, `Refuse test <path>: <reason>` refuses it as well (see [A proven finding in the round](#a-proven-finding-in-the-round)).
 4. **The answer is verified, then read again.** A round whose verification fails ends the loop. Its findings stay open, and the task goes to the person as after any failed verification (`REVIEW`). A passing answer is read as a [round reading](#reading-only-the-rounds-change): the round's change against the findings it was sent to answer. The deep reader reads the whole change again.
 
 What became of each sent finding is decided by data, not by the agent's word alone:
@@ -313,6 +313,21 @@ The rounds are counted and numbered by their rows in `work_review_rounds`, and e
 > `fix: auto` sends text an agent wrote back to an agent. The reader is read-only and the fixing agent runs in its sandbox as always; the human still reviews the pull request. Each round costs a reading (only the round's change, for the second reader) and a run. A wrong finding the agent obeys can make the code worse: that is why only findings with a failing case or a proof count, why each fix comes with a test, and why the agent may refuse. Two readers on the same model with the same brief are not two checks: give the deep reader another model where you have one.
 
 To see what the loop would have raised on tasks of the past, before you turn it on, read their recorded readings again with today's settings (`tiller task review --reread`). Compare the findings the readers raise by themselves with those a person sent after a reading, and their cost. Once it runs, `tiller analyze` shows the human messages after the loop stopped per task: the findings a person still adds at the final review. See [Recommended for the review loop](configuration.md#factoryreview).
+
+#### How a finding is followed across readings
+
+Every finding of a recorded reading has an id on its task, given when the reading is recorded:
+
+- A finding a [round reading](#reading-only-the-rounds-change) carries over from the reading before it, open or resolved, keeps the id it had.
+- Any other finding is the finding of an earlier reading of the same task when it has the same reader, file and title (ignoring case and spacing) and its line is the nearest within 10 lines of that finding's line where it was last seen. It takes that finding's id. Each id goes to one finding of a reading at most, and the findings a round reading resolved count as findings of that reading: a new finding the round brings never takes the id of one it resolved, however close its line.
+- A finding that matches none gets a new id.
+
+Everything that refers to a finding uses the id, never its place in a report: the proof of a finding and the results of its test on later heads, the findings sent from a reading (by a round or [by hand](#send-findings-by-hand)), and the review loop's record of each finding. A round reading lists its open findings concerns first, and what the round brought after them, so a finding's place there is not its place in the reading before. A proof made at one head therefore stays with its finding in every later reading that has the finding: the task page and `tiller task review --findings` show it under the finding, with the head it was made at (see [Proving a finding with a test](#proving-a-finding-with-a-test)), and where [`prove_after_fix`](#a-proven-finding-in-the-round) carries it past its reading, its test runs again for that finding and holds the merge for it.
+
+The numbers stay where people and agents use them: the numbered list of `tiller task review --findings`, the numbers a person sends (`--send 1,3`), and the numbers in a round's message that the agent answers by. Each is turned into the finding's id when it is used. Nothing here is configurable.
+
+> [!NOTE]
+> On the upgrade to schema version 14, the migration gives ids to the findings of every recorded reading, oldest first, by the rule above. A proof, a result of a test on a later head, a list of findings sent, and a row of the review loop that named a finding by its place now name it by the id of the finding at that place. A place that names no finding (a report that cannot be read) gets an id of its own.
 
 #### A proven finding in the round
 
@@ -470,27 +485,27 @@ deep reader: 2 concerns, 1 note, 1 of 3 proven by a test
 - [note, claimed] `src/guard.ts:41` a case in words: …
 ```
 
-The task page shows the same per finding, under **Second reader** and **Deep reader**, for the latest reading of each. When the reading proved (it has a stored proof), every finding gets a badge, **proven** or **claimed**, with:
+The task page shows the same per finding, under **Second reader** and **Deep reader**, for the latest reading of each. A finding's proofs are those of any reading of the task that has the same finding (by [its id](#how-a-finding-is-followed-across-readings)), not only of the reading shown: a round reading that carries a finding the reading before it proved shows that proof. A finding proved by more than one reading shows each proof, the newest first. When any finding of the reading has a proof, every finding gets a badge, **proven** or **claimed**, with:
 
 - the test's path and name (a finding without a test says `no test: a claim in words`);
-- **On the branch:** what the test did on the head the reader read (`failed`, `passed`, `errored outside the test`, `no report`, `not run`), the reason a claimed finding is not proven, and what was seen;
+- **On the branch at `<commit>`:** the head of the reading that made the proof, what the test did there (`failed`, `passed`, `errored outside the test`, `no report`, `not run`), the reason a claimed finding is not proven, and what was seen;
 - **After the fix:** what the test did when it last ran again after a fix round, and on which commit, or `not run yet`;
 - the agent's refusal of the test, if it refused it.
 
-A proven finding that is open at the branch's head, counted as the [merge decision](configuration.md#merge-decision) counts it (see [A proven finding in the round](#a-proven-finding-in-the-round)), is marked **still open**. One whose test passed there is marked **fixed**. A task with no branch yet is judged at the head the reader read, where every proven finding is open. A reading without any stored proof (proving off, a round reading) shows its findings without badges. `tiller task review T-1 --findings` prints the same under each finding, for the second reader's reading and the deep reader's:
+A proven finding that is open at the branch's head, counted as the [merge decision](configuration.md#merge-decision) counts it (see [A proven finding in the round](#a-proven-finding-in-the-round)), is marked **still open**. One whose test passed there is marked **fixed**. A task with no branch yet is judged at the head the reader read, where every proven finding is open. A reading none of whose findings has a stored proof (proving off, or nothing proved) shows its findings without badges. `tiller task review T-1 --findings` prints the same under each finding, for the second reader's reading and the deep reader's:
 
 ```text
 1. [quality] `src/guard.ts` symlinked parent accepted
    proven, still open: test `src/guard.proof.test.ts` › `guard > through`
-   on the branch: failed: AssertionError: accepted a path through a symlinked parent
+   on the branch at 9f8e7d6: failed: AssertionError: accepted a path through a symlinked parent
    after the fix: failed at 1a2b3c4
 2. [quality] `src/guard.ts` empty path accepted
    claimed: test `src/guard.proof.test.ts` › `guard > empty`
-   on the branch: passed (passed): the test passed on the branch
+   on the branch at 9f8e7d6: passed (passed): the test passed on the branch
    after the fix: not run yet
 ```
 
-The task detail of the API (`GET /api/tasks/<id>`) carries them as `review.proofs` and `deepReview.proofs`: one entry per finding that names a test, with `finding` (its place in the report's `findings`), `state`, `test_path`, `test_name`, `reason`, `detail`, `result_on_branch`, `result_after_fix` (null = not run yet), `after_fix_head`, `refusal` and `open`.
+The task detail of the API (`GET /api/tasks/<id>`) carries them as `review.proofs` and `deepReview.proofs`: one entry per proof of a finding of that reading, made by it or by another reading of the task of the same finding (newest first per finding), with `finding_id` (the `id` of the finding in the report's `findings`), `run_id` and `head` (the reading that made the proof and the commit it read), `state`, `test_path`, `test_name`, `reason`, `detail`, `result_on_branch`, `result_after_fix` (null = not run yet), `after_fix_head`, `refusal` and `open`.
 
 In the reading itself a proven finding weighs as much as a claimed one: proving does not change the verdict or which findings a round sends. After the reading it does: the finding's test goes to the agent with it, runs again on the fix, and while it fails the finding stays open and holds back the merge decision (see [A proven finding in the round](#a-proven-finding-in-the-round)). When the proof run cannot be made (no dependencies, a container that does not start), the reading stands and every finding that names a test stays claimed (`no_report`), with the reason.
 

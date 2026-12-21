@@ -371,8 +371,8 @@ describe('tasks', () => {
       {
         reader: 'second',
         reading: 'rv-1',
-        index: 0,
         finding: {
+          id: 1,
           kind: 'quality',
           weight: 'change',
           file: 'a.ts',
@@ -388,8 +388,7 @@ describe('tasks', () => {
       {
         reader: 'second',
         reading: 'rv-1',
-        index: 1,
-        finding: { kind: 'quality', weight: 'note', file: '', title: 'naming', detail: '' },
+        finding: { id: 2, kind: 'quality', weight: 'note', file: '', title: 'naming', detail: '' },
       },
       { counts: false, outcome: 'note' },
     )
@@ -456,8 +455,11 @@ describe('tasks', () => {
     })
     // a reading that proved nothing: no proofs
     expect(await detail()).toMatchObject({ review: { proofs: [] }, deepReview: { proofs: [] } })
+    // recorded: each finding has its id; a proof names the finding written at `finding` by it
+    const ids = items.pulls.review(t.id)?.report?.findings.map((f) => f.id as number) ?? []
+    expect(new Set(ids).size).toBe(3)
     const proof = (finding: number, state: 'proven' | 'claimed') => ({
-      finding,
+      finding_id: ids[finding] as number,
       test: `src/p${finding}.test.ts`,
       test_name: `case ${finding}`,
       assertion: 'expected 1 to be 2',
@@ -469,16 +471,21 @@ describe('tasks', () => {
     items.pulls.addProof('pr-1', t.id, proof(0, 'proven'), { content: 'test' })
     items.pulls.addProof('pr-1', t.id, proof(1, 'proven'), { content: 'test' })
     items.pulls.addProof('pr-1', t.id, proof(2, 'claimed'), { content: 'test' })
-    items.pulls.setSent('pr-1', [1, 2])
-    items.pulls.setProofAfterFix('pr-1', 0, 'failed', { head: 'h2', detail: 'still 1' })
-    items.pulls.setProofAfterFix('pr-1', 1, 'passed', { head: 'h2', detail: '' })
+    items.pulls.setSent('pr-1', ids.slice(0, 2))
+    items.pulls.setProofAfterFix('pr-1', ids[0] as number, 'failed', {
+      head: 'h2',
+      detail: 'still 1',
+    })
+    items.pulls.setProofAfterFix('pr-1', ids[1] as number, 'passed', { head: 'h2', detail: '' })
     // the branch is at the commit that answered them
     const head = vi.spyOn(Factory.prototype, 'head').mockResolvedValue('h2')
     try {
       const { review } = await detail()
       expect(review?.proofs).toEqual([
         {
-          finding: 0,
+          finding_id: ids[0],
+          run_id: 'pr-1',
+          head: 'h1',
           state: 'proven',
           test_path: 'src/p0.test.ts',
           test_name: 'case 0',
@@ -491,13 +498,13 @@ describe('tasks', () => {
           open: true,
         },
         expect.objectContaining({
-          finding: 1,
+          finding_id: ids[1],
           state: 'proven',
           result_after_fix: 'passed',
           open: false,
         }),
         expect.objectContaining({
-          finding: 2,
+          finding_id: ids[2],
           state: 'claimed',
           reason: 'passed',
           result_on_branch: 'passed',
@@ -511,6 +518,38 @@ describe('tasks', () => {
       // without a branch, at the reading's own head
       head.mockRejectedValue(new Error('the task has not run yet: there is no branch'))
       expect((await detail()).review?.proofs.map((p) => p.open)).toEqual([true, true, false])
+      // a round reading at h2 carries `open` and `claimed` (in another order) and resolved
+      // `fixed`: the task page shows the proofs of its findings, made by the reading at h1
+      const first = items.pulls.review(t.id)?.report
+      items.pulls.addReview({
+        run_id: 'pr-2',
+        item_id: t.id,
+        head: 'h2',
+        verdict: 'concerns',
+        scope: 'round',
+        report: {
+          summary: '',
+          findings: [first?.findings[2], first?.findings[0]] as NonNullable<
+            typeof first
+          >['findings'],
+          round: {
+            from: 'h1',
+            resolved: [first?.findings[1]] as NonNullable<typeof first>['findings'],
+          },
+        },
+        cost_usd: null,
+        turns: null,
+        duration_s: null,
+      })
+      head.mockResolvedValue('h2')
+      const carried = (await detail()).review
+      expect(carried?.run_id).toBe('pr-2')
+      expect(carried?.proofs.map((p) => [p.finding_id, p.run_id, p.head, p.state, p.open])).toEqual(
+        [
+          [ids[0], 'pr-1', 'h1', 'proven', true],
+          [ids[2], 'pr-1', 'h1', 'claimed', false],
+        ],
+      )
     } finally {
       head.mockRestore()
     }
@@ -848,7 +887,10 @@ describe('sign-in through a proxy', () => {
       text: 'findings of the deep reader sent to the agent by hand: 1 concern ([quality] guard bypassed)',
       person: 'alice',
     })
-    expect(items.pulls.review(t.id, 'deep')?.sent).toEqual([1])
+    // by the finding's id, which the reading got when it was recorded
+    const id = items.pulls.review(t.id, 'deep')?.report?.findings[0]?.id
+    expect(id).toEqual(expect.any(Number))
+    expect(items.pulls.review(t.id, 'deep')?.sent).toEqual([id])
     head.mockRestore()
   })
 })

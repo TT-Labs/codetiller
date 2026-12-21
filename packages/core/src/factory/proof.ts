@@ -66,8 +66,8 @@ export type ClaimReason =
 export type ProofOutcome = 'passed' | 'failed' | 'errored' | 'no_report' | 'not_run'
 
 export interface ProofResult {
-  /** the finding's place in the reading's report (`findings`, 0-based, as the reader wrote them) */
-  finding: number
+  /** the finding's id (`ReviewFinding.id`: on a recorded reading, `work_findings.id`) */
+  finding_id: number
   /** the test file the finding names */
   test: string
   test_name: string | null
@@ -496,8 +496,9 @@ export function judgeProof(
 
 /**
  * Run the tests the reader wrote for its findings at `head` and say, per finding that names a
- * test (`test`), whether it is proven. `findings` = the reading's findings as the report has them;
- * the result's `finding` is the place there. Findings without a test are left out.
+ * test (`test`), whether it is proven. Each result names its finding by the finding's id
+ * (`finding_id`), never by its place: a later report may list the same finding elsewhere.
+ * Findings without a test, or without an id, are left out.
  */
 export async function proveFindings(
   deps: ProofDeps,
@@ -511,11 +512,11 @@ export async function proveFindings(
    */
   opts: { rerun?: boolean; present?: Set<string> } = {},
 ): Promise<{ results: ProofResult[]; log: string }> {
-  const claims = findings.flatMap((f, finding) =>
-    f.test
+  const claims = findings.flatMap((f) =>
+    f.test && f.id !== undefined
       ? [
           {
-            finding,
+            finding_id: f.id,
             test: f.test,
             test_name: f.test_name ?? null,
             assertion: f.assertion ?? null,

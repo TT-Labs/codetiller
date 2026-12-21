@@ -16,17 +16,27 @@ it('`task review --findings` prints each finding with its proof when the reading
     summary: '',
     findings: [
       {
+        id: 7,
         kind: 'quality' as const,
         weight: 'change' as const,
         file: 'a.ts',
         title: 'open',
         detail: '',
       },
-      { kind: 'quality' as const, weight: 'change' as const, file: '', title: 'words', detail: '' },
+      {
+        id: 8,
+        kind: 'quality' as const,
+        weight: 'change' as const,
+        file: '',
+        title: 'words',
+        detail: '',
+      },
     ],
   }
   const proof = {
-    finding: 0,
+    finding_id: 7,
+    run_id: 'rv-1',
+    head: 'abcdef123',
     state: 'proven' as const,
     test_path: 'a.proof.test.ts',
     test_name: null,
@@ -44,7 +54,7 @@ it('`task review --findings` prints each finding with its proof when the reading
       '',
       '1. [quality] `a.ts` open',
       '   proven, still open: test `a.proof.test.ts`',
-      '   on the branch: failed: expected 1',
+      '   on the branch at abcdef1: failed: expected 1',
       '   after the fix: not run yet',
       '2. [quality] words',
       '   claimed: no test, a claim in words',

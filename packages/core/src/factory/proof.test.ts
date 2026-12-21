@@ -134,7 +134,9 @@ async function fixture() {
   return { deps, head, ws, repo, requests, trees, installs, src }
 }
 
+/** a finding of a recorded reading: it has an id (one for all, unless said) */
 const finding = (f: Partial<ReviewFinding>): ReviewFinding => ({
+  id: 1,
   kind: 'verification',
   weight: 'change',
   file: 'a.ts',
@@ -161,20 +163,24 @@ it('a test that fails with the named assertion proves the finding; one that fail
     },
     { path: 'src/broken.test.ts', content: 'syntax error\nx fail expected 401' },
   ]
-  const { results, log } = await proveFindings(deps, head, files, [
+  const findings = [
     claim('expired', 'expected 401'),
     finding({ title: 'no test' }),
     claim('other', 'expected 401'),
     claim('fine', 'expected 401'),
     finding({ test: 'src/broken.test.ts', test_name: 'proof > x', assertion: 'expected 401' }),
     claim('expired', '/expected \\d+ to be 200/'),
-  ])
-  expect(results.map((r) => [r.finding, r.state, r.reason ?? null, r.outcome])).toEqual([
-    [0, 'proven', null, 'failed'],
-    [2, 'claimed', 'other_failure', 'failed'],
-    [3, 'claimed', 'passed', 'passed'],
-    [4, 'claimed', 'did_not_compile', 'errored'],
-    [5, 'proven', null, 'failed'],
+    // a finding without an id cannot be named by a proof: left out
+    { ...claim('expired', 'expected 401'), id: undefined },
+  ].map((f, i) => (f.id === undefined ? f : { ...f, id: 40 + i }))
+  const { results, log } = await proveFindings(deps, head, files, findings)
+  // each result names its finding by the finding's id, not by its place
+  expect(results.map((r) => [r.finding_id, r.state, r.reason ?? null, r.outcome])).toEqual([
+    [40, 'proven', null, 'failed'],
+    [42, 'claimed', 'other_failure', 'failed'],
+    [43, 'claimed', 'passed', 'passed'],
+    [44, 'claimed', 'did_not_compile', 'errored'],
+    [45, 'proven', null, 'failed'],
   ])
   expect(results[0]?.detail).toBe('AssertionError: expected 401 to be 200')
   expect(results[1]?.detail).toContain('cannot read properties of undefined')

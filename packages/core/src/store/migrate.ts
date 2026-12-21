@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type Database from 'better-sqlite3'
+import { findingIds } from './migrate-findings.js'
 import { roundRows } from './migrate-rounds.js'
 import { verdictColumn } from './migrate-verdicts.js'
 import { SCHEMA } from './schema.js'
@@ -98,19 +99,21 @@ export const MIGRATIONS: Migration[] = [
     name: "a reader's test for a finding and what it proved are kept (work_proofs)",
     // schema.sql creates the table on every open, before this step; the step is the version a
     // database with proofs carries, so a tiller from before them refuses it instead of opening it
-    // and leaving its proofs unread. It checks that the table is there as this build reads it.
+    // and leaving its proofs unread. It checks that the table is there as this build reads it
+    // (the finding as `finding_id` since schema 14: schema.sql makes the table that way).
     up: (db) => {
       const columns = (
         db.prepare('PRAGMA table_info(work_proofs)').all() as { name: string }[]
       ).map((c) => c.name)
-      for (const column of ['run_id', 'item_id', 'finding', 'state', 'result_on_branch'])
+      for (const column of ['run_id', 'item_id', 'finding_id', 'state', 'result_on_branch'])
         if (!columns.includes(column)) throw new Error(`work_proofs has no column ${column}`)
     },
   },
   {
     name: "a proven test run again after the fix keeps its result per head, and the agent's refusal (work_proof_checks; work_proofs.after_fix_head, .refusal)",
     // proofs from before were never run after a fix nor refused. schema.sql creates
-    // work_proof_checks on every open, before this step: the step checks it is there.
+    // work_proof_checks on every open, before this step: the step checks it is there (the finding
+    // as `finding_id` since schema 14, as schema.sql makes it).
     up: (db) => {
       const columns = (
         db.prepare('PRAGMA table_info(work_proofs)').all() as { name: string }[]
@@ -120,7 +123,7 @@ export const MIGRATIONS: Migration[] = [
       const checks = (
         db.prepare('PRAGMA table_info(work_proof_checks)').all() as { name: string }[]
       ).map((c) => c.name)
-      for (const column of ['run_id', 'finding', 'head', 'outcome'])
+      for (const column of ['run_id', 'finding_id', 'head', 'outcome'])
         if (!checks.includes(column)) throw new Error(`work_proof_checks has no column ${column}`)
     },
   },
@@ -161,6 +164,11 @@ export const MIGRATIONS: Migration[] = [
     // a task whose loop began before work_review_rounds gets the rows of its earlier rounds, so
     // its rounds keep the numbers they had
     up: roundRows,
+  },
+  {
+    name: 'one id per finding across readings: proofs, the findings sent and the review loop name a finding by it, not by its place in a report (work_findings; work_proofs.finding_id, work_proof_checks.finding_id, work_review_findings.finding_id, work_reviews.sent)',
+    // the places and numbers of before become the ids of the findings they named
+    up: findingIds,
   },
 ]
 

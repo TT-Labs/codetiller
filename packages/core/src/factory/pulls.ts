@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { type Db, fromJson, toJson } from '../store/db.js'
+import { FindingIds } from './finding-ids.js'
 import type { CiCheck, CiStatus } from './forge.js'
 import type { WorkItem } from './model.js'
 import type { ClaimReason, ProofOutcome, ProofResult, ProofState } from './proof.js'
@@ -65,7 +66,7 @@ export interface StoredReview {
   created_at: string
   /** the whole change, or only a round's (see `work_reviews.scope`) */
   scope: ReviewScope
-  /** the numbers (concerns first, 1-based) of its findings last sent to the agent; null = none */
+  /** the ids (`work_findings.id`) of its findings sent to the agent; null = none */
   sent: number[] | null
 }
 
@@ -74,8 +75,8 @@ export interface StoredProof {
   /** the reading (work_reviews.run_id) */
   run_id: string
   item_id: string
-  /** the finding's place in the reading's report (0-based, as the reader wrote them) */
-  finding: number
+  /** the finding's id (`work_findings.id`, the `id` of the finding in the reading's report) */
+  finding_id: number
   state: ProofState
   test_path: string
   test_name: string | null
@@ -102,14 +103,15 @@ export interface StoredProof {
 /** What a proven test did on one head after a fix (`work_proof_checks`). */
 export interface StoredProofCheck {
   run_id: string
-  finding: number
+  /** as in {@link StoredProof} */
+  finding_id: number
   head: string
   outcome: ProofOutcome
   detail: string | null
   at: string
 }
 
-const SentNumbers = z.array(z.number().int().positive())
+const SentIds = z.array(z.number().int().positive())
 
 type StoredRow = Omit<StoredReview, 'report' | 'sent'> & {
   report: string | null
@@ -119,12 +121,16 @@ type StoredRow = Omit<StoredReview, 'report' | 'sent'> & {
 const stored = (row: StoredRow): StoredReview => ({
   ...row,
   report: fromJson(row.report, ReviewReportSchema, 'review report'),
-  sent: fromJson(row.sent, SentNumbers, 'findings sent') ?? null,
+  sent: fromJson(row.sent, SentIds, 'findings sent') ?? null,
 })
 
 /** What the factory keeps about a task's pull request: where it is, how it stands, who read it. */
 export class Pulls {
-  constructor(private readonly db: Db) {}
+  private readonly ids: FindingIds
+
+  constructor(private readonly db: Db) {
+    this.ids = new FindingIds(db)
+  }
 
   pr(itemId: string): PrRef | undefined {
     return this.db.one<PrRef>('SELECT number, url FROM work_prs WHERE item_id = ?', itemId)
@@ -222,7 +228,10 @@ export class Pulls {
       .map(stored)
   }
 
-  /** `reader` omitted = the second reader; `scope` omitted = a full reading */
+  /**
+   * `reader` omitted = the second reader; `scope` omitted = a full reading. A finding of the
+   * report without an id gets the task's (`finding-ids.ts`); one with an id keeps it.
+   */
   addReview(
     r: Omit<StoredReview, 'created_at' | 'reader' | 'scope' | 'sent'> & {
       reader?: Reader
@@ -237,22 +246,27 @@ export class Pulls {
         reader: 'second',
         scope: 'full',
         ...r,
-        report: toJson(r.report),
+        report: toJson(this.withIds(r.item_id, r.reader ?? 'second', r.run_id, r.report)),
         created_at: this.db.now(),
       },
     )
   }
 
+  private withIds(itemId: string, reader: Reader, runId: string, report: ReviewReport | null) {
+    if (!report?.findings.some((f) => f.id === undefined)) return report
+    return this.ids.assign(itemId, reader, runId, report)
+  }
+
   /**
-   * Findings of a reading (numbers, concerns first) that went to the agent: added to those sent
-   * from it before, so two sends before the run that answers them are both on record.
+   * Findings of a reading (by their ids) that went to the agent: added to those sent from it
+   * before, so two sends before the run that answers them are both on record.
    */
   setSent(runId: string, sent: number[]) {
     const row = this.db.one<{ sent: string | null }>(
       'SELECT sent FROM work_reviews WHERE run_id = ?',
       runId,
     )
-    const before = row ? (fromJson(row.sent, SentNumbers, 'findings sent') ?? []) : []
+    const before = row ? (fromJson(row.sent, SentIds, 'findings sent') ?? []) : []
     const all = [...new Set([...before, ...sent])].sort((a, b) => a - b)
     this.db.run('UPDATE work_reviews SET sent = ? WHERE run_id = ?', toJson(all), runId)
   }
@@ -281,12 +295,12 @@ export class Pulls {
     const now = this.db.now()
     this.db.run(
       `INSERT OR REPLACE INTO work_proofs
-         (run_id, item_id, finding, state, test_path, test_name, assertion, test_content, artifact,
+         (run_id, item_id, finding_id, state, test_path, test_name, assertion, test_content, artifact,
           result_on_branch, result_after_fix, reason, detail, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
       runId,
       itemId,
-      result.finding,
+      result.finding_id,
       result.state,
       result.test,
       result.test_name,
@@ -308,50 +322,50 @@ export class Pulls {
    */
   setProofAfterFix(
     runId: string,
-    finding: number,
+    findingId: number,
     outcome: ProofOutcome,
     at: { head?: string; refusal?: string | null; detail?: string } = {},
   ): boolean {
     const refusal = at.refusal === undefined ? 'refusal' : '?'
     if (at.head)
       this.db.run(
-        `INSERT OR REPLACE INTO work_proof_checks (run_id, finding, item_id, head, outcome, detail, at)
-         SELECT run_id, finding, item_id, ?, ?, ?, ? FROM work_proofs WHERE run_id = ? AND finding = ?`,
+        `INSERT OR REPLACE INTO work_proof_checks (run_id, finding_id, item_id, head, outcome, detail, at)
+         SELECT run_id, finding_id, item_id, ?, ?, ?, ? FROM work_proofs WHERE run_id = ? AND finding_id = ?`,
         at.head,
         outcome,
         at.detail ?? null,
         this.db.now(),
         runId,
-        finding,
+        findingId,
       )
     return (
       this.db.run(
-        `UPDATE work_proofs SET result_after_fix = ?, after_fix_head = ?, refusal = ${refusal}, updated_at = ? WHERE run_id = ? AND finding = ?`,
+        `UPDATE work_proofs SET result_after_fix = ?, after_fix_head = ?, refusal = ${refusal}, updated_at = ? WHERE run_id = ? AND finding_id = ?`,
         outcome,
         at.head ?? null,
         ...(at.refusal === undefined ? [] : [at.refusal]),
         this.db.now(),
         runId,
-        finding,
+        findingId,
       ) > 0
     )
   }
 
   /** The pull request was given `refusal` of this proof: in the body it opened with, or a comment. */
-  setRefusalSaid(runId: string, finding: number, refusal: string) {
+  setRefusalSaid(runId: string, findingId: number, refusal: string) {
     this.db.run(
-      'UPDATE work_proofs SET refusal_said = ?, updated_at = ? WHERE run_id = ? AND finding = ?',
+      'UPDATE work_proofs SET refusal_said = ?, updated_at = ? WHERE run_id = ? AND finding_id = ?',
       refusal,
       this.db.now(),
       runId,
-      finding,
+      findingId,
     )
   }
 
-  /** The proofs of one reading, by finding. */
+  /** The proofs of one reading, by finding id. */
   proofs(runId: string): StoredProof[] {
     return this.db.all<StoredProof>(
-      'SELECT * FROM work_proofs WHERE run_id = ? ORDER BY finding',
+      'SELECT * FROM work_proofs WHERE run_id = ? ORDER BY finding_id',
       runId,
     )
   }
@@ -359,7 +373,7 @@ export class Pulls {
   /** Every proof of a task's readings, oldest reading first. */
   itemProofs(itemId: string): StoredProof[] {
     return this.db.all<StoredProof>(
-      'SELECT * FROM work_proofs WHERE item_id = ? ORDER BY created_at, run_id, finding',
+      'SELECT * FROM work_proofs WHERE item_id = ? ORDER BY created_at, run_id, finding_id',
       itemId,
     )
   }
@@ -367,7 +381,7 @@ export class Pulls {
   /** What each proven test of a task's readings did when it ran again after a fix, per head. */
   proofChecks(itemId: string): StoredProofCheck[] {
     return this.db.all<StoredProofCheck>(
-      'SELECT run_id, finding, head, outcome, detail, at FROM work_proof_checks WHERE item_id = ? ORDER BY at',
+      'SELECT run_id, finding_id, head, outcome, detail, at FROM work_proof_checks WHERE item_id = ? ORDER BY at',
       itemId,
     )
   }

@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest'
 import {
   besidePath,
-  findingNumber,
   openProven,
   proofStatus,
   proofStatusLines,
@@ -9,14 +8,26 @@ import {
   provenTests,
   recheckedText,
   toRecheck,
+  wasSent,
 } from './fix-round.js'
 import { prBody } from './messages.js'
 import type { WorkItem } from './model.js'
 import type { StoredProof, StoredReview } from './pulls.js'
-import { findingsMessage, parseRefusals, type ReviewFinding, type ReviewReport } from './review.js'
+import {
+  findingsMessage,
+  orderedFindings,
+  parseRefusals,
+  type ReviewFinding,
+  type ReviewReport,
+} from './review.js'
 import { VerdictSchema } from './verdict.js'
 
-const finding = (title: string, weight: 'change' | 'note' = 'change'): ReviewFinding => ({
+const finding = (
+  id: number,
+  title: string,
+  weight: 'change' | 'note' = 'change',
+): ReviewFinding => ({
+  id,
   kind: 'quality',
   weight,
   file: 'src/a.ts',
@@ -25,11 +36,18 @@ const finding = (title: string, weight: 'change' | 'note' = 'change'): ReviewFin
   scenario: undefined,
 })
 
-// a note first: the numbers `sent` keeps are concerns first, the proofs' places as written
+// a note first: concerns are listed first, so no finding's id, place and number agree
 const REPORT: ReviewReport = {
   summary: '',
-  findings: [finding('a note', 'note'), finding('token'), finding('audit'), finding('words')],
+  findings: [
+    finding(11, 'a note', 'note'),
+    finding(12, 'token'),
+    finding(13, 'audit'),
+    finding(14, 'words'),
+  ],
 }
+/** the ids of the findings written at `places` (0-based) */
+const ids = (...places: number[]) => places.map((p) => REPORT.findings[p]?.id as number)
 const OLD = 'o'.repeat(40)
 const NEW = 'n'.repeat(40)
 
@@ -49,10 +67,11 @@ const reading = (o: Partial<StoredReview> = {}): StoredReview => ({
   ...o,
 })
 
+/** the proof of the finding written at `finding` (0-based): named by that finding's id */
 const proof = (finding: number, o: Partial<StoredProof> = {}): StoredProof => ({
   run_id: 'rv',
   item_id: 'T-1',
-  finding,
+  finding_id: ids(finding)[0] as number,
   state: 'proven',
   test_path: `src/p${finding}.test.ts`,
   test_name: 'p > x',
@@ -70,14 +89,21 @@ const proof = (finding: number, o: Partial<StoredProof> = {}): StoredProof => ({
   ...o,
 })
 
-it("a proof's finding is numbered as the findings sent are: concerns first", () => {
-  expect([0, 1, 2, 3, 9].map((i) => findingNumber(REPORT, i))).toEqual([4, 1, 2, 3, undefined])
+it('a proof and the findings sent name a finding by its id, not by where a report lists it', () => {
+  const sent = reading({ sent: ids(2) })
+  expect([0, 1, 2, 3].map((i) => wasSent(sent, proof(i)))).toEqual([false, false, true, false])
+  // a later report that lists the findings in another order (a round report: concerns first)
+  // changes nothing: the proof of `audit` is still the proof of `audit`
+  const reordered = { ...REPORT, findings: orderedFindings(REPORT).reverse() }
+  const later = reading({ report: reordered, sent: ids(2) })
+  expect([0, 1, 2, 3].map((i) => wasSent(later, proof(i)))).toEqual([false, false, true, false])
+  expect(toRecheck([later], [proof(2)], [], NEW, SENT_ONLY).map((c) => c.title)).toEqual(['audit'])
 })
 
-it('the proven tests of the findings sent, matched by value, each under its own finding object', () => {
+it('the proven tests of the findings sent, matched by id, each under its own finding object', () => {
   const sent = [structuredClone(REPORT.findings[1]), structuredClone(REPORT.findings[3])]
   const proofs = [proof(1), proof(2), proof(3, { state: 'claimed', reason: 'passed' })]
-  const tests = provenTests(REPORT, proofs, sent as ReviewFinding[])
+  const tests = provenTests(proofs, sent as ReviewFinding[])
   expect(tests).toEqual([
     {
       finding: sent[0],
@@ -89,9 +115,7 @@ it('the proven tests of the findings sent, matched by value, each under its own 
   ])
   expect(tests[0]?.finding).toBe(sent[0])
   // a test not kept goes with no finding
-  expect(provenTests(REPORT, [proof(1, { test_content: null })], sent as ReviewFinding[])).toEqual(
-    [],
-  )
+  expect(provenTests([proof(1, { test_content: null })], sent as ReviewFinding[])).toEqual([])
 })
 
 it('the message: a proven finding with its test and the terms, one in words as before', () => {
@@ -144,21 +168,21 @@ const SENT_ONLY = { afterFix: true, everyHead: false }
 const NONE = { afterFix: false, everyHead: true }
 const check = (finding: number, head: string, outcome: 'passed' | 'failed') => ({
   run_id: 'rv',
-  finding,
+  finding_id: ids(finding)[0] as number,
   head,
   outcome,
 })
 
 it('what runs again at a new head: proven and sent, not run there yet, whatever it did before', () => {
-  const sent = reading({ sent: [1, 2, 3] })
+  const sent = reading({ sent: ids(1, 2, 3) })
   const proofs = [proof(1), proof(2), proof(3, { state: 'claimed', reason: 'passed' }), proof(0)]
   // a pass on an earlier head spares nothing: both proven and sent ones run on NEW
   const before = [check(1, MID, 'failed'), check(2, MID, 'passed')]
   expect(
-    toRecheck([sent], proofs, before, NEW, SENT_ONLY).map((c) => [c.proof.finding, c.title]),
+    toRecheck([sent], proofs, before, NEW, SENT_ONLY).map((c) => [c.proof.finding_id, c.title]),
   ).toEqual([
-    [1, 'token'],
-    [2, 'audit'],
+    [12, 'token'],
+    [13, 'audit'],
   ])
   // not sent (the note): nothing; the reading's own head: nothing; run there already: nothing
   expect(toRecheck([reading()], proofs, [], NEW, SENT_ONLY)).toEqual([])
@@ -169,7 +193,7 @@ it('what runs again at a new head: proven and sent, not run there yet, whatever 
 })
 
 it('open at a head: proven there, or sent and not passing on that very head; findings without proof never', () => {
-  const sent = reading({ sent: [1, 2, 3, 4] })
+  const sent = reading({ sent: ids(1, 2, 3, 0) })
   const proofs = [proof(1), proof(2)]
   const titles = (r: StoredReview[], c: ReturnType<typeof check>[], head: string) =>
     openProven(r, proofs, c, head, SENT_ONLY).map((f) => f.title)
@@ -223,7 +247,7 @@ it('prove_every_head: a proven finding never sent runs again and stays open at e
 })
 
 it('prove_after_fix off: a proven finding counts at the head its reading read, and is carried nowhere', () => {
-  const sent = reading({ sent: [1, 2] })
+  const sent = reading({ sent: ids(1, 2) })
   const proofs = [proof(1), proof(2)]
   // the reading of the head itself proved them: open there, sent or not
   expect(openProven([sent], proofs, [], OLD, NONE).map((f) => f.title)).toEqual(['token', 'audit'])
@@ -238,7 +262,7 @@ it('prove_after_fix off: a proven finding counts at the head its reading read, a
 })
 
 it('a refusal before the pull request opens is in its body, with the test', () => {
-  const sent = reading({ sent: [1, 2] })
+  const sent = reading({ sent: ids(1, 2) })
   const proofs = [
     proof(1, { result_after_fix: 'passed', after_fix_head: NEW }),
     proof(2, {
@@ -285,7 +309,7 @@ it('a refusal before the pull request opens is in its body, with the test', () =
 })
 
 it("the timeline's entry after the fix: closed and open, a refusal with its test", () => {
-  const sent = reading({ sent: [1, 2] })
+  const sent = reading({ sent: ids(1, 2) })
   const [a, b] = toRecheck([sent], [proof(1), proof(2)], [], NEW, EVERY)
   const text = recheckedText(NEW, [
     { ...(a as NonNullable<typeof a>), outcome: 'passed', detail: 'the test passed on the branch' },
@@ -314,7 +338,7 @@ it('a test the head has a file of runs beside it, under a name of the same kind'
 })
 
 it("a reading's proofs for the page: by finding, a proven one open at the head as the merge counts it", () => {
-  const sent = reading({ sent: [1, 2] })
+  const sent = reading({ sent: ids(1, 2) })
   const proofs = [
     proof(2, { result_after_fix: 'failed', after_fix_head: NEW }),
     proof(1, { result_after_fix: 'passed', after_fix_head: NEW }),
@@ -323,10 +347,10 @@ it("a reading's proofs for the page: by finding, a proven one open at the head a
   ]
   const checks = [check(1, NEW, 'passed'), check(2, NEW, 'failed')]
   const status = proofStatus(sent, [sent], proofs, checks, NEW, EVERY)
-  expect(status.map((p) => [p.finding, p.state, p.result_after_fix, p.open])).toEqual([
-    [1, 'proven', 'passed', false],
-    [2, 'proven', 'failed', true],
-    [3, 'claimed', null, false],
+  expect(status.map((p) => [p.finding_id, p.state, p.result_after_fix, p.open])).toEqual([
+    [12, 'proven', 'passed', false],
+    [13, 'proven', 'failed', true],
+    [14, 'claimed', null, false],
   ])
   expect(status[0]).not.toHaveProperty('test_content')
   // on the head the reader read, every proven one is open
@@ -338,7 +362,7 @@ it("a reading's proofs for the page: by finding, a proven one open at the head a
 })
 
 it('`--findings` lines: each finding with proven (still open or fixed) or claimed, the test and both results', () => {
-  const sent = reading({ sent: [1, 2] })
+  const sent = reading({ sent: ids(1, 2) })
   const proofs = proofStatus(
     sent,
     [sent],
@@ -364,20 +388,51 @@ it('`--findings` lines: each finding with proven (still open or fixed) or claime
   expect(proofStatusLines(REPORT, proofs)).toEqual([
     '1. [quality] `src/a.ts` token',
     '   proven, fixed: test `src/p1.test.ts` › `p > x`',
-    '   on the branch: failed: AssertionError: expected 401, got 200',
+    '   on the branch at ooooooo: failed: AssertionError: expected 401, got 200',
     `   after the fix: passed at ${NEW.slice(0, 7)}`,
     '2. [quality] `src/a.ts` audit',
     '   proven, still open: test `src/p2.test.ts` › `p > x`',
-    '   on the branch: failed: AssertionError: expected 401, got 200',
+    '   on the branch at ooooooo: failed: AssertionError: expected 401, got 200',
     `   after the fix: failed at ${NEW.slice(0, 7)}`,
     '   refused by the agent: not asked for',
     '3. [quality] `src/a.ts` words',
     '   claimed: test `src/p3.test.ts`',
-    '   on the branch: passed (passed): the test passed',
+    '   on the branch at ooooooo: passed (passed): the test passed',
     '   after the fix: not run yet',
     '4. [note] `src/a.ts` a note',
     '   claimed: no test, a claim in words',
   ])
   // a reading that proved nothing: the findings alone
   expect(proofStatusLines(REPORT, [])).toHaveLength(4)
+})
+
+it("a round reading that carries a proven finding shows that finding's proof, with the head it was made at; newest first", () => {
+  const sent = reading({ sent: ids(1, 2) })
+  // the round reading at NEW: `audit` still open, listed first now, `token` resolved
+  const round = reading({
+    run_id: 'rv-round',
+    head: NEW,
+    created_at: 'u',
+    scope: 'round',
+    report: { summary: '', findings: [REPORT.findings[2] as ReviewFinding] },
+  })
+  const proofs = [proof(1), proof(2)]
+  const status = proofStatus(round, [sent, round], proofs, [], NEW, EVERY)
+  // only the finding the round reading has, from the reading that proved it
+  expect(status.map((p) => [p.finding_id, p.run_id, p.head])).toEqual([[13, 'rv', OLD]])
+  const lines = proofStatusLines(round.report as ReviewReport, status)
+  expect(lines.slice(0, 3)).toEqual([
+    '1. [quality] `src/a.ts` audit',
+    '   proven, still open: test `src/p2.test.ts` › `p > x`',
+    '   on the branch at ooooooo: failed: AssertionError: expected 401, got 200',
+  ])
+  // a later reading that proved it again: both, its own first
+  const again = { ...proof(2), run_id: 'rv-round', test_path: 'src/again.test.ts' }
+  const both = proofStatus(round, [sent, round], [...proofs, again], [], NEW, EVERY)
+  expect(both.map((p) => [p.run_id, p.head])).toEqual([
+    ['rv-round', NEW],
+    ['rv', OLD],
+  ])
+  // a proof of a reading not of this task's readings is not shown
+  expect(proofStatus(round, [round], proofs, [], NEW, EVERY)).toEqual([])
 })

@@ -55,10 +55,12 @@ export interface StoredRound {
 }
 
 export interface StoredLoopFinding {
-  /** the row: one finding, followed across readings ({@link matchFindings}) */
+  /** the row */
   id: number
   item_id: string
-  /** reader, file and title ({@link titleKey}): what readings are matched on, with the line */
+  /** the finding (`work_findings.id`): the row follows it across readings by this id */
+  finding_id: number
+  /** reader, file and title ({@link titleKey}) */
   key: string
   reader: Reader
   /** `verification` or `quality` for a concern, `note` for a note */
@@ -74,9 +76,8 @@ export interface StoredLoopFinding {
   round: number | null
   /** its number in that round's message; null = never sent */
   number: number | null
-  /** the reading it was last seen in, and its place there (0-based) */
+  /** the reading it was last seen in */
   reading: string
-  finding: number
   /** the test the fix names; null = none */
   test: string | null
   /** the agent's reason for a refusal, or why a finding stays open */
@@ -131,7 +132,9 @@ function distance(
 /**
  * The stored finding each of a reading's findings is, if any: same reader, file and title, and
  * the line within {@link LINE_SLACK} (the nearest wins). One to one: two findings of a reading are
- * never the same stored one, so two concerns of the same title at lines 3 and 9 stay two.
+ * never the same stored one, so two concerns of the same title at lines 3 and 9 stay two. What
+ * gives a recorded reading's findings their ids (`finding-ids.ts`); everything after follows
+ * the ids.
  */
 export function matchFindings<R extends Pick<StoredLoopFinding, 'key' | 'line'>>(
   rows: R[],
@@ -198,12 +201,12 @@ export function parseFindingAnswers(summary: string): {
 /** A finding the readers raised at a head, with where it is from. */
 export interface Candidate {
   reader: Reader
-  finding: ReviewFinding
-  /** the reading's run id, and the finding's place in its report (0-based) */
+  /** the finding, with its id (`ReviewFinding.id`) */
+  finding: ReviewFinding & { id: number }
+  /** the reading's run id */
   reading: string
-  index: number
   proven: boolean
-  /** the stored finding it is ({@link matchFindings}); undefined = a new one */
+  /** the loop's row of the same finding id; undefined = the loop has not weighed it yet */
   row?: Pick<StoredLoopFinding, 'id' | 'outcome' | 'counts'>
 }
 
@@ -461,14 +464,14 @@ export class ReviewLoops {
   }
 
   /**
-   * A finding as the loop weighed it: a new row, or the stored finding it is (`id`, see
-   * {@link matchFindings}) updated. Returns the row's id. A refused finding stays refused, with
+   * A finding as the loop weighed it: a new row, or the row of the same finding id (`id`, the
+   * row's) updated. Returns the row's id. A refused finding stays refused, with
    * the agent's reason; an open one is never taken down to a note (it stays open, counted, with
    * its reason): only a round that sends it again, or answers it, moves it on.
    */
   setFinding(
     itemId: string,
-    c: Pick<Candidate, 'reader' | 'finding' | 'reading' | 'index'>,
+    c: Pick<Candidate, 'reader' | 'finding' | 'reading'>,
     o: {
       counts: boolean
       outcome: FindingOutcome
@@ -496,7 +499,7 @@ export class ReviewLoops {
       round: o.round ?? null,
       number: o.number ?? null,
       reading: c.reading,
-      finding: c.index,
+      finding_id: c.finding.id,
       test: o.test ?? null,
       reason: o.reason ?? null,
       now,
@@ -512,7 +515,7 @@ export class ReviewLoops {
            round = COALESCE(@round, round),
            number = CASE WHEN @round IS NULL THEN number ELSE @number END,
            test = COALESCE(@test, test),
-           reading = @reading, finding = @finding, updated_at = @now
+           reading = @reading, finding_id = @finding_id, updated_at = @now
          WHERE id = @id AND item_id = @item_id`,
         { ...values, id },
       )
@@ -521,9 +524,9 @@ export class ReviewLoops {
     this.db.run(
       `INSERT INTO work_review_findings
          (item_id, key, reader, tag, title, file, line, detail, scenario, counts, outcome, round,
-          number, reading, finding, test, reason, created_at, updated_at)
+          number, reading, finding_id, test, reason, created_at, updated_at)
        VALUES (@item_id, @key, @reader, @tag, @title, @file, @line, @detail, @scenario, @counts,
-               @outcome, @round, @number, @reading, @finding, @test, @reason, @now, @now)`,
+               @outcome, @round, @number, @reading, @finding_id, @test, @reason, @now, @now)`,
       values,
     )
     return this.db.one<{ id: number }>('SELECT last_insert_rowid() AS id')?.id ?? 0
@@ -585,8 +588,14 @@ export class ReviewLoops {
   }
 }
 
-/** does a reading still raise a stored finding: one of `findings` is it ({@link matchFindings}) */
+/** does a reading still raise a stored finding: one of `findings` has its id */
 export const raisedIn = (
-  row: Pick<StoredLoopFinding, 'key' | 'line' | 'reader'>,
+  row: Pick<StoredLoopFinding, 'finding_id'>,
   findings: ReviewFinding[],
-): boolean => matchFindings([row], row.reader, findings).some(Boolean)
+): boolean => findings.some((f) => f.id === row.finding_id)
+
+/** the loop's row of each finding (by its id); undefined = none yet */
+export const rowsOf = <R extends Pick<StoredLoopFinding, 'finding_id'>>(
+  rows: R[],
+  findings: ReviewFinding[],
+): (R | undefined)[] => findings.map((f) => rows.find((r) => r.finding_id === f.id))

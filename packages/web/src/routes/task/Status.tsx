@@ -214,8 +214,9 @@ const OUTCOME: Record<string, string> = {
 const outcome = (o: string) => OUTCOME[o] ?? o
 
 /**
- * A finding's proof, when the reading proved (has any proof): proven or claimed, the test, what
- * it did on the branch and after the fix round. A proven finding still open is marked.
+ * A finding's proof, when any of the reading's findings has one: proven or claimed, the test,
+ * what it did on the branch (and at which head) and after the fix round. A proven finding still
+ * open is marked.
  */
 function FindingProof({ proof }: { proof: Proof | undefined }) {
   if (!proof)
@@ -255,7 +256,7 @@ function FindingProof({ proof }: { proof: Proof | undefined }) {
         </span>
       </div>
       <p>
-        On the branch: {outcome(proof.result_on_branch)}
+        On the branch at {proof.head.slice(0, 7)}: {outcome(proof.result_on_branch)}
         {proof.reason ? ` (${proof.reason.replace(/_/g, ' ')})` : ''}
         {proof.detail ? `: ${proof.detail}` : ''}
       </p>
@@ -270,10 +271,21 @@ function FindingProof({ proof }: { proof: Proof | undefined }) {
   )
 }
 
-/** the proof of the reading's finding at `index`; nothing when the reading proved nothing */
-function ProofOf({ proofs, index }: { proofs: Proof[]; index: number }) {
+/**
+ * The proofs of the reading's finding of id `id`, from whichever reading of the task made them
+ * (newest first), each with the head it was made at; nothing when no finding has a proof
+ */
+function ProofOf({ proofs, id }: { proofs: Proof[]; id: number | undefined }) {
   if (!proofs.length) return null
-  return <FindingProof proof={proofs.find((p) => p.finding === index)} />
+  const mine = id === undefined ? [] : proofs.filter((p) => p.finding_id === id)
+  if (!mine.length) return <FindingProof proof={undefined} />
+  return (
+    <>
+      {mine.map((p) => (
+        <FindingProof key={p.run_id} proof={p} />
+      ))}
+    </>
+  )
 }
 
 const DEEP_HINT =
@@ -311,7 +323,7 @@ function Findings({
             ) : null}
             {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
             {f.scenario ? <p className="text-fg-muted">Failing case: {f.scenario}</p> : null}
-            <ProofOf proofs={proofs} index={findings.indexOf(f)} />
+            <ProofOf proofs={proofs} id={f.id} />
           </li>
         ))}
       </ul>
@@ -396,7 +408,7 @@ function ReaderFindings({
               ) : null}
               {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
               {f.scenario ? <p className="text-fg-muted">Failing case: {f.scenario}</p> : null}
-              <ProofOf proofs={proofs} index={findings.indexOf(f)} />
+              <ProofOf proofs={proofs} id={f.id} />
             </>
           )
           return (
