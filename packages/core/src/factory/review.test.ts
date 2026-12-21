@@ -28,6 +28,7 @@ import {
   REVIEW_DEFAULTS,
   type ReviewReport,
   renderReview,
+  reopensOnFailedRerun,
   resolveReview,
   reviewSettings,
   reviewVerdict,
@@ -270,6 +271,7 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     prove_timeout_s: 300,
     prove_after_fix: true,
     prove_every_head: true,
+    reopen_on_failed_rerun: true,
     deep_send: true,
     round_reading: true,
     classify: 'scenario',
@@ -445,6 +447,16 @@ it("proving is the factory's setting: on for the deep reader, off for the second
   // whether an unsent proof holds the merge is the factory's, as the proving itself
   expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { prove_every_head: false }\n')).toThrow(
     ".factory/factory.yaml: review.prove_every_head is a setting of the factory's tiller.yaml only (factory.review, or factory.repos.<owner/name>.review); a repository cannot set it",
+  )
+  // a fixed finding whose proven test fails again is open again: on by default, the factory's
+  expect(reopensOnFailedRerun({})).toBe(true)
+  expect(reopensOnFailedRerun(reviewSettings({}))).toBe(true)
+  expect(reopensOnFailedRerun(reviewSettings({ reopen_on_failed_rerun: false }))).toBe(false)
+  expect(() => reviewSettings({ reopen_on_failed_rerun: 'no' })).toThrow()
+  expect(() =>
+    resolveReview(REVIEW_DEFAULTS, 'review: { reopen_on_failed_rerun: false }\n'),
+  ).toThrow(
+    ".factory/factory.yaml: review.reopen_on_failed_rerun is a setting of the factory's tiller.yaml only (factory.review, or factory.repos.<owner/name>.review); a repository cannot set it",
   )
   // a repository's file is written by the changes the readers read: it cannot switch proving on
   expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { prove: true }\n')).toThrow(

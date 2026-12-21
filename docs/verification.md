@@ -287,7 +287,7 @@ What became of each sent finding is decided by data, not by the agent's word alo
 | `refused` | The agent refused it by its number, or refused the test of a proven one. |
 | `fixed` | A proven finding: its test passed when it [ran again](#a-proven-finding-in-the-round) on the answer's head; the test is the reader's, or the one the agent named. Any other finding: the reader's reading of that head no longer raises it, and the test the agent named in `Fixed finding` is a file of that head that the round added or changed. |
 | `fixed_no_test` | Shown as **fixed (no test)**. The reader's reading of the answer's head no longer raises it, but the agent named no test, or the one it named was not added or changed by the round, or is not in the head. The reason says which. Nothing but the reader's word says it is fixed. |
-| `open` | The reader still raises it, the proven test still fails, the reader failed, or the answer failed verification or left the branch at the task's base commit. A finding that counts but was not sent because the loop stopped is `open` too, with the reason. An open finding is never taken down to a note by a later reading that raises it without its proof; only a round that sends it again or answers it moves it on. A refused finding stays refused. |
+| `open` | The reader still raises it, the proven test still fails, a finding recorded as fixed whose proven test [fails again on a later head](#a-fixed-finding-whose-test-fails-again), the reader failed, or the answer failed verification or left the branch at the task's base commit. A finding that counts but was not sent because the loop stopped is `open` too, with the reason. An open finding is never taken down to a note by a later reading that raises it without its proof; only a round that sends it again or answers it moves it on. A refused finding stays refused. |
 | `note` | It did not count: no failing case, no proof. |
 
 The loop ends when:
@@ -347,6 +347,21 @@ proven findings checked again on 1a2b3c4: 1 closed, 1 open
 ```
 
 A finding without a proof (claimed, or in words) goes and is read as before. With `prove_after_fix: false`, a proven finding is sent without its test and nothing runs again, so a proof is not carried past the reading that made it. The merge decision still counts the proven findings of a reading of the pull request's head itself: such a finding holds the merge back at that head, as with `prove_after_fix` on. Only a proof of an earlier head stops counting.
+
+#### A fixed finding whose test fails again
+
+A finding the review loop recorded as `fixed` (or `fixed_no_test`) can have a proven test that fails again on a later head: a later round, an update from the base branch or someone else's push brings the bug back. The merge decision counts it as open there (see above). With [`review.reopen_on_failed_rerun`](configuration.md#factoryreview) on (the default, factory only), the loop's record follows the test:
+
+- when the finding's proven test runs again on a head and fails there, the finding is set back to `open`, with the reason `its proven test fails again at 1a2b3c4`. The rerun is linked to the finding by its id (see [How a finding is followed across readings](#how-a-finding-is-followed-across-readings)), whichever reading made the proof;
+- the timeline says so: `review loop: "expired token accepted" (second reader), fixed in round 1, is open again: its proven test fails again at 1a2b3c4`;
+- the task page's **Review rounds**, `tiller analyze`, and the pull request's section *Review rounds before this pull request* (when it has not opened yet) show it open, with that reason;
+- once the pull request is open, its description is not rewritten. The factory posts a comment instead, signed like its other comments, that starts with **Finding reopened.**, names the finding (reader, file and title) and gives the reason. There is one comment per finding and head: a test runs once per head, and only a finding recorded as fixed is reopened, so a later head where it still fails posts nothing more.
+
+Only a failing result of the stored test reopens a finding. A re-run that could not be made (the sandbox, the profile or the dependencies failed, the runner gave no report, the test was not run, or it errored outside its call) says nothing of the fix: the finding is not reopened and the pull request gets no comment. It still holds back the merge decision at that head, as any proven test that did not pass there, and the timeline gets one entry for the head: `proofs could not be re-run at 1a2b3c4: 1 proven test gave no result; the findings stay open for the merge decision, and none is reopened in the review loop`, with each test and why. The next head runs the test again.
+
+A reopened finding is open like any other: it counts again for the next round (`counts: evidence`), and only a round that sends it again and is answered moves it on. A refused finding stays refused, and a finding sent and not answered yet is settled by the round that answers it, by the same test. A test that passes again later does not set the record back to fixed by itself. With `reopen_on_failed_rerun: false`, the record keeps saying fixed while the merge decision holds the merge.
+
+The proofs of a finding are joined by its id over every reading of the task, also where the loop decides: a finding a later reading raises again counts as proven when an earlier reading proved it, it goes to the agent with that test, and the round that answers it is settled by that test's rerun.
 
 #### A proven finding that was not sent
 

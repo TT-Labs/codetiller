@@ -4440,6 +4440,180 @@ it('prove_every_head: a proven finding never sent runs again on each delivered h
   expect(await off.delivery.provenOpen(off.item, offHead)).toEqual([])
 })
 
+/** round 1 of the loop sent the three proven findings of `rv-proven`; the first was fixed at H2 */
+async function fixedInRound1(review?: Partial<ReviewSettings>) {
+  const fx = await provenRound(review)
+  const { items, item, ws, repo, head, delivery } = fx
+  const report = items.pulls.review(item.id)?.report as ReviewReport
+  items.loops.addRound(item.id, 1, head)
+  const rows = report.findings
+    .slice(0, 3)
+    .map((f, i) =>
+      items.loops.setFinding(
+        item.id,
+        { reader: 'second', reading: 'rv-proven', finding: { ...f, id: f.id as number } },
+        { counts: true, outcome: 'sent', round: 1, number: i + 1 },
+      ),
+    )
+  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
+  await repo.commitAll('tiller: run 3')
+  const h2 = await repo.head()
+  await delivery.recheckProven(item, h2, '', () => {}, undefined, dir)
+  items.loops.answer(item.id, 1, 'run-3', h2, 'answered')
+  items.loops.setOutcome(rows[0] as number, 'fixed', { test: FIXED_TEST })
+  items.loops.setOutcome(rows[1] as number, 'open', { reason: 'its test still does not pass' })
+  items.loops.setOutcome(rows[2] as number, 'open', { reason: 'its test still does not pass' })
+  const loopText = () =>
+    (fx.factory as unknown as { delivery: { loopText(id: string): string } }).delivery.loopText(
+      item.id,
+    )
+  return { ...fx, dir, rows, h2, loopText }
+}
+
+it('a finding fixed in round 1 whose proven test fails again after a base update is open again: the loop section, analyze and the PR agree with the merge decision', async () => {
+  const { items, item, ws, repo, delivery, comments, dir, rows, loopText } = await fixedInRound1()
+  expect(loopText()).toContain(
+    '- **fixed** in round 1 [second reader, quality] `a.txt:1` expired token accepted',
+  )
+  // the update from the base branch takes the fix out again
+  rmSync(join(ws, 'fixed.txt'))
+  await repo.commitAll('merge base into the task branch')
+  const h3 = await repo.head()
+  const before = comments.length
+  await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
+  expect(await delivery.provenOpen(item, h3)).toContain('expired token accepted')
+  const row = items.loops.findings(item.id).find((f) => f.id === rows[0])
+  expect(row).toMatchObject({
+    outcome: 'open',
+    reason: `its proven test fails again at ${h3.slice(0, 7)}`,
+  })
+  // the stored loop (what tiller analyze and the task page read) and the PR's loop section
+  expect(items.loops.summary(item.id)?.findings.filter((f) => f.outcome === 'fixed')).toEqual([])
+  const text = loopText()
+  expect(text).toContain(
+    `- **open** [second reader, quality] \`a.txt:1\` expired token accepted: its proven test fails again at ${h3.slice(0, 7)}`,
+  )
+  expect(text).not.toContain('**fixed**')
+  // the open pull request is told, once
+  const reopened = comments.slice(before).filter((c) => c.includes('**Finding reopened.**'))
+  expect(reopened).toHaveLength(1)
+  expect(reopened[0]).toContain('expired token accepted')
+  expect(reopened[0]).toContain(`its proven test fails again at ${h3.slice(0, 7)}`)
+  expect(reopened[0]).toMatch(new RegExp(`— codetiller · ${item.id}$`))
+  expect(items.events(item.id).some((e) => e.text?.includes('is open again'))).toBe(true)
+  expect(items.events(item.id).some((e) => e.text?.startsWith('proofs could not be re-run'))).toBe(
+    false,
+  )
+  // the same head again: nothing runs, nothing is said again
+  await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
+  expect(comments.slice(before).filter((c) => c.includes('**Finding reopened.**'))).toHaveLength(1)
+  // a later head where it still fails: already open, no second comment
+  writeFileSync(join(ws, 'later.txt'), 'later\n')
+  await repo.commitAll('tiller: run 5')
+  await delivery.recheckProven(item, await repo.head(), '', () => {}, undefined, dir)
+  expect(comments.slice(before).filter((c) => c.includes('**Finding reopened.**'))).toHaveLength(1)
+})
+
+it('a re-run that could not be made reopens nothing: the merge stays held, one timeline entry says so; a later failing re-run reopens', async () => {
+  const { items, item, ws, repo, delivery, comments, dir, rows, factory } = await fixedInRound1()
+  rmSync(join(ws, 'fixed.txt'))
+  await repo.commitAll('merge base into the task branch')
+  const h3 = await repo.head()
+  // the sandbox cannot run the tests at H3
+  const sandbox = (factory as unknown as { deps: FactoryDeps }).deps.sandbox
+  const exec = sandbox.exec.bind(sandbox)
+  sandbox.exec = async (req) => {
+    if (req.cmd.join(' ').includes('RUNTESTS')) throw new Error('container runtime is gone')
+    return exec(req)
+  }
+  const before = comments.length
+  await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
+  expect(
+    items.pulls
+      .proofChecks(item.id)
+      .filter((c) => c.head === h3)
+      .every((c) => c.outcome === 'no_report' || c.outcome === 'not_run'),
+  ).toBe(true)
+  // the merge stays held, as for any proof that did not pass
+  expect(await delivery.provenOpen(item, h3)).toContain('expired token accepted')
+  // the loop's record is left as it was, and the pull request is not told of a reopening
+  expect(items.loops.findings(item.id).find((f) => f.id === rows[0])?.outcome).toBe('fixed')
+  expect(comments.slice(before).some((c) => c.includes('**Finding reopened.**'))).toBe(false)
+  const said = items.events(item.id).filter((e) => e.text?.startsWith('proofs could not be re-run'))
+  expect(said).toHaveLength(1)
+  expect(said[0]?.text).toContain(
+    `proofs could not be re-run at ${h3.slice(0, 7)}: 3 proven tests gave no result; the findings stay open for the merge decision, and none is reopened in the review loop`,
+  )
+  expect(said[0]?.text).toContain(
+    '- [second reader] expired token accepted: test `src/fixed.proof.test.ts`',
+  )
+  expect(items.events(item.id).some((e) => e.text?.includes('is open again'))).toBe(false)
+  // the same head again: nothing runs, nothing more is said
+  await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
+  expect(
+    items.events(item.id).filter((e) => e.text?.startsWith('proofs could not be re-run')),
+  ).toHaveLength(1)
+  // the next head runs, and the test fails there: now it is reopened
+  sandbox.exec = exec
+  writeFileSync(join(ws, 'later.txt'), 'later\n')
+  await repo.commitAll('tiller: run 5')
+  const h4 = await repo.head()
+  await delivery.recheckProven(item, h4, '', () => {}, undefined, dir)
+  expect(items.loops.findings(item.id).find((f) => f.id === rows[0])).toMatchObject({
+    outcome: 'open',
+    reason: `its proven test fails again at ${h4.slice(0, 7)}`,
+  })
+  expect(comments.slice(before).filter((c) => c.includes('**Finding reopened.**'))).toHaveLength(1)
+  expect(
+    items.events(item.id).filter((e) => e.text?.startsWith('proofs could not be re-run')),
+  ).toHaveLength(1)
+})
+
+it('reopen_on_failed_rerun off: a fixed finding stays fixed in the loop while its failing test holds the merge', async () => {
+  const { items, item, ws, repo, delivery, comments, dir, rows } = await fixedInRound1({
+    reopen_on_failed_rerun: false,
+  })
+  rmSync(join(ws, 'fixed.txt'))
+  await repo.commitAll('merge base into the task branch')
+  const h3 = await repo.head()
+  await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
+  expect(await delivery.provenOpen(item, h3)).toContain('expired token accepted')
+  expect(items.loops.findings(item.id).find((f) => f.id === rows[0])?.outcome).toBe('fixed')
+  expect(comments.some((c) => c.includes('**Finding reopened.**'))).toBe(false)
+})
+
+it('a proof an earlier reading made goes with its finding when a later reading of the same finding is sent', async () => {
+  const { items, item, ws, repo, delivery } = await provenRound()
+  writeFileSync(join(ws, 'later.txt'), 'later\n')
+  await repo.commitAll('tiller: run 3')
+  const h2 = await repo.head()
+  // a later reading raises the same findings (same ids) and proves none of them itself
+  const later = items.findingIds.assign(
+    item.id,
+    'second',
+    'rv-later',
+    FIX_ROUND_READING as unknown as ReviewReport,
+  )
+  expect(later.findings.map((f) => f.id)).toEqual([1, 2, 3, 4])
+  items.pulls.addReview({
+    item_id: item.id,
+    head: h2,
+    run_id: 'rv-later',
+    verdict: 'concerns',
+    report: later,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  const { message } = await delivery.findingsToSend(item.id, 'all', {
+    reading: 'rv-later',
+    head: h2,
+  })
+  expect(message).toContain('Proven: the test `src/fixed.proof.test.ts` › `proof > lets`')
+  expect(message).toContain('Proven: the test `src/open.proof.test.ts` › `proof > drops`')
+})
+
 it("a re-run's pass counts only when the runner's exit code agrees", async () => {
   const { items, item, ws, repo, delivery } = await provenRound()
   // the head's code rewrites the report: the named test says passed, the runner exits 1

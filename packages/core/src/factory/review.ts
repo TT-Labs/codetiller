@@ -418,6 +418,14 @@ export interface ReviewSettings {
    */
   prove_every_head?: boolean
   /**
+   * With `prove_after_fix` on: a finding the review loop marked fixed (`work_review_findings`)
+   * whose proven test does not pass when it runs again on a later head is set back to open, with
+   * the head as its reason, and an open pull request gets a comment saying so: the loop section,
+   * `tiller analyze` and the merge decision agree. `false`: the row keeps saying fixed while the
+   * merge decision holds the merge. Factory only. Default {@link REOPEN_DEFAULT}.
+   */
+  reopen_on_failed_rerun?: boolean
+  /**
    * A person may send the deep reader's findings to the agent by hand (dashboard, API,
    * `tiller task review --send --deep`), as the second reader's. Default {@link DEEP_SEND_DEFAULT}.
    */
@@ -457,6 +465,7 @@ export const ReviewSettingsSchema = z
     prove_timeout_s: z.number().int().min(30).max(3_600).optional(),
     prove_after_fix: z.boolean().optional(),
     prove_every_head: z.boolean().optional(),
+    reopen_on_failed_rerun: z.boolean().optional(),
     deep_send: z.boolean().optional(),
   })
   .strict()
@@ -473,6 +482,7 @@ export const FACTORY_ONLY_REVIEW = [
   'prove_timeout_s',
   'prove_after_fix',
   'prove_every_head',
+  'reopen_on_failed_rerun',
 ] as const
 
 export type ReviewOverride = z.infer<typeof ReviewSettingsSchema>
@@ -507,6 +517,9 @@ export const PROVE_DEFAULTS = {
 /** a person may send the deep reader's findings by hand, as the second reader's */
 export const DEEP_SEND_DEFAULT = true
 
+/** a fixed finding whose proven test fails again on a later head is open again */
+export const REOPEN_DEFAULT = true
+
 export const REVIEW_DEFAULTS: ReviewSettings = {
   enabled: false,
   fix: 'off',
@@ -516,6 +529,7 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   budget_usd: 3,
   round_reading: true,
   ...PROVE_DEFAULTS,
+  reopen_on_failed_rerun: REOPEN_DEFAULT,
   deep_send: DEEP_SEND_DEFAULT,
   classify: 'scenario',
 }
@@ -547,6 +561,10 @@ export const provesAfterFix = (s: Pick<ReviewSettings, 'prove_after_fix'>) =>
  */
 export const provesEveryHead = (s: Pick<ReviewSettings, 'prove_every_head'>) =>
   s.prove_every_head ?? PROVE_DEFAULTS.prove_every_head
+
+/** `review.reopen_on_failed_rerun`, or its default */
+export const reopensOnFailedRerun = (s: Pick<ReviewSettings, 'reopen_on_failed_rerun'>) =>
+  s.reopen_on_failed_rerun ?? REOPEN_DEFAULT
 
 /** `review.deep_send`, or its default */
 export const sendsDeep = (s: Pick<ReviewSettings, 'deep_send'>) => s.deep_send ?? DEEP_SEND_DEFAULT
@@ -630,6 +648,7 @@ export const NARROW_ONLY_REVIEW: {
   prove_timeout_s: null,
   prove_after_fix: null,
   prove_every_head: null,
+  reopen_on_failed_rerun: null,
 }
 
 const shown = (v: unknown) => (v === undefined ? 'unset' : String(v))

@@ -1,4 +1,5 @@
 import type { Db } from '../store/db.js'
+import type { ProofOutcome } from './proof.js'
 import {
   blocking,
   type Classify,
@@ -273,6 +274,49 @@ export function answeredOutcome(i: {
     ? { outcome: 'fixed_no_test', reason: i.test.problem }
     : { outcome: 'fixed', reason: null }
 }
+
+/** why a fixed finding is open again: its proven test failed when it ran again at `head` */
+export const reopenReason = (head: string): string =>
+  `its proven test fails again at ${head.slice(0, 7)}`
+
+/**
+ * Did a re-run give a result of the test itself? `failed` and `passed` did; `no_report` and
+ * `not_run` (the run could not be made: sandbox, profile, dependencies, no report) and `errored`
+ * (outside the test's call: setup, collection) did not, and reopen nothing.
+ */
+export const rerunGaveResult = (outcome: ProofOutcome): boolean =>
+  outcome === 'passed' || outcome === 'failed'
+
+/**
+ * The loop's fixed findings (`fixed`, `fixed_no_test`) that are open again at `head`
+ * (`review.reopen_on_failed_rerun`): each whose finding (by its id) has a proven test that ran
+ * again at `head` and failed, with the reason. A re-run that gave no result of the test
+ * ({@link rerunGaveResult}) reopens nothing: it still holds the merge, as any proof not passed. A finding with several proofs is reopened
+ * once, by the first that did not pass; an open, refused or sent finding is left as it is (the
+ * round that answers a sent one settles it by the same test).
+ */
+export function toReopen(
+  rows: StoredLoopFinding[],
+  rechecked: { finding_id: number; outcome: ProofOutcome }[],
+  head: string,
+): { row: StoredLoopFinding; reason: string }[] {
+  const out: { row: StoredLoopFinding; reason: string }[] = []
+  for (const r of rechecked) {
+    if (r.outcome !== 'failed') continue
+    for (const row of rows)
+      if (
+        row.finding_id === r.finding_id &&
+        (row.outcome === 'fixed' || row.outcome === 'fixed_no_test') &&
+        !out.some((o) => o.row.id === row.id)
+      )
+        out.push({ row, reason: reopenReason(head) })
+  }
+  return out
+}
+
+/** the comment on an open pull request for a finding reopened ({@link toReopen}) */
+export const reopenedText = (row: StoredLoopFinding, reason: string): string =>
+  `**Finding reopened.** [${readerName(row.reader)}, ${row.tag}]${where(row)} ${row.title}: ${reason}. The review rounds section of this pull request says it was fixed${row.round ? ` in round ${row.round}` : ''}; it is open again, as the merge decision counts it, until its test passes on a later head.`
 
 const STOP_TEXT: Record<LoopStop, string> = {
   no_findings: 'no finding that counts (review.counts) is left',
