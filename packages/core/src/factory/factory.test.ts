@@ -3567,9 +3567,42 @@ it("a task updated after a reading: task review and --reread of that reading rea
   const asked = prompts.length
   const skipped = await factory.reread({ ...old, reading: { ...old.reading, head: orphan } })
   expect(skipped).toMatchObject({ verdict: 'skipped', run_id: null, cost_usd: null })
-  expect(skipped.text).toMatch(/^the base it read against is not recorded and cannot be told: /)
+  expect(skipped.text).toBe(
+    `the base it read against is not recorded and cannot be told: ${orphan.slice(0, 7)} shares no history with the task's base commit ${main.slice(0, 8)}`,
+  )
   expect(prompts.length).toBe(asked)
-  await expect(factory.readingBase(updated, orphan)).rejects.toThrow('cannot be told')
+  await expect(factory.readingBase(updated, orphan)).rejects.toThrow(
+    `the base of a reading of ${orphan.slice(0, 7)} cannot be told: ${orphan.slice(0, 7)} shares no history`,
+  )
+  // a base commit the task's repository does not hold is told apart from no common history
+  const gone = { ...updated, base_commit: 'e'.repeat(40) }
+  await expect(factory.readingBase(gone, read)).rejects.toThrow(
+    "cannot be told: the task's base commit eeeeeeee is not in the task's repository",
+  )
+  const missing = await factory.reread({ ...old, item: gone })
+  expect(missing).toMatchObject({ verdict: 'skipped' })
+  expect(missing.text).toContain("the task's base commit eeeeeeee is not in the task's repository")
+})
+
+it("a task updated after its change was made: the deep rule checks the change's own paths, not the base branch's later ones", async () => {
+  const { items, factory, item, repo, push } = await taskWithPr()
+  const read = await repo.head()
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.review = { ...REVIEW_DEFAULTS, enabled: true, deep: ['*.txt'] }
+  const delivery = (
+    factory as unknown as {
+      delivery: { deepNeeded(i: WorkItem, h: string): Promise<{ paths: string[] }> }
+    }
+  ).delivery
+  expect((await delivery.deepNeeded(item, read)).paths).toEqual(['a.txt'])
+  // main changes a guarded path the task never touched; the update moves the base commit there
+  push('other.txt', 'added on main\n')
+  await (await factory.update(item.id)).done
+  const updated = items.get(item.id) as WorkItem
+  // the head from before the update: only its own change, not other.txt as if it removed it
+  expect((await delivery.deepNeeded(updated, read)).paths).toEqual(['a.txt'])
+  // the head after the update: against the new base commit, the merged other.txt is not its own
+  expect((await delivery.deepNeeded(updated, await repo.head())).paths).toEqual(['a.txt'])
 })
 
 it("the second reader can read with a model of its own, and that model's limits", async () => {

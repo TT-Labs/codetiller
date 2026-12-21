@@ -833,7 +833,9 @@ export class Delivery {
   /** The changed paths of the task's change up to `head` that `review.deep` lists. */
   private async guarded(item: WorkItem, head: string, settings: ReviewSettings) {
     if (!settings.deep?.length) return []
-    return deepPaths(await this.changedPaths(item.id, item.base_commit, head), settings)
+    // the change's own paths: from where `head` left the base branch, as the readings diff
+    const base = await this.mustReadingBase(item, head)
+    return deepPaths(await this.changedPaths(item.id, base, head), settings)
   }
 
   /**
@@ -1140,26 +1142,33 @@ export class Delivery {
    * contains it; after an update (`tiller task update`, `/tiller update`) moved the base commit to
    * a later commit of the base branch, a head from before the update did not contain it, and
    * `base_commit..head` would show the base branch's later changes as undone by the change.
-   * undefined = there is none: the two share no history, or the base commit is not in the task's
-   * repository. Throws when `head` cannot be read.
+   * `why` = there is none: the base commit is not in the task's repository, or the two share no
+   * history. Throws when `head` cannot be read.
    */
-  async readingBase(item: WorkItem, head: string): Promise<string | undefined> {
+  async readingBase(item: WorkItem, head: string): Promise<{ base: string } | { why: string }> {
     const repo = this.base.paths.repo(item.id)
     await repo.git(['cat-file', '-e', `${head}^{commit}`])
-    return repo
+    const at = item.base_commit.slice(0, 8)
+    const present = await repo.git(['cat-file', '-e', `${item.base_commit}^{commit}`]).then(
+      () => true,
+      () => false,
+    )
+    if (!present) return { why: `the task's base commit ${at} is not in the task's repository` }
+    const base = await repo
       .git(['merge-base', item.base_commit, head])
-      .then((out) => out.trim() || undefined)
-      .catch(() => undefined)
+      .then((out) => out.trim())
+      .catch(() => '')
+    return base
+      ? { base }
+      : { why: `${head.slice(0, 7)} shares no history with the task's base commit ${at}` }
   }
 
   /** {@link readingBase}, or why there is none */
   async mustReadingBase(item: WorkItem, head: string): Promise<string> {
-    const base = await this.readingBase(item, head)
-    if (!base)
-      throw new UserError(
-        `the base of a reading of ${head.slice(0, 7)} cannot be told: it shares no history with the task's base commit ${item.base_commit.slice(0, 8)}`,
-      )
-    return base
+    const r = await this.readingBase(item, head)
+    if ('why' in r)
+      throw new UserError(`the base of a reading of ${head.slice(0, 7)} cannot be told: ${r.why}`)
+    return r.base
   }
 
   /**
@@ -1175,17 +1184,19 @@ export class Delivery {
     try {
       const settings = await this.reviewFor(c.item)
       used = classify ?? settings.classify
-      const base = c.reading.base ?? (await this.readingBase(c.item, c.reading.head))
-      if (!base)
+      const told = c.reading.base
+        ? { base: c.reading.base }
+        : await this.readingBase(c.item, c.reading.head)
+      if ('why' in told)
         return {
           candidate: c,
           verdict: 'skipped',
           classify: null,
           run_id: null,
           cost_usd: null,
-          text: `the base it read against is not recorded and cannot be told: ${c.reading.head.slice(0, 7)} shares no history with the task's base commit ${c.item.base_commit.slice(0, 8)}`,
+          text: `the base it read against is not recorded and cannot be told: ${told.why}`,
         }
-      const r = await this.readChange(c.item, base, c.reading.head, {
+      const r = await this.readChange(c.item, told.base, c.reading.head, {
         saidBefore: c.reading.created_at,
         model: settings.model,
         classify: used,
