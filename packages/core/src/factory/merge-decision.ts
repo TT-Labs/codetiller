@@ -61,6 +61,12 @@ export interface MergeInput {
    * absent = none needed
    */
   deep?: ReviewVerdict | null | 'unknown'
+  /**
+   * the titles of the readers' proven findings open at the head (`fix-round.ts` `openProven`): a
+   * test that failed on the branch and was not seen passing since; absent = not looked at
+   * (`review.prove_after_fix` off)
+   */
+  proven?: string[]
   /** each file the change touches, base to head, with its text on both sides; null = could not be read */
   changes: FileChange[] | null
   /** the task's alerts: the package and the files they name */
@@ -168,6 +174,11 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   else if (input.deep === null) fail('review', 'the deep reader has not read the head')
   else if (input.deep === 'concerns') fail('review', 'the deep reader raised concerns')
   else if (input.deep === 'error') fail('review', 'the deep reader could not read the change')
+  if (input.proven?.length)
+    fail(
+      'review',
+      `${input.proven.length === 1 ? 'a finding proven by a test is' : `${input.proven.length} findings proven by a test are`} open at the head (the test does not pass there): ${list(input.proven)}`,
+    )
   if (input.changes === null) fail('diff', 'the files the change touches could not be read')
   else {
     const packages = [...new Set(input.alerts.map((a) => `${a.ecosystem}:${a.package}`))]

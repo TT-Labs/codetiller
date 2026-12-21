@@ -106,6 +106,17 @@ export const MIGRATIONS: Migration[] = [
         if (!columns.includes(column)) throw new Error(`work_proofs has no column ${column}`)
     },
   },
+  {
+    name: "a proven test run again after the fix names the head it ran on, and the agent's refusal (work_proofs.after_fix_head, .refusal)",
+    // proofs from before were never run after a fix nor refused
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_proofs)').all() as { name: string }[]
+      ).map((c) => c.name)
+      for (const column of ['after_fix_head', 'refusal'])
+        if (!columns.includes(column)) db.exec(`ALTER TABLE work_proofs ADD COLUMN ${column} TEXT`)
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

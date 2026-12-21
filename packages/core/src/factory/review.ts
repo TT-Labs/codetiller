@@ -355,6 +355,12 @@ export interface ReviewSettings {
   prove?: boolean
   /** the most seconds one proof run (a reading's tests in a fresh container) may take; factory only */
   prove_timeout_s?: number
+  /**
+   * A proven finding sent to the agent carries its test; on the head that answers it the test runs
+   * again (`fix-round.ts`), and one that still fails stays open and holds back the merge decision.
+   * Factory only. Default {@link PROVE_DEFAULTS}.
+   */
+  prove_after_fix?: boolean
 }
 
 export const REVIEW_LEVELS = ['concerns', 'notes'] as const
@@ -386,6 +392,7 @@ export const ReviewSettingsSchema = z
     deep_prove: z.boolean().optional(),
     prove: z.boolean().optional(),
     prove_timeout_s: z.number().int().min(30).max(3_600).optional(),
+    prove_after_fix: z.boolean().optional(),
   })
   .strict()
 
@@ -393,7 +400,12 @@ export const ReviewSettingsSchema = z
  * The settings only the factory's tiller.yaml sets: whether a reader may run tests it wrote, and
  * for how long. A repository's own file is written by the same changes the readers read.
  */
-export const FACTORY_ONLY_REVIEW = ['deep_prove', 'prove', 'prove_timeout_s'] as const
+export const FACTORY_ONLY_REVIEW = [
+  'deep_prove',
+  'prove',
+  'prove_timeout_s',
+  'prove_after_fix',
+] as const
 
 export type ReviewOverride = z.infer<typeof ReviewSettingsSchema>
 
@@ -413,9 +425,15 @@ export function readerHarness(
 
 /**
  * Proving: on for the deep reader, which reads few changes and those where a wrong finding costs
- * most; off for the second reader, which reads every change. Five minutes per proof run.
+ * most; off for the second reader, which reads every change. Five minutes per proof run. A
+ * proven finding's test runs again after the fix: it costs a run only where a reader proved.
  */
-export const PROVE_DEFAULTS = { deep_prove: true, prove: false, prove_timeout_s: 300 } as const
+export const PROVE_DEFAULTS = {
+  deep_prove: true,
+  prove: false,
+  prove_timeout_s: 300,
+  prove_after_fix: true,
+} as const
 
 export const REVIEW_DEFAULTS: ReviewSettings = {
   enabled: false,
@@ -443,6 +461,10 @@ export const proves = (s: Pick<ReviewSettings, 'deep_prove' | 'prove'>, reader: 
 /** `review.prove_timeout_s`, or its default */
 export const proveTimeout = (s: Pick<ReviewSettings, 'prove_timeout_s'>) =>
   s.prove_timeout_s ?? PROVE_DEFAULTS.prove_timeout_s
+
+/** `review.prove_after_fix`, or its default */
+export const provesAfterFix = (s: Pick<ReviewSettings, 'prove_after_fix'>) =>
+  s.prove_after_fix ?? PROVE_DEFAULTS.prove_after_fix
 
 /** the model the deep reader reads with; undefined = the task's */
 export const deepModel = (s: ReviewSettings) => s.deep_model ?? s.model
@@ -521,6 +543,11 @@ export function findingsMessage(
   findings: ReviewFinding[],
   from: { round: { n: number; of: number } } | { person?: string },
   deep: ReviewFinding[] = [],
+  /**
+   * the tests of the findings above that a reader proved (`review.prove_after_fix`), each under
+   * its finding (matched by the object); none = the message as without proofs
+   */
+  proven: ProvenTest[] = [],
 ): string {
   const all = [...findings, ...deep]
   const notesOnly = all.every((f) => !blocking(f))
@@ -535,7 +562,12 @@ export function findingsMessage(
     'round' in from
       ? `${who} ${what} this change. This is review round ${from.round.n} of ${from.round.of}; a human reviews the pull request after it.`
       : `${from.person ?? 'A human'} sends you these findings of a second reader (a separate, read-only session that saw only the task and your diff) about this change.`
-  const line = (f: ReviewFinding) => `- [${tagOf(f)}] ${at(f)}${wordsOf(f)}`
+  const line = (f: ReviewFinding) => {
+    const text = `- [${tagOf(f)}] ${at(f)}${wordsOf(f)}`
+    const p = proven.find((t) => t.finding === f)
+    return p ? `${text}\n\n${provenTestText(p)}\n` : text
+  }
+  const proved = proven.filter((p) => all.includes(p.finding))
   return [
     head,
     '',
@@ -546,7 +578,59 @@ export function findingsMessage(
     notesOnly
       ? 'Change what is worth it. Where a note is wrong or not worth a change, leave the code and say why in your summary.'
       : 'Fix what is right. Where a finding is wrong, leave the code and say why in your summary.',
+    ...(proved.length ? ['', PROVEN_TERMS] : []),
   ].join('\n')
+}
+
+/** A proven finding's test, as it goes to the agent with the finding (`findingsMessage`). */
+export interface ProvenTest {
+  /** the finding it proves: the very object of the list it is sent in */
+  finding: ReviewFinding
+  /** repo-relative path, as the reader wrote it */
+  test: string
+  test_name: string | null
+  /** how it failed on the branch */
+  detail: string
+  content: string
+}
+
+/** how the agent refuses a proven test: one line of its summary ({@link parseRefusals}) */
+export const REFUSE_LINE = 'Refuse test <path>: <reason>'
+
+const PROVEN_TERMS = [
+  'A finding marked "proven" comes with a test the reader wrote, which fails on your change for the reason the finding gives. The fix must make that test pass: the factory runs it again, unchanged, on the commit you deliver, and a proven finding whose test still fails stays open whatever your summary says.',
+  "You may adopt the test as the regression test of the fix (add it to the repository's tests as it is, or adapted to their style).",
+  `If a test asserts behaviour the task never asked for, you may refuse it: leave the code as the task wants it and write one line in your summary, \`${REFUSE_LINE}\`. The finding then stays open, and your reason and the test go to the human who reviews the pull request.`,
+].join(' ')
+
+/** A file's content in a Markdown fence that its own backticks cannot close. */
+export function fenced(content: string, path = ''): string {
+  const lang = /\.([A-Za-z0-9]+)$/.exec(path)?.[1] ?? ''
+  // a run of three backticks in the content would end the block: broken up by a zero-width space
+  const body = content.replace(/```/g, '``\u200b`').replace(/\n$/, '')
+  return `\`\`\`${lang}\n${body}\n\`\`\``
+}
+
+/** a proven test as the agent's message shows it, under its finding */
+export function provenTestText(p: ProvenTest): string {
+  const name = p.test_name ? ` › \`${p.test_name}\`` : ''
+  return [
+    `  Proven: the test \`${p.test}\`${name} fails on your change: ${oneLine(p.detail, 400)}`,
+    '',
+    fenced(p.content, p.test),
+  ].join('\n')
+}
+
+/**
+ * The proven tests the agent refused in its summary: one line each, `Refuse test <path>:
+ * <reason>` (the path also in backticks, the line also as a list item or quote), by path; a
+ * later line for the same path wins.
+ */
+export function parseRefusals(summary: string): Map<string, string> {
+  const out = new Map<string, string>()
+  const line = /^[\s>*-]*refuse(?:d)?\s+(?:the\s+)?test\s+`?([^`\s:]+)`?\s*:\s*(\S.*)$/gim
+  for (const m of summary.matchAll(line)) out.set(m[1] as string, (m[2] as string).trim())
+  return out
 }
 
 /** The findings of a reading, numbered as {@link pickFindings} takes them: `1. [quality] …`. */

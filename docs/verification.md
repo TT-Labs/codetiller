@@ -284,6 +284,25 @@ When the rounds are used up, the reading has nothing that starts a round at this
 > [!NOTE]
 > `fix: auto` sends text an agent wrote back to an agent. The reader is read-only and the fixing agent runs in its sandbox as always; the human still reviews the pull request. Each round costs one reading and one run.
 
+#### A proven finding in the round
+
+A finding a reader [proved with a test](#proving-a-finding-with-a-test) is no longer only a claim, so the round treats it as one a test can settle. With [`review.prove_after_fix`](configuration.md#factoryreview) on (the default, factory only):
+
+1. **The test goes with the finding.** In the agent's message, a proven finding sent by a round or [by hand](#send-findings-by-hand) carries its test: the path, the test's name, how it failed on the branch, and the file as the reader wrote it. The message says that the fix must make this test pass. The agent may adopt the test as the regression test. It may also refuse a test that asserts behaviour the task never asked for, with one line in its summary: `Refuse test <path>: <reason>`.
+2. **The test runs again on the fix.** When the run that answers the findings is delivered and its head passes verification, each proven test of the findings sent runs again on that head. It runs unchanged, as the reader wrote it, as the reader's tests ran: a fresh export, a fresh container, no network, no credentials, for at most `review.prove_timeout_s`. The result is stored with the head it ran on, and the runner's output is kept with the run (`proof-after-fix.log`). If the agent adopted the test unchanged at its own path and verification of the head ran it and it passed, it is not run again. If the head has another file at that path, the reader's test runs beside it, as `<name>.tiller-proof.test.ts` (or `_tiller_proof_test.go`, `test_<name>_tiller_proof.py`).
+3. **A test that passes closes the finding; one that does not keeps it open**, whatever the agent's summary says. That includes a test that errors or cannot be run. An open finding's test runs again on each later head the factory delivers that passes verification, until it passes. While a proven finding is open at the pull request's head, it holds back the [merge decision](configuration.md#merge-decision).
+4. **A refusal goes to the human.** The refusal does not close the finding. The timeline gets the refusal and the test. Before the pull request opens, its description gets a section, *Proven findings still open*, with each proven finding that went back to the agent and is still open, and, where the agent refused the test, the refusal and the test. After it opens, each refusal is a comment on the pull request, signed by the factory like its other comments. The description is never rewritten.
+
+The timeline says what each test did:
+
+```text
+proven findings checked again on 1a2b3c4: 1 closed, 1 open
+- [deep reader] symlinked parent accepted: test `src/guard.proof.test.ts` › `guard > through` passes: closed
+- [deep reader] audit line dropped: test `src/audit.proof.test.ts` › `audit > drops` still fails: stays open (AssertionError: …)
+```
+
+A finding without a proof (claimed, or in words) goes and is read as before. With `prove_after_fix: false`, a proven finding is sent without its test, nothing runs again, and the merge decision does not look at proofs.
+
 ```yaml
 # tiller.yaml
 factory:
@@ -297,7 +316,7 @@ factory:
     classify: scenario       # default: a finding with a failing case is a concern · weight: as before
 ```
 
-A repository can override any of these in its own `.factory/factory.yaml`, which wins field by field, except the settings for [proving a finding with a test](configuration.md#factoryreview) (`deep_prove`, `prove`, `prove_timeout_s`), which only the factory's `tiller.yaml` sets. It is read from git at the task's base commit, never from the agent's workspace:
+A repository can override any of these in its own `.factory/factory.yaml`, which wins field by field, except the settings for [proving a finding with a test](configuration.md#factoryreview) (`deep_prove`, `prove`, `prove_timeout_s`, `prove_after_fix`), which only the factory's `tiller.yaml` sets. It is read from git at the task's base commit, never from the agent's workspace:
 
 ```yaml
 # .factory/factory.yaml
@@ -408,7 +427,7 @@ deep reader: 2 concerns, 1 note, 1 of 3 proven by a test
 - [note, claimed] `src/guard.ts:41` a case in words: …
 ```
 
-A proven finding weighs as much as a claimed one: proving says which findings a test backs, it does not change the verdict, the review round or the merge decision. When the proof run cannot be made (no dependencies, a container that does not start), the reading stands and every finding that names a test stays claimed (`no_report`), with the reason.
+In the reading itself a proven finding weighs as much as a claimed one: proving does not change the verdict or which findings a round sends. After the reading it does: the finding's test goes to the agent with it, runs again on the fix, and while it fails the finding stays open and holds back the merge decision (see [A proven finding in the round](#a-proven-finding-in-the-round)). When the proof run cannot be made (no dependencies, a container that does not start), the reading stands and every finding that names a test stays claimed (`no_report`), with the reason.
 
 ## Known open
 

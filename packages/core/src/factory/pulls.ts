@@ -91,6 +91,10 @@ export interface StoredProof {
   detail: string | null
   created_at: string
   updated_at: string
+  /** the commit `result_after_fix` is of; null = not run after a fix (yet) */
+  after_fix_head: string | null
+  /** the agent's reason for refusing the test; null = not refused */
+  refusal: string | null
 }
 
 const SentNumbers = z.array(z.number().int().positive())
@@ -285,12 +289,23 @@ export class Pulls {
     )
   }
 
-  /** What the same test did once the finding was fixed; false = no such proof. */
-  setProofAfterFix(runId: string, finding: number, outcome: ProofOutcome): boolean {
+  /**
+   * What the same test did once the finding was answered, on `at.head`, and the agent's refusal
+   * of it (`at.refusal`; absent = the one on record stays); false = no such proof.
+   */
+  setProofAfterFix(
+    runId: string,
+    finding: number,
+    outcome: ProofOutcome,
+    at: { head?: string; refusal?: string | null } = {},
+  ): boolean {
+    const refusal = at.refusal === undefined ? 'refusal' : '?'
     return (
       this.db.run(
-        'UPDATE work_proofs SET result_after_fix = ?, updated_at = ? WHERE run_id = ? AND finding = ?',
+        `UPDATE work_proofs SET result_after_fix = ?, after_fix_head = ?, refusal = ${refusal}, updated_at = ? WHERE run_id = ? AND finding = ?`,
         outcome,
+        at.head ?? null,
+        ...(at.refusal === undefined ? [] : [at.refusal]),
         this.db.now(),
         runId,
         finding,

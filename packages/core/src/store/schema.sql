@@ -264,7 +264,10 @@ CREATE TABLE IF NOT EXISTS work_reviews (
 -- did_not_compile, no_report, other_failure, bad_assertion, not_run). The test as the reader
 -- wrote it is `test_content`, or a file at `artifact`. `result_on_branch` and `result_after_fix`
 -- = what the test did (passed, failed, errored, no_report, not_run); NULL after the fix = not run
--- there yet.
+-- there yet. `after_fix_head` = the commit `result_after_fix` is of: the head of the agent's run
+-- that answered the finding (a proven finding stays open until its test passes there).
+-- `refusal` = the agent's reason for refusing the test (`Refuse test <path>: …` in its summary);
+-- NULL = not refused.
 CREATE TABLE IF NOT EXISTS work_proofs (
   run_id TEXT NOT NULL,
   item_id TEXT NOT NULL REFERENCES work_items(id),
@@ -281,6 +284,8 @@ CREATE TABLE IF NOT EXISTS work_proofs (
   detail TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  after_fix_head TEXT,
+  refusal TEXT,
   PRIMARY KEY (run_id, finding)
 );
 
