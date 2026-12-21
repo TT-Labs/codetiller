@@ -68,6 +68,11 @@ export interface StoredReview {
   scope: ReviewScope
   /** the ids (`work_findings.id`) of its findings sent to the agent; null = none */
   sent: number[] | null
+  /**
+   * the commit it diffed against (`base..head`): where `head` left the task's base branch, or for
+   * a round the head the reading before it read; null = a reading from before it was kept
+   */
+  base: string | null
 }
 
 /** A reader's test for one finding and what it showed (`work_proofs`). */
@@ -233,19 +238,21 @@ export class Pulls {
    * report without an id gets the task's (`finding-ids.ts`); one with an id keeps it.
    */
   addReview(
-    r: Omit<StoredReview, 'created_at' | 'reader' | 'scope' | 'sent'> & {
+    r: Omit<StoredReview, 'created_at' | 'reader' | 'scope' | 'sent' | 'base'> & {
       reader?: Reader
       scope?: ReviewScope
+      base?: string | null
     },
   ) {
     this.db.run(
       `INSERT OR REPLACE INTO work_reviews
-         (run_id, item_id, head, reader, verdict, report, cost_usd, turns, duration_s, created_at, scope)
-       VALUES (@run_id, @item_id, @head, @reader, @verdict, @report, @cost_usd, @turns, @duration_s, @created_at, @scope)`,
+         (run_id, item_id, head, reader, verdict, report, cost_usd, turns, duration_s, created_at, scope, base)
+       VALUES (@run_id, @item_id, @head, @reader, @verdict, @report, @cost_usd, @turns, @duration_s, @created_at, @scope, @base)`,
       {
         reader: 'second',
         scope: 'full',
         ...r,
+        base: r.base ?? null,
         report: toJson(this.withIds(r.item_id, r.reader ?? 'second', r.run_id, r.report)),
         created_at: this.db.now(),
       },

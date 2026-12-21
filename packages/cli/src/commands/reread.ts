@@ -177,13 +177,17 @@ export async function rereadCommand(
     }
     if (!r) break
     results.push(r)
-    if (!opts.json) out(`${rereadLine(r)}${r.verdict === 'error' ? `: ${r.text}` : ''}`)
+    if (!opts.json)
+      out(
+        `${rereadLine(r)}${r.verdict === 'error' || r.verdict === 'skipped' ? `: ${r.text}` : ''}`,
+      )
   }
   const notRead = candidates.slice(results.length)
   const stopped = stop
     ? `${stop}: ${notRead.length} of ${candidates.length} readings not read`
     : undefined
-  const spentLine = `spent ${usd(spent)} on ${results.length} reading${results.length === 1 ? '' : 's'}`
+  const done = results.filter((r) => r.verdict !== 'skipped').length
+  const spentLine = `spent ${usd(spent)} on ${done} reading${done === 1 ? '' : 's'}`
   const summary = rereadSummary(results, rounds, notRead.length)
   const dir = join(io.artifacts, `reread-${started.toISOString().replace(/[:.]/g, '-')}`)
   const file = join(dir, 'reread.json')
@@ -202,6 +206,7 @@ export async function rereadCommand(
       task: r.candidate.item.id,
       reading: r.candidate.reading.run_id,
       head: r.candidate.reading.head,
+      base: r.candidate.reading.base,
       acted_on: r.candidate.actedOn,
       old: r.candidate.reading.verdict,
       new: r.verdict,
