@@ -1776,9 +1776,10 @@ export class Delivery {
    * `review.prove_every_head` on any proven finding of an earlier head, sent or not: each one's
    * test runs again on `head`, unchanged, as the reader's tests ran (`fix-round.ts`), and what it did is
    * kept for that head (`work_proof_checks`). One that passes closes its finding at `head` only,
-   * one that does not keeps it open; every new head runs it again. A test the agent refused (`summary`) goes, with its refusal, to the
-   * timeline and, while the pull request is open, to a comment on it; before it opens, the pull
-   * request's body says it. A run that cannot be made leaves the findings open.
+   * one that does not keeps it open; every new head runs it again. A test the agent refused
+   * (`summary`) goes, with its refusal, to the timeline and, while the pull request is open, to a
+   * comment on it, once per finding and reason (a later run that repeats it posts none); before it
+   * opens, the pull request's body says it. A run that cannot be made leaves the findings open.
    */
   private async recheckProven(
     item: WorkItem,
@@ -1839,8 +1840,10 @@ export class Delivery {
     // before the pull request opens its body says them; after, each is a comment of its own
     const pr = items.pulls.pr(item.id)
     if (!pr) return
+    // once per finding and reason: `r.proof` is the row as it was before this head, so a refusal
+    // the agent only repeats was said already (in a comment, or in the body the PR opened with)
     for (const r of results)
-      if (r.refusal)
+      if (r.refusal && r.refusal !== r.proof.refusal)
         await this.reply(
           item,
           pr.number,

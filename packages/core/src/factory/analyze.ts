@@ -49,7 +49,7 @@ export interface AnalyzedTask {
 /** A task's review loop as the store has it: rounds, the outcome of each finding, the stop. */
 export interface TaskLoop {
   rounds: number
-  /** what the run that answered each round cost */
+  /** what the write runs of each round cost: every run since it was sent, up to the one that answered it */
   roundRunsCost_usd: number
   findings: { outcome: string; counts: boolean }[]
   /** why it last stopped, and when; null = it has not stopped (a round is open) */

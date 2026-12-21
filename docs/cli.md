@@ -109,7 +109,7 @@ Options of `tiller task enqueue`:
 | Option | Meaning |
 | --- | --- |
 | `--no-preflight` | Start the first run without the read-only assessment. |
-| `--model <id>` | Run on this model from now on. `default`: back to the default. |
+| `--model <id>` | Run on this model from now on. `default`: back to the default. Given with `--as-one` or `--accept-recommendations`, the model is kept only if that answer is: when the answer is refused, the model stays as it was. |
 | `--out-of-order` | Start without waiting: for the part before it in a split, or for work in flight its files overlap with (running, with an open pull request, or run and not done). Also works on a queued task. See [Tasks that touch the same files](tasks.md#tasks-that-touch-the-same-files). |
 | `--as-one` | The [preflight](tasks.md#preflight) found the task too large: run it as one task, without the proposed split. The timeline records it. |
 | `--accept-recommendations` | Answer each of the preflight's questions with the option it recommends (`Recommended: <option>`). Refused when a question carries no recommendation. For a task the preflight found too large, only together with `--as-one`. A message goes along with it. |
