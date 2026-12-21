@@ -19,6 +19,7 @@ import type { AlertRow } from './dependabot.js'
 import { withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
 import {
+  notRerunText,
   openProven,
   type ProvenRules,
   provenSection,
@@ -1932,8 +1933,14 @@ export class Delivery {
     const text = recheckedText(head, results)
     items.event(item.id, 'factory', 'review', text, runId)
     log(text.split('\n')[0] as string)
-    // a finding the loop marked fixed whose test did not pass here is open again
-    // (`review.reopen_on_failed_rerun`): the loop's row follows the merge decision
+    // a re-run that could not be made holds the merge as before, and is said once for the head
+    const notRerun = notRerunText(head, results)
+    if (notRerun) {
+      items.event(item.id, 'factory', 'review', notRerun, runId)
+      log(notRerun.split('\n')[0] as string)
+    }
+    // a finding the loop marked fixed whose test failed here is open again
+    // (`review.reopen_on_failed_rerun`); one whose re-run gave no result is not
     const reopened = reopensOnFailedRerun(settings)
       ? toReopen(
           items.loops.findings(item.id),

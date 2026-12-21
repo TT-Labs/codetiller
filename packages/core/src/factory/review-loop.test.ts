@@ -309,7 +309,7 @@ it('a finding fixed without a test the round added or changed says so in the pul
   store.close()
 })
 
-it('a fixed finding whose proven test does not pass again at a later head is open again, by its id, once', () => {
+it('a fixed finding whose proven test fails again at a later head is open again, by its id, once', () => {
   const { store, items, t } = fixture()
   const row = (id: number, outcome: 'fixed' | 'fixed_no_test' | 'refused' | 'open' | 'sent') => {
     const r = items.loops.setFinding(
@@ -341,12 +341,27 @@ it('a fixed finding whose proven test does not pass again at a later head is ope
     ],
     head,
   )
+  // a re-run that gave no result of the test (no report, not run, errored) reopens nothing
   expect(out.map((o) => [o.row.id, o.reason])).toEqual([
     [fixed, 'its proven test fails again at ccccccc'],
-    [noTest, 'its proven test did not pass at ccccccc (no report)'],
   ])
-  expect(out.some((o) => o.row.id === passed)).toBe(false)
-  expect(reopenReason('failed', head)).toBe('its proven test fails again at ccccccc')
+  expect(out.some((o) => o.row.id === noTest || o.row.id === passed)).toBe(false)
+  expect(
+    toReopen(
+      items.loops.findings(t.id),
+      [
+        { finding_id: 1, outcome: 'not_run' },
+        { finding_id: 1, outcome: 'errored' },
+      ],
+      head,
+    ),
+  ).toEqual([])
+  expect(
+    toReopen(items.loops.findings(t.id), [{ finding_id: 2, outcome: 'failed' }], head).map(
+      (o) => o.row.id,
+    ),
+  ).toEqual([noTest])
+  expect(reopenReason(head)).toBe('its proven test fails again at ccccccc')
   expect(reopenedText(out[0]?.row as never, out[0]?.reason as string)).toBe(
     '**Finding reopened.** [second reader, quality] `a.ts:1` finding 1: its proven test fails again at ccccccc. The review rounds section of this pull request says it was fixed in round 1; it is open again, as the merge decision counts it, until its test passes on a later head.',
   )

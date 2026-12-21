@@ -58,7 +58,8 @@ factory:
   # holds back the merge decision. prove_every_head (default true): every proven finding, sent or
   # not, stays open at each later head until its test passes there. reopen_on_failed_rerun (default
   # true, recommended): a finding the review loop fixed whose proven test fails again on a later head
-  # is open again, with a PR comment once the PR is open. The prove settings and
+  # is open again, with a PR comment once the PR is open (a re-run that could not be made reopens
+  # nothing). The prove settings and
   # budget_usd are only set here, never in a repository's .factory/factory.yaml. deep_send
   # (default true): a person may send the deep reader's findings to the agent by hand, as the
   # second reader's.

@@ -4502,6 +4502,9 @@ it('a finding fixed in round 1 whose proven test fails again after a base update
   expect(reopened[0]).toContain(`its proven test fails again at ${h3.slice(0, 7)}`)
   expect(reopened[0]).toMatch(new RegExp(`— codetiller · ${item.id}$`))
   expect(items.events(item.id).some((e) => e.text?.includes('is open again'))).toBe(true)
+  expect(items.events(item.id).some((e) => e.text?.startsWith('proofs could not be re-run'))).toBe(
+    false,
+  )
   // the same head again: nothing runs, nothing is said again
   await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
   expect(comments.slice(before).filter((c) => c.includes('**Finding reopened.**'))).toHaveLength(1)
@@ -4510,6 +4513,61 @@ it('a finding fixed in round 1 whose proven test fails again after a base update
   await repo.commitAll('tiller: run 5')
   await delivery.recheckProven(item, await repo.head(), '', () => {}, undefined, dir)
   expect(comments.slice(before).filter((c) => c.includes('**Finding reopened.**'))).toHaveLength(1)
+})
+
+it('a re-run that could not be made reopens nothing: the merge stays held, one timeline entry says so; a later failing re-run reopens', async () => {
+  const { items, item, ws, repo, delivery, comments, dir, rows, factory } = await fixedInRound1()
+  rmSync(join(ws, 'fixed.txt'))
+  await repo.commitAll('merge base into the task branch')
+  const h3 = await repo.head()
+  // the sandbox cannot run the tests at H3
+  const sandbox = (factory as unknown as { deps: FactoryDeps }).deps.sandbox
+  const exec = sandbox.exec.bind(sandbox)
+  sandbox.exec = async (req) => {
+    if (req.cmd.join(' ').includes('RUNTESTS')) throw new Error('container runtime is gone')
+    return exec(req)
+  }
+  const before = comments.length
+  await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
+  expect(
+    items.pulls
+      .proofChecks(item.id)
+      .filter((c) => c.head === h3)
+      .every((c) => c.outcome === 'no_report' || c.outcome === 'not_run'),
+  ).toBe(true)
+  // the merge stays held, as for any proof that did not pass
+  expect(await delivery.provenOpen(item, h3)).toContain('expired token accepted')
+  // the loop's record is left as it was, and the pull request is not told of a reopening
+  expect(items.loops.findings(item.id).find((f) => f.id === rows[0])?.outcome).toBe('fixed')
+  expect(comments.slice(before).some((c) => c.includes('**Finding reopened.**'))).toBe(false)
+  const said = items.events(item.id).filter((e) => e.text?.startsWith('proofs could not be re-run'))
+  expect(said).toHaveLength(1)
+  expect(said[0]?.text).toContain(
+    `proofs could not be re-run at ${h3.slice(0, 7)}: 3 proven tests gave no result; the findings stay open for the merge decision, and none is reopened in the review loop`,
+  )
+  expect(said[0]?.text).toContain(
+    '- [second reader] expired token accepted: test `src/fixed.proof.test.ts`',
+  )
+  expect(items.events(item.id).some((e) => e.text?.includes('is open again'))).toBe(false)
+  // the same head again: nothing runs, nothing more is said
+  await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
+  expect(
+    items.events(item.id).filter((e) => e.text?.startsWith('proofs could not be re-run')),
+  ).toHaveLength(1)
+  // the next head runs, and the test fails there: now it is reopened
+  sandbox.exec = exec
+  writeFileSync(join(ws, 'later.txt'), 'later\n')
+  await repo.commitAll('tiller: run 5')
+  const h4 = await repo.head()
+  await delivery.recheckProven(item, h4, '', () => {}, undefined, dir)
+  expect(items.loops.findings(item.id).find((f) => f.id === rows[0])).toMatchObject({
+    outcome: 'open',
+    reason: `its proven test fails again at ${h4.slice(0, 7)}`,
+  })
+  expect(comments.slice(before).filter((c) => c.includes('**Finding reopened.**'))).toHaveLength(1)
+  expect(
+    items.events(item.id).filter((e) => e.text?.startsWith('proofs could not be re-run')),
+  ).toHaveLength(1)
 })
 
 it('reopen_on_failed_rerun off: a fixed finding stays fixed in the loop while its failing test holds the merge', async () => {

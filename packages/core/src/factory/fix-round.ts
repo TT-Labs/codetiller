@@ -288,6 +288,24 @@ export function recheckedText(head: string, results: Rechecked[]): string {
 }
 
 /**
+ * The timeline's entry for the proven tests whose re-run at `head` gave no result of the test
+ * itself (`no_report`, `not_run`: the run could not be made; `errored`: outside the test's call):
+ * the findings stay open for the merge decision, and the review loop reopens none of them. Empty
+ * when every re-run gave a result.
+ */
+export function notRerunText(head: string, results: Rechecked[]): string {
+  const none = results.filter((r) => r.outcome !== 'passed' && r.outcome !== 'failed')
+  if (!none.length) return ''
+  return [
+    `proofs could not be re-run at ${head.slice(0, 7)}: ${none.length} proven test${none.length === 1 ? '' : 's'} gave no result; the findings stay open for the merge decision, and none is reopened in the review loop`,
+    ...none.map(
+      (r) =>
+        `- [${readerName(r.reader)}] ${r.title}: test ${testOf(r.proof)} (${r.outcome.replace('_', ' ')}: ${oneLine(r.detail)})`,
+    ),
+  ].join('\n')
+}
+
+/**
  * The pull request's section on proven findings that are still open after their test ran again
  * (the caller picks them): each with its test, and where the agent refused the test, its reason
  * and the test. Empty when there is none.
