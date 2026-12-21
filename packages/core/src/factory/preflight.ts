@@ -130,14 +130,22 @@ const text = (v: unknown): string =>
           ? ''
           : String(v)
 
-/** an entry of the questions list: a `recommendation` key of a structured one keeps its label */
-const question = (v: unknown): string =>
-  v && typeof v === 'object' && !Array.isArray(v)
-    ? Object.entries(v)
-        .map(([k, x]) => (RECOMMENDS.test(k) && text(x) ? `Recommended: ${text(x)}` : text(x)))
-        .filter(Boolean)
-        .join(' — ')
-    : text(v)
+/**
+ * An entry of the questions list. A structured one's `recommendation` (or `recommended`) key
+ * becomes the trailing `Recommended: …` the prompt asks for.
+ */
+const question = (v: unknown): string => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return text(v)
+  const entries = Object.entries(v)
+  const isKey = (k: string) => RECOMMENDATION_KEY.test(k)
+  const rest = entries.filter(([k]) => !isKey(k)).map(([, x]) => text(x))
+  const picked = entries.filter(([k]) => isKey(k)).map(([, x]) => text(x))
+  return [...rest, ...picked.filter(Boolean).map((x) => `Recommended: ${x}`)]
+    .filter(Boolean)
+    .join(' — ')
+}
+
+const RECOMMENDATION_KEY = /^recommend(ed|ation)$/i
 
 // agents structure list entries on their own (`{question, options}`, `{path, reason}`): a shape
 // slip in one entry must not cost the whole assessment
@@ -148,11 +156,17 @@ const listOf = (f: (v: unknown) => string) =>
     .transform((xs) => xs.map(f).filter(Boolean))
 const texts = listOf(text)
 
-const RECOMMENDS = /recommend/i
+/**
+ * `Recommended: <option>` as its own part of the question: at the start, or after the end of a
+ * sentence or a separator. Capitalised, so "not recommended: …" or "the not-recommended API" is
+ * not one.
+ */
+const RECOMMENDS = /(?:^|[.?!;:)—–]\s*|\n\s*|\s-\s)Recommended:\s*\S/
 
 /**
- * A question carries a recommendation when its text names one (`Recommended: …`, as
- * prompts/factory/preflight.md asks for, or "I recommend …").
+ * A question carries a recommendation only in the form prompts/factory/preflight.md asks for:
+ * a trailing `Recommended: <option>` (a structured entry's recommendation key becomes one). A
+ * question that merely mentions the word does not: answering it would pick an option no one chose.
  */
 export const hasRecommendation = (q: string) => RECOMMENDS.test(q)
 

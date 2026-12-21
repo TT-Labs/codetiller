@@ -288,20 +288,33 @@ export class Factory {
         person,
       )
     }
-    if (opts.asOne)
-      this.items.event(
-        id,
-        'human',
-        'preflight',
-        'run as one task: the proposed split is not taken',
-        undefined,
-        person,
-      )
-    if (opts.acceptRecommendations)
-      this.items.event(id, 'human', 'message', ACCEPTED_RECOMMENDATIONS, undefined, person)
     const text = message?.trim()
-    if (text) this.items.event(id, 'human', 'message', text, undefined, person)
-    if (!this.items.transition(id, QUEUEABLE, 'QUEUED')) throw new UserError('task changed, retry')
+    if (opts.asOne || opts.acceptRecommendations) {
+      // An answer to the gate is given once, to the gate: from WAITING_FOR_HUMAN only, checked
+      // again after the awaits above, its words written with the transition or not at all. A
+      // second click, or a task that moved on meanwhile, gets nothing twice.
+      this.items.store.db.transaction(() => {
+        this.checkGateAnswer(id, opts)
+        if (!this.items.transition(id, ['WAITING_FOR_HUMAN'], 'QUEUED'))
+          throw new UserError('task changed, retry')
+        if (opts.asOne)
+          this.items.event(
+            id,
+            'human',
+            'preflight',
+            'run as one task: the proposed split is not taken',
+            undefined,
+            person,
+          )
+        if (opts.acceptRecommendations)
+          this.items.event(id, 'human', 'message', ACCEPTED_RECOMMENDATIONS, undefined, person)
+        if (text) this.items.event(id, 'human', 'message', text, undefined, person)
+      })()
+    } else {
+      if (text) this.items.event(id, 'human', 'message', text, undefined, person)
+      if (!this.items.transition(id, QUEUEABLE, 'QUEUED'))
+        throw new UserError('task changed, retry')
+    }
     if (opts.skipPreflight && this.base.wantsPreflight(id)) {
       this.items.setPreflight(id, { ...NO_PREFLIGHT, verdict: 'skipped' })
       this.items.event(
@@ -341,6 +354,11 @@ export class Factory {
     if (!gated) throw new UserError('the task is not stopped by its preflight')
     if (opts.asOne && p?.verdict !== 'too_large')
       throw new UserError('the preflight did not find the task too large')
+    // a task too large runs unsplit only when that is said, so the timeline always records it
+    if (p?.verdict === 'too_large' && !opts.asOne)
+      throw new UserError(
+        'the preflight found the task too large: run it as one task (--as-one) to accept the recommendations',
+      )
     if (opts.acceptRecommendations && !recommendsAll(p?.report?.questions ?? []))
       throw new UserError(
         p?.report?.questions.length

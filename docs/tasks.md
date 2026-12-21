@@ -182,14 +182,16 @@ The agent's report is a JSON block at the end of its answer. When that block is 
 A task is assessed once. When it stops, you have these choices:
 
 - **Run as one task**: the dashboard's button next to the proposed split, or `tiller task enqueue T-1 --as-one`. The task runs regardless of the limits, without the split.
-- **Accept recommendations**: the dashboard's button next to the questions, or `tiller task enqueue T-1 --accept-recommendations`. Each question is answered with the option it recommends. It is offered only when every question carries a recommendation (`Recommended: …`). For a task that was also too large, the dashboard's button runs it as one task too.
+- **Accept recommendations**: the dashboard's button next to the questions, or `tiller task enqueue T-1 --accept-recommendations`. Each question is answered with the option it recommends. It is offered only when every question carries a recommendation. A question carries one only in the form the preflight is asked for, `Recommended: <option>` after the question; a question that merely mentions the word ("the not-recommended API") does not. For a task that was also too large, accepting needs **Run as one task** too, so the timeline records that the split was not taken: the dashboard's button does both, and on the command line add `--as-one`.
+
+An answer to the gate is taken once. A second click, or a task that has moved on meanwhile, is refused and nothing is written.
 - **Queue it again** with your answers as the message.
 - **Approve the split** with `tiller task split T-1`.
 - **Cancel** it.
 
 ### Answering with the recommendations by setting
 
-`accept_recommendations: true` under `preflight:` answers the questions without a human: when every question of the report carries a recommendation, the task goes on to its run, and the write run is told to implement the recommended options. The preflight's verdict is then `answered`, and the timeline says so (`Preflight passed: questions answered with their recommendations … (accept_recommendations, …). The run starts.`). Off by default.
+`accept_recommendations: true` under `preflight:` answers the questions without a human: when every question of the report carries a recommendation, the task goes on to its run, and the write run is told to implement the recommended options. The run's task text has that under `From the factory`, apart from what humans said. The preflight's verdict is then `answered`, and the timeline says so (`Preflight passed: questions answered with their recommendations … (accept_recommendations, …). The run starts.`). Off by default.
 
 It answers questions only. A task over the size limits, including the limits of its model in [`factory.model_limits`](configuration.md#factorymodel_limits), still stops at `WAITING_FOR_HUMAN`, whatever the setting says. A question without a recommendation also stops the task.
 

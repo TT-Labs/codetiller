@@ -1555,6 +1555,35 @@ it('accept_recommendations answers recommended questions and goes on; size still
   expect(open.items.preflight(open.item.id)?.verdict).toBe('unclear')
 })
 
+it("the write run hears the setting's answer from the factory, not from a human", async () => {
+  const run = await preflightFactory(
+    [
+      answerWith({
+        summary: 's',
+        files: ['a.txt'],
+        concepts: ['x'],
+        questions: ['By date or title? Recommended: by date'],
+      }),
+      'Changed it.\n\nTILLER-COMMIT: Change it\nTILLER: DONE',
+    ],
+    { accept_recommendations: true },
+  )
+  const { root, items, factory, item, prompts } = run
+  // the write run can start: a lockfile that is there, the shipped prompt
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
+  writeFileSync(join(root, 'prompts', 'factory', 'implement.md'), readFileSync(implement, 'utf8'))
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(2)
+  const write = prompts[1] as string
+  expect(write).toContain(
+    `## Questions raised before the run\n\n1. By date or title? Recommended: by date\n\n## From the factory\n\n${ACCEPTED_RECOMMENDATIONS}`,
+  )
+  expect(write).not.toContain('from the human')
+})
+
 it('at the gate a human runs a too-large task as one, or accepts the recommendations', async () => {
   const big = await preflightFactory(
     answerWith({ ...BIG, questions: ['Accounts first? Recommended: yes'] }),
@@ -1567,6 +1596,13 @@ it('at the gate a human runs a too-large task as one, or accepts the recommendat
   items.transition(item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   expect(items.preflight(item.id)?.verdict).toBe('too_large')
+  const before = items.events(item.id).length
+  // too large: the recommendations alone do not run it unsplit; "as one" must be said
+  await expect(factory.enqueue(item.id, 'note', { acceptRecommendations: true })).rejects.toThrow(
+    /too large: run it as one task/,
+  )
+  expect(items.events(item.id)).toHaveLength(before)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
   const queued = await factory.enqueue(item.id, 'mind the migration', {
     asOne: true,
     acceptRecommendations: true,
@@ -1581,6 +1617,23 @@ it('at the gate a human runs a too-large task as one, or accepts the recommendat
     ['human', 'enqueued', null, 'jan'],
   ])
   expect(items.pendingMessages(item.id)).toEqual([ACCEPTED_RECOMMENDATIONS, 'mind the migration'])
+  // a second click: refused, and nothing is said twice
+  const said = items.events(item.id).length
+  await expect(
+    factory.enqueue(item.id, 'mind the migration', { asOne: true, acceptRecommendations: true }),
+  ).rejects.toThrow(/can't enqueue a QUEUED task/)
+  expect(items.events(item.id)).toHaveLength(said)
+  // a task that moved on while the answer was on its way (the model's await): nothing written
+  items.transition(item.id, ['QUEUED'], 'WAITING_FOR_HUMAN')
+  items.store.sql.run(
+    `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+     VALUES ('cfg-x', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+  )
+  items.startRun({ id: 'run-x', item_id: item.id, config_id: 'cfg-x', session_id: null })
+  await expect(factory.enqueue(item.id, undefined, { asOne: true })).rejects.toThrow(
+    /not stopped by its preflight/,
+  )
+  expect(items.events(item.id)).toHaveLength(said)
 
   // unclear: no split to decline; questions without a recommendation take typed answers
   const unclear = await preflightFactory(

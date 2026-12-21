@@ -282,7 +282,7 @@ export class WorkItems {
     return this.events(itemId).findLast((e) => e.kind === 'verification' && e.actor === 'factory')
   }
 
-  /** Human messages since the last run started: the next run's prompt. */
+  /** Messages since the last run started (a human's and the factory's): the next run's prompt. */
   pendingMessages(itemId: string): string[] {
     return this.pendingMessageEvents(itemId).map((r) => r.text)
   }
@@ -291,9 +291,9 @@ export class WorkItems {
    * The same messages with their event ids (run manifest: which messages a run carried). A run
    * cut off by the model API's rate limit did not take them: they stay pending for its retry.
    */
-  pendingMessageEvents(itemId: string): { id: number; text: string }[] {
+  pendingMessageEvents(itemId: string): { id: number; text: string; actor: Actor }[] {
     return this.db.all(
-      `SELECT id, text FROM work_events WHERE item_id = ? AND kind = 'message' AND id > COALESCE(
+      `SELECT id, text, actor FROM work_events WHERE item_id = ? AND kind = 'message' AND id > COALESCE(
          (SELECT MAX(r.id) FROM work_events r WHERE r.item_id = ? AND r.kind = 'run_started'
             AND NOT EXISTS (SELECT 1 FROM work_events m WHERE m.item_id = r.item_id
               AND m.run_id = r.run_id AND m.kind = 'state' AND m.text LIKE ?)), 0)

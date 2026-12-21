@@ -98,7 +98,7 @@ it('gates on the numbers; size wins over questions', () => {
 it('answers questions that each carry a recommendation when the setting says so; size still stops', () => {
   const files = (n: number) => Array.from({ length: n }, (_, i) => `f${i}.ts`)
   const accepts = { ...limits, accept_recommendations: true }
-  const recommended = ['A or B? Recommended: A', 'Keep the old flag? I recommend keeping it']
+  const recommended = ['A or B? Recommended: A', 'Keep the old flag?\nRecommended: keep it']
   expect(recommended.every(hasRecommendation)).toBe(true)
   expect(recommendsAll([])).toBe(false)
   // off by default: questions stop the task
@@ -114,6 +114,24 @@ it('answers questions that each carry a recommendation when the setting says so;
   )
 })
 
+it('a question that only mentions the word carries no recommendation', () => {
+  const accepts = { ...limits, accept_recommendations: true }
+  const mentions = [
+    'Keep the not-recommended legacy API or drop it?',
+    'Not recommended: the old API. Keep it or drop it?',
+    'Use the recommended defaults of the library, or ours?',
+    'Which one do you recommend?',
+    'Should the docs say what is recommended: A or B?',
+  ]
+  for (const q of mentions) {
+    expect(hasRecommendation(q), q).toBe(false)
+    expect(gate(report({ questions: [q] }), accepts), q).toBe('unclear')
+  }
+  // the form the prompt asks for, after the question or a separator
+  for (const q of ['A or B? Recommended: A', 'A or B — Recommended: B', 'Recommended: A. A or B?'])
+    expect(hasRecommendation(q), q).toBe(true)
+})
+
 it('keeps the recommendation of a question the agent structured on its own', () => {
   const r = parsePreflight(
     `\`\`\`json\n${JSON.stringify({
@@ -124,6 +142,17 @@ it('keeps the recommendation of a question the agent structured on its own', () 
   )
   expect(r.questions).toEqual(['Sessions or tokens? — session; JWT — Recommended: session'])
   expect(recommendsAll(r.questions)).toBe(true)
+  // the recommendation trails whatever order the keys came in; an empty one is none
+  const first = parsePreflight(
+    `\`\`\`json\n${JSON.stringify({
+      questions: [
+        { recommended: 'JWT', question: 'Sessions or tokens?' },
+        { question: 'Keep it?', recommendation: '' },
+      ],
+    })}\n\`\`\``,
+  )
+  expect(first.questions).toEqual(['Sessions or tokens? — Recommended: JWT', 'Keep it?'])
+  expect(recommendsAll(first.questions)).toBe(false)
 })
 
 it('renders the verdict with its numbers and the next steps', () => {
