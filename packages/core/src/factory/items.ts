@@ -4,6 +4,7 @@ import { verdictOfText } from '../store/migrate-verdicts.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import { Alerts } from './dependabot.js'
+import { FindingIds } from './finding-ids.js'
 import {
   type Actor,
   type EventCause,
@@ -101,6 +102,8 @@ export class WorkItems {
   readonly registry: FactsRecords
   /** the review loop of a task: its rounds, the findings it weighed, why it stopped */
   readonly loops: ReviewLoops
+  /** one id per finding of a task's readings, followed across them (`work_findings`) */
+  readonly findingIds: FindingIds
 
   constructor(readonly store: Store) {
     this.db = store.sql
@@ -108,6 +111,7 @@ export class WorkItems {
     this.registry = new FactsRecords(this.db)
     this.pulls = new Pulls(this.db)
     this.loops = new ReviewLoops(this.db)
+    this.findingIds = new FindingIds(this.db)
     this.repos = new Repos(this.db)
     this.settings = new Settings(this.db)
   }

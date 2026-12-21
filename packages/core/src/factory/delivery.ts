@@ -71,7 +71,7 @@ import {
   deepPathsText,
   diffForPrompt,
   factorySection,
-  findingNumbers,
+  findingIds,
   findingsMessage,
   guardedPathsJson,
   type LockfileWrite,
@@ -85,6 +85,7 @@ import {
   parseReview,
   parseRoundAnswer,
   pickFindings,
+  placeIds,
   proves,
   provesAfterFix,
   provesEveryHead,
@@ -112,11 +113,10 @@ import {
   type Candidate,
   countsNow,
   loopSection,
-  matchFindings,
   nextRound,
   parseFindingAnswers,
   raisedIn,
-  type StoredLoopFinding,
+  rowsOf,
   stopText,
 } from './review-loop.js'
 import { verifySettings } from './unstable.js'
@@ -142,9 +142,15 @@ export interface ReadChangeOptions {
   maxDiff?: number
   /**
    * the second reader only: read as a round, `base` being the head the previous reading read,
-   * against the findings (`sent`, numbers in that reading) sent from it
+   * against the findings (`sent`, their ids) sent from it
    */
   round?: { previous: ReviewReport; sent: number[] }
+  /**
+   * the reading is recorded on the task: its findings get the task's finding ids
+   * (`finding-ids.ts`), which its proofs name them by. Otherwise they are numbered by their place,
+   * for that reading alone.
+   */
+  record?: boolean
   /**
    * the reader may back its findings with tests (`review.deep_prove`, `review.prove`): it reads on
    * a writable throwaway export of `head`, with a shell and the dependencies mounted read-only,
@@ -174,14 +180,6 @@ export interface Delivered {
 /** `{ [key]: value }`, or nothing when the value is undefined */
 const optional = <K extends string, V>(key: K, value: V | undefined) =>
   (value === undefined ? {} : { [key]: value }) as { [P in K]?: V }
-
-/** the place (0-based) of `f` in `report`, matched by value: the report may be read back */
-const indexIn = (report: ReviewReport, f: ReviewFinding): number => {
-  const i = report.findings.indexOf(f)
-  if (i >= 0) return i
-  const key = JSON.stringify(f)
-  return report.findings.findIndex((x) => JSON.stringify(x) === key)
-}
 
 /** the workspace sentence of a reader's prompt (`{{workspace}}`) */
 const READ_ONLY_TREE =
@@ -337,15 +335,13 @@ export class Delivery {
     const { findings, deep, send } = this.loop(item, head, settings, read, at, halted, log)
     if (read && (findings.length || deep.length)) {
       const round = { n: rounds + 1, of: settings.max_rounds }
-      // which of the second reading's findings went back: the run that answers them is read
-      // against them (a round reading, once the pull request is open)
+      // which of the second reading's findings went back (by id): the run that answers them is
+      // read against them (a round reading, once the pull request is open)
       const latest = findings.length ? items.pulls.review(item.id) : undefined
-      if (latest?.report)
-        items.pulls.setSent(latest.run_id, findingNumbers(latest.report, findings))
+      if (latest?.report) items.pulls.setSent(latest.run_id, findingIds(findings))
       // the deep reader's too: a proven one among them is checked again after the run
       const latestDeep = deep.length ? items.pulls.review(item.id, 'deep') : undefined
-      if (latestDeep?.report)
-        items.pulls.setSent(latestDeep.run_id, findingNumbers(latestDeep.report, deep))
+      if (latestDeep?.report) items.pulls.setSent(latestDeep.run_id, findingIds(deep))
       // a proven finding goes with its test: the fix must make it pass
       const proven = provesAfterFix(settings)
         ? [...this.provenOf(latest, findings), ...this.provenOf(latestDeep, deep)]
@@ -438,7 +434,7 @@ export class Delivery {
       // a refusal in the body is said: a later run that repeats it gets no comment
       for (const f of stillOpen)
         if (f.proof.refusal)
-          items.pulls.setRefusalSaid(f.proof.run_id, f.proof.finding, f.proof.refusal)
+          items.pulls.setRefusalSaid(f.proof.run_id, f.proof.finding_id, f.proof.refusal)
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
       log(`draft PR ${pr.url}`)
       return { pushed: true, note, status, reading }
@@ -899,6 +895,7 @@ export class Delivery {
     const result = await this.readChange(item, opts.round?.from ?? item.base_commit, head, {
       ...opts,
       reader,
+      record: true,
     })
     if (result.retried) {
       items.event(item.id, 'factory', 'review', result.retried.text, result.retried.run_id)
@@ -925,7 +922,7 @@ export class Delivery {
       .catch(() => undefined)
     if (kind !== 'proving-review') return undefined
     return this.items.pulls.proofs(runId).map((p) => ({
-      finding: p.finding,
+      finding_id: p.finding_id,
       state: p.state,
       ...(p.reason ? { reason: p.reason } : {}),
       test: p.test_path,
@@ -1119,7 +1116,7 @@ export class Delivery {
       note: `${reader === 'deep' ? DEEP_SENT_BY_HAND : SENT_BY_HAND}: ${sentFindings(findings)}`,
       cause: reader === 'deep' ? 'deep_findings_by_hand' : 'findings_by_hand',
       reading: reading.run_id,
-      sent: findingNumbers(reading.report, findings),
+      sent: findingIds(findings),
     }
   }
 
@@ -1203,30 +1200,26 @@ export class Delivery {
           ? items.pulls
               .proofs(reading.run_id)
               .filter((p) => p.state === 'proven')
-              .map((p) => p.finding)
+              .map((p) => p.finding_id)
           : [],
       )
     const proven = { second: provenAt(readings.second), deep: provenAt(readings.deep) }
-    // the stored finding each finding of a reading of this head is, if any (same words, nearest line)
+    // the loop's row of each finding of a reading of this head, if any: the row of its id
     const rows = loops.findings(item.id)
-    const matched = {
-      second: this.matched(rows, 'second', readings.second, head),
-      deep: this.matched(rows, 'deep', readings.deep, head),
-    }
+    const rowOf = (reader: Reader, f: ReviewFinding) =>
+      readings[reader]?.head === head ? rowsOf(rows, [f])[0] : undefined
     const candidate =
       (reader: Reader) =>
       (f: ReviewFinding): Candidate[] => {
         const reading = readings[reader]
-        const index = reading?.report ? indexIn(reading.report, f) : -1
-        if (!reading || index < 0) return []
-        const row = matched[reader][index]
+        if (!reading?.report || f.id === undefined) return []
+        const row = rowOf(reader, f)
         return [
           {
             reader,
-            finding: f,
+            finding: { ...f, id: f.id },
             reading: reading.run_id,
-            index,
-            proven: proven[reader].has(index),
+            proven: proven[reader].has(f.id),
             ...(row ? { row } : {}),
           },
         ]
@@ -1255,14 +1248,16 @@ export class Delivery {
     for (const reader of ['second', 'deep'] as const) {
       const reading = readings[reader]
       if (!reading?.report || reading.head !== head) continue
-      for (const [index, f] of reading.report.findings.entries()) {
-        if (send.some((c) => c.reader === reader && c.index === index)) continue
-        const c = candidates.find((x) => x.reader === reader && x.index === index)
+      for (const f of reading.report.findings) {
+        const id = f.id
+        if (id === undefined) continue
+        if (send.some((c) => c.reader === reader && c.finding.id === id)) continue
+        const c = candidates.find((x) => x.reader === reader && x.finding.id === id)
         const counted = c !== undefined && countsNow(c, settings)
         // a stored open or refused finding keeps its outcome (`setFinding`)
         loops.setFinding(
           item.id,
-          { reader, finding: f, reading: reading.run_id, index },
+          { reader, finding: { ...f, id }, reading: reading.run_id },
           counted
             ? {
                 counts: true,
@@ -1270,7 +1265,7 @@ export class Delivery {
                 reason: 'stop' in next ? `not sent: ${stopText(next.stop)}` : null,
               }
             : { counts: false, outcome: 'note' },
-          matched[reader][index]?.id,
+          rowOf(reader, f)?.id,
         )
       }
     }
@@ -1290,27 +1285,12 @@ export class Delivery {
     }
   }
 
-  /** per finding of `reading` (when it is of `head`), the stored finding it is (`matchFindings`) */
-  private matched(
-    rows: StoredLoopFinding[],
-    reader: Reader,
-    reading: StoredReview | undefined,
-    head: string,
-  ): (StoredLoopFinding | undefined)[] {
-    if (!reading?.report || reading.head !== head) return []
-    return matchFindings(
-      rows.filter((r) => r.reader === reader),
-      reader,
-      reading.report.findings,
-    )
-  }
-
   /**
    * The run `run` delivered `head` while a round of the review loop was open: it answered that
    * round. Each finding sent in it is refused (the agent's `Refuse finding <n>` line, or its
    * `Refuse test <path>` of a proven one), fixed or open: a proven one by what its test did when it
-   * ran again on `head`, any other by whether the reader's reading of `head` still raises it (the
-   * same finding: words and nearest line). An unproven one the reader no longer raises is fixed
+   * ran again on `head`, any other by whether the reader's reading of `head` still raises it (a
+   * finding of the same id). An unproven one the reader no longer raises is fixed
    * only with the test the agent named, a file of `head` the round added or changed; else it is
    * fixed without a test. Returns `no_change` when the round changed nothing: the loop ends there.
    */
@@ -1349,10 +1329,12 @@ export class Delivery {
     for (const f of items.loops.sentIn(item.id, round.n)) {
       const proof = items.pulls
         .proofs(f.reading)
-        .find((p) => p.finding === f.finding && p.state === 'proven')
+        .find((p) => p.finding_id === f.finding_id && p.state === 'proven')
       const check =
         proof &&
-        checks.find((c) => c.run_id === f.reading && c.finding === f.finding && c.head === head)
+        checks.find(
+          (c) => c.run_id === f.reading && c.finding_id === f.finding_id && c.head === head,
+        )
       const reading = items.pulls.review(item.id, f.reader)
       const now = reading?.head === head ? reading.report : null
       const number = f.number ?? 0
@@ -1643,6 +1625,12 @@ export class Delivery {
         if (run.tree) await rm(run.tree, { recursive: true, force: true })
       }
     }
+    // ids before anything refers to the findings (their proofs): the task's, for a reading that
+    // is recorded; else their places
+    if (report)
+      report = opts.record
+        ? items.findingIds.assign(item.id, reader, runId, report)
+        : placeIds(report)
     let proofs: ReadingProofs | undefined
     if (prove && report) {
       proofs = await this.proveReading(item, head, report, taken, {
@@ -1702,11 +1690,11 @@ export class Delivery {
       report.findings,
     ).catch((e: Error) => ({
       log: `the proof run could not be made: ${e.message}\n`,
-      results: report.findings.flatMap((f, finding): ProofResult[] =>
-        f.test
+      results: report.findings.flatMap((f): ProofResult[] =>
+        f.test && f.id !== undefined
           ? [
               {
-                finding,
+                finding_id: f.id,
                 test: f.test,
                 test_name: f.test_name ?? null,
                 assertion: f.assertion ?? null,
@@ -1762,7 +1750,7 @@ export class Delivery {
     findings: ReviewFinding[],
   ): ProvenTest[] {
     if (!reading?.report || !findings.length) return []
-    return provenTests(reading.report, this.items.pulls.proofs(reading.run_id), findings)
+    return provenTests(this.items.pulls.proofs(reading.run_id), findings)
   }
 
   /** every reading of the task, both readers' */
@@ -1853,7 +1841,7 @@ export class Delivery {
       })
     }
     for (const r of results)
-      items.pulls.setProofAfterFix(r.proof.run_id, r.proof.finding, r.outcome, {
+      items.pulls.setProofAfterFix(r.proof.run_id, r.proof.finding_id, r.outcome, {
         head,
         detail: r.detail,
         ...(r.refusal ? { refusal: r.refusal } : {}),
@@ -1877,7 +1865,7 @@ export class Delivery {
           runId,
         ))
       )
-        items.pulls.setRefusalSaid(r.proof.run_id, r.proof.finding, r.refusal)
+        items.pulls.setRefusalSaid(r.proof.run_id, r.proof.finding_id, r.refusal)
   }
 
   /**

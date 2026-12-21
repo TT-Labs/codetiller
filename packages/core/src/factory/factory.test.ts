@@ -65,7 +65,7 @@ import { RateLimits } from './rate-limit.js'
 import type { RegistryFacts } from './registry-facts.js'
 import { TaskRepo } from './repo.js'
 import type { RereadCandidate } from './reread.js'
-import { REVIEW_DEFAULTS, type ReviewReport, type ReviewSettings } from './review.js'
+import { findingIds, REVIEW_DEFAULTS, type ReviewReport, type ReviewSettings } from './review.js'
 import { repoSettings, SECURITY_OFF } from './security.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
 
@@ -3746,10 +3746,12 @@ it('a deep reading with proving: on a throwaway export with a shell, its tests r
   const deep = items.pulls.review(item.id, 'deep')
   expect(deep).toMatchObject({ verdict: 'concerns', head })
   const proofs = items.pulls.proofs(deep?.run_id as string)
-  expect(proofs.map((p) => [p.finding, p.state, p.reason, p.result_on_branch])).toEqual([
-    [0, 'proven', null, 'failed'],
-    [1, 'claimed', 'passed', 'passed'],
-    [3, 'claimed', 'not_run', 'not_run'],
+  // by the findings' ids: the reading is the task's first with findings, its four are 1 to 4
+  expect(deep?.report?.findings.map((f) => f.id)).toEqual([1, 2, 3, 4])
+  expect(proofs.map((p) => [p.finding_id, p.state, p.reason, p.result_on_branch])).toEqual([
+    [1, 'proven', null, 'failed'],
+    [2, 'claimed', 'passed', 'passed'],
+    [4, 'claimed', 'not_run', 'not_run'],
   ])
   expect(proofs[0]).toMatchObject({
     item_id: item.id,
@@ -3831,7 +3833,13 @@ async function provenRound(review?: Partial<ReviewSettings>) {
   const { items, item, head, factory } = fx
   if (review)
     (factory as unknown as { deps: FactoryDeps }).deps.review = { ...REVIEW_DEFAULTS, ...review }
-  const report = FIX_ROUND_READING as unknown as ReviewReport
+  // recorded as a reading is: its findings get their ids (1 to 4, the task's first)
+  const report = items.findingIds.assign(
+    item.id,
+    'second',
+    'rv-proven',
+    FIX_ROUND_READING as unknown as ReviewReport,
+  )
   items.pulls.addReview({
     item_id: item.id,
     head,
@@ -3842,22 +3850,24 @@ async function provenRound(review?: Partial<ReviewSettings>) {
     turns: null,
     duration_s: null,
   })
-  for (const [finding, test] of [FIXED_TEST, OPEN_TEST, ADOPTED_TEST].entries())
+  for (const [i, test] of [FIXED_TEST, OPEN_TEST, ADOPTED_TEST].entries()) {
+    const f = report.findings[i]
     items.pulls.addProof(
       'rv-proven',
       item.id,
       {
-        finding,
+        finding_id: f?.id as number,
         test,
-        test_name: report.findings[finding]?.test_name ?? null,
-        assertion: report.findings[finding]?.assertion ?? null,
+        test_name: f?.test_name ?? null,
+        assertion: f?.assertion ?? null,
         state: 'proven',
         outcome: 'failed',
-        detail: `AssertionError: ${report.findings[finding]?.assertion}`,
+        detail: `AssertionError: ${f?.assertion}`,
       },
       { content: FIX_ROUND_TESTS[test] as string },
     )
-  items.pulls.setSent('rv-proven', [1, 2, 3, 4])
+  }
+  items.pulls.setSent('rv-proven', findingIds(report.findings))
   const delivery = (
     factory as unknown as {
       delivery: {
@@ -3955,11 +3965,11 @@ it('after the fix each proven test runs again on the new head: passing closes it
   expect(
     items.pulls
       .proofs('rv-proven')
-      .map((p) => [p.finding, p.result_after_fix, p.after_fix_head, p.refusal]),
+      .map((p) => [p.finding_id, p.result_after_fix, p.after_fix_head, p.refusal]),
   ).toEqual([
-    [0, 'passed', fixed, null],
-    [1, 'failed', fixed, 'the task never asked for an audit line'],
-    [2, 'passed', fixed, null],
+    [1, 'passed', fixed, null],
+    [2, 'failed', fixed, 'the task never asked for an audit line'],
+    [3, 'passed', fixed, null],
   ])
   // the one that still fails stays open, whatever the summary said; it holds the merge back
   expect(await delivery.provenOpen(item, fixed)).toEqual(['audit line dropped'])
@@ -4012,7 +4022,7 @@ it('a refusal is said on the pull request once it reached it: one recorded but n
   const summary = 'Refuse test `src/open.proof.test.ts`: the task never asked for an audit line'
   // recorded before the pull request opened, with a head its test passed on: the opening body
   // had no section for it, so the pull request never got it
-  items.pulls.setProofAfterFix('rv-proven', 1, 'passed', {
+  items.pulls.setProofAfterFix('rv-proven', 2, 'passed', {
     head: 'b'.repeat(40),
     refusal: 'the task never asked for an audit line',
   })
@@ -4081,7 +4091,7 @@ it('a pass closes a proven finding only on the head it passed on: a later head t
   expect(
     items.pulls
       .proofChecks(item.id)
-      .filter((c) => c.finding === 0)
+      .filter((c) => c.finding_id === 1)
       .map((c) => [c.head, c.outcome]),
   ).toEqual([
     [h2, 'passed'],
@@ -4147,7 +4157,7 @@ it("a re-run's pass counts only when the runner's exit code agrees", async () =>
     'rv-proven',
     item.id,
     {
-      finding: 0,
+      finding_id: 1,
       test: FIXED_TEST,
       test_name: 'proof > lets',
       assertion: 'lets an expired token in',
@@ -4188,10 +4198,10 @@ it('a proving reading whose export cannot give its tests still stands, and its e
   expect(seen.runs).toEqual([])
   expect(seen.readers.every((x) => !existsSync(x.tree))).toBe(true)
   const proofs = items.pulls.proofs(deep?.run_id as string)
-  expect(proofs.map((p) => [p.finding, p.state, p.reason])).toEqual([
-    [0, 'claimed', 'not_run'],
+  expect(proofs.map((p) => [p.finding_id, p.state, p.reason])).toEqual([
     [1, 'claimed', 'not_run'],
-    [3, 'claimed', 'not_run'],
+    [2, 'claimed', 'not_run'],
+    [4, 'claimed', 'not_run'],
   ])
   expect(proofs[0]?.detail).toBe(
     "not taken from the reader's export: the reader wrote no file at that path",
@@ -4227,10 +4237,10 @@ it('a proving reading whose dependencies cannot be installed is still stored; ea
   expect(manifest.sandbox.dependencies).toBeUndefined()
   // every finding that names a test: claimed, with why
   const proofs = items.pulls.proofs(deep?.run_id as string)
-  expect(proofs.map((p) => [p.finding, p.state, p.reason, p.result_on_branch])).toEqual([
-    [0, 'claimed', 'no_report', 'no_report'],
+  expect(proofs.map((p) => [p.finding_id, p.state, p.reason, p.result_on_branch])).toEqual([
     [1, 'claimed', 'no_report', 'no_report'],
-    [3, 'claimed', 'not_run', 'not_run'],
+    [2, 'claimed', 'no_report', 'no_report'],
+    [4, 'claimed', 'not_run', 'not_run'],
   ])
   expect(proofs[0]?.detail).toMatch(/^the proof run could not be made: /)
   expect(proofs[0]?.test_content).toBe(READER_WRITES[PROOF_FILE])
@@ -4255,10 +4265,11 @@ it('`task review --deep --prove` replays a proving reading on a past task withou
     prove: true,
   })
   expect(r.stored.verdict).toBe('concerns')
-  expect(r.proofs?.results.map((p) => [p.finding, p.state, p.outcome])).toEqual([
-    [0, 'proven', 'failed'],
-    [1, 'claimed', 'passed'],
-    [3, 'claimed', 'not_run'],
+  // not recorded: its findings are numbered by their place, for this reading alone
+  expect(r.proofs?.results.map((p) => [p.finding_id, p.state, p.outcome])).toEqual([
+    [1, 'proven', 'failed'],
+    [2, 'claimed', 'passed'],
+    [4, 'claimed', 'not_run'],
   ])
   expect(r.text).toContain('1 of 4 proven by a test')
   // nothing on the task: no reading, no proof, no timeline entry; the export is gone
@@ -5249,7 +5260,7 @@ it('security.merge: auto: a deep proof of an earlier head, never sent, holds the
     verdict: 'concerns',
     report: {
       summary: 'One proven.',
-      findings: [{ ...proofFinding('symlinked parent accepted'), test: PROOF_FILE }],
+      findings: [{ ...proofFinding('symlinked parent accepted'), test: PROOF_FILE, id: 5 }],
     } as unknown as ReviewReport,
     cost_usd: null,
     turns: null,
@@ -5259,7 +5270,7 @@ it('security.merge: auto: a deep proof of an earlier head, never sent, holds the
     'deep-h1',
     item.id,
     {
-      finding: 0,
+      finding_id: 5,
       test: PROOF_FILE,
       test_name: 'proof > through',
       assertion: 'accepted a symlinked parent',
@@ -5279,7 +5290,7 @@ it('security.merge: auto: a deep proof of an earlier head, never sent, holds the
     '- review: a finding proven by a test is open at the head (the test does not pass there): symlinked parent accepted',
   ])
   // its test passed on H2: closed there, the merge goes on
-  items.pulls.setProofAfterFix('deep-h1', 0, 'passed', { head, detail: 'the test passed' })
+  items.pulls.setProofAfterFix('deep-h1', 5, 'passed', { head, detail: 'the test passed' })
   await factory.syncPrs()
   expect(calls).toEqual(['gate main', `enable #7 ${head}`])
 })
@@ -5295,7 +5306,7 @@ it('security.merge: auto: with prove_every_head off, an unsent proof of an earli
     verdict: 'concerns',
     report: {
       summary: 'One proven.',
-      findings: [{ ...proofFinding('symlinked parent accepted'), test: PROOF_FILE }],
+      findings: [{ ...proofFinding('symlinked parent accepted'), test: PROOF_FILE, id: 5 }],
     } as unknown as ReviewReport,
     cost_usd: null,
     turns: null,
@@ -5305,7 +5316,7 @@ it('security.merge: auto: with prove_every_head off, an unsent proof of an earli
     'deep-h1',
     item.id,
     {
-      finding: 0,
+      finding_id: 5,
       test: PROOF_FILE,
       test_name: 'proof > through',
       assertion: 'accepted a symlinked parent',
@@ -7849,6 +7860,25 @@ it('the review loop: a finding with a failing case goes back numbered, the answe
   expect(byTitle.naming).toMatchObject({ outcome: 'note', counts: false })
   expect(byTitle['feels wrong']).toMatchObject({ outcome: 'note', counts: false })
   expect(items.loops.stop(item.id)).toMatchObject({ stop: 'no_findings', rounds: 1 })
+  // one id per finding across the two readings: the round report lists `feels wrong` first and
+  // `naming` second (open ones concerns first), yet each keeps its id, and the loop's row and the
+  // sent list name it by that id
+  const [full, read] = items.pulls.reviews(item.id)
+  const idIn = (r: typeof full, title: string) =>
+    r?.report?.findings.find((f) => f.title === title)?.id ??
+    r?.report?.round?.resolved.find((f) => f.title === title)?.id
+  expect(full?.report?.findings.map((f) => f.title)).toEqual([
+    'off by one',
+    'naming',
+    'feels wrong',
+  ])
+  expect(read?.report?.findings.map((f) => f.title)).toEqual(['feels wrong', 'naming'])
+  for (const title of ['off by one', 'naming', 'feels wrong']) {
+    expect(idIn(full, title)).toEqual(expect.any(Number))
+    expect(idIn(read, title)).toBe(idIn(full, title))
+    expect(byTitle[title]?.finding_id).toBe(idIn(full, title))
+  }
+  expect(full?.sent).toEqual([idIn(full, 'off by one')])
   expect(
     items
       .events(item.id)
@@ -8231,11 +8261,14 @@ it("a person sends the deep reader's findings by hand: with their proven test, r
     report: {
       summary: 'One proven.',
       findings: [
-        proofFinding('symlinked parent accepted', {
-          test: PROOF_FILE,
-          test_name: 'proof > through',
-          assertion: 'accepted a symlinked parent',
-        }),
+        {
+          ...proofFinding('symlinked parent accepted', {
+            test: PROOF_FILE,
+            test_name: 'proof > through',
+            assertion: 'accepted a symlinked parent',
+          }),
+          id: 5,
+        },
       ],
     } as unknown as ReviewReport,
     cost_usd: null,
@@ -8246,7 +8279,7 @@ it("a person sends the deep reader's findings by hand: with their proven test, r
     'deep-1',
     item.id,
     {
-      finding: 0,
+      finding_id: 5,
       test: PROOF_FILE,
       test_name: 'proof > through',
       assertion: 'accepted a symlinked parent',
@@ -8282,8 +8315,9 @@ it("a person sends the deep reader's findings by hand: with their proven test, r
     person: 'alice',
     cause: 'deep_findings_by_hand',
   })
-  // recorded on the deep reading: its proven test runs again on the head that answers it
-  expect(items.pulls.review(item.id, 'deep')?.sent).toEqual([1])
+  // recorded on the deep reading, by the finding's id: its proven test runs again on the head
+  // that answers it
+  expect(items.pulls.review(item.id, 'deep')?.sent).toEqual([5])
   // review.deep_send off: refused, and the page offers no send
   items.transition(item.id, ['QUEUED'], 'PR_OPEN')
   const deps = (factory as unknown as { deps: FactoryDeps }).deps

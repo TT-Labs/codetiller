@@ -243,8 +243,9 @@ CREATE TABLE IF NOT EXISTS work_experiments (
 -- error. `reader` = `second`, or `deep`: the reading with an adversarial brief of a change that
 -- touches a path of `review.deep`. `scope`: `full` = the whole change against the task's base
 -- commit; `round` = only the change of a round that answered findings sent from the reading
--- before it (its `report` then holds what stays open). `sent` = JSON list of the numbers
--- (concerns first, 1-based) of this reading's findings last sent to the agent; NULL = none were.
+-- before it (its `report` then holds what stays open). Each finding of `report` carries its id
+-- (`id`, work_findings.id). `sent` = JSON list of the ids of this reading's findings sent to the
+-- agent; NULL = none were.
 CREATE TABLE IF NOT EXISTS work_reviews (
   run_id TEXT PRIMARY KEY,
   item_id TEXT NOT NULL REFERENCES work_items(id),
@@ -260,10 +261,31 @@ CREATE TABLE IF NOT EXISTS work_reviews (
   sent TEXT
 );
 
+-- Every finding a reader raised on a task, one id for as long as it is followed
+-- (`factory/finding-ids.ts`): proofs (work_proofs, work_proof_checks), the findings sent from a
+-- reading (work_reviews.sent) and the review loop (work_review_findings) name a finding by this
+-- id, never by its place in a report. Given when a reading is recorded: a finding a round reading
+-- carries over keeps its id; any other is the finding of an earlier reading of the same `reader`,
+-- file and title (`key`, lower-cased, whitespace folded) whose `line` is nearest, within 10 lines,
+-- or a new one; each id once per reading. `line` and `reading` (work_reviews.run_id) = where it
+-- was last seen.
+CREATE TABLE IF NOT EXISTS work_findings (
+  id INTEGER PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES work_items(id),
+  reader TEXT NOT NULL,
+  key TEXT NOT NULL,
+  line INTEGER,
+  reading TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS work_findings_item ON work_findings (item_id);
+
 -- A reader's test for one of its findings (`factory/proof.ts`): run on a fresh export of the head
 -- it read, in a fresh container, never in the task's workspace. One row per finding that names a
--- test. `run_id` = the reading (work_reviews.run_id); `finding` = the finding's place in that
--- reading's report (0-based, as the reader wrote them). `state`: `proven` (the test failed on the
+-- test. `run_id` = the reading (work_reviews.run_id); `finding_id` = the finding (work_findings.id).
+-- `state`: `proven` (the test failed on the
 -- branch with the failure the reader named) or `claimed`; `reason` = why not (passed,
 -- did_not_compile, no_report, other_failure, bad_assertion, not_run). The test as the reader
 -- wrote it is `test_content`, or a file at `artifact`. `result_on_branch` and `result_after_fix`
@@ -277,7 +299,7 @@ CREATE TABLE IF NOT EXISTS work_reviews (
 CREATE TABLE IF NOT EXISTS work_proofs (
   run_id TEXT NOT NULL,
   item_id TEXT NOT NULL REFERENCES work_items(id),
-  finding INTEGER NOT NULL,
+  finding_id INTEGER NOT NULL,
   state TEXT NOT NULL,
   test_path TEXT NOT NULL,
   test_name TEXT,
@@ -293,21 +315,22 @@ CREATE TABLE IF NOT EXISTS work_proofs (
   after_fix_head TEXT,
   refusal TEXT,
   refusal_said TEXT,
-  PRIMARY KEY (run_id, finding)
+  PRIMARY KEY (run_id, finding_id)
 );
 
 -- What a proven test (work_proofs, `state` proven) did when it ran again after a fix, one row per
--- head it ran on (the latest run on that head): `outcome` as in work_proofs. A proven finding sent
--- to the agent is closed at a head only by a row of that head with `outcome` passed.
+-- head it ran on (the latest run on that head): `run_id` and `finding_id` as in work_proofs,
+-- `outcome` as there. A proven finding sent to the agent is closed at a head only by a row of
+-- that head with `outcome` passed.
 CREATE TABLE IF NOT EXISTS work_proof_checks (
   run_id TEXT NOT NULL,
-  finding INTEGER NOT NULL,
+  finding_id INTEGER NOT NULL,
   item_id TEXT NOT NULL REFERENCES work_items(id),
   head TEXT NOT NULL,
   outcome TEXT NOT NULL,
   detail TEXT,
   at TEXT NOT NULL,
-  PRIMARY KEY (run_id, finding, head)
+  PRIMARY KEY (run_id, finding_id, head)
 );
 
 -- The review loop (`factory/review-loop.ts`, `review.fix: auto`): the rounds in which the readers'
@@ -333,10 +356,9 @@ CREATE TABLE IF NOT EXISTS work_review_rounds (
   PRIMARY KEY (item_id, n)
 );
 
--- The findings the review loop weighed, one row per finding, followed across readings: a finding
--- of a later reading is the row of the same reader, file and title (`key`, lower-cased,
--- whitespace folded) whose `line` is nearest, within 10 lines; each row is matched once per
--- reading, so two findings of the same title in one reading are two rows. `tag` = `verification`
+-- The findings the review loop weighed, one row per finding (`finding_id`, work_findings.id),
+-- followed across readings by that id: a finding of a later reading is the row of its id. `key`
+-- = reader, file and title (lower-cased, whitespace folded), as in work_findings. `tag` = `verification`
 -- or `quality` (a concern) or `note`. `counts` = 1 when it started a round: a failing case, a
 -- proof, a concern of the deep reader or under `review.classify: weight` (with `review.counts:
 -- all`, every finding the level sends). `outcome`: `sent` (in round `round`, not answered yet),
@@ -345,9 +367,9 @@ CREATE TABLE IF NOT EXISTS work_review_rounds (
 -- `refused` (the agent's `reason`; never sent again), `open` (it counts and is not fixed: still
 -- raised, its test still fails, not answered, or the loop ended first; `reason` says which; never
 -- taken down to a note) or `note` (it did not count: never started a round). `number` = its
--- number in the message of round `round` (the agent answers by it); `test` = the test of the fix
--- (the agent's `Fixed finding` line, or the reader's proven test); `reading` = the reading it was
--- last seen in, `finding` its place there (0-based).
+-- number in the message of round `round`: the agent answers by it, and the number leads to this
+-- row and its `finding_id`; `test` = the test of the fix (the agent's `Fixed finding` line, or the
+-- reader's proven test); `reading` = the reading it was last seen in.
 CREATE TABLE IF NOT EXISTS work_review_findings (
   id INTEGER PRIMARY KEY,
   item_id TEXT NOT NULL REFERENCES work_items(id),
@@ -364,7 +386,7 @@ CREATE TABLE IF NOT EXISTS work_review_findings (
   round INTEGER,
   number INTEGER,
   reading TEXT NOT NULL,
-  finding INTEGER NOT NULL,
+  finding_id INTEGER NOT NULL,
   test TEXT,
   reason TEXT,
   created_at TEXT NOT NULL,

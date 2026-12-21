@@ -16,17 +16,25 @@ it('`task review --findings` prints each finding with its proof when the reading
     summary: '',
     findings: [
       {
+        id: 7,
         kind: 'quality' as const,
         weight: 'change' as const,
         file: 'a.ts',
         title: 'open',
         detail: '',
       },
-      { kind: 'quality' as const, weight: 'change' as const, file: '', title: 'words', detail: '' },
+      {
+        id: 8,
+        kind: 'quality' as const,
+        weight: 'change' as const,
+        file: '',
+        title: 'words',
+        detail: '',
+      },
     ],
   }
   const proof = {
-    finding: 0,
+    finding_id: 7,
     state: 'proven' as const,
     test_path: 'a.proof.test.ts',
     test_name: null,

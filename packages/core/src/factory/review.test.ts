@@ -8,7 +8,7 @@ import {
   deepPathsText,
   diffForPrompt,
   factorySection,
-  findingNumbers,
+  findingIds,
   findingsAt,
   findingsMessage,
   lockfileWritten,
@@ -19,6 +19,7 @@ import {
   parseReview,
   parseRoundAnswer,
   pickFindings,
+  placeIds,
   proofLines,
   proves,
   provesAfterFix,
@@ -720,18 +721,33 @@ it('review.deep_max_diff_chars: default the prompt limit, bounded', () => {
 const PREVIOUS: ReviewReport = {
   summary: 'first',
   findings: [
-    { kind: 'quality', weight: 'note', file: '', title: 'style', detail: 'x' },
-    { kind: 'quality', weight: 'change', file: 'a.ts', line: 3, title: 'not asked', detail: 'd' },
-    { kind: 'verification', weight: 'change', file: 'a.test.ts', title: 'skipped', detail: '' },
+    { id: 7, kind: 'quality', weight: 'note', file: '', title: 'style', detail: 'x' },
+    {
+      id: 8,
+      kind: 'quality',
+      weight: 'change',
+      file: 'a.ts',
+      line: 3,
+      title: 'not asked',
+      detail: 'd',
+    },
+    {
+      id: 9,
+      kind: 'verification',
+      weight: 'change',
+      file: 'a.test.ts',
+      title: 'skipped',
+      detail: '',
+    },
   ],
 }
 
 it('a round reading: a sent finding resolved goes, one not resolved or not answered stays open, one not sent stays as it was', () => {
-  // concerns first: 1 = not asked, 2 = skipped, 3 = style
-  expect(findingNumbers(PREVIOUS, pickFindings(PREVIOUS, [1, 3]))).toEqual([1, 3])
-  // by value: the same findings of the reading as stored and read back
-  expect(findingNumbers(PREVIOUS, structuredClone(pickFindings(PREVIOUS, [2, 3])))).toEqual([2, 3])
-  const sent = [1, 3]
+  // a person picks by number, concerns first: 1 = not asked, 2 = skipped, 3 = style; the reading
+  // keeps the ids of those findings
+  expect(findingIds(pickFindings(PREVIOUS, [1, 3]))).toEqual([8, 7])
+  expect(findingIds(structuredClone(pickFindings(PREVIOUS, [2, 3])))).toEqual([9, 7])
+  const sent = [8, 7]
   // the round reader's list: numbered in the order they were sent
   expect(sentFindingsList(PREVIOUS, sent)).toBe(
     '1. [quality] `a.ts:3` not asked: d\n2. [note] style: x',
@@ -748,6 +764,8 @@ it('a round reading: a sent finding resolved goes, one not resolved or not answe
   )
   const r = roundReport(PREVIOUS, sent, answer, 'abcdef0123')
   expect(r.findings.map((f) => f.title)).toEqual(['not asked', 'skipped', 'new'])
+  // each finding of the reading before keeps its id; the new one has none until it is recorded
+  expect(r.findings.map((f) => f.id)).toEqual([8, 9, undefined])
   expect(r.findings[0]?.detail).toBe('d (still open after the round: only one of two call sites)')
   expect(r.round).toEqual({ from: 'abcdef0123', resolved: [PREVIOUS.findings[0]] })
   // what stays open decides the verdict: the task keeps its concerns
@@ -757,7 +775,7 @@ it('a round reading: a sent finding resolved goes, one not resolved or not answe
     'second reader: 2 concerns, 1 note',
   ])
   // an answer that leaves a finding out: it stays open
-  const silent = roundReport(PREVIOUS, [1], parseRoundAnswer(answer_({ summary: 's' })), 'f')
+  const silent = roundReport(PREVIOUS, [8], parseRoundAnswer(answer_({ summary: 's' })), 'f')
   expect(silent.findings.map((f) => f.title)).toEqual(['not asked', 'skipped', 'style'])
   expect(renderReview(silent).split('\n')[0]).toBe(
     "second reader, this round's change since f: none of the sent findings resolved",
@@ -765,7 +783,7 @@ it('a round reading: a sent finding resolved goes, one not resolved or not answe
   // everything resolved, nothing new: no concerns left
   const all = roundReport(
     { summary: '', findings: [PREVIOUS.findings[1] as never] },
-    [1],
+    [8],
     parseRoundAnswer(answer_({ answers: [{ finding: 1, resolved: true }] })),
     'f',
   )
@@ -773,6 +791,53 @@ it('a round reading: a sent finding resolved goes, one not resolved or not answe
   // a stored round report reads back with its round
   expect(parseReview(answer_(r)).round?.resolved).toHaveLength(1)
   expect(() => parseRoundAnswer('no block')).toThrow('no JSON block')
+})
+
+it('a reordered round report keeps proofs on the right finding: they follow the id, not the place', () => {
+  // the reading before, as the reader wrote it: `style` (a note) first, `skipped` third, proven
+  const proof = {
+    finding_id: 9,
+    test: 'a.test.ts',
+    test_name: 'skips',
+    assertion: 'expected skip',
+    state: 'proven' as const,
+    outcome: 'failed' as const,
+    detail: 'AssertionError: expected skip',
+  }
+  expect(proofLines(PREVIOUS, [proof])[2]).toBe('2. proven: [verification] `a.test.ts` skipped')
+  // the round report lists the open ones concerns first, then what the round brought: `skipped`
+  // is second now, and place 2 holds the new finding
+  const r = roundReport(
+    PREVIOUS,
+    [8],
+    parseRoundAnswer(
+      answer_({
+        answers: [{ finding: 1, resolved: true }],
+        findings: [{ kind: 'quality', weight: 'change', file: 'b.ts', title: 'new', detail: '' }],
+      }),
+    ),
+    'f',
+  )
+  expect(r.findings.map((f) => f.title)).toEqual(['skipped', 'style', 'new'])
+  const recorded = { ...r, findings: r.findings.map((f) => ({ ...f, id: f.id ?? 10 })) }
+  const lines = proofLines(recorded, [proof])
+  expect(lines[0]).toBe('1. proven: [verification] `a.test.ts` skipped')
+  expect(lines).toContain('2. claimed: [quality] `b.ts` new')
+  // the timeline's text marks it the same way, wherever the report lists it
+  const { round: _, ...full } = recorded
+  expect(renderReview(full, 'second', [proof])).toContain(
+    '- [verification, proven] `a.test.ts` skipped',
+  )
+})
+
+it("a reader's own ids are not taken: the factory gives them", () => {
+  const raw = { kind: 'quality', weight: 'change', file: 'a.ts', title: 'x', detail: '', id: 3 }
+  expect(parseReview(answer_({ summary: '', findings: [raw] })).findings[0]).not.toHaveProperty(
+    'id',
+  )
+  expect(parseRoundAnswer(answer_({ findings: [raw] })).findings[0]).not.toHaveProperty('id')
+  // a reading that is not recorded numbers its findings by place, for its proofs alone
+  expect(placeIds({ summary: '', findings: [raw, raw] }).findings.map((f) => f.id)).toEqual([1, 2])
 })
 
 const answer_ = (report: unknown) => `\`\`\`json\n${JSON.stringify(report)}\n\`\`\``
@@ -797,10 +862,17 @@ it('a proving reading marks each finding proven or claimed, with what its test d
     title,
     detail: '',
   })
-  const r = { summary: '', findings: [f('a note', 'note'), f('through'), f('passes')] }
+  const r = {
+    summary: '',
+    findings: [
+      { ...f('a note', 'note'), id: 1 },
+      { ...f('through'), id: 2 },
+      { ...f('passes'), id: 3 },
+    ],
+  }
   const proofs = [
     {
-      finding: 1,
+      finding_id: 2,
       test: 'g.proof.test.ts',
       test_name: 'g > through',
       assertion: 'accepted a link',
@@ -809,7 +881,7 @@ it('a proving reading marks each finding proven or claimed, with what its test d
       detail: 'AssertionError: accepted a link',
     },
     {
-      finding: 2,
+      finding_id: 3,
       test: 'g.proof.test.ts',
       test_name: 'g > passes',
       assertion: 'accepted a link',

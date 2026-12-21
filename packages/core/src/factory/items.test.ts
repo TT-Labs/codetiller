@@ -157,7 +157,11 @@ it('reviews, CI and repositories round-trip', () => {
     turns: 4,
     duration_s: 8,
   })
-  expect(items.pulls.review(id)?.report).toEqual(review)
+  // read back as stored: a finding recorded without an id gets the task's
+  expect(items.pulls.review(id)?.report).toEqual({
+    ...review,
+    findings: [{ ...review.findings[0], id: expect.any(Number) }],
+  })
   expect(items.pulls.reviewCost(id)).toBeCloseTo(0.2)
 
   const failing = [
@@ -227,7 +231,7 @@ it('an entry without a stored verdict is read as the build that wrote it meant i
 it("a reading's proofs round-trip: the test kept as text or as a file, the result after a fix set later", () => {
   const { items, id } = setup()
   const proven = {
-    finding: 0,
+    finding_id: 5,
     test: 'src/auth.proof.test.ts',
     test_name: 'lets an expired token in',
     assertion: 'expected 401',
@@ -236,7 +240,7 @@ it("a reading's proofs round-trip: the test kept as text or as a file, the resul
     detail: 'AssertionError: expected 401, got 200',
   } as const
   const claimed = {
-    finding: 2,
+    finding_id: 7,
     test: 'src/b.proof.test.ts',
     test_name: 'x',
     assertion: null,
@@ -251,7 +255,7 @@ it("a reading's proofs round-trip: the test kept as text or as a file, the resul
     expect.objectContaining({
       run_id: 'rv',
       item_id: id,
-      finding: 0,
+      finding_id: 5,
       state: 'proven',
       test_path: 'src/auth.proof.test.ts',
       test_name: 'lets an expired token in',
@@ -264,7 +268,7 @@ it("a reading's proofs round-trip: the test kept as text or as a file, the resul
       detail: 'AssertionError: expected 401, got 200',
     }),
     expect.objectContaining({
-      finding: 2,
+      finding_id: 7,
       state: 'claimed',
       reason: 'passed',
       test_content: null,
@@ -272,9 +276,12 @@ it("a reading's proofs round-trip: the test kept as text or as a file, the resul
       assertion: null,
     }),
   ])
-  expect(items.pulls.setProofAfterFix('rv', 0, 'passed')).toBe(true)
+  expect(items.pulls.setProofAfterFix('rv', 5, 'passed', { head: 'h2' })).toBe(true)
   expect(items.pulls.setProofAfterFix('rv', 9, 'passed')).toBe(false)
   expect(items.pulls.proofs('rv')[0]?.result_after_fix).toBe('passed')
+  expect(items.pulls.proofChecks(id)).toEqual([
+    expect.objectContaining({ run_id: 'rv', finding_id: 5, head: 'h2', outcome: 'passed' }),
+  ])
   // the same reading and finding again replaces the row
   items.pulls.addProof('rv', id, { ...claimed, detail: 'again' }, { content: 'c' })
   expect(items.pulls.proofs('rv')).toHaveLength(2)
@@ -296,9 +303,64 @@ it('findings sent from a reading add up: two sends before the run are both on re
     duration_s: null,
   })
   expect(items.pulls.review(id)).toMatchObject({ reader: 'second', scope: 'full', sent: null })
-  items.pulls.setSent('rv-1', [3, 1])
-  items.pulls.setSent('rv-1', [2, 3])
-  expect(items.pulls.review(id)?.sent).toEqual([1, 2, 3])
+  // by the findings' ids
+  items.pulls.setSent('rv-1', [30, 10])
+  items.pulls.setSent('rv-1', [20, 30])
+  expect(items.pulls.review(id)?.sent).toEqual([10, 20, 30])
+})
+
+it("a recorded reading's findings get one id each, kept by the same finding in a later reading", () => {
+  const { items, id } = setup()
+  const f = (title: string, line?: number) => ({
+    kind: 'quality' as const,
+    weight: 'change' as const,
+    file: 'a.ts',
+    title,
+    detail: '',
+    ...(line === undefined ? {} : { line }),
+  })
+  const first = items.findingIds.assign(id, 'second', 'rv-1', {
+    summary: '',
+    findings: [f('Missing check', 3), f('Missing check', 9), f('Naming')],
+  })
+  const [a, b, n] = first.findings.map((x) => x.id as number)
+  expect(new Set([a, b, n]).size).toBe(3)
+  // a later full reading: the same words, the nearest line within the slack; each id once
+  const later = items.findingIds.assign(id, 'second', 'rv-2', {
+    summary: '',
+    findings: [f('missing  check', 11), f('Naming'), f('missing check', 4), f('New one')],
+  })
+  expect(later.findings.map((x) => x.id)).toEqual([b, n, a, expect.any(Number)])
+  expect([a, b, n]).not.toContain(later.findings[3]?.id)
+  // a finding carried with its id keeps it; the deep reader's findings are its own
+  const round = items.findingIds.assign(id, 'second', 'rv-3', {
+    summary: '',
+    findings: [{ ...f('Naming'), id: a as number }, f('Naming')],
+    round: { from: 'h', resolved: [f('missing check', 9)] },
+  })
+  expect(round.findings.map((x) => x.id)).toEqual([a, n])
+  expect(round.round?.resolved[0]?.id).toBe(b)
+  const deep = items.findingIds.assign(id, 'deep', 'rv-4', {
+    summary: '',
+    findings: [f('Missing check', 3)],
+  })
+  expect([a, b, n]).not.toContain(deep.findings[0]?.id)
+  // another task's findings are never this task's
+  const other = items.create({
+    title: 'u',
+    body: '',
+    repo: 'o/r',
+    dataset: '',
+    config: 'default',
+    base_commit: 'abc',
+    source: 'manual',
+    external_url: null,
+  })
+  const theirs = items.findingIds.assign(other.id, 'second', 'rv-9', {
+    summary: '',
+    findings: [f('Missing check', 3)],
+  })
+  expect([a, b, n]).not.toContain(theirs.findings[0]?.id)
 })
 
 it('a run the rate limit cut off, as the timeline records it, keeps the next run from being a round', () => {

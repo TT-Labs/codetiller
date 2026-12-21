@@ -25,6 +25,13 @@ const NO_SCENARIO =
   /^[\s"'`]*(?:(?:null|nil|none|n\/?a|not applicable|no(?:t an?| an?)?\s+(?:failing\s+case|scenario|concrete\s+(?:input|case))|-+|—|–)[\s"'`.]*(?:[(:;,—–-].*)?)?$/is
 
 const FindingSchema = z.object({
+  /**
+   * The finding's id on its task (`work_findings.id`): given by the factory when the reading is
+   * recorded, never by the reader ({@link withoutIds}). The same finding keeps it across readings,
+   * and proofs, the findings sent and the review loop name it by it. Absent = a reading that was
+   * not recorded, read before ids were given.
+   */
+  id: z.number().int().positive().optional(),
   /** `verification` = works on the outcome of the checks; `quality` = a maintainer would ask for a change */
   kind: z.enum(['verification', 'quality']).catch('quality'),
   /** `change` = the reader would not approve without it; `note` = worth a look, not a blocker */
@@ -136,10 +143,30 @@ export function parseReview(
   const blocks = [...(finalText ?? '').matchAll(FENCE)]
   const raw = blocks.at(-1)?.[1]
   if (!raw) throw new Error(`no JSON block in the ${readerName(reader)}'s answer`)
-  const report = ReviewReportSchema.parse(JSON.parse(raw))
+  const report = withoutIds(ReviewReportSchema.parse(JSON.parse(raw)))
   // the deep reader's prompt always asks for a failing case: one it names is a concern (#209)
   return classified(report, reader === 'second' ? classify : 'scenario')
 }
+
+const noId = ({ id: _, ...f }: ReviewFinding): ReviewFinding => f
+
+/** A report as a reader wrote it: an `id` it put on a finding is not the factory's, and dropped. */
+export const withoutIds = (r: ReviewReport): ReviewReport => ({
+  ...r,
+  findings: r.findings.map(noId),
+  ...(r.round ? { round: { ...r.round, resolved: r.round.resolved.map(noId) } } : {}),
+})
+
+/**
+ * A reading that is not recorded on the task (`tiller task review` of a change, a reading read
+ * again to compare): its findings are numbered by their place (1-based, as the reader wrote them),
+ * which keys its proofs within that reading alone. A recorded one gets the task's ids instead
+ * (`factory/finding-ids.ts`).
+ */
+export const placeIds = (r: ReviewReport): ReviewReport => ({
+  ...r,
+  findings: r.findings.map((f, i) => ({ ...f, id: i + 1 })),
+})
 
 // a finding about the checks themselves is never a mere remark, whatever the reader called it
 export const blocking = (f: ReviewFinding) => f.weight === 'change' || f.kind === 'verification'
@@ -196,7 +223,8 @@ export function renderReview(
   if (!r.findings.length) return `${who}: no concerns${r.summary ? `\n\n${r.summary}` : ''}`
   const concerns = r.findings.filter(blocking)
   const notes = r.findings.filter((f) => !blocking(f))
-  const proofOf = (f: ReviewFinding) => proofs?.find((p) => p.finding === r.findings.indexOf(f))
+  const proofOf = (f: ReviewFinding) =>
+    f.id === undefined ? undefined : proofs?.find((p) => p.finding_id === f.id)
   const proven = proofs ? r.findings.filter((f) => proofOf(f)?.state === 'proven').length : 0
   const head = [
     ...(concerns.length ? [count(concerns.length, 'concern', 'concerns')] : ['no concerns']),
@@ -222,7 +250,7 @@ export function renderReview(
 /** What {@link renderReview} shows of one finding's proof. */
 export type ProofMark = Pick<
   ProofResult,
-  'finding' | 'state' | 'reason' | 'test' | 'test_name' | 'detail'
+  'finding_id' | 'state' | 'reason' | 'test' | 'test_name' | 'detail'
 >
 
 const oneLine = (s: string, max = 200) => {
@@ -792,7 +820,7 @@ export const numberedFindings = (r: ReviewReport): string[] =>
  */
 export function proofLines(r: ReviewReport, proofs: ProofResult[]): string[] {
   return orderedFindings(r).flatMap((f, i) => {
-    const p = proofs.find((x) => x.finding === r.findings.indexOf(f))
+    const p = f.id === undefined ? undefined : proofs.find((x) => x.finding_id === f.id)
     const head = `${i + 1}. ${p?.state ?? 'claimed'}: [${tagOf(f)}] ${at(f)}${f.title}`
     if (!p) return [head, '   no test: a claim in words']
     const test = `\`${p.test}\`${p.test_name ? ` › \`${p.test_name}\`` : ''}`
@@ -915,29 +943,39 @@ export type RoundAnswer = z.infer<typeof RoundAnswerSchema>
 export function parseRoundAnswer(finalText: string | undefined): RoundAnswer {
   const raw = [...(finalText ?? '').matchAll(FENCE)].at(-1)?.[1]
   if (!raw) throw new Error("no JSON block in the second reader's answer")
-  return RoundAnswerSchema.parse(JSON.parse(raw))
+  const answer = RoundAnswerSchema.parse(JSON.parse(raw))
+  return { ...answer, findings: withoutIds({ summary: '', findings: answer.findings }).findings }
 }
+
+/**
+ * The findings of `previous` that were sent, by their ids (`sent`), in the order the round
+ * reader's prompt lists them ({@link sentFindingsList}) and its answers number them: as
+ * {@link orderedFindings} has them, concerns first.
+ */
+const sentOf = (previous: ReviewReport, sent: number[]): ReviewFinding[] =>
+  orderedFindings(previous).filter((f) => f.id !== undefined && sent.includes(f.id))
 
 /**
  * The reading a round leaves on the task. Of the previous reading's findings, a sent one is
  * dropped only when the round reader said it is resolved; one it said is not, or did not answer
  * about, stays open (with the reader's word on it); one that was not sent stays as it was (the
  * round did not set out to answer it and it was not read again). After them, what the round's
- * change brought.
+ * change brought. Each finding of `previous` keeps its id, wherever it lands: the report lists
+ * the open ones concerns first, so a finding's place differs from the one it had.
  */
 export function roundReport(
   previous: ReviewReport,
-  /** the numbers (in {@link orderedFindings} of `previous`) of the findings sent */
+  /** the ids of the findings of `previous` that were sent */
   sent: number[],
   answer: RoundAnswer,
   from: string,
 ): ReviewReport {
-  const all = orderedFindings(previous)
+  const asked = sentOf(previous, sent)
   const resolved: ReviewFinding[] = []
   const open: ReviewFinding[] = []
-  for (const [i, f] of all.entries()) {
-    const asked = sent.indexOf(i + 1)
-    const said = asked < 0 ? undefined : answer.answers.find((a) => a.finding === asked + 1)
+  for (const f of orderedFindings(previous)) {
+    const n = asked.indexOf(f)
+    const said = n < 0 ? undefined : answer.answers.find((a) => a.finding === n + 1)
     if (said?.resolved) resolved.push(f)
     else if (said?.detail) {
       const why = `still open after the round: ${said.detail}`
@@ -951,27 +989,16 @@ export function roundReport(
   }
 }
 
-/** The findings a round was sent to answer, numbered for the round reader's prompt. */
+/** The findings a round was sent to answer (by id), numbered for the round reader's prompt. */
 export const sentFindingsList = (previous: ReviewReport, sent: number[]): string =>
-  sent
-    .flatMap((n, i) => {
-      const f = orderedFindings(previous)[n - 1]
-      return f ? [`${i + 1}. [${tagOf(f)}] ${at(f)}${wordsOf(f)}`] : []
-    })
+  sentOf(previous, sent)
+    .map((f, i) => `${i + 1}. [${tagOf(f)}] ${at(f)}${wordsOf(f)}`)
     .join('\n')
 
 /**
- * The numbers (in {@link orderedFindings}) of `picked` findings of a reading, matched by value
- * (the reading may have been read back from the store), each number once.
+ * The ids of `picked` findings of a recorded reading (each once, in the order picked): what the
+ * reading keeps as sent (`work_reviews.sent`). A finding without an id is left out.
  */
-export const findingNumbers = (r: ReviewReport, picked: ReviewFinding[]): number[] => {
-  const all = orderedFindings(r).map((f) => JSON.stringify(f))
-  const used = new Set<number>()
-  return picked.flatMap((f) => {
-    const key = JSON.stringify(f)
-    const i = all.findIndex((a, j) => a === key && !used.has(j))
-    if (i < 0) return []
-    used.add(i)
-    return [i + 1]
-  })
-}
+export const findingIds = (picked: ReviewFinding[]): number[] => [
+  ...new Set(picked.flatMap((f) => (f.id === undefined ? [] : [f.id]))),
+]

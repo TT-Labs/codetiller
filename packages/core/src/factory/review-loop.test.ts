@@ -13,6 +13,7 @@ import {
   nextRound,
   parseFindingAnswers,
   raisedIn,
+  rowsOf,
   titleKey,
 } from './review-loop.js'
 
@@ -28,9 +29,8 @@ const f = (title: string, over: Partial<ReviewFinding> = {}): ReviewFinding => (
 
 const c = (finding: ReviewFinding, over: Partial<Candidate> = {}): Candidate => ({
   reader: 'second',
-  finding,
+  finding: { ...finding, id: finding.id ?? 1 },
   reading: 'rv-1',
-  index: 0,
   proven: false,
   ...over,
 })
@@ -86,8 +86,16 @@ it('the same finding: reader, file and title (case and spaces aside, not the det
     row(null),
   ])
   expect(matchFindings([row(3)], 'deep', [f('missing check', { line: 3 })])).toEqual([undefined])
-  expect(raisedIn({ ...row(3), reader: 'second' }, [f('missing check', { line: 5 })])).toBe(true)
-  expect(raisedIn({ ...row(3), reader: 'second' }, [f('missing check', { line: 40 })])).toBe(false)
+})
+
+it('a reading still raises a finding of the loop when it has a finding of its id, whatever its words or place', () => {
+  const later = [f('other', { id: 4 }), f('Missing check, reworded', { id: 7, line: 40 })]
+  expect(raisedIn({ finding_id: 7 }, later)).toBe(true)
+  expect(raisedIn({ finding_id: 5 }, later)).toBe(false)
+  expect(rowsOf([{ finding_id: 7 }, { finding_id: 4 }], later)).toEqual([
+    { finding_id: 4 },
+    { finding_id: 7 },
+  ])
 })
 
 it("the agent's answers by number: fixed with a test, refused with a reason", () => {
@@ -215,24 +223,23 @@ it('the store keeps rounds, findings and the stop; a refused finding stays refus
   })
   loops.addRound(t.id, 1, 'h1')
   expect(loops.open(t.id)).toMatchObject({ n: 1, state: 'sent' })
-  const at = (index: number) => ({ reader: 'second' as const, reading: 'rv-1', index })
+  /** a finding of the reading rv-1, with its id */
+  const at = (id: number, finding: ReviewFinding) => ({
+    reader: 'second' as const,
+    reading: 'rv-1',
+    finding: { ...finding, id },
+  })
   const sent = { counts: true, outcome: 'sent' as const, round: 1 }
   // two findings of one title, lines 3 and 9: two rows
-  const a = loops.setFinding(
-    t.id,
-    { ...at(0), finding: f('missing check', { line: 3, scenario: 'x → y' }) },
-    { ...sent, number: 1 },
-  )
-  const b = loops.setFinding(
-    t.id,
-    { ...at(1), finding: f('missing check', { line: 9, scenario: 'z → w' }) },
-    { ...sent, number: 2 },
-  )
-  const p = loops.setFinding(
-    t.id,
-    { ...at(2), finding: f('proven one', { line: 20 }) },
-    { ...sent, number: 3 },
-  )
+  const a = loops.setFinding(t.id, at(1, f('missing check', { line: 3, scenario: 'x → y' })), {
+    ...sent,
+    number: 1,
+  })
+  const b = loops.setFinding(t.id, at(2, f('missing check', { line: 9, scenario: 'z → w' })), {
+    ...sent,
+    number: 2,
+  })
+  const p = loops.setFinding(t.id, at(3, f('proven one', { line: 20 })), { ...sent, number: 3 })
   expect(new Set([a, b, p]).size).toBe(3)
   expect(loops.sentIn(t.id, 1).map((x) => [x.number, x.line])).toEqual([
     [1, 3],
@@ -248,21 +255,17 @@ it('the store keeps rounds, findings and the stop; a refused finding stays refus
   // read again: the refused one and the open one, raised as notes; neither is taken down
   loops.setFinding(
     t.id,
-    { ...at(0), finding: f('Missing  check', { line: 4, weight: 'note' }) },
+    at(1, f('Missing  check', { line: 4, weight: 'note' })),
     { counts: false, outcome: 'note' },
     a,
   )
   loops.setFinding(
     t.id,
-    { ...at(1), finding: f('proven one', { line: 21, weight: 'note' }) },
+    at(3, f('proven one', { line: 21, weight: 'note' })),
     { counts: false, outcome: 'note' },
     p,
   )
-  loops.setFinding(
-    t.id,
-    { ...at(2), finding: f('style', { weight: 'note' }) },
-    { counts: false, outcome: 'note' },
-  )
+  loops.setFinding(t.id, at(4, f('style', { weight: 'note' })), { counts: false, outcome: 'note' })
   loops.setStop(t.id, 'h2', 'no_findings')
   const s = loops.summary(t.id)
   expect(s?.findings.map((x) => [x.line, x.outcome, x.counts, x.reason])).toEqual([
@@ -271,6 +274,8 @@ it('the store keeps rounds, findings and the stop; a refused finding stays refus
     [9, 'fixed', true, null],
     [null, 'note', false, null],
   ])
+  // each row names its finding by id
+  expect(loops.findings(t.id).map((x) => x.finding_id)).toEqual([1, 2, 3, 4])
   expect(s?.stop).toMatchObject({ stop: 'no_findings', rounds: 1, cost_usd: 0.25 })
   if (!s) throw new Error('no loop')
   const text = loopSection({ ...s, stop: s.stop ?? undefined })
@@ -289,7 +294,7 @@ it('a finding fixed without a test the round added or changed says so in the pul
   const { store, items, t } = fixture()
   const id = items.loops.setFinding(
     t.id,
-    { reader: 'deep', reading: 'rv-1', index: 0, finding: f('way through', { line: 2 }) },
+    { reader: 'deep', reading: 'rv-1', finding: { ...f('way through', { line: 2 }), id: 1 } },
     { counts: true, outcome: 'sent', round: 1, number: 1 },
   )
   items.loops.setOutcome(id, 'fixed_no_test', { reason: 'the agent named no test' })

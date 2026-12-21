@@ -427,14 +427,36 @@ it('per finding: proven or claimed, the test, the result on the branch and after
       item: { id: 'T-1', title: 'Fix upload', state: 'RUNNING', repo: 'o/r' },
       review: {
         ...stored('concerns', [
-          { kind: 'quality', weight: 'change', file: 'a.ts', title: 'still broken', detail: '' },
-          { kind: 'quality', weight: 'change', file: 'b.ts', title: 'was broken', detail: '' },
-          { kind: 'quality', weight: 'change', file: 'c.ts', title: 'maybe broken', detail: '' },
-          { kind: 'quality', weight: 'note', file: '', title: 'in words', detail: '' },
+          // each finding with its id: proofs name it by that, not by its place
+          {
+            id: 31,
+            kind: 'quality',
+            weight: 'change',
+            file: 'a.ts',
+            title: 'still broken',
+            detail: '',
+          },
+          {
+            id: 32,
+            kind: 'quality',
+            weight: 'change',
+            file: 'b.ts',
+            title: 'was broken',
+            detail: '',
+          },
+          {
+            id: 33,
+            kind: 'quality',
+            weight: 'change',
+            file: 'c.ts',
+            title: 'maybe broken',
+            detail: '',
+          },
+          { id: 34, kind: 'quality', weight: 'note', file: '', title: 'in words', detail: '' },
         ]),
         proofs: [
           proof({
-            finding: 0,
+            finding_id: 31,
             test_path: 'src/a.proof.test.ts',
             test_name: 'rejects empty',
             result_after_fix: 'failed',
@@ -442,13 +464,13 @@ it('per finding: proven or claimed, the test, the result on the branch and after
             open: true,
           }),
           proof({
-            finding: 1,
+            finding_id: 32,
             test_path: 'src/b.proof.test.ts',
             result_after_fix: 'passed',
             after_fix_head: 'def4567890',
           }),
           proof({
-            finding: 2,
+            finding_id: 33,
             state: 'claimed',
             test_path: 'src/c.proof.test.ts',
             reason: 'passed',
@@ -495,9 +517,16 @@ it("the deep reader's proofs show the same; a reading that proved nothing shows 
       ]),
       deepReview: {
         ...stored('concerns', [
-          { kind: 'quality', weight: 'change', file: 'g.ts', title: 'guard bypass', detail: '' },
+          {
+            id: 5,
+            kind: 'quality',
+            weight: 'change',
+            file: 'g.ts',
+            title: 'guard bypass',
+            detail: '',
+          },
         ]),
-        proofs: [proof({ finding: 0, test_path: 'src/g.proof.test.ts', open: true })],
+        proofs: [proof({ finding_id: 5, test_path: 'src/g.proof.test.ts', open: true })],
       },
     }),
   )
@@ -525,7 +554,7 @@ const loopFinding = (over: Record<string, unknown>) => ({
   round: 1,
   number: 1,
   reading: 'rv-1',
-  finding: 0,
+  finding_id: loopId,
   test: null,
   reason: null,
   created_at: 't',

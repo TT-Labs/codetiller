@@ -32,6 +32,7 @@ it('creates schema in memory', () => {
     'work_events',
     'work_experiments',
     'work_feedback',
+    'work_findings',
     'work_items',
     'work_models',
     'work_order',
