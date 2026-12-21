@@ -13,7 +13,8 @@
  */
 export function globToRegExp(glob: string): RegExp {
   const path = normalise(glob)
-  if (!/[*?]/.test(path)) return new RegExp(`^${literal(path)}(?:/.*)?$`)
+  // `s`: a name may hold a newline, and `.` must match it too (a path does not escape a glob)
+  if (!/[*?]/.test(path)) return new RegExp(`^${literal(path)}(?:/.*)?$`, 's')
   const segments = (path.endsWith('/') ? `${path}**` : path).split('/')
   let out = ''
   segments.forEach((seg, i) => {
@@ -28,7 +29,7 @@ export function globToRegExp(glob: string): RegExp {
     )
     if (!last) out += '/'
   })
-  return new RegExp(`^${out}$`)
+  return new RegExp(`^${out}$`, 's')
 }
 
 const normalise = (glob: string) => glob.trim().replace(/^\.?\/+/, '')

@@ -80,3 +80,14 @@ it('entries that cannot name a path of the repository are refused, saying why', 
   expect(globProblem('src/[ab].ts')).toMatch(/only \*, \*\* and \? are wildcards/)
   expect(globProblem('src/{a,b}.ts')).toMatch(/only/)
 })
+
+it('a name with a newline or other odd characters does not escape a glob', () => {
+  expect(m('src/auth/', 'src/auth/a\nb.ts')).toBe(true)
+  expect(m('src/auth', 'src/auth/```\n## x.ts')).toBe(true)
+  expect(m('src/**', 'src/x\n/y.ts')).toBe(true)
+  expect(m('**/gateway.ts', 'a\nb/gateway.ts')).toBe(true)
+  // `*` and `?` match a newline within a segment, still not a slash
+  expect(m('src/*.ts', 'src/a\nb.ts')).toBe(true)
+  expect(m('src/?.ts', 'src/\n.ts')).toBe(true)
+  expect(m('src/*.ts', 'src/a/b.ts')).toBe(false)
+})

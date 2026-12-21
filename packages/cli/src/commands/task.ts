@@ -421,7 +421,14 @@ async function taskReview(
     const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
     const r = await factory.readChange(item, base, head, {
       messages: !opts.taskOnly,
-      ...(scope ? { reader: 'deep' as const, paths: scope.paths, model: scope.model } : {}),
+      ...(scope
+        ? {
+            reader: 'deep' as const,
+            paths: scope.paths,
+            model: scope.model,
+            maxDiff: scope.maxDiff,
+          }
+        : {}),
     })
     const cost = r.stored.cost_usd === null ? '?' : `$${r.stored.cost_usd.toFixed(3)}`
     const deep = scope && { globs: scope.globs, paths: scope.paths, model: scope.model ?? null }

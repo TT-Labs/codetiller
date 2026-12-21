@@ -15,9 +15,11 @@ import type { WorkEvent, WorkItem, WorkRun } from './model.js'
  * judged the same way as the last. Read-only: it works on a `Store` opened read-only.
  */
 
-/** One reading of the second reader. */
+/** One reading of the second reader, or of the deep reader (`reader: 'deep'`). */
 export interface Reading {
   run_id: string
+  /** absent = the second reader's (a row from before readers were named) */
+  reader?: 'second' | 'deep'
   verdict: string
   cost_usd: number | null
   duration_s: number | null
@@ -92,7 +94,10 @@ export interface Analysis {
   experiments: number
   spend: {
     runs: Spend
+    /** the second reader's */
     readings: Spend
+    /** the deep reader's, of changes to a path of `review.deep` */
+    deepReadings: Spend
     preflights: Spend
     total_usd: number
     /** tasks the human took (merged or accepted) */
@@ -289,14 +294,20 @@ export function analyze(
 
   // spend
   const runs = tasks.flatMap((t) => t.runs.map((r) => r.run))
-  const readings = tasks.flatMap((t) => t.readings)
+  const readings = tasks.flatMap((t) => t.readings.filter(isSecond))
+  const deepReadings = tasks.flatMap((t) => t.readings.filter((r) => !isSecond(r)))
   const preflights = tasks.flatMap((t) => (t.preflight ? [t.preflight] : []))
   const spend = {
     runs: { count: runs.length, cost_usd: sumOf(runs, (r) => r.cost_usd) },
     readings: { count: readings.length, cost_usd: sumOf(readings, (r) => r.cost_usd) },
+    deepReadings: { count: deepReadings.length, cost_usd: sumOf(deepReadings, (r) => r.cost_usd) },
     preflights: { count: preflights.length, cost_usd: sumOf(preflights, (p) => p.cost_usd) },
   }
-  const total = spend.runs.cost_usd + spend.readings.cost_usd + spend.preflights.cost_usd
+  const total =
+    spend.runs.cost_usd +
+    spend.readings.cost_usd +
+    spend.deepReadings.cost_usd +
+    spend.preflights.cost_usd
   const completed = tasks.filter((t) => t.item.state === 'COMPLETED')
   const done = tasks.filter(delivered)
   const ran = tasks.filter((t) => t.runs.length > 0)
@@ -334,8 +345,14 @@ export function analyze(
       )
       if (!verified) continue
       phases.verification?.push(seconds(finished.at, verified.at))
+      // the second reader's word; the deep reader's follows it
       const read = t.events.find(
-        (e) => e.kind === 'review' && e.actor === 'factory' && e.id > verified.id && inRound(e),
+        (e) =>
+          e.kind === 'review' &&
+          e.actor === 'factory' &&
+          e.id > verified.id &&
+          inRound(e) &&
+          !e.text?.startsWith('deep reader'),
       )
       if (read) phases['second reader']?.push(seconds(verified.at, read.at))
       const pushed = t.events.find(
@@ -357,7 +374,7 @@ export function analyze(
   // second reader: was it followed by a human message before the task's next write run
   const reader = new Map<string, { readings: number; followed: number }>()
   for (const t of tasks) {
-    for (const r of t.readings) {
+    for (const r of t.readings.filter(isSecond)) {
       const nextRun = t.events.find((e) => e.kind === 'run_started' && e.at > r.created_at)
       const followed = t.events.some(
         (e) =>
@@ -470,7 +487,7 @@ export async function loadAnalyzedTasks(
             duration_s: preflight.duration_s,
           },
           readings: store.sql.all<Reading>(
-            'SELECT run_id, verdict, cost_usd, duration_s, created_at FROM work_reviews WHERE item_id = ? ORDER BY created_at',
+            'SELECT run_id, reader, verdict, cost_usd, duration_s, created_at FROM work_reviews WHERE item_id = ? ORDER BY created_at',
             item.id,
           ),
         }
@@ -496,6 +513,9 @@ async function readTranscript(
     return undefined // only a harness without a transcript parser throws
   }
 }
+
+/** a reading of the second reader (a row from before readers were named is one) */
+const isSecond = (r: Reading) => (r.reader ?? 'second') === 'second'
 
 const usd = (n: number | null) => (n === null ? '—' : `$${n.toFixed(2)}`)
 const pct = (n: number | null) => (n === null ? '—' : `${Math.round(n * 100)}%`)
@@ -527,6 +547,7 @@ export function renderAnalysis(a: Analysis): string {
     '## Spend',
     `runs        ${String(s.runs.count).padStart(5)}  ${usd(s.runs.cost_usd)}`,
     `readings    ${String(s.readings.count).padStart(5)}  ${usd(s.readings.cost_usd)}`,
+    `deep reads  ${String(s.deepReadings.count).padStart(5)}  ${usd(s.deepReadings.cost_usd)}`,
     `preflights  ${String(s.preflights.count).padStart(5)}  ${usd(s.preflights.cost_usd)}`,
     `total              ${usd(s.total_usd)}`,
     `delivered ${s.delivered} · first pass ${pct(s.firstPassRate)} of delivered · completed ${s.completed} · cost per completed task ${usd(s.costPerCompleted)} · runs per task ${dec(s.runsPerTask)}`,

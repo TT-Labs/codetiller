@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import {
   combinedVerdict,
+  deepMaxDiff,
   deepModel,
   deepPaths,
   deepPathsText,
@@ -20,6 +21,7 @@ import {
   resolveReview,
   reviewSettings,
   reviewVerdict,
+  roundFindings,
   sendsBack,
   sentFindings,
 } from './review.js'
@@ -362,4 +364,59 @@ it("the message to the agent carries the deep reader's concerns, also without th
   expect(findingsMessage([], round, findingsAt(deep, 'notes'))).toContain('- [note] `gw.ts` maybe')
   // the second reader alone: as before
   expect(findingsMessage(findingsAt(second, 'concerns'), round)).toMatch(/^A second reader \(/)
+})
+
+it("a failed deep reading holds back none of the second reader's findings in the round; it still weighs as an error", () => {
+  const notes = { ...REVIEW_DEFAULTS, enabled: true, fix: 'auto' as const, level: 'notes' as const }
+  const fresh = { agentRun: true, prOpen: false, rounds: 0 }
+  const second: ReviewReport = { summary: '', findings: [finding('rename it', 'note')] }
+  const failedDeep = {
+    verdict: combinedVerdict('notes', 'error'),
+    report: second,
+    deep: null,
+    verdicts: { second: 'notes' as const, deep: 'error' as const },
+  }
+  // the combined verdict stays error: the PR and the merge decision fail closed on it
+  expect(failedDeep.verdict).toBe('error')
+  expect(roundFindings(notes, failedDeep, fresh)).toEqual({
+    findings: [finding('rename it', 'note')],
+    deep: [],
+  })
+  // at level concerns the second reader's notes stay with the human, as without a deep reading
+  expect(roundFindings({ ...notes, level: 'concerns' }, failedDeep, fresh)).toEqual({
+    findings: [],
+    deep: [],
+  })
+  // the deep reader's concerns go, while the second reader had nothing to send
+  const deep: ReviewReport = { summary: '', findings: [finding('URL field leaks')] }
+  expect(
+    roundFindings(
+      notes,
+      {
+        verdict: 'concerns',
+        report: { summary: '', findings: [] },
+        deep,
+        verdicts: { second: 'ok', deep: 'concerns' },
+      },
+      fresh,
+    ),
+  ).toEqual({ findings: [], deep: [finding('URL field leaks')] })
+  // the usual rules: advisory, rounds used up, a pull request open
+  for (const [s, at] of [
+    [{ ...notes, fix: 'off' as const }, fresh],
+    [notes, { ...fresh, rounds: 1 }],
+    [notes, { ...fresh, prOpen: true }],
+  ] as const)
+    expect(roundFindings(s, failedDeep, at)).toEqual({ findings: [], deep: [] })
+  // a reading without a deep one: its verdict is the second reader's
+  expect(roundFindings(notes, { verdict: 'notes', report: second }, fresh).findings).toHaveLength(1)
+  expect(roundFindings(notes, undefined, fresh)).toEqual({ findings: [], deep: [] })
+})
+
+it('review.deep_max_diff_chars: default the prompt limit, bounded', () => {
+  expect(deepMaxDiff(REVIEW_DEFAULTS)).toBe(MAX_DIFF_CHARS)
+  expect(deepMaxDiff(reviewSettings({ deep_max_diff_chars: 200_000 }))).toBe(200_000)
+  expect(() => reviewSettings({ deep_max_diff_chars: 10 })).toThrow()
+  expect(() => reviewSettings({ deep_max_diff_chars: 5_000_000 })).toThrow()
+  expect(() => reviewSettings({ deep_max_diff_chars: 1.5e4 + 0.5 })).toThrow()
 })

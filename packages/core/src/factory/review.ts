@@ -123,9 +123,11 @@ export function diffForPrompt(diff: string): string {
 export function deepDiffForPrompt(
   guarded: string,
   rest: string,
+  /** `review.deep_max_diff_chars` */
+  max = MAX_DIFF_CHARS,
 ): { text: string } | { tooLarge: number } {
-  if (guarded.length > MAX_DIFF_CHARS) return { tooLarge: guarded.length }
-  const room = MAX_DIFF_CHARS - guarded.length
+  if (guarded.length > max) return { tooLarge: guarded.length }
+  const room = max - guarded.length
   if (rest.length <= room) return { text: `${guarded}${rest}` }
   return {
     text: `${guarded}${rest.slice(0, room)}\n… (diff of the paths outside review.deep cut here: ${rest.length - room} more characters; read the files in /workspace for the rest)`,
@@ -210,6 +212,11 @@ export interface ReviewSettings {
   deep?: string[]
   /** the deep reader's model; none = the second reader's (`model`, else the task's) */
   deep_model?: string
+  /**
+   * the most characters of diff the deep reader's prompt takes (default {@link MAX_DIFF_CHARS}):
+   * the guarded paths' diff must fit whole, else the deep reading is an error
+   */
+  deep_max_diff_chars?: number
 }
 
 export const REVIEW_LEVELS = ['concerns', 'notes'] as const
@@ -235,6 +242,7 @@ export const ReviewSettingsSchema = z
       )
       .optional(),
     deep_model: z.string().min(1).optional(),
+    deep_max_diff_chars: z.number().int().min(1_000).max(1_000_000).optional(),
   })
   .strict()
 
@@ -261,8 +269,24 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   max_rounds: 1,
 }
 
+/** `review.deep_max_diff_chars`, or its default */
+export const deepMaxDiff = (s: Pick<ReviewSettings, 'deep_max_diff_chars'>) =>
+  s.deep_max_diff_chars ?? MAX_DIFF_CHARS
+
 /** the model the deep reader reads with; undefined = the task's */
 export const deepModel = (s: ReviewSettings) => s.deep_model ?? s.model
+
+/**
+ * The guarded paths for the deep reader's prompt: a JSON array of strings, one per line, in the
+ * prompt's material next to the diff. A path is a name the change chose and may carry text that
+ * reads as an instruction; as a JSON string it stays one value, and a backtick is escaped
+ * (`\u0060`) so no name can close the fence around the list.
+ */
+export function guardedPathsJson(paths: string[]): string {
+  if (!paths.length) return '[]'
+  const quoted = paths.map((p) => `  ${JSON.stringify(p).replace(/`/g, '\\u0060')}`)
+  return `[\n${quoted.join(',\n')}\n]`
+}
 
 /** the line under a deep reading that says which guarded paths it read for (ten named at most) */
 export function deepPathsText(paths: string[]): string {
@@ -413,4 +437,31 @@ export function sendsBack(
     !at.prOpen &&
     at.rounds < settings.max_rounds
   )
+}
+
+/**
+ * The findings an automatic review round sends: each reader's by the usual rules
+ * ({@link sendsBack}, `level`), on that reader's own verdict. A deep reading that failed sends
+ * nothing and holds back nothing of the second reader's: the weightier verdict of the two
+ * (`error`) is for the pull request and the merge decision, which fail closed on it.
+ */
+export function roundFindings(
+  settings: ReviewSettings,
+  read:
+    | {
+        verdict: ReviewVerdict
+        report: ReviewReport | null
+        deep?: ReviewReport | null
+        /** each reader's own verdict; absent = the second reader's is `verdict` */
+        verdicts?: { second: ReviewVerdict; deep: ReviewVerdict }
+      }
+    | undefined,
+  at: { agentRun: boolean; prOpen: boolean; rounds: number },
+): { findings: ReviewFinding[]; deep: ReviewFinding[] } {
+  const back = (report: ReviewReport | null | undefined, verdict: ReviewVerdict | undefined) =>
+    report && verdict && sendsBack(settings, verdict, at) ? findingsAt(report, settings.level) : []
+  return {
+    findings: back(read?.report, read?.verdicts?.second ?? read?.verdict),
+    deep: back(read?.deep, read?.verdicts?.deep),
+  }
 }

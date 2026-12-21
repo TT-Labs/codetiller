@@ -32,8 +32,9 @@ factory:
   # factory skills every task gets, as name@N. Empty until one has passed the eval gate.
   skills: []
 
-  # second reader of every verified change. Off unless enabled here.
-  review: { enabled: false, fix: off, level: concerns, max_rounds: 1 }
+  # second reader of every verified change. Off unless enabled here. deep: paths that get one
+  # more, adversarial reading (none by default; usually set per repository).
+  review: { enabled: false, fix: off, level: concerns, max_rounds: 1, deep: [], deep_max_diff_chars: 80000 }
 
   # attempts one task may have side by side (`tiller task attempts`); 1 = off
   attempts: { max: 1 }
@@ -148,10 +149,14 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | `fix` | `off` | `off`: advisory. `auto`: its findings go back to the agent before the pull request opens, as far as `level` says. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
 | `level` | `concerns` | With `fix: auto`, which findings go back. `concerns`: the concerns only, and only a reading with concerns starts a round. `notes`: the notes as well, and a reading with only notes starts a round too. |
 | `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens, at either level. Findings a person sends from the dashboard or with `tiller task review --send` are not counted and not capped (see [Send findings by hand](verification.md#send-findings-by-hand)). |
-| `deep` | none | Globs of paths that guard something. A change that touches one gets one more reading with an adversarial brief, by the deep reader. An entry without `*` or `?` also covers everything below it, and an entry that cannot name a path (empty, `..`, `//`, a backslash, `[ ]`, `{ }`) is an error. See [A deeper reading of guarded paths](verification.md#a-deeper-reading-of-guarded-paths). |
+| `deep` | none: no deep reading | Globs of paths that guard something. A change that touches one gets one more reading with an adversarial brief, by the deep reader. An entry without `*` or `?` also covers everything below it, and an entry that cannot name a path (empty, `..`, `//`, a backslash, `[ ]`, `{ }`) is an error. See [A deeper reading of guarded paths](verification.md#a-deeper-reading-of-guarded-paths). |
 | `deep_model` | `model`, else the task's model | The model the deep reader reads with, on that model's harness, like `model`. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the deep reader's budget. |
+| `deep_max_diff_chars` | `80000` | How many characters of diff the deep reader's prompt takes, from 1,000 to 1,000,000. The diff of the guarded paths must fit whole: when it is longer, the deep reading is an error and a human reads the change. The rest of the change fills what is left and is cut there. Raise it only for a model whose context holds it. |
 
 A repository overrides any of these in `review:` of its own `.factory/factory.yaml`. Its `deep` replaces the factory's list, it does not add to it.
+
+> [!NOTE]
+> **Recommended for `review.deep`.** List the code that guards something, where a mistake lets something through rather than breaking a feature: authentication and authorization, the sandbox and what may run in it, a gateway or proxy that decides what leaves or enters, a merge or release decision, and the verification of a change. Keep the list short. Each change that touches it costs one more reading, so a list that covers half the repository reads most changes twice. Set it in the repository's own `.factory/factory.yaml`, where the people who own the code keep it in review. `deep_model` may differ from the second reader's `model`: a stronger model for the adversarial reading of a few guarded paths, while the second reader reads every change on a cheaper one.
 
 ### factory.attempts
 

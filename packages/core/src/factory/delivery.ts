@@ -46,13 +46,14 @@ import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
 import {
   combinedVerdict,
   deepDiffForPrompt,
+  deepMaxDiff,
   deepModel,
   deepPaths,
   deepPathsText,
   diffForPrompt,
   factorySection,
-  findingsAt,
   findingsMessage,
+  guardedPathsJson,
   type LockfileWrite,
   lockfileWritten,
   lockfileWrittenText,
@@ -70,7 +71,7 @@ import {
   renderReview,
   resolveReview,
   reviewVerdict,
-  sendsBack,
+  roundFindings,
   sentFindings,
 } from './review.js'
 import { verifySettings } from './unstable.js'
@@ -85,6 +86,8 @@ export interface ReadChangeOptions {
   resolved?: string[]
   reader?: Reader
   paths?: string[]
+  /** the deep reader: `review.deep_max_diff_chars` (default `MAX_DIFF_CHARS`) */
+  maxDiff?: number
 }
 
 /** how the timeline marks a review round sent back to the agent (and how rounds are counted) */
@@ -201,21 +204,17 @@ export class Delivery {
       .catch((e: Error) => {
         const text = `second reader failed: ${e.message.slice(0, 300)}`
         items.event(item.id, 'factory', 'review', text, run.id)
-        return { text, verdict: 'error' as const, report: null, deep: null }
+        return { text, verdict: 'error' as const, report: null, deep: null, verdicts: undefined }
       })
     const rounds = this.reviewRounds(item.id)
-    if (
-      (read?.report || read?.deep) &&
-      sendsBack(settings, read.verdict, {
-        agentRun: Boolean(of.run),
-        prOpen: Boolean(items.pulls.pr(item.id)),
-        rounds,
-      })
-    ) {
+    const { findings, deep } = roundFindings(settings, read, {
+      agentRun: Boolean(of.run),
+      prOpen: Boolean(items.pulls.pr(item.id)),
+      rounds,
+    })
+    if (read && (findings.length || deep.length)) {
       const round = { n: rounds + 1, of: settings.max_rounds }
       // the deep reader's findings go the way the second reader's do, after them
-      const findings = read.report ? findingsAt(read.report, settings.level) : []
-      const deep = read.deep ? findingsAt(read.deep, settings.level) : []
       items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }, deep))
       const sent = `${sentFindings([...findings, ...deep])} sent to the agent (round ${round.n} of ${round.of})`
       items.event(item.id, 'factory', 'enqueued', `${REVIEW_ROUND}: ${sent}`, run.id)
@@ -597,9 +596,12 @@ export class Delivery {
   ): Promise<
     | {
         text: string
+        /** the weightier of the two readings: for the PR and the timeline */
         verdict: ReviewVerdict
         report: ReviewReport | null
         deep?: ReviewReport | null
+        /** each reader's own verdict, for the review round; absent = the second reader's is `verdict` */
+        verdicts?: { second: ReviewVerdict; deep: ReviewVerdict }
       }
     | undefined
   > {
@@ -613,6 +615,7 @@ export class Delivery {
       verdict: combinedVerdict(second.verdict, deep.verdict),
       report: second.report,
       deep: deep.report,
+      verdicts: { second: second.verdict, deep: deep.verdict },
     })
     // A deep reading that cannot be made is said and recorded as a failed one, whatever the
     // reason: the guarded paths were not read the way the repository asked. Paths that cannot be
@@ -642,6 +645,7 @@ export class Delivery {
       model: deepModel(settings),
       resolved,
       paths: guarded,
+      maxDiff: deepMaxDiff(settings),
     }).catch((e: Error) => this.deepFailed(item, head, `deep reader failed: ${e.message}`, log))
     return both(second, deep)
   }
@@ -687,7 +691,7 @@ export class Delivery {
     head: string,
     log: (m: string) => void,
     reader: Reader,
-    opts: { model?: string; resolved?: string[]; paths?: string[] },
+    opts: { model?: string; resolved?: string[]; paths?: string[]; maxDiff?: number },
   ): Promise<{ text: string; verdict: ReviewVerdict; report: ReviewReport | null }> {
     const { items } = this.deps
     const what = reader === 'deep' ? `\n\n${deepPathsText(opts.paths ?? [])}` : ''
@@ -731,6 +735,7 @@ export class Delivery {
       paths: deepPaths(changed, settings),
       changed,
       model: deepModel(settings),
+      maxDiff: deepMaxDiff(settings),
     }
   }
 
@@ -889,11 +894,12 @@ export class Delivery {
         ? deepDiffForPrompt(
             await repo.diffOf(base, head, opts.paths),
             await repo.diffOf(base, head, opts.paths, 'exclude'),
+            opts.maxDiff,
           )
         : undefined
     if (guardedDiff && 'tooLarge' in guardedDiff)
       return {
-        text: `${who} failed: the diff of the guarded paths is ${guardedDiff.tooLarge} characters, more than the ${MAX_DIFF_CHARS} a reading takes whole; a human reads it`,
+        text: `${who} failed: the diff of the guarded paths is ${guardedDiff.tooLarge} characters, more than the ${opts.maxDiff ?? MAX_DIFF_CHARS} a reading takes whole (review.deep_max_diff_chars); a human reads it`,
         report: null,
         retried: null,
         stored: {
@@ -908,12 +914,18 @@ export class Delivery {
       resolved: opts.resolved,
     })
     const template = deep ? 'review-deep.md' : 'review.md'
-    const guarded = (opts.paths ?? []).map((p) => `- \`${p}\``).join('\n')
-    const text = (await this.base.paths.prompt(template))
-      .replace('{{paths}}', () => guarded || '- (none named: every path of the change)')
-      .replace('{{issue}}', () => issue)
-      .replace('{{factory}}', () => factory)
-      .replace('{{diff}}', () => guardedDiff?.text ?? diffForPrompt(diff))
+    const guarded = guardedPathsJson(opts.paths ?? [])
+    // one pass: text put in (a path name, the task, the diff) is never read as a placeholder
+    const values: Record<string, string> = {
+      paths: guarded,
+      issue,
+      factory,
+      diff: guardedDiff?.text ?? diffForPrompt(diff),
+    }
+    const text = (await this.base.paths.prompt(template)).replace(
+      /\{\{(paths|issue|factory|diff)\}\}/g,
+      (_, key: string) => values[key] ?? '',
+    )
     const readOnce = async () => {
       const runId = runIdFor(`${item.id}-${deep ? 'deep-' : ''}review`)
       const dir = await items.store.runDir(runId)
