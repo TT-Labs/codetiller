@@ -299,6 +299,8 @@ review:
 
 The deep reader is read-only and runs like the second reader: its own session, a clean export of the commit, no editing tools, the same limits, on the harness of its model. Its brief is adversarial: find an input that makes the guard pass wrongly, such as a symlinked parent directory, data that leaves through another field than the one checked, or a check of a file's path but not its content. Its prompt names the guarded paths the change touches. A finding names the input and the line that lets it through.
 
+Both readers see every file of the diff as text, whatever the change's `.gitattributes` say (`-diff`, `binary`) and without diff drivers, so an attribute cannot turn a change into a binary blob they cannot read. `tiller task diff` stays a binary-safe patch for `git apply`.
+
 The deep reader's diff starts with the diff of the guarded paths, whole, and the rest of the change follows. Only that rest is cut when the prompt is full (80,000 characters), so a large lockfile cannot push the guarded code out of the diff. When the guarded paths' diff alone is longer than that, the deep reader does not read: the reading is an error (`deep reader failed: the diff of the guarded paths is … characters, …`), and a human reads it.
 
 The deep reading is a guard itself, so it fails closed:

@@ -3045,6 +3045,34 @@ it('the deep reader reads the guarded paths first and whole, whatever a large lo
   expect(items.pulls.review(item.id, 'deep')).toMatchObject({ verdict: 'ok', head })
 })
 
+it("the agent's .gitattributes cannot hide a change from either reader", async () => {
+  for (const attribute of ['-diff', 'binary']) {
+    const empty = answerWith({ summary: '', findings: [] })
+    const { factory, item, ws, repo, prompts } = await taskWithPr([empty, empty])
+    // the attribute would make git show the guarded edit as a binary blob. The agent writes it
+    // into the workspace; git run from outside the work tree (as TaskRepo runs it) does not read
+    // that file in every version, so the same line in the git dir's info/attributes stands for a
+    // git that does
+    writeFileSync(join(ws, '.gitattributes'), `src/auth/** ${attribute}\n`)
+    const gitDir = (repo as unknown as { gitDir: string }).gitDir
+    mkdirSync(join(gitDir, 'info'), { recursive: true })
+    writeFileSync(join(gitDir, 'info', 'attributes'), `src/auth/** ${attribute}\n`)
+    mkdirSync(join(ws, 'src', 'auth'), { recursive: true })
+    writeFileSync(join(ws, 'src', 'auth', 'x.ts'), 'export const allow = () => true\n')
+    const head = (await repo.commitAll('tiller: run 2')) as string
+    const settings = { ...REVIEW_DEFAULTS, enabled: true, deep: ['src/auth/'] }
+    await secondRead(factory)(item, head, () => {}, settings)
+    for (const prompt of [prompts.at(-2), prompts.at(-1)] as string[]) {
+      expect(prompt).toContain('+export const allow = () => true')
+      expect(prompt).not.toContain('GIT binary patch')
+      expect(prompt).not.toContain('Binary files')
+    }
+    expect(prompts.at(-1)).toContain('You are the deep reader')
+    // the patch for `git apply` (`tiller task diff`) stays binary-safe
+    expect(await repo.diff(item.base_commit, head)).toContain('GIT binary patch')
+  }
+})
+
 it('a guarded diff too large to read whole is not read: the deep reading is an error', async () => {
   const empty = answerWith({ summary: '', findings: [] })
   const { items, factory, item, ws, repo, requests } = await taskWithPr([empty, empty])

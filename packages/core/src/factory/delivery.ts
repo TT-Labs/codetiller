@@ -850,7 +850,8 @@ export class Delivery {
             .filter((e) => e.kind === 'message' && e.actor === 'human')
             .map((e) => e.text ?? '')
     const issue = issueText(item, said)
-    const diff = await repo.diff(base, head)
+    // as text whatever the agent's .gitattributes say: an attribute must not hide a change
+    const diff = await repo.diff(base, head, { reading: true })
     // the deep reader reads the guarded paths' diff first and whole: the rest of the change (a
     // large lockfile) must not push it past the cut. One too large to read whole is not read.
     const guardedDiff =
