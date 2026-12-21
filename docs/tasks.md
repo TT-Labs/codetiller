@@ -330,7 +330,7 @@ The factory reports, over all tasks and per repository, config and model:
 - the first-pass rate: the share of delivered tasks that needed a single run and no human message;
 - human interventions per task. Only messages from a human count (including second-reader findings a person [sent by hand](verification.md#send-findings-by-hand)), not the factory's own messages to the agent;
 - cost per delivered task and total cost;
-- a moved base, week by week: for the tasks that ran, grouped by the week they were created (starting Monday, UTC), how many the queue [held back](#tasks-that-touch-the-same-files), and the base merges and conflicts per task. A base merge is an [update from the base branch](pull-requests.md#when-the-base-branch-moves). A conflict is an update that left conflicts, or a pull request found conflicting with its base. A conflict found on the pull request and the update that then resolves it count once. Compare the weeks before and after tasks were held back.
+- a moved base, week by week: for the tasks that ran, grouped by the week they were created (starting Monday, UTC), how many the queue [held back](#tasks-that-touch-the-same-files), and the base merges and conflicts per task. A base merge is an [update from the base branch](pull-requests.md#when-the-base-branch-moves). A conflict is an update that left conflicts, or a pull request found conflicting with its base. A conflict found on the pull request and the update that merges the same base head count once, in either order. Compare the weeks before and after tasks were held back.
 
 ### Experiments
 

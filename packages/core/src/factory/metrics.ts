@@ -64,7 +64,7 @@ export interface ReviewOutcomes {
  * How often a task met a moved base, for the tasks that ran, by the week they were created (its
  * Monday, UTC): `merges` = the factory merged the base branch into the task's branch (an update),
  * `conflicts` = that merge left conflicts, or the pull request was found conflicting with its
- * base; the finding and the update it asks for count as one. `held` = tasks the queue held back
+ * base; the finding and the update count as one, in either order. `held` = tasks the queue held back
  * behind work their files overlap with. Week over week, it shows what holding tasks back does to
  * merges and conflicts.
  */
@@ -171,30 +171,48 @@ function reviewOutcomes(tasks: TaskFacts[]): ReviewOutcomes {
 
 // the timeline entries of `sync.ts` (an update) and of the queue (`overlap.ts`)
 const MERGED = /^update [0-9a-f]+ → [0-9a-f]+: (merged without conflicts|\d+ file\(s\) conflict)/
-const MERGE_CONFLICT = /^update [0-9a-f]+ → [0-9a-f]+: \d+ file\(s\) conflict/
 const PR_CONFLICT = /^PR #\d+ conflicts with /
 
+const UPDATE = /^update [0-9a-f]+ → ([0-9a-f]+): (merged without conflicts|\d+ file\(s\) conflict)/
+
+/** an update on the timeline: the base head it merged and whether that left conflicts */
+function update(e: WorkEvent): { head: string; conflict: boolean } | undefined {
+  if (e.actor !== 'factory' || e.kind !== 'state') return undefined
+  const m = UPDATE.exec(e.text ?? '')
+  return m ? { head: m[1] as string, conflict: m[2] !== 'merged without conflicts' } : undefined
+}
+
 /**
- * The conflicts of one task, each counted once. The forge finding the pull request conflicting
- * and the update that then merges the base (with conflicts, or cleanly after all) are one
- * conflict: it begins with whichever is logged first and ends with the update. A conflict found
- * again after that update is a new one.
+ * The conflicts of one task, each counted once: keyed on the base head it is resolved onto. An
+ * update that merged a head with conflicts is the conflict with that head. The forge finding the
+ * pull request conflicting is the same conflict either way round:
+ * - logged after such an update, with no update since (the agent has not resolved it yet): the
+ *   conflict with the head that update merged;
+ * - else: the conflict with the head the next update merges (with conflicts, or cleanly after
+ *   all); none yet = a conflict of its own, with what the task is based on now.
  */
 function conflicts(t: TaskFacts): number {
-  let n = 0
-  let open = false
-  for (const e of t.events) {
-    if (e.actor !== 'factory') continue
-    const text = e.text ?? ''
-    if (e.kind === 'pr' && PR_CONFLICT.test(text)) {
-      if (!open) n++
-      open = true
-    } else if (e.kind === 'state' && MERGED.test(text)) {
-      if (MERGE_CONFLICT.test(text) && !open) n++
-      open = false
+  const keys = new Set<string>()
+  const events = t.events.filter((e) => e.actor === 'factory')
+  let last: { head: string; conflict: boolean } | undefined
+  for (const [i, e] of events.entries()) {
+    const u = update(e)
+    if (u) {
+      last = u
+      if (u.conflict) keys.add(u.head)
+      continue
+    }
+    if (e.kind !== 'pr' || !PR_CONFLICT.test(e.text ?? '')) continue
+    if (last?.conflict) keys.add(last.head)
+    else {
+      const next = events
+        .slice(i + 1)
+        .map(update)
+        .find(Boolean)
+      keys.add(next ? next.head : `unresolved after ${last?.head ?? 'the first base'}`)
     }
   }
-  return n
+  return keys.size
 }
 
 const factoryText = (t: TaskFacts, kinds: WorkEvent['kind'][], re: RegExp) =>

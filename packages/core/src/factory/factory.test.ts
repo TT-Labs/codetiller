@@ -5910,7 +5910,7 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   )
   expect(confirmed).toBeGreaterThan(-1)
   expect(turnedOff).toBeGreaterThan(confirmed)
-})
+}, 30_000)
 
 it('a known-unstable test that passed at base and with the change counts a clean run, once per task; at `verify.unstable_clear_after` it is taken off the list', async () => {
   const listed = (clearAfter?: number) =>

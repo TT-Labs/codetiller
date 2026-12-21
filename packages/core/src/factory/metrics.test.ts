@@ -196,7 +196,8 @@ it('counts base merges and conflicts per task that ran, by the week it was creat
   const at = (t: TaskFacts, c: string) => ({ ...t, item: { ...t.item, ...created(c) } })
   const held = describeHold({ id: 'T-1', state: 'RUNNING', why: 'running', files: ['a.ts'] })
   const m = factoryMetrics([
-    // week of Monday 2026-12-07: one clean merge, one merge with conflicts, one PR conflict
+    // week of Monday 2026-12-07: one clean merge, one merge with conflicts the forge then reports
+    // too (one conflict), one PR conflict of its own that no update resolved yet
     at(
       task({
         runs: [run(0.1)],
@@ -207,6 +208,15 @@ it('counts base merges and conflicts per task that ran, by the week it was creat
         ],
       }),
       '2026-12-09T10:00:00Z',
+    ),
+    at(
+      task({
+        runs: [run(0.1)],
+        events: [
+          ev('pr', 'PR #5 conflicts with the default branch: update the task to resolve it'),
+        ],
+      }),
+      '2026-12-10T10:00:00Z',
     ),
     // same week, nothing moved
     at(task({ runs: [run(0.1)] }), '2026-12-13T23:00:00Z'),
@@ -221,12 +231,12 @@ it('counts base merges and conflicts per task that ran, by the week it was creat
   expect(m.baseMoves).toEqual([
     {
       key: '2026-12-07',
-      tasks: 2,
+      tasks: 3,
       held: 0,
       merges: 2,
       conflicts: 2,
-      mergesPerTask: 1,
-      conflictsPerTask: 1,
+      mergesPerTask: 2 / 3,
+      conflictsPerTask: 2 / 3,
     },
     {
       key: '2026-12-14',
@@ -249,24 +259,41 @@ it('counts base merges and conflicts per task that ran, by the week it was creat
   expect(weekOf('2026-12-21T00:00:00Z')).toBe('2026-12-21')
 })
 
-it('a conflict the forge found and the update that resolves it count once', () => {
+it('a conflict counts once whether the forge reports it before or after the update', () => {
   const at = (t: TaskFacts) => ({ ...t, item: { ...t.item, created_at: '2026-12-14T00:00:00Z' } })
   const found = 'PR #4 conflicts with the default branch: update the task to resolve it'
-  const m = factoryMetrics([
-    at(
-      task({
-        runs: [run(0.1)],
-        events: [
-          ev('pr', found),
-          // sync finds it again before the update: the same conflict
-          ev('pr', found),
-          ev('state', 'update 1a2b3c4d → 5e6f7a8b: 2 file(s) conflict; queued for the agent'),
-          // found again after the update: a new one, resolved by a clean merge
-          ev('pr', found),
-          ev('state', 'update 5e6f7a8b → 9a8b7c6d: merged without conflicts'),
-        ],
-      }),
+  const merged = (from: string, to: string, files = 0) =>
+    ev(
+      'state',
+      files
+        ? `update ${from} → ${to}: ${files} file(s) conflict; queued for the agent`
+        : `update ${from} → ${to}: merged without conflicts`,
+    )
+  const count = (...events: WorkEvent[]) =>
+    factoryMetrics([at(task({ runs: [run(0.1)], events }))]).baseMoves[0]
+  // the forge first (sync saw the conflict), then the update it asks for; found again meanwhile
+  expect(count(ev('pr', found), ev('pr', found), merged('1a2b3c4d', '5e6f7a8b', 2))).toMatchObject({
+    merges: 1,
+    conflicts: 1,
+  })
+  // the update first (sync saw `behind`), then the forge reports what it left
+  expect(count(merged('1a2b3c4d', '5e6f7a8b', 2), ev('pr', found))).toMatchObject({
+    merges: 1,
+    conflicts: 1,
+  })
+  // the forge first, the update then merges cleanly after all: still one
+  expect(count(ev('pr', found), merged('1a2b3c4d', '5e6f7a8b'))).toMatchObject({
+    merges: 1,
+    conflicts: 1,
+  })
+  // two base heads, two conflicts
+  expect(
+    count(
+      merged('1a2b3c4d', '5e6f7a8b', 2),
+      ev('pr', found),
+      merged('5e6f7a8b', '9a8b7c6d'),
+      ev('pr', found),
+      merged('9a8b7c6d', '0f1e2d3c', 1),
     ),
-  ])
-  expect(m.baseMoves[0]).toMatchObject({ merges: 2, conflicts: 2 })
+  ).toMatchObject({ merges: 3, conflicts: 2 })
 })

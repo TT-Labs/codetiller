@@ -335,17 +335,17 @@ export class Runs {
     return { ws: this.base.paths.workspaceDir(item.id), repo, item: current }
   }
 
-  /**
-   * Before the first run of a task that does not move to its branch's head: its base commit must
-   * be on the branch its pull request will target, or on the default branch. The cache is
-   * fetched again before a refusal: the branch may have taken the commit in since.
-   */
   /** The branch a task that has no pull request yet started on (see `FactoryBase.startedOn`). */
   private async startBranch(item: WorkItem): Promise<string | undefined> {
     const started = await this.base.startedOn(item)
     return 'refused' in started ? this.base.branchOf(item) : started.branch
   }
 
+  /**
+   * Before the first run of a task that does not move to its branch's head: its base commit must
+   * be on the branch its pull request will target, or on the default branch. The cache is
+   * fetched again before a refusal: the branch may have taken the commit in since.
+   */
   private async mayStart(item: WorkItem) {
     let started = await this.base.startedOn(item)
     if (!('refused' in started)) return
