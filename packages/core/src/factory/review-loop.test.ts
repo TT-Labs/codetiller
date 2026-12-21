@@ -362,6 +362,15 @@ it("a round's cost is every write run of it: failed, cut off or asking ones too,
   ran('r6', 1)
   expect(items.loops.roundCosts(t.id)[1]).toMatchObject({ n: 2, run_cost_usd: 1 })
   expect(items.loops.spent(t.id)).toBe(1.875)
+  // a round no run answered before the next one was sent: its runs end where the next starts
+  items.loops.addRound(t.id, 3, 'h3')
+  ran('r7', 4)
+  expect(items.loops.roundCosts(t.id).map((r) => [r.n, r.run_cost_usd])).toEqual([
+    [1, 0.875],
+    [2, 1],
+    [3, 4],
+  ])
+  expect(items.loops.spent(t.id)).toBe(5.875)
   store.close()
 })
 it('a repository cannot raise the budget of its review rounds', () => {

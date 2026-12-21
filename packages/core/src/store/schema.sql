@@ -315,7 +315,9 @@ CREATE TABLE IF NOT EXISTS work_proof_checks (
 -- …; `head` = the commit read whose findings were sent; `run_id` = the agent run that answered
 -- (NULL = none yet) and `answer_head` = the head it delivered. `state`: `sent`, `answered`,
 -- `no_change` (the answer changed nothing: the loop ends) or `verification_failed` (the answer
--- failed verification: the loop ends, a human takes over). `event_id` = the round's `enqueued`
+-- failed verification: the loop ends, a human takes over) or `superseded` (no run answered it
+-- before the next round was sent: only a round the upgrade to schema 13 made from the timeline).
+-- A round's runs end where the next round starts. `event_id` = the round's `enqueued`
 -- entry (work_events.id, `cause` review_round); NULL = none recorded. These rows are what counts
 -- and numbers the rounds.
 CREATE TABLE IF NOT EXISTS work_review_rounds (

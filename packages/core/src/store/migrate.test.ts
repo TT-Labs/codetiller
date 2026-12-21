@@ -553,7 +553,7 @@ it('round entries from before the rounds were kept as data get their cause and t
     {
       n: 1,
       head: '',
-      state: 'sent',
+      state: 'superseded',
       run_id: null,
       answer_head: null,
       event_id: t2first,
@@ -647,10 +647,18 @@ it('a backfilled round is answered by its first run that delivered a commit; wit
     { n: 1, state: 'answered', run_id: 'r3', answer_head: 'f34bc51' },
   ])
   expect(rounds('T-33')).toEqual([
-    { n: 1, state: 'sent', run_id: null, answer_head: null },
+    { n: 1, state: 'superseded', run_id: null, answer_head: null },
     { n: 2, state: 'answered', run_id: 's3', answer_head: 'c3' },
   ])
   // the round's cost: its runs up to the answer (the question and the answer), not the one after
   const loops = new ReviewLoops(new Db(db))
   expect(loops.roundCosts('T-32')).toMatchObject([{ n: 1, run_cost_usd: 0.75 }])
+  // round 1 sent and never answered, round 2 answered: round 1's runs end where round 2 starts,
+  // so round 2's answer is counted once, in round 2; the round the next run answers is none of them
+  expect(loops.roundCosts('T-33')).toMatchObject([
+    { n: 1, run_cost_usd: 0.5 },
+    { n: 2, run_cost_usd: 0.25 },
+  ])
+  expect(loops.spent('T-33')).toBe(0.75)
+  expect(loops.open('T-33')).toBeUndefined()
 })

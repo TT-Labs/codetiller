@@ -60,7 +60,9 @@ export function roundRows(db: Database.Database) {
   )
   // the write run that answered: the first run of the round (started after its entry, before the
   // next round's) that delivered a commit. Runs before it (a question, a failure, one cut off)
-  // are the round's too: they fall within its cost up to this one. None delivered = not answered.
+  // are the round's too: they fall within its cost up to this one. None delivered = not answered:
+  // `sent` while it is the task's last round, `superseded` once a later round was sent (it is
+  // never answered then, and is not the round a later run answers).
   const answerOf = db.prepare(
     `SELECT e.run_id AS run_id, w.commit_sha AS head FROM work_events e
        JOIN work_runs w ON w.id = e.run_id
@@ -90,7 +92,7 @@ export function roundRows(db: Database.Database) {
       e.item_id,
       n,
       head,
-      answer ? 'answered' : 'sent',
+      answer ? 'answered' : until === null ? 'sent' : 'superseded',
       answer?.run_id ?? null,
       answer?.head ?? null,
       e.at,
