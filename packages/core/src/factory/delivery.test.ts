@@ -8,6 +8,7 @@ const ev = (
   kind: WorkEvent['kind'],
   text: string | null = null,
   run_id: string | null = null,
+  cause: WorkEvent['cause'] = null,
 ): WorkEvent => ({
   id: ++id,
   item_id: 'T',
@@ -18,6 +19,7 @@ const ev = (
   run_id,
   verdict: null,
   person: null,
+  cause,
 })
 
 const BY_HAND = 'findings of the second reader sent to the agent by hand: 1 concern ([quality] x)'
@@ -31,7 +33,7 @@ it('a run is a round only when findings sent to the agent queued it, and nothing
       [
         ...run1(),
         ev('human', 'message', 'A human sends…'),
-        ev('human', 'enqueued', BY_HAND),
+        ev('human', 'enqueued', BY_HAND, null, 'findings_by_hand'),
         run2(),
       ],
       'r2',
@@ -44,7 +46,7 @@ it('a run is a round only when findings sent to the agent queued it, and nothing
       [
         ...run1(),
         ev('factory', 'message', 'A second reader…'),
-        ev('factory', 'enqueued', auto),
+        ev('factory', 'enqueued', auto, null, 'review_round'),
         run2(),
       ],
       'r2',
@@ -56,7 +58,7 @@ it('a run is a round only when findings sent to the agent queued it, and nothing
       [
         ...run1(),
         ev('human', 'message', 'A human sends…'),
-        ev('human', 'enqueued', BY_HAND),
+        ev('human', 'enqueued', BY_HAND, null, 'findings_by_hand'),
         ev('human', 'message', 'and rename it'),
         run2(),
       ],
@@ -81,13 +83,49 @@ it('a run is a round only when findings sent to the agent queued it, and nothing
       [
         ...run1(),
         ev('human', 'message', 'A human sends…'),
-        ev('human', 'enqueued', BY_HAND),
+        ev('human', 'enqueued', BY_HAND, null, 'findings_by_hand'),
         ev('factory', 'run_started', 'run 2', 'r2'),
         ev('factory', 'run_started', 'run 3', 'r3'),
       ],
       'r3',
     ),
   ).toBe(false)
+  // the entries are told by their cause, not their text: the same text without it is no round,
+  // and the deep reader's findings sent by hand are read in full
+  for (const [actor, text, cause] of [
+    ['human', BY_HAND, null],
+    ['factory', auto, null],
+    [
+      'human',
+      'findings of the deep reader sent to the agent by hand: 1 concern',
+      'deep_findings_by_hand',
+    ],
+    ['factory', BY_HAND, 'findings_by_hand'],
+    ['human', auto, 'review_round'],
+  ] as const)
+    expect(
+      answersSentFindings(
+        [
+          ...run1(),
+          ev(actor, 'message', 'findings…'),
+          ev(actor, 'enqueued', text, null, cause),
+          run2(),
+        ],
+        'r2',
+      ),
+    ).toBe(false)
+  // whatever the entry says, its cause makes it a round
+  expect(
+    answersSentFindings(
+      [
+        ...run1(),
+        ev('factory', 'message', 'findings…'),
+        ev('factory', 'enqueued', 'findings went back', null, 'review_round'),
+        run2(),
+      ],
+      'r2',
+    ),
+  ).toBe(true)
   // the first run, and a run not on the timeline
   expect(answersSentFindings(run1(), 'r1')).toBe(false)
   expect(answersSentFindings(run1(), 'nope')).toBe(false)
@@ -103,7 +141,7 @@ it('a run the rate limit cut off since the last run: its messages and an open me
     ev('factory', 'run_started', 'run 2', 'rB'),
     ev('factory', 'state', 'model API rate limit on m …', 'rB'),
     ev('human', 'message', 'A human sends…'),
-    ev('human', 'enqueued', BY_HAND),
+    ev('human', 'enqueued', BY_HAND, null, 'findings_by_hand'),
     ev('factory', 'run_started', 'run 3', 'rC'),
   ]
   expect(answersSentFindings(doX(), 'rC', new Set(['rB']))).toBe(false)
@@ -114,7 +152,7 @@ it('a run the rate limit cut off since the last run: its messages and an open me
     ev('factory', 'run_started', 'run 2', 'rB'),
     ev('factory', 'state', 'model API rate limit on m …', 'rB'),
     ev('human', 'message', 'A human sends…'),
-    ev('human', 'enqueued', BY_HAND),
+    ev('human', 'enqueued', BY_HAND, null, 'findings_by_hand'),
     ev('factory', 'run_started', 'run 3', 'rC'),
   ]
   expect(answersSentFindings(update, 'rC', new Set(['rB']))).toBe(false)
@@ -122,7 +160,7 @@ it('a run the rate limit cut off since the last run: its messages and an open me
   const retried = [
     ...run1(),
     ev('human', 'message', 'A human sends…'),
-    ev('human', 'enqueued', BY_HAND),
+    ev('human', 'enqueued', BY_HAND, null, 'findings_by_hand'),
     ev('factory', 'run_started', 'run 2', 'rB'),
     ev('factory', 'state', 'model API rate limit on m …', 'rB'),
     ev('factory', 'run_started', 'run 3', 'rC'),
@@ -134,9 +172,9 @@ it('a run the rate limit cut off since the last run: its messages and an open me
       [
         ...run1(),
         ev('human', 'message', 'A human sends…'),
-        ev('human', 'enqueued', BY_HAND),
+        ev('human', 'enqueued', BY_HAND, null, 'findings_by_hand'),
         ev('human', 'message', 'A human sends…'),
-        ev('human', 'enqueued', BY_HAND),
+        ev('human', 'enqueued', BY_HAND, null, 'findings_by_hand'),
         run2(),
       ],
       'r2',

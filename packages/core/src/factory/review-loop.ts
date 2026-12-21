@@ -21,7 +21,12 @@ import {
 
 /** What became of a finding the loop weighed: see `work_review_findings` in schema.sql. */
 export type FindingOutcome = 'sent' | 'fixed' | 'fixed_no_test' | 'refused' | 'open' | 'note'
-export type RoundState = 'sent' | 'answered' | 'no_change' | 'verification_failed'
+/**
+ * `superseded`: no run answered the round before the next one was sent. Only a round the upgrade
+ * to schema 13 made from the timeline is ever in it; the loop answers a round before it sends the
+ * next.
+ */
+export type RoundState = 'sent' | 'answered' | 'no_change' | 'verification_failed' | 'superseded'
 /** Why the loop stopped (or did not start) at a head. */
 export const LOOP_STOPS = [
   'no_findings',
@@ -45,6 +50,8 @@ export interface StoredRound {
   answer_head: string | null
   created_at: string
   updated_at: string
+  /** the round's `enqueued` entry (work_events.id); null = none recorded */
+  event_id: number | null
 }
 
 export interface StoredLoopFinding {
@@ -361,10 +368,13 @@ type FindingRow = Omit<StoredLoopFinding, 'counts'> & { counts: number }
 
 /**
  * The write runs of round `r` (a `work_review_rounds` row): the task's runs started since it was
- * sent, up to the run that answered it (by sequence), every one while it is open.
+ * sent, up to the run that answered it (by sequence), every one while it is open; never one
+ * started once the next round was sent (that one's runs, where no run answered `r`).
  */
 const ROUND_RUNS = `WHERE w.item_id = r.item_id AND w.started_at >= r.created_at
-  AND (r.run_id IS NULL OR w.seq <= (SELECT seq FROM work_runs WHERE id = r.run_id))`
+  AND (r.run_id IS NULL OR w.seq <= (SELECT seq FROM work_runs WHERE id = r.run_id))
+  AND NOT EXISTS (SELECT 1 FROM work_review_rounds x
+                  WHERE x.item_id = r.item_id AND x.n > r.n AND w.started_at >= x.created_at)`
 
 /** What the factory keeps about a task's review loop. */
 export class ReviewLoops {
@@ -403,17 +413,18 @@ export class ReviewLoops {
     )
   }
 
-  /** a new round, sent from `head` */
-  addRound(itemId: string, n: number, head: string) {
+  /** round `n`, sent from `head`; `eventId` = its `enqueued` entry (work_events.id) */
+  addRound(itemId: string, n: number, head: string, eventId: number | null = null) {
     const now = this.db.now()
     this.db.run(
-      `INSERT OR REPLACE INTO work_review_rounds (item_id, n, head, state, run_id, answer_head, created_at, updated_at)
-       VALUES (?, ?, ?, 'sent', NULL, NULL, ?, ?)`,
+      `INSERT OR REPLACE INTO work_review_rounds (item_id, n, head, state, run_id, answer_head, created_at, updated_at, event_id)
+       VALUES (?, ?, ?, 'sent', NULL, NULL, ?, ?, ?)`,
       itemId,
       n,
       head,
       now,
       now,
+      eventId,
     )
   }
 

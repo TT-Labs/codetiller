@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { expect, it } from 'vitest'
+import { ReviewLoops } from '../factory/review-loop.js'
+import { Db } from './db.js'
 import { BASE_VERSION, MIGRATIONS, type Migration, migrate, schemaVersion } from './migrate.js'
 
 const STEPS: Migration[] = [
@@ -123,7 +125,7 @@ it('timeline entries from before verdicts were stored get theirs from the text',
   )
   add.run('factory', 'state', 'verification failed: not an entry of that kind')
 
-  expect(migrate(db, path)).toMatchObject({ from: 2, to: 12, backup: `${path}.before-v12` })
+  expect(migrate(db, path)).toMatchObject({ from: 2, to: 13, backup: `${path}.before-v13` })
   const verdicts = (
     db.prepare('SELECT verdict FROM work_events ORDER BY id').pluck().all() as (string | null)[]
   ).map((v) => (v === null ? null : JSON.parse(v)))
@@ -154,10 +156,10 @@ it('timeline entries from before verdicts were stored get theirs from the text',
     null,
   ])
   // the copy from before the upgrade still has no column
-  const copy = new Database(`${path}.before-v12`, { readonly: true })
+  const copy = new Database(`${path}.before-v13`, { readonly: true })
   expect(columns(copy, 'work_events')).not.toContain('verdict')
   // a second open changes nothing
-  expect(migrate(db, path)).toEqual({ from: 12, to: 12 })
+  expect(migrate(db, path)).toEqual({ from: 13, to: 13 })
 })
 
 it('alerts from before ranges were kept get the columns, with nothing in them', () => {
@@ -173,7 +175,7 @@ it('alerts from before ranges were kept get the columns, with nothing in them', 
   db.prepare(
     "INSERT INTO work_alerts (repo, source, number, item_id, ecosystem, package, manifest, at) VALUES ('o/r', 'dependabot', 1, 'T-1', 'npm', 'lodash', 'package.json', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 12 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 13 })
   expect(columns(db, 'work_alerts')).toEqual(
     expect.arrayContaining(['vulnerable_range', 'first_patched']),
   )
@@ -251,7 +253,7 @@ it('timeline entries from before people were named get the column, naming nobody
   db.prepare(
     "INSERT INTO work_events (item_id, at, actor, kind, text) VALUES ('T-1', 't', 'human', 'message', 'hi')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 12 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 13 })
   expect(columns(db, 'work_events')).toContain('person')
   expect(db.prepare('SELECT person FROM work_events').pluck().get()).toBeNull()
 })
@@ -268,7 +270,7 @@ it('pull requests from before their target was kept get the column, NULL = the d
   db.prepare(
     "INSERT INTO work_prs (item_id, number, url, created_at) VALUES ('T-1', 7, 'u', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 5, to: 12 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 5, to: 13 })
   expect(columns(db, 'work_prs')).toContain('target')
   expect(db.prepare('SELECT target FROM work_prs').pluck().get()).toBeNull()
 })
@@ -287,7 +289,7 @@ it("readings from before readers were named get the column, as the second reader
   db.prepare(
     "INSERT INTO work_reviews (run_id, item_id, head, verdict, created_at) VALUES ('r1', 'T-1', 'h', 'ok', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 6, to: 12 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 6, to: 13 })
   expect(db.prepare('SELECT reader FROM work_reviews').pluck().get()).toBe('second')
 })
 
@@ -304,7 +306,7 @@ it('readings from before their scope was kept get the columns: full, nothing sen
   db.prepare(
     "INSERT INTO work_reviews (run_id, item_id, head, verdict, created_at) VALUES ('rv-1', 'T-1', 'h', 'ok', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 7, to: 12 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 7, to: 13 })
   expect(db.prepare('SELECT reader, scope, sent FROM work_reviews').get()).toEqual({
     reader: 'second',
     scope: 'full',
@@ -321,15 +323,15 @@ it('a database from before proofs were kept gets the table, empty, and the versi
   db.prepare(
     "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES ('T-1', 't', '', 'o/r', '', 'default', 'abc', 'tiller/t-1', 'PR_OPEN', 'manual', 't', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 8, to: 12 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 8, to: 13 })
   expect(columns(db, 'work_proofs')).toEqual(
     expect.arrayContaining(['run_id', 'item_id', 'finding', 'state', 'result_after_fix']),
   )
   expect(db.prepare('SELECT count(*) FROM work_proofs').pluck().get()).toBe(0)
   expect(db.prepare('SELECT title FROM work_items').pluck().get()).toBe('t')
   // a tiller from before proofs refuses the database instead of leaving them unread
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -4))).toThrow(
-    'tiller.db has schema version 12, this tiller knows 8',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -5))).toThrow(
+    'tiller.db has schema version 13, this tiller knows 8',
   )
 })
 
@@ -347,7 +349,7 @@ it('proofs from before a fix was checked get the columns and the table, never ru
   db.prepare(
     "INSERT INTO work_proofs (run_id, item_id, finding, state, test_path, result_on_branch, created_at, updated_at) VALUES ('r1', 'T-1', 0, 'proven', 'a.test.ts', 'failed', 't', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 9, to: 12 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 9, to: 13 })
   expect(
     db.prepare('SELECT after_fix_head, refusal, result_after_fix FROM work_proofs').get(),
   ).toEqual({ after_fix_head: null, refusal: null, result_after_fix: null })
@@ -364,7 +366,7 @@ it('a database from before the review loop gets its tables, empty, and the versi
   for (const t of ['work_review_rounds', 'work_review_findings', 'work_review_loops'])
     db.exec(`DROP TABLE ${t}`)
   db.pragma('user_version = 10')
-  expect(migrate(db, ':memory:')).toEqual({ from: 10, to: 12 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 10, to: 13 })
   expect(columns(db, 'work_review_rounds')).toEqual(
     expect.arrayContaining(['item_id', 'n', 'head', 'state', 'run_id', 'answer_head']),
   )
@@ -373,8 +375,8 @@ it('a database from before the review loop gets its tables, empty, and the versi
   )
   expect(db.prepare('SELECT count(*) FROM work_review_loops').pluck().get()).toBe(0)
   // a tiller from before the loop refuses the database instead of running rounds it does not record
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -2))).toThrow(
-    'tiller.db has schema version 12, this tiller knows 10',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -3))).toThrow(
+    'tiller.db has schema version 13, this tiller knows 10',
   )
 })
 
@@ -390,13 +392,273 @@ it('proofs from before the refusals said on the pull request were kept get the c
   db.prepare(
     "INSERT INTO work_proofs (run_id, item_id, finding, state, test_path, result_on_branch, refusal, created_at, updated_at) VALUES ('r1', 'T-1', 0, 'proven', 'a.test.ts', 'failed', 'not asked for', 't', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 11, to: 12 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 11, to: 13 })
   // a refusal from before may never have reached the pull request: a repeat says it once more
   expect(db.prepare('SELECT refusal, refusal_said FROM work_proofs').get()).toEqual({
     refusal: 'not asked for',
     refusal_said: null,
   })
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -1))).toThrow(
-    'tiller.db has schema version 12, this tiller knows 11',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -2))).toThrow(
+    'tiller.db has schema version 13, this tiller knows 11',
   )
+})
+
+it('round entries from before the rounds were kept as data get their cause and the round rows they lack: a task in the middle of its loop keeps its numbers', () => {
+  const db = new Database(':memory:')
+  migrate(db, ':memory:', [])
+  // as the build before this migration left it
+  db.exec('ALTER TABLE work_events DROP COLUMN cause')
+  db.exec('ALTER TABLE work_review_rounds DROP COLUMN event_id')
+  db.pragma('user_version = 12')
+  const item = (id: string) =>
+    db
+      .prepare(
+        "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES (?, 't', '', 'o/r', '', 'default', 'abc', 'b', 'QUEUED', 'manual', 't', 't')",
+      )
+      .run(id)
+  const event = (
+    itemId: string,
+    at: string,
+    actor: string,
+    kind: string,
+    text: string | null,
+    run?: string,
+  ) =>
+    db
+      .prepare(
+        'INSERT INTO work_events (item_id, at, actor, kind, text, run_id) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run(itemId, at, actor, kind, text, run ?? null).lastInsertRowid as number
+  const workRun = (id: string, itemId: string, seq: number, commit: string | null) =>
+    db
+      .prepare(
+        "INSERT INTO work_runs (id, item_id, seq, config_id, started_at, commit_sha) VALUES (?, ?, ?, 'c', 't', ?)",
+      )
+      .run(id, itemId, seq, commit)
+  db.prepare(
+    "INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at) VALUES ('c', 'h', 'm', '[]', 'x', '{}', 't')",
+  ).run()
+  // T-1: two rounds before work_review_rounds, no row for either; the second one not answered yet
+  item('T-1')
+  workRun('r1', 'T-1', 1, 'h1')
+  workRun('r2', 'T-1', 2, 'h2')
+  db.prepare(
+    "INSERT INTO work_reviews (run_id, item_id, head, verdict, created_at) VALUES ('rv1', 'T-1', 'h1', 'concerns', '2026-01-01T00:02:00Z'), ('rv2', 'T-1', 'h2', 'concerns', '2026-01-01T00:12:00Z')",
+  ).run()
+  event('T-1', '2026-01-01T00:00:00Z', 'factory', 'run_started', 'run 1', 'r1')
+  const first = event(
+    'T-1',
+    '2026-01-01T00:03:00Z',
+    'factory',
+    'enqueued',
+    'second reader: 1 concern ([quality] x) sent to the agent (round 1 of 3)',
+    'r1',
+  )
+  event('T-1', '2026-01-01T00:04:00Z', 'factory', 'run_started', 'run 2', 'r2')
+  const second = event(
+    'T-1',
+    '2026-01-01T00:13:00Z',
+    'factory',
+    'enqueued',
+    'second reader: 1 concern ([quality] y) sent to the agent (round 2 of 3)',
+    'r2',
+  )
+  // T-2: mid-loop at the earlier upgrade: round 1 an entry only, round 2 has its row
+  item('T-2')
+  const t2first = event(
+    'T-2',
+    '2026-01-01T00:03:00Z',
+    'factory',
+    'enqueued',
+    'second reader: 1 concern ([quality] x) sent to the agent (round 1 of 3)',
+  )
+  db.prepare(
+    "INSERT INTO work_review_rounds (item_id, n, head, state, created_at, updated_at) VALUES ('T-2', 2, 'g2', 'sent', 't', 't')",
+  ).run()
+  const t2second = event(
+    'T-2',
+    '2026-01-01T00:13:00Z',
+    'factory',
+    'enqueued',
+    'second reader: 1 concern ([quality] y) sent to the agent (round 2 of 3)',
+  )
+  // findings sent by hand, and entries that are none of these
+  const hand = event(
+    'T-2',
+    '2026-01-01T00:20:00Z',
+    'human',
+    'enqueued',
+    'findings of the second reader sent to the agent by hand: 1 note ([note] z)',
+  )
+  const deep = event(
+    'T-2',
+    '2026-01-01T00:21:00Z',
+    'human',
+    'enqueued',
+    'findings of the deep reader sent to the agent by hand: 1 concern ([quality] w)',
+  )
+  const other = event(
+    'T-2',
+    '2026-01-01T00:22:00Z',
+    'human',
+    'enqueued',
+    'second reader is wrong, try again',
+  )
+  const message = event('T-2', '2026-01-01T00:23:00Z', 'factory', 'message', 'second reader: hi')
+
+  expect(migrate(db, ':memory:')).toEqual({ from: 12, to: 13 })
+  const causes = Object.fromEntries(
+    (
+      db.prepare('SELECT id, cause FROM work_events').all() as {
+        id: number
+        cause: string | null
+      }[]
+    ).map((e) => [e.id, e.cause]),
+  )
+  expect([first, second, t2first, t2second].map((id) => causes[id])).toEqual(
+    Array(4).fill('review_round'),
+  )
+  expect(causes[hand]).toBe('findings_by_hand')
+  expect(causes[deep]).toBe('deep_findings_by_hand')
+  expect(causes[other]).toBeNull()
+  expect(causes[message]).toBeNull()
+  const rounds = (id: string) =>
+    db
+      .prepare(
+        'SELECT n, head, state, run_id, answer_head, event_id, created_at FROM work_review_rounds WHERE item_id = ? ORDER BY n',
+      )
+      .all(id)
+  expect(rounds('T-1')).toEqual([
+    {
+      n: 1,
+      head: 'h1',
+      state: 'answered',
+      run_id: 'r2',
+      answer_head: 'h2',
+      event_id: first,
+      created_at: '2026-01-01T00:03:00Z',
+    },
+    {
+      n: 2,
+      head: 'h2',
+      state: 'sent',
+      run_id: null,
+      answer_head: null,
+      event_id: second,
+      created_at: '2026-01-01T00:13:00Z',
+    },
+  ])
+  // the row the loop wrote keeps what it says, and gets its entry; the missing round 1 is made
+  expect(rounds('T-2')).toEqual([
+    {
+      n: 1,
+      head: '',
+      state: 'superseded',
+      run_id: null,
+      answer_head: null,
+      event_id: t2first,
+      created_at: '2026-01-01T00:03:00Z',
+    },
+    {
+      n: 2,
+      head: 'g2',
+      state: 'sent',
+      run_id: null,
+      answer_head: null,
+      event_id: t2second,
+      created_at: 't',
+    },
+  ])
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -1))).toThrow(
+    'tiller.db has schema version 13, this tiller knows 12',
+  )
+})
+
+it('a backfilled round is answered by its first run that delivered a commit; with none it stays sent', () => {
+  const db = new Database(':memory:')
+  migrate(db, ':memory:', [])
+  db.exec('ALTER TABLE work_events DROP COLUMN cause')
+  db.exec('ALTER TABLE work_review_rounds DROP COLUMN event_id')
+  db.pragma('user_version = 12')
+  db.prepare(
+    "INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at) VALUES ('c', 'h', 'm', '[]', 'x', '{}', 't')",
+  ).run()
+  for (const id of ['T-32', 'T-33'])
+    db.prepare(
+      "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES (?, 't', '', 'o/r', '', 'default', 'abc', 'b', 'QUEUED', 'manual', 't', 't')",
+    ).run(id)
+  const workRun = (
+    id: string,
+    itemId: string,
+    seq: number,
+    at: string,
+    commit: string | null,
+    cost: number,
+  ) => {
+    db.prepare(
+      "INSERT INTO work_runs (id, item_id, seq, config_id, started_at, commit_sha, cost_usd) VALUES (?, ?, ?, 'c', ?, ?, ?)",
+    ).run(id, itemId, seq, at, commit, cost)
+    return event(itemId, at, 'factory', 'run_started', `run ${seq}`, id)
+  }
+  const event = (
+    itemId: string,
+    at: string,
+    actor: string,
+    kind: string,
+    text: string,
+    run?: string,
+  ) =>
+    db
+      .prepare(
+        'INSERT INTO work_events (item_id, at, actor, kind, text, run_id) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run(itemId, at, actor, kind, text, run ?? null).lastInsertRowid as number
+  const ROUND = 'second reader: 1 concern ([quality] x) sent to the agent (round 1 of 2)'
+  // T-32: run 2 asked a question (needs_human, no commit), run 3 delivered f34bc51, run 4 after it
+  workRun('r1', 'T-32', 1, '2026-01-01T00:00:00Z', 'a1', 1)
+  event('T-32', '2026-01-01T00:03:00Z', 'factory', 'enqueued', ROUND, 'r1')
+  workRun('r2', 'T-32', 2, '2026-01-01T00:04:00Z', null, 0.5)
+  event('T-32', '2026-01-01T00:05:00Z', 'human', 'enqueued', 'answered the question')
+  workRun('r3', 'T-32', 3, '2026-01-01T00:06:00Z', 'f34bc51', 0.25)
+  workRun('r4', 'T-32', 4, '2026-01-01T00:09:00Z', 'b2', 2)
+  // T-33: round 1's only run delivered nothing; round 2 followed, its run delivered c3: that run is
+  // round 2's, not round 1's answer
+  workRun('s1', 'T-33', 1, '2026-01-01T00:00:00Z', 'c1', 1)
+  event('T-33', '2026-01-01T00:03:00Z', 'factory', 'enqueued', ROUND, 's1')
+  workRun('s2', 'T-33', 2, '2026-01-01T00:04:00Z', null, 0.5)
+  event(
+    'T-33',
+    '2026-01-01T00:05:00Z',
+    'factory',
+    'enqueued',
+    ROUND.replace('round 1', 'round 2'),
+    's2',
+  )
+  workRun('s3', 'T-33', 3, '2026-01-01T00:06:00Z', 'c3', 0.25)
+
+  expect(migrate(db, ':memory:')).toEqual({ from: 12, to: 13 })
+  const rounds = (id: string) =>
+    db
+      .prepare(
+        'SELECT n, state, run_id, answer_head FROM work_review_rounds WHERE item_id = ? ORDER BY n',
+      )
+      .all(id)
+  expect(rounds('T-32')).toEqual([
+    { n: 1, state: 'answered', run_id: 'r3', answer_head: 'f34bc51' },
+  ])
+  expect(rounds('T-33')).toEqual([
+    { n: 1, state: 'superseded', run_id: null, answer_head: null },
+    { n: 2, state: 'answered', run_id: 's3', answer_head: 'c3' },
+  ])
+  // the round's cost: its runs up to the answer (the question and the answer), not the one after
+  const loops = new ReviewLoops(new Db(db))
+  expect(loops.roundCosts('T-32')).toMatchObject([{ n: 1, run_cost_usd: 0.75 }])
+  // round 1 sent and never answered, round 2 answered: round 1's runs end where round 2 starts,
+  // so round 2's answer is counted once, in round 2; the round the next run answers is none of them
+  expect(loops.roundCosts('T-33')).toMatchObject([
+    { n: 1, run_cost_usd: 0.5 },
+    { n: 2, run_cost_usd: 0.25 },
+  ])
+  expect(loops.spent('T-33')).toBe(0.75)
+  expect(loops.open('T-33')).toBeUndefined()
 })

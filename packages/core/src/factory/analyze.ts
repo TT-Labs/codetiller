@@ -205,7 +205,7 @@ export function triggerOf(events: WorkEvent[], started: WorkEvent): Trigger {
   )
   if (!queued) return previousRun ? 'retry' : 'first'
   const text = queued.text ?? ''
-  if (queued.actor === 'factory' && text.startsWith('second reader')) return 'review_round'
+  if (queued.actor === 'factory' && queued.cause === 'review_round') return 'review_round'
   if (text.startsWith('CI failed')) return 'ci'
   if (text.startsWith('update from')) return 'moved_base'
   if (queued.actor === 'factory' && text.startsWith(AUTO_QUEUED)) return 'auto_queue'

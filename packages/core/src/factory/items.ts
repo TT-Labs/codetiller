@@ -6,6 +6,7 @@ import { UserError } from '../util/errors.js'
 import { Alerts } from './dependabot.js'
 import {
   type Actor,
+  type EventCause,
   RATE_LIMITED,
   type WorkEvent,
   type WorkEventKind,
@@ -247,6 +248,7 @@ export class WorkItems {
   /**
    * One entry of the task's timeline. `person`: which human, as the authenticating proxy in front
    * of the dashboard named them (`server.auth.proxy`); absent = not known (token, CLI).
+   * `cause`: what an `enqueued` entry sent the agent ({@link EventCause}). Returns the entry's id.
    */
   event(
     itemId: string,
@@ -255,9 +257,10 @@ export class WorkItems {
     text: string | null,
     runId?: string,
     person?: string,
-  ) {
+    cause?: EventCause,
+  ): number {
     this.db.run(
-      'INSERT INTO work_events (item_id, at, actor, kind, text, run_id, person) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO work_events (item_id, at, actor, kind, text, run_id, person, cause) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       itemId,
       this.db.now(),
       actor,
@@ -265,7 +268,9 @@ export class WorkItems {
       text,
       runId ?? null,
       actor === 'human' ? (person ?? null) : null,
+      cause ?? null,
     )
+    return this.db.one<{ id: number }>('SELECT last_insert_rowid() AS id')?.id ?? 0
   }
 
   /**

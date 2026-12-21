@@ -12,7 +12,7 @@ import { type ProofStatus, proofStatus } from './fix-round.js'
 import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
-import { CANCELLABLE, CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
+import { CANCELLABLE, CLOSABLE, type EventCause, QUEUEABLE, type WorkItem } from './model.js'
 import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { describeHold, type FileHold, failedOverlap, type InFlight } from './overlap.js'
@@ -283,6 +283,8 @@ export class Factory {
       person?: string
       /** what the timeline's `enqueued` line says (findings a person sent), before any wait */
       note?: string
+      /** what that line sent the agent, as data (findings a person sent) */
+      cause?: EventCause
     } = {},
   ) {
     const { person } = opts
@@ -382,6 +384,7 @@ export class Factory {
         .join('; ') || null,
       undefined,
       person,
+      opts.cause,
     )
     this.kick()
     return this.base.mustGet(id)
@@ -991,11 +994,11 @@ export class Factory {
     const item = this.base.mustGet(id)
     if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
     const head = await this.head(id)
-    const { message, note, reading, sent } = await this.delivery.findingsToSend(id, which, {
+    const { message, note, cause, reading, sent } = await this.delivery.findingsToSend(id, which, {
       ...opts,
       head,
     })
-    const queued = await this.enqueue(id, message, { person: opts.person, note })
+    const queued = await this.enqueue(id, message, { person: opts.person, note, cause })
     // what the run that answers them is read against (a round reading, while the PR is open)
     this.items.pulls.setSent(reading, sent)
     return queued

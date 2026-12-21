@@ -126,7 +126,11 @@ CREATE TABLE IF NOT EXISTS work_events (
   verdict TEXT,
   -- who of the humans: the identity the authenticating proxy passed (`server.auth.proxy`);
   -- NULL = not known (the API token, the CLI, a PR comment, an entry from before)
-  person TEXT
+  person TEXT,
+  -- what an `enqueued` entry sent the agent, as data rather than its text: `review_round` (the
+  -- factory's review round, see work_review_rounds.event_id), `findings_by_hand` (a person sent
+  -- the second reader's findings) or `deep_findings_by_hand` (the deep reader's); NULL = none of these
+  cause TEXT
 );
 
 -- One draft PR per work item; later runs push to the same branch.
@@ -311,7 +315,11 @@ CREATE TABLE IF NOT EXISTS work_proof_checks (
 -- …; `head` = the commit read whose findings were sent; `run_id` = the agent run that answered
 -- (NULL = none yet) and `answer_head` = the head it delivered. `state`: `sent`, `answered`,
 -- `no_change` (the answer changed nothing: the loop ends) or `verification_failed` (the answer
--- failed verification: the loop ends, a human takes over).
+-- failed verification: the loop ends, a human takes over) or `superseded` (no run answered it
+-- before the next round was sent: only a round the upgrade to schema 13 made from the timeline).
+-- A round's runs end where the next round starts. `event_id` = the round's `enqueued`
+-- entry (work_events.id, `cause` review_round); NULL = none recorded. These rows are what counts
+-- and numbers the rounds.
 CREATE TABLE IF NOT EXISTS work_review_rounds (
   item_id TEXT NOT NULL REFERENCES work_items(id),
   n INTEGER NOT NULL,
@@ -321,6 +329,7 @@ CREATE TABLE IF NOT EXISTS work_review_rounds (
   answer_head TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  event_id INTEGER,
   PRIMARY KEY (item_id, n)
 );
 
