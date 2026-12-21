@@ -56,9 +56,10 @@ factory:
   # one proof run may take. prove_after_fix (default true): a proven finding sent to the agent
   # carries its test, the test runs again on the fix, and one that still fails stays open and
   # holds back the merge decision. prove_every_head (default true): every proven finding, sent or
-  # not, stays open at each later head until its test passes there. Only set here, never in a
-  # repository's .factory/factory.yaml. deep_send (default true): a person may send the deep
-  # reader's findings to the agent by hand, as the second reader's.
+  # not, stays open at each later head until its test passes there. The prove settings and
+  # budget_usd are only set here, never in a repository's .factory/factory.yaml. deep_send
+  # (default true): a person may send the deep reader's findings to the agent by hand, as the
+  # second reader's.
   # A repository's .factory/factory.yaml may narrow review spend, never widen it; the bound per
   # repository is `review` on its entry under `repos`. Recommended and their cost:
   # docs/configuration.md#factoryreview.

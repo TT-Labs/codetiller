@@ -1099,13 +1099,13 @@ export class Delivery {
 
   /** may a person send the deep reader's findings of `item` by hand (`review.deep_send`)? */
   async deepSendable(item: WorkItem): Promise<boolean> {
-    const factory = this.deps.review ?? REVIEW_DEFAULTS
+    const factory = this.operatorReviewFor(item)
     return sendsDeep(await this.reviewFor(item).catch(() => factory))
   }
 
   /** which proven findings outlive their reading for `item` (`review.prove_every_head`) */
   async proofRules(item: WorkItem): Promise<ProvenRules> {
-    const factory = this.deps.review ?? REVIEW_DEFAULTS
+    const factory = this.operatorReviewFor(item)
     return provenRules(await this.reviewFor(item).catch(() => factory))
   }
 
@@ -1789,8 +1789,10 @@ export class Delivery {
     dir: string,
   ) {
     const { items } = this
-    const settings = await this.reviewFor(item).catch(() => undefined)
-    if (!settings || !provesAfterFix(settings)) return
+    // a repository file that cannot be read counts as the operator's settings, as in provenOpen:
+    // otherwise its proofs would stay open with nothing that could ever run them again
+    const settings = await this.reviewFor(item).catch(() => this.operatorReviewFor(item))
+    if (!provesAfterFix(settings)) return
     const checks = toRecheck(
       this.allReadings(item.id),
       items.pulls.itemProofs(item.id),
