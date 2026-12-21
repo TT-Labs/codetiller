@@ -64,8 +64,8 @@ export interface MergeInput {
   deep?: ReviewVerdict | null | 'unknown' | 'off'
   /**
    * the titles of the readers' proven findings open at the head (`fix-round.ts` `openProven`): a
-   * test that failed on the branch and was not seen passing since; absent = not looked at
-   * (`review.prove_after_fix` off)
+   * test that failed on the branch and was not seen passing since (with `review.prove_after_fix`
+   * off, only those a reading of the head itself proved); absent = not looked at
    */
   proven?: string[]
   /** each file the change touches, base to head, with its text on both sides; null = could not be read */

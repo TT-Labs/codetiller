@@ -590,7 +590,8 @@ export const NARROW_ONLY_REVIEW: {
   classify: (own, op) => own === 'weight' && op.classify !== 'weight',
   // a deep finding sent by hand starts an agent run
   deep_send: (own, op) => own && !sendsDeep(op),
-  // free for a repository: what guards something is its knowledge. It adds spend (a deep reading
+  // free for a repository to add to: what guards something is its knowledge; the operator's list
+  // is a floor (resolveReview: the union of both). It adds spend (a deep reading
   // of each matching change, proving runs with `deep_prove`): the operator caps that with
   // `enabled`, `deep_prove` and `budget_usd`
   deep: null,
@@ -620,8 +621,8 @@ const operatorValue = (k: keyof ReviewOverride, op: ReviewSettings) =>
 /**
  * The settings for one task: the repository's own `.factory/factory.yaml` (at the task's base
  * commit) over the operator's (`factory`: tiller.yaml's, with the repository's entry there; see
- * {@link operatorReview}), field by field. The spend is the operator's: the file may set `deep`,
- * and move every other setting toward less spend only ({@link NARROW_ONLY_REVIEW});
+ * {@link operatorReview}), field by field. The spend is the operator's: the file may add paths to
+ * `deep` (the result is the union, the operator's first: it can drop none of them), and move every other setting toward less spend only ({@link NARROW_ONLY_REVIEW});
  * one that raises it, or a factory-only setting, is an error that names it.
  */
 export function resolveReview(factory: ReviewSettings, repoFile?: string): ReviewSettings {
@@ -649,7 +650,10 @@ export function resolveReview(factory: ReviewSettings, repoFile?: string): Revie
     throw new UserError(
       `.factory/factory.yaml review: ${raised.map((k) => `${k}: ${shown(own[k])}`).join(', ')} would raise what the factory's tiller.yaml sets for this repository (${raised.map((k) => `${k}: ${operatorValue(k, factory)}`).join(', ')}); a repository may only lower the review's spend, the operator raises it in tiller.yaml (factory.review, or factory.repos.<owner/name>.review)`,
     )
-  return { ...factory, ...defined(own) }
+  const merged = { ...factory, ...defined(own) }
+  // the operator's guarded paths are a floor: a repository adds paths, never drops one
+  if (own.deep !== undefined) merged.deep = [...new Set([...(factory.deep ?? []), ...own.deep])]
+  return merged
 }
 
 const at = (f: ReviewFinding) => (where(f) ? `\`${where(f)}\` ` : '')

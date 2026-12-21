@@ -696,8 +696,9 @@ export class Sync {
   }
 
   /**
-   * The proven findings open at `head` (`review.prove_after_fix`): a reader's test that failed on
-   * the branch and has not passed since holds the merge back, whatever the agent said of it.
+   * The proven findings open at `head` (`Delivery.provenOpen`): a reader's test that failed on
+   * the branch and has not passed since holds the merge back, whatever the agent said of it; with
+   * `review.prove_after_fix` off, only one a reading of `head` itself proved.
    */
   private async provenFor(item: WorkItem, head: string): Promise<Pick<MergeInput, 'proven'>> {
     const proven = await this.delivery.provenOpen(item, head)
