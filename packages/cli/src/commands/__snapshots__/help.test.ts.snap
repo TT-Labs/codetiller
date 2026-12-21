@@ -519,6 +519,8 @@ Options:
   --repo <name>      with --reread: readings of tasks of this repository (owner/name)
   --classify <mode>  with --reread: scenario or weight in place of each task's review.classify
   --yes              with --reread: start without asking about the expected cost
+  --max-usd <n>      with --reread: stop once the readings have spent this much (default: the
+                     expected cost and a margin)
   -h, --help         display help for command
 
 $ tiller task ci --help

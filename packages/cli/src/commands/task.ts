@@ -136,6 +136,10 @@ function registerTaskChecks(task: Command) {
       `with --reread: ${CLASSIFY_MODES.join(' or ')} in place of each task's review.classify`,
     )
     .option('--yes', 'with --reread: start without asking about the expected cost')
+    .option(
+      '--max-usd <n>',
+      'with --reread: stop once the readings have spent this much (default: the expected cost and a margin)',
+    )
     .action(taskReview)
   task
     .command('ci <id>')
@@ -404,7 +408,7 @@ async function taskReview(
     reading?: string
   },
 ) {
-  const rereadOnly = (['since', 'until', 'repo', 'classify', 'yes'] as const).filter(
+  const rereadOnly = (['since', 'until', 'repo', 'classify', 'yes', 'maxUsd'] as const).filter(
     (k) => opts[k] !== undefined,
   )
   if (opts.reread) {
@@ -418,7 +422,8 @@ async function taskReview(
   } else if (rereadOnly.length)
     throw new UserError(`${rereadOnly.map(flag).join(', ')}: only with --reread`)
   await withFactory(async (factory) => {
-    if (opts.reread) return rereadCommand(factory, id, opts)
+    if (opts.reread)
+      return rereadCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir })
     if (!id) throw new UserError('which task: tiller task review <id>')
     const item = factory.items.get(id)
     if (!item) throw new Error(`no task ${id}`)

@@ -13,8 +13,14 @@ import { globProblem, matchGlobs } from '../util/glob.js'
  * the agent, a bounded number of times, before a human sees the pull request: it is an agent
  * reading agent-written text, never a gate.
  */
-/** what a reader writes for a finding without a failing case, other than `null` */
-const NO_SCENARIO = /^\s*(none|n\/a|-|—)?\s*\.?\s*$/i
+/**
+ * What a reader writes for a finding without a failing case, other than JSON `null`: nothing, the
+ * word `null` as a string, `none`, `n/a`, `not applicable`, `no failing case`, `no scenario`, a
+ * dash, also quoted, with a full stop, or followed by a reason (`n/a (docs)`, `none: naming`).
+ * `None of the files … → …` is a scenario: the word must stand alone.
+ */
+const NO_SCENARIO =
+  /^[\s"'`]*(?:(?:null|nil|none|n\/?a|not applicable|no(?:t an?| an?)?\s+(?:failing\s+case|scenario|concrete\s+(?:input|case))|-+|—|–)[\s"'`.]*(?:[(:;,—–-].*)?)?$/is
 
 const FindingSchema = z.object({
   /** `verification` = works on the outcome of the checks; `quality` = a maintainer would ask for a change */

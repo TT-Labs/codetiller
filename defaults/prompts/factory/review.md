@@ -27,9 +27,9 @@ Give each finding a `scenario` first: the failing case, as a concrete input or s
 result the change gives for it (`input → wrong result`). Conflict markers committed into a file a
 build reads, a lockfile rule that matches every manifest, an empty list taken as "all allowed":
 each is a scenario. When the finding has no such case (style, naming, docs, a follow-up, something
-outside what the task asked for), write `"scenario": null`. Do not invent one to make a finding
-weigh more, and do not leave one out to make it weigh less: name the input you traced, or say
-`null`.
+outside what the task asked for), write `"scenario": null`, the JSON `null` and not a string. Do
+not invent one to make a finding weigh more, and do not leave one out to make it weigh less: name
+the input you traced, or write `null`.
 
 Then give it a `weight`:
 
@@ -61,7 +61,16 @@ Finish with exactly one fenced JSON block and nothing after it:
       "line": 12,
       "title": "a short name for the problem",
       "detail": "what it is and why it matters, in one to three sentences",
-      "scenario": "the input or state → the wrong result it gives, or null when there is none"
+      "scenario": "the input or state → the wrong result the change gives for it"
+    },
+    {
+      "kind": "quality",
+      "weight": "note",
+      "file": "repo/relative/path.ts",
+      "line": 40,
+      "title": "a short name for the remark",
+      "detail": "what it is, in one or two sentences",
+      "scenario": null
     }
   ]
 }

@@ -39,6 +39,18 @@ export class Paths {
     return readFile(await this.own('prompts', 'factory', name), 'utf8')
   }
 
+  /**
+   * The first of `names` the working dir has, else the first that ships: for a prompt that has an
+   * older name a working dir may still override (`review-weight.md`, then `review.md`).
+   */
+  async promptOf(names: [string, ...string[]]): Promise<{ name: string; text: string }> {
+    for (const name of names) {
+      const mine = join(this.deps.root, 'prompts', 'factory', name)
+      if (await exists(mine)) return { name, text: await readFile(mine, 'utf8') }
+    }
+    return { name: names[0], text: await this.prompt(names[0]) }
+  }
+
   workspaceDir(id: string) {
     return join(this.deps.workspaces.cacheDir, 'work', `task-${id}`)
   }

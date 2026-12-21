@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -3139,6 +3147,34 @@ it('review.classify: scenario asks for the failing case and makes one a concern;
   expect(prompts.at(-1)).toContain('You are the second reader')
   expect(prompts.at(-1)).not.toContain('"scenario"')
   expect(before.stored.verdict).toBe('notes')
+})
+
+it("review.classify weight: a working dir's own prompt wins, review-weight.md before its review.md", async () => {
+  const report = { summary: '', findings: [] }
+  const { root, factory, item, repo, prompts } = await taskWithPr(answerWith(report))
+  const head = await repo.head()
+  const dir = join(root, 'prompts', 'factory')
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  // what ships: the working dir has none of the second reader's prompts of its own
+  const shipped = join(root, 'shipped')
+  mkdirSync(join(shipped, 'prompts', 'factory'), { recursive: true })
+  for (const name of ['review.md', 'review-weight.md'])
+    renameSync(join(dir, name), join(shipped, 'prompts', 'factory', name))
+  deps.defaults = shipped
+  await factory.readChange(item, item.base_commit, head, { classify: 'weight' })
+  expect(prompts.at(-1)).not.toContain('"scenario"')
+  expect(prompts.at(-1)).toContain('You are the second reader')
+  // the working dir's own review.md, from before the split, is still its prompt for weight
+  writeFileSync(join(dir, 'review.md'), 'OUR OWN READER\n{{diff}}\n')
+  await factory.readChange(item, item.base_commit, head, { classify: 'weight' })
+  expect(prompts.at(-1)).toContain('OUR OWN READER')
+  // ...unless it has a review-weight.md as well
+  writeFileSync(join(dir, 'review-weight.md'), 'OUR WEIGHT READER\n{{diff}}\n')
+  await factory.readChange(item, item.base_commit, head, { classify: 'weight' })
+  expect(prompts.at(-1)).toContain('OUR WEIGHT READER')
+  // scenario reads review.md, the working dir's own
+  await factory.readChange(item, item.base_commit, head, { classify: 'scenario' })
+  expect(prompts.at(-1)).toContain('OUR OWN READER')
 })
 
 it('--reread: recorded notes and ok readings of a period, read again at their head; nothing is recorded', async () => {

@@ -90,6 +90,51 @@ it('review.classify scenario: a finding that names its failing case is a concern
   expect(classified(round, 'weight')).toBe(round)
 })
 
+it('review.classify scenario: what a reader writes for no failing case is none, a note stays a note', () => {
+  const none = [
+    'null',
+    '"null"',
+    'NULL',
+    'None',
+    'none.',
+    'none: naming only',
+    'n/a',
+    'N/A',
+    'n/a (docs)',
+    'na',
+    'not applicable',
+    'Not applicable.',
+    'No failing case',
+    'no failing case: a follow-up',
+    'not a failing case',
+    'no scenario',
+    'No concrete input',
+    '-',
+    '—',
+    '',
+    '   ',
+  ]
+  for (const scenario of none) {
+    const r = parseReview(
+      answer({ findings: [{ kind: 'quality', weight: 'note', title: 'naming', scenario }] }),
+    )
+    expect([scenario, r.findings[0]?.scenario, reviewVerdict(r)]).toEqual([scenario, null, 'notes'])
+  }
+  // the word must stand alone: a case that starts with it is a case
+  for (const scenario of [
+    'None of the lockfiles is parsed → the build passes on a broken lockfile',
+    'null as the port → the server listens on a random port',
+    'N/A rows in the CSV → they are counted as 0',
+    '-1 as the limit → every request is refused',
+    'not applicable to Windows paths: C:\\x → read as relative',
+  ]) {
+    const r = parseReview(
+      answer({ findings: [{ kind: 'quality', weight: 'note', title: 'x', scenario }] }),
+    )
+    expect([scenario, reviewVerdict(r)]).toEqual([scenario, 'concerns'])
+  }
+})
+
 it('reads the findings from the last JSON block and renders them for the human', () => {
   const r = parseReview(
     answer({

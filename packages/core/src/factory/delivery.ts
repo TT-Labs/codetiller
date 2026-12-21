@@ -1023,9 +1023,16 @@ export class Delivery {
       resolved: opts.resolved,
     })
     const classify = deep ? undefined : (opts.classify ?? (await this.reviewFor(item)).classify)
-    // the failing case is asked for by the prompt: `weight` reads with the prompts of before
-    const own = classify === 'weight' ? '-weight' : ''
-    const template = deep ? 'review-deep.md' : round ? `review-round${own}.md` : `review${own}.md`
+    // the failing case is asked for by the prompt: `weight` reads with the prompts of before. A
+    // working dir overrides either one by its own name; for `weight`, a working dir's own
+    // review.md (or review-round.md) from before the split is still its prompt, unless it has a
+    // review-weight.md (review-round-weight.md) as well.
+    const stem = round ? 'review-round' : 'review'
+    const { name: template, text: prompt } = deep
+      ? { name: 'review-deep.md', text: await this.base.paths.prompt('review-deep.md') }
+      : classify === 'weight'
+        ? await this.base.paths.promptOf([`${stem}-weight.md`, `${stem}.md`])
+        : { name: `${stem}.md`, text: await this.base.paths.prompt(`${stem}.md`) }
     const guarded = guardedPathsJson(opts.paths ?? [])
     // one pass: text put in (a path name, the task, the diff) is never read as a placeholder
     const values: Record<string, string> = {
@@ -1036,7 +1043,7 @@ export class Delivery {
       from: base.slice(0, 7),
       findings: round ? sentFindingsList(round.previous, round.sent) : '',
     }
-    const text = (await this.base.paths.prompt(template)).replace(
+    const text = prompt.replace(
       /\{\{(paths|issue|factory|diff|from|findings)\}\}/g,
       (_, key: string) => values[key] ?? '',
     )
