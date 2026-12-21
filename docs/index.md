@@ -16,6 +16,7 @@ issue → preflight → queue → sandbox + workspace → agent
 - **Assesses a task before any code is written.** A read-only agent estimates the size of the work and lists blocking questions. Work that is too large or unclear stops and asks a human.
 - **Runs the agent in a container with no credentials and no route to the internet.** Its only way out is a gateway that forwards calls to the model API and enforces the model and the budget of the run.
 - **Verifies the result itself.** The full test suite and the repository's checks run on a clean copy of the commit, in a fresh container without network. A test that passed before the change and no longer runs fails verification.
+- **Reads the change before a person does** (opt-in). A second reader reviews the verified change; paths that guard something get an adversarial deep reading, which may prove a finding with a test. Findings with a failing case go back to the agent before the pull request opens. See [Verification](verification.md#the-review-loop-before-the-pull-request).
 - **Opens a draft pull request** for a verified change and continues the same agent session when a reviewer answers with a `/tiller` comment.
 - **Records what every run was made of**: commits, model, prompt, skills, image, cost. Runs are data you can compare.
 - **Measures changes to the factory itself.** A new skill or agent configuration is compared against the current one on a benchmark, with rerun noise taken into account, before it is enabled.

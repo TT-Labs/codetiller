@@ -40,7 +40,11 @@ Works today:
 - Lockfiles written by the factory through the registry proxy, after the agent edits a manifest
 - Per-model limits (`factory.model_limits`): task size, turns, time and budget
 - The factory as its own GitHub App: pull requests, comments and commits by its bot
-- A second reader, with an optional review round before the pull request opens
+- Review before a person looks (opt-in): a second reader, a deep reader for paths that guard something,
+  findings proven by a test the factory runs, and a review loop that sends the findings that count back to
+  the agent before the pull request opens, capped by rounds and budget
+- A queue that holds a task whose files overlap work in flight, and preflight questions answered in one action
+- `tiller analyze`: the factory's own runs as a report (spend, rounds, what started each run)
 - Several attempts at one task side by side, on different models; a human picks one
 - JS/TS, Go and Python repositories, onboarded with one command; unstable tests found at onboarding and
   run again in verification

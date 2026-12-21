@@ -10,7 +10,7 @@
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
       "link_mode": "web",
-      "revision": "dfebd03a8b44de5ebc2ad42556a66ba81f85ee91"
+      "revision": "b240a963ecb32a61b4d36471ce8ff5a9d703316d"
     },
     "legend": {
       "entries": {
@@ -113,20 +113,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 108,
-          "end_line": 160,
+          "line": 109,
+          "end_line": 161,
           "label": "issues + alerts"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 189,
-          "end_line": 256,
+          "line": 190,
+          "end_line": 257,
           "label": "Dependabot grouping"
         },
         {
           "path": "packages/cli/src/commands/task.ts",
-          "line": 17,
-          "end_line": 17,
+          "line": 24,
+          "end_line": 24,
           "label": "tiller task create"
         }
       ]
@@ -141,8 +141,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 109,
-          "end_line": 123,
+          "line": 115,
+          "end_line": 129,
           "label": "insert as IMPORTED"
         },
         {
@@ -163,13 +163,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 340,
-          "end_line": 376
+          "line": 341,
+          "end_line": 377
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 81,
-          "end_line": 82
+          "line": 82,
+          "end_line": 83
         }
       ]
     },
@@ -181,12 +181,12 @@
       "label": "Enqueue",
       "sublabel": "UI · CLI",
       "tag": "human gate",
-      "explanation": "A human queues the run: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act. The one opt-in exception: with security.queue: auto the factory queues alert tasks itself, within the repository's daily limits; never an issue, never after a failure.",
+      "explanation": "A human queues the run: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act. The one opt-in exception: with security.queue: auto the factory queues alert tasks itself, within the repository's daily limits; never an issue, never after a failure. Before its first run, a task whose estimated files overlap a running task or an open factory PR waits behind it and then starts from the current head; a person may send it out of order.",
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 248,
-          "end_line": 286
+          "line": 254,
+          "end_line": 292
         },
         {
           "path": "packages/core/src/factory/model.ts",
@@ -208,18 +208,18 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 93,
-          "end_line": 112
+          "line": 95,
+          "end_line": 114
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 381,
-          "end_line": 518
+          "line": 401,
+          "end_line": 538
         },
         {
           "path": "packages/core/src/factory/preflight.ts",
-          "line": 168,
-          "end_line": 172,
+          "line": 244,
+          "end_line": 250,
           "label": "gate"
         }
       ]
@@ -232,23 +232,23 @@
       "label": "Answer or split",
       "sublabel": "WAITING_FOR_HUMAN",
       "tag": "human gate",
-      "explanation": "The preflight stopped the task (too large, questions, or the assessment failed) or the agent asked a question. A human queues it again with answers, approves the proposed split (`tiller task split`, the parts become new IMPORTED tasks), or cancels.",
+      "explanation": "The preflight stopped the task (too large, questions, or the assessment failed) or the agent asked a question. A human answers (typed, or in one action: run as one task, accept the recommended answers), approves the proposed split (`tiller task split`, the parts become new IMPORTED tasks), or cancels. With preflight.accept_recommendations (tiller.yaml only) questions that all carry a recommendation are answered with it; a task over the size limits still stops.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 132,
-          "end_line": 134
+          "line": 140,
+          "end_line": 142
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 823,
-          "end_line": 828,
+          "line": 855,
+          "end_line": 860,
           "label": "agent question"
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 311,
-          "end_line": 360,
+          "line": 402,
+          "end_line": 451,
           "label": "split"
         }
       ]
@@ -264,8 +264,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 588,
-          "end_line": 756
+          "line": 620,
+          "end_line": 788
         }
       ]
     },
@@ -279,13 +279,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 808,
-          "end_line": 822
+          "line": 840,
+          "end_line": 854
         },
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 499,
-          "end_line": 509,
+          "line": 526,
+          "end_line": 536,
           "label": "restart mid-run"
         }
       ]
@@ -302,14 +302,14 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 119,
-          "end_line": 125,
+          "line": 248,
+          "end_line": 254,
           "label": "before verification"
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 332,
-          "end_line": 400,
+          "line": 494,
+          "end_line": 562,
           "label": "commit lockfiles"
         },
         {
@@ -332,8 +332,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 133,
-          "end_line": 151
+          "line": 262,
+          "end_line": 280
         },
         {
           "path": "packages/core/src/factory/verify.ts",
@@ -358,8 +358,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 834,
-          "end_line": 836
+          "line": 866,
+          "end_line": 868
         },
         {
           "path": "packages/core/src/factory/model.ts",
@@ -373,21 +373,28 @@
       "lane": "sandbox",
       "col": 4,
       "type": "messagebus",
-      "label": "Second reader",
-      "sublabel": "read-only review",
+      "label": "Readers",
+      "sublabel": "second · deep · proofs",
       "tag": "optional",
-      "explanation": "Off by default. A read-only agent reads the verified change against the task. Its word goes on the PR. With fix: auto, concerns go back to the agent for up to max_rounds before any PR exists. A reader that fails never holds the change back.",
+      "explanation": "Off by default. The second reader reads the verified change against the task; a finding that names a failing case is a concern. A change to a path listed in review.deep gets one more, adversarial reading by the deep reader, which may prove a finding with a test the factory runs in a fresh offline container. With fix: auto the review loop sends the findings that count (a failing case or a proof) back to the agent, which fixes each with a test or refuses it with a reason, for up to max_rounds (2) and review.budget_usd before the PR opens. After that, a round is read on its own change.",
       "sources": [
         {
-          "path": "packages/core/src/factory/delivery.ts",
-          "line": 166,
-          "end_line": 205
+          "path": "packages/core/src/factory/review-loop.ts",
+          "line": 210,
+          "end_line": 210,
+          "label": "review loop"
+        },
+        {
+          "path": "packages/core/src/factory/proof.ts",
+          "line": 502,
+          "end_line": 502,
+          "label": "proof runner"
         },
         {
           "path": "packages/core/src/factory/review.ts",
-          "line": 227,
-          "end_line": 245,
-          "label": "sendsBack"
+          "line": 114,
+          "end_line": 114,
+          "label": "concern or note"
         }
       ]
     },
@@ -398,12 +405,12 @@
       "type": "cloud",
       "label": "Draft PR",
       "sublabel": "push verified head",
-      "explanation": "The factory pushes the verified branch and opens a draft PR (or pushes to the existing one): PR_OPEN. Without a forge the task goes to REVIEW.",
+      "explanation": "The factory pushes the verified branch and opens a draft PR (or pushes to the existing one): PR_OPEN. The PR lists the review rounds, open and refused findings first. Without a forge the task goes to REVIEW.",
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 214,
-          "end_line": 243
+          "line": 365,
+          "end_line": 394
         }
       ]
     },
@@ -419,13 +426,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 531,
-          "end_line": 560
+          "line": 532,
+          "end_line": 561
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 1293,
-          "end_line": 1310
+          "line": 1322,
+          "end_line": 1339
         },
         {
           "path": "packages/core/src/factory/feedback.ts",
@@ -445,18 +452,18 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 510,
-          "end_line": 522
+          "line": 511,
+          "end_line": 523
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 595,
-          "end_line": 631
+          "line": 596,
+          "end_line": 632
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 993,
-          "end_line": 1039,
+          "line": 1022,
+          "end_line": 1068,
           "label": "fixCi"
         }
       ]
@@ -469,12 +476,12 @@
       "label": "Merge",
       "sublabel": "COMPLETED",
       "tag": "human gate",
-      "explanation": "A human merges. The one opt-in exception: with security.merge: auto, the factory may turn on GitHub's auto-merge for a Dependabot PR it judged safe; it never merges itself, and a human on the PR switches it off for good. The worker sees the merged PR and completes the task; a PR closed without merge cancels it.",
+      "explanation": "A human merges. The one opt-in exception: with security.merge: auto, the factory may turn on GitHub's auto-merge for a Dependabot PR it judged safe: a head that touches review.deep needs a clean deep reading of that head, and a proven finding whose test still fails holds it. It never merges itself, and a human on the PR switches it off for good. The worker sees the merged PR and completes the task; a PR closed without merge cancels it.",
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 472,
-          "end_line": 488
+          "line": 473,
+          "end_line": 489
         }
       ]
     }
@@ -599,7 +606,7 @@
       "id": "e-concerns",
       "from": "reader",
       "to": "agent",
-      "label": "concerns, fix: auto",
+      "label": "findings that count, fix: auto",
       "variant": "dashed",
       "role": "return"
     },
@@ -640,9 +647,9 @@
       "dot": "cyan",
       "title": "Factory decides",
       "items": [
-        "Preflight limits and verification are plain code",
+        "Preflight limits, verification and proofs are plain code",
         "Nothing is pushed unless verification passes",
-        "ci.fix: auto may send red CI back by itself, capped"
+        "Review loop and ci.fix: auto are capped by rounds and budget"
       ]
     }
   ]

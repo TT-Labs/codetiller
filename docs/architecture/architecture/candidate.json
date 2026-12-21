@@ -9,7 +9,7 @@
     "repository": {
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
-      "revision": "dfebd03a8b44de5ebc2ad42556a66ba81f85ee91"
+      "revision": "b240a963ecb32a61b4d36471ce8ff5a9d703316d"
     }
   },
   "layout": {
@@ -44,8 +44,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 108,
-          "end_line": 132,
+          "line": 109,
+          "end_line": 133,
           "label": "intake: label, Dependabot"
         },
         {
@@ -74,8 +74,8 @@
       "sources": [
         {
           "path": "packages/cli/src/cli.ts",
-          "line": 15,
-          "end_line": 27
+          "line": 16,
+          "end_line": 28
         }
       ],
       "pos": [
@@ -147,8 +147,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 615,
-          "end_line": 635,
+          "line": 721,
+          "end_line": 741,
           "label": "kick: up to max"
         },
         {
@@ -159,8 +159,8 @@
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 119,
-          "end_line": 133,
+          "line": 248,
+          "end_line": 262,
           "label": "lockfiles, then verify"
         }
       ],
@@ -184,14 +184,14 @@
         },
         {
           "path": "packages/core/src/factory/paths.ts",
-          "line": 42,
-          "end_line": 56,
+          "line": 54,
+          "end_line": 68,
           "label": "task workspace"
         },
         {
           "path": "packages/core/src/factory/repo.ts",
-          "line": 30,
-          "end_line": 48,
+          "line": 37,
+          "end_line": 55,
           "label": "git dir never mounted"
         }
       ],
@@ -253,7 +253,7 @@
       "label": "Agent container",
       "sublabel": "Claude Code · OpenCode · no credentials",
       "emphasis": true,
-      "explanation": "Claude Code on Anthropic models, or OpenCode on a local model. Workspace mounted read-write for a run, read-only for preflight and the second reader (review). Its only network is the gateway's internal network; its API key is a run token worth nothing elsewhere.",
+      "explanation": "Claude Code on Anthropic models, or OpenCode on a local model. Workspace mounted read-write for a run, read-only for preflight and the second reader (review). Its only network is the gateway's internal network; its API key is a run token worth nothing elsewhere. The readers run in the same kind of container, read-only; a proving reader gets a writable throwaway export instead, never the task's workspace.",
       "sources": [
         {
           "path": "packages/core/src/agents/claude-code.ts",
@@ -332,7 +332,8 @@
       "pos": [
         420,
         600
-      ]
+      ],
+      "explanation": "A clean export of the head runs the suite and checks, without network. A reader's proof runs the same way: its test files on a fresh export of the head, offline, dependencies read-only."
     },
     {
       "id": "gateway",
