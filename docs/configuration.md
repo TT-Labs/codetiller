@@ -36,8 +36,10 @@ factory:
   # more, adversarial reading (none by default; usually set per repository).
   # deep_prove / prove: may a reader back a finding with a test it wrote (factory only).
   # prove_after_fix: a proven finding's test goes to the agent and runs again on its fix (factory only).
+  # prove_every_head: every proven finding, sent or not, stays open until its test passes (factory only).
+  # deep_send: a person may send the deep reader's findings to the agent by hand.
   # classify: scenario (a finding with a failing case is a concern) or weight (as before).
-  review: { enabled: false, fix: off, level: concerns, max_rounds: 2, counts: evidence, budget_usd: 3, round_reading: true, classify: scenario, deep: [], deep_max_diff_chars: 80000, deep_prove: true, prove: false, prove_timeout_s: 300, prove_after_fix: true }
+  review: { enabled: false, fix: off, level: concerns, max_rounds: 2, counts: evidence, budget_usd: 3, round_reading: true, classify: scenario, deep: [], deep_max_diff_chars: 80000, deep_prove: true, prove: false, prove_timeout_s: 300, prove_after_fix: true, prove_every_head: true, deep_send: true }
 
   # attempts one task may have side by side (`tiller task attempts`); 1 = off
   attempts: { max: 1 }
@@ -47,6 +49,9 @@ factory:
 
   # the repository's CI on a task's pull request: ask | auto | off
   ci: { fix: ask, max_attempts: 2 }
+
+  # a task whose files overlap with work in flight waits before its first run: hold | off
+  queue: { overlap: hold }
 
   # models a human may choose in the UI or with `tiller task model`, per harness
   models:
@@ -71,6 +76,7 @@ factory:
     acme/shop:
       base: next          # default: the repository's default branch
       security: { sources: [], queue: manual, merge: manual, merge_only: [] }
+      queue: { overlap: hold }   # default: factory.queue
 
 # USD per 1M tokens, per model id
 prices: {}
@@ -163,8 +169,54 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | `prove` | `false` | The same for the second reader. Factory only. |
 | `prove_timeout_s` | `300` | The most seconds one proof run may take, from 30 to 3,600: a reading's tests, per suite, in a fresh container. A run that takes longer proves nothing. Factory only. |
 | `prove_after_fix` | `true` | A proven finding sent to the agent (by a review round or by hand) goes with its test. The test runs again, unchanged, on every new head the factory delivers after that, in the same conditions as above. A pass counts only when the runner exits 0. A test that passes closes the finding on that head only. A test that does not pass keeps the finding open, whatever the agent's summary says, and holds back the [merge decision](#merge-decision). `false`: the message goes without the test, nothing runs again, and the merge decision does not look at proofs. See [A proven finding in the round](verification.md#a-proven-finding-in-the-round). Factory only. |
+| `prove_every_head` | `true` | With `prove_after_fix` on: every proven finding stays open at each later head until its test passes on that head, whether or not it was sent to the agent. Its test runs again on every new head the factory delivers, in the same conditions as `prove_after_fix`. `false`: only a proven finding sent to the agent does; one that was not sent belongs to the reading it is of, and a later reading of another head replaces it. See [A proven finding that was not sent](verification.md#a-proven-finding-that-was-not-sent). Factory only. |
+| `deep_send` | `true` | A person may [send the deep reader's findings by hand](verification.md#send-findings-by-hand) (dashboard, API, `tiller task review --deep --send`), with the same checks as the second reader's. `false`: the deep reader's findings are shown, not sent. |
 
-A repository overrides any of these in `review:` of its own `.factory/factory.yaml`, except `budget_usd`, `deep_prove`, `prove`, `prove_timeout_s` and `prove_after_fix`. Its `deep` replaces the factory's list, it does not add to it. The proving settings are the factory's alone, because the repository's file is written by the same kind of change the readers read; the budget is the operator's spend. A repository's file that sets one of them is an error that names it, and it stops the second reader for the task like any other invalid `review` setting.
+#### Who decides what
+
+The readings and the rounds are paid with the operator's model key, so the spend is the operator's decision. A repository may narrow it, never widen it. The repository's file is also written by the same kind of change the readers read.
+
+- **The operator** decides, in `tiller.yaml`: `factory.review` for every repository, and [`factory.repos.<owner/name>.review`](#review) for one repository. The operator turns the readers on (`enabled`), turns the review loop on (`fix: auto`), and picks the models (`model`, `deep_model`). The operator's `max_rounds` is the most rounds a repository may have, and `deep_max_diff_chars` the largest deep prompt.
+- **The repository** may set these in `review:` of its own `.factory/factory.yaml`, read at the task's base commit:
+  - `deep`, the paths that guard something, which the repository knows best. Its list replaces the operator's, it does not add to it. Note that it adds spend: every change that touches a listed path gets one more reading, by the deep reader, and while `deep_prove` is on (the default) that reading may also start proof runs. The operator caps this: `enabled: false` (for the factory or in the repository's entry) stops every reading, `deep_prove: false` stops the proof runs, and `budget_usd` bounds what a task's readings and rounds may cost before another round starts.
+  - Any key below, but only to the operator's value or toward less spend.
+
+| Key | A repository may set | It may not set |
+| --- | --- | --- |
+| `enabled` | `false` | `true`, unless the operator's is `true` |
+| `fix` | `off` | `auto`, unless the operator's is `auto` |
+| `model`, `deep_model` | the operator's model, which changes nothing | any other model. An unset `deep_model` is `model`, else the task's model, so a repository cannot name one |
+| `max_rounds` | the operator's value or lower | more than the operator's |
+| `level` | `concerns` | `notes`, unless the operator's is `notes` |
+| `counts` | `evidence` | `all`, unless the operator's is `all` |
+| `round_reading` | `true` | `false`, unless the operator's is `false` |
+| `classify` | `scenario` | `weight`, unless the operator's is `weight`: under `weight` every concern the reader weighs as blocking starts a round, under `scenario` only one with a failing case or a proof |
+| `deep_max_diff_chars` | the operator's value or lower | more than the operator's |
+| `deep_send` | `false` | `true`, unless the operator's is `true` (the default): a deep finding sent by hand starts an agent run |
+
+`budget_usd`, `deep_prove`, `prove`, `prove_timeout_s`, `prove_after_fix` and `prove_every_head` are the operator's alone: a repository's file cannot set them at all.
+
+A repository's file that breaks one of these rules is an error that names each key, its value and the operator's value. For example: `.factory/factory.yaml review: fix: auto would raise what the factory's tiller.yaml sets for this repository (fix: off); …`. It stops the second reader for the task like any other invalid `review` setting. The pull request opens with `second reader failed: …`, and no round runs. The operator's value is `factory.review` with the repository's entry in `factory.repos` over it. A repository file that only narrows works as before.
+
+> [!NOTE]
+> **Recommended: decide spend in `tiller.yaml`, and leave `deep` to the repositories.** Set `factory.review` for the factory as a whole, with `enabled`, `fix`, `max_rounds`, `budget_usd` and, where you have a second model, `model` or `deep_model`. Use [`factory.repos.<owner/name>.review`](#review) for a repository that should read more or less than the rest. Let each repository list its guarded paths in `deep` of its own `.factory/factory.yaml`, where the people who own the code keep the list in review. A repository can switch the readers or the loop off there, or lower `max_rounds`, without asking the operator. A repository that used to turn the reader or `fix: auto` on in its own file needs an entry in `factory.repos` now. Its file then fails until the entry is there:
+>
+> ```yaml
+> # tiller.yaml: the operator
+> factory:
+>   review: { enabled: true, fix: auto, max_rounds: 2, budget_usd: 3 }
+>   repos:
+>     acme/docs:
+>       review: { enabled: false }               # no readings for this repository
+>     acme/payments:
+>       review: { deep_model: claude-opus-5-5, max_rounds: 3 }
+> ```
+>
+> ```yaml
+> # .factory/factory.yaml in acme/payments: the repository
+> review:
+>   deep: [src/auth, src/ledger/settle.ts]
+> ```
 
 A reader's test runs where the repository's own tests run in verification: on a fresh export of the head it read, in a fresh container with no network and no credentials. The dependencies are installed (or found) on that export before the reader's files are added, so nothing the reader writes decides what is installed, and the test run mounts them read-only. Only new test files are added, and only those files run. The factory refuses a path that is:
 
@@ -188,13 +240,13 @@ The assertion must have at least 8 characters, and must not match about any fail
 A reader that proves reads on a writable throwaway export of the head instead of a read-only one, with a shell and the dependencies mounted read-only; see [Proving a finding with a test](verification.md#proving-a-finding-with-a-test). A [round reading](verification.md#reading-only-the-rounds-change) never proves.
 
 > [!NOTE]
-> **Recommended: keep the defaults.** `deep_prove: true`, because the deep reader reads only the few changes that touch guarded paths, and there a finding that is proven or not is worth one more test run. `prove: false`, because the second reader reads every verified change: proving there adds a container run, the dependency mount and up to `prove_timeout_s` to each one, and makes the reader spend turns and budget writing tests. Turn it on only when the second reader's findings are often disputed. `prove_timeout_s: 300`: a reader's tests are a file or two, so a run that takes longer is usually stuck; raise it for a repository whose single test files take longer to start (a slow compile, a database fixture). `prove_after_fix: true`, because a proven finding is the one claim a test can settle after the fix. Running the reader's test again costs one container run, and only where a reader proved something and the finding went back to the agent. Without the rerun, the agent's summary alone would say a proven finding is fixed.
+> **Recommended: keep the defaults.** `deep_prove: true`, because the deep reader reads only the few changes that touch guarded paths, and there a finding that is proven or not is worth one more test run. `prove: false`, because the second reader reads every verified change: proving there adds a container run, the dependency mount and up to `prove_timeout_s` to each one, and makes the reader spend turns and budget writing tests. Turn it on only when the second reader's findings are often disputed. `prove_timeout_s: 300`: a reader's tests are a file or two, so a run that takes longer is usually stuck; raise it for a repository whose single test files take longer to start (a slow compile, a database fixture). `prove_after_fix: true`, because a proven finding is the one claim a test can settle after the fix. Running the reader's test again costs one container run, and only where a reader proved something and the finding went back to the agent. Without the rerun, the agent's summary alone would say a proven finding is fixed. `prove_every_head: true`, because a proof is a failing test, not an opinion of one reading: a later reading that misses the bug does not make the test pass. With `false`, a proof that was not sent (for example a deep reader's proof after the pull request opened) stops counting at the next commit, and a merge decision can pass with a test that failed and never ran on the head. It costs one container run per proven test on each delivered head, until the task ends (a test that passed runs again on later heads too). `deep_send: true`, because after the pull request opens, sending by hand is the only way a deep reader's finding reaches the agent; turn it off only where a person must forward such findings in their own words.
 
 > [!NOTE]
 > **Recommended for `review.round_reading`: `true`, the default.** It saves the cost of reading the whole change again after a fix round on an open pull request. After a small round, a full reading mostly confirms what it read before, and pays for the whole change each time. A round reading pays for the round's diff and the findings sent. What it may miss: an interaction between the round's change and code the round did not touch, which only a reading of the whole change sees. Findings of the earlier reading that were not sent stay open as they were and are not read again. Set `false` for a repository where every reading must see the whole change. Compare the cost of both with [`tiller analyze`](cli.md#analyze-the-factory). Either way, a run that also carried a message, a `/tiller` comment, a CI failure or an update is read in full, and so is every reading before the pull request opens except the answer to a round of the [review loop](verification.md#the-review-loop-before-the-pull-request).
 
 > [!NOTE]
-> **Recommended for `review.classify`: `scenario`, the default.** A note that names a wrong result for a concrete input, such as conflict markers committed or a lockfile rule that matches every manifest, is a defect, not a remark: of the `notes` readings that led to this setting, more than half were followed by a fix round a human had to ask for. With `scenario` such a finding is a concern: with `fix: auto` it goes back to the agent before the pull request opens, and it holds back the [merge decision](#merge-decision). Set `weight` to fall back to the classification of before, for example while you compare both on your own recorded readings with [`tiller task review --reread`](cli.md#pull-requests-verification-ci) before you switch.
+> **Recommended for `review.classify`: `scenario`, the default.** A note that names a wrong result for a concrete input, such as conflict markers committed or a lockfile rule that matches every manifest, is a defect, not a remark: of the `notes` readings that led to this setting, more than half were followed by a fix round a human had to ask for. With `scenario` such a finding is a concern: with `fix: auto` it goes back to the agent before the pull request opens, and it holds back the [merge decision](#merge-decision). Set `weight` in `tiller.yaml` to fall back to the classification of before (a repository cannot: under `weight` more findings start a round), for example while you compare both on your own recorded readings with [`tiller task review --reread`](cli.md#pull-requests-verification-ci) before you switch.
 
 > [!NOTE]
 > **Recommended for the review loop: `fix: auto`, `max_rounds: 2`, `counts: evidence`, `budget_usd: 3`, and `round_reading: true`.** The figure to judge it by is the findings a person still adds at the final review, per task: `tiller analyze` counts them as the human messages after the loop stopped ([Review loop](cli.md#analyze-the-factory)). In the week this was measured on, about half of the human messages were review work: second-reader findings passed on by hand, and findings of a separate review, often over several rounds. Two rounds are a fix and a fix of what the fix left. A reader always finds something, so `max_rounds` is what keeps the loop from running on; raise it only when `tiller analyze` shows tasks stopping at `max_rounds` with findings a person then sends anyway. `counts: evidence` keeps it on what can be checked: a finding with a failing case, or a proven one, is one the agent can fix with a test and the next reading can confirm. A finding without a case goes to the person, where a wrong one does no harm. Readings were 18 % of that week's spend, so `budget_usd: 3` bounds what one task's readings and round runs may cost, whatever the rounds left. Set it from your own cost per round (`tiller analyze`, Review loop): too low and the loop stops at `budget` before its second round. Round readings read only the round's change, which keeps a round's reading cheap. Two readers on the same model with the same brief agree for the same reasons: set `model` or `deep_model` to a different model where you have one. Before you switch `fix: auto` on, compare on your own recorded tasks: [`tiller task review --reread`](cli.md#pull-requests-verification-ci) shows which findings the readers raise by themselves and what they cost, against what a person sent after them. Afterwards, watch `tiller analyze`: fewer human messages after the loop, at a cost per task you accept.
@@ -246,6 +298,13 @@ A repository overrides any of these in `git:` of its own `.factory/factory.yaml`
 ### factory.ci
 
 What happens when the repository's CI fails on a task's pull request. `ask`: a human sends the failure to the agent. `auto`: the factory does, at most `max_attempts` times per task. `off`: CI is not read, except on the pull requests of a repository with [`security.merge: auto`](#auto-merge), where it decides the merge; no failure goes to the agent. See [Pull requests](pull-requests.md#the-repositorys-ci).
+
+### factory.queue
+
+`overlap`: whether a task whose files overlap with work in flight on the same repository waits before its first run. `hold` (default): it waits until that work is done, then starts from the base that already has it. `off`: it starts as soon as the queue reaches it, and the task page names no overlap. Work in flight is a running task, a task with an open pull request, and a task that has run and is not `COMPLETED`, `CANCELLED` or `FAILED` (between rounds of the review loop, waiting for a person). See [Tasks that touch the same files](tasks.md#tasks-that-touch-the-same-files). A repository overrides it in [`factory.repos.<owner/name>.queue`](#queue). Any other value is an error when `tiller.yaml` is read.
+
+> [!NOTE]
+> **Recommended: `hold`, the default.** Two tasks that change the same files side by side meet again as a merge into the later one's branch, often with conflicts, which costs a fix run or a person. Holding the later one costs only waiting time, and only where the preflight's estimates overlap. The price: a task waiting days for a person, or a draft pull request nobody reviews, holds every overlapping task for as long. Answer or cancel such tasks, or start one task with `tiller task enqueue --out-of-order`. Set `off` for a repository whose tasks rarely touch the same files, or whose open pull requests often sit for days while other work must go on: tasks then run side by side as before the hold existed, and the factory merges the moved base when a pull request falls behind. The hold needs the [preflight](#factorypreflight): without an estimate no task waits.
 
 ### factory.models
 
@@ -347,6 +406,32 @@ Onboarding and its baseline check (`tiller repo add`) stay at the default branch
 
 `base` is checked when `tiller.yaml` is read: a value that is not a valid branch name (`a..b`, `next/`, `-x`, `HEAD`, a space) is an error that names the repository. `tiller doctor` checks that the branch exists on GitHub and fails with `FAIL base <owner/name>` when it does not. Without the branch, a new task of the repository cannot be created.
 
+#### review
+
+The [`factory.review`](#factoryreview) settings for this one repository, key by key over `factory.review`. Every key of `factory.review` may be set here, the operator-only ones too. Default: none, so the repository has `factory.review` as it is. These are the operator's values: the repository's own `.factory/factory.yaml` may only narrow them (see [Who decides what](#who-decides-what)). A key or value that `factory.review` would refuse is an error when `tiller.yaml` is read, and the error names the repository.
+
+```yaml
+factory:
+  review: { enabled: true, fix: off }
+  repos:
+    acme/shop:
+      review: { fix: auto, max_rounds: 3 }   # the review loop for this repository only
+```
+
+#### queue
+
+`overlap`: `hold` or `off`, for this repository's tasks in place of [`factory.queue`](#factoryqueue). Default: the factory's setting.
+
+```yaml
+factory:
+  queue: { overlap: hold }
+  repos:
+    acme/shop:
+      queue: { overlap: off }   # its tasks do not wait for each other
+```
+
+A task waits only for work of its own repository, so the setting of the repository of the task that would wait decides.
+
 #### security
 
 How much security work the factory may do on the repository without a human. Everything is off by default: a repository without an entry, or an entry without `security`, behaves as before.
@@ -378,7 +463,7 @@ factory:
 The block is checked when `tiller.yaml` is read: an unknown key, source or value is an error that names the repository, whether the factory knows the repository or not. `tiller repo list` and the dashboard's Settings page show what is switched on for each repository.
 
 > [!WARNING]
-> Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.
+> Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight` and `git`, and `review` within the operator's bounds, nothing here can be overridden from the repository.
 
 > [!NOTE]
 > `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), `sources: [code-scanning]` [code scanning alerts](tasks.md#from-code-scanning-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. With `merge: auto` the factory records on the timeline whether a pull request [may merge without a human](#merge-decision), and turns on GitHub's [auto-merge](#auto-merge) for one that may. It never merges itself.
@@ -402,7 +487,7 @@ The pull request may merge without a human only if every one of these rules hold
 | `unstable` | No test known to be unstable failed in verification. With [`verify.unstable: report`](verification.md#known-unstable-tests), verification passes although such a test failed once and passed when run again. It still needs a human. |
 | `base_checks` | Nothing fails when the suite runs with the base commit's test configuration, or that run was not needed. |
 | `ci` | No CI check fails on the pull request's head. If CI is still running, has no checks yet, or the factory cannot read it (a token without permission), the decision is "not yet", not a failure. A partial reading is also "not yet" unless it shows a failure. A reading is partial when the token can read check runs but not commit statuses (or the other way round), or when the head has more than 1000 check runs or statuses. A failure a partial reading shows still counts. |
-| `review` | The second reader read the pull request's head and raised no concerns. Notes are fine. A reader that failed, was skipped or switched off, or read an earlier commit, does not count. When the head touches a path of [`review.deep`](verification.md#a-deeper-reading-of-guarded-paths), worked out again for each decision, the deep reader must also have read that head, without concerns and without an error. If the factory cannot tell whether the head touches such a path, a human decides. With [`review.prove_after_fix`](#factoryreview) on (the default), no finding a reader [proved with a test](verification.md#a-proven-finding-in-the-round) is open at the head. A proven finding is open when a reading of the head proved it. It is also open when it was sent to the agent and its test did not pass on this very head: it fails there, or it never ran there (a commit someone else pushed). A pass on an earlier head does not count. This holds whatever the reading's verdict, whatever weight the finding has, and whether or not the agent refused the test. |
+| `review` | The second reader read the pull request's head and raised no concerns. Notes are fine. A reader that failed, was skipped or switched off, or read an earlier commit, does not count. When the head touches a path of [`review.deep`](verification.md#a-deeper-reading-of-guarded-paths), worked out again for each decision, the deep reader must also have read that head, without concerns and without an error. If the factory cannot tell whether the head touches such a path, a human decides. With [`review.prove_after_fix`](#factoryreview) on (the default), no finding a reader [proved with a test](verification.md#a-proven-finding-in-the-round) is open at the head. A proven finding is open when a reading of the head proved it. It is also open, with [`review.prove_every_head`](#factoryreview) on (the default), when a reading of an earlier head proved it and its test did not pass on this very head: it fails there, or it never ran there (a commit someone else pushed). With `prove_every_head: false`, only when it was also sent to the agent. A pass on an earlier head does not count. This holds whatever the reading's verdict, whatever weight the finding has, and whether or not the agent refused the test. |
 | `diff` | The change does nothing but bump the alerted package, and the factory checks this in the content of each file. It may touch only an alert's own file, the ecosystem's manifest next to an alert's file (`package.json`, `go.mod`, `pyproject.toml`), the lockfiles the resolved-version check read, and for Go the `go.sum` next to a `go.mod` the check read. No file may be added or deleted. Each changed file, with the alerted package taken out, must be the same at base and head. So these each fail the rule: a new dependency, another package bumped (in any lockfile), `overrides`, `resolutions` or a `replace` (even of the alerted package), another package index, and a lockfile entry of another package with a new `resolved` URL. At head, the manifest must ask for the alerted package with a plain version range, not an alias, URL, path, git source or tag. In a requirements file or pyproject.toml only the version specifier may change: the extras (`requests[socks]`), the environment marker and other options stay as they were. `overrides` and `resolutions` are compared whole, for the alerted package too. Each locked copy must come from where it came from at base, for example the same registry host or the same yarn protocol. A `patch:` or a tarball elsewhere fails. Where a lockfile names the tarball of a copy (`resolved` in package-lock.json, npm-shrinkwrap.json and yarn.lock, a pnpm `tarball`), the URL must be the package's own tarball of the version it locks. Its path ends in `/<name>/-/<basename>-<version>.tgz`, such as `/lodash/-/lodash-4.17.21.tgz` or `/@acme/util/-/util-1.2.4.tgz`, with a scope's `/` also accepted as `%2f`. Nothing in front of the name may be a scope, so `/@evil/lodash/-/lodash-4.17.21.tgz` is not lodash's. The URL must also be a base copy's URL with only the version in the file name changed: same host, same path. A move to another path fails, a mirror's included. In uv.lock, each `sdist` and `wheels` URL of the package must name a file of the package at the version it locks (`requests-2.32.0.tar.gz`, `requests-2.32.0-py3-none-any.whl`), from a host its files came from at base. In poetry.lock its `files` must name its files the same way. What the package's own lockfile entries ask for must not grow: each dependency at head (`name@spec` from its `dependencies`, `optionalDependencies` and `peerDependencies`, or the dependency names of its uv.lock and poetry.lock tables) must already be asked for at base. A non-frozen install (`npm install`, `yarn install`, `bun install`) would otherwise fetch a dependency added only there, with nothing else in the lockfile to show it. A changed range counts as a new ask. In yarn.lock (classic), every line of the package's entry must be read: one of its own keys (`version`, `resolved`, `integrity`, `languageName`, `linkType`), quoted or not, with one value, or a `dependencies`/`optionalDependencies` block and the lines inside it. An unknown key, a line at another indentation, a line of a block outside one, or a key given twice (also once quoted and once not) fails. In every lockfile (package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock classic and Berry, bun.lock), each entry under the package's name must be the package itself from the registry. This covers an installed copy, an importer or workspace dependency, and another package's dependency on it. The entry must have a plain version range and a strict version, never an alias or a source of its own. So these fail: `npm:evil@^1`, another package installed under the name such as `evil@1.0.0`, `link:`, `file:`, `git`, `github:`, a tarball URL, a yarn `patch:`, and in bun.lock another registry. A file the factory cannot read fails too. A change that touches more needs a human. |
 | `version_changed` | At least one version of the package that the lockfiles resolve moved to another version from base to head. A stale alert (the base already resolves a version outside the vulnerable range) or a package removed from the lockfiles passes the resolved-version check without a fix. Neither merges without a human. |
 | `semver` | The semver step of every resolved version that changed, base → head, is in `merge_only`. The factory compares each lockfile separately. A version new at head is measured from the highest version that lockfile resolved at base below it. A version gone at head is measured to the lowest version the lockfile resolves at head at or above it. Every step counts, so base `1.2.3` and `2.0.0` → head `2.0.1` is a patch step and a major step. These count as `major`: an unknown version (no version on one side, or a version that is not a release, such as a Go pseudo-version or a Python local version), a prerelease on either side (for Python also a dev release), a step down, another Python epoch, in 0.x a minor step (`0.2.3` → `0.3.0`), and in 0.0.x any step (`0.0.3` → `0.0.4`). |

@@ -10,6 +10,7 @@ import type { WorkItem } from './model.js'
 import type { ModelLimitsByModel } from './model-limits.js'
 import type { ModelsByHarness } from './models.js'
 import type { NamingSettings } from './naming.js'
+import type { OverlapMode } from './overlap.js'
 import type { PreflightLimits } from './preflight.js'
 import type { ReviewSettings } from './review.js'
 import type { RepoSettings } from './security.js'
@@ -87,6 +88,12 @@ export interface FactoryDeps {
    * the agent; `auto` = the factory does, at most `max_attempts` times per task; `off` = not read.
    */
   ci?: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
+  /**
+   * tiller.yaml `factory.queue`: `overlap: hold` (default) = a task whose files overlap with work
+   * in flight waits before its first run; `off` = it does not. `factory.repos.<repo>.queue`
+   * overrides it per repository.
+   */
+  queue?: { overlap: OverlapMode }
   /** how many tasks run at once (tiller.yaml `factory.max_concurrent`); default `MAX_CONCURRENT` */
   maxConcurrent?: number
   /** `max` attempts one task may have side by side (`tiller task attempts`); 1 = off */

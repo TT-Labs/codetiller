@@ -276,6 +276,9 @@ function ProofOf({ proofs, index }: { proofs: Proof[]; index: number }) {
   return <FindingProof proof={proofs.find((p) => p.finding === index)} />
 }
 
+const DEEP_HINT =
+  'the change touches a path of review.deep: a read-only agent looked for inputs that get past its guards'
+
 /** a reader's findings, those that ask for a change first; nothing without any */
 function Findings({
   label,
@@ -317,17 +320,25 @@ function Findings({
 }
 
 /**
- * The second reader's findings, concerns first, each with a box: the ones ticked go to the agent
- * as its next message, in one action. All are ticked at first. Numbered as the server takes them.
+ * A reader's findings (the second reader's, or the deep reader's with `review.deep_send`),
+ * concerns first, each with a box: the ones ticked go to the agent as its next message, in one
+ * action. All are ticked at first. Numbered as the server takes them.
  */
 function ReaderFindings({
   taskId,
+  reader = 'second',
+  label = 'Second reader',
+  hint = 'a read-only agent read the verified change; its word is advice, not a check',
   reading,
   findings,
   proofs,
   canSend,
 }: {
   taskId: string
+  /** whose findings: the server sends that reader's latest reading */
+  reader?: 'second' | 'deep'
+  label?: string
+  hint?: string
   /** the reading's run id: the server refuses a send when the change was read again since */
   reading: string
   findings: Finding[]
@@ -349,16 +360,20 @@ function ReaderFindings({
   return (
     <div className="border-line border-t px-4 py-3">
       <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="font-medium text-fg text-xs">Second reader</span>
-        <span className="text-fg-subtle text-xs">
-          a read-only agent read the verified change; its word is advice, not a check
-        </span>
+        <span className="font-medium text-fg text-xs">{label}</span>
+        <span className="text-fg-subtle text-xs">{hint}</span>
         {canSend ? (
           <Button
             className="h-7 px-2"
             disabled={send.isPending || !picked.length}
             title="The ticked findings become the agent's next message and a run is queued. Recorded under your name; not counted as a review round."
-            onClick={() => send.mutate({ reading, findings: picked })}
+            onClick={() =>
+              send.mutate({
+                reading,
+                findings: picked,
+                ...(reader === 'deep' ? { reader } : {}),
+              })
+            }
           >
             {send.isPending
               ? 'Sending…'
@@ -801,11 +816,20 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
         />
       ) : null}
       {data.reviewLoop ? <ReviewLoop loop={data.reviewLoop} /> : null}
-      <Findings
-        label="Deep reader"
-        hint="the change touches a path of review.deep: a read-only agent looked for inputs that get past its guards"
-        reading={data.deepReview}
-      />
+      {data.deepSend && data.deepReview?.report?.findings.length ? (
+        <ReaderFindings
+          taskId={data.item.id}
+          reader="deep"
+          label="Deep reader"
+          hint={DEEP_HINT}
+          reading={data.deepReview.run_id}
+          findings={data.deepReview.report.findings}
+          proofs={data.deepReview.proofs ?? []}
+          canSend={QUEUEABLE.includes(data.item.state)}
+        />
+      ) : (
+        <Findings label="Deep reader" hint={DEEP_HINT} reading={data.deepReview} />
+      )}
       {latest?.text ? (
         <div className="border-line border-t px-4 py-3">
           <div className="mb-1.5 flex items-baseline gap-2">

@@ -381,6 +381,18 @@ export interface ReviewSettings {
    * Factory only. Default {@link PROVE_DEFAULTS}.
    */
   prove_after_fix?: boolean
+  /**
+   * With `prove_after_fix` on: every proven finding, sent to the agent or not, stays open at each
+   * later head until its test passes on that head, and its test runs again on every head the
+   * factory delivers. `false`: only a proven finding sent to the agent does; one that was not sent
+   * belongs to the reading it is of. Factory only. Default {@link PROVE_DEFAULTS}.
+   */
+  prove_every_head?: boolean
+  /**
+   * A person may send the deep reader's findings to the agent by hand (dashboard, API,
+   * `tiller task review --send --deep`), as the second reader's. Default {@link DEEP_SEND_DEFAULT}.
+   */
+  deep_send?: boolean
 }
 
 export const REVIEW_LEVELS = ['concerns', 'notes'] as const
@@ -415,6 +427,8 @@ export const ReviewSettingsSchema = z
     prove: z.boolean().optional(),
     prove_timeout_s: z.number().int().min(30).max(3_600).optional(),
     prove_after_fix: z.boolean().optional(),
+    prove_every_head: z.boolean().optional(),
+    deep_send: z.boolean().optional(),
   })
   .strict()
 
@@ -429,6 +443,7 @@ export const FACTORY_ONLY_REVIEW = [
   'prove',
   'prove_timeout_s',
   'prove_after_fix',
+  'prove_every_head',
 ] as const
 
 export type ReviewOverride = z.infer<typeof ReviewSettingsSchema>
@@ -457,7 +472,11 @@ export const PROVE_DEFAULTS = {
   prove: false,
   prove_timeout_s: 300,
   prove_after_fix: true,
+  prove_every_head: true,
 } as const
+
+/** a person may send the deep reader's findings by hand, as the second reader's */
+export const DEEP_SEND_DEFAULT = true
 
 export const REVIEW_DEFAULTS: ReviewSettings = {
   enabled: false,
@@ -468,6 +487,7 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   budget_usd: 3,
   round_reading: true,
   ...PROVE_DEFAULTS,
+  deep_send: DEEP_SEND_DEFAULT,
   classify: 'scenario',
 }
 
@@ -491,6 +511,16 @@ export const proveTimeout = (s: Pick<ReviewSettings, 'prove_timeout_s'>) =>
 /** `review.prove_after_fix`, or its default */
 export const provesAfterFix = (s: Pick<ReviewSettings, 'prove_after_fix'>) =>
   s.prove_after_fix ?? PROVE_DEFAULTS.prove_after_fix
+
+/**
+ * `review.prove_every_head`, or its default: do proven findings that were not sent outlive their
+ * reading (`fix-round.ts` `openProven`)? Only with `prove_after_fix` on.
+ */
+export const provesEveryHead = (s: Pick<ReviewSettings, 'prove_every_head'>) =>
+  s.prove_every_head ?? PROVE_DEFAULTS.prove_every_head
+
+/** `review.deep_send`, or its default */
+export const sendsDeep = (s: Pick<ReviewSettings, 'deep_send'>) => s.deep_send ?? DEEP_SEND_DEFAULT
 
 /** the model the deep reader reads with; undefined = the task's */
 export const deepModel = (s: ReviewSettings) => s.deep_model ?? s.model
@@ -528,8 +558,70 @@ const defined = (o: ReviewOverride) =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as ReviewOverride
 
 /**
+ * The settings the operator decides for one repository: tiller.yaml `factory.review`, with the
+ * repository's entry `factory.repos.<owner/name>.review` over it, field by field.
+ */
+export function operatorReview(factory: ReviewSettings, entry?: ReviewOverride): ReviewSettings {
+  return entry ? { ...factory, ...defined(entry) } : factory
+}
+
+/**
+ * The settings a repository's own file may only lower, never raise, against the operator's
+ * ({@link operatorReview}): for each, whether the repository's value `own` raises the spend over
+ * the operator's settings `op`; null = the key is not narrow-only. A value equal to the operator's raises nothing.
+ */
+export const NARROW_ONLY_REVIEW: {
+  [K in keyof ReviewOverride]-?:
+    | ((own: NonNullable<ReviewOverride[K]>, op: ReviewSettings) => boolean)
+    | null
+} = {
+  enabled: (own, op) => own && !op.enabled,
+  fix: (own, op) => own === 'auto' && op.fix !== 'auto',
+  model: (own, op) => own !== op.model,
+  deep_model: (own, op) => own !== deepModel(op),
+  max_rounds: (own, op) => own > op.max_rounds,
+  level: (own, op) => own === 'notes' && op.level !== 'notes',
+  counts: (own, op) => own === 'all' && op.counts !== 'all',
+  round_reading: (own, op) => !own && op.round_reading,
+  deep_max_diff_chars: (own, op) => own > deepMaxDiff(op),
+  // under `weight` every concern the reader weighs as blocking counts and starts a round
+  // (`review-loop.ts` `counts`), under `scenario` only one with a failing case or a proof
+  classify: (own, op) => own === 'weight' && op.classify !== 'weight',
+  // a deep finding sent by hand starts an agent run
+  deep_send: (own, op) => own && !sendsDeep(op),
+  // free for a repository: what guards something is its knowledge. It adds spend (a deep reading
+  // of each matching change, proving runs with `deep_prove`): the operator caps that with
+  // `enabled`, `deep_prove` and `budget_usd`
+  deep: null,
+  // factory only: rejected before (FACTORY_ONLY_REVIEW)
+  budget_usd: null,
+  deep_prove: null,
+  prove: null,
+  prove_timeout_s: null,
+  prove_after_fix: null,
+  prove_every_head: null,
+}
+
+const shown = (v: unknown) => (v === undefined ? 'unset' : String(v))
+
+/** what the operator's settings say for a key, for the error: a model unset is the task's */
+const operatorValue = (k: keyof ReviewOverride, op: ReviewSettings) =>
+  k === 'deep_model'
+    ? (deepModel(op) ?? "the task's model")
+    : k === 'model'
+      ? (op.model ?? "the task's model")
+      : k === 'deep_max_diff_chars'
+        ? deepMaxDiff(op)
+        : k === 'deep_send'
+          ? sendsDeep(op)
+          : shown(op[k])
+
+/**
  * The settings for one task: the repository's own `.factory/factory.yaml` (at the task's base
- * commit) wins, field by field, over the factory's.
+ * commit) over the operator's (`factory`: tiller.yaml's, with the repository's entry there; see
+ * {@link operatorReview}), field by field. The spend is the operator's: the file may set `deep`,
+ * and move every other setting toward less spend only ({@link NARROW_ONLY_REVIEW});
+ * one that raises it, or a factory-only setting, is an error that names it.
  */
 export function resolveReview(factory: ReviewSettings, repoFile?: string): ReviewSettings {
   if (repoFile === undefined) return factory
@@ -549,6 +641,15 @@ export function resolveReview(factory: ReviewSettings, repoFile?: string): Revie
       `.factory/factory.yaml review: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
     )
   }
+  const raised = (Object.keys(NARROW_ONLY_REVIEW) as (keyof ReviewOverride)[]).filter((k) => {
+    const v = own[k]
+    const raises = NARROW_ONLY_REVIEW[k] as ((own: unknown, op: ReviewSettings) => boolean) | null
+    return v !== undefined && raises?.(v, factory) === true
+  })
+  if (raised.length)
+    throw new UserError(
+      `.factory/factory.yaml review: ${raised.map((k) => `${k}: ${shown(own[k])}`).join(', ')} would raise what the factory's tiller.yaml sets for this repository (${raised.map((k) => `${k}: ${operatorValue(k, factory)}`).join(', ')}); a repository may only lower the review's spend, the operator raises it in tiller.yaml (factory.review, or factory.repos.<owner/name>.review)`,
+    )
   return { ...factory, ...defined(own) }
 }
 
@@ -587,7 +688,11 @@ export function findingsMessage(
   const head =
     'round' in from
       ? `${who} ${what} this change. This is review round ${from.round.n} of ${from.round.of}; a human reviews the pull request after it.`
-      : `${from.person ?? 'A human'} sends you these findings of a second reader (a separate, read-only session that saw only the task and your diff) about this change.`
+      : `${from.person ?? 'A human'} sends you these findings of ${
+          findings.length || !deep.length
+            ? 'a second reader (a separate, read-only session that saw only the task and your diff)'
+            : 'a deep reader (a separate, read-only session that saw only the task and your diff, and looked for inputs that get past the guards this change touches)'
+        } about this change.`
   // an automatic round numbers its findings, second reader's then deep reader's: the agent
   // answers each by its number (`parseFindingAnswers`)
   const round = 'round' in from

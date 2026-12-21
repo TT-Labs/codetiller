@@ -168,12 +168,17 @@ A run can be queued when the task is `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, 
 
 Two tasks that change the same files and run side by side meet again later. One of them is merged first, and the other finds its base branch moved: the factory merges the base into its branch, often with conflicts. A task therefore waits before its first run when its files overlap with work in flight on the same repository:
 
-- a task whose run is under way, or
-- a task of the factory with an open pull request.
+- a task whose run is under way,
+- a task of the factory with an open pull request, or
+- a task that has run and is not done yet: any state but `COMPLETED`, `CANCELLED` and `FAILED`, with or without a pull request. This covers a task queued for the next round of the [review loop](verification.md#the-review-loop-before-the-pull-request) before its pull request opens, and a task in `WAITING_FOR_HUMAN` or `REVIEW` after a run. Its next run moves the base just as a running task's does.
+
+A task that has not had a run yet holds no one back, even when its preflight stopped it in `WAITING_FOR_HUMAN`.
+
+The hold is on by default. [`factory.queue.overlap`](configuration.md#factoryqueue) turns it off, for the factory or for one repository.
 
 The files are the ones the [preflight](#preflight) estimated, for both tasks. A directory or a glob in the estimate stands for every file below it. Brackets that form a whole path segment, as in the dynamic routes of Next.js and SvelteKit (`app/[id]/page.tsx`), are part of the name, and so are parentheses (`app/(marketing)/page.tsx`).
 
-The task is assessed as usual. If the assessment passes and the files overlap, the task goes back to `QUEUED` instead of starting its run. It starts by itself once the other task no longer runs and has no open pull request (merged or closed). It is not assessed a second time. A task queued again later, with the assessment it already has, waits the same way.
+The task is assessed as usual. If the assessment passes and the files overlap, the task goes back to `QUEUED` instead of starting its run. It starts by itself once the other task is done: its pull request merged or closed, or the task `COMPLETED`, `CANCELLED` or `FAILED`. It is not assessed a second time. A task queued again later, with the assessment it already has, waits the same way.
 
 A task that was held back starts from the current head of the branch it started on, so it builds on the change it waited for. The timeline says `base moved to the current default branch: 1a2b3c4d → 5e6f7a8b (it waited for overlapping work)`. Without the hold, a task you created by hand keeps the base it was created at.
 
@@ -183,6 +188,14 @@ The task page, `tiller task show` and the timeline say what the task waits for a
 waits for T-12 (PR #48 open): both are expected to change src/export.ts. Starts when that pull request is merged or closed
 ```
 
+or, for a task that has run and has no pull request yet:
+
+```text
+waits for T-12 (WAITING_FOR_HUMAN, no open pull request): both are expected to change src/export.ts. Starts once T-12 is done (its pull request merged or closed, or the task completed, cancelled or failed)
+```
+
+A task waiting for a person holds the tasks that overlap with it for as long as nobody answers. Answer it, cancel it, or start the waiting task out of order (below).
+
 A few rules:
 
 - **No estimate, no wait.** A task queued without the preflight (`--no-preflight`, or with the preflight off), or whose assessment failed, is never held back. It does not hold anyone else back either.
@@ -190,6 +203,7 @@ A few rules:
 - **A failed task holds no one back,** even with its pull request open: nothing moves it on until a human does. The task page still names the overlap, for example `overlaps with T-12 (FAILED, PR #48 open): both are expected to change src/export.ts. Does not wait for a failed task`.
 - **`tiller task run`** ends when nothing else can start. It lists each task that stays queued and what it waits for. A later run of the queue starts it.
 - **Attempts of one task** ([`tiller task attempts`](#attempts-try-a-task-more-than-once)) do not wait for each other.
+- **Turned off.** With `queue.overlap: off` no task waits for overlapping work and the task page names no overlap. See [`factory.queue`](configuration.md#factoryqueue).
 - **Out of order.** To start a task anyway, use `tiller task enqueue T-1 --out-of-order` (also on a queued task) or **Start without waiting** on the task page. The timeline records who did it.
 
 ## Preflight
