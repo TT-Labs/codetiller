@@ -79,8 +79,13 @@ it('review.classify scenario: a finding that names its failing case is a concern
   const before = parseReview(text, 'second', 'weight')
   expect(reviewVerdict(before)).toBe('notes')
   expect(before.findings[0]?.scenario).toContain('package.json')
-  // the deep reader's weights stand as given
-  expect(reviewVerdict(parseReview(text, 'deep'))).toBe('notes')
+  // the deep reader is asked for a failing case too: one it names is a concern, by the same rule
+  expect(reviewVerdict(parseReview(text, 'deep'))).toBe('concerns')
+  expect(reviewVerdict(parseReview(text, 'deep', 'weight'))).toBe('concerns')
+  // a deep note without one stays a note
+  const deepNote =
+    '```json\n{"findings":[{"kind":"quality","weight":"note","title":"maybe","scenario":null}]}\n```'
+  expect(reviewVerdict(parseReview(deepNote, 'deep'))).toBe('notes')
   // a round's report: the new findings and the resolved ones alike; classifying twice changes nothing
   const round = {
     ...r,

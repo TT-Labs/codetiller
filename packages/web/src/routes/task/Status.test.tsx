@@ -510,7 +510,9 @@ it("the deep reader's proofs show the same; a reading that proved nothing shows 
   expect(deep.getByText('After the fix: not run yet')).toBeTruthy()
 })
 
+let loopId = 0
 const loopFinding = (over: Record<string, unknown>) => ({
+  id: ++loopId,
   item_id: 'T-1',
   key: String(over.title),
   reader: 'second',
@@ -557,6 +559,11 @@ it('the review loop shows its rounds and cost, open and refused findings first, 
             scenario: '[] → crash',
           }),
           loopFinding({ title: 'wrong limit', outcome: 'refused', reason: 'the task sets 10' }),
+          loopFinding({
+            title: 'no test',
+            outcome: 'fixed_no_test',
+            reason: 'the agent named no test',
+          }),
           loopFinding({ title: 'null name', outcome: 'fixed', test: 'a.test.ts' }),
           loopFinding({
             title: 'rename x',
@@ -597,5 +604,7 @@ it('the review loop shows its rounds and cost, open and refused findings first, 
     ).toBeTruthy()
   expect(screen.getByText('The agent: the task sets 10')).toBeTruthy()
   expect(screen.getByText('Round 1: test a.test.ts')).toBeTruthy()
+  expect(screen.getByText('fixed (no test)')).toBeTruthy()
+  expect(screen.getByText('Round 1: the agent named no test')).toBeTruthy()
   expect(screen.getByText(/Notes that did not start a round/)).toBeTruthy()
 })

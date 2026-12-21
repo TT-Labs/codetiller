@@ -394,7 +394,7 @@ describe('tasks', () => {
       { counts: false, outcome: 'note' },
     )
     items.loops.answer('T-1', 1, 'run-2', 'h2', 'answered')
-    items.loops.setOutcome('T-1', items.loops.sentIn('T-1', 1)[0]?.key ?? '', 'refused', {
+    items.loops.setOutcome(items.loops.sentIn('T-1', 1)[0]?.id ?? 0, 'refused', {
       reason: 'the task asks for it',
     })
     items.loops.setStop('T-1', 'h2', 'no_findings')

@@ -321,17 +321,23 @@ CREATE TABLE IF NOT EXISTS work_review_rounds (
   PRIMARY KEY (item_id, n)
 );
 
--- The findings the review loop weighed, one row per finding and wording: `key` = reader, file and
--- title (lower-cased, whitespace folded), so a finding raised again in the same words is the same
--- row. `tag` = `verification` or `quality` (a concern) or `note`. `counts` = 1 when it named a
--- failing case or a reader proved it (with `review.counts: all`, every finding the level sends).
--- `outcome`: `sent` (in round `round`, not answered yet), `fixed`, `refused` (the agent's
--- `reason`; never sent again), `open` (it counts and is not fixed: still raised, not answered, or
--- the loop ended first; `reason` says which) or `note` (it did not count: never started a round).
--- `number` = its number in the message of round `round` (the agent answers by it); `test` = the
--- test the fix names (the agent's `Fixed finding` line, or the reader's proven test); `reading` =
--- the reading it was last seen in, `finding` its place there (0-based).
+-- The findings the review loop weighed, one row per finding, followed across readings: a finding
+-- of a later reading is the row of the same reader, file and title (`key`, lower-cased,
+-- whitespace folded) whose `line` is nearest, within 10 lines; each row is matched once per
+-- reading, so two findings of the same title in one reading are two rows. `tag` = `verification`
+-- or `quality` (a concern) or `note`. `counts` = 1 when it started a round: a failing case, a
+-- proof, a concern of the deep reader or under `review.classify: weight` (with `review.counts:
+-- all`, every finding the level sends). `outcome`: `sent` (in round `round`, not answered yet),
+-- `fixed` (with the test the round added or changed), `fixed_no_test` (the reader no longer
+-- raises it, but the agent named no test the round added or changed; `reason` says which),
+-- `refused` (the agent's `reason`; never sent again), `open` (it counts and is not fixed: still
+-- raised, its test still fails, not answered, or the loop ended first; `reason` says which; never
+-- taken down to a note) or `note` (it did not count: never started a round). `number` = its
+-- number in the message of round `round` (the agent answers by it); `test` = the test of the fix
+-- (the agent's `Fixed finding` line, or the reader's proven test); `reading` = the reading it was
+-- last seen in, `finding` its place there (0-based).
 CREATE TABLE IF NOT EXISTS work_review_findings (
+  id INTEGER PRIMARY KEY,
   item_id TEXT NOT NULL REFERENCES work_items(id),
   key TEXT NOT NULL,
   reader TEXT NOT NULL,
@@ -350,9 +356,10 @@ CREATE TABLE IF NOT EXISTS work_review_findings (
   test TEXT,
   reason TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (item_id, key)
+  updated_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS work_review_findings_item ON work_review_findings (item_id);
 
 -- Why the review loop last stopped for a task (one row per task, the latest stop): `stop` =
 -- no_findings, max_rounds, budget, no_change, verification_failed or reader_failed; `head` = the

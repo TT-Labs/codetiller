@@ -124,7 +124,8 @@ export function classified(r: ReviewReport, classify: Classify): ReviewReport {
 
 /**
  * The report is the last fenced JSON block of the reader's final message. `classify`: the second
- * reader's `review.classify` (default `scenario`); the deep reader's weights stand as given.
+ * reader's `review.classify` (default `scenario`). The deep reader is always asked for a failing
+ * case: one that names it is a concern; its other weights stand as given.
  */
 export function parseReview(
   finalText: string | undefined,
@@ -135,7 +136,8 @@ export function parseReview(
   const raw = blocks.at(-1)?.[1]
   if (!raw) throw new Error(`no JSON block in the ${readerName(reader)}'s answer`)
   const report = ReviewReportSchema.parse(JSON.parse(raw))
-  return reader === 'second' ? classified(report, classify) : report
+  // the deep reader's prompt always asks for a failing case: one it names is a concern (#209)
+  return classified(report, reader === 'second' ? classify : 'scenario')
 }
 
 // a finding about the checks themselves is never a mere remark, whatever the reader called it
@@ -639,7 +641,7 @@ export const REFUSE_LINE = 'Refuse test <path>: <reason>'
 const PROVEN_TERMS = [
   'A finding marked "proven" comes with a test the reader wrote, which fails on your change for the reason the finding gives. The fix must make that test pass: the factory runs it again, unchanged, on the commit you deliver, and a proven finding whose test still fails stays open whatever your summary says.',
   "You may adopt the test as the regression test of the fix (add it to the repository's tests as it is, or adapted to their style).",
-  `If a test asserts behaviour the task never asked for, you may refuse it: leave the code as the task wants it and write one line in your summary, \`${REFUSE_LINE}\`. The finding then stays open, and your reason and the test go to the human who reviews the pull request.`,
+  `If a test asserts behaviour the task never asked for, you may refuse it: leave the code as the task wants it and write one line in your summary, \`${REFUSE_LINE}\`. The finding is then refused: it is not sent to you again, and your reason and the test go to the human who reviews the pull request. While its test fails it still holds back the merge decision; the human decides.`,
 ].join(' ')
 
 /** A file's content in a Markdown fence that its own backticks cannot close. */

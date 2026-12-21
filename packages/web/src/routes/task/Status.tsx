@@ -422,10 +422,11 @@ const LOOP_OUTCOME: Record<string, { label: string; tone: Tone }> = {
   open: { label: 'open', tone: 'danger' },
   refused: { label: 'refused', tone: 'warning' },
   sent: { label: 'sent, not answered', tone: 'neutral' },
+  fixed_no_test: { label: 'fixed (no test)', tone: 'warning' },
   fixed: { label: 'fixed', tone: 'success' },
 }
 const LOOP_STOP: Record<string, string> = {
-  no_findings: 'no finding with a failing case or a proof left',
+  no_findings: 'no finding that counts is left',
   max_rounds: 'the round limit was reached',
   budget: "the task's review budget is spent",
   no_change: 'the last round changed nothing',
@@ -468,7 +469,7 @@ export function ReviewLoop({ loop }: { loop: Loop }) {
         {counted.map((f) => {
           const o = LOOP_OUTCOME[f.outcome] ?? { label: f.outcome, tone: 'neutral' as Tone }
           return (
-            <li key={f.key} className="text-13 leading-relaxed">
+            <li key={f.id} className="text-13 leading-relaxed">
               <Badge tone={o.tone}>{o.label}</Badge>{' '}
               <span className="font-medium text-fg">{f.title}</span>
               <span className="ml-1.5 text-fg-subtle text-xs">
@@ -476,7 +477,11 @@ export function ReviewLoop({ loop }: { loop: Loop }) {
                 {f.file ? ` · ${f.file}${f.line ? `:${f.line}` : ''}` : ''}
               </span>
               {f.scenario ? <p className="text-fg-muted">Failing case: {f.scenario}</p> : null}
-              {f.outcome === 'fixed' ? (
+              {f.outcome === 'fixed_no_test' ? (
+                <p className="text-fg-muted">
+                  Round {f.round}: {f.reason ?? 'no test'}
+                </p>
+              ) : f.outcome === 'fixed' ? (
                 <p className="text-fg-muted">
                   Round {f.round}: {f.test ? `test ${f.test}` : 'no test named'}
                 </p>
@@ -497,7 +502,7 @@ export function ReviewLoop({ loop }: { loop: Loop }) {
           </p>
           <ul className="space-y-1">
             {notes.map((f) => (
-              <li key={f.key} className="text-13 text-fg-muted">
+              <li key={f.id} className="text-13 text-fg-muted">
                 <Badge>{f.tag}</Badge> {f.title}
               </li>
             ))}

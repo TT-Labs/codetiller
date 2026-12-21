@@ -5914,6 +5914,8 @@ async function lockfileTask(
     before?: (items: WorkItems, item: WorkItem) => void
     /** more of the forge (with `prs`) */
     forge?: Partial<Forge>
+    /** what the deep reader reports (else it answers as the agent does: no report) */
+    deepReader?: object
     /** the agent's summary, per write run (1, 2, …); else the usual one */
     summary?: (run: number) => string
     /** the test command reports its test failed in this tree (the head's, the base's) */
@@ -5983,6 +5985,10 @@ async function lockfileTask(
           const report =
             typeof pm.reader === 'function' ? pm.reader(fx.prompts.at(-1) ?? '') : pm.reader
           const read = { type: 'result', subtype: 'success', result: answerWith(report) }
+          return { ...ok, stdout: JSON.stringify({ ...read, total_cost_usd: 0.01, num_turns: 2 }) }
+        }
+        if (pm.deepReader && fx.prompts.at(-1)?.includes('You are the deep reader')) {
+          const read = { type: 'result', subtype: 'success', result: answerWith(pm.deepReader) }
           return { ...ok, stdout: JSON.stringify({ ...read, total_cost_usd: 0.01, num_turns: 2 }) }
         }
         if (pm.preflight && !assessed) {
@@ -7386,7 +7392,14 @@ it('the review loop: a finding with a failing case goes back numbered, the answe
       { summary: 's', findings: [OFF_BY_ONE, NAMING, NO_CASE] },
       { summary: 'r', answers: [{ finding: 1, resolved: true }], findings: [] },
     ),
-    agent: changing,
+    agent: (ws) => {
+      changing(ws)
+      // the answer adds the test it names
+      if (readFileSync(join(ws, 'n.txt'), 'utf8') === '2') {
+        mkdirSync(join(ws, 'src'), { recursive: true })
+        writeFileSync(join(ws, 'src', 'range.test.ts'), 'test\n')
+      }
+    },
     summary: (n) => (n === 2 ? 'Fixed.\n\nFixed finding 1: `src/range.test.ts`' : 'Bumped.'),
     prs,
   })
@@ -7431,7 +7444,7 @@ it('the review loop: a finding with a failing case goes back numbered, the answe
   const body = prs[0] as string
   expect(body).toContain('## Review rounds before this pull request')
   expect(body).toMatch(
-    /1 round with the agent · \$\d+\.\d\d for readings and round runs · stopped: no finding with a failing case or a proof left/,
+    /1 round with the agent · \$\d+\.\d\d for readings and round runs · stopped: no finding that counts \(review.counts\) is left/,
   )
   expect(body).toContain(
     '- **fixed** in round 1 [second reader, quality] `package.json` off by one, test `src/range.test.ts`',
@@ -7439,6 +7452,151 @@ it('the review loop: a finding with a failing case goes back numbered, the answe
   expect(body.indexOf('### Notes that did not start a round')).toBeGreaterThan(
     body.indexOf('**fixed**'),
   )
+}, 30_000)
+
+it('the review loop: a finding the reader no longer raises, without a test the round added, is fixed (no test)', async () => {
+  const prs: string[] = []
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto' },
+    reader: loopReader(
+      { summary: 's', findings: [OFF_BY_ONE] },
+      { summary: 'r', answers: [{ finding: 1, resolved: true }], findings: [] },
+    ),
+    agent: changing,
+    // it names a test the round never wrote
+    summary: (n) => (n === 2 ? 'Fixed finding 1: `src/nowhere.test.ts`' : 'Bumped.'),
+    prs,
+  })
+  await factory.execute(item.id)
+  expect(items.loops.findings(item.id)).toMatchObject([
+    {
+      title: 'off by one',
+      outcome: 'fixed_no_test',
+      test: null,
+      reason:
+        'the test the agent named, `src/nowhere.test.ts`, is not added or changed by the round',
+    },
+  ])
+  expect(items.events(item.id).map((e) => e.text)).toContainEqual(
+    expect.stringMatching(
+      /^review round 1 answered at \w+: 1 fixed \(1 without a test\), 0 refused, 0 open$/,
+    ),
+  )
+  expect(prs[0]).toContain(
+    '- **fixed (no test)** in round 1 [second reader, quality] `package.json` off by one',
+  )
+}, 30_000)
+
+it("the review loop: the deep reader's concern goes back unproven, its failing case shown; the second reader's concern without one does not", async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    // the change touches package.json; the deep reader does not prove
+    review: { fix: 'auto', deep: ['package.json'], deep_prove: false },
+    reader: { summary: 's', findings: [NO_CASE] },
+    deepReader: {
+      summary: 'd',
+      findings: [
+        {
+          kind: 'quality',
+          weight: 'change',
+          file: 'package.json',
+          line: 1,
+          title: 'range lets 4.17.21 in',
+          detail: 'traced',
+          scenario: null,
+        },
+        {
+          kind: 'quality',
+          weight: 'note',
+          file: 'package.json',
+          title: 'maybe a way through',
+          detail: '',
+          scenario: 'an empty version → allowed',
+        },
+      ],
+    },
+  })
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  const message = items.events(item.id).findLast((e) => e.kind === 'message')?.text ?? ''
+  expect(message).toMatch(/^A deep reader/)
+  expect(message).toContain('1. [quality] `package.json:1` range lets 4.17.21 in')
+  // a deep finding with a failing case is a concern by the same rule as the second reader's
+  expect(message).toContain(
+    '2. [quality] `package.json` maybe a way through (failing case: an empty version → allowed)',
+  )
+  expect(message).not.toContain('feels wrong')
+  expect(
+    Object.fromEntries(items.loops.findings(item.id).map((f) => [f.title, [f.reader, f.outcome]])),
+  ).toEqual({
+    'range lets 4.17.21 in': ['deep', 'sent'],
+    'maybe a way through': ['deep', 'sent'],
+    'feels wrong': ['second', 'note'],
+  })
+}, 30_000)
+
+it('the review loop under classify: weight counts the reader concerns by weight, as before', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto', classify: 'weight' },
+    reader: { summary: 's', findings: [{ ...NO_CASE, scenario: undefined }, NAMING] },
+  })
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  const message = items.events(item.id).findLast((e) => e.kind === 'message')?.text ?? ''
+  expect(message).toContain('1. [quality] `a.ts` feels wrong')
+  expect(message).not.toContain('naming')
+  expect(items.loops.rounds(item.id)).toMatchObject([{ n: 1, state: 'sent' }])
+}, 30_000)
+
+it('the review loop: an answer that leaves the branch at the base commit closes the round as no change', async () => {
+  const { items, factory, item, repo } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto' },
+    reader: { summary: 's', findings: [OFF_BY_ONE] },
+  })
+  expect(items.loops.open(item.id)).toMatchObject({ n: 1 })
+  // the branch is back at the base commit when the answering run is delivered
+  const task = (
+    factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths.repo(item.id)
+  await task.git(['reset', '-q', '--hard', item.base_commit])
+  const run = items.startRun({
+    id: 'run-answer',
+    item_id: item.id,
+    config_id: items.runs(item.id)[0]?.config_id ?? '',
+    session_id: null,
+  })
+  const delivery = (
+    factory as unknown as {
+      delivery: { deliver: (...a: unknown[]) => Promise<{ status: string }> }
+    }
+  ).delivery
+  const d = await delivery.deliver(item, { run, label: 'run 2', dir: repo }, '', () => {})
+  expect(d.status).toBe('none')
+  expect(items.loops.open(item.id)).toBeUndefined()
+  expect(items.loops.rounds(item.id)).toMatchObject([
+    { n: 1, state: 'no_change', run_id: 'run-answer', answer_head: item.base_commit },
+  ])
+  expect(items.loops.findings(item.id)).toMatchObject([
+    { outcome: 'open', reason: "the round's answer left no change on the branch" },
+  ])
+  expect(items.loops.stop(item.id)?.stop).toBe('no_change')
 }, 30_000)
 
 it('the review loop: a refused finding is not sent again in the same words; it reaches the person', async () => {

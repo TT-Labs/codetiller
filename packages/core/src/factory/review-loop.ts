@@ -1,6 +1,7 @@
 import type { Db } from '../store/db.js'
 import {
   blocking,
+  type Classify,
   type LoopCounts,
   type Reader,
   type ReviewFinding,
@@ -19,7 +20,7 @@ import {
  */
 
 /** What became of a finding the loop weighed: see `work_review_findings` in schema.sql. */
-export type FindingOutcome = 'sent' | 'fixed' | 'refused' | 'open' | 'note'
+export type FindingOutcome = 'sent' | 'fixed' | 'fixed_no_test' | 'refused' | 'open' | 'note'
 export type RoundState = 'sent' | 'answered' | 'no_change' | 'verification_failed'
 /** Why the loop stopped (or did not start) at a head. */
 export const LOOP_STOPS = [
@@ -47,7 +48,10 @@ export interface StoredRound {
 }
 
 export interface StoredLoopFinding {
+  /** the row: one finding, followed across readings ({@link matchFindings}) */
+  id: number
   item_id: string
+  /** reader, file and title ({@link titleKey}): what readings are matched on, with the line */
   key: string
   reader: Reader
   /** `verification` or `quality` for a concern, `note` for a note */
@@ -90,18 +94,77 @@ export interface RoundCost extends StoredRound {
 }
 
 /**
- * The same finding in the same words: reader, file and title, lower-cased with whitespace folded.
- * The detail is left out: a round reading appends to it what is still missing.
+ * Reader, file and title, lower-cased with whitespace folded: the words a finding is matched on
+ * across readings, with its line. The detail is left out: a round reading appends to it what is
+ * still missing.
  */
-export const findingKey = (reader: Reader, f: Pick<ReviewFinding, 'file' | 'title'>): string =>
+export const titleKey = (reader: Reader, f: Pick<ReviewFinding, 'file' | 'title'>): string =>
   [reader, f.file.trim(), f.title.replace(/\s+/g, ' ').trim().toLowerCase()].join('\u0000')
 
 /**
- * Does a finding start a round? With `evidence`, only one that names a failing case
- * (`scenario`) or that a reader proved with a test; with `all`, every finding the level sends.
+ * How far (in lines) a finding of a later reading may be from a stored one and still be the same
+ * finding: the round's change moves code, but two findings of the same title a screen apart are two.
  */
-export const counts = (f: ReviewFinding, proven: boolean, mode: LoopCounts): boolean =>
-  mode === 'all' || Boolean(f.scenario) || proven
+export const LINE_SLACK = 10
+
+/** how far a finding is from a stored one; undefined = not the same finding */
+function distance(
+  row: Pick<StoredLoopFinding, 'key' | 'line'>,
+  reader: Reader,
+  f: ReviewFinding,
+): number | undefined {
+  if (row.key !== titleKey(reader, f)) return undefined
+  // a line on one side only: nothing tells them apart, the words are the same
+  if (row.line === null || f.line === undefined)
+    return row.line === (f.line ?? null) ? 0 : LINE_SLACK
+  const d = Math.abs(row.line - f.line)
+  return d <= LINE_SLACK ? d : undefined
+}
+
+/**
+ * The stored finding each of a reading's findings is, if any: same reader, file and title, and
+ * the line within {@link LINE_SLACK} (the nearest wins). One to one: two findings of a reading are
+ * never the same stored one, so two concerns of the same title at lines 3 and 9 stay two.
+ */
+export function matchFindings<R extends Pick<StoredLoopFinding, 'key' | 'line'>>(
+  rows: R[],
+  reader: Reader,
+  findings: ReviewFinding[],
+): (R | undefined)[] {
+  const pairs: { i: number; r: number; d: number }[] = []
+  for (const [i, f] of findings.entries())
+    for (const [r, row] of rows.entries()) {
+      const d = distance(row, reader, f)
+      if (d !== undefined) pairs.push({ i, r, d })
+    }
+  pairs.sort((a, b) => a.d - b.d || a.i - b.i || a.r - b.r)
+  const out: (R | undefined)[] = findings.map(() => undefined)
+  const used = new Set<number>()
+  for (const p of pairs) {
+    if (out[p.i] !== undefined || used.has(p.r)) continue
+    out[p.i] = rows[p.r]
+    used.add(p.r)
+  }
+  return out
+}
+
+/**
+ * Does a finding start a round? Always with `counts: all` (every finding the level sends). With
+ * `evidence`: one a reader proved with a test, one that names a failing case (`scenario`), and a
+ * concern by weight where the weight is the evidence the reader is asked for: the deep reader's
+ * (adversarial: its `change` is an input that gets past a guard) and any reader's under
+ * `classify: weight` (its prompts ask for no failing case).
+ */
+export const counts = (
+  f: ReviewFinding,
+  proven: boolean,
+  s: { counts: LoopCounts; classify: Classify },
+  reader: Reader = 'second',
+): boolean =>
+  s.counts === 'all' ||
+  proven ||
+  Boolean(f.scenario) ||
+  ((reader === 'deep' || s.classify === 'weight') && blocking(f))
 
 /**
  * The agent's answers to the numbered findings of a round, from its summary: `Fixed finding <n>:
@@ -133,35 +196,39 @@ export interface Candidate {
   reading: string
   index: number
   proven: boolean
+  /** the stored finding it is ({@link matchFindings}); undefined = a new one */
+  row?: Pick<StoredLoopFinding, 'id' | 'outcome' | 'counts'>
 }
 
 /**
  * Does the loop send another round, or why does it stop? `candidates`: the findings the readers'
- * verdicts and `review.level` would send; `refused`: the keys of findings the agent refused
- * (never sent again); `rounds`: rounds sent so far; `spent`: what the task's readings and round
+ * verdicts and `review.level` would send, each with the stored finding it is: one the agent
+ * refused is never sent again, one still open that counted counts again; `rounds`: rounds sent so far; `spent`: what the task's readings and round
  * runs cost; `halted`: the last round ended the loop; `readerFailed`: a reader failed and left
  * nothing to send.
  */
 export function nextRound(i: {
-  settings: Pick<ReviewSettings, 'counts' | 'max_rounds' | 'budget_usd'>
+  settings: Pick<ReviewSettings, 'counts' | 'classify' | 'max_rounds' | 'budget_usd'>
   candidates: Candidate[]
-  refused: ReadonlySet<string>
   rounds: number
   spent: number
   halted?: 'no_change' | 'verification_failed'
   readerFailed?: boolean
 }): { send: Candidate[] } | { stop: LoopStop } {
   if (i.halted) return { stop: i.halted }
-  const send = i.candidates.filter(
-    (c) =>
-      counts(c.finding, c.proven, i.settings.counts) &&
-      !i.refused.has(findingKey(c.reader, c.finding)),
-  )
+  const send = i.candidates.filter((c) => c.row?.outcome !== 'refused' && countsNow(c, i.settings))
   if (!send.length) return { stop: i.readerFailed ? 'reader_failed' : 'no_findings' }
   if (i.rounds >= i.settings.max_rounds) return { stop: 'max_rounds' }
   if (i.spent >= i.settings.budget_usd) return { stop: 'budget' }
   return { send }
 }
+
+/**
+ * Does a candidate count now: by itself ({@link counts}), or as a finding that counted before and
+ * is still open (a proven one whose test still fails is not proven again by a round reading)?
+ */
+export const countsNow = (c: Candidate, s: { counts: LoopCounts; classify: Classify }) =>
+  counts(c.finding, c.proven, s, c.reader) || Boolean(c.row?.counts && c.row.outcome === 'open')
 
 /**
  * The outcome of a sent finding once the run that answered its round is delivered: refused when
@@ -175,7 +242,13 @@ export function answeredOutcome(i: {
   proofPassed?: boolean
   /** the reader's reading of the new head still has it; undefined = no reading */
   stillRaised?: boolean
-}): { outcome: 'fixed' | 'refused' | 'open'; reason: string | null } {
+  /**
+   * an unproven finding the reader no longer raises: the test the agent named (`Fixed finding`),
+   * and why it does not count as the fix's test (undefined = it is in the head and in the round's
+   * change); `path` null = none named
+   */
+  test?: { path: string | null; problem?: string }
+}): { outcome: 'fixed' | 'fixed_no_test' | 'refused' | 'open'; reason: string | null } {
   if (i.refusal) return { outcome: 'refused', reason: i.refusal }
   if (i.proofPassed !== undefined)
     return i.proofPassed
@@ -183,13 +256,16 @@ export function answeredOutcome(i: {
       : { outcome: 'open', reason: 'its test still does not pass' }
   if (i.stillRaised === undefined)
     return { outcome: 'open', reason: 'the answer was not read: the reader failed' }
-  return i.stillRaised
-    ? { outcome: 'open', reason: 'the reader still raises it after the round' }
+  if (i.stillRaised)
+    return { outcome: 'open', reason: 'the reader still raises it after the round' }
+  if (!i.test?.path) return { outcome: 'fixed_no_test', reason: 'the agent named no test' }
+  return i.test.problem
+    ? { outcome: 'fixed_no_test', reason: i.test.problem }
     : { outcome: 'fixed', reason: null }
 }
 
 const STOP_TEXT: Record<LoopStop, string> = {
-  no_findings: 'no finding with a failing case or a proof left',
+  no_findings: 'no finding that counts (review.counts) is left',
   max_rounds: 'the round limit (review.max_rounds) was reached',
   budget: "the task's review budget (review.budget_usd) is spent",
   no_change: 'the last round changed nothing',
@@ -207,7 +283,14 @@ const where = (f: StoredLoopFinding) =>
  * Open and refused first, as a person decides on them, then fixed, then sent and not answered;
  * the notes come apart.
  */
-const ORDER: Record<FindingOutcome, number> = { open: 0, refused: 1, sent: 2, fixed: 3, note: 4 }
+const ORDER: Record<FindingOutcome, number> = {
+  open: 0,
+  refused: 1,
+  fixed_no_test: 2,
+  sent: 3,
+  fixed: 4,
+  note: 5,
+}
 
 export const byOutcome = (findings: StoredLoopFinding[]) =>
   [...findings].sort((a, b) => ORDER[a.outcome] - ORDER[b.outcome])
@@ -223,6 +306,8 @@ function findingLine(f: StoredLoopFinding): string {
       return `- **open** ${head}${fc}${f.reason ? `: ${f.reason}` : ''}`
     case 'sent':
       return `- **sent, not answered** ${head}${fc}`
+    case 'fixed_no_test':
+      return `- **fixed (no test)** in round ${f.round ?? '?'} ${head}: ${f.reason ?? 'no test'}`
     case 'fixed':
       return `- **fixed** in round ${f.round ?? '?'} ${head}${f.test ? `, test \`${f.test}\`` : ', no test named'}`
     case 'note':
@@ -274,6 +359,13 @@ export function loopSection(l: {
 
 type FindingRow = Omit<StoredLoopFinding, 'counts'> & { counts: number }
 
+/**
+ * The write runs of round `r` (a `work_review_rounds` row): the task's runs started since it was
+ * sent, up to the run that answered it (by sequence), every one while it is open.
+ */
+const ROUND_RUNS = `WHERE w.item_id = r.item_id AND w.started_at >= r.created_at
+  AND (r.run_id IS NULL OR w.seq <= (SELECT seq FROM work_runs WHERE id = r.run_id))`
+
 /** What the factory keeps about a task's review loop. */
 export class ReviewLoops {
   constructor(private readonly db: Db) {}
@@ -286,11 +378,15 @@ export class ReviewLoops {
     )
   }
 
-  /** a task's rounds with what each cost */
+  /**
+   * a task's rounds with what each cost: every write run of the round (from its sending to the
+   * run that answered it, or since, while it is open: runs that failed, were cut off or asked a
+   * question too) and the readings of the head its answer delivered
+   */
   roundCosts(itemId: string): RoundCost[] {
     return this.db.all<RoundCost>(
       `SELECT r.*,
-         COALESCE((SELECT cost_usd FROM work_runs WHERE id = r.run_id), 0) AS run_cost_usd,
+         COALESCE((SELECT SUM(w.cost_usd) FROM work_runs w ${ROUND_RUNS}), 0) AS run_cost_usd,
          COALESCE((SELECT SUM(cost_usd) FROM work_reviews v
                    WHERE v.item_id = r.item_id AND r.answer_head IS NOT NULL AND v.head = r.answer_head), 0)
            AS readings_cost_usd
@@ -334,12 +430,12 @@ export class ReviewLoops {
     )
   }
 
-  /** what the task's readings and the runs that answered its rounds cost */
+  /** what the task's readings and every write run of its rounds ({@link roundCosts}) cost */
   spent(itemId: string): number {
     return (
       this.db.one<{ usd: number }>(
         `SELECT COALESCE((SELECT SUM(cost_usd) FROM work_reviews WHERE item_id = ?), 0)
-              + COALESCE((SELECT SUM(w.cost_usd) FROM work_review_rounds r JOIN work_runs w ON w.id = r.run_id
+              + COALESCE((SELECT SUM(w.cost_usd) FROM work_review_rounds r JOIN work_runs w ON 1 ${ROUND_RUNS.replace('WHERE', 'AND')}
                           WHERE r.item_id = ?), 0) AS usd`,
         itemId,
         itemId,
@@ -349,28 +445,15 @@ export class ReviewLoops {
 
   findings(itemId: string): StoredLoopFinding[] {
     return this.db
-      .all<FindingRow>(
-        'SELECT * FROM work_review_findings WHERE item_id = ? ORDER BY created_at, rowid',
-        itemId,
-      )
+      .all<FindingRow>('SELECT * FROM work_review_findings WHERE item_id = ? ORDER BY id', itemId)
       .map((r) => ({ ...r, counts: r.counts === 1 }))
   }
 
-  /** the keys of the findings the agent refused: never sent again */
-  refused(itemId: string): Set<string> {
-    return new Set(
-      this.db
-        .all<{ key: string }>(
-          "SELECT key FROM work_review_findings WHERE item_id = ? AND outcome = 'refused'",
-          itemId,
-        )
-        .map((r) => r.key),
-    )
-  }
-
   /**
-   * A finding as the loop weighed it, by its key: a new row, or the row of the same words
-   * updated. A refused finding stays refused.
+   * A finding as the loop weighed it: a new row, or the stored finding it is (`id`, see
+   * {@link matchFindings}) updated. Returns the row's id. A refused finding stays refused, with
+   * the agent's reason; an open one is never taken down to a note (it stays open, counted, with
+   * its reason): only a round that sends it again, or answers it, moves it on.
    */
   setFinding(
     itemId: string,
@@ -383,64 +466,71 @@ export class ReviewLoops {
       test?: string | null
       reason?: string | null
     },
-  ) {
+    id?: number,
+  ): number {
     const f = c.finding
-    const key = findingKey(c.reader, f)
     const now = this.db.now()
+    const values = {
+      item_id: itemId,
+      key: titleKey(c.reader, f),
+      reader: c.reader,
+      tag: blocking(f) ? f.kind : 'note',
+      title: f.title,
+      file: f.file,
+      line: f.line ?? null,
+      detail: f.detail,
+      scenario: f.scenario ?? null,
+      counts: o.counts ? 1 : 0,
+      outcome: o.outcome,
+      round: o.round ?? null,
+      number: o.number ?? null,
+      reading: c.reading,
+      finding: c.index,
+      test: o.test ?? null,
+      reason: o.reason ?? null,
+      now,
+    }
+    if (id !== undefined) {
+      const kept = "outcome = 'refused' OR (outcome = 'open' AND @outcome = 'note')"
+      this.db.run(
+        `UPDATE work_review_findings SET
+           tag = @tag, line = @line, detail = @detail, scenario = @scenario,
+           counts = CASE WHEN ${kept} THEN counts ELSE @counts END,
+           reason = CASE WHEN ${kept} THEN reason ELSE @reason END,
+           outcome = CASE WHEN ${kept} THEN outcome ELSE @outcome END,
+           round = COALESCE(@round, round),
+           number = CASE WHEN @round IS NULL THEN number ELSE @number END,
+           test = COALESCE(@test, test),
+           reading = @reading, finding = @finding, updated_at = @now
+         WHERE id = @id AND item_id = @item_id`,
+        { ...values, id },
+      )
+      return id
+    }
     this.db.run(
       `INSERT INTO work_review_findings
          (item_id, key, reader, tag, title, file, line, detail, scenario, counts, outcome, round,
           number, reading, finding, test, reason, created_at, updated_at)
        VALUES (@item_id, @key, @reader, @tag, @title, @file, @line, @detail, @scenario, @counts,
-               @outcome, @round, @number, @reading, @finding, @test, @reason, @now, @now)
-       ON CONFLICT (item_id, key) DO UPDATE SET
-         tag = excluded.tag, line = excluded.line, detail = excluded.detail,
-         scenario = excluded.scenario, counts = excluded.counts,
-         outcome = CASE WHEN outcome = 'refused' THEN outcome ELSE excluded.outcome END,
-         round = COALESCE(excluded.round, round),
-         number = CASE WHEN excluded.round IS NULL THEN number ELSE excluded.number END,
-         reason = CASE WHEN outcome = 'refused' THEN reason ELSE excluded.reason END,
-         test = COALESCE(excluded.test, test),
-         reading = excluded.reading, finding = excluded.finding, updated_at = excluded.updated_at`,
-      {
-        item_id: itemId,
-        key,
-        reader: c.reader,
-        tag: blocking(f) ? f.kind : 'note',
-        title: f.title,
-        file: f.file,
-        line: f.line ?? null,
-        detail: f.detail,
-        scenario: f.scenario ?? null,
-        counts: o.counts ? 1 : 0,
-        outcome: o.outcome,
-        round: o.round ?? null,
-        number: o.number ?? null,
-        reading: c.reading,
-        finding: c.index,
-        test: o.test ?? null,
-        reason: o.reason ?? null,
-        now,
-      },
+               @outcome, @round, @number, @reading, @finding, @test, @reason, @now, @now)`,
+      values,
     )
+    return this.db.one<{ id: number }>('SELECT last_insert_rowid() AS id')?.id ?? 0
   }
 
-  /** what became of a finding sent in a round, by its key */
+  /** what became of a finding sent in a round */
   setOutcome(
-    itemId: string,
-    key: string,
+    id: number,
     outcome: FindingOutcome,
     o: { test?: string | null; reason?: string | null } = {},
   ) {
     this.db.run(
-      `UPDATE work_review_findings SET outcome = ?, test = COALESCE(?, test), reason = ?, updated_at = ?
-       WHERE item_id = ? AND key = ?`,
+      'UPDATE work_review_findings SET outcome = ?, test = COALESCE(?, test), reason = ?, updated_at = ? WHERE id = ?',
       outcome,
       o.test ?? null,
       o.reason ?? null,
       this.db.now(),
-      itemId,
-      key,
+      id,
     )
   }
 
@@ -483,3 +573,9 @@ export class ReviewLoops {
     }
   }
 }
+
+/** does a reading still raise a stored finding: one of `findings` is it ({@link matchFindings}) */
+export const raisedIn = (
+  row: Pick<StoredLoopFinding, 'key' | 'line' | 'reader'>,
+  findings: ReviewFinding[],
+): boolean => matchFindings([row], row.reader, findings).some(Boolean)

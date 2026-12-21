@@ -131,7 +131,7 @@ export const MIGRATIONS: Migration[] = [
     up: (db) => {
       const tables = {
         work_review_rounds: ['item_id', 'n', 'head', 'state', 'run_id', 'answer_head'],
-        work_review_findings: ['item_id', 'key', 'outcome', 'counts', 'round'],
+        work_review_findings: ['id', 'item_id', 'key', 'line', 'outcome', 'counts', 'round'],
         work_review_loops: ['item_id', 'stop', 'head'],
       }
       for (const [table, wanted] of Object.entries(tables)) {
