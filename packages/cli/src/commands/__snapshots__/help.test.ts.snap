@@ -377,7 +377,8 @@ Commands:
                                        (\`default\` = no own choice)
   review [options] <id>                second reader on its own: a read-only agent reads the task's
                                        change (or --base..--head of its repo) and reports what tests
-                                       cannot say; nothing is recorded on the task
+                                       cannot say; nothing is recorded on the task, also with
+                                       --prove
   ci [options] <id>                    what the repository's CI says about the task's pull request;
                                        --fix sends the failing checks and the end of their logs to
                                        the agent
@@ -492,7 +493,7 @@ $ tiller task review --help
 Usage: tiller task review [options] <id>
 
 second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo)
-and reports what tests cannot say; nothing is recorded on the task
+and reports what tests cannot say; nothing is recorded on the task, also with --prove
 
 Options:
   --base <commit>  read the change from this commit (default: the task's base)
@@ -502,6 +503,10 @@ Options:
   --deep           the deep reader in place of the second: an adversarial reading of the paths the
                    repository's review.deep lists (all changed paths when none match), on
                    review.deep_model
+  --prove          the reader may back its findings with tests: it reads on a throwaway writable
+                   export with a shell, and the factory runs the tests its findings name on the head
+                   in a fresh container without network (review.prove_timeout_s); prints each
+                   finding proven or claimed
   --findings       print the findings of the task's last reading, numbered (concerns first); reads
                    nothing
   --send <which>   send findings of the task's last reading to the agent and queue a run: all,

@@ -17,6 +17,7 @@ import {
   parseReview,
   parseRoundAnswer,
   pickFindings,
+  proofLines,
   proves,
   proveTimeout,
   REVIEW_DEFAULTS,
@@ -532,4 +533,55 @@ it('review.round_reading: on by default, set in tiller.yaml or by the repository
   expect(resolveReview(REVIEW_DEFAULTS, 'review: { round_reading: false }\n').round_reading).toBe(
     false,
   )
+})
+
+it('a proving reading marks each finding proven or claimed, with what its test did', () => {
+  const f = (title: string, weight: 'change' | 'note' = 'change') => ({
+    kind: 'quality' as const,
+    weight,
+    file: 'g.ts',
+    title,
+    detail: '',
+  })
+  const r = { summary: '', findings: [f('a note', 'note'), f('through'), f('passes')] }
+  const proofs = [
+    {
+      finding: 1,
+      test: 'g.proof.test.ts',
+      test_name: 'g > through',
+      assertion: 'accepted a link',
+      state: 'proven' as const,
+      outcome: 'failed' as const,
+      detail: 'AssertionError: accepted a link',
+    },
+    {
+      finding: 2,
+      test: 'g.proof.test.ts',
+      test_name: 'g > passes',
+      assertion: 'accepted a link',
+      state: 'claimed' as const,
+      reason: 'passed' as const,
+      outcome: 'passed' as const,
+      detail: 'the test passed on the branch',
+    },
+  ]
+  expect(renderReview(r, 'deep', proofs)).toBe(
+    [
+      'deep reader: 2 concerns, 1 note, 1 of 3 proven by a test',
+      '',
+      '- [quality, proven] `g.ts` through\n  test `g.proof.test.ts` › `g > through` fails on the branch: AssertionError: accepted a link',
+      '- [quality, claimed] `g.ts` passes\n  test `g.proof.test.ts` › `g > passes` proves nothing (passed): the test passed on the branch',
+      '- [note, claimed] `g.ts` a note',
+    ].join('\n'),
+  )
+  // without proofs: as before, nothing marked
+  expect(renderReview(r, 'deep')).not.toMatch(/proven|claimed/)
+  expect(proofLines(r, proofs)).toEqual([
+    '1. proven: [quality] `g.ts` through',
+    '   test `g.proof.test.ts` › `g > through`: failed on the branch: AssertionError: accepted a link',
+    '2. claimed: [quality] `g.ts` passes',
+    '   test `g.proof.test.ts` › `g > passes`: passed on the branch (passed): the test passed on the branch',
+    '3. claimed: [note] `g.ts` a note',
+    '   no test: a claim in words',
+  ])
 })

@@ -18,9 +18,11 @@ import {
   assertionProblem,
   failureText,
   judgeProof,
+  PROOF_FILE_MAX,
   type ProofFile,
   proofFiles,
   proveFindings,
+  takeProofFiles,
 } from './proof.js'
 import { TaskRepo } from './repo.js'
 import { parseReview, type ReviewFinding, ReviewReportSchema } from './review.js'
@@ -520,4 +522,43 @@ it("a proof runs only the reader's files: a command in another directory gets th
   expect(results[0]).toMatchObject({ state: 'claimed', reason: 'not_run' })
   expect(results[0]?.detail).toMatch(/never runs a whole suite/)
   expect(requests).toHaveLength(0)
+})
+
+it("takes only the named test files out of a reader's export: inside it, no link, size-capped", async () => {
+  const tree = mkdtempSync(join(tmpdir(), 'tiller-take-'))
+  const outside = mkdtempSync(join(tmpdir(), 'tiller-outside-'))
+  writeFileSync(join(outside, 'secret.test.ts'), 'secret')
+  mkdirSync(join(tree, 'src'))
+  writeFileSync(join(tree, 'src', 'ok.test.ts'), 'ok pass\n')
+  writeFileSync(join(tree, 'src', 'big.test.ts'), 'x'.repeat(PROOF_FILE_MAX + 1))
+  writeFileSync(join(tree, 'src', 'other.test.ts'), 'not named')
+  symlinkSync(join(outside, 'secret.test.ts'), join(tree, 'src', 'file-link.test.ts'))
+  symlinkSync(outside, join(tree, 'linked'))
+  mkdirSync(join(tree, 'src', 'dir.test.ts'))
+  execFileSync('mkfifo', [join(tree, 'src', 'fifo.test.ts')])
+  const named = (test: string) => finding({ test, test_name: 'proof > x' })
+  const { files, refused } = await takeProofFiles(tree, [
+    named('src/ok.test.ts'),
+    named('src/ok.test.ts'),
+    named('src/big.test.ts'),
+    named('src/file-link.test.ts'),
+    named('linked/secret.test.ts'),
+    named('../outside/secret.test.ts'),
+    named('/etc/hostname'),
+    named('src/missing.test.ts'),
+    named('src/dir.test.ts'),
+    named('src/fifo.test.ts'),
+    finding({ title: 'no test' }),
+  ])
+  expect(files).toEqual([{ path: 'src/ok.test.ts', content: 'ok pass\n' }])
+  expect(Object.fromEntries(refused)).toEqual({
+    'src/big.test.ts': `larger than ${PROOF_FILE_MAX} bytes`,
+    'src/file-link.test.ts': 'it runs through src/file-link.test.ts, a link',
+    'linked/secret.test.ts': 'it runs through linked, a link',
+    '../outside/secret.test.ts': 'not a plain repo-relative path',
+    '/etc/hostname': 'not a plain repo-relative path',
+    'src/missing.test.ts': 'the reader wrote no file at that path',
+    'src/dir.test.ts': 'not a regular file',
+    'src/fifo.test.ts': 'not a regular file',
+  })
 })

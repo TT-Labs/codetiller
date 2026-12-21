@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -1356,7 +1364,13 @@ function fixtureRoot() {
   )
   mkdirSync(join(root, 'prompts', 'factory'), { recursive: true })
   // the real prompts: what the factory sends is what is tested
-  for (const name of ['preflight.md', 'review.md', 'review-deep.md', 'review-round.md']) {
+  for (const name of [
+    'preflight.md',
+    'review.md',
+    'review-deep.md',
+    'review-round.md',
+    'review-prove.md',
+  ]) {
     const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
     writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
   }
@@ -3194,7 +3208,7 @@ const secondRead = (factory: unknown) =>
     }
   ).delivery.secondRead.bind((factory as { delivery: object }).delivery)
 
-it('a change to a path of review.deep is read once more by the deep reader, on its own model', async () => {
+it('a change to a path of review.deep is read once more by the deep reader, on its own model; proving off keeps it read-only', async () => {
   const second = { summary: 'Fine.', findings: [] }
   const deep = {
     summary: 'Tried a symlinked parent.',
@@ -3221,6 +3235,7 @@ it('a change to a path of review.deep is read once more by the deep reader, on i
     model: 'reader-model',
     deep: ['docs/**', '*.txt'],
     deep_model: 'deep-model',
+    deep_prove: false,
   }
   const r = await secondRead(factory)(item, head, () => {}, settings)
   expect(requests.length).toBe(before + 2)
@@ -3239,6 +3254,13 @@ it('a change to a path of review.deep is read once more by the deep reader, on i
   expect(brief).toContain('You are the deep reader')
   expect(brief).toContain('```json\n[\n  "a.txt"\n]\n```')
   expect(brief).toContain('+task version')
+  // proving off: today's reading, read-only, no proving brief, no editing tools
+  expect(brief).toContain('in /workspace, read-only. Do not try to change anything.')
+  expect(brief).not.toContain('Back a finding with a test')
+  const deepReq = requests.at(-1) as ExecRequest
+  expect(deepReq.mounts?.find((m) => m.container === '/workspace')?.readonly).toBe(true)
+  expect(deepReq.cmd.join(' ')).toContain('Edit Write NotebookEdit')
+  expect(deepReq.volumes).toBeUndefined()
   expect(prompts.at(-2)).toContain('You are the second reader')
   // recorded like a reading: verdict and cost of each, told apart by reader
   expect(items.pulls.review(item.id)).toMatchObject({ reader: 'second', verdict: 'ok', head })
@@ -3249,6 +3271,7 @@ it('a change to a path of review.deep is read once more by the deep reader, on i
   expect(manifest.run.kind).toBe('review')
   expect(manifest.agent.model).toBe('deep-model')
   expect(manifest.sandbox.workspace).toBe('read-only')
+  expect(items.pulls.proofs(stored?.run_id as string)).toEqual([])
   expect(
     items
       .events(item.id)
@@ -3260,6 +3283,266 @@ it('a change to a path of review.deep is read once more by the deep reader, on i
   expect(requests.length).toBe(before + 2)
   expect(again.text).toBe(r.text)
   expect(again.verdict).toBe('concerns')
+})
+
+/**
+ * A task with a PR whose repository's tests the fake sandbox runs, as `proof.test.ts` does: a test
+ * file lists one test per line, `<title> pass` or `<title> fail <message>`. The deep reader (an
+ * agent container whose prompt proves) writes `writes` into the export it reads, and may plant
+ * more; `seen` keeps what each container got.
+ */
+async function provingTask(answers: string[], writes: Record<string, string>) {
+  const fx = await taskWithPr(answers)
+  const { root, factory, ws, repo } = fx
+  writeFileSync(
+    join(root, 'datasets', 'p', 'profile.yaml'),
+    'image: img\ntoolchains:\n  - { lockfile: l, setup: s, test: "RUNTESTS {{out}} {{files}}", cache: { volume: v, path: /p } }\nparser: vitest-json\n',
+  )
+  // the head has the toolchain's lockfile: the dependencies install on an export of it
+  writeFileSync(join(ws, 'l'), 'lock\n')
+  await repo.commitAll('tiller: run 2')
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  const inner = deps.sandbox.exec.bind(deps.sandbox)
+  const seen = {
+    /** the throwaway export each proving reader read, as it was mounted */
+    readers: [] as { tree: string; readonly: boolean | undefined; cmd: string }[],
+    /** each proof run's tree and network */
+    runs: [] as { tree: string; network: string | undefined; files: string[] }[],
+  }
+  deps.sandbox.exec = async (req) => {
+    const mount = (at: string) => req.mounts?.find((m) => m.container === at)
+    const promptFile = mount('/tiller/prompt.md')?.host
+    const cmd = req.cmd.join(' ')
+    if (promptFile && readFileSync(promptFile, 'utf8').includes('Back a finding with a test')) {
+      const tree = mount('/workspace')?.host as string
+      seen.readers.push({ tree, readonly: mount('/workspace')?.readonly, cmd })
+      for (const [path, content] of Object.entries(writes)) {
+        mkdirSync(join(tree, path, '..'), { recursive: true })
+        if (content.startsWith('->')) symlinkSync(content.slice(2), join(tree, path))
+        else writeFileSync(join(tree, path), content)
+      }
+      // the reader also changes the code it reads: that must go with the export
+      writeFileSync(join(tree, 'a.txt'), 'changed by the reader\n')
+    }
+    if (!cmd.includes('RUNTESTS')) return inner(req)
+    const tree = mount('/workspace')?.host as string
+    const out = mount('/tiller-out')?.host as string
+    const files = [...cmd.matchAll(/'([^']+)'/g)].map((m) => m[1] as string)
+    seen.runs.push({ tree, network: req.network, files })
+    let failed = false
+    const testResults = files.map((f) => ({
+      name: `/workspace/${f}`,
+      status: 'passed',
+      assertionResults: readFileSync(join(tree, f), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => {
+          const [title, result, ...message] = l.split(' ')
+          if (result === 'fail') failed = true
+          return {
+            ancestorTitles: ['proof'],
+            title,
+            status: result === 'pass' ? 'passed' : 'failed',
+            failureMessages: result === 'fail' ? [message.join(' ')] : [],
+          }
+        }),
+    }))
+    writeFileSync(join(out, 'report.json'), JSON.stringify({ testResults }))
+    return { exitCode: failed ? 1 : 0, timedOut: false, stdout: 'ran', stderr: '', duration_s: 1 }
+  }
+  return { ...fx, seen, head: await repo.head() }
+}
+
+const PROOF_FILE = 'src/guard.proof.test.ts'
+const proofFinding = (title: string, more: object = {}) => ({
+  kind: 'quality',
+  weight: 'change',
+  file: 'a.txt',
+  line: 1,
+  title,
+  detail: 'd',
+  ...more,
+})
+const DEEP_WITH_PROOFS = {
+  summary: 'Tried a symlinked parent.',
+  findings: [
+    proofFinding('symlinked parent accepted', {
+      test: PROOF_FILE,
+      test_name: 'proof > through',
+      assertion: 'accepted a symlinked parent',
+    }),
+    proofFinding('empty path accepted', {
+      test: PROOF_FILE,
+      test_name: 'proof > empty',
+      assertion: 'accepted an empty path',
+    }),
+    proofFinding('a case in words', { weight: 'note' }),
+    proofFinding('a planted link', {
+      test: 'src/link.test.ts',
+      test_name: 'proof > x',
+      assertion: 'accepted a symlinked parent',
+    }),
+  ],
+}
+const READER_WRITES = {
+  [PROOF_FILE]: 'through fail AssertionError: accepted a symlinked parent\nempty pass\n',
+  'src/link.test.ts': '->/etc/hostname',
+}
+
+it('a deep reading with proving: on a throwaway export with a shell, its tests run on the head, each finding stored proven or claimed', async () => {
+  const second = { summary: 'Fine.', findings: [] }
+  const { items, factory, item, ws, repo, requests, prompts, comments, seen, head } =
+    await provingTask([answerWith(second), answerWith(DEEP_WITH_PROOFS)], READER_WRITES)
+  const before = await repo.head()
+  // the defaults prove for the deep reader, not for the second
+  const settings: ReviewSettings = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a.txt'] }
+  const r = await secondRead(factory)(item, head, () => {}, settings)
+  expect(r.verdict).toBe('concerns')
+  // the second reader read as ever: read-only, no proving brief
+  expect(prompts.at(-2)).toContain('You are the second reader')
+  expect(prompts.at(-2)).not.toContain('Back a finding with a test')
+  expect(prompts.at(-2)).toContain('read-only. Do not try to change anything.')
+  // the deep reader: told it may write and run tests, with the proof run's timeout
+  const brief = prompts.at(-1) as string
+  expect(brief).toContain('You are the deep reader')
+  expect(brief).toContain('a throwaway copy, yours to write and run tests in')
+  expect(brief).toMatch(/for at most\s+300\s+seconds per suite/)
+  expect(brief).not.toContain('Do not try to change anything')
+  expect(brief).not.toMatch(/\{\{\w+\}\}/)
+  // ... on a writable export (not the workspace) with its editing tools and dependencies
+  expect(seen.readers).toHaveLength(1)
+  const reader = seen.readers[0] as (typeof seen.readers)[number]
+  expect(reader.tree).not.toBe(ws)
+  expect(reader.readonly).toBeFalsy()
+  expect(reader.cmd).toContain('--disallowedTools WebFetch WebSearch')
+  expect(reader.cmd).not.toContain('Edit Write NotebookEdit')
+  const deepReq = requests.find(
+    (q) =>
+      q.mounts?.some((m) => m.host === reader.tree && m.container === '/workspace') &&
+      q.cmd.join(' ').includes('claude -p'),
+  ) as ExecRequest
+  expect(deepReq.volumes?.every((v) => v.readonly)).toBe(true)
+  expect(deepReq.volumes?.length).toBeGreaterThan(0)
+  // the export is gone; the reader's change to a.txt and its tests never reached the task
+  expect(existsSync(reader.tree)).toBe(false)
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('task version\n')
+  expect(existsSync(join(ws, PROOF_FILE))).toBe(false)
+  expect(await repo.head()).toBe(before)
+  expect(await repo.git(['status', '--porcelain'])).toBe('')
+  // the tests ran once, on a fresh export of the head, offline; only the named file, not the link
+  expect(seen.runs).toHaveLength(1)
+  expect(seen.runs[0]).toMatchObject({ network: 'none', files: [PROOF_FILE] })
+  expect(seen.runs[0]?.tree).not.toBe(reader.tree)
+  expect(existsSync(seen.runs[0]?.tree as string)).toBe(false)
+  // stored per finding that names a test
+  const deep = items.pulls.review(item.id, 'deep')
+  expect(deep).toMatchObject({ verdict: 'concerns', head })
+  const proofs = items.pulls.proofs(deep?.run_id as string)
+  expect(proofs.map((p) => [p.finding, p.state, p.reason, p.result_on_branch])).toEqual([
+    [0, 'proven', null, 'failed'],
+    [1, 'claimed', 'passed', 'passed'],
+    [3, 'claimed', 'not_run', 'not_run'],
+  ])
+  expect(proofs[0]).toMatchObject({
+    item_id: item.id,
+    test_path: PROOF_FILE,
+    test_name: 'proof > through',
+    assertion: 'accepted a symlinked parent',
+    test_content: READER_WRITES[PROOF_FILE],
+  })
+  expect(proofs[2]?.detail).toContain(
+    "not taken from the reader's export: it runs through src/link.test.ts, a link",
+  )
+  expect(proofs[2]?.test_content).toBe('')
+  // the manifest says what the reader had
+  const manifest = await readManifest(join(items.store.artifactsDir, deep?.run_id as string))
+  expect(manifest.run.kind).toBe('proving-review')
+  expect(manifest.sandbox).toMatchObject({
+    workspace: 'throwaway',
+    shell: true,
+    dependencies: 'read-only',
+    disallowed_tools: ['WebFetch', 'WebSearch'],
+  })
+  expect(
+    readFileSync(join(items.store.artifactsDir, deep?.run_id as string, 'proof.log'), 'utf8'),
+  ).toContain('=== suite main')
+  // the timeline (and so the PR) shows each finding proven or claimed
+  const said = r.text.split('\n\n').slice(2).join('\n\n')
+  expect(said).toContain('deep reader: 3 concerns, 1 note, 1 of 4 proven by a test')
+  expect(said).toContain(
+    '- [quality, proven] `a.txt:1` symlinked parent accepted: d\n  test `src/guard.proof.test.ts` › `proof > through` fails on the branch: AssertionError: accepted a symlinked parent',
+  )
+  expect(said).toContain(
+    '- [quality, claimed] `a.txt:1` empty path accepted: d\n  test `src/guard.proof.test.ts` › `proof > empty` proves nothing (passed): the test passed on the branch',
+  )
+  expect(said).toContain('- [note, claimed] `a.txt:1` a case in words: d')
+  expect(items.events(item.id).findLast((e) => e.kind === 'review')?.text).toContain(
+    '[quality, proven]',
+  )
+  // a head already read is not read again, and shows the same
+  const again = await secondRead(factory)(item, head, () => {}, settings)
+  expect(again.text).toBe(r.text)
+  expect(seen.runs).toHaveLength(1)
+  expect(comments).toEqual([])
+})
+
+it('a proving reading whose export cannot give its tests still stands, and its export is removed', async () => {
+  // the reader names a file it never wrote
+  const { items, factory, item, seen, head } = await provingTask(
+    [answerWith({ summary: '', findings: [] }), answerWith(DEEP_WITH_PROOFS)],
+    {},
+  )
+  const settings: ReviewSettings = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a.txt'] }
+  await secondRead(factory)(item, head, () => {}, settings)
+  const deep = items.pulls.review(item.id, 'deep')
+  expect(deep?.verdict).toBe('concerns')
+  expect(seen.runs).toEqual([])
+  expect(seen.readers.every((x) => !existsSync(x.tree))).toBe(true)
+  const proofs = items.pulls.proofs(deep?.run_id as string)
+  expect(proofs.map((p) => [p.finding, p.state, p.reason])).toEqual([
+    [0, 'claimed', 'not_run'],
+    [1, 'claimed', 'not_run'],
+    [3, 'claimed', 'not_run'],
+  ])
+  expect(proofs[0]?.detail).toBe(
+    "not taken from the reader's export: the reader wrote no file at that path",
+  )
+})
+
+it('`task review --deep --prove` replays a proving reading on a past task without recording it', async () => {
+  const { items, factory, item, ws, seen, head } = await provingTask(
+    [answerWith(DEEP_WITH_PROOFS)],
+    READER_WRITES,
+  )
+  const scope = await factory.deepScope(item, item.base_commit, head)
+  const r = await factory.readChange(item, item.base_commit, head, {
+    reader: 'deep',
+    paths: scope.paths,
+    model: scope.model,
+    maxDiff: scope.maxDiff,
+    prove: true,
+  })
+  expect(r.stored.verdict).toBe('concerns')
+  expect(r.proofs?.results.map((p) => [p.finding, p.state, p.outcome])).toEqual([
+    [0, 'proven', 'failed'],
+    [1, 'claimed', 'passed'],
+    [3, 'claimed', 'not_run'],
+  ])
+  expect(r.text).toContain('1 of 4 proven by a test')
+  // nothing on the task: no reading, no proof, no timeline entry; the export is gone
+  expect(items.pulls.review(item.id, 'deep')).toBeUndefined()
+  expect(items.pulls.itemProofs(item.id)).toEqual([])
+  expect(items.events(item.id).some((e) => e.kind === 'review')).toBe(false)
+  expect(existsSync(seen.readers[0]?.tree as string)).toBe(false)
+  expect(existsSync(join(ws, PROOF_FILE))).toBe(false)
+  // without --prove the same reading is read-only and runs no test
+  const plain = await factory.readChange(item, item.base_commit, head, {
+    reader: 'deep',
+    paths: scope.paths,
+  })
+  expect(plain.proofs).toBeUndefined()
+  expect(seen.readers).toHaveLength(1)
+  expect(seen.runs).toHaveLength(1)
 })
 
 it('a change that touches no path of review.deep gets no deep reading', async () => {

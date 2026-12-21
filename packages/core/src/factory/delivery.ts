@@ -2,6 +2,7 @@ import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentResult } from '../agents/agent.js'
 import { configHash } from '../config/config.js'
+import { type DepsMount, ensureDeps } from '../sandbox/deps.js'
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import {
@@ -28,10 +29,12 @@ import {
 import type { WorkItems } from './items.js'
 import { spentOver } from './launcher.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
+import { readManifest } from './manifest.js'
 import { attemptNote, issueText, prBody } from './messages.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
+import { type ProofFile, type ProofResult, proveFindings, takeProofFiles } from './proof.js'
 import { PushFailed, pushFailedText } from './push-text.js'
 import { blocked, describeFacts, type RegistryFacts, registryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
@@ -59,9 +62,12 @@ import {
   lockfileWritten,
   lockfileWrittenText,
   MAX_DIFF_CHARS,
+  type ProofMark,
   parseReview,
   parseRoundAnswer,
   pickFindings,
+  proves,
+  proveTimeout,
   REVIEW_DEFAULTS,
   type Reader,
   type ReviewLevel,
@@ -97,7 +103,26 @@ export interface ReadChangeOptions {
    * against the findings (`sent`, numbers in that reading) sent from it
    */
   round?: { previous: ReviewReport; sent: number[] }
+  /**
+   * the reader may back its findings with tests (`review.deep_prove`, `review.prove`): it reads on
+   * a writable throwaway export of `head`, with a shell and the dependencies mounted read-only,
+   * and the factory runs the test files its findings name (`factory/proof.ts`). A round reading
+   * never proves.
+   */
+  prove?: boolean
 }
+
+/** What a proving reading's tests showed, and the files they were (as taken from its export). */
+export interface ReadingProofs {
+  results: ProofResult[]
+  files: ProofFile[]
+}
+
+/** the workspace sentence of a reader's prompt (`{{workspace}}`) */
+const READ_ONLY_TREE =
+  'The repository with the change applied is in /workspace, read-only. Do not try to change anything.'
+const THROWAWAY_TREE =
+  'The repository with the change applied is in /workspace: a throwaway copy, yours to write and run tests in (see "Back a finding with a test" below). Nothing you change there reaches the change or its branch.'
 
 /** how the timeline marks a review round sent back to the agent (and how rounds are counted) */
 const REVIEW_ROUND = 'second reader'
@@ -657,6 +682,7 @@ export class Delivery {
     const second = await this.reading(item, head, log, 'second', {
       model: settings.model,
       resolved,
+      prove: proves(settings, 'second'),
       ...(round ? { round } : {}),
     })
     if (typeof guarded === 'string') return both(second, this.deepFailed(item, head, guarded, log))
@@ -666,6 +692,7 @@ export class Delivery {
       resolved,
       paths: guarded,
       maxDiff: deepMaxDiff(settings),
+      prove: proves(settings, 'deep'),
     }).catch((e: Error) => this.deepFailed(item, head, `deep reader failed: ${e.message}`, log))
     return both(second, deep)
   }
@@ -716,6 +743,7 @@ export class Delivery {
       resolved?: string[]
       paths?: string[]
       maxDiff?: number
+      prove?: boolean
       /** read as a round: only `from..head`, against the findings sent (see {@link roundOf}) */
       round?: { from: string; previous: ReviewReport; sent: number[] }
     },
@@ -725,7 +753,7 @@ export class Delivery {
     const last = items.pulls.review(item.id, reader)
     if (last?.head === head && last.report)
       return {
-        text: `${renderReview(last.report, reader)}${what}`,
+        text: `${renderReview(last.report, reader, await this.proofMarks(last.run_id))}${what}`,
         verdict: last.verdict,
         report: last.report,
       }
@@ -739,9 +767,32 @@ export class Delivery {
     }
     const text = `${result.text}${what}`
     items.pulls.addReview({ item_id: item.id, head, reader, ...result.stored })
+    for (const p of result.proofs?.results ?? [])
+      items.pulls.addProof(result.stored.run_id, item.id, p, {
+        content: result.proofs?.files.find((f) => f.path === p.test)?.content ?? '',
+      })
     items.event(item.id, 'factory', 'review', text, result.stored.run_id)
     log(`${readerName(reader)}${opts.round ? ' (round)' : ''}: ${result.stored.verdict}`)
     return { text, verdict: result.stored.verdict, report: result.report }
+  }
+
+  /**
+   * The proofs of a stored reading as {@link renderReview} shows them; undefined = the reading
+   * did not prove (its manifest says it ran as a plain `review`, or there is none).
+   */
+  private async proofMarks(runId: string): Promise<ProofMark[] | undefined> {
+    const kind = await readManifest(join(this.items.store.artifactsDir, runId))
+      .then((m) => m.run.kind)
+      .catch(() => undefined)
+    if (kind !== 'proving-review') return undefined
+    return this.items.pulls.proofs(runId).map((p) => ({
+      finding: p.finding,
+      state: p.state,
+      ...(p.reason ? { reason: p.reason } : {}),
+      test: p.test_path,
+      test_name: p.test_name,
+      detail: p.detail ?? '',
+    }))
   }
 
   /**
@@ -931,8 +982,11 @@ export class Delivery {
     const reader = opts.reader ?? 'second'
     const who = readerName(reader)
     const deep = reader === 'deep'
-    // a round reading is the second reader's only
+    // a round reading is the second reader's only, and never proves
     const round = deep ? undefined : opts.round
+    const prove = Boolean(opts.prove) && !round
+    const say = (m: string) => this.base.log(`${item.id}: ${m}`)
+    const timeout_s = proveTimeout(this.deps.review ?? REVIEW_DEFAULTS)
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(item)
@@ -973,6 +1027,7 @@ export class Delivery {
           report: null,
           ...spentOver([]),
         },
+        proofs: undefined as ReadingProofs | undefined,
       }
     const factory = factorySection({
       written: await this.lockfilesWritten(item.id, repo, base, head),
@@ -981,7 +1036,12 @@ export class Delivery {
     const template = deep ? 'review-deep.md' : round ? 'review-round.md' : 'review.md'
     const guarded = guardedPathsJson(opts.paths ?? [])
     // one pass: text put in (a path name, the task, the diff) is never read as a placeholder
+    const brief = prove
+      ? `${(await this.base.paths.prompt('review-prove.md')).replaceAll('{{timeout_s}}', String(timeout_s)).trimEnd()}\n\n`
+      : ''
     const values: Record<string, string> = {
+      workspace: prove ? THROWAWAY_TREE : READ_ONLY_TREE,
+      prove: brief,
       paths: guarded,
       issue,
       factory,
@@ -990,7 +1050,7 @@ export class Delivery {
       findings: round ? sentFindingsList(round.previous, round.sent) : '',
     }
     const text = (await this.base.paths.prompt(template)).replace(
-      /\{\{(paths|issue|factory|diff|from|findings)\}\}/g,
+      /\{\{(workspace|prove|paths|issue|factory|diff|from|findings)\}\}/g,
       (_, key: string) => values[key] ?? '',
     )
     const readOnce = async () => {
@@ -998,28 +1058,49 @@ export class Delivery {
       const dir = await items.store.runDir(runId)
       await writeFile(join(dir, 'diff.patch'), diff)
       const tree = await repo.exportTree(head)
-      const { agent, record } = await this.base.launcher.launch(item, {
-        id: runId,
-        dir,
-        kind: 'review',
-        seq: null,
-        head,
-        label: `${item.id} ${deep ? 'deep ' : ''}review`,
-        config: read,
-        limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model, config)),
-        configId: configHash(read, text, ''),
-        skills: [],
-        image: profile.image,
-        workspace: tree,
-        template,
-        prompt: text,
-        context: '',
-        resumed: null,
-        messages: [],
-        cleanup: () => rm(tree, { recursive: true, force: true }),
+      // a proving reading: the head's dependencies, installed (or found) on the pristine export
+      // before the reader writes anything, mounted read-only as in a write run. A reader without
+      // them can still write tests; the factory's own proof run installs them again.
+      let nm: DepsMount | undefined
+      if (prove)
+        nm = await ensureDeps(this.deps.sandbox, profile, tree, item.repo, say).catch(
+          (e: Error) => {
+            say(`${who}: no dependencies for the reader's tests: ${e.message}`)
+            return undefined
+          },
+        )
+      // a proving reading's export is removed by the caller once its test files are taken out
+      const { agent, record } = await this.base.launcher
+        .launch(item, {
+          id: runId,
+          dir,
+          kind: prove ? 'proving-review' : 'review',
+          seq: null,
+          head,
+          label: `${item.id} ${deep ? 'deep ' : ''}review`,
+          config: read,
+          limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model, config)),
+          configId: configHash(read, text, ''),
+          skills: [],
+          image: profile.image,
+          workspace: tree,
+          template,
+          prompt: text,
+          context: '',
+          resumed: null,
+          messages: [],
+          ...(nm ? { volumes: nm.volumes, tmpfs: nm.scratch } : {}),
+          ...(prove ? {} : { cleanup: () => rm(tree, { recursive: true, force: true }) }),
+        })
+        .catch(async (e: Error) => {
+          if (prove) await rm(tree, { recursive: true, force: true })
+          throw e
+        })
+      await record({ signal: null, commit: null, verification: null }).catch(async (e: Error) => {
+        if (prove) await rm(tree, { recursive: true, force: true })
+        throw e
       })
-      await record({ signal: null, commit: null, verification: null })
-      return { runId, agent }
+      return { runId, dir, agent, tree: prove ? tree : undefined }
     }
     let report: ReviewReport | null = null
     let verdict: ReviewVerdict = 'error'
@@ -1028,39 +1109,61 @@ export class Delivery {
     let retried: { text: string; run_id: string } | null = null
     const agents: AgentResult[] = []
     let runId = ''
+    let runDir = ''
+    /** the test files the reading's findings name, taken out of its export */
+    let taken: Awaited<ReturnType<typeof takeProofFiles>> | undefined
     // A report that does not parse (cut off, malformed JSON) is a fault of the model's output:
     // the change is read once more before the reading counts as failed.
     for (let attempt = 1; attempt <= 2; attempt++) {
       const run = await readOnce()
-      agents.push(run.agent)
-      runId = run.runId
-      if (run.agent.exit !== 'ok') {
-        verdict = 'error'
-        word = `${who} failed: agent ${run.agent.exit}`
-        break
-      }
+      // a proving reading's export goes whatever happens: only the named test files leave it
       try {
-        report = round
-          ? roundReport(round.previous, round.sent, parseRoundAnswer(run.agent.finalText), base)
-          : parseReview(run.agent.finalText, reader)
-        verdict = reviewVerdict(report)
-        word = renderReview(report, reader)
+        agents.push(run.agent)
+        runId = run.runId
+        runDir = run.dir
+        if (run.agent.exit !== 'ok') {
+          verdict = 'error'
+          word = `${who} failed: agent ${run.agent.exit}`
+          break
+        }
+        try {
+          report = round
+            ? roundReport(round.previous, round.sent, parseRoundAnswer(run.agent.finalText), base)
+            : parseReview(run.agent.finalText, reader)
+          verdict = reviewVerdict(report)
+          word = renderReview(report, reader)
+        } catch (e) {
+          verdict = 'error'
+          const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
+          word = `${who} failed: ${why}`
+          if (attempt === 1)
+            retried = {
+              text: `${who}'s report could not be read: ${why}; reading once more`,
+              run_id: runId,
+            }
+          continue
+        }
+        if (run.tree) taken = await takeProofFiles(run.tree, report.findings)
         break
-      } catch (e) {
-        verdict = 'error'
-        const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
-        word = `${who} failed: ${why}`
-        if (attempt === 1)
-          retried = {
-            text: `${who}'s report could not be read: ${why}; reading once more`,
-            run_id: runId,
-          }
+      } finally {
+        if (run.tree) await rm(run.tree, { recursive: true, force: true })
       }
+    }
+    let proofs: ReadingProofs | undefined
+    if (prove && report) {
+      proofs = await this.proveReading(item, head, report, taken, {
+        profile,
+        timeout_s,
+        dir: runDir,
+        log: say,
+      })
+      word = renderReview(report, reader, proofs.results)
     }
     return {
       text: word,
       report,
       retried,
+      proofs,
       stored: {
         run_id: runId,
         verdict,
@@ -1069,6 +1172,68 @@ export class Delivery {
         ...spentOver(agents),
       },
     }
+  }
+
+  /**
+   * Run the tests a proving reading's findings name (`taken` out of its export) on a fresh export
+   * of `head`, in a fresh container without network or credentials (`proveFindings`), and say per
+   * finding that names a test whether it is proven. A proof run that cannot be made leaves each
+   * such finding claimed, with the reason; the reading stands either way. The runner's output is
+   * kept in the run's directory (`proof.log`).
+   */
+  private async proveReading(
+    item: WorkItem,
+    head: string,
+    report: ReviewReport,
+    taken: { files: ProofFile[]; refused: Map<string, string> } | undefined,
+    o: {
+      profile: Awaited<ReturnType<FactoryBase['profiles']['forTask']>>
+      timeout_s: number
+      dir: string
+      log: (m: string) => void
+    },
+  ): Promise<ReadingProofs> {
+    const files = taken?.files ?? []
+    const proved = await proveFindings(
+      {
+        sandbox: this.deps.sandbox,
+        profile: o.profile,
+        repo: this.base.paths.repo(item.id),
+        repoName: item.repo,
+        timeout_s: o.timeout_s,
+        log: o.log,
+      },
+      head,
+      files,
+      report.findings,
+    ).catch((e: Error) => ({
+      log: `the proof run could not be made: ${e.message}\n`,
+      results: report.findings.flatMap((f, finding): ProofResult[] =>
+        f.test
+          ? [
+              {
+                finding,
+                test: f.test,
+                test_name: f.test_name ?? null,
+                assertion: f.assertion ?? null,
+                state: 'claimed',
+                reason: 'no_report',
+                outcome: 'no_report',
+                detail: `the proof run could not be made: ${e.message.slice(0, 300)}`,
+              },
+            ]
+          : [],
+      ),
+    }))
+    // a file refused when it was taken out: say why, not only that the reader gave none
+    const results = proved.results.map((r) => {
+      const why = taken?.refused.get(r.test)
+      return why && r.reason === 'not_run'
+        ? { ...r, detail: `not taken from the reader's export: ${why}` }
+        : r
+    })
+    if (proved.log && o.dir) await writeFile(join(o.dir, 'proof.log'), proved.log).catch(() => {})
+    return { results, files }
   }
 
   /**

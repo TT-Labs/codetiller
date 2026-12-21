@@ -1,4 +1,5 @@
-import { lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, join, posix, relative } from 'node:path'
 import type { RepoProfile, Suite } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
@@ -131,16 +132,7 @@ function nameRefusal(profile: RepoProfile, path: string): string | undefined {
  * already, never one through a directory that is a symbolic link (or a submodule) at the head.
  */
 async function headRefusal(deps: ProofDeps, head: string, path: string) {
-  const norm = posix.normalize(path)
-  if (
-    !path ||
-    path !== norm ||
-    path.startsWith('/') ||
-    path.includes('\\') ||
-    path.includes('\0') ||
-    path.split('/').some((p) => p === '..' || p === '.' || p === '.git')
-  )
-    return 'not a plain repo-relative path'
+  if (!plainPath(path)) return 'not a plain repo-relative path'
   const byName = nameRefusal(deps.profile, path)
   if (byName) return byName
   const parts = path.split('/')
@@ -185,6 +177,82 @@ async function treeRefusal(profile: RepoProfile, tree: string, path: string) {
   const resolved = relative(await realpath(tree), join(await realpath(existing), ...rest))
   if (resolved !== path) return `it resolves to ${resolved}`
   return nameRefusal(profile, resolved)
+}
+
+/** a repo-relative path as it is written, without `.`, `..`, `.git`, a backslash or a NUL */
+function plainPath(path: string): boolean {
+  return !(
+    !path ||
+    path !== posix.normalize(path) ||
+    path.startsWith('/') ||
+    path.includes('\\') ||
+    path.includes('\0') ||
+    path.split('/').some((p) => p === '..' || p === '.' || p === '.git')
+  )
+}
+
+/** the most bytes of one test file a reader's export gives up */
+export const PROOF_FILE_MAX = 64 * 1024
+/** the most test files one reading names that are taken out of its export */
+export const PROOF_FILES_MAX = 20
+
+/**
+ * The test files `findings` name, read out of `tree` (the reader's throwaway export) after its
+ * run: a plain repo-relative path inside the tree, no component a symbolic link (each one by
+ * `lstat`, the file itself opened with `O_NOFOLLOW`), a regular file (never a FIFO or device) of at most
+ * {@link PROOF_FILE_MAX} bytes, at most {@link PROOF_FILES_MAX} files. Nothing else of the tree is
+ * read. `refused` says, per path, why it was not taken; a finding naming it stays claimed.
+ */
+export async function takeProofFiles(
+  tree: string,
+  findings: ReviewFinding[],
+): Promise<{ files: ProofFile[]; refused: Map<string, string> }> {
+  const files: ProofFile[] = []
+  const refused = new Map<string, string>()
+  const root = await realpath(tree)
+  for (const path of new Set(findings.flatMap((f) => (f.test ? [f.test] : [])))) {
+    const why = await fileRefusal(root, path, files.length)
+    if (typeof why === 'string') refused.set(path, why)
+    else files.push({ path, content: why.content })
+  }
+  return { files, refused }
+}
+
+async function fileRefusal(
+  root: string,
+  path: string,
+  taken: number,
+): Promise<string | { content: string }> {
+  if (!plainPath(path)) return 'not a plain repo-relative path'
+  if (taken >= PROOF_FILES_MAX) return `more than ${PROOF_FILES_MAX} test files named`
+  const parts = path.split('/')
+  let at = root
+  for (const [i, part] of parts.entries()) {
+    at = join(at, part)
+    const st = await lstat(at).catch(() => null)
+    if (!st) return 'the reader wrote no file at that path'
+    if (st.isSymbolicLink()) return `it runs through ${parts.slice(0, i + 1).join('/')}, a link`
+    if (i < parts.length - 1 && !st.isDirectory())
+      return `${parts.slice(0, i + 1).join('/')} is not a directory`
+    // a FIFO or device would block or never end the read: only a regular file is opened
+    if (i === parts.length - 1 && !st.isFile()) return 'not a regular file'
+  }
+  if (relative(root, await realpath(at)) !== path) return 'it resolves to another path'
+  const fh = await open(at, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(
+    () => null,
+  )
+  if (!fh) return 'it cannot be opened as a plain file'
+  try {
+    const st = await fh.stat()
+    if (!st.isFile()) return 'not a regular file'
+    if (st.size > PROOF_FILE_MAX) return `larger than ${PROOF_FILE_MAX} bytes`
+    const buf = Buffer.alloc(PROOF_FILE_MAX + 1)
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+    if (bytesRead > PROOF_FILE_MAX) return `larger than ${PROOF_FILE_MAX} bytes`
+    return { content: buf.subarray(0, bytesRead).toString('utf8') }
+  } finally {
+    await fh.close()
+  }
 }
 
 /** the suite a test file belongs to: a profile suite whose command runs in a directory above it, else the main one */

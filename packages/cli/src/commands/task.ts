@@ -6,6 +6,7 @@ import {
   HARNESSES,
   manifestLimitsLine,
   numberedFindings,
+  proofLines,
   REVIEW_LEVELS,
   type ReviewLevel,
   type Store,
@@ -97,7 +98,7 @@ function registerTaskChecks(task: Command) {
   task
     .command('review <id>')
     .description(
-      "second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo) and reports what tests cannot say; nothing is recorded on the task",
+      "second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo) and reports what tests cannot say; nothing is recorded on the task, also with --prove",
     )
     .option('--base <commit>', "read the change from this commit (default: the task's base)")
     .option('--head <commit>', 'up to this commit (default: the head of the task branch)')
@@ -109,6 +110,10 @@ function registerTaskChecks(task: Command) {
     .option(
       '--deep',
       "the deep reader in place of the second: an adversarial reading of the paths the repository's review.deep lists (all changed paths when none match), on review.deep_model",
+    )
+    .option(
+      '--prove',
+      'the reader may back its findings with tests: it reads on a throwaway writable export with a shell, and the factory runs the tests its findings name on the head in a fresh container without network (review.prove_timeout_s); prints each finding proven or claimed',
     )
     .option(
       '--findings',
@@ -384,6 +389,7 @@ async function taskReview(
     json?: boolean
     taskOnly?: boolean
     deep?: boolean
+    prove?: boolean
     findings?: boolean
     send?: string
     reading?: string
@@ -392,9 +398,9 @@ async function taskReview(
   await withFactory(async (factory) => {
     const item = factory.items.get(id)
     if (!item) throw new Error(`no task ${id}`)
-    if (opts.deep && (opts.findings || opts.send !== undefined))
+    if ((opts.deep || opts.prove) && (opts.findings || opts.send !== undefined))
       throw new UserError(
-        "--deep reads the change; --findings and --send are of the second reader's last reading",
+        `${opts.deep ? '--deep' : '--prove'} reads the change; --findings and --send are of the second reader's last reading`,
       )
     if (opts.findings) {
       const last = factory.items.pulls.review(id)
@@ -421,6 +427,7 @@ async function taskReview(
     const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
     const r = await factory.readChange(item, base, head, {
       messages: !opts.taskOnly,
+      ...(opts.prove ? { prove: true } : {}),
       ...(scope
         ? {
             reader: 'deep' as const,
@@ -435,16 +442,36 @@ async function taskReview(
     if (opts.json)
       console.log(
         JSON.stringify(
-          { ...r.stored, text: r.text, retried: r.retried, ...(deep ? { deep } : {}) },
+          {
+            ...r.stored,
+            text: r.text,
+            retried: r.retried,
+            ...(deep ? { deep } : {}),
+            ...(opts.prove ? { proofs: r.proofs?.results ?? [] } : {}),
+          },
           null,
           2,
         ),
       )
     else
       console.log(
-        `${scope ? `${deepScopeLine(scope)}\n\n` : ''}${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
+        `${scope ? `${deepScopeLine(scope)}\n\n` : ''}${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}${opts.prove ? `\n\n${proveText(r.report, r.proofs?.results, head)}` : ''}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
       )
   })
+}
+
+/** what `--prove` showed: each finding proven or claimed, with what its test did */
+function proveText(
+  report: Parameters<typeof proofLines>[0] | null,
+  results: Parameters<typeof proofLines>[1] | undefined,
+  head: string,
+) {
+  if (!report || !results) return 'no proof: the reading has no report'
+  if (!report.findings.length) return 'no proof: no findings'
+  return [
+    `proofs (the reader's tests, run on ${head.slice(0, 7)} in a fresh container without network):`,
+    ...proofLines(report, results),
+  ].join('\n')
 }
 
 /** what `--deep` read: the guarded paths of the change, or why it read all of them */
