@@ -114,6 +114,22 @@ That package manager runs code of the repository, whatever its flags say: pnpm l
 
 Tests run the agent's code. The verification container has no network at all and no model key. See [Verification](verification.md).
 
+## A reader that writes tests
+
+A reader that [proves its findings](verification.md#proving-a-finding-with-a-test) (`review.deep_prove`, on by default for the deep reader; `review.prove` for the second reader) is an agent with a shell and a writable tree, like a write run:
+
+| | |
+| --- | --- |
+| Its tree | A throwaway export of the head it reads: writable, never the task's workspace, without a git directory. Deleted after the reading, whatever happened. |
+| Installed dependencies | Read-only volumes, installed (or found) for the head before the reader starts. |
+| Network and credentials | As an agent run: the model gateway only, no credential. |
+
+Nothing the reader writes reaches the task's workspace or branch. After its run the factory reads out of the export only the test files its findings name: a plain path inside the export, no symbolic link on the way or at the end, a regular file of at most 64 KiB, at most 20 files. Everything else in the export is deleted unread.
+
+**The factory runs the reader's tests.** They run as the repository's own tests do in verification: on a fresh export of the head, with the dependencies installed before the reader's files are added, in a fresh container with no network and no credentials, the dependency volumes read-only, for at most `review.prove_timeout_s`. A file that would decide how tests run or what is installed (a runner's config, `conftest.py`, a manifest, a lockfile) or that is already at the head is not added. The test is code an agent wrote, so it gets exactly the exposure of the agent's own code in verification, and no more. The settings are the factory's alone: a repository's `.factory/factory.yaml` cannot turn proving on.
+
+The run manifest records such a reading as `run.kind: proving-review`, with `sandbox.workspace: throwaway`, `sandbox.shell` and `sandbox.dependencies`.
+
 ## Git and GitHub
 
 - **The host never runs git inside a directory the agent wrote.** A repository's git configuration and hooks can execute commands; the factory commits the agent's work from a git directory the agent cannot reach.

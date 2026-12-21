@@ -14,7 +14,12 @@ export interface RunManifest {
   schema: 1
   run: {
     id: string
-    kind: 'run' | 'preflight' | 'review'
+    /**
+     * `run` writes the task's change; `preflight` and `review` read a read-only tree;
+     * `proving-review` is a reading that may write and run tests in a throwaway export (see
+     * `sandbox.workspace`)
+     */
+    kind: 'run' | 'preflight' | 'review' | 'proving-review'
     seq: number | null
     started_at: string
   }
@@ -53,7 +58,19 @@ export interface RunManifest {
     image: string
     /** image content id at run time; null when the sandbox cannot say */
     image_id: string | null
-    workspace: 'read-write' | 'read-only'
+    /**
+     * `read-write` = the task's workspace; `read-only` = an export of the head mounted read-only;
+     * `throwaway` = a writable export of the head, deleted after the run: nothing of it reaches the
+     * task's workspace or branch, only the test files the reader's findings name are read out of it
+     */
+    workspace: 'read-write' | 'read-only' | 'throwaway'
+    /**
+     * whether the agent could run commands (a shell). Absent on older manifests. Claude Code keeps
+     * its shell in a read-only run; OpenCode's is denied there.
+     */
+    shell?: boolean
+    /** dependency volumes mounted read-only into the container; absent = none, or an older manifest */
+    dependencies?: 'read-only'
     /** docker network of the agent container: the gateway's internal one, or `bridge` (open) */
     network: string
     /** `gateway` = the agent held no credential; `direct` = it had the model key in its env */

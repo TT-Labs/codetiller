@@ -115,6 +115,7 @@ export {
   CLASSIFY_MODES,
   type Classify,
   numberedFindings,
+  proofLines,
   REVIEW_LEVELS,
   type Reader,
   type ReviewLevel,

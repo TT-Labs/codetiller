@@ -375,9 +375,11 @@ Commands:
                                        of the harness that offers it (\`none\` = each config decides).
                                        \`<task> <model>\`: for one task, one of its config's harness
                                        (\`default\` = no own choice)
-  review [options] [id]                second reader on its own: a read-only agent reads the task's
-                                       change (or --base..--head of its repo) and reports what tests
-                                       cannot say; nothing is recorded on the task. --reread: the
+  review [options] [id]                second reader on its own: an agent reads the task's change
+                                       (or --base..--head of its repo) and reports what tests cannot
+                                       say; read-only, or with --prove on a throwaway writable
+                                       export with a shell, its tests run by the factory; nothing is
+                                       recorded on the task, also with --prove. --reread: the
                                        recorded notes and ok readings of a period, read again
   ci [options] <id>                    what the repository's CI says about the task's pull request;
                                        --fix sends the failing checks and the end of their logs to
@@ -492,9 +494,10 @@ Options:
 $ tiller task review --help
 Usage: tiller task review [options] [id]
 
-second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo)
-and reports what tests cannot say; nothing is recorded on the task. --reread: the recorded notes and
-ok readings of a period, read again
+second reader on its own: an agent reads the task's change (or --base..--head of its repo) and
+reports what tests cannot say; read-only, or with --prove on a throwaway writable export with a
+shell, its tests run by the factory; nothing is recorded on the task, also with --prove. --reread:
+the recorded notes and ok readings of a period, read again
 
 Options:
   --base <commit>    read the change from this commit (default: the task's base)
@@ -504,6 +507,10 @@ Options:
   --deep             the deep reader in place of the second: an adversarial reading of the paths the
                      repository's review.deep lists (all changed paths when none match), on
                      review.deep_model
+  --prove            the reader may back its findings with tests: it reads on a throwaway writable
+                     export with a shell, and the factory runs the tests its findings name on the
+                     head in a fresh container without network (review.prove_timeout_s); prints each
+                     finding proven or claimed
   --findings         print the findings of the task's last reading, numbered (concerns first); reads
                      nothing
   --send <which>     send findings of the task's last reading to the agent and queue a run: all,

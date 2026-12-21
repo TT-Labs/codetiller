@@ -69,7 +69,7 @@ export class Launcher {
       workspace: r.workspace,
       promptFile,
       config: r.config,
-      readOnly: r.kind !== 'run' || undefined,
+      readOnly: !writes(r.kind) || undefined,
       volumes: r.volumes,
       tmpfs: r.tmpfs,
       stateDir: r.stateDir,
@@ -104,7 +104,11 @@ export class Launcher {
   /** The inputs of a run, written before the agent starts. */
   private async manifest(item: WorkItem, r: FactoryRun, access: ModelAccess): Promise<RunManifest> {
     const { config, skills } = r
-    const readOnly = r.kind !== 'run'
+    const readOnly = !writes(r.kind)
+    const denied =
+      config.harness === 'opencode'
+        ? openCodeDenied(readOnly)
+        : ['WebFetch', 'WebSearch', ...(readOnly ? ['Edit', 'Write', 'NotebookEdit'] : [])]
     return {
       schema: 1,
       run: { id: r.id, kind: r.kind, seq: r.seq, started_at: new Date().toISOString() },
@@ -133,13 +137,12 @@ export class Launcher {
       sandbox: {
         image: r.image,
         image_id: (await this.deps.sandbox.imageId?.(r.image)) ?? null,
-        workspace: readOnly ? 'read-only' : 'read-write',
+        workspace: r.kind === 'run' ? 'read-write' : readOnly ? 'read-only' : 'throwaway',
         network: access.network ?? 'bridge',
         model_access: access.via,
-        disallowed_tools:
-          config.harness === 'opencode'
-            ? openCodeDenied(readOnly)
-            : ['WebFetch', 'WebSearch', ...(readOnly ? ['Edit', 'Write', 'NotebookEdit'] : [])],
+        disallowed_tools: denied,
+        shell: config.harness === 'opencode' ? !denied.includes('bash') : true,
+        ...(r.volumes?.length ? { dependencies: 'read-only' as const } : {}),
       },
       prompt: { template: r.template, sha256: sha256(r.prompt) },
       skills: skills.map(({ name, source, ref, sha256: hash, tokens }) => ({
@@ -155,11 +158,23 @@ export class Launcher {
   }
 }
 
+/**
+ * May the agent of a run of this kind change the tree it is given (and, on OpenCode, use a
+ * shell)? A write run, on the task's workspace; a proving reading, on a throwaway export of the
+ * head that is deleted after it. Every run has the same network and credentials whatever its kind:
+ * the model gateway's network, no credential in the container.
+ */
+export const writes = (kind: RunManifest['run']['kind']) =>
+  kind === 'run' || kind === 'proving-review'
+
 /** What one agent run of the factory is made of. */
 export interface FactoryRun {
   id: string
   dir: string
-  /** `run` writes; the others read a tree they cannot change */
+  /**
+   * `run` writes the task's workspace; `proving-review` writes a throwaway export ({@link writes});
+   * the others read a tree they cannot change
+   */
   kind: RunManifest['run']['kind']
   seq: number | null
   /** the commit the agent starts from */

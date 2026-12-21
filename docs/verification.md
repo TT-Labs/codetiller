@@ -365,7 +365,7 @@ review:
   deep_model: claude-opus-5-5   # optional; default: review.model, else the task's model
 ```
 
-The deep reader is read-only and runs like the second reader: its own session, a clean export of the commit, no editing tools, the same limits, on the harness of its model. Its brief is adversarial: find an input that makes the guard pass wrongly, such as a symlinked parent directory, data that leaves through another field than the one checked, or a check of a file's path but not its content. Its prompt lists the guarded paths the change touches next to the diff, as a JSON array of strings: a file name is chosen by the change, so the brief tells the reader that the list is data, like the diff, and a name that reads as an instruction is itself a finding. A finding names the input and the line that lets it through.
+The deep reader runs like the second reader: its own session, a clean export of the commit, the same limits, on the harness of its model. By default it may [prove its findings with tests](#proving-a-finding-with-a-test), and then reads on a writable throwaway export with a shell; with `deep_prove: false` it is read-only, without editing tools. Its brief is adversarial: find an input that makes the guard pass wrongly, such as a symlinked parent directory, data that leaves through another field than the one checked, or a check of a file's path but not its content. Its prompt lists the guarded paths the change touches next to the diff, as a JSON array of strings: a file name is chosen by the change, so the brief tells the reader that the list is data, like the diff, and a name that reads as an instruction is itself a finding. A finding names the input and the line that lets it through.
 
 Both readers see every file of the diff as text, whatever the change's `.gitattributes` say (`-diff`, `binary`) and without diff drivers, so an attribute cannot turn a change into a binary blob they cannot read. `tiller task diff` stays a binary-safe patch for `git apply`.
 
@@ -383,7 +383,32 @@ The globs match the whole path from the repository's root. `*` and `?` stay with
 
 An entry is read the way a list of paths is meant, so that none silently matches nothing. Whitespace around it is dropped, a leading `/` or `./` is the repository's root, and an entry without `*` or `?` names a file or a directory: the path itself and everything below it (`src/auth` is `src/auth` and `src/auth/**`). An entry that cannot name a path of the repository is an error when the settings are read, naming the entry: an empty entry, a `.` or `..` segment, `//`, a backslash, `[ ]` or `{ }`. In a repository's `.factory/factory.yaml` that error stops the second reader for the task, like any invalid `review` setting.
 
-`tiller task review <id> --deep` runs the deep reader on its own, on the task's change or on `--base`/`--head`, for example to check it against past tasks whose findings came from a human. It reads the paths of `review.deep` the change touches, or every changed path when there are none, and says which. Nothing is recorded on the task.
+`tiller task review <id> --deep` runs the deep reader on its own, on the task's change or on `--base`/`--head`, for example to check it against past tasks whose findings came from a human. It reads the paths of `review.deep` the change touches, or every changed path when there are none, and says which. Nothing is recorded on the task. Add `--prove` to replay the proving reading: the output then ends with each finding proven or claimed and what its test did.
+
+#### Proving a finding with a test
+
+A finding is a claim: a reader that is wrong costs the agent a round and the reviewer a look. So a reader may back a finding with a test that fails on the branch for the reason it gives. This is on for the deep reader (`review.deep_prove: true`) and off for the second reader (`review.prove: false`); only the factory's `tiller.yaml` sets either, a repository's `.factory/factory.yaml` that tries is an error. See [`factory.review`](configuration.md#factoryreview) for the settings and why these are the recommended values.
+
+A reader that proves:
+
+1. **Reads on a throwaway export.** The head is exported fresh, its dependencies are installed (or found) on that export, and the reader gets it writable, with a shell, the dependencies read-only, and the model gateway as its only way out, as an agent run has. Its prompt tells it that it may write tests there and run them with the repository's test command. A [round reading](#reading-only-the-rounds-change) never proves. The brief is the prompt `prompts/factory/review-prove.md`, put where `review.md` and `review-deep.md` have `{{prove}}`; their `{{workspace}}` line says whether the tree is read-only. A working directory's own copy of either prompt needs both placeholders, or the reader is not told it may prove.
+2. **Names its tests.** A finding it proved carries `test` (the test file's path), `test_name` (as the runner reports it, describe blocks joined with ` > `) and `assertion` (a part of the failure message, at least 8 characters, or `/a regex/`). A finding it could not prove gives the failing case in words, as before.
+3. **Gives up only those files.** After the run the factory reads out of the export the files the findings name, and nothing else: a plain path inside the export, no symbolic link on the way, a regular file of at most 64 KiB, at most 20 files. Then the export is deleted, also when the reading failed. Nothing the reader wrote or changed reaches the task's workspace or branch.
+4. **Its tests run where the repository's tests run.** On another fresh export of the head, in a fresh container without network or credentials, only the reader's files, for at most `review.prove_timeout_s` per suite. What may be added and when a finding counts as proven is listed under [`factory.review`](configuration.md#factoryreview).
+
+Each finding that names a test is stored with its state (`proven` or `claimed`), the reason it is not proven, what the test did on the branch, and the test as the reader wrote it. The runner's output is kept with the reading's run (`proof.log`). The timeline and the pull request mark every finding of a proving reading:
+
+```text
+deep reader: 2 concerns, 1 note, 1 of 3 proven by a test
+
+- [quality, proven] `src/guard.ts:12` symlinked parent accepted: …
+  test `src/guard.proof.test.ts` › `guard > lets a symlinked parent through` fails on the branch: AssertionError: accepted a path through a symlinked parent
+- [quality, claimed] `src/guard.ts:30` empty path accepted: …
+  test `src/guard.proof.test.ts` › `guard > empty` proves nothing (passed): the test passed on the branch
+- [note, claimed] `src/guard.ts:41` a case in words: …
+```
+
+A proven finding weighs as much as a claimed one: proving says which findings a test backs, it does not change the verdict, the review round or the merge decision. When the proof run cannot be made (no dependencies, a container that does not start), the reading stands and every finding that names a test stays claimed (`no_report`), with the reason.
 
 ## Known open
 

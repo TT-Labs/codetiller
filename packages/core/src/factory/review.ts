@@ -4,6 +4,7 @@ import type { Harness } from '../config/config.js'
 import { isLocalModel, type LocalModels } from '../sandbox/local-models.js'
 import { UserError } from '../util/errors.js'
 import { globProblem, matchGlobs } from '../util/glob.js'
+import type { ProofResult } from './proof.js'
 
 /**
  * The second reader. After a change passed verification, a read-only agent reads it
@@ -166,7 +167,15 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
  * For the timeline and the PR: the verdict line, then one entry per finding, concerns first. A
  * round reading says so first, with the sent findings it resolved; its findings are those open.
  */
-export function renderReview(r: ReviewReport, reader: Reader = 'second'): string {
+export function renderReview(
+  r: ReviewReport,
+  reader: Reader = 'second',
+  /**
+   * what the reader's tests showed, when it proved (`review.deep_prove`, `review.prove`): every
+   * finding is then marked proven or claimed. undefined = a reading without proving.
+   */
+  proofs?: ProofMark[],
+): string {
   const who = readerName(reader)
   if (r.round) {
     const { resolved } = r.round
@@ -177,14 +186,20 @@ export function renderReview(r: ReviewReport, reader: Reader = 'second'): string
   if (!r.findings.length) return `${who}: no concerns${r.summary ? `\n\n${r.summary}` : ''}`
   const concerns = r.findings.filter(blocking)
   const notes = r.findings.filter((f) => !blocking(f))
+  const proofOf = (f: ReviewFinding) => proofs?.find((p) => p.finding === r.findings.indexOf(f))
+  const proven = proofs ? r.findings.filter((f) => proofOf(f)?.state === 'proven').length : 0
   const head = [
     ...(concerns.length ? [count(concerns.length, 'concern', 'concerns')] : ['no concerns']),
     ...(notes.length ? [count(notes.length, 'note', 'notes')] : []),
+    ...(proofs ? [`${proven} of ${r.findings.length} proven by a test`] : []),
   ].join(', ')
   const line = (f: ReviewFinding) => {
     const at = where(f)
     const tag = blocking(f) ? f.kind : 'note'
-    return `- [${tag}] ${at ? `\`${at}\` ` : ''}${wordsOf(f)}`
+    const p = proofOf(f)
+    const state = proofs ? `, ${p?.state ?? 'claimed'}` : ''
+    const text = `- [${tag}${state}] ${at ? `\`${at}\` ` : ''}${wordsOf(f)}`
+    return p ? `${text}\n  ${proofLine(p)}` : text
   }
   return [
     `${who}: ${head}`,
@@ -192,6 +207,24 @@ export function renderReview(r: ReviewReport, reader: Reader = 'second'): string
     '',
     ...[...concerns, ...notes].map(line),
   ].join('\n')
+}
+
+/** What {@link renderReview} shows of one finding's proof. */
+export type ProofMark = Pick<
+  ProofResult,
+  'finding' | 'state' | 'reason' | 'test' | 'test_name' | 'detail'
+>
+
+const oneLine = (s: string, max = 200) => {
+  const t = s.replace(/\s+/g, ' ').trim()
+  return t.length > max ? `${t.slice(0, max)}…` : t
+}
+
+/** the line under a finding that names a test: what the test did on the branch */
+function proofLine(p: ProofMark): string {
+  const test = `test \`${p.test}\`${p.test_name ? ` › \`${p.test_name}\`` : ''}`
+  if (p.state === 'proven') return `${test} fails on the branch: ${oneLine(p.detail)}`
+  return `${test} proves nothing (${p.reason ?? 'not_run'}): ${oneLine(p.detail)}`
 }
 
 /** the diff goes into the prompt; past this size the reader is told to read the files instead */
@@ -519,6 +552,21 @@ export function findingsMessage(
 /** The findings of a reading, numbered as {@link pickFindings} takes them: `1. [quality] …`. */
 export const numberedFindings = (r: ReviewReport): string[] =>
   orderedFindings(r).map((f, i) => `${i + 1}. [${tagOf(f)}] ${at(f)}${wordsOf(f)}`)
+
+/**
+ * Per finding of a proving reading, numbered as {@link numberedFindings} numbers them: proven or
+ * claimed, and what its test did on the branch (`tiller task review --prove`).
+ */
+export function proofLines(r: ReviewReport, proofs: ProofResult[]): string[] {
+  return orderedFindings(r).flatMap((f, i) => {
+    const p = proofs.find((x) => x.finding === r.findings.indexOf(f))
+    const head = `${i + 1}. ${p?.state ?? 'claimed'}: [${tagOf(f)}] ${at(f)}${f.title}`
+    if (!p) return [head, '   no test: a claim in words']
+    const test = `\`${p.test}\`${p.test_name ? ` › \`${p.test_name}\`` : ''}`
+    const why = p.reason ? ` (${p.reason})` : ''
+    return [head, `   test ${test}: ${p.outcome} on the branch${why}: ${oneLine(p.detail, 400)}`]
+  })
+}
 
 /** The timeline's words for findings sent: how many of each, and their titles. */
 export function sentFindings(findings: ReviewFinding[]): string {

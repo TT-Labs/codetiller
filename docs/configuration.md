@@ -181,8 +181,7 @@ A finding is **proven** only when all of these hold:
 
 The assertion must have at least 8 characters, and must not match about any failure (`/.*/`, `/(?:)/`, a blank, `expected`). A failure proves nothing, whatever it says, when it happened at compile or collection, in a hook (`beforeEach`, `afterAll`), by a timeout, or by a name, type or import error of the test's own code (`TypeError`, `ReferenceError`, `ImportError`, `Cannot find module`). A proving test asserts on the behaviour, for example with `expect(() => f()).toThrow(...)` or `pytest.raises`. Otherwise the finding stays **claimed**, with the reason: `passed`, `did_not_compile`, `no_report`, `other_failure`, `bad_assertion` (none, too short, or matches anything) or `not_run`.
 
-> [!NOTE]
-> Proving is not wired into a reading yet: these settings are read and checked, and the plumbing that runs and records a proof is in place, but no reading runs one so far.
+A reader that proves reads on a writable throwaway export of the head instead of a read-only one, with a shell and the dependencies mounted read-only; see [Proving a finding with a test](verification.md#proving-a-finding-with-a-test). A [round reading](verification.md#reading-only-the-rounds-change) never proves.
 
 > [!NOTE]
 > **Recommended: keep the defaults.** `deep_prove: true`, because the deep reader reads only the few changes that touch guarded paths, and there a finding that is proven or not is worth one more test run. `prove: false`, because the second reader reads every verified change: proving there adds a container run, the dependency mount and up to `prove_timeout_s` to each one, and makes the reader spend turns and budget writing tests. Turn it on only when the second reader's findings are often disputed. `prove_timeout_s: 300`: a reader's tests are a file or two, so a run that takes longer is usually stuck; raise it for a repository whose single test files take longer to start (a slow compile, a database fixture).
@@ -686,7 +685,7 @@ How a run works:
 
 - The agent reaches the model through the model gateway's local route (`/local/v1`, OpenAI-compatible), with the run's token like every other run. It holds no other credential and may call only the run's model. Without the gateway (direct model access) a run on `opencode` stops before the agent starts.
 - Before the agent starts, the factory writes OpenCode's config file with one provider, `tiller`, that points at the gateway. The token is not in the file: OpenCode reads it from the environment. The agent runs as `opencode run --standalone --auto --format json -m tiller/<model>`.
-- Web lookups are denied. A read-only run (the [preflight](tasks.md#preflight), the second reader) also has no file edits and no shell, on top of the read-only workspace.
+- Web lookups are denied. A read-only run (the [preflight](tasks.md#preflight), the second reader) also has no file edits and no shell, on top of the read-only workspace. A reader that [proves its findings](verification.md#proving-a-finding-with-a-test) has both, on a throwaway export of the head.
 - The repository's own OpenCode config (`opencode.json`, `.opencode/`) is ignored, so a repository cannot allow tools again, add MCP servers or replace the provider. OpenCode also does not look up model lists, updates or free models; the container has no route out for them.
 - OpenCode's sessions are kept per task, like Claude Code's, so a follow-up run continues the same session (`--session`).
 - The context file the agent reads is `AGENTS.md`, as for Codex.
