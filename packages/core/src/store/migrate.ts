@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type Database from 'better-sqlite3'
+import { roundRows } from './migrate-rounds.js'
 import { verdictColumn } from './migrate-verdicts.js'
 import { SCHEMA } from './schema.js'
 
@@ -154,6 +155,12 @@ export const MIGRATIONS: Migration[] = [
       if (!columns.includes('refusal_said'))
         db.exec('ALTER TABLE work_proofs ADD COLUMN refusal_said TEXT')
     },
+  },
+  {
+    name: 'review rounds and findings sent by hand are told by data, not by their text (work_events.cause, work_review_rounds.event_id); the round rows a task in the middle of its loop lacks are made',
+    // a task whose loop began before work_review_rounds gets the rows of its earlier rounds, so
+    // its rounds keep the numbers they had
+    up: roundRows,
   },
 ]
 

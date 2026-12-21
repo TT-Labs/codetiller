@@ -115,7 +115,17 @@ export interface WorkEvent {
   verdict: Verdict | null
   /** which human, as the authenticating proxy named them; null = not known (token, CLI, before) */
   person: string | null
+  /** what an `enqueued` entry sent the agent, as data; null = none of {@link EVENT_CAUSES} */
+  cause: EventCause | null
 }
+
+/**
+ * What an `enqueued` entry sent the agent, kept with it so nothing reads its text to tell:
+ * `review_round` = the factory's review round (`work_review_rounds.event_id`), `findings_by_hand`
+ * = a person sent the second reader's findings, `deep_findings_by_hand` = the deep reader's.
+ */
+export const EVENT_CAUSES = ['review_round', 'findings_by_hand', 'deep_findings_by_hand'] as const
+export type EventCause = (typeof EVENT_CAUSES)[number]
 
 export type AgentSignal = 'done' | 'needs_human' | 'none'
 

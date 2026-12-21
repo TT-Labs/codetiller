@@ -45,6 +45,8 @@ export interface StoredRound {
   answer_head: string | null
   created_at: string
   updated_at: string
+  /** the round's `enqueued` entry (work_events.id); null = none recorded */
+  event_id: number | null
 }
 
 export interface StoredLoopFinding {
@@ -403,17 +405,18 @@ export class ReviewLoops {
     )
   }
 
-  /** a new round, sent from `head` */
-  addRound(itemId: string, n: number, head: string) {
+  /** round `n`, sent from `head`; `eventId` = its `enqueued` entry (work_events.id) */
+  addRound(itemId: string, n: number, head: string, eventId: number | null = null) {
     const now = this.db.now()
     this.db.run(
-      `INSERT OR REPLACE INTO work_review_rounds (item_id, n, head, state, run_id, answer_head, created_at, updated_at)
-       VALUES (?, ?, ?, 'sent', NULL, NULL, ?, ?)`,
+      `INSERT OR REPLACE INTO work_review_rounds (item_id, n, head, state, run_id, answer_head, created_at, updated_at, event_id)
+       VALUES (?, ?, ?, 'sent', NULL, NULL, ?, ?, ?)`,
       itemId,
       n,
       head,
       now,
       now,
+      eventId,
     )
   }
 

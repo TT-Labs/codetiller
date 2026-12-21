@@ -43,7 +43,7 @@ import { spentOver } from './launcher.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { readManifest } from './manifest.js'
 import { attemptNote, issueText, prBody } from './messages.js'
-import type { WorkEvent, WorkItem, WorkRun } from './model.js'
+import type { EventCause, WorkEvent, WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { type ProofFile, type ProofResult, proveFindings, takeProofFiles } from './proof.js'
@@ -189,13 +189,15 @@ const READ_ONLY_TREE =
 const THROWAWAY_TREE =
   'The repository with the change applied is in /workspace: a throwaway copy, yours to write and run tests in (see "Back a finding with a test" below). Nothing you change there reaches the change or its branch.'
 
-/** how the timeline marks a review round sent back to the agent (and how rounds are counted) */
-const REVIEW_ROUND = 'second reader'
-/** how the timeline marks findings a person sent (not a round: not counted, not capped) */
+/**
+ * how the timeline says findings a person sent (not a round: not counted, not capped); the entry
+ * carries its cause (`findings_by_hand`), which is what tells it
+ */
 const SENT_BY_HAND = 'findings of the second reader sent to the agent by hand'
 /**
- * the same for the deep reader's findings (`review.deep_send`): not a round of the second reader,
- * so the run that answers them is read in full ({@link answersSentFindings} does not count it)
+ * the same for the deep reader's findings (`review.deep_send`, cause `deep_findings_by_hand`): not
+ * a round of the second reader, so the run that answers them is read in full
+ * ({@link answersSentFindings} does not count it)
  */
 const DEEP_SENT_BY_HAND = 'findings of the deep reader sent to the agent by hand'
 
@@ -350,18 +352,29 @@ export class Delivery {
         : []
       // the deep reader's findings go the way the second reader's do, after them
       items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }, deep, proven))
-      // the round as data: its findings by their number in the message, second reader's first
-      items.loops.addRound(item.id, round.n, head)
-      // numbered as the message numbers them: the second reader's, then the deep reader's
-      for (const [i, c] of send.entries())
-        items.loops.setFinding(
-          item.id,
-          c,
-          { counts: true, outcome: 'sent', round: round.n, number: i + 1 },
-          c.row?.id,
-        )
+      // the round as data, tied to its `enqueued` entry: its findings by their number in the
+      // message, second reader's first
       const sent = `${sentFindings([...findings, ...deep])} sent to the agent (round ${round.n} of ${round.of})`
-      items.event(item.id, 'factory', 'enqueued', `${REVIEW_ROUND}: ${sent}`, run.id)
+      items.store.db.transaction(() => {
+        const event = items.event(
+          item.id,
+          'factory',
+          'enqueued',
+          `second reader: ${sent}`,
+          run.id,
+          undefined,
+          'review_round',
+        )
+        items.loops.addRound(item.id, round.n, head, event)
+        // numbered as the message numbers them: the second reader's, then the deep reader's
+        for (const [i, c] of send.entries())
+          items.loops.setFinding(
+            item.id,
+            c,
+            { counts: true, outcome: 'sent', round: round.n, number: i + 1 },
+            c.row?.id,
+          )
+      })()
       log(`second reader: ${sent}`)
       return { pushed: false, note, status, reading: read.text, requeued: true }
     }
@@ -1068,7 +1081,13 @@ export class Delivery {
     id: string,
     which: 'all' | ReviewLevel | number[],
     opts: { reading: string; head: string; person?: string; reader?: Reader },
-  ): Promise<{ message: string; note: string; reading: string; sent: number[] }> {
+  ): Promise<{
+    message: string
+    note: string
+    cause: EventCause
+    reading: string
+    sent: number[]
+  }> {
     const reader = opts.reader ?? 'second'
     const name = readerName(reader)
     const item = this.items.get(id)
@@ -1098,6 +1117,7 @@ export class Delivery {
           ? findingsMessage([], from, findings, proven)
           : findingsMessage(findings, from, [], proven),
       note: `${reader === 'deep' ? DEEP_SENT_BY_HAND : SENT_BY_HAND}: ${sentFindings(findings)}`,
+      cause: reader === 'deep' ? 'deep_findings_by_hand' : 'findings_by_hand',
       reading: reading.run_id,
       sent: findingNumbers(reading.report, findings),
     }
@@ -1410,13 +1430,9 @@ export class Delivery {
     return loopSection({ ...l, ...(l.stop ? { stop: l.stop } : { stop: undefined }) })
   }
 
-  /** Review rounds that already went back to the agent for this task. */
+  /** Review rounds that already went back to the agent for this task (`work_review_rounds`). */
   reviewRounds(id: string): number {
-    return this.items
-      .events(id)
-      .filter(
-        (e) => e.actor === 'factory' && e.kind === 'enqueued' && e.text?.startsWith(REVIEW_ROUND),
-      ).length
+    return this.items.loops.rounds(id).length
   }
 
   /**
@@ -1915,8 +1931,8 @@ export function answersSentFindings(
   if (between.some((e) => e.kind === 'run_started')) return false
   const queued = between.filter((e) => e.kind === 'enqueued')
   const sent = (e: WorkEvent) =>
-    (e.actor === 'human' && Boolean(e.text?.startsWith(SENT_BY_HAND))) ||
-    (e.actor === 'factory' && Boolean(e.text?.startsWith(REVIEW_ROUND)))
+    (e.actor === 'human' && e.cause === 'findings_by_hand') ||
+    (e.actor === 'factory' && e.cause === 'review_round')
   const messages = between.filter((e) => e.kind === 'message')
   return queued.length > 0 && queued.every(sent) && messages.length === queued.length
 }

@@ -301,6 +301,29 @@ it('a finding fixed without a test the round added or changed says so in the pul
   store.close()
 })
 
+it('a round is kept with its enqueued entry, and the rows are what counts the rounds', () => {
+  const { store, items, t } = fixture()
+  // an entry that only says it is a round makes none
+  items.event(t.id, 'factory', 'enqueued', 'second reader: 1 concern sent (round 1 of 2)')
+  expect(items.loops.rounds(t.id)).toEqual([])
+  const e = items.event(
+    t.id,
+    'factory',
+    'enqueued',
+    'second reader: 1 concern sent (round 1 of 2)',
+    undefined,
+    undefined,
+    'review_round',
+  )
+  items.loops.addRound(t.id, 1, 'h1', e)
+  expect(items.events(t.id).find((x) => x.id === e)?.cause).toBe('review_round')
+  expect(items.loops.rounds(t.id)).toMatchObject([{ n: 1, event_id: e, state: 'sent' }])
+  // answering it keeps the entry
+  items.loops.answer(t.id, 1, 'r1', 'h2', 'answered')
+  expect(items.loops.rounds(t.id)).toMatchObject([{ n: 1, event_id: e, state: 'answered' }])
+  store.close()
+})
+
 it("a round's cost is every write run of it: failed, cut off or asking ones too, up to the one that answered", () => {
   const { store, items, t } = fixture()
   const ran = (id: string, cost: number) => {

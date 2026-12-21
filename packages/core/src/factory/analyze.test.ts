@@ -34,9 +34,16 @@ const at = (min: number) => new Date(Date.UTC(2026, 10, 1, 0, min)).toISOString(
 
 /** a timeline from `[minute, actor, kind, text?, run?]` rows */
 function timeline(
-  rows: [number, WorkEvent['actor'], WorkEvent['kind'], (string | null)?, string?][],
+  rows: [
+    number,
+    WorkEvent['actor'],
+    WorkEvent['kind'],
+    (string | null)?,
+    string?,
+    WorkEvent['cause']?,
+  ][],
 ): WorkEvent[] {
-  return rows.map(([min, actor, kind, text = null, run]) => ({
+  return rows.map(([min, actor, kind, text = null, run, cause = null]) => ({
     id: ++seq,
     item_id: 'T',
     at: at(min),
@@ -46,6 +53,7 @@ function timeline(
     run_id: run ?? null,
     verdict: kind === 'verification' ? bareVerdict('pass') : null,
     person: null,
+    cause,
   }))
 }
 
@@ -168,7 +176,14 @@ describe('triggerOf', () => {
       [0, 'human', 'created'],
       [1, 'human', 'enqueued'],
       [2, 'factory', 'run_started', 'run 1', 'a'],
-      [3, 'factory', 'enqueued', 'second reader: concerns sent to the agent (round 1 of 2)'],
+      [
+        3,
+        'factory',
+        'enqueued',
+        'second reader: concerns sent to the agent (round 1 of 2)',
+        undefined,
+        'review_round',
+      ],
       [4, 'factory', 'run_started', 'run 2', 'b'],
       [5, 'human', 'message', 'please also do x'],
       [5, 'human', 'enqueued', 'PR comment by jan'],
@@ -186,6 +201,24 @@ describe('triggerOf', () => {
       'retry',
       'moved_base',
       'ci',
+    ])
+  })
+  it('a review round is told by its cause, not by what its entry says', () => {
+    const events = timeline([
+      [0, 'human', 'enqueued'],
+      [1, 'factory', 'run_started', 'run 1', 'a'],
+      [2, 'factory', 'enqueued', 'findings went back (round 1 of 2)', undefined, 'review_round'],
+      [3, 'factory', 'run_started', 'run 2', 'b'],
+      [4, 'factory', 'enqueued', 'second reader: a text alone is no round'],
+      [5, 'factory', 'run_started', 'run 3', 'c'],
+      [6, 'human', 'enqueued', 'findings by hand', undefined, 'findings_by_hand'],
+      [7, 'factory', 'run_started', 'run 4', 'd'],
+    ])
+    expect(started(events).map((s) => triggerOf(events, s))).toEqual([
+      'first',
+      'review_round',
+      'person',
+      'person',
     ])
   })
   it('a task the factory queued by itself', () => {

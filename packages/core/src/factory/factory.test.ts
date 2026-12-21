@@ -7603,6 +7603,46 @@ const NOTES_ONLY = {
   ],
 }
 
+it('a task in the middle of its loop at the upgrade: the rounds are its rows, the next one numbered after the row the migration made', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto', level: 'notes', max_rounds: 2, counts: 'all' },
+    reader: NOTES_ONLY,
+    // round 1 went back before the rounds were kept as data: the migration made its row from
+    // its entry, already answered
+    before: (items, item) => {
+      const e = items.event(
+        item.id,
+        'factory',
+        'enqueued',
+        'second reader: 1 concern ([quality] x) sent to the agent (round 1 of 2)',
+        undefined,
+        undefined,
+        'review_round',
+      )
+      items.loops.addRound(item.id, 1, 'h0', e)
+      items.loops.answer(item.id, 1, 'r0', 'h1', 'answered')
+    },
+  })
+  const events = items.events(item.id)
+  expect(events.findLast((e) => e.kind === 'message')?.text).toContain(
+    'This is review round 2 of 2',
+  )
+  expect(events.at(-1)).toMatchObject({
+    kind: 'enqueued',
+    text: 'second reader: 1 note ([note] pin it) sent to the agent (round 2 of 2)',
+    cause: 'review_round',
+  })
+  expect(items.loops.rounds(item.id).map((r) => [r.n, r.event_id])).toEqual([
+    [1, expect.any(Number)],
+    [2, events.at(-1)?.id],
+  ])
+})
+
 it('fix auto at level notes: a reading with only notes goes back to the agent, once per max_rounds', async () => {
   const prs: string[] = []
   const { items, factory, item } = await lockfileTask({
@@ -7629,7 +7669,10 @@ it('fix auto at level notes: a reading with only notes goes back to the agent, o
     kind: 'enqueued',
     text: 'second reader: 1 note ([note] pin it) sent to the agent (round 1 of 1)',
     person: null,
+    cause: 'review_round',
   })
+  // the round's row is tied to its entry: that is what reads the run that answers it as a round
+  expect(items.loops.rounds(item.id)).toMatchObject([{ n: 1, event_id: events.at(-1)?.id }])
   // the rounds are used up: the next reading's notes stay with the human, the PR opens
   await factory.execute(item.id)
   // the answer changed nothing (the agent writes the same file): read in full, the loop stops
@@ -8095,13 +8138,25 @@ it('a person sends chosen findings to the agent: recorded with who, not counted 
   await read('rv-1')
   const delivery = (factory as unknown as { delivery: { reviewRounds(id: string): number } })
     .delivery
-  // the automatic round was used up
+  // an entry that only says it is a round is none: the rounds are their rows
   items.event(
     item.id,
     'factory',
     'enqueued',
     'second reader: 1 concern (…) sent to the agent (round 1 of 1)',
   )
+  expect(delivery.reviewRounds(item.id)).toBe(0)
+  // the automatic round was used up
+  const roundEvent = items.event(
+    item.id,
+    'factory',
+    'enqueued',
+    'second reader: 1 concern (…) sent to the agent (round 1 of 1)',
+    undefined,
+    undefined,
+    'review_round',
+  )
+  items.loops.addRound(item.id, 1, await repo.head(), roundEvent)
   expect(delivery.reviewRounds(item.id)).toBe(1)
   // numbers count concerns first: 2 is the note
   const t = await factory.sendReview(item.id, [2], { reading: 'rv-1', person: 'alice' })
@@ -8117,6 +8172,7 @@ it('a person sends chosen findings to the agent: recorded with who, not counted 
     kind: 'enqueued',
     text: 'findings of the second reader sent to the agent by hand: 1 note ([note] style)',
     person: 'alice',
+    cause: 'findings_by_hand',
   })
   // not a round
   expect(delivery.reviewRounds(item.id)).toBe(1)
@@ -8217,6 +8273,7 @@ it("a person sends the deep reader's findings by hand: with their proven test, r
     kind: 'enqueued',
     text: 'findings of the deep reader sent to the agent by hand: 1 concern ([quality] symlinked parent accepted)',
     person: 'alice',
+    cause: 'deep_findings_by_hand',
   })
   // recorded on the deep reading: its proven test runs again on the head that answers it
   expect(items.pulls.review(item.id, 'deep')?.sent).toEqual([1])
