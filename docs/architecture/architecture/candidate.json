@@ -9,7 +9,7 @@
     "repository": {
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
-      "revision": "a25a586eee4ddb3bede77dd9c3c46d0d5c52231e"
+      "revision": "dfebd03a8b44de5ebc2ad42556a66ba81f85ee91"
     }
   },
   "layout": {
@@ -40,19 +40,25 @@
       "type": "external",
       "label": "GitHub",
       "sublabel": "issues · alerts · PRs · CI",
-      "explanation": "Issues with the repository's label and open Dependabot alerts become tasks (importing never queues a run). A /tiller comment from a maintainer on a task's PR queues a run; CI results are read back. A merged PR completes the task, a closed one cancels it.",
+      "explanation": "Issues with the repository's label, open Dependabot alerts and code scanning alerts become tasks. An issue is never queued by the factory; alert tasks may be, within daily limits, with security.queue: auto. A /tiller comment from a maintainer on a task's PR queues a run; CI results are read back. With security.merge: auto the factory may turn on GitHub's auto-merge for a Dependabot PR it judged safe. A merged PR completes the task, a closed one cancels it.",
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 48,
-          "end_line": 72,
+          "line": 108,
+          "end_line": 132,
           "label": "intake: label, Dependabot"
         },
         {
-          "path": "packages/core/src/factory/sync.ts",
-          "line": 198,
-          "end_line": 202,
-          "label": "/tiller PR comments"
+          "path": "packages/core/src/factory/code-scanning.ts",
+          "line": 122,
+          "end_line": 122,
+          "label": "code scanning alerts"
+        },
+        {
+          "path": "packages/core/src/factory/auto-merge.ts",
+          "line": 37,
+          "end_line": 37,
+          "label": "auto-merge"
         }
       ],
       "pos": [
@@ -68,8 +74,8 @@
       "sources": [
         {
           "path": "packages/cli/src/cli.ts",
-          "line": 14,
-          "end_line": 26
+          "line": 15,
+          "end_line": 27
         }
       ],
       "pos": [
@@ -82,12 +88,12 @@
       "type": "frontend",
       "label": "Server",
       "sublabel": "API /api + web UI",
-      "explanation": "Every API call needs the UI token, and only known Host values are answered. The same process serves the built web dashboard.",
+      "explanation": "Every API call needs the UI token, or a sign-in an authenticating proxy vouches for (server.auth.proxy), and only known Host values are answered. The same process serves the built web dashboard.",
       "sources": [
         {
           "path": "packages/server/src/app.ts",
-          "line": 10,
-          "end_line": 17,
+          "line": 11,
+          "end_line": 18,
           "label": "API, host + token"
         },
         {
@@ -95,6 +101,12 @@
           "line": 23,
           "end_line": 43,
           "label": "web UI"
+        },
+        {
+          "path": "packages/server/src/app.ts",
+          "line": 82,
+          "end_line": 82,
+          "label": "proxy sign-in"
         }
       ],
       "pos": [
@@ -131,24 +143,24 @@
       "label": "Worker",
       "sublabel": "queue · max_concurrent",
       "emphasis": true,
-      "explanation": "Starts only runs a human queued, up to factory.max_concurrent (default 2). Polls intake and PRs, launches every sandbox, verifies, and pushes.",
+      "explanation": "Starts queued runs, up to factory.max_concurrent (default 2): queued by a human, or alert tasks the factory queued within daily limits. A model held back by the API's rate limit waits; its tasks stay queued. Polls intake and PRs, launches every sandbox, verifies, and pushes.",
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 560,
-          "end_line": 577,
+          "line": 615,
+          "end_line": 635,
           "label": "kick: up to max"
         },
         {
-          "path": "packages/core/src/factory/deps.ts",
-          "line": 17,
-          "end_line": 28,
-          "label": "max_concurrent"
+          "path": "packages/core/src/factory/auto-queue.ts",
+          "line": 40,
+          "end_line": 40,
+          "label": "security auto-queue"
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 82,
-          "end_line": 96,
+          "line": 119,
+          "end_line": 133,
           "label": "lockfiles, then verify"
         }
       ],
@@ -196,8 +208,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/launcher.ts",
-          "line": 45,
-          "end_line": 91,
+          "line": 51,
+          "end_line": 97,
           "label": "prompt, manifest per run"
         },
         {
@@ -220,13 +232,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/github-auth.ts",
-          "line": 4,
-          "end_line": 51
+          "line": 5,
+          "end_line": 52
         },
         {
           "path": "packages/cli/src/env.ts",
-          "line": 291,
-          "end_line": 308,
+          "line": 344,
+          "end_line": 361,
           "label": "App, else token"
         }
       ],
@@ -239,26 +251,26 @@
       "id": "agent",
       "type": "backend",
       "label": "Agent container",
-      "sublabel": "Claude Code · no credentials",
+      "sublabel": "Claude Code · OpenCode · no credentials",
       "emphasis": true,
-      "explanation": "Workspace mounted read-write for a run, read-only for preflight and the second reader (review). Its only network is the gateway's internal network; its API key is a run token worth nothing elsewhere.",
+      "explanation": "Claude Code on Anthropic models, or OpenCode on a local model. Workspace mounted read-write for a run, read-only for preflight and the second reader (review). Its only network is the gateway's internal network; its API key is a run token worth nothing elsewhere.",
       "sources": [
         {
           "path": "packages/core/src/agents/claude-code.ts",
-          "line": 79,
-          "end_line": 96,
+          "line": 87,
+          "end_line": 104,
           "label": "mounts, network"
         },
         {
-          "path": "packages/core/src/factory/launcher.ts",
-          "line": 65,
-          "end_line": 65,
-          "label": "ro unless kind=run"
+          "path": "packages/core/src/agents/opencode.ts",
+          "line": 135,
+          "end_line": 135,
+          "label": "OpenCode adapter"
         },
         {
           "path": "packages/core/src/sandbox/sandbox.ts",
-          "line": 122,
-          "end_line": 143,
+          "line": 130,
+          "end_line": 151,
           "label": "non-root, no caps"
         }
       ],
@@ -276,8 +288,8 @@
       "sources": [
         {
           "path": "packages/core/src/sandbox/deps.ts",
-          "line": 134,
-          "end_line": 185,
+          "line": 139,
+          "end_line": 190,
           "label": "dependency install"
         },
         {
@@ -288,8 +300,8 @@
         },
         {
           "path": "packages/core/src/factory/lockfile.ts",
-          "line": 307,
-          "end_line": 319,
+          "line": 323,
+          "end_line": 335,
           "label": "registry proxy only"
         }
       ],
@@ -306,8 +318,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/verify.ts",
-          "line": 94,
-          "end_line": 103,
+          "line": 104,
+          "end_line": 113,
           "label": "clean export"
         },
         {
@@ -327,7 +339,7 @@
       "type": "security",
       "label": "Model gateway",
       "sublabel": "model key · budget",
-      "explanation": "Forwards messages, count_tokens and models only, adds the API key, allows the run's one model and refuses calls once budget_usd is spent. Runs are opened and closed by the factory only.",
+      "explanation": "Forwards the Anthropic API (messages, count_tokens, models) and, with factory.local_models, a local model server under /local/v1 (keyless). Adds the API key, allows the run's one model, refuses server-side tools and anything the model API would fetch by URL or file id, and refuses calls once budget_usd is spent. Runs are opened and closed by the factory only. (An OpenAI Responses route exists for Codex; no run uses it yet.)",
       "sources": [
         {
           "path": "images/gateway/gateway.mjs",
@@ -335,16 +347,16 @@
           "end_line": 23
         },
         {
-          "path": "packages/core/src/sandbox/gateway.ts",
-          "line": 190,
-          "end_line": 195,
-          "label": "docker: 2 networks"
+          "path": "images/gateway/gateway.mjs",
+          "line": 24,
+          "end_line": 60,
+          "label": "local model route"
         },
         {
-          "path": "packages/cli/src/env.ts",
-          "line": 124,
-          "end_line": 146,
-          "label": "k8s: gateway holds key"
+          "path": "packages/core/src/sandbox/gateway.ts",
+          "line": 231,
+          "end_line": 236,
+          "label": "docker: 2 networks"
         }
       ],
       "pos": [
@@ -365,8 +377,8 @@
         },
         {
           "path": "packages/core/src/sandbox/registry.ts",
-          "line": 55,
-          "end_line": 84,
+          "line": 56,
+          "end_line": 85,
           "label": "npm, Go, PyPI env"
         }
       ],
@@ -406,6 +418,24 @@
       ],
       "pos": [
         756,
+        900
+      ]
+    },
+    {
+      "id": "localmodel",
+      "type": "external",
+      "label": "Local model server",
+      "sublabel": "Ollama · optional",
+      "explanation": "factory.local_models: an OpenAI-compatible server (Ollama, llama.cpp) on your own hardware. Only the gateway reaches it; tiller audit checks that agents cannot.",
+      "sources": [
+        {
+          "path": "docs/trust-boundary.md",
+          "line": 38,
+          "end_line": 58
+        }
+      ],
+      "pos": [
+        420,
         900
       ]
     }
@@ -524,6 +554,11 @@
       "variant": "security"
     },
     {
+      "from": "gateway",
+      "to": "localmodel",
+      "label": "keyless"
+    },
+    {
       "from": "install",
       "to": "registry",
       "label": "read only",
@@ -542,7 +577,7 @@
     {
       "from": "ghcred",
       "to": "github",
-      "label": "push · draft PR",
+      "label": "push · draft PR · auto-merge",
       "variant": "emphasis"
     }
   ],
@@ -560,7 +595,7 @@
       "dot": "cyan",
       "title": "Main path",
       "items": [
-        "Issue or alert imported; a human queues the run",
+        "Issue or alert imported; a human queues the run (alert tasks: the factory may, within daily limits)",
         "Agent edits the workspace; factory commits outside it",
         "Changed manifest: lockfile step in the install container, lockfiles committed",
         "Fresh offline container verifies a clean export; only then push and draft PR"

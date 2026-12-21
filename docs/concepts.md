@@ -19,14 +19,14 @@ This split is the main idea of the factory. Questions, answers and review are pa
 - **The factory decides whether a change is verified.** The agent saying it is done is the start of verification, not the result.
 - **A human merges.** The factory opens draft pull requests and never merges one. The one opt-in exception: with [`security.merge: auto`](configuration.md#auto-merge), the factory may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges it once the branch protection is satisfied.
 
-Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration.md#security) for a repository, the factory queues the tasks it made from that repository's Dependabot and code scanning alerts, within daily limits. A task from an issue is never queued by the factory.
+Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration.md#automatic-queueing) for a repository, the factory queues the tasks it made from that repository's Dependabot and code scanning alerts, within daily limits. A task from an issue is never queued by the factory.
 
 ## States of a task
 
 | State | Meaning |
 | --- | --- |
 | `IMPORTED` | Created, nothing queued. |
-| `QUEUED` | A human asked for a run; the worker will pick it up. |
+| `QUEUED` | A human asked for a run (or the factory did, with `security.queue: auto`); the worker will pick it up. A run cut off by the model API's rate limit also comes back here to wait. |
 | `PREFLIGHT` | The read-only assessment before the first run is in progress. |
 | `RUNNING` | The agent is working. |
 | `WAITING_FOR_HUMAN` | The preflight stopped the task, or the agent asked a question. |

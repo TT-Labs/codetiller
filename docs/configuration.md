@@ -214,7 +214,7 @@ factory:
 ```
 
 > [!NOTE]
-> The `codex` harness is not runnable yet: there is no Codex adapter, the model gateway forwards to the Anthropic API only, and there are no built-in Codex prices. Its models can be listed, but a Codex model without a price is refused, and a run on a `codex` config stops before the agent starts.
+> The `codex` harness is not runnable yet: there is no Codex adapter, the factory does not open runs on the model gateway's [OpenAI route](trust-boundary.md#the-openai-responses-api), and there are no built-in Codex prices. Its models can be listed, but a Codex model without a price is refused, and a run on a `codex` config stops before the agent starts.
 
 ### factory.local_models
 
@@ -619,7 +619,7 @@ model: claude-opus-5-5
 > [!WARNING]
 > **The codex harness is not runnable yet**
 >
-> `configs/codex.yaml` loads, gets a hash and can be named for a task, but a run on it stops with `the codex harness is not runnable yet`. What is missing: the Codex adapter (`codex exec --json` and its transcript), an OpenAI route in the model gateway, and Codex prices. Until then a task on `codex` cannot run; create tasks with a `claude-code` config.
+> `configs/codex.yaml` loads, gets a hash and can be named for a task, but a run on it stops with `the codex harness is not runnable yet`. What is missing: the Codex adapter (`codex exec --json` and its transcript), runs opened on the model gateway's [OpenAI route](trust-boundary.md#the-openai-responses-api) (the gateway has the route; the factory gives it no key and opens no run there), and Codex prices. Until then a task on `codex` cannot run; create tasks with a `claude-code` config.
 
 ### The opencode harness
 
@@ -708,4 +708,4 @@ A large model keeps a change across 20 files and several concepts together in on
 - Settings are files and environment variables. The UI's settings page covers the default model of each harness; the rest is edited on disk and read at start.
 - One hosted model provider: the Anthropic API. Local models run on the `opencode` harness through the gateway's local route only, from a [local model server](#factorylocal_models) with an OpenAI-compatible API (Docker hosts only, and still with an `ANTHROPIC_API_KEY`).
 - The `opencode` harness has no turn limit: `limits.max_turns` is not enforced there.
-- The `codex` harness has a shipped config and a list in `factory.models` and is not runnable yet: no adapter, no OpenAI route in the gateway, no Codex prices.
+- The `codex` harness has a shipped config and a list in `factory.models` and is not runnable yet: no adapter, no runs on the gateway's OpenAI route, no Codex prices.
