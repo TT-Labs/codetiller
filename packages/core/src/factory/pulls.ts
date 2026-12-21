@@ -95,6 +95,8 @@ export interface StoredProof {
   after_fix_head: string | null
   /** the agent's reason for refusing the test; null = not refused */
   refusal: string | null
+  /** the refusal the pull request was given (its body or a comment); null = none */
+  refusal_said: string | null
 }
 
 /** What a proven test did on one head after a fix (`work_proof_checks`). */
@@ -332,6 +334,17 @@ export class Pulls {
         runId,
         finding,
       ) > 0
+    )
+  }
+
+  /** The pull request was given `refusal` of this proof: in the body it opened with, or a comment. */
+  setRefusalSaid(runId: string, finding: number, refusal: string) {
+    this.db.run(
+      'UPDATE work_proofs SET refusal_said = ?, updated_at = ? WHERE run_id = ? AND finding = ?',
+      refusal,
+      this.db.now(),
+      runId,
+      finding,
     )
   }
 

@@ -3988,6 +3988,43 @@ it('after the fix each proven test runs again on the new head: passing closes it
   expect(comments[1]).toContain('audit lines belong to another task')
 })
 
+it('a refusal is said on the pull request once it reached it: one recorded but never said, or whose comment failed, is said when repeated', async () => {
+  const { items, item, ws, repo, delivery, comments, factory } = await provenRound()
+  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  const summary = 'Refuse test `src/open.proof.test.ts`: the task never asked for an audit line'
+  // recorded before the pull request opened, with a head its test passed on: the opening body
+  // had no section for it, so the pull request never got it
+  items.pulls.setProofAfterFix('rv-proven', 1, 'passed', {
+    head: 'b'.repeat(40),
+    refusal: 'the task never asked for an audit line',
+  })
+  writeFileSync(join(ws, 'again.txt'), 'again\n')
+  await repo.commitAll('tiller: run 3')
+  await delivery.recheckProven(item, await repo.head(), summary, () => {}, undefined, dir)
+  expect(comments.filter((c) => c.includes('**Proven test refused.**'))).toHaveLength(1)
+  expect(items.pulls.proofs('rv-proven')[1]?.refusal_said).toBe(
+    'the task never asked for an audit line',
+  )
+  // a comment that fails is not said: the next run that repeats the refusal says it
+  const forge = (factory as unknown as { deps: FactoryDeps }).deps.forge as Forge
+  const comment = forge.comment.bind(forge)
+  forge.comment = async () => {
+    throw new Error('GitHub is down')
+  }
+  const other = 'Refuse test `src/open.proof.test.ts`: audit lines belong to another task'
+  writeFileSync(join(ws, 'third.txt'), 'third\n')
+  await repo.commitAll('tiller: run 4')
+  await delivery.recheckProven(item, await repo.head(), other, () => {}, undefined, dir)
+  expect(comments).toHaveLength(1)
+  expect(items.events(item.id).at(-1)?.text).toContain('PR comment failed: GitHub is down')
+  forge.comment = comment
+  writeFileSync(join(ws, 'fourth.txt'), 'fourth\n')
+  await repo.commitAll('tiller: run 5')
+  await delivery.recheckProven(item, await repo.head(), other, () => {}, undefined, dir)
+  expect(comments).toHaveLength(2)
+  expect(comments[1]).toContain('audit lines belong to another task')
+})
+
 it('a pass closes a proven finding only on the head it passed on: a later head that brings the bug back runs it again and it is open there', async () => {
   const { items, item, ws, repo, delivery, seen } = await provenRound()
   const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
