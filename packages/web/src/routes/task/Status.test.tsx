@@ -271,3 +271,44 @@ it('a pull request behind or in conflict names the branch it targets', () => {
   expect(screen.getByText('conflicts with the default branch')).toBeTruthy()
   expect(screen.getByText(/The pull request conflicts with the default branch\./)).toBeTruthy()
 })
+
+const reading = (state: string) =>
+  detail({
+    item: { id: 'T-1', title: 'Fix upload', state, repo: 'o/r' },
+    review: {
+      run_id: 'rv-1',
+      verdict: 'concerns',
+      report: {
+        summary: '',
+        findings: [
+          { kind: 'quality', weight: 'note', file: '', title: 'style', detail: '' },
+          { kind: 'quality', weight: 'change', file: 'a.ts', title: 'wrong name', detail: '' },
+          { kind: 'quality', weight: 'note', file: '', title: 'naming', detail: '' },
+        ],
+      },
+    },
+  })
+
+it("the second reader's findings go to the agent in one action, the ticked ones, numbered concerns first", async () => {
+  show(reading('PR_OPEN'))
+  const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[]
+  expect(boxes).toHaveLength(3)
+  expect(boxes.every((b) => b.checked)).toBe(true)
+  // the concern is first: 2 = style, 3 = naming
+  fireEvent.click(screen.getByLabelText(/style/))
+  fireEvent.click(screen.getByText('Send 2 to the agent'))
+  await waitFor(() =>
+    expect(requests.some((r) => r.url === '/api/tasks/T-1/review/send')).toBe(true),
+  )
+  expect(requests.find((r) => r.url === '/api/tasks/T-1/review/send')?.body).toEqual({
+    reading: 'rv-1',
+    findings: [1, 3],
+  })
+})
+
+it('a task that cannot be queued shows the findings without boxes', () => {
+  show(reading('RUNNING'))
+  expect(screen.getByText('wrong name')).toBeTruthy()
+  expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+  expect(screen.queryByText(/to the agent$/)).toBeNull()
+})

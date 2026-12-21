@@ -33,7 +33,7 @@ factory:
   skills: []
 
   # second reader of every verified change. Off unless enabled here.
-  review: { enabled: false, fix: off, max_rounds: 1 }
+  review: { enabled: false, fix: off, level: concerns, max_rounds: 1 }
 
   # attempts one task may have side by side (`tiller task attempts`); 1 = off
   attempts: { max: 1 }
@@ -142,8 +142,9 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | --- | --- | --- |
 | `enabled` | `false` | Run the second reader. |
 | `model` | the task's model | The model the reader reads with, on that model's harness: OpenCode for a model of [`factory.local_models`](#factorylocal_models), else Claude Code (see [Second reader](verification.md#second-reader)). It must have a price, unless it is a local model. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the reader's budget. |
-| `fix` | `off` | `off`: advisory. `auto`: its concerns go back to the agent before the pull request opens. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
-| `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens. |
+| `fix` | `off` | `off`: advisory. `auto`: its findings go back to the agent before the pull request opens, as far as `level` says. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
+| `level` | `concerns` | With `fix: auto`, which findings go back. `concerns`: the concerns only, and only a reading with concerns starts a round. `notes`: the notes as well, and a reading with only notes starts a round too. |
+| `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens, at either level. Findings a person sends from the dashboard or with `tiller task review --send` are not counted and not capped (see [Send findings by hand](verification.md#send-findings-by-hand)). |
 
 A repository overrides any of these in `review:` of its own `.factory/factory.yaml`.
 

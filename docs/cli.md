@@ -130,7 +130,7 @@ Options of `tiller task enqueue`:
 | `tiller task update <id>` | Brings the base branch (the one the pull request targets) into the task. A clean merge is verified and pushed; conflicts are queued for the agent. Before a pull request exists it merges the branch the task started from, and refuses for a task that started on neither the base nor the default branch. |
 | `tiller task verify <id>` | Verifies the task branch again without an agent run, and pushes when it passes. |
 | `tiller task ci <id>` | What the repository's CI says about the task's pull request. `--fix` sends the failing checks and the end of their logs to the agent. |
-| `tiller task review <id>` | Runs the second reader on its own. Nothing is recorded on the task. When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
+| `tiller task review <id>` | Runs the second reader on its own. Nothing is recorded on the task (except with `--send`, which reads nothing and sends the last reading's findings to the agent). When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
 
 Options of `tiller task verify`:
 
@@ -147,6 +147,8 @@ Options of `tiller task review`:
 | `--head <commit>` | Up to this commit. Default: the head of the task branch. |
 | `--json` | Print the report as JSON. `retried` is `null`, or `{ text, run_id }` when the first report could not be read and the change was read once more (`run_id` is that first reading's run). |
 | `--task-only` | Give the reader the task text without the human messages that came later. |
+| `--findings` | Print the findings of the task's last reading, numbered, concerns first. Reads nothing. |
+| `--send <which>` | Send findings of the task's last reading to the agent and queue a run: `all`, `concerns`, `notes`, or numbers from `--findings` (`1,3`). Recorded on the timeline, not counted as a review round. See [Send findings by hand](verification.md#send-findings-by-hand). |
 
 ### Models and experiments
 

@@ -565,6 +565,48 @@ describe('sign-in through a proxy', () => {
       { value: 'claude-sonnet-5-5', at: expect.any(String), person: 'bob' },
     ])
   })
+
+  it('a person sends chosen findings of the second reader to the agent, under their name', async () => {
+    const t = items.create({
+      title: 'Three',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    items.pulls.addReview({
+      run_id: 'rv-1',
+      item_id: t.id,
+      head: 'h',
+      verdict: 'concerns',
+      report: {
+        summary: '',
+        findings: [
+          { kind: 'quality', weight: 'note', file: '', title: 'style', detail: '' },
+          { kind: 'quality', weight: 'change', file: 'a.ts', title: 'wrong', detail: '' },
+        ],
+      },
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    const alice = { 'x-forwarded-user': 'alice' }
+    const path = `/api/tasks/${t.id}/review/send`
+    expect((await write(PROXY, path, { findings: 'some' }, alice)).status).toBe(400)
+    expect((await write(PROXY, path, { findings: [5], reading: 'rv-1' }, alice)).status).toBe(400)
+    const r = await write(PROXY, path, { findings: [2], reading: 'rv-1' }, alice)
+    expect(r.status).toBe(200)
+    expect(((await r.json()) as { item: { state: string } }).item.state).toBe('QUEUED')
+    expect(items.events(t.id).at(-1)).toMatchObject({
+      actor: 'human',
+      kind: 'enqueued',
+      text: 'findings of the second reader sent to the agent by hand: 1 note ([note] style)',
+      person: 'alice',
+    })
+  })
 })
 
 describe('sign-in through a proxy, over HTTP', () => {

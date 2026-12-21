@@ -773,6 +773,11 @@ export class Factory {
     return this.delivery.readChange(item, base, head, opts)
   }
 
+  /** a person sends findings of the latest reading to the agent (see `Delivery.sendReview`) */
+  sendReview(...a: Parameters<Delivery['sendReview']>) {
+    return this.delivery.sendReview(...a)
+  }
+
   onboard(repo: string, opts: Parameters<typeof onboardRepo>[2]) {
     return onboardRepo(this.base, repo, opts)
   }

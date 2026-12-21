@@ -47,7 +47,16 @@ export function parseReview(finalText: string | undefined): ReviewReport {
 }
 
 // a finding about the checks themselves is never a mere remark, whatever the reader called it
-const blocking = (f: ReviewFinding) => f.weight === 'change' || f.kind === 'verification'
+export const blocking = (f: ReviewFinding) => f.weight === 'change' || f.kind === 'verification'
+
+/**
+ * The findings in the order the timeline, the PR, the dashboard and `tiller task review
+ * --findings` show them: concerns first, then notes. A finding's number (1-based) is its place here.
+ */
+export const orderedFindings = (r: ReviewReport): ReviewFinding[] => [
+  ...r.findings.filter(blocking),
+  ...r.findings.filter((f) => !blocking(f)),
+]
 
 export const reviewVerdict = (r: ReviewReport): ReviewVerdict =>
   r.findings.some(blocking) ? 'concerns' : r.findings.length ? 'notes' : 'ok'
@@ -73,8 +82,7 @@ export function renderReview(r: ReviewReport): string {
     `second reader: ${head}`,
     ...(r.summary ? ['', r.summary] : []),
     '',
-    ...concerns.map(line),
-    ...notes.map(line),
+    ...[...concerns, ...notes].map(line),
   ].join('\n')
 }
 
@@ -147,21 +155,27 @@ export function factorySection(input: { written: LockfileWrite[]; resolved?: str
 
 /**
  * How the second reader runs: `enabled`; `model` reads in place of the task's model; `fix: auto`
- * sends its concerns back to the agent before the pull request opens, at most `max_rounds` times
- * per task; `off` keeps it advisory.
+ * sends its findings back to the agent before the pull request opens, at most `max_rounds` times
+ * per task; `off` keeps it advisory. `level` says which findings `fix: auto` sends: `concerns`,
+ * or `notes` (the notes as well, and a reading with only notes goes back too).
  */
 export interface ReviewSettings {
   enabled: boolean
   model?: string
   fix: 'off' | 'auto'
+  level: ReviewLevel
   max_rounds: number
 }
+
+export const REVIEW_LEVELS = ['concerns', 'notes'] as const
+export type ReviewLevel = (typeof REVIEW_LEVELS)[number]
 
 export const ReviewSettingsSchema = z
   .object({
     enabled: z.boolean().optional(),
     model: z.string().min(1).optional(),
     fix: z.enum(['off', 'auto']).optional(),
+    level: z.enum(REVIEW_LEVELS).optional(),
     max_rounds: z.number().int().min(0).optional(),
   })
   .strict()
@@ -182,7 +196,12 @@ export function readerHarness(
   return isLocalModel(model, local) ? 'opencode' : 'claude-code'
 }
 
-export const REVIEW_DEFAULTS: ReviewSettings = { enabled: false, fix: 'off', max_rounds: 1 }
+export const REVIEW_DEFAULTS: ReviewSettings = {
+  enabled: false,
+  fix: 'off',
+  level: 'concerns',
+  max_rounds: 1,
+}
 
 /** tiller.yaml `factory.review` over the defaults */
 export function reviewSettings(raw: unknown): ReviewSettings {
@@ -210,24 +229,91 @@ export function resolveReview(factory: ReviewSettings, repoFile?: string): Revie
   return { ...factory, ...defined(own) }
 }
 
-/** The concerns of a reading, as the agent's next message. Notes stay with the human. */
-export function concernsMessage(r: ReviewReport, round: number, rounds: number): string {
-  const at = (f: ReviewFinding) => (where(f) ? `\`${where(f)}\` ` : '')
+const at = (f: ReviewFinding) => (where(f) ? `\`${where(f)}\` ` : '')
+const tagOf = (f: ReviewFinding) => (blocking(f) ? f.kind : 'note')
+
+/** The findings the automatic round sends at a level: the concerns, or the notes as well. */
+export const findingsAt = (r: ReviewReport, level: ReviewLevel): ReviewFinding[] =>
+  orderedFindings(r).filter((f) => level === 'notes' || blocking(f))
+
+/**
+ * Findings of a reading, as the agent's next message. `round`: sent by the automatic round
+ * (`fix: auto`), round `n` of `of`; else a person chose them (`person`, when the sign-in proxy
+ * named them).
+ */
+export function findingsMessage(
+  findings: ReviewFinding[],
+  from: { round: { n: number; of: number } } | { person?: string },
+): string {
+  const notesOnly = findings.every((f) => !blocking(f))
+  const what = notesOnly ? 'notes on' : 'concerns about'
+  const head =
+    'round' in from
+      ? `A second reader (a separate, read-only session that saw only the task and your diff) has ${what} this change. This is review round ${from.round.n} of ${from.round.of}; a human reviews the pull request after it.`
+      : `${from.person ?? 'A human'} sends you these findings of a second reader (a separate, read-only session that saw only the task and your diff) about this change.`
   return [
-    `A second reader (a separate, read-only session that saw only the task and your diff) has concerns about this change. This is review round ${round} of ${rounds}; a human reviews the pull request after it.`,
+    head,
     '',
-    ...r.findings
-      .filter(blocking)
-      .map((f) => `- [${f.kind}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`),
+    ...findings.map((f) => `- [${tagOf(f)}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`),
     '',
-    'Fix what is right. Where a concern is wrong, leave the code and say why in your summary.',
+    notesOnly
+      ? 'Change what is worth it. Where a note is wrong or not worth a change, leave the code and say why in your summary.'
+      : 'Fix what is right. Where a finding is wrong, leave the code and say why in your summary.',
   ].join('\n')
+}
+
+/** The findings of a reading, numbered as {@link pickFindings} takes them: `1. [quality] …`. */
+export const numberedFindings = (r: ReviewReport): string[] =>
+  orderedFindings(r).map(
+    (f, i) => `${i + 1}. [${tagOf(f)}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`,
+  )
+
+/** The timeline's words for findings sent: how many of each, and their titles. */
+export function sentFindings(findings: ReviewFinding[]): string {
+  const concerns = findings.filter(blocking).length
+  const notes = findings.length - concerns
+  const counts = [
+    ...(concerns ? [count(concerns, 'concern', 'concerns')] : []),
+    ...(notes ? [count(notes, 'note', 'notes')] : []),
+  ].join(' and ')
+  return `${counts} (${findings.map((f) => `[${tagOf(f)}] ${f.title}`).join('; ')})`
+}
+
+/**
+ * Which findings of a reading a person picked, by number in {@link orderedFindings} (1-based),
+ * or by `all`, `concerns`, `notes`. Refused: a number that is not there, or a choice with nothing.
+ */
+export function pickFindings(
+  r: ReviewReport,
+  which: 'all' | ReviewLevel | number[],
+): ReviewFinding[] {
+  const all = orderedFindings(r)
+  let picked: ReviewFinding[]
+  if (which === 'all') picked = all
+  else if (which === 'concerns') picked = all.filter(blocking)
+  else if (which === 'notes') picked = all.filter((f) => !blocking(f))
+  else {
+    const bad = which.filter((n) => !Number.isInteger(n) || n < 1 || n > all.length)
+    if (bad.length)
+      throw new UserError(
+        `no finding ${bad.join(', ')}: the reading has ${count(all.length, 'finding', 'findings')}`,
+      )
+    picked = all.filter((_, i) => which.includes(i + 1))
+  }
+  if (!picked.length)
+    throw new UserError(
+      typeof which === 'string'
+        ? `the reading has no ${which === 'all' ? 'findings' : which}`
+        : 'no findings chosen',
+    )
+  return picked
 }
 
 /**
  * Does a reading go back to the agent before the pull request? Only with `fix: auto`, only
- * concerns, only for an agent run's change while there is no pull request yet, and only while
- * rounds are left. A reader that failed (`error`) never holds anything back.
+ * concerns (or notes too, at `level: notes`), only for an agent run's change while there is no
+ * pull request yet, and only while rounds are left. A reader that failed (`error`) never holds
+ * anything back.
  */
 export function sendsBack(
   settings: ReviewSettings,
@@ -237,7 +323,7 @@ export function sendsBack(
   return (
     settings.enabled &&
     settings.fix === 'auto' &&
-    verdict === 'concerns' &&
+    (verdict === 'concerns' || (verdict === 'notes' && settings.level === 'notes')) &&
     at.agentRun &&
     !at.prOpen &&
     at.rounds < settings.max_rounds
