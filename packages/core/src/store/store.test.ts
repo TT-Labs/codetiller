@@ -18,6 +18,7 @@ it('creates schema in memory', () => {
     'checks',
     'configs',
     'factory_costs',
+    'factory_marks',
     'failure_labels',
     'repo_unstable_clean',
     'repo_unstable_tests',

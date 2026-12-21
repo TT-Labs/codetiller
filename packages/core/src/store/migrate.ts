@@ -201,6 +201,18 @@ export const MIGRATIONS: Migration[] = [
         if (!columns.includes(column)) throw new Error(`factory_costs has no column ${column}`)
     },
   },
+  {
+    name: 'review.after_pr_budget_usd counts readings from this upgrade on (factory_marks after_pr_budget_usd)',
+    // readings recorded before the upgrade were made without the cap: counting them would leave
+    // the next head of a pull request that already spent more unread, and hold its merge, at once.
+    // schema.sql creates the table on every open, before this step; a new database gets no mark
+    // and counts every reading since its pull requests opened.
+    up: (db) => {
+      db.prepare(
+        "INSERT OR IGNORE INTO factory_marks (key, at) VALUES ('after_pr_budget_usd', ?)",
+      ).run(new Date().toISOString())
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */
