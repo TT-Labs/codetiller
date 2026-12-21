@@ -238,14 +238,18 @@ export class Pulls {
   /**
    * What the task's readings (both readers, every scope) recorded since its pull request opened
    * cost (USD): `work_reviews.cost_usd` of the rows created after the task's `work_prs` row. 0 =
-   * none, or no pull request.
+   * none, or no pull request. On a database upgraded from before `review.after_pr_budget_usd`,
+   * only the readings from the upgrade on count (`factory_marks` `after_pr_budget_usd`): the
+   * readings before it were made without the cap.
    */
   readingCostSincePr(itemId: string): number {
     return (
       this.db.one<{ usd: number | null }>(
         `SELECT SUM(r.cost_usd) AS usd FROM work_reviews r
            JOIN work_prs p ON p.item_id = r.item_id
-          WHERE r.item_id = ? AND r.created_at > p.created_at`,
+           LEFT JOIN factory_marks m ON m.key = 'after_pr_budget_usd'
+          WHERE r.item_id = ? AND r.created_at > p.created_at
+            AND (m.at IS NULL OR r.created_at >= m.at)`,
         itemId,
       )?.usd ?? 0
     )
