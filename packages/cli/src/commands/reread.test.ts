@@ -270,3 +270,34 @@ it("--reread waits at least the API's retry-after, and stops at --max-wait: the 
       rereadCommand(factory, undefined, { since: '2026-12-01', maxWait: bad }, io().io),
     ).rejects.toThrow(/--max-wait: not a number of minutes/)
 })
+
+it('--reread skips a reading whose base cannot be told: said on its line and in the summary, compared in none', async () => {
+  const { factory } = fake(readings.slice(0, 2), answers)
+  const reread = factory.reread
+  factory.reread = async (c, classify) =>
+    c.reading.run_id === 'R-2'
+      ? {
+          candidate: c,
+          verdict: 'skipped',
+          classify: null,
+          run_id: null,
+          cost_usd: null,
+          text: 'the base it read against is not recorded and cannot be told: …',
+        }
+      : reread(c, classify)
+  const t = io()
+  await rereadCommand(factory, undefined, { since: '2026-12-01', yes: true }, t.io)
+  const text = t.out.join('\n')
+  expect(text).toContain(
+    'T-2 R-2 at 2aaaaaa: notes → skipped (a human message followed): the base it read against is not recorded and cannot be told: …',
+  )
+  expect(text).toContain('1 readings read again with review.classify: scenario, $0.25')
+  expect(text).toContain(
+    'notes  1 readings · a human message followed 1 · of those now concerns 1 (100%)',
+  )
+  expect(text).toContain('skipped 1 readings: the base they read against cannot be told')
+  expect(t.out.at(-1)).toBe(`spent $0.25 on 1 reading; written to ${batchFile(t.artifacts)}`)
+  const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
+  expect(batch.summary).toMatchObject({ readings: 1, skipped: 1, errors: 0 })
+  expect(batch.readings[1]).toMatchObject({ reading: 'R-2', new: 'skipped' })
+})

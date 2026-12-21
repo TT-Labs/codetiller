@@ -833,7 +833,9 @@ export class Delivery {
   /** The changed paths of the task's change up to `head` that `review.deep` lists. */
   private async guarded(item: WorkItem, head: string, settings: ReviewSettings) {
     if (!settings.deep?.length) return []
-    return deepPaths(await this.changedPaths(item.id, item.base_commit, head), settings)
+    // the change's own paths: from where `head` left the base branch, as the readings diff
+    const base = await this.mustReadingBase(item, head)
+    return deepPaths(await this.changedPaths(item.id, base, head), settings)
   }
 
   /**
@@ -893,7 +895,8 @@ export class Delivery {
         verdict: last.verdict,
         report: last.report,
       }
-    const result = await this.readChange(item, opts.round?.from ?? item.base_commit, head, {
+    const base = opts.round?.from ?? (await this.mustReadingBase(item, head))
+    const result = await this.readChange(item, base, head, {
       ...opts,
       reader,
       record: true,
@@ -903,7 +906,7 @@ export class Delivery {
       log(result.retried.text)
     }
     const text = `${result.text}${what}`
-    items.pulls.addReview({ item_id: item.id, head, reader, ...result.stored })
+    items.pulls.addReview({ item_id: item.id, head, reader, base, ...result.stored })
     for (const p of result.proofs?.results ?? [])
       items.pulls.addProof(result.stored.run_id, item.id, p, {
         content: result.proofs?.files.find((f) => f.path === p.test)?.content ?? '',
@@ -1134,9 +1137,46 @@ export class Delivery {
   }
 
   /**
+   * The commit a reading of `head` diffs against: where `head` left the task's base branch, the
+   * merge-base of the task's base commit and `head`. That is the base commit itself while `head`
+   * contains it; after an update (`tiller task update`, `/tiller update`) moved the base commit to
+   * a later commit of the base branch, a head from before the update did not contain it, and
+   * `base_commit..head` would show the base branch's later changes as undone by the change.
+   * `why` = there is none: the base commit is not in the task's repository, or the two share no
+   * history. Throws when `head` cannot be read.
+   */
+  async readingBase(item: WorkItem, head: string): Promise<{ base: string } | { why: string }> {
+    const repo = this.base.paths.repo(item.id)
+    await repo.git(['cat-file', '-e', `${head}^{commit}`])
+    const at = item.base_commit.slice(0, 8)
+    const present = await repo.git(['cat-file', '-e', `${item.base_commit}^{commit}`]).then(
+      () => true,
+      () => false,
+    )
+    if (!present) return { why: `the task's base commit ${at} is not in the task's repository` }
+    const base = await repo
+      .git(['merge-base', item.base_commit, head])
+      .then((out) => out.trim())
+      .catch(() => '')
+    return base
+      ? { base }
+      : { why: `${head.slice(0, 7)} shares no history with the task's base commit ${at}` }
+  }
+
+  /** {@link readingBase}, or why there is none */
+  async mustReadingBase(item: WorkItem, head: string): Promise<string> {
+    const r = await this.readingBase(item, head)
+    if ('why' in r)
+      throw new UserError(`the base of a reading of ${head.slice(0, 7)} cannot be told: ${r.why}`)
+    return r.base
+  }
+
+  /**
    * A recorded reading of the second reader read again (`tiller task review --reread`): the whole
-   * change from the task's base to the head it read, with the task's reader settings of today
-   * (`classify` in place of `review.classify` when given) and the human messages said before it.
+   * change from the base it read against to the head it read, with the task's reader settings of
+   * today (`classify` in place of `review.classify` when given) and the human messages said
+   * before it. A reading from before its base was kept reads against where its head left the base
+   * branch ({@link readingBase}); when that cannot be told either, it is `skipped`, not read.
    * Nothing is recorded on the task. A head that cannot be read any more is an `error` result.
    */
   async reread(c: RereadCandidate, classify?: Classify): Promise<RereadResult> {
@@ -1144,7 +1184,19 @@ export class Delivery {
     try {
       const settings = await this.reviewFor(c.item)
       used = classify ?? settings.classify
-      const r = await this.readChange(c.item, c.item.base_commit, c.reading.head, {
+      const told = c.reading.base
+        ? { base: c.reading.base }
+        : await this.readingBase(c.item, c.reading.head)
+      if ('why' in told)
+        return {
+          candidate: c,
+          verdict: 'skipped',
+          classify: null,
+          run_id: null,
+          cost_usd: null,
+          text: `the base it read against is not recorded and cannot be told: ${told.why}`,
+        }
+      const r = await this.readChange(c.item, told.base, c.reading.head, {
         saidBefore: c.reading.created_at,
         model: settings.model,
         classify: used,

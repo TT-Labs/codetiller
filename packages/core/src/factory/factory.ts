@@ -967,6 +967,14 @@ export class Factory {
     return this.delivery.readChange(item, base, head, opts)
   }
 
+  /**
+   * what a reading of `head` diffs against when no base is given (`tiller task review`): where
+   * `head` left the task's base branch, never a later base commit `head` does not contain
+   */
+  readingBase(item: WorkItem, head: string) {
+    return this.delivery.mustReadingBase(item, head)
+  }
+
   /** the second reader's recorded readings to read again (`tiller task review --reread`) */
   rereadCandidates(filter: RereadFilter) {
     return rereadCandidates(this.items, filter)

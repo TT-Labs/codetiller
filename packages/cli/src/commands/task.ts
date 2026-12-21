@@ -103,7 +103,10 @@ function registerTaskChecks(task: Command) {
     .description(
       "second reader on its own: an agent reads the task's change (or --base..--head of its repo) and reports what tests cannot say; read-only, or with --prove on a throwaway writable export with a shell, its tests run by the factory; nothing is recorded on the task, also with --prove. --reread: the recorded notes and ok readings of a period, read again",
     )
-    .option('--base <commit>', "read the change from this commit (default: the task's base)")
+    .option(
+      '--base <commit>',
+      "read the change from this commit (default: where the head left the task's base branch)",
+    )
     .option('--head <commit>', 'up to this commit (default: the head of the task branch)')
     .option('--json', 'print the report as JSON')
     .option(
@@ -132,7 +135,7 @@ function registerTaskChecks(task: Command) {
     )
     .option(
       '--reread',
-      "read the second reader's recorded notes and ok readings again with today's prompt, at the head each read (of all tasks, or of <id>); prints old against new verdicts, records nothing",
+      "read the second reader's recorded notes and ok readings again with today's prompt, at the head and against the base each read (of all tasks, or of <id>); prints old against new verdicts, records nothing",
     )
     .option('--since <date>', 'with --reread: readings made on or after this date (required)')
     .option('--until <date>', 'with --reread: and before this date')
@@ -478,7 +481,9 @@ async function taskReview(
       return
     }
     const head = opts.head ?? (await factory.head(id))
-    const base = opts.base ?? item.base_commit
+    // where the head left the base branch: an update moves the task's base commit to a later
+    // commit of the base branch that a head from before it does not contain
+    const base = opts.base ?? (await factory.readingBase(item, head))
     const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
     const r = await factory.readChange(item, base, head, {
       messages: !opts.taskOnly,

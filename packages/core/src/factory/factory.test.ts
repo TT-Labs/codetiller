@@ -3522,6 +3522,89 @@ it("--reread: a reading the model API's rate limit cut off says so, with the ret
   expect(read.rateLimited).toBeUndefined()
 })
 
+it("a task updated after a reading: task review and --reread of that reading read the change alone, not the base branch's later changes", async () => {
+  const report = { summary: '', findings: [] }
+  const { items, factory, item, repo, push, prompts } = await taskWithPr(answerWith(report))
+  const read = await repo.head()
+  const settings: ReviewSettings = { ...REVIEW_DEFAULTS, enabled: true }
+  // a live reading keeps the base it read against
+  await secondRead(factory)(item, read, () => {}, settings)
+  expect(items.pulls.review(item.id)).toMatchObject({ head: read, base: item.base_commit })
+  // the base branch moves on and the task is updated: its base commit is now one `read` lacks
+  const main = push('other.txt', 'added on main\n')
+  await (await factory.update(item.id)).done
+  const updated = items.get(item.id) as WorkItem
+  expect(updated.base_commit).toBe(main)
+  const onlyTheChange = (prompt: string | undefined) => {
+    expect(prompt).toContain('+task version')
+    expect(prompt).not.toContain('other.txt')
+  }
+  // `tiller task review --head <read>`: the base where `read` left the base branch
+  const base = await factory.readingBase(updated, read)
+  expect(base).toBe(item.base_commit)
+  await factory.readChange(updated, base, read)
+  onlyTheChange(prompts.at(-1))
+  // the head after the update reads against the new base commit
+  expect(await factory.readingBase(updated, await repo.head())).toBe(main)
+  // --reread: against the base the reading recorded
+  const [c] = factory.rereadCandidates({ since: '2000-01-01' }).candidates
+  expect(c?.item.base_commit).toBe(main)
+  expect(c?.reading.base).toBe(item.base_commit)
+  expect((await factory.reread(c as RereadCandidate)).verdict).toBe('ok')
+  onlyTheChange(prompts.at(-1))
+  // a reading from before its base was kept: where its head left the base branch
+  const old = {
+    ...(c as RereadCandidate),
+    reading: { ...(c as RereadCandidate).reading, base: null },
+  }
+  expect((await factory.reread(old)).verdict).toBe('ok')
+  onlyTheChange(prompts.at(-1))
+  // ...and when that cannot be told (no history in common), it is skipped, not read
+  const tree = (await repo.git(['rev-parse', `${read}^{tree}`])).trim()
+  const orphan = (
+    await repo.git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', tree, '-m', 'x'])
+  ).trim()
+  const asked = prompts.length
+  const skipped = await factory.reread({ ...old, reading: { ...old.reading, head: orphan } })
+  expect(skipped).toMatchObject({ verdict: 'skipped', run_id: null, cost_usd: null })
+  expect(skipped.text).toBe(
+    `the base it read against is not recorded and cannot be told: ${orphan.slice(0, 7)} shares no history with the task's base commit ${main.slice(0, 8)}`,
+  )
+  expect(prompts.length).toBe(asked)
+  await expect(factory.readingBase(updated, orphan)).rejects.toThrow(
+    `the base of a reading of ${orphan.slice(0, 7)} cannot be told: ${orphan.slice(0, 7)} shares no history`,
+  )
+  // a base commit the task's repository does not hold is told apart from no common history
+  const gone = { ...updated, base_commit: 'e'.repeat(40) }
+  await expect(factory.readingBase(gone, read)).rejects.toThrow(
+    "cannot be told: the task's base commit eeeeeeee is not in the task's repository",
+  )
+  const missing = await factory.reread({ ...old, item: gone })
+  expect(missing).toMatchObject({ verdict: 'skipped' })
+  expect(missing.text).toContain("the task's base commit eeeeeeee is not in the task's repository")
+})
+
+it("a task updated after its change was made: the deep rule checks the change's own paths, not the base branch's later ones", async () => {
+  const { items, factory, item, repo, push } = await taskWithPr()
+  const read = await repo.head()
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.review = { ...REVIEW_DEFAULTS, enabled: true, deep: ['*.txt'] }
+  const delivery = (
+    factory as unknown as {
+      delivery: { deepNeeded(i: WorkItem, h: string): Promise<{ paths: string[] }> }
+    }
+  ).delivery
+  expect((await delivery.deepNeeded(item, read)).paths).toEqual(['a.txt'])
+  // main changes a guarded path the task never touched; the update moves the base commit there
+  push('other.txt', 'added on main\n')
+  await (await factory.update(item.id)).done
+  const updated = items.get(item.id) as WorkItem
+  // the head from before the update: only its own change, not other.txt as if it removed it
+  expect((await delivery.deepNeeded(updated, read)).paths).toEqual(['a.txt'])
+  // the head after the update: against the new base commit, the merged other.txt is not its own
+  expect((await delivery.deepNeeded(updated, await repo.head())).paths).toEqual(['a.txt'])
+})
+
 it("the second reader can read with a model of its own, and that model's limits", async () => {
   const report = { summary: '', findings: [] }
   const { items, factory, item, repo, requests } = await taskWithPr(answerWith(report))

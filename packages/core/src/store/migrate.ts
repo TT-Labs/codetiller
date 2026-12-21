@@ -170,6 +170,16 @@ export const MIGRATIONS: Migration[] = [
     // the places and numbers of before become the ids of the findings they named
     up: findingIds,
   },
+  {
+    name: 'a reading keeps the commit it diffed against (work_reviews.base)',
+    // readings from before keep NULL: `--reread` takes where their head left the base branch
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_reviews)').all() as { name: string }[]
+      ).map((c) => c.name)
+      if (!columns.includes('base')) db.exec('ALTER TABLE work_reviews ADD COLUMN base TEXT')
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

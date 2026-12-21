@@ -245,7 +245,10 @@ CREATE TABLE IF NOT EXISTS work_experiments (
 -- commit; `round` = only the change of a round that answered findings sent from the reading
 -- before it (its `report` then holds what stays open). Each finding of `report` carries its id
 -- (`id`, work_findings.id). `sent` = JSON list of the ids of this reading's findings sent to the
--- agent; NULL = none were.
+-- agent; NULL = none were. `base` = the commit the reading diffed against (`base..head`): for a
+-- full reading where `head` left the task's base branch (the merge-base of the task's base commit
+-- and `head`), for a round the head the reading before it read; `tiller task review --reread`
+-- reads against it again. NULL = a reading from before it was kept.
 CREATE TABLE IF NOT EXISTS work_reviews (
   run_id TEXT PRIMARY KEY,
   item_id TEXT NOT NULL REFERENCES work_items(id),
@@ -258,7 +261,8 @@ CREATE TABLE IF NOT EXISTS work_reviews (
   created_at TEXT NOT NULL,
   reader TEXT NOT NULL DEFAULT 'second',
   scope TEXT NOT NULL DEFAULT 'full',
-  sent TEXT
+  sent TEXT,
+  base TEXT
 );
 
 -- Every finding a reader raised on a task, one id for as long as it is followed

@@ -30,7 +30,8 @@ export interface RereadFilter {
 /** A recorded reading to read again. */
 export interface RereadCandidate {
   item: WorkItem
-  reading: Pick<StoredReview, 'run_id' | 'head' | 'cost_usd' | 'created_at'> & {
+  /** `base`: what it diffed against; null = not recorded, read against where `head` left the base branch */
+  reading: Pick<StoredReview, 'run_id' | 'head' | 'base' | 'cost_usd' | 'created_at'> & {
     verdict: RereadVerdict
   }
   /** a human message followed the reading before the task's next run (as `tiller analyze` counts) */
@@ -74,6 +75,7 @@ export function rereadCandidates(items: WorkItems, filter: RereadFilter): Reread
         reading: {
           run_id: r.run_id,
           head: r.head,
+          base: r.base,
           cost_usd: r.cost_usd,
           created_at: r.created_at,
           verdict: r.verdict,
@@ -104,8 +106,11 @@ export function expectedCost(candidates: RereadCandidate[]): { usd: number; unkn
 /** One reading read again: the new verdict, or why it could not be read. */
 export interface RereadResult {
   candidate: RereadCandidate
-  /** the verdict of today's reader; `error` = it failed, or the head could not be read */
-  verdict: ReviewVerdict
+  /**
+   * the verdict of today's reader; `error` = it failed, or the head could not be read; `skipped` =
+   * not read: the base it read against is not recorded and cannot be told
+   */
+  verdict: ReviewVerdict | 'skipped'
   /** how it classified (`--classify`, else the task's `review.classify`); none = never started */
   classify: Classify | null
   /** the new reading's run; none when the reading could not be started */
@@ -147,6 +152,8 @@ export interface RereadSummary {
   }
   /** readings that could not be read again */
   errors: number
+  /** readings not read: the base they read against is not recorded and cannot be told */
+  skipped: number
   /**
    * readings not done: the batch stopped before them (`--max-usd`, or the model API's rate limit
    * outlasted `--max-wait`); not counted as errors
@@ -154,7 +161,9 @@ export interface RereadSummary {
   notRead: number
 }
 
-export function rereadSummary(results: RereadResult[], rounds = 0, notRead = 0): RereadSummary {
+export function rereadSummary(all: RereadResult[], rounds = 0, notRead = 0): RereadSummary {
+  // a skipped reading was not read: it counts in none of the comparisons
+  const results = all.filter((r) => r.verdict !== 'skipped')
   const of = (v: RereadVerdict) => results.filter((r) => r.candidate.reading.verdict === v)
   const notes = of('notes')
   const ok = of('ok')
@@ -177,6 +186,7 @@ export function rereadSummary(results: RereadResult[], rounds = 0, notRead = 0):
       nowNotes: ok.filter((r) => r.verdict === 'notes').length,
     },
     errors: results.filter((r) => r.verdict === 'error').length,
+    skipped: all.length - results.length,
     notRead,
   }
 }
@@ -197,6 +207,9 @@ export function renderRereadSummary(s: RereadSummary): string {
     `notes  ${s.notes.readings} readings · a human message followed ${s.notes.actedOn} · of those now concerns ${s.notes.actedOnNowConcerns}${pct(s.notes.actedOnNowConcerns, s.notes.actedOn)} · without a human message now concerns ${s.notes.otherNowConcerns}`,
     `ok     ${s.ok.readings} readings · now concerns without a human message (false alarms) ${s.ok.falseAlarms}${pct(s.ok.falseAlarms, s.ok.readings)} · now concerns after which a human message followed ${s.ok.nowConcernsActedOn} · now notes ${s.ok.nowNotes}`,
     ...(s.errors ? [`errors ${s.errors} readings could not be read again`] : []),
+    ...(s.skipped
+      ? [`skipped ${s.skipped} readings: the base they read against cannot be told`]
+      : []),
     ...(s.notRead ? [`not read ${s.notRead} readings: the batch stopped before them`] : []),
   ].join('\n')
 }
