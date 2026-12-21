@@ -1287,11 +1287,17 @@ export class Delivery {
           : [],
       ),
     }))
-    // a file refused when it was taken out: say why, not only that the reader gave none
-    const results = proved.results.map((r) => {
+    // a file refused when it was taken out never ran: say why, whatever else went wrong
+    const results = proved.results.map((r): ProofResult => {
       const why = taken?.refused.get(r.test)
-      return why && r.reason === 'not_run'
-        ? { ...r, detail: `not taken from the reader's export: ${why}` }
+      return why
+        ? {
+            ...r,
+            state: 'claimed',
+            reason: 'not_run',
+            outcome: 'not_run',
+            detail: `not taken from the reader's export: ${why}`,
+          }
         : r
     })
     if (proved.log && o.dir) await writeFile(join(o.dir, 'proof.log'), proved.log).catch(() => {})

@@ -3437,7 +3437,15 @@ it('a change to a path of review.deep is read once more by the deep reader, on i
  * agent container whose prompt proves) writes `writes` into the export it reads, and may plant
  * more; `seen` keeps what each container got.
  */
-async function provingTask(answers: string[], writes: Record<string, string>) {
+async function provingTask(
+  answers: string[],
+  writes: Record<string, string>,
+  /**
+   * `lock`: the head's lockfile (installs are cached per lockfile in the process, so a test whose
+   * install must run gives its own); `installFails`: every dependency install container fails
+   */
+  opts: { lock?: string; installFails?: boolean } = {},
+) {
   const fx = await taskWithPr(answers)
   const { root, factory, ws, repo } = fx
   writeFileSync(
@@ -3445,7 +3453,7 @@ async function provingTask(answers: string[], writes: Record<string, string>) {
     'image: img\ntoolchains:\n  - { lockfile: l, setup: s, test: "RUNTESTS {{out}} {{files}}", cache: { volume: v, path: /p } }\nparser: vitest-json\n',
   )
   // the head has the toolchain's lockfile: the dependencies install on an export of it
-  writeFileSync(join(ws, 'l'), 'lock\n')
+  writeFileSync(join(ws, 'l'), opts.lock ?? 'lock\n')
   await repo.commitAll('tiller: run 2')
   const deps = (factory as unknown as { deps: FactoryDeps }).deps
   const inner = deps.sandbox.exec.bind(deps.sandbox)
@@ -3454,6 +3462,8 @@ async function provingTask(answers: string[], writes: Record<string, string>) {
     readers: [] as { tree: string; readonly: boolean | undefined; cmd: string }[],
     /** each proof run's tree and network */
     runs: [] as { tree: string; network: string | undefined; files: string[] }[],
+    /** the dependency installs that were started */
+    installs: 0,
   }
   deps.sandbox.exec = async (req) => {
     const mount = (at: string) => req.mounts?.find((m) => m.container === at)
@@ -3469,6 +3479,11 @@ async function provingTask(answers: string[], writes: Record<string, string>) {
       }
       // the reader also changes the code it reads: that must go with the export
       writeFileSync(join(tree, 'a.txt'), 'changed by the reader\n')
+    }
+    if (!promptFile && req.cmd[0] !== 'test' && !cmd.includes('RUNTESTS')) {
+      seen.installs++
+      if (opts.installFails)
+        return { exitCode: 1, timedOut: false, stdout: '', stderr: 'ENOSPC', duration_s: 1 }
     }
     if (!cmd.includes('RUNTESTS')) return inner(req)
     const tree = mount('/workspace')?.host as string
@@ -3653,6 +3668,49 @@ it('a proving reading whose export cannot give its tests still stands, and its e
   expect(proofs[0]?.detail).toBe(
     "not taken from the reader's export: the reader wrote no file at that path",
   )
+})
+
+it('a proving reading whose dependencies cannot be installed is still stored; each finding naming a test stays claimed, with the reason', async () => {
+  const { items, factory, item, ws, seen, head } = await provingTask(
+    [answerWith({ summary: '', findings: [] }), answerWith(DEEP_WITH_PROOFS)],
+    READER_WRITES,
+    { lock: 'a lockfile no install of this process has seen\n', installFails: true },
+  )
+  const logged: string[] = []
+  ;(factory as unknown as { base: { log(m: string): void } }).base.log = (m) => logged.push(m)
+  const settings: ReviewSettings = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a.txt'] }
+  const r = await secondRead(factory)(item, head, () => {}, settings)
+  // the install was tried, for the reader and for the proof run, and failed both times
+  expect(seen.installs).toBeGreaterThanOrEqual(2)
+  expect(
+    logged.some((m) => m.includes("deep reader: no dependencies for the reader's tests")),
+  ).toBe(true)
+  // the reader still read, on its throwaway export, without dependency volumes; no test ran
+  expect(seen.readers).toHaveLength(1)
+  expect(seen.readers.every((x) => !existsSync(x.tree))).toBe(true)
+  expect(seen.runs).toEqual([])
+  expect(existsSync(join(ws, PROOF_FILE))).toBe(false)
+  // the reading is stored as it was read
+  const deep = items.pulls.review(item.id, 'deep')
+  expect(deep).toMatchObject({ verdict: 'concerns', head, report: DEEP_WITH_PROOFS })
+  expect(r.verdict).toBe('concerns')
+  const manifest = await readManifest(join(items.store.artifactsDir, deep?.run_id as string))
+  expect(manifest.run.kind).toBe('proving-review')
+  expect(manifest.sandbox.dependencies).toBeUndefined()
+  // every finding that names a test: claimed, with why
+  const proofs = items.pulls.proofs(deep?.run_id as string)
+  expect(proofs.map((p) => [p.finding, p.state, p.reason, p.result_on_branch])).toEqual([
+    [0, 'claimed', 'no_report', 'no_report'],
+    [1, 'claimed', 'no_report', 'no_report'],
+    [3, 'claimed', 'not_run', 'not_run'],
+  ])
+  expect(proofs[0]?.detail).toMatch(/^the proof run could not be made: /)
+  expect(proofs[0]?.test_content).toBe(READER_WRITES[PROOF_FILE])
+  expect(proofs[2]?.detail).toContain(
+    "not taken from the reader's export: it runs through src/link.test.ts, a link",
+  )
+  expect(r.text).toContain('0 of 4 proven by a test')
+  expect(r.text).toContain('proves nothing (no_report): the proof run could not be made')
 })
 
 it('`task review --deep --prove` replays a proving reading on a past task without recording it', async () => {

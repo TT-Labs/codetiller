@@ -100,7 +100,7 @@ function registerTaskChecks(task: Command) {
   task
     .command('review [id]')
     .description(
-      "second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo) and reports what tests cannot say; nothing is recorded on the task, also with --prove. --reread: the recorded notes and ok readings of a period, read again",
+      "second reader on its own: an agent reads the task's change (or --base..--head of its repo) and reports what tests cannot say; read-only, or with --prove on a throwaway writable export with a shell, its tests run by the factory; nothing is recorded on the task, also with --prove. --reread: the recorded notes and ok readings of a period, read again",
     )
     .option('--base <commit>', "read the change from this commit (default: the task's base)")
     .option('--head <commit>', 'up to this commit (default: the head of the task branch)')
