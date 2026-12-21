@@ -308,23 +308,27 @@ export class WorkItems {
   }
 
   /**
-   * When anything last happened to the task: the newest of its `updated_at`, its last timeline
-   * entry and its last run (started or finished). Undefined = no such task.
+   * When the work of each task last moved, for the tasks `ids` in one query: the newest of a
+   * person's action on its timeline (a message, an enqueue, a PR comment, a change of state, its
+   * creation: actor `human`), a run of it starting or finishing, and a push to its branch. The
+   * factory's own entries (verification, CI results, conflicts, base moves of the PR sync) and
+   * updates of the task's row do not count. A task with none of these is missing from the map.
    */
-  lastActivity(itemId: string): string | undefined {
-    return (
-      this.db.one<{ at: string | null }>(
-        `SELECT MAX(t) AS at FROM (
-           SELECT updated_at AS t FROM work_items WHERE id = ?
-           UNION ALL SELECT MAX(at) FROM work_events WHERE item_id = ?
-           UNION ALL SELECT MAX(started_at) FROM work_runs WHERE item_id = ?
-           UNION ALL SELECT MAX(finished_at) FROM work_runs WHERE item_id = ?)`,
-        itemId,
-        itemId,
-        itemId,
-        itemId,
-      )?.at ?? undefined
+  lastActivity(ids: readonly string[]): Map<string, string> {
+    if (!ids.length) return new Map()
+    const rows = this.db.all<{ item_id: string; at: string }>(
+      `WITH ids AS (SELECT value AS id FROM json_each(?))
+       SELECT item_id, MAX(t) AS at FROM (
+         SELECT item_id, at AS t FROM work_events
+           WHERE actor = 'human' AND item_id IN (SELECT id FROM ids)
+         UNION ALL SELECT item_id, started_at FROM work_runs WHERE item_id IN (SELECT id FROM ids)
+         UNION ALL SELECT item_id, finished_at FROM work_runs
+           WHERE finished_at IS NOT NULL AND item_id IN (SELECT id FROM ids)
+         UNION ALL SELECT item_id, pushed_at FROM work_pushes WHERE item_id IN (SELECT id FROM ids))
+       GROUP BY item_id`,
+      JSON.stringify(ids),
     )
+    return new Map(rows.map((r) => [r.item_id, r.at]))
   }
 
   /** The factory's latest verdict on the task's branch; undefined = never verified. */

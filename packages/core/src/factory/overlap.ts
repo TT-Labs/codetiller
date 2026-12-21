@@ -179,7 +179,10 @@ export interface InFlight {
   why: FileHold['why']
   pr?: number
   paths: string[]
-  /** when anything last happened to it (`WorkItems.lastActivity`), ms since the epoch */
+  /**
+   * when its work last moved (`WorkItems.lastActivity`: a person's action, a run, a push; else
+   * its creation), ms since the epoch
+   */
   activity: number
 }
 
@@ -214,15 +217,13 @@ export interface HoldOptions {
  * same way. Only those with an estimate: one without cannot hold anyone back.
  */
 export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFlight[] {
-  const out: InFlight[] = []
+  const out: Omit<InFlight, 'activity'>[] = []
   const seen = new Set<string>()
   const add = (item: WorkItem, why: FileHold['why'], pr?: number) => {
     if (seen.has(item.id)) return
     seen.add(item.id)
     const paths = estimateOf(items, item.id)
-    if (!paths.length) return
-    const at = Date.parse(items.lastActivity(item.id) ?? item.updated_at)
-    out.push({ item, why, ...(pr ? { pr } : {}), paths, activity: Number.isNaN(at) ? 0 : at })
+    if (paths.length) out.push({ item, why, ...(pr ? { pr } : {}), paths })
   }
   for (const item of items.inState('RUNNING')) add(item, 'running')
   for (const id of active) {
@@ -231,7 +232,12 @@ export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFligh
   }
   for (const { item, pr } of items.pulls.open()) add(item, 'pr', pr.number)
   for (const item of items.started()) add(item, 'started')
-  return out
+  // when the work last moved, for all of them in one query
+  const last = items.lastActivity(out.map((f) => f.item.id))
+  return out.map((f) => {
+    const at = Date.parse(last.get(f.item.id) ?? f.item.created_at)
+    return { ...f, activity: Number.isNaN(at) ? 0 : at }
+  })
 }
 
 /**

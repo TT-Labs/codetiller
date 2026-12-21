@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { Store } from '../store/store.js'
 import { NO_PREFLIGHT } from './base.js'
 import { WorkItems } from './items.js'
@@ -309,13 +309,14 @@ it('factory.queue.overlap_stale_days is a whole number of days, 3 when absent, 0
 
 const DAY = 24 * 60 * 60 * 1000
 
-/** everything of the task happened `days` ago: its row, its timeline, its runs */
+/** everything of the task happened `days` ago: its row, its timeline, its runs, its pushes */
 function age(items: WorkItems, id: string, days: number) {
   const at = new Date(Date.now() - days * DAY - 60_000).toISOString()
   const sql = items.store.sql
   sql.run('UPDATE work_items SET updated_at = ? WHERE id = ?', at, id)
   sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', at, id)
   sql.run('UPDATE work_runs SET started_at = ?, finished_at = ? WHERE item_id = ?', at, at, id)
+  sql.run('UPDATE work_pushes SET pushed_at = ? WHERE item_id = ?', at, id)
 }
 
 it('a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_days holds no one', () => {
@@ -370,19 +371,68 @@ it('a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_day
     `overlaps with ${asking.id} (REVIEW, PR #8 open, no activity for 4 days): both are expected to change src/a.ts. Does not wait for a task without activity for 3 days`,
   )
 
-  // any activity counts: a timeline entry, a run, the row itself
+  // what moves the work counts: a person's action, a run, a push
   items.event(asking.id, 'human', 'message', 'csv')
   expect(hold()).toMatchObject({ id: asking.id })
   age(items, asking.id, 4)
   ran(items, asking.id, 2)
   expect(hold()).toMatchObject({ id: asking.id })
   age(items, asking.id, 4)
+  items.pulls.addPush(asking.id, 'abc123')
+  expect(hold()).toMatchObject({ id: asking.id })
+  age(items, asking.id, 4)
+  expect(hold()).toBeUndefined()
+  // an update of the task's row alone does not
   items.store.sql.run(
     'UPDATE work_items SET updated_at = ? WHERE id = ?',
     new Date().toISOString(),
     asking.id,
   )
-  expect(hold()).toMatchObject({ id: asking.id })
+  expect(hold()).toBeUndefined()
+})
+
+it("a REVIEW task whose only entries in its quiet days are the PR sync's goes stale", () => {
+  const { items, task } = store()
+  const mine = task(['src/a.ts'])
+  const idle = task(['src/a.ts'])
+  items.transition(idle.id, ['IMPORTED'], 'RUNNING')
+  ran(items, idle.id)
+  items.transition(idle.id, ['RUNNING'], 'REVIEW')
+  items.pulls.setPr(idle.id, { number: 6, url: 'u' })
+  age(items, idle.id, 4)
+  // the sync went on writing about its pull request: CI, a conflict, a base move
+  items.event(idle.id, 'factory', 'state', 'CI failed on the pull request: test')
+  items.event(idle.id, 'factory', 'state', 'pull request conflicts with main')
+  items.event(idle.id, 'factory', 'state', 'base moved: merged main into the branch')
+  items.store.sql.run(
+    'UPDATE work_items SET updated_at = ? WHERE id = ?',
+    new Date().toISOString(),
+    idle.id,
+  )
+  const flight = inFlight(items, new Set())
+  expect(holdIn(items, flight, mine.id)).toBeUndefined()
+  expect(idleOverlap(items, flight, mine.id)).toMatchObject({
+    id: idle.id,
+    state: 'REVIEW',
+    pr: 6,
+    stale: { days: 4, after: 3 },
+  })
+})
+
+it('reads when the work last moved for all tasks in flight in one query', () => {
+  const { items, task } = store()
+  const ids = [task(['src/a.ts']), task(['src/b.ts'])].map((t) => t.id)
+  for (const id of ids) {
+    items.transition(id, ['IMPORTED'], 'RUNNING')
+    ran(items, id)
+    items.transition(id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+  }
+  const spy = vi.spyOn(items, 'lastActivity')
+  expect(inFlight(items, new Set())).toHaveLength(2)
+  expect(spy).toHaveBeenCalledTimes(1)
+  expect(spy.mock.calls[0]?.[0]).toEqual(ids)
+  expect([...items.lastActivity(ids).keys()].sort()).toEqual([...ids].sort())
+  expect(items.lastActivity([]).size).toBe(0)
 })
 
 it('a running task, one between rounds and one with an open pull request in PR_OPEN never go stale', () => {
