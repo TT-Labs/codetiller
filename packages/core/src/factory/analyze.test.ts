@@ -531,3 +531,62 @@ it('what readings cost, full and round ones apart and per task with a reading', 
   expect(text).toContain('per task  $1.25 over 2 tasks with a reading')
   expect(renderAnalysis(analyze([none], {}))).not.toContain('per reading')
 })
+
+it('the review loop: rounds, outcomes, stops, and the human messages after it stopped per task', () => {
+  const read = (cost: number) => ({
+    run_id: `r-${++seq}`,
+    verdict: 'concerns',
+    cost_usd: cost,
+    duration_s: 10,
+    created_at: at(1),
+  })
+  const two = task({
+    readings: [read(0.5), read(0.25)],
+    loop: {
+      rounds: 2,
+      roundRunsCost_usd: 1.25,
+      findings: [
+        { outcome: 'fixed', counts: true },
+        { outcome: 'refused', counts: true },
+        { outcome: 'note', counts: false },
+      ],
+      stop: { stop: 'max_rounds', at: at(10) },
+    },
+    // one message before the loop stopped, two after: the person's own findings
+    events: timeline([
+      [5, 'human', 'message', 'before'],
+      [11, 'human', 'message', 'after 1'],
+      [12, 'human', 'message', 'after 2'],
+      [13, 'factory', 'message', 'not a person'],
+    ]),
+  })
+  const none = task({
+    readings: [read(1)],
+    loop: {
+      rounds: 0,
+      roundRunsCost_usd: 0,
+      findings: [],
+      stop: { stop: 'no_findings', at: at(2) },
+    },
+  })
+  const without = task({ readings: [read(9)] })
+  const a = analyze([two, none, without])
+  expect(a.loop).toEqual({
+    tasks: 2,
+    rounds: 2,
+    roundsPerTask: 1,
+    costPerTask: 1.5,
+    outcomes: { fixed: 1, refused: 1, note: 1 },
+    stops: { max_rounds: 1, no_findings: 1 },
+    humanAfter: 2,
+    humanAfterPerTask: 1,
+  })
+  const text = renderAnalysis(a)
+  expect(text).toContain(
+    'tasks 2 · rounds 2 (1.0 per task) · readings and round runs $1.50 per task',
+  )
+  expect(text).toContain('findings  fixed 1 · note 1 · refused 1')
+  expect(text).toContain('stopped   max_rounds 1 · no_findings 1')
+  expect(text).toContain('human messages after the loop stopped: 2 (1.0 per task)')
+  expect(renderAnalysis(analyze([without]))).toContain('no review loop ran')
+})

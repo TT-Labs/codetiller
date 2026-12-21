@@ -42,6 +42,18 @@ export interface AnalyzedTask {
   events: WorkEvent[]
   preflight?: { cost_usd: number | null; duration_s: number | null }
   readings: Reading[]
+  /** the review loop (`review-loop.ts`) as stored; undefined = it never ran on the task */
+  loop?: TaskLoop
+}
+
+/** A task's review loop as the store has it: rounds, the outcome of each finding, the stop. */
+export interface TaskLoop {
+  rounds: number
+  /** what the run that answered each round cost */
+  roundRunsCost_usd: number
+  findings: { outcome: string; counts: boolean }[]
+  /** why it last stopped, and when; null = it has not stopped (a round is open) */
+  stop: { stop: string; at: string } | null
 }
 
 export interface AnalyzeFilter {
@@ -130,6 +142,22 @@ export interface Analysis {
     /** tasks with at least one reading */
     tasks: number
     perTask: number | null
+  }
+  /**
+   * The review loop: rounds, what became of the findings it weighed, why it stopped, and the
+   * human messages after it stopped per task (the findings a person still adds at the final
+   * review: the figure the loop is meant to bring down).
+   */
+  loop: {
+    tasks: number
+    rounds: number
+    roundsPerTask: number | null
+    /** readings and round runs of the tasks with a loop, per task */
+    costPerTask: number | null
+    outcomes: Record<string, number>
+    stops: Record<string, number>
+    humanAfter: number
+    humanAfterPerTask: number | null
   }
   transcripts: {
     /** write runs */
@@ -409,6 +437,27 @@ export function analyze(
     }
   }
 
+  // the review loop: per task that has one
+  const looped = tasks.filter((t) => t.loop)
+  const outcomes: Record<string, number> = {}
+  const stops: Record<string, number> = {}
+  let loopRounds = 0
+  let loopCost = 0
+  let humanAfter = 0
+  for (const t of looped) {
+    const l = t.loop as TaskLoop
+    loopRounds += l.rounds
+    loopCost += sumOf(t.readings, (r) => r.cost_usd) + l.roundRunsCost_usd
+    for (const f of l.findings) outcomes[f.outcome] = (outcomes[f.outcome] ?? 0) + 1
+    if (!l.stop) continue
+    stops[l.stop.stop] = (stops[l.stop.stop] ?? 0) + 1
+    const at = l.stop.at
+    humanAfter += t.events.filter(
+      (e) => e.kind === 'message' && e.actor === 'human' && e.at > at,
+    ).length
+  }
+  const stopped = looped.filter((t) => t.loop?.stop).length
+
   // transcripts
   const facts = tasks.flatMap((t) =>
     t.runs.flatMap((r) => (r.transcript ? [transcriptFacts(r.transcript)] : [])),
@@ -451,6 +500,16 @@ export function analyze(
         rate: ratio(v.followed, v.readings),
       })),
     readingCost,
+    loop: {
+      tasks: looped.length,
+      rounds: loopRounds,
+      roundsPerTask: ratio(loopRounds, looped.length),
+      costPerTask: ratio(loopCost, looped.length),
+      outcomes,
+      stops,
+      humanAfter,
+      humanAfterPerTask: ratio(humanAfter, stopped),
+    },
     transcripts: {
       runs: runs.length,
       read: facts.length,
@@ -523,10 +582,25 @@ export async function loadAnalyzedTasks(
             'SELECT run_id, reader, verdict, cost_usd, duration_s, created_at, scope FROM work_reviews WHERE item_id = ? ORDER BY created_at',
             item.id,
           ),
+          ...loopOf(items, item.id),
         }
       }),
   )
   return { tasks, experiments: inFilter.length - tasks.length }
+}
+
+/** a task's review loop from its tables; nothing when it never ran */
+function loopOf(items: WorkItems, id: string): { loop?: TaskLoop } {
+  const l = items.loops.summary(id)
+  if (!l) return {}
+  return {
+    loop: {
+      rounds: l.rounds.length,
+      roundRunsCost_usd: l.rounds.reduce((s, r) => s + r.run_cost_usd, 0),
+      findings: l.findings.map((f) => ({ outcome: f.outcome, counts: f.counts })),
+      stop: l.stop ? { stop: l.stop.stop, at: l.stop.at } : null,
+    },
+  }
 }
 
 async function readTranscript(
@@ -562,6 +636,12 @@ export function duration(s: number | null): string {
   if (s < 36 * 3600) return `${(s / 3600).toFixed(1)}h`
   return `${(s / 86400).toFixed(1)}d`
 }
+
+const counted = (o: Record<string, number>) =>
+  Object.entries(o)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, n]) => `${k} ${n}`)
+    .join(' · ') || '—'
 
 const tokens = (n: number) =>
   n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : String(n)
@@ -611,6 +691,16 @@ export function renderAnalysis(a: Analysis): string {
           `per task  ${usd(a.readingCost.perTask)} over ${a.readingCost.tasks} tasks with a reading`,
         ]
       : []),
+    '',
+    '## Review loop',
+    ...(a.loop.tasks
+      ? [
+          `tasks ${a.loop.tasks} · rounds ${a.loop.rounds} (${dec(a.loop.roundsPerTask)} per task) · readings and round runs ${usd(a.loop.costPerTask)} per task`,
+          `findings  ${counted(a.loop.outcomes)}`,
+          `stopped   ${counted(a.loop.stops)}`,
+          `human messages after the loop stopped: ${a.loop.humanAfter} (${dec(a.loop.humanAfterPerTask)} per task)`,
+        ]
+      : ['no review loop ran']),
     '',
     `## Transcripts (${t.read} of ${t.runs} runs)`,
     `commands     ${COMMAND_KINDS.map((k) => `${k} ${t.commands[k]}`).join(' · ')}`,

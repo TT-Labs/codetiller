@@ -112,9 +112,9 @@ it('the message: a proven finding with its test and the terms, one in words as b
     ],
   )
   expect(proven).toContain(
-    '- [quality] `src/a.ts` token\n\n  Proven: the test `src/p1.test.ts` › `p > x` fails on your change: AssertionError: expected 401\n\n```ts\na ``\u200b` b\n```\n',
+    '1. [quality] `src/a.ts` token\n\n  Proven: the test `src/p1.test.ts` › `p > x` fails on your change: AssertionError: expected 401\n\n```ts\na ``\u200b` b\n```\n',
   )
-  expect(proven).toContain('- [quality] `src/a.ts` words')
+  expect(proven).toContain('2. [quality] `src/a.ts` words')
   expect(proven).toContain('The fix must make that test pass')
   expect(proven).toContain('you may refuse it')
   // without proofs the message is what it was

@@ -362,6 +362,50 @@ describe('tasks', () => {
       review: { run_id: 'rv-1', reader: 'second', verdict: 'ok' },
       deepReview: { run_id: 'rv-2', reader: 'deep', verdict: 'concerns' },
       reviewCost: 0.2,
+      reviewLoop: null,
+    })
+    // the review loop, as data: a round, a finding sent in it and refused, a note, the stop
+    items.loops.addRound('T-1', 1, 'h')
+    items.loops.setFinding(
+      'T-1',
+      {
+        reader: 'second',
+        reading: 'rv-1',
+        index: 0,
+        finding: {
+          kind: 'quality',
+          weight: 'change',
+          file: 'a.ts',
+          title: 'off by one',
+          detail: '',
+          scenario: '[] → 1',
+        },
+      },
+      { counts: true, outcome: 'sent', round: 1, number: 1 },
+    )
+    items.loops.setFinding(
+      'T-1',
+      {
+        reader: 'second',
+        reading: 'rv-1',
+        index: 1,
+        finding: { kind: 'quality', weight: 'note', file: '', title: 'naming', detail: '' },
+      },
+      { counts: false, outcome: 'note' },
+    )
+    items.loops.answer('T-1', 1, 'run-2', 'h2', 'answered')
+    items.loops.setOutcome(items.loops.sentIn('T-1', 1)[0]?.id ?? 0, 'refused', {
+      reason: 'the task asks for it',
+    })
+    items.loops.setStop('T-1', 'h2', 'no_findings')
+    expect(((await detail()) as unknown as { reviewLoop: unknown }).reviewLoop).toMatchObject({
+      rounds: [{ n: 1, head: 'h', answer_head: 'h2', state: 'answered', run_cost_usd: 0 }],
+      findings: [
+        { title: 'off by one', outcome: 'refused', reason: 'the task asks for it', counts: true },
+        { title: 'naming', outcome: 'note', counts: false },
+      ],
+      stop: { stop: 'no_findings', rounds: 1 },
+      cost_usd: 0.2,
     })
   })
 

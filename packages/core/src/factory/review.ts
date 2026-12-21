@@ -83,6 +83,13 @@ export type ReviewVerdict = 'ok' | 'notes' | 'concerns' | 'error'
  */
 export type ReviewScope = 'full' | 'round'
 
+/**
+ * Which findings start a review round: `evidence` = those with a failing case or a proof;
+ * `all` = every finding the level sends.
+ */
+export const LOOP_COUNTS = ['evidence', 'all'] as const
+export type LoopCounts = (typeof LOOP_COUNTS)[number]
+
 const FENCE = /```json\s*\n([\s\S]*?)```/g
 
 /** Who read: the second reader, or the deep reader of a change to the paths in `review.deep`. */
@@ -117,7 +124,8 @@ export function classified(r: ReviewReport, classify: Classify): ReviewReport {
 
 /**
  * The report is the last fenced JSON block of the reader's final message. `classify`: the second
- * reader's `review.classify` (default `scenario`); the deep reader's weights stand as given.
+ * reader's `review.classify` (default `scenario`). The deep reader is always asked for a failing
+ * case: one that names it is a concern; its other weights stand as given.
  */
 export function parseReview(
   finalText: string | undefined,
@@ -128,7 +136,8 @@ export function parseReview(
   const raw = blocks.at(-1)?.[1]
   if (!raw) throw new Error(`no JSON block in the ${readerName(reader)}'s answer`)
   const report = ReviewReportSchema.parse(JSON.parse(raw))
-  return reader === 'second' ? classified(report, classify) : report
+  // the deep reader's prompt always asks for a failing case: one it names is a concern (#209)
+  return classified(report, reader === 'second' ? classify : 'scenario')
 }
 
 // a finding about the checks themselves is never a mere remark, whatever the reader called it
@@ -326,6 +335,17 @@ export interface ReviewSettings {
   level: ReviewLevel
   max_rounds: number
   /**
+   * Which findings of a reading start a review round (`review-loop.ts`): `evidence`, only those
+   * that name a failing case or that a reader proved with a test; `all`, every finding `level`
+   * sends, as before.
+   */
+  counts: LoopCounts
+  /**
+   * The most a task's readings and the runs that answered its review rounds may have cost (USD)
+   * for another round to start. Factory only. 0 = no round starts.
+   */
+  budget_usd: number
+  /**
    * Once the pull request is open, a run that only answered findings sent to it is read as a
    * round: its own change, against those findings. false = every reading reads the whole change.
    */
@@ -373,6 +393,8 @@ export const ReviewSettingsSchema = z
     fix: z.enum(['off', 'auto']).optional(),
     level: z.enum(REVIEW_LEVELS).optional(),
     max_rounds: z.number().int().min(0).optional(),
+    counts: z.enum(LOOP_COUNTS).optional(),
+    budget_usd: z.number().min(0).optional(),
     round_reading: z.boolean().optional(),
     deep: z
       .array(
@@ -398,9 +420,11 @@ export const ReviewSettingsSchema = z
 
 /**
  * The settings only the factory's tiller.yaml sets: whether a reader may run tests it wrote, and
- * for how long. A repository's own file is written by the same changes the readers read.
+ * for how long, and what review rounds may cost. A repository's own file is written by the same
+ * changes the readers read, and the spend is the operator's.
  */
 export const FACTORY_ONLY_REVIEW = [
+  'budget_usd',
   'deep_prove',
   'prove',
   'prove_timeout_s',
@@ -439,7 +463,9 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   enabled: false,
   fix: 'off',
   level: 'concerns',
-  max_rounds: 1,
+  max_rounds: 2,
+  counts: 'evidence',
+  budget_usd: 3,
   round_reading: true,
   ...PROVE_DEFAULTS,
   classify: 'scenario',
@@ -562,8 +588,12 @@ export function findingsMessage(
     'round' in from
       ? `${who} ${what} this change. This is review round ${from.round.n} of ${from.round.of}; a human reviews the pull request after it.`
       : `${from.person ?? 'A human'} sends you these findings of a second reader (a separate, read-only session that saw only the task and your diff) about this change.`
+  // an automatic round numbers its findings, second reader's then deep reader's: the agent
+  // answers each by its number (`parseFindingAnswers`)
+  const round = 'round' in from
   const line = (f: ReviewFinding) => {
-    const text = `- [${tagOf(f)}] ${at(f)}${wordsOf(f)}`
+    const mark = round ? `${all.indexOf(f) + 1}.` : '-'
+    const text = `${mark} [${tagOf(f)}] ${at(f)}${wordsOf(f)}`
     const p = proven.find((t) => t.finding === f)
     return p ? `${text}\n\n${provenTestText(p)}\n` : text
   }
@@ -575,12 +605,23 @@ export function findingsMessage(
     ...(findings.length && deep.length ? ['', 'The deep reader:', ''] : []),
     ...deep.map(line),
     '',
-    notesOnly
-      ? 'Change what is worth it. Where a note is wrong or not worth a change, leave the code and say why in your summary.'
-      : 'Fix what is right. Where a finding is wrong, leave the code and say why in your summary.',
+    round
+      ? ROUND_TERMS
+      : notesOnly
+        ? 'Change what is worth it. Where a note is wrong or not worth a change, leave the code and say why in your summary.'
+        : 'Fix what is right. Where a finding is wrong, leave the code and say why in your summary.',
     ...(proved.length ? ['', PROVEN_TERMS] : []),
   ].join('\n')
 }
+
+/** how the agent answers a finding of an automatic round: one line of its summary each */
+export const FIXED_LINE = 'Fixed finding <n>: <test path>'
+export const REFUSE_FINDING_LINE = 'Refuse finding <n>: <reason>'
+
+const ROUND_TERMS = [
+  `Answer each finding by its number. Fix a finding that is right with a test that fails without your fix and passes with it, and write one line in your summary: \`${FIXED_LINE}\`.`,
+  `Where a finding is wrong, or asks for something the task does not, leave the code and write one line in your summary: \`${REFUSE_FINDING_LINE}\`. A refused finding is not sent to you again; your reason goes to the human who reviews the pull request.`,
+].join(' ')
 
 /** A proven finding's test, as it goes to the agent with the finding (`findingsMessage`). */
 export interface ProvenTest {
@@ -600,7 +641,7 @@ export const REFUSE_LINE = 'Refuse test <path>: <reason>'
 const PROVEN_TERMS = [
   'A finding marked "proven" comes with a test the reader wrote, which fails on your change for the reason the finding gives. The fix must make that test pass: the factory runs it again, unchanged, on the commit you deliver, and a proven finding whose test still fails stays open whatever your summary says.',
   "You may adopt the test as the regression test of the fix (add it to the repository's tests as it is, or adapted to their style).",
-  `If a test asserts behaviour the task never asked for, you may refuse it: leave the code as the task wants it and write one line in your summary, \`${REFUSE_LINE}\`. The finding then stays open, and your reason and the test go to the human who reviews the pull request.`,
+  `If a test asserts behaviour the task never asked for, you may refuse it: leave the code as the task wants it and write one line in your summary, \`${REFUSE_LINE}\`. The finding is then refused: it is not sent to you again, and your reason and the test go to the human who reviews the pull request. While its test fails it still holds back the merge decision; the human decides.`,
 ].join(' ')
 
 /** A file's content in a Markdown fence that its own backticks cannot close. */

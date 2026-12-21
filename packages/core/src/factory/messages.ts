@@ -101,6 +101,11 @@ export function prBody(
    * (`fix-round.ts` `provenSection`): rounds before the pull request; later ones are comments
    */
   proven?: string,
+  /**
+   * the review loop's rounds and findings with their outcomes (`review-loop.ts` `loopSection`),
+   * open and refused first: what the person has to decide
+   */
+  loop?: string,
 ): string {
   return [
     ...(attempt ? [attempt] : []),
@@ -108,6 +113,8 @@ export function prBody(
     checks({ note: verificationSummary(v, item.source), reading }),
     // the reader's test and the agent's reason are agents' text: neutralized like the rest
     ...(proven ? [forgeSafe(proven)] : []),
+    // the readers' titles and the agent's refusals are agents' text: neutralized like the rest
+    ...(loop ? [forgeSafe(loop)] : []),
     // what the verdict is worth: the suite ran the agent's own code and tests
     "Verification ran the repository's tests on this change in a sandbox, against the tests that passed before it. It says the tests still run and pass, not that the change is right: the diff is what you review.",
     ...(note ? [note] : []),

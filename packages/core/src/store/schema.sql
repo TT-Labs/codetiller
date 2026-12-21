@@ -303,6 +303,76 @@ CREATE TABLE IF NOT EXISTS work_proof_checks (
   PRIMARY KEY (run_id, finding, head)
 );
 
+-- The review loop (`factory/review-loop.ts`, `review.fix: auto`): the rounds in which the readers'
+-- findings went back to the agent before the pull request opened, one row per round. `n` = 1, 2,
+-- …; `head` = the commit read whose findings were sent; `run_id` = the agent run that answered
+-- (NULL = none yet) and `answer_head` = the head it delivered. `state`: `sent`, `answered`,
+-- `no_change` (the answer changed nothing: the loop ends) or `verification_failed` (the answer
+-- failed verification: the loop ends, a human takes over).
+CREATE TABLE IF NOT EXISTS work_review_rounds (
+  item_id TEXT NOT NULL REFERENCES work_items(id),
+  n INTEGER NOT NULL,
+  head TEXT NOT NULL,
+  state TEXT NOT NULL,
+  run_id TEXT,
+  answer_head TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (item_id, n)
+);
+
+-- The findings the review loop weighed, one row per finding, followed across readings: a finding
+-- of a later reading is the row of the same reader, file and title (`key`, lower-cased,
+-- whitespace folded) whose `line` is nearest, within 10 lines; each row is matched once per
+-- reading, so two findings of the same title in one reading are two rows. `tag` = `verification`
+-- or `quality` (a concern) or `note`. `counts` = 1 when it started a round: a failing case, a
+-- proof, a concern of the deep reader or under `review.classify: weight` (with `review.counts:
+-- all`, every finding the level sends). `outcome`: `sent` (in round `round`, not answered yet),
+-- `fixed` (with the test the round added or changed), `fixed_no_test` (the reader no longer
+-- raises it, but the agent named no test the round added or changed; `reason` says which),
+-- `refused` (the agent's `reason`; never sent again), `open` (it counts and is not fixed: still
+-- raised, its test still fails, not answered, or the loop ended first; `reason` says which; never
+-- taken down to a note) or `note` (it did not count: never started a round). `number` = its
+-- number in the message of round `round` (the agent answers by it); `test` = the test of the fix
+-- (the agent's `Fixed finding` line, or the reader's proven test); `reading` = the reading it was
+-- last seen in, `finding` its place there (0-based).
+CREATE TABLE IF NOT EXISTS work_review_findings (
+  id INTEGER PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES work_items(id),
+  key TEXT NOT NULL,
+  reader TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  title TEXT NOT NULL,
+  file TEXT NOT NULL,
+  line INTEGER,
+  detail TEXT NOT NULL,
+  scenario TEXT,
+  counts INTEGER NOT NULL,
+  outcome TEXT NOT NULL,
+  round INTEGER,
+  number INTEGER,
+  reading TEXT NOT NULL,
+  finding INTEGER NOT NULL,
+  test TEXT,
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS work_review_findings_item ON work_review_findings (item_id);
+
+-- Why the review loop last stopped for a task (one row per task, the latest stop): `stop` =
+-- no_findings, max_rounds, budget, no_change, verification_failed or reader_failed; `head` = the
+-- commit it stopped at; `rounds` and `cost_usd` (its readings and round runs) as they were then.
+CREATE TABLE IF NOT EXISTS work_review_loops (
+  item_id TEXT PRIMARY KEY REFERENCES work_items(id),
+  head TEXT NOT NULL,
+  stop TEXT NOT NULL,
+  rounds INTEGER NOT NULL,
+  cost_usd REAL NOT NULL,
+  at TEXT NOT NULL
+);
+
 -- Repositories the factory works on, added by onboarding (`tiller repo add`). `profile` = the
 -- sandbox profile proposed then, used until the repository carries its own
 -- (.factory/factory.yaml → sandbox); `config` = agent config of its tasks; `label` = issues with

@@ -46,6 +46,7 @@ import type { WorkEvent, WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { type ProofFile, type ProofResult, proveFindings, takeProofFiles } from './proof.js'
+import type { StoredReview } from './pulls.js'
 import { PushFailed, pushFailedText } from './push-text.js'
 import { blocked, describeFacts, type RegistryFacts, registryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
@@ -102,6 +103,18 @@ import {
   sentFindings,
   sentFindingsList,
 } from './review.js'
+import {
+  answeredOutcome,
+  type Candidate,
+  countsNow,
+  loopSection,
+  matchFindings,
+  nextRound,
+  parseFindingAnswers,
+  raisedIn,
+  type StoredLoopFinding,
+  stopText,
+} from './review-loop.js'
 import { verifySettings } from './unstable.js'
 import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
@@ -143,6 +156,29 @@ export interface ReadingProofs {
   files: ProofFile[]
 }
 
+/** What a delivery did: see {@link Delivery.deliver}. */
+export interface Delivered {
+  pushed: boolean
+  note: string
+  status: Verdict['status'] | 'none'
+  reading?: string
+  requeued?: boolean
+  /** no pull request can be opened, and what to do instead: the task started from another branch */
+  refused?: string
+}
+
+/** `{ [key]: value }`, or nothing when the value is undefined */
+const optional = <K extends string, V>(key: K, value: V | undefined) =>
+  (value === undefined ? {} : { [key]: value }) as { [P in K]?: V }
+
+/** the place (0-based) of `f` in `report`, matched by value: the report may be read back */
+const indexIn = (report: ReviewReport, f: ReviewFinding): number => {
+  const i = report.findings.indexOf(f)
+  if (i >= 0) return i
+  const key = JSON.stringify(f)
+  return report.findings.findIndex((x) => JSON.stringify(x) === key)
+}
+
 /** the workspace sentence of a reader's prompt (`{{workspace}}`) */
 const READ_ONLY_TREE =
   'The repository with the change applied is in /workspace, read-only. Do not try to change anything.'
@@ -176,15 +212,22 @@ export class Delivery {
     of: { run?: WorkRun; label: string; dir: string },
     summary: string,
     log: (m: string) => void,
-  ): Promise<{
-    pushed: boolean
-    note: string
-    status: Verdict['status'] | 'none'
-    reading?: string
-    requeued?: boolean
-    /** no pull request can be opened, and what to do instead: the task started from another branch */
-    refused?: string
-  }> {
+  ): Promise<Delivered> {
+    const d = await this.deliverChange(item, of, summary, log)
+    // a review round whose answer did not pass verification ends the loop: a human takes over
+    if (of.run && (d.status === 'fail' || d.status === 'error'))
+      await this.roundEnded(item, of.run, 'verification_failed', log)
+    // an answer that left the branch at the base commit changed nothing the round asked for
+    if (of.run && d.status === 'none') await this.roundEnded(item, of.run, 'no_change', log)
+    return d
+  }
+
+  private async deliverChange(
+    item: WorkItem,
+    of: { run?: WorkRun; label: string; dir: string },
+    summary: string,
+    log: (m: string) => void,
+  ): Promise<Delivered> {
     const { items, sandbox, forge } = this.deps
     const run = { id: of.run?.id }
     const dir = of.dir
@@ -275,11 +318,12 @@ export class Delivery {
         return { text, verdict: 'error' as const, report: null, deep: null, verdicts: undefined }
       })
     const rounds = this.reviewRounds(item.id)
-    const { findings, deep } = roundFindings(settings, read, {
-      agentRun: Boolean(of.run),
-      prOpen: Boolean(items.pulls.pr(item.id)),
-      rounds,
-    })
+    const at = { agentRun: Boolean(of.run), prOpen: Boolean(items.pulls.pr(item.id)), rounds }
+    // the round this run answered: what became of each finding sent in it
+    const halted = of.run
+      ? await this.answerRound(item, of.run, head, summary, settings)
+      : undefined
+    const { findings, deep, send } = this.loop(item, head, settings, read, at, halted, log)
     if (read && (findings.length || deep.length)) {
       const round = { n: rounds + 1, of: settings.max_rounds }
       // which of the second reading's findings went back: the run that answers them is read
@@ -297,6 +341,16 @@ export class Delivery {
         : []
       // the deep reader's findings go the way the second reader's do, after them
       items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }, deep, proven))
+      // the round as data: its findings by their number in the message, second reader's first
+      items.loops.addRound(item.id, round.n, head)
+      // numbered as the message numbers them: the second reader's, then the deep reader's
+      for (const [i, c] of send.entries())
+        items.loops.setFinding(
+          item.id,
+          c,
+          { counts: true, outcome: 'sent', round: round.n, number: i + 1 },
+          c.row?.id,
+        )
       const sent = `${sentFindings([...findings, ...deep])} sent to the agent (round ${round.n} of ${round.of})`
       items.event(item.id, 'factory', 'enqueued', `${REVIEW_ROUND}: ${sent}`, run.id)
       log(`second reader: ${sent}`)
@@ -353,6 +407,7 @@ export class Delivery {
           provenSection(
             this.openProvenFindings(item.id, head).filter((f) => f.proof.after_fix_head !== null),
           ),
+          this.loopText(item.id),
         ),
       })
       items.pulls.setPr(item.id, pr, target ?? null)
@@ -863,7 +918,9 @@ export class Delivery {
     run: WorkRun | undefined,
     head: string,
   ): Promise<{ from: string; previous: ReviewReport; sent: number[] } | undefined> {
-    if (!run || !this.items.pulls.pr(item.id)) return undefined
+    if (!run) return undefined
+    // before the pull request, only the answer to a round of the review loop
+    if (!this.items.pulls.pr(item.id) && !this.items.loops.open(item.id)) return undefined
     const previous = this.items.pulls.review(item.id)
     if (!previous?.report || !previous.sent?.length || previous.head === head) return undefined
     const cutOff = this.items.cutOffRuns(item.id)
@@ -1040,6 +1097,270 @@ export class Delivery {
         text: `could not be read again: ${why}`,
       }
     }
+  }
+
+  /**
+   * The review loop's step at a verified `head` (`review-loop.ts`): which findings go back to the
+   * agent as the next round, or why the loop stops. Only with `fix: auto`, for an agent run's
+   * change while there is no pull request. A finding counts by `review.counts`; one the agent
+   * refused is never sent again; the round limit, the task's budget and a round that changed
+   * nothing or failed verification (`halted`, or the last round's state) stop it. Every finding of
+   * the readings is kept with what became of it: sent, open (counts, not sent) or a note.
+   */
+  private loop(
+    item: WorkItem,
+    head: string,
+    settings: ReviewSettings,
+    read: Awaited<ReturnType<Delivery['secondRead']>> | { verdict: 'error'; report: null },
+    at: { agentRun: boolean; prOpen: boolean; rounds: number },
+    halted: 'no_change' | undefined,
+    log: (m: string) => void,
+  ): { findings: ReviewFinding[]; deep: ReviewFinding[]; send: Candidate[] } {
+    const none = { findings: [], deep: [], send: [] }
+    if (!read || !settings.enabled || settings.fix !== 'auto' || !at.agentRun || at.prOpen)
+      return none
+    const { items } = this
+    const loops = items.loops
+    // what the level would send on the readers' verdicts, whatever the rounds left
+    const all = roundFindings({ ...settings, max_rounds: Number.MAX_SAFE_INTEGER }, read, {
+      ...at,
+      rounds: 0,
+    })
+    const readings = {
+      second: read.report ? items.pulls.review(item.id) : undefined,
+      deep: 'deep' in read && read.deep ? items.pulls.review(item.id, 'deep') : undefined,
+    }
+    const provenAt = (reading: StoredReview | undefined) =>
+      new Set(
+        reading
+          ? items.pulls
+              .proofs(reading.run_id)
+              .filter((p) => p.state === 'proven')
+              .map((p) => p.finding)
+          : [],
+      )
+    const proven = { second: provenAt(readings.second), deep: provenAt(readings.deep) }
+    // the stored finding each finding of a reading of this head is, if any (same words, nearest line)
+    const rows = loops.findings(item.id)
+    const matched = {
+      second: this.matched(rows, 'second', readings.second, head),
+      deep: this.matched(rows, 'deep', readings.deep, head),
+    }
+    const candidate =
+      (reader: Reader) =>
+      (f: ReviewFinding): Candidate[] => {
+        const reading = readings[reader]
+        const index = reading?.report ? indexIn(reading.report, f) : -1
+        if (!reading || index < 0) return []
+        const row = matched[reader][index]
+        return [
+          {
+            reader,
+            finding: f,
+            reading: reading.run_id,
+            index,
+            proven: proven[reader].has(index),
+            ...(row ? { row } : {}),
+          },
+        ]
+      }
+    const candidates = [
+      ...all.findings.flatMap(candidate('second')),
+      ...all.deep.flatMap(candidate('deep')),
+    ]
+    const last = loops.rounds(item.id).at(-1)
+    const stopped =
+      halted ??
+      (last?.state === 'no_change' || last?.state === 'verification_failed'
+        ? last.state
+        : undefined)
+    const verdicts = 'verdicts' in read ? read.verdicts : undefined
+    const next = nextRound({
+      settings,
+      candidates,
+      rounds: at.rounds,
+      spent: loops.spent(item.id),
+      ...(stopped ? { halted: stopped } : {}),
+      readerFailed: (verdicts?.second ?? read.verdict) === 'error' || verdicts?.deep === 'error',
+    })
+    const send = 'send' in next ? next.send : []
+    // every finding of the readings of this head, with what the loop made of it
+    for (const reader of ['second', 'deep'] as const) {
+      const reading = readings[reader]
+      if (!reading?.report || reading.head !== head) continue
+      for (const [index, f] of reading.report.findings.entries()) {
+        if (send.some((c) => c.reader === reader && c.index === index)) continue
+        const c = candidates.find((x) => x.reader === reader && x.index === index)
+        const counted = c !== undefined && countsNow(c, settings)
+        // a stored open or refused finding keeps its outcome (`setFinding`)
+        loops.setFinding(
+          item.id,
+          { reader, finding: f, reading: reading.run_id, index },
+          counted
+            ? {
+                counts: true,
+                outcome: 'open',
+                reason: 'stop' in next ? `not sent: ${stopText(next.stop)}` : null,
+              }
+            : { counts: false, outcome: 'note' },
+          matched[reader][index]?.id,
+        )
+      }
+    }
+    if ('stop' in next) {
+      loops.setStop(item.id, head, next.stop)
+      if (at.rounds || next.stop !== 'no_findings') {
+        const text = `review loop stopped after ${at.rounds} round${at.rounds === 1 ? '' : 's'}: ${stopText(next.stop)}`
+        items.event(item.id, 'factory', 'review', text)
+        log(text)
+      }
+      return none
+    }
+    return {
+      findings: send.filter((c) => c.reader === 'second').map((c) => c.finding),
+      deep: send.filter((c) => c.reader === 'deep').map((c) => c.finding),
+      send,
+    }
+  }
+
+  /** per finding of `reading` (when it is of `head`), the stored finding it is (`matchFindings`) */
+  private matched(
+    rows: StoredLoopFinding[],
+    reader: Reader,
+    reading: StoredReview | undefined,
+    head: string,
+  ): (StoredLoopFinding | undefined)[] {
+    if (!reading?.report || reading.head !== head) return []
+    return matchFindings(
+      rows.filter((r) => r.reader === reader),
+      reader,
+      reading.report.findings,
+    )
+  }
+
+  /**
+   * The run `run` delivered `head` while a round of the review loop was open: it answered that
+   * round. Each finding sent in it is refused (the agent's `Refuse finding <n>` line, or its
+   * `Refuse test <path>` of a proven one), fixed or open: a proven one by what its test did when it
+   * ran again on `head`, any other by whether the reader's reading of `head` still raises it (the
+   * same finding: words and nearest line). An unproven one the reader no longer raises is fixed
+   * only with the test the agent named, a file of `head` the round added or changed; else it is
+   * fixed without a test. Returns `no_change` when the round changed nothing: the loop ends there.
+   */
+  private async answerRound(
+    item: WorkItem,
+    run: WorkRun,
+    head: string,
+    summary: string,
+    settings: ReviewSettings,
+  ): Promise<'no_change' | undefined> {
+    const { items } = this
+    const round = items.loops.open(item.id)
+    if (!round) return undefined
+    const state = head === round.head ? 'no_change' : 'answered'
+    items.loops.answer(item.id, round.n, run.id, head, state)
+    const answers = parseFindingAnswers(summary)
+    const testRefusals = parseRefusals(summary)
+    const checks = items.pulls.proofChecks(item.id)
+    const rechecks = provesAfterFix(settings)
+    const repo = this.base.paths.repo(item.id)
+    // what the round added or changed (a deleted file is not there at `head`)
+    const changed =
+      state === 'answered'
+        ? new Set(await this.changedPaths(item.id, round.head, head).catch(() => []))
+        : new Set<string>()
+    const problemOf = async (path: string): Promise<string | undefined> => {
+      if (!changed.has(path))
+        return `the test the agent named, \`${path}\`, is not added or changed by the round`
+      const there = await repo
+        .git(['cat-file', '-e', `${head}:${path}`])
+        .then(() => true)
+        .catch(() => false)
+      return there ? undefined : `the test the agent named, \`${path}\`, is not in the head`
+    }
+    const counted = { fixed: 0, fixed_no_test: 0, refused: 0, open: 0 }
+    for (const f of items.loops.sentIn(item.id, round.n)) {
+      const proof = items.pulls
+        .proofs(f.reading)
+        .find((p) => p.finding === f.finding && p.state === 'proven')
+      const check =
+        proof &&
+        checks.find((c) => c.run_id === f.reading && c.finding === f.finding && c.head === head)
+      const reading = items.pulls.review(item.id, f.reader)
+      const now = reading?.head === head ? reading.report : null
+      const number = f.number ?? 0
+      const refusal =
+        answers.refused.get(number) ?? (proof ? testRefusals.get(proof.test_path) : undefined)
+      const named = answers.fixed.get(number) ?? null
+      // a proven finding is settled by its test where the test ran again (`prove_after_fix`)
+      const settledByProof = Boolean(proof && rechecks)
+      const o = answeredOutcome({
+        ...(refusal ? { refusal } : {}),
+        ...(settledByProof ? { proofPassed: check?.outcome === 'passed' } : {}),
+        ...(now ? { stillRaised: raisedIn(f, now.findings) } : {}),
+        ...(settledByProof
+          ? {}
+          : {
+              test: named
+                ? { path: named, ...optional('problem', await problemOf(named)) }
+                : { path: null },
+            }),
+      })
+      counted[o.outcome]++
+      items.loops.setOutcome(f.id, o.outcome, {
+        test: o.outcome === 'fixed' ? (named ?? proof?.test_path ?? null) : null,
+        reason: o.reason,
+      })
+    }
+    const fixed = counted.fixed + counted.fixed_no_test
+    items.event(
+      item.id,
+      'factory',
+      'review',
+      `review round ${round.n} answered at ${head.slice(0, 7)}: ${fixed} fixed${counted.fixed_no_test ? ` (${counted.fixed_no_test} without a test)` : ''}, ${counted.refused} refused, ${counted.open} open${state === 'no_change' ? '; the round changed nothing' : ''}`,
+      run.id,
+    )
+    return state === 'no_change' ? 'no_change' : undefined
+  }
+
+  /**
+   * The answer to an open round of the review loop ended it before it was read: it failed
+   * verification (a human takes over, as after any failed verification), or it left the branch
+   * at the base commit (`no_change`). The round's findings stay open, and the loop stops for the
+   * task.
+   */
+  private async roundEnded(
+    item: WorkItem,
+    run: WorkRun,
+    why: 'verification_failed' | 'no_change',
+    log: (m: string) => void,
+  ) {
+    const { items } = this
+    const round = items.loops.open(item.id)
+    if (!round) return
+    const head = await this.base.paths
+      .repo(item.id)
+      .head()
+      .catch(() => round.head)
+    items.loops.answer(item.id, round.n, run.id, head, why)
+    for (const f of items.loops.sentIn(item.id, round.n))
+      items.loops.setOutcome(f.id, 'open', {
+        reason:
+          why === 'no_change'
+            ? "the round's answer left no change on the branch"
+            : "the round's change failed verification",
+      })
+    items.loops.setStop(item.id, head, why)
+    const text = `review loop stopped after round ${round.n}: ${stopText(why)}${why === 'verification_failed' ? '; a human takes over' : ''}`
+    items.event(item.id, 'factory', 'review', text, run.id)
+    log(text)
+  }
+
+  /** the pull request's section on the review loop; empty when no round ran and nothing counted */
+  private loopText(id: string): string {
+    const l = this.items.loops.summary(id)
+    if (!l || (!l.rounds.length && l.findings.every((f) => f.outcome === 'note'))) return ''
+    return loopSection({ ...l, ...(l.stop ? { stop: l.stop } : { stop: undefined }) })
   }
 
   /** Review rounds that already went back to the agent for this task. */

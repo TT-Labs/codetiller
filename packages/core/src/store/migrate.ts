@@ -123,6 +123,26 @@ export const MIGRATIONS: Migration[] = [
         if (!checks.includes(column)) throw new Error(`work_proof_checks has no column ${column}`)
     },
   },
+  {
+    name: 'the review loop keeps its rounds, findings and why it stopped (work_review_rounds, work_review_findings, work_review_loops)',
+    // schema.sql creates the tables on every open, before this step; the step is the version a
+    // database with a review loop carries, so a tiller from before it refuses the database instead
+    // of running rounds it does not record. It checks that the tables are there as this build reads them.
+    up: (db) => {
+      const tables = {
+        work_review_rounds: ['item_id', 'n', 'head', 'state', 'run_id', 'answer_head'],
+        work_review_findings: ['id', 'item_id', 'key', 'line', 'outcome', 'counts', 'round'],
+        work_review_loops: ['item_id', 'stop', 'head'],
+      }
+      for (const [table, wanted] of Object.entries(tables)) {
+        const columns = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
+          (c) => c.name,
+        )
+        for (const column of wanted)
+          if (!columns.includes(column)) throw new Error(`${table} has no column ${column}`)
+      }
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

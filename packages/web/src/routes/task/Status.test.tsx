@@ -509,3 +509,102 @@ it("the deep reader's proofs show the same; a reading that proved nothing shows 
   expect(deep.getByText('still open')).toBeTruthy()
   expect(deep.getByText('After the fix: not run yet')).toBeTruthy()
 })
+
+let loopId = 0
+const loopFinding = (over: Record<string, unknown>) => ({
+  id: ++loopId,
+  item_id: 'T-1',
+  key: String(over.title),
+  reader: 'second',
+  tag: 'quality',
+  file: '',
+  line: null,
+  detail: '',
+  scenario: null,
+  counts: true,
+  round: 1,
+  number: 1,
+  reading: 'rv-1',
+  finding: 0,
+  test: null,
+  reason: null,
+  created_at: 't',
+  updated_at: 't',
+  ...over,
+})
+
+it('the review loop shows its rounds and cost, open and refused findings first, then the notes', () => {
+  show(
+    detail({
+      reviewLoop: {
+        rounds: [
+          {
+            item_id: 'T-1',
+            n: 1,
+            head: 'aaaaaaa1',
+            answer_head: 'bbbbbbb2',
+            state: 'answered',
+            run_id: 'r2',
+            run_cost_usd: 0.5,
+            readings_cost_usd: 0.1,
+            created_at: 't',
+            updated_at: 't',
+          },
+        ],
+        findings: [
+          loopFinding({
+            title: 'empty list',
+            outcome: 'open',
+            reason: 'its test still does not pass',
+            scenario: '[] → crash',
+          }),
+          loopFinding({ title: 'wrong limit', outcome: 'refused', reason: 'the task sets 10' }),
+          loopFinding({
+            title: 'no test',
+            outcome: 'fixed_no_test',
+            reason: 'the agent named no test',
+          }),
+          loopFinding({ title: 'null name', outcome: 'fixed', test: 'a.test.ts' }),
+          loopFinding({
+            title: 'rename x',
+            outcome: 'note',
+            tag: 'note',
+            counts: false,
+            round: null,
+          }),
+        ],
+        stop: {
+          item_id: 'T-1',
+          head: 'bbbbbbb2',
+          stop: 'max_rounds',
+          rounds: 1,
+          cost_usd: 0.7,
+          at: 't',
+        },
+        cost_usd: 0.7,
+      },
+    }),
+  )
+  expect(screen.getByText('Review rounds')).toBeTruthy()
+  expect(
+    screen.getByText(/1 round with the agent .* stopped: the round limit was reached/),
+  ).toBeTruthy()
+  expect(screen.getByText(/Round 1: aaaaaaa → bbbbbbb/)).toBeTruthy()
+  const titles = ['empty list', 'wrong limit', 'null name', 'rename x'].map((t) =>
+    screen.getByText(t),
+  )
+  // in the server's order: the open one before the refused one before the fixed one
+  for (const [a, b] of [
+    [0, 1],
+    [1, 2],
+  ] as const)
+    expect(
+      (titles[a] as HTMLElement).compareDocumentPosition(titles[b] as HTMLElement) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  expect(screen.getByText('The agent: the task sets 10')).toBeTruthy()
+  expect(screen.getByText('Round 1: test a.test.ts')).toBeTruthy()
+  expect(screen.getByText('fixed (no test)')).toBeTruthy()
+  expect(screen.getByText('Round 1: the agent named no test')).toBeTruthy()
+  expect(screen.getByText(/Notes that did not start a round/)).toBeTruthy()
+})
