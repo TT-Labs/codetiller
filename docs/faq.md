@@ -26,7 +26,7 @@ On one Linux machine with Docker, or in one namespace of a Kubernetes cluster. A
 
 ## Where does my code go?
 
-Nowhere new. Code reaches the model API through the gateway, as it does when an engineer uses the agent, or a [local model server](trust-boundary.md#a-local-model-server) you run, and no other host. The agent's container has no other route out.
+Nowhere new. Code reaches the model API through the gateway, as it does when an engineer uses the agent, or a [local model server](trust-boundary.md#a-local-model-server) you run, and no other host. The agent's container has no other route out. The factory itself has no telemetry and no account: see [What it sends out](status.md#what-it-sends-out).
 
 ## Can the agent read my API key or GitHub token?
 
@@ -66,7 +66,7 @@ With skills: instructions the agent reads before it works, from the factory, the
 
 ## Is it production-ready?
 
-It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in works only through an authenticating proxy and there are no roles yet, Claude Code is the only agent for hosted models, and OpenCode runs local models only; every page of these docs ends with what is missing.
+It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in works only through an authenticating proxy and there are no roles yet, Claude Code is the only agent for hosted models, and OpenCode runs local models only; [Status](status.md) lists what works and what is not built yet.
 
 ## How is it licensed?
 

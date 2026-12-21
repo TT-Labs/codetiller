@@ -39,7 +39,7 @@ Two exceptions are opt-in per repository, for tasks made from security alerts on
 
 ## Status
 
-codetiller is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes, and each page of these docs ends with what is not built yet. The larger gaps today:
+codetiller is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes, and each page of these docs ends with what is not built yet. [Status](status.md) lists what works and what does not; the larger gaps today:
 
 - Access to the UI is by one API token. Sign-in through GitHub and roles do not exist yet.
 - The GitHub App is set up by hand, and the factory polls GitHub: it does not receive webhooks yet.
