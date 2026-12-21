@@ -1888,6 +1888,8 @@ async function failedWriteRun(fail: string | Partial<ExecResult>) {
   return run.items.events(run.item.id).findLast((e) => e.kind === 'state')?.text ?? ''
 }
 
+const DONE = 'Changed it.\n\nTILLER-COMMIT: Change it\nTILLER: DONE'
+
 const RATE_LIMIT_TEXT =
   "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later."
 
@@ -1899,9 +1901,14 @@ const RATE_LIMIT_TEXT =
  */
 async function rateLimitedTask(
   cutOffs: number,
-  opts: { text?: string; usage?: (n: number) => GatewayUsage | undefined } = {},
+  opts: {
+    text?: string
+    usage?: (n: number) => GatewayUsage | undefined
+    /** what the agents after the cut-off ones answer (`preflightFactory`); default: the run is done */
+    answer?: string[]
+  } = {},
 ) {
-  const run = await preflightFactory('Changed it.\n\nTILLER-COMMIT: Change it\nTILLER: DONE')
+  const run = await preflightFactory(opts.answer ?? DONE)
   const { root, factory, prompts } = run
   const profile = join(root, 'datasets', 'p', 'profile.yaml')
   writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
@@ -2033,6 +2040,85 @@ it("a write run cut off by the model API's rate limit goes back to the queue, is
   expect(items.runs(item.id)[1]?.session_id).toBe('sess-1')
   expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED/)
   expect(items.pendingMessages(item.id)).toEqual([])
+})
+
+it("a preflight cut off by the model API's rate limit goes back to the queue and assesses again after the back-off", async () => {
+  // the cut-off agent's answer slot is never read; then the assessment, then the write run
+  const t = await rateLimitedTask(1, { answer: ['', answerWith(SMALL), DONE] })
+  const { factory, items, item, prompts } = t
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  const retryAt = t.at(300)
+  expect(t.lastState()).toBe(`model API rate limit on m; retrying at ${retryAt} (retry 1 of 5)`)
+  // no verdict, no human gate; what it spent is kept
+  const cut = items.preflight(item.id)
+  expect(cut).toMatchObject({ verdict: 'rate_limited', report: null, cost_usd: 0.3 })
+  expect(items.cutOffRuns(item.id)).toEqual(new Set([cut?.run_id]))
+  expect(items.events(item.id).some((e) => e.kind === 'preflight')).toBe(false)
+  expect(items.runs(item.id)).toEqual([])
+  expect(prompts).toHaveLength(1)
+
+  // before the back-off it waits, as a write run would
+  t.clock.now += 299_000
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(prompts).toHaveLength(1)
+  expect(t.limits.heldUntil(item.id)?.model).toBe('m')
+  expect(new RateLimits(items, () => t.clock.now).until('m')).toBe(Date.parse(retryAt))
+
+  // after it, the next kick assesses again, and the run follows
+  t.clock.now += 2000
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(3)
+  expect(prompts[1]).toBe(prompts[0])
+  expect(items.preflight(item.id)).toMatchObject({ verdict: 'pass' })
+  // both assessments' cost
+  expect(items.preflight(item.id)?.cost_usd).toBeCloseTo(0.34)
+  expect(items.runs(item.id)).toHaveLength(1)
+  expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED|WAITING_FOR_HUMAN/)
+})
+
+it('a preflight cut off six times in a row fails the task; enqueued again it assesses anew', async () => {
+  const t = await rateLimitedTask(6, { answer: [...Array(6).fill(''), answerWith(SMALL), DONE] })
+  const { factory, items, item, prompts } = t
+  await factory.enqueue(item.id)
+  const waits: number[] = []
+  for (let n = 1; n <= 6; n++) {
+    const before = t.clock.now
+    await factory.execute(item.id)
+    const until = Date.parse(/(?:retrying at|held until) (\S+?);?\s/.exec(t.lastState())?.[1] ?? '')
+    waits.push((until - before) / 1000)
+    t.clock.now = until
+  }
+  expect(waits).toEqual([300, 600, 1200, 2400, 3600, 3600])
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(t.lastState()).toMatch(
+    /^model API rate limit on m; held until \S+; 6 runs in a row cut off; enqueue again to retry$/,
+  )
+  expect(items.preflight(item.id)?.cost_usd).toBeCloseTo(1.8)
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(8)
+  expect(items.preflight(item.id)).toMatchObject({ verdict: 'pass' })
+  expect(items.preflight(item.id)?.cost_usd).toBeCloseTo(1.84)
+  expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED|WAITING_FOR_HUMAN/)
+})
+
+it('a task queued without its assessment after cut-off ones keeps what they spent', async () => {
+  const t = await rateLimitedTask(6, { answer: [...Array(6).fill(''), DONE] })
+  await t.factory.enqueue(t.item.id)
+  for (let n = 1; n <= 6; n++) {
+    await t.factory.execute(t.item.id)
+    t.clock.now += 3600_000
+  }
+  expect(t.items.get(t.item.id)?.state).toBe('FAILED')
+  expect(t.items.preflight(t.item.id)?.verdict).toBe('rate_limited')
+  await t.factory.enqueue(t.item.id, undefined, { skipPreflight: true })
+  expect(t.items.preflight(t.item.id)).toMatchObject({ verdict: 'skipped' })
+  expect(t.items.preflight(t.item.id)?.cost_usd).toBeCloseTo(1.8)
+  await t.factory.execute(t.item.id)
+  expect(t.items.runs(t.item.id)).toHaveLength(1)
 })
 
 it("the gateway's count of upstream 429 answers decides, with the retry-after it saw", async () => {

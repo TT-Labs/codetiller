@@ -49,11 +49,13 @@ import {
   renderPreflight,
   resolveLimits,
   tolerated,
+  withCutOff,
 } from './preflight.js'
 import {
   backoffSeconds,
   cutOffStreak,
   exhaustedText,
+  preflightCutOffStreak,
   RATE_LIMIT_RETRIES,
   rateLimited,
   retryText,
@@ -120,7 +122,7 @@ export class Runs {
       .catch((e: Error) => this.base.log(`${id}: auto-merge not turned off: ${e.message}`))
     if (limits && this.base.wantsPreflight(id)) {
       if (!this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
-      let go: boolean
+      let go: boolean | 'cut_off'
       try {
         go = await this.preflight(this.base.mustGet(id), limits, dailyCap)
       } catch (e) {
@@ -130,6 +132,9 @@ export class Runs {
         if (fail(e)) return
         throw e
       }
+      // the model API's rate limit cut the assessment off: the task is back in the queue (or
+      // FAILED, its retries used up), the assessment runs again after the back-off
+      if (go === 'cut_off') return
       if (go && dailyCap && this.dailyBudgetSpent(id, 'PREFLIGHT')) return
       // the estimate it just got overlaps with work in flight: back to the queue, behind that
       // work (the assessment stays: it is not run again when the task's turn comes)
@@ -393,8 +398,9 @@ export class Runs {
   }
 
   /**
-   * Read-only assessment before the first write run; true = go on to the run. The
-   * agent reports estimates, the gate is the factory's limits over them. An assessment that
+   * Read-only assessment before the first write run; true = go on to the run, `cut_off` = the
+   * model API's rate limit cut it off and the task is back in the queue (as a write run's, see
+   * `cutOff`). The agent reports estimates, the gate is the factory's limits over them. An assessment that
    * itself fails (agent error, unreadable answer) stops at the human gate like a failed one: let
    * through, the first such task was a 32-file change the limits exist to catch.
    */
@@ -402,7 +408,7 @@ export class Runs {
     queued: WorkItem,
     defaults: PreflightLimits,
     dailyCap = false,
-  ): Promise<boolean> {
+  ): Promise<boolean | 'cut_off'> {
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(queued)
@@ -471,6 +477,7 @@ export class Runs {
       return {
         runId,
         agent,
+        usage,
         record: () => record({ signal: null, commit: null, verification: null }),
       }
     }
@@ -479,6 +486,8 @@ export class Runs {
     let report: Preflight['report'] = null
     const agents: AgentResult[] = []
     let runId = ''
+    /** the model API's rate limit ended the assessment: how long it asked to wait */
+    let limited: { retryAfterS?: number } | undefined
     // A report that does not parse (cut off, malformed JSON) is a fault of the model's output, not
     // a finding about the task: the assessment runs once more before the gate closes on it.
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -490,6 +499,12 @@ export class Runs {
       const { agent } = run
       if (this.cancelled(item.id)) {
         // its answer is not read; what it spent is stored below
+        await run.record()
+        break
+      }
+      // not the assessment's answer: it runs again after the back-off
+      limited = rateLimited(agent, run.usage, this.base.rateLimits.now())
+      if (limited) {
         await run.record()
         break
       }
@@ -520,9 +535,11 @@ export class Runs {
       await run.record()
       break
     }
+    // what an assessment the rate limit cut off before this one spent counts as well
+    const earlier = items.preflight(item.id)
     // cancelled while it ran: no verdict, but what it spent counts (the daily cost limit reads it)
     if (this.cancelled(item.id)) {
-      const spent = spentOver(agents)
+      const spent = withCutOff(spentOver(agents), earlier)
       items.setPreflight(item.id, {
         verdict: 'cancelled',
         report: null,
@@ -532,8 +549,30 @@ export class Runs {
       })
       return this.endedAfterCancel(item.id, runId)
     }
+    if (limited) {
+      // no verdict: kept as `rate_limited`, so the next kick assesses again (`wantsPreflight`)
+      items.setPreflight(item.id, {
+        verdict: 'rate_limited',
+        report: null,
+        limits,
+        run_id: runId,
+        ...withCutOff(spentOver(agents), earlier),
+      })
+      const n = preflightCutOffStreak(items.events(item.id))
+      this.cutOff(item.id, runId, config.model, n, 'PREFLIGHT', limited.retryAfterS)
+      this.base.log(
+        `${item.id}: preflight cut off by the rate limit → ${this.base.mustGet(item.id).state}`,
+      )
+      return 'cut_off'
+    }
     // every attempt counts: the stored run is the one whose report decided
-    items.setPreflight(item.id, { verdict, report, limits, run_id: runId, ...spentOver(agents) })
+    items.setPreflight(item.id, {
+      verdict,
+      report,
+      limits,
+      run_id: runId,
+      ...withCutOff(spentOver(agents), earlier),
+    })
     items.event(item.id, 'factory', 'preflight', text, runId)
     // the repository's setting answered the questions: the write run hears it as a message
     if (verdict === 'answered')
@@ -747,7 +786,8 @@ export class Runs {
     // Neither finished nor failed: no delivery, no PR comment, no outcome of an update from the
     // base branch. What it cost counts (above); its messages stay pending for the retry.
     if (cut) {
-      const retried = this.cutOff(item, run, config.model, cut.retryAfterS)
+      const n = cutOffStreak(items.events(item.id), new Set([...items.cutOffRuns(item.id), run.id]))
+      const retried = this.cutOff(item.id, run.id, config.model, n, 'RUNNING', cut.retryAfterS)
       await record({ signal, commit: after ?? null, verification: null })
       if (!retried && openPr)
         await this.delivery.reply(
@@ -788,25 +828,32 @@ export class Runs {
   }
 
   /**
-   * A run the model API's rate limit cut off: the task goes back to QUEUED and no run on `model`
+   * A run (a write run from RUNNING, an assessment from PREFLIGHT) the model API's rate limit cut
+   * off, the `n`-th of the task in a row: the task goes back to QUEUED and no run on `model`
    * starts before the back-off (doubling with each cut-off run of the task in a row, at least the
    * `retry-after` the API asked for). After `RATE_LIMIT_RETRIES` retries in a row it is FAILED.
    * The timeline entry, on the run, is what marks it cut off. True = queued for a retry.
    */
-  private cutOff(item: WorkItem, run: WorkRun, model: string, retryAfterS?: number): boolean {
+  private cutOff(
+    id: string,
+    runId: string,
+    model: string,
+    n: number,
+    from: 'RUNNING' | 'PREFLIGHT',
+    retryAfterS?: number,
+  ): boolean {
     const { items } = this.deps
     const limits = this.base.rateLimits
-    const n = cutOffStreak(items.events(item.id), new Set([...items.cutOffRuns(item.id), run.id]))
     const until = new Date(limits.now() + backoffSeconds(n, retryAfterS) * 1000)
     limits.hold(model, until.getTime())
     if (n > RATE_LIMIT_RETRIES) {
-      items.event(item.id, 'factory', 'state', exhaustedText(model, until, n), run.id)
-      items.transition(item.id, ['RUNNING'], 'FAILED')
+      items.event(id, 'factory', 'state', exhaustedText(model, until, n), runId)
+      items.transition(id, [from], 'FAILED')
       return false
     }
-    items.event(item.id, 'factory', 'state', retryText(model, until, n), run.id)
-    items.transition(item.id, ['RUNNING'], 'QUEUED')
-    limits.holdTask(item.id, model, until.getTime())
+    items.event(id, 'factory', 'state', retryText(model, until, n), runId)
+    items.transition(id, [from], 'QUEUED')
+    limits.holdTask(id, model, until.getTime())
     return true
   }
 

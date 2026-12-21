@@ -17,7 +17,7 @@ import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { describeHold, type FileHold, type InFlight, idleOverlap } from './overlap.js'
 import { exists } from './paths.js'
-import { ACCEPTED_RECOMMENDATIONS, recommendsAll } from './preflight.js'
+import { ACCEPTED_RECOMMENDATIONS, recommendsAll, withCutOff } from './preflight.js'
 import type { StoredReview } from './pulls.js'
 import { type RereadCandidate, type RereadFilter, rereadCandidates } from './reread.js'
 import {
@@ -364,7 +364,13 @@ export class Factory {
         throw new UserError('task changed, retry')
     }
     if (opts.skipPreflight && this.base.wantsPreflight(id)) {
-      this.items.setPreflight(id, { ...NO_PREFLIGHT, verdict: 'skipped' })
+      // what an assessment the rate limit cut off spent is kept
+      const cut = this.items.preflight(id)
+      this.items.setPreflight(id, {
+        ...NO_PREFLIGHT,
+        verdict: 'skipped',
+        ...withCutOff({ cost_usd: null, turns: null, duration_s: null }, cut),
+      })
       this.items.event(
         id,
         'human',

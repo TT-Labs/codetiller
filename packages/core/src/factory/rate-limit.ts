@@ -101,6 +101,21 @@ export function cutOffStreak(events: WorkEvent[], cutOff: Set<string>): number {
 }
 
 /**
+ * How many assessments (preflights) of the task in a row, the one just cut off included, the rate
+ * limit cut off: their marks since the task was last enqueued. An assessment has no `run_started`
+ * entry, and it only runs before the first write run.
+ */
+export function preflightCutOffStreak(events: WorkEvent[]): number {
+  let n = 1
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i] as WorkEvent
+    if (e.kind === 'enqueued' || e.kind === 'run_started') break
+    if (e.kind === 'state' && e.run_id && e.text?.startsWith(RATE_LIMITED)) n++
+  }
+  return n
+}
+
+/**
  * Which models are held back, until when, read from the timeline; a cache on top, kept by the
  * worker that writes the marks. Also which queued tasks the worker found held (so it does not
  * try them again before their time).

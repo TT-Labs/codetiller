@@ -506,8 +506,12 @@ export class FactoryBase {
 
   /** A task is assessed once, before its first write run. */
   wantsPreflight(id: string) {
+    // an assessment the model API's rate limit cut off runs again
+    const done = this.items.preflight(id)
     return Boolean(
-      this.deps.preflight?.enabled && !this.items.preflight(id) && this.items.runs(id).length === 0,
+      this.deps.preflight?.enabled &&
+        (!done || done.verdict === 'rate_limited') &&
+        this.items.runs(id).length === 0,
     )
   }
 }
