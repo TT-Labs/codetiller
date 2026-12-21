@@ -334,7 +334,7 @@ tiller task review T-1 --deep                   # the deep reader on its own (be
 Where the round is not automatic (`fix: off`, a reading at `level: concerns` with only notes, the rounds used up, or a pull request already open), a person sends the last reading's findings to the agent in one action:
 
 - On the dashboard, the task's status block lists the findings, concerns first, each with a box. All are ticked at first. The button **Send all to the agent** (or **Send 2 to the agent** when two are ticked) sends the ticked ones.
-- On the command line, `tiller task review T-1 --findings` prints them numbered, with the reading's run id. `tiller task review T-1 --reading <run> --send <which>` sends them. `<which>` is `all`, `concerns`, `notes`, or numbers such as `1,3`.
+- On the command line, `tiller task review T-1 --findings` prints them numbered, with the reading's run id, each with its [proof](#proving-a-finding-with-a-test) when the reading proved. The deep reader's latest reading follows, for reading only. `tiller task review T-1 --reading <run> --send <which>` sends them. `<which>` is `all`, `concerns`, `notes`, or numbers such as `1,3`.
 
 The findings become the agent's next message, from the person who sent them, and a run is queued the way `tiller task enqueue` queues it. The task must be in a state a run can be queued from. A part of a split that waits for the part before it says so and starts when that part is merged. The send is refused:
 
@@ -393,7 +393,7 @@ The deep reader's diff starts with the diff of the guarded paths, whole, and the
 The deep reading is a guard itself, so it fails closed:
 
 - **When.** Only when the second reader is enabled and the change (base to head, a renamed file under both its paths) touches a path a glob matches. Otherwise nothing runs and nothing is recorded.
-- **Recorded like a reading.** Its verdict and cost are kept per head next to the second reader's, and count toward the task's cost and the day's. The timeline and the pull request show its word after the second reader's, starting `deep reader:` and ending with the guarded paths it read for. The task page shows its verdict and findings under **Deep reader**. A head already read is not read again.
+- **Recorded like a reading.** Its verdict and cost are kept per head next to the second reader's, and count toward the task's cost and the day's. The timeline and the pull request show its word after the second reader's, starting `deep reader:` and ending with the guarded paths it read for. The task page shows its verdict and findings under **Deep reader**, each with its [proof](#proving-a-finding-with-a-test) when it proved. A head already read is not read again.
 - **Its findings go the way the second reader's do.** Its concerns count as the change's concerns: with `fix: auto` they go back to the agent in the same review round, after the second reader's, at the same `level` (with `level: notes`, its notes too). Each reader's findings go back on that reader's own verdict: a deep reading that failed sends nothing, and it does not hold back the second reader's findings, which go back as they would without it. Its error still counts for the pull request and the merge decision. [Sending findings by hand](#send-findings-by-hand) sends the second reader's; the deep reader's are shown on the task page.
 - **A reading that cannot be made is a failed one.** It is recorded as an error for the head, said on the timeline and the pull request, and weighs like concerns in the merge decision: a deep reader that fails (`deep reader failed: …`), a process without model credentials (`deep reader skipped: this process has no model credentials to run it`, next to the second reader's skip), and changed paths that cannot be listed (`deep reader failed: the changed paths could not be read: …`).
 - **Merge decision.** The [merge decision](configuration.md#merge-decision) works out again, for the pull request's head, whether it touches a path of `review.deep` (from the base commit's `.factory/factory.yaml`, as above). If it does, it needs the deep reader's reading of exactly that head, without concerns and without an error; notes are fine. No such reading, or not being able to tell whether the head touches a guarded path, means a human decides.
@@ -426,6 +426,28 @@ deep reader: 2 concerns, 1 note, 1 of 3 proven by a test
   test `src/guard.proof.test.ts` › `guard > empty` proves nothing (passed): the test passed on the branch
 - [note, claimed] `src/guard.ts:41` a case in words: …
 ```
+
+The task page shows the same per finding, under **Second reader** and **Deep reader**, for the latest reading of each. When the reading proved (it has a stored proof), every finding gets a badge, **proven** or **claimed**, with:
+
+- the test's path and name (a finding without a test says `no test: a claim in words`);
+- **On the branch:** what the test did on the head the reader read (`failed`, `passed`, `errored outside the test`, `no report`, `not run`), the reason a claimed finding is not proven, and what was seen;
+- **After the fix:** what the test did when it last ran again after a fix round, and on which commit, or `not run yet`;
+- the agent's refusal of the test, if it refused it.
+
+A proven finding that is open at the branch's head, counted as the [merge decision](configuration.md#merge-decision) counts it (see [A proven finding in the round](#a-proven-finding-in-the-round)), is marked **still open**. One whose test passed there is marked **fixed**. A task with no branch yet is judged at the head the reader read, where every proven finding is open. A reading without any stored proof (proving off, a round reading) shows its findings without badges. `tiller task review T-1 --findings` prints the same under each finding, for the second reader's reading and the deep reader's:
+
+```text
+1. [quality] `src/guard.ts` symlinked parent accepted
+   proven, still open: test `src/guard.proof.test.ts` › `guard > through`
+   on the branch: failed: AssertionError: accepted a path through a symlinked parent
+   after the fix: failed at 1a2b3c4
+2. [quality] `src/guard.ts` empty path accepted
+   claimed: test `src/guard.proof.test.ts` › `guard > empty`
+   on the branch: passed (passed): the test passed on the branch
+   after the fix: not run yet
+```
+
+The task detail of the API (`GET /api/tasks/<id>`) carries them as `review.proofs` and `deepReview.proofs`: one entry per finding that names a test, with `finding` (its place in the report's `findings`), `state`, `test_path`, `test_name`, `reason`, `detail`, `result_on_branch`, `result_after_fix` (null = not run yet), `after_fix_head`, `refusal` and `open`.
 
 In the reading itself a proven finding weighs as much as a claimed one: proving does not change the verdict or which findings a round sends. After the reading it does: the finding's test goes to the agent with it, runs again on the fix, and while it fails the finding stays open and holds back the merge decision (see [A proven finding in the round](#a-proven-finding-in-the-round)). When the proof run cannot be made (no dependencies, a container that does not start), the reading stands and every finding that names a test stays claimed (`no_report`), with the reason.
 

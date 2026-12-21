@@ -67,6 +67,7 @@ export {
 } from './factory/analyze.js'
 export { maxConcurrentSetting } from './factory/deps.js'
 export { Factory } from './factory/factory.js'
+export { type ProofStatus, proofStatusLines } from './factory/fix-round.js'
 export { GitHubForge } from './factory/forge.js'
 export {
   GitHubAppAuth,
@@ -102,6 +103,7 @@ export {
   recommendsAll,
 } from './factory/preflight.js'
 // named by the inferred types of the API routes
+export type { ClaimReason, ProofOutcome, ProofState } from './factory/proof.js'
 export type { PrSyncState } from './factory/pulls.js'
 export {
   expectedCost,
@@ -114,7 +116,6 @@ export {
 export {
   CLASSIFY_MODES,
   type Classify,
-  numberedFindings,
   proofLines,
   REVIEW_LEVELS,
   type Reader,

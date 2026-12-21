@@ -198,9 +198,83 @@ const QUEUEABLE = ['IMPORTED', 'WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED
 
 type StoredReading = NonNullable<TaskDetail['review']>
 type Finding = NonNullable<StoredReading['report']>['findings'][number]
+type Proof = StoredReading['proofs'][number]
 
 // a finding about the checks is never a mere note, whatever the reader called it
 const blocks = (f: Finding) => f.weight === 'change' || f.kind === 'verification'
+
+// keyed by string: an outcome added on the server renders as plain text
+const OUTCOME: Record<string, string> = {
+  passed: 'passed',
+  failed: 'failed',
+  errored: 'errored outside the test',
+  no_report: 'no report',
+  not_run: 'not run',
+}
+const outcome = (o: string) => OUTCOME[o] ?? o
+
+/**
+ * A finding's proof, when the reading proved (has any proof): proven or claimed, the test, what
+ * it did on the branch and after the fix round. A proven finding still open is marked.
+ */
+function FindingProof({ proof }: { proof: Proof | undefined }) {
+  if (!proof)
+    return (
+      <p className="mt-0.5 text-fg-muted text-xs">
+        <Badge>claimed</Badge> no test: a claim in words
+      </p>
+    )
+  const proven = proof.state === 'proven'
+  const fixed = proven && !proof.open && proof.result_after_fix === 'passed'
+  return (
+    <div className="mt-0.5 text-fg-muted text-xs">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge
+          tone={proven ? 'accent' : 'neutral'}
+          title={
+            proven
+              ? 'the reader wrote a test that failed on the branch for the reason it gave'
+              : "the reader's test did not show the failure it named"
+          }
+        >
+          {proven ? 'proven' : 'claimed'}
+        </Badge>
+        {proof.open ? (
+          <Badge
+            tone="danger"
+            title="its test has not passed on the branch's head: it holds the merge decision back"
+          >
+            still open
+          </Badge>
+        ) : fixed ? (
+          <Badge tone="success">fixed</Badge>
+        ) : null}
+        <span className="break-all font-mono">
+          {proof.test_path}
+          {proof.test_name ? ` › ${proof.test_name}` : ''}
+        </span>
+      </div>
+      <p>
+        On the branch: {outcome(proof.result_on_branch)}
+        {proof.reason ? ` (${proof.reason.replace(/_/g, ' ')})` : ''}
+        {proof.detail ? `: ${proof.detail}` : ''}
+      </p>
+      <p>
+        After the fix:{' '}
+        {proof.result_after_fix
+          ? `${outcome(proof.result_after_fix)}${proof.after_fix_head ? ` at ${proof.after_fix_head.slice(0, 7)}` : ''}`
+          : 'not run yet'}
+      </p>
+      {proof.refusal ? <p>Refused by the agent: {proof.refusal}</p> : null}
+    </div>
+  )
+}
+
+/** the proof of the reading's finding at `index`; nothing when the reading proved nothing */
+function ProofOf({ proofs, index }: { proofs: Proof[]; index: number }) {
+  if (!proofs.length) return null
+  return <FindingProof proof={proofs.find((p) => p.finding === index)} />
+}
 
 /** a reader's findings, those that ask for a change first; nothing without any */
 function Findings({
@@ -213,6 +287,7 @@ function Findings({
   reading: StoredReading | null
 }) {
   const findings = reading?.report?.findings ?? []
+  const proofs = reading?.proofs ?? []
   if (!findings.length) return null
   return (
     <div className="border-line border-t px-4 py-3">
@@ -233,6 +308,7 @@ function Findings({
             ) : null}
             {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
             {f.scenario ? <p className="text-fg-muted">Failing case: {f.scenario}</p> : null}
+            <ProofOf proofs={proofs} index={findings.indexOf(f)} />
           </li>
         ))}
       </ul>
@@ -248,12 +324,15 @@ function ReaderFindings({
   taskId,
   reading,
   findings,
+  proofs,
   canSend,
 }: {
   taskId: string
   /** the reading's run id: the server refuses a send when the change was read again since */
   reading: string
   findings: Finding[]
+  /** the reading's proofs; empty = it proved nothing */
+  proofs: Proof[]
   canSend: boolean
 }) {
   const send = useSendReview(taskId)
@@ -302,6 +381,7 @@ function ReaderFindings({
               ) : null}
               {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
               {f.scenario ? <p className="text-fg-muted">Failing case: {f.scenario}</p> : null}
+              <ProofOf proofs={proofs} index={findings.indexOf(f)} />
             </>
           )
           return (
@@ -618,6 +698,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           taskId={data.item.id}
           reading={reading.run_id}
           findings={findings}
+          proofs={reading.proofs ?? []}
           canSend={QUEUEABLE.includes(data.item.state)}
         />
       ) : null}

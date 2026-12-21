@@ -154,6 +154,13 @@ export const taskRoutes = (ctx: ServerContext) => {
               }
             }),
         )
+        const review = factory().items.pulls.review(id)
+        const deepReview = factory().items.pulls.review(id, 'deep')
+        const [reviewProofs = [], deepProofs = []] = await factory().readingProofs(
+          id,
+          review,
+          deepReview,
+        )
         // a config file that is gone must not take the page down
         const model = await factory()
           .modelOf(id)
@@ -179,10 +186,14 @@ export const taskRoutes = (ctx: ServerContext) => {
             : null,
           /** the repository's own CI on the pull request, as last seen; null = never looked at */
           ci: factory().items.pulls.ci(id) ?? null,
-          /** the second reader's latest reading of the change (advisory); null = none */
-          review: factory().items.pulls.review(id) ?? null,
+          /**
+           * the second reader's latest reading of the change (advisory); null = none. `proofs`: its
+           * tests per finding (proven or claimed, the result on the branch and after the fix, a
+           * proven one still open at the branch's head); empty = the reading proved nothing
+           */
+          review: review ? { ...review, proofs: reviewProofs } : null,
           /** the deep reader's latest reading, of a change to a path of `review.deep`; null = none */
-          deepReview: factory().items.pulls.review(id, 'deep') ?? null,
+          deepReview: deepReview ? { ...deepReview, proofs: deepProofs } : null,
           reviewCost: factory().items.pulls.reviewCost(id),
           /** assessment before the first run: verdict, estimates, proposed split; null = none yet */
           preflight: factory().items.preflight(id) ?? null,

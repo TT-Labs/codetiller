@@ -407,3 +407,105 @@ it('a task that cannot be queued shows the findings without boxes', () => {
   expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
   expect(screen.queryByText(/to the agent$/)).toBeNull()
 })
+
+const proof = (over: Record<string, unknown>) => ({
+  state: 'proven',
+  test_name: null,
+  reason: null,
+  detail: 'expected 1 to be 2',
+  result_on_branch: 'failed',
+  result_after_fix: null,
+  after_fix_head: null,
+  refusal: null,
+  open: false,
+  ...over,
+})
+
+it('per finding: proven or claimed, the test, the result on the branch and after the fix', () => {
+  show(
+    detail({
+      item: { id: 'T-1', title: 'Fix upload', state: 'RUNNING', repo: 'o/r' },
+      review: {
+        ...stored('concerns', [
+          { kind: 'quality', weight: 'change', file: 'a.ts', title: 'still broken', detail: '' },
+          { kind: 'quality', weight: 'change', file: 'b.ts', title: 'was broken', detail: '' },
+          { kind: 'quality', weight: 'change', file: 'c.ts', title: 'maybe broken', detail: '' },
+          { kind: 'quality', weight: 'note', file: '', title: 'in words', detail: '' },
+        ]),
+        proofs: [
+          proof({
+            finding: 0,
+            test_path: 'src/a.proof.test.ts',
+            test_name: 'rejects empty',
+            result_after_fix: 'failed',
+            after_fix_head: 'def4567890',
+            open: true,
+          }),
+          proof({
+            finding: 1,
+            test_path: 'src/b.proof.test.ts',
+            result_after_fix: 'passed',
+            after_fix_head: 'def4567890',
+          }),
+          proof({
+            finding: 2,
+            state: 'claimed',
+            test_path: 'src/c.proof.test.ts',
+            reason: 'passed',
+            detail: 'the test passed',
+            result_on_branch: 'passed',
+          }),
+        ],
+      },
+    }),
+  )
+  const item = (title: string) => screen.getByText(title).closest('li') as HTMLElement
+  // proven, still open: its test failed again after the fix
+  const open = within(item('still broken'))
+  expect(open.getByText('proven')).toBeTruthy()
+  expect(open.getByText('still open')).toBeTruthy()
+  expect(open.getByText('src/a.proof.test.ts › rejects empty')).toBeTruthy()
+  expect(open.getByText('On the branch: failed: expected 1 to be 2')).toBeTruthy()
+  expect(open.getByText('After the fix: failed at def4567')).toBeTruthy()
+  // proven, fixed: its test passes after the fix
+  const fixed = within(item('was broken'))
+  expect(fixed.getByText('proven')).toBeTruthy()
+  expect(fixed.getByText('fixed')).toBeTruthy()
+  expect(fixed.queryByText('still open')).toBeNull()
+  expect(fixed.getByText('After the fix: passed at def4567')).toBeTruthy()
+  // claimed: the test passed on the branch, so it proves nothing; never run after a fix
+  const claimed = within(item('maybe broken'))
+  expect(claimed.getByText('claimed')).toBeTruthy()
+  expect(claimed.queryByText('proven')).toBeNull()
+  expect(claimed.queryByText('still open')).toBeNull()
+  expect(claimed.getByText('src/c.proof.test.ts')).toBeTruthy()
+  expect(claimed.getByText('On the branch: passed (passed): the test passed')).toBeTruthy()
+  expect(claimed.getByText('After the fix: not run yet')).toBeTruthy()
+  // a finding without a test is a claim in words
+  const words = within(item('in words'))
+  expect(words.getByText('claimed')).toBeTruthy()
+  expect(words.getByText(/no test: a claim in words/)).toBeTruthy()
+})
+
+it("the deep reader's proofs show the same; a reading that proved nothing shows no badges", () => {
+  show(
+    detail({
+      review: stored('concerns', [
+        { kind: 'quality', weight: 'change', file: 'a.ts', title: 'unproved', detail: '' },
+      ]),
+      deepReview: {
+        ...stored('concerns', [
+          { kind: 'quality', weight: 'change', file: 'g.ts', title: 'guard bypass', detail: '' },
+        ]),
+        proofs: [proof({ finding: 0, test_path: 'src/g.proof.test.ts', open: true })],
+      },
+    }),
+  )
+  expect(
+    within(screen.getByText('unproved').closest('li') as HTMLElement).queryByText(/claimed|proven/),
+  ).toBeNull()
+  const deep = within(screen.getByText('guard bypass').closest('li') as HTMLElement)
+  expect(deep.getByText('proven')).toBeTruthy()
+  expect(deep.getByText('still open')).toBeTruthy()
+  expect(deep.getByText('After the fix: not run yet')).toBeTruthy()
+})
