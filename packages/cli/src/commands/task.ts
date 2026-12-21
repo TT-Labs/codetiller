@@ -17,7 +17,7 @@ import {
 import type { Command } from 'commander'
 
 import { withFactory } from '../env.js'
-import { type RereadOpts, rereadCommand } from './reread.js'
+import { DEFAULT_MAX_WAIT_MIN, type RereadOpts, rereadCommand } from './reread.js'
 
 /** `tiller task`: factory tasks, the agent runs a human queues on them. */
 export function registerTask(program: Command) {
@@ -145,6 +145,10 @@ function registerTaskChecks(task: Command) {
     .option(
       '--max-usd <n>',
       'with --reread: stop once the readings have spent this much (default: the expected cost and a margin)',
+    )
+    .option(
+      '--max-wait <minutes>',
+      `with --reread: wait at most this long in all for the model API's rate limit before stopping (default ${DEFAULT_MAX_WAIT_MIN})`,
     )
     .action(taskReview)
   task
@@ -415,9 +419,9 @@ async function taskReview(
     reading?: string
   },
 ) {
-  const rereadOnly = (['since', 'until', 'repo', 'classify', 'yes', 'maxUsd'] as const).filter(
-    (k) => opts[k] !== undefined,
-  )
+  const rereadOnly = (
+    ['since', 'until', 'repo', 'classify', 'yes', 'maxUsd', 'maxWait'] as const
+  ).filter((k) => opts[k] !== undefined)
   if (opts.reread) {
     const other = (
       ['base', 'head', 'taskOnly', 'deep', 'prove', 'findings', 'send', 'reading'] as const

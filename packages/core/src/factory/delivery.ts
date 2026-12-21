@@ -49,6 +49,7 @@ import { REPO_FACTORY_FILE } from './preflight.js'
 import { type ProofFile, type ProofResult, proveFindings, takeProofFiles } from './proof.js'
 import type { StoredReview } from './pulls.js'
 import { PushFailed, pushFailedText } from './push-text.js'
+import { rateLimited } from './rate-limit.js'
 import { blocked, describeFacts, type RegistryFacts, registryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 import type { RereadCandidate, RereadResult } from './reread.js'
@@ -1149,7 +1150,15 @@ export class Delivery {
         classify: used,
       })
       const { verdict, run_id, cost_usd } = r.stored
-      return { candidate: c, verdict, classify: used, run_id, cost_usd, text: r.text }
+      return {
+        candidate: c,
+        verdict,
+        classify: used,
+        run_id,
+        cost_usd,
+        text: r.text,
+        ...(r.rateLimited ? { rateLimited: r.rateLimited } : {}),
+      }
     } catch (e) {
       const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
       return {
@@ -1486,6 +1495,7 @@ export class Delivery {
           ...spentOver([]),
         },
         proofs: undefined as ReadingProofs | undefined,
+        rateLimited: undefined as { retryAfterS?: number } | undefined,
       }
     const factory = factorySection({
       written: await this.lockfilesWritten(item.id, repo, base, head),
@@ -1538,7 +1548,7 @@ export class Delivery {
           },
         )
       // a proving reading's export is removed by the caller once its test files are taken out
-      const { agent, record } = await this.base.launcher
+      const { agent, usage, record } = await this.base.launcher
         .launch(item, {
           id: runId,
           dir,
@@ -1568,13 +1578,15 @@ export class Delivery {
         if (prove) await rm(tree, { recursive: true, force: true })
         throw e
       })
-      return { runId, dir, agent, tree: prove ? tree : undefined }
+      return { runId, dir, agent, usage, tree: prove ? tree : undefined }
     }
     let report: ReviewReport | null = null
     let verdict: ReviewVerdict = 'error'
     let word = ''
     /** why the first report was read once more, and that first reading's run; null = it was not */
     let retried: { text: string; run_id: string } | null = null
+    /** the model API's rate limit ended the reading (`rateLimited`): how long it asked to wait */
+    let limited: { retryAfterS?: number } | undefined
     const agents: AgentResult[] = []
     let runId = ''
     let runDir = ''
@@ -1591,7 +1603,8 @@ export class Delivery {
         runDir = run.dir
         if (run.agent.exit !== 'ok') {
           verdict = 'error'
-          word = `${who} failed: agent ${run.agent.exit}`
+          limited = rateLimited(run.agent, run.usage)
+          word = `${who} failed: agent ${run.agent.exit}${limited ? " (the model API's rate limit)" : ''}`
           break
         }
         try {
@@ -1646,6 +1659,7 @@ export class Delivery {
       report,
       retried,
       proofs,
+      rateLimited: limited,
       stored: {
         run_id: runId,
         verdict,
