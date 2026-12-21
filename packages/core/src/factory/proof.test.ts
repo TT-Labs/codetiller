@@ -562,3 +562,36 @@ it("takes only the named test files out of a reader's export: inside it, no link
     'src/fifo.test.ts': 'not a regular file',
   })
 })
+
+it("a re-run after a fix: a pass counts only when the runner's exit code agrees and the test is in the report as passed", () => {
+  const claim = { test: FILE, test_name: 'proof > t', assertion: 'expected 401 to be 200' }
+  const passed = (exitCode: number) => ({
+    cases: [{ id: `${FILE} > proof > t`, passed: true }],
+    exec: { exitCode, timedOut: false, stdout: '', stderr: '', duration_s: 0 },
+  })
+  expect(judgeProof(claim, passed(0), {}, { rerun: true })).toMatchObject({
+    outcome: 'passed',
+  })
+  // the code under test rewrote the report: it says passed, the runner exited 1
+  expect(judgeProof(claim, passed(1), {}, { rerun: true })).toEqual({
+    state: 'claimed',
+    reason: 'no_report',
+    outcome: 'no_report',
+    detail: 'the report says the test passed, the runner exited 1: the two disagree',
+  })
+  // the test is not in the report (left out, skipped): not passed
+  expect(
+    judgeProof(
+      claim,
+      { ...passed(0), cases: [{ id: `${FILE} > proof > other`, passed: true }] },
+      {},
+      { rerun: true },
+    ),
+  ).toMatchObject({ outcome: 'not_run' })
+  // no report at all
+  expect(judgeProof(claim, { ...passed(0), cases: null }, {}, { rerun: true })).toMatchObject({
+    outcome: 'no_report',
+  })
+  // the reader's first run (on the branch) is judged as before
+  expect(judgeProof(claim, passed(1))).toMatchObject({ outcome: 'passed' })
+})

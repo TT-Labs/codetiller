@@ -251,7 +251,7 @@ export class Delivery {
     if (status !== 'pass') return { pushed: false, note, status }
     // the proven findings the agent was sent: their tests run again on this head, whatever its
     // summary says of them. A failure here is a note: the findings stay open (fails closed).
-    await this.recheckProven(item, head, of.run ? summary : '', v, log, run.id, dir).catch(
+    await this.recheckProven(item, head, of.run ? summary : '', log, run.id, dir).catch(
       (e: Error) => {
         const text = `proven findings not checked again: ${e.message.slice(0, 300)}`
         items.event(item.id, 'factory', 'review', text, run.id)
@@ -1388,7 +1388,8 @@ export class Delivery {
 
   /** the proven findings open at `head` (`fix-round.ts` `openProven`) */
   private openProvenFindings(id: string, head: string) {
-    return openProven(this.allReadings(id), this.items.pulls.itemProofs(id), head)
+    const { pulls } = this.items
+    return openProven(this.allReadings(id), pulls.itemProofs(id), pulls.proofChecks(id), head)
   }
 
   /**
@@ -1405,8 +1406,8 @@ export class Delivery {
   /**
    * After the agent answered proven findings (`review.prove_after_fix`): each one's test runs
    * again on `head`, unchanged, as the reader's tests ran (`fix-round.ts`), and what it did is
-   * kept (`result_after_fix`, with the head). One that passes closes its finding, one that does
-   * not keeps it open. A test the agent refused (`summary`) goes, with its refusal, to the
+   * kept for that head (`work_proof_checks`). One that passes closes its finding at `head` only,
+   * one that does not keeps it open; every new head runs it again. A test the agent refused (`summary`) goes, with its refusal, to the
    * timeline and, while the pull request is open, to a comment on it; before it opens, the pull
    * request's body says it. A run that cannot be made leaves the findings open.
    */
@@ -1414,7 +1415,6 @@ export class Delivery {
     item: WorkItem,
     head: string,
     summary: string,
-    v: Verification,
     log: (m: string) => void,
     runId: string | undefined,
     dir: string,
@@ -1422,7 +1422,12 @@ export class Delivery {
     const { items } = this
     const settings = await this.reviewFor(item).catch(() => undefined)
     if (!settings || !provesAfterFix(settings)) return
-    const checks = toRecheck(this.allReadings(item.id), items.pulls.itemProofs(item.id), head)
+    const checks = toRecheck(
+      this.allReadings(item.id),
+      items.pulls.itemProofs(item.id),
+      items.pulls.proofChecks(item.id),
+      head,
+    )
     if (!checks.length) return
     const refusals = parseRefusals(summary)
     let results: Rechecked[]
@@ -1439,7 +1444,6 @@ export class Delivery {
         },
         head,
         checks,
-        v,
         refusals,
       )
       results = done.results
@@ -1454,6 +1458,7 @@ export class Delivery {
     for (const r of results)
       items.pulls.setProofAfterFix(r.proof.run_id, r.proof.finding, r.outcome, {
         head,
+        detail: r.detail,
         ...(r.refusal ? { refusal: r.refusal } : {}),
       })
     const text = recheckedText(head, results)

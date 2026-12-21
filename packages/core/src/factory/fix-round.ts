@@ -1,5 +1,5 @@
 import { type ProofDeps, type ProofOutcome, type ProofResult, proveFindings } from './proof.js'
-import type { StoredProof, StoredReview } from './pulls.js'
+import type { StoredProof, StoredProofCheck, StoredReview } from './pulls.js'
 import {
   fenced,
   orderedFindings,
@@ -9,7 +9,6 @@ import {
   type ReviewReport,
   readerName,
 } from './review.js'
-import { fileOf, type Verification } from './verdict.js'
 
 /*
  * A proven finding in the fix round (`review.prove_after_fix`): its test goes to the agent with
@@ -78,39 +77,50 @@ export interface ProvenFinding {
 const titleOf = (reading: StoredReview, proof: StoredProof) =>
   reading.report?.findings[proof.finding]?.title ?? `finding ${proof.finding + 1}`
 
+/** what a proof's test did when it ran again on `head`; undefined = it did not run there */
+const checkAt = (
+  checks: Pick<StoredProofCheck, 'run_id' | 'finding' | 'head' | 'outcome'>[],
+  p: StoredProof,
+  head: string,
+) => checks.find((c) => c.run_id === p.run_id && c.finding === p.finding && c.head === head)
+
 /**
- * The proven findings whose test runs again at `head`: sent to the agent, not yet seen passing
- * after a fix, of a reading of another commit, and not run at `head` already.
+ * The proven findings whose test runs again at `head`: sent to the agent, of a reading of another
+ * commit, and not run at `head` already. A pass on an earlier head does not spare it: a later
+ * change can bring the failure back, so every new head runs every such test.
  */
 export function toRecheck(
   readings: StoredReview[],
   proofs: StoredProof[],
+  checks: Pick<StoredProofCheck, 'run_id' | 'finding' | 'head' | 'outcome'>[],
   head: string,
 ): ProvenFinding[] {
   return proofs.flatMap((p) => {
     const reading = readings.find((r) => r.run_id === p.run_id)
     if (!reading || p.state !== 'proven' || reading.head === head) return []
-    if (p.result_after_fix === 'passed' || p.after_fix_head === head) return []
-    if (!wasSent(reading, p)) return []
+    if (checkAt(checks, p, head) || !wasSent(reading, p)) return []
     return [{ proof: p, reader: reading.reader, title: titleOf(reading, p) }]
   })
 }
 
 /**
  * The proven findings open at `head`: one a reading of `head` proved, and one sent to the agent
- * whose test was not seen passing after it (still failing at `head`, or never run there: fails
- * closed). A proven finding that was not sent belongs to the reading it is of, which a later
- * reading replaces.
+ * whose test did not pass when it ran again on `head` itself (it failed there, or it never ran
+ * there: fails closed). A pass on another head says nothing of this one. A proven finding that
+ * was not sent belongs to the reading it is of, which a later reading replaces.
  */
 export function openProven(
   readings: StoredReview[],
   proofs: StoredProof[],
+  checks: Pick<StoredProofCheck, 'run_id' | 'finding' | 'head' | 'outcome'>[],
   head: string,
 ): ProvenFinding[] {
   return proofs.flatMap((p) => {
     const reading = readings.find((r) => r.run_id === p.run_id)
     if (!reading || p.state !== 'proven') return []
-    const open = reading.head === head || (wasSent(reading, p) && p.result_after_fix !== 'passed')
+    const open =
+      reading.head === head ||
+      (wasSent(reading, p) && checkAt(checks, p, head)?.outcome !== 'passed')
     return open ? [{ proof: p, reader: reading.reader, title: titleOf(reading, p) }] : []
   })
 }
@@ -137,53 +147,45 @@ export function besidePath(path: string): string {
   return `${path}_tiller_proof`
 }
 
-/** a test id of verification names the test `name`, in a file that may be `path` */
-const names = (id: string, name: string, path: string) => {
-  if (id !== name && !id.endsWith(` > ${name}`)) return false
-  const file = fileOf(id)
-  return file === id || path.endsWith(file) || file.endsWith(path)
-}
-
 /**
  * Run each of `checks` again at `head`, unchanged: the test as the reader wrote it, alone, as
- * `proveFindings` runs a reader's tests. A test the agent adopted unchanged at its own path ran in
- * verification at `head` (`v`): if it passed there, it is not run once more. Where the head has
- * another file at the path, the reader's test runs beside it ({@link besidePath}). `refusals`:
- * the agent's, by test path.
+ * `proveFindings` runs a reader's tests, each file in a run of its own, a pass counting only when
+ * the runner's exit code agrees (`rerun`). A test the agent adopted unchanged at its own path is run where it is, once the file
+ * in the export is checked to be that test; where the head has another file at the path, the
+ * reader's test runs beside it ({@link besidePath}). `refusals`: the agent's, by test path.
  */
 export async function recheckProofs(
   deps: ProofDeps,
   head: string,
   checks: ProvenFinding[],
-  v: Pick<Verification, 'status' | 'tests'>,
   refusals: Map<string, string> = new Map(),
 ): Promise<{ results: Rechecked[]; log: string }> {
   const done = new Map<ProvenFinding, Pick<Rechecked, 'outcome' | 'detail'>>()
-  /** what goes to `proveFindings`: one batch per run, a path never twice with other content */
-  const batches: { path: string; content: string; check: ProvenFinding }[][] = []
+  /**
+   * what goes to `proveFindings`: one run per test file (and content), so that the runner's exit
+   * code, which a pass needs, speaks of that file alone; findings whose tests share a file share
+   * the run, and a failure of one keeps the others open too
+   */
+  const batches: {
+    path: string
+    content: string
+    check: ProvenFinding
+    /** the head has this very test at its path: run there */
+    present: boolean
+  }[][] = []
   for (const c of checks) {
-    const { test_path: path, test_content: content, test_name: name } = c.proof
+    const { test_path: path, test_content: content } = c.proof
     if (content === null) {
       done.set(c, { outcome: 'not_run', detail: 'the test as the reader wrote it is not kept' })
       continue
     }
     const atHead = await deps.repo.git(['show', `${head}:${path}`]).catch(() => undefined)
-    if (
-      atHead !== undefined &&
-      atHead.trimEnd() === content.trimEnd() &&
-      name &&
-      v.status === 'pass' &&
-      v.tests.some((t) => t.outcome === 'pass' && names(t.id, name, path))
-    ) {
-      done.set(c, {
-        outcome: 'passed',
-        detail: 'adopted unchanged as a regression test: it passed in verification of this head',
-      })
-      continue
-    }
-    const run = atHead === undefined ? path : besidePath(path)
-    const batch = batches.find((b) => b.every((x) => x.path !== run || x.content === content))
-    const entry = { path: run, content, check: c }
+    const present = atHead !== undefined && atHead.trimEnd() === content.trimEnd()
+    const run = atHead === undefined || present ? path : besidePath(path)
+    const batch = batches.find((b) =>
+      b.every((x) => x.path === run && x.content === content && x.present === present),
+    )
+    const entry = { path: run, content, check: c, present }
     if (batch) batch.push(entry)
     else batches.push([entry])
   }
@@ -206,7 +208,8 @@ export async function recheckProofs(
       path: b.path,
       content: b.content,
     }))
-    const proved = await proveFindings(deps, head, files, findings).catch(
+    const present = new Set(batch.filter((b) => b.present).map((b) => b.path))
+    const proved = await proveFindings(deps, head, files, findings, { rerun: true, present }).catch(
       (e: Error): { results: ProofResult[]; log: string } => ({
         log: `the test run could not be made: ${e.message}\n`,
         results: batch.map((b, finding) => ({

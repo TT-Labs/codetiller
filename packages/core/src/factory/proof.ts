@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, join, posix, relative } from 'node:path'
 import type { RepoProfile, Suite } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
@@ -131,7 +131,7 @@ function nameRefusal(profile: RepoProfile, path: string): string | undefined {
  * Why `path` may not be added at `head`, by its name and by git: never a path that is there
  * already, never one through a directory that is a symbolic link (or a submodule) at the head.
  */
-async function headRefusal(deps: ProofDeps, head: string, path: string) {
+async function headRefusal(deps: ProofDeps, head: string, path: string, present = false) {
   if (!plainPath(path)) return 'not a plain repo-relative path'
   const byName = nameRefusal(deps.profile, path)
   if (byName) return byName
@@ -144,7 +144,12 @@ async function headRefusal(deps: ProofDeps, head: string, path: string) {
     const tab = entry.indexOf('\t')
     const [mode] = entry.slice(0, tab).split(' ')
     const at = entry.slice(tab + 1)
-    if (at === path) return 'a file of that name is at the head already'
+    if (at === path) {
+      if (!present) return 'a file of that name is at the head already'
+      // the reader's own test, adopted unchanged: run where it is, if it is a plain file
+      if (mode !== '100644' && mode !== '100755') return 'the file at the head is not a plain file'
+      continue
+    }
     if (mode === '120000') return `it runs through ${at}, a symbolic link at the head`
     if (mode === '160000') return `it runs through ${at}, a submodule`
   }
@@ -154,17 +159,28 @@ async function headRefusal(deps: ProofDeps, head: string, path: string) {
 /**
  * Why `path` may not be written into the exported tree: a component that is a link (by `lstat`,
  * one by one), anything already at the path, or a path that resolves elsewhere than it reads or
- * to a name {@link nameRefusal} refuses.
+ * to a name {@link nameRefusal} refuses. `expected`: the path must already be there, a regular
+ * file that is this test (up to trailing whitespace), and it is run where it is.
  */
-async function treeRefusal(profile: RepoProfile, tree: string, path: string) {
+async function treeRefusal(profile: RepoProfile, tree: string, path: string, expected?: string) {
   const parts = path.split('/')
   let dir = tree
   for (const [i, part] of parts.entries()) {
     dir = join(dir, part)
     const st = await lstat(dir).catch(() => null)
-    if (!st) break
+    if (!st) {
+      if (expected !== undefined) return 'the file is not in the export of the head'
+      break
+    }
     if (st.isSymbolicLink()) return `it runs through ${parts.slice(0, i + 1).join('/')}, a link`
-    if (i === parts.length - 1) return 'something is at that path in the head already'
+    if (i === parts.length - 1) {
+      if (expected === undefined) return 'something is at that path in the head already'
+      if (!st.isFile()) return 'the file at the head is not a regular file'
+      const there = await readFile(dir, 'utf8')
+      if (there.trimEnd() !== expected.trimEnd())
+        return 'the file at the head is not the test as the reader wrote it'
+      break
+    }
     if (!st.isDirectory()) return `${parts.slice(0, i + 1).join('/')} is not a directory`
   }
   // what the path resolves to, from its deepest directory that exists
@@ -405,6 +421,12 @@ export function judgeProof(
   claim: { test: string; test_name: string; assertion: string | null },
   run: TestRun | null,
   scope: Scope = {},
+  /**
+   * `rerun`: the test runs again after a fix, and `passed` closes a finding. The report is a file
+   * the code under test can reach, so a pass counts only when the runner's exit code agrees
+   * (exit 0); otherwise it is `no_report`.
+   */
+  opts: { rerun?: boolean } = {},
 ): Pick<ProofResult, 'state' | 'reason' | 'outcome' | 'detail'> {
   const claimed = (reason: ClaimReason, outcome: ProofOutcome, detail: string) => ({
     state: 'claimed' as const,
@@ -437,6 +459,12 @@ export function judgeProof(
         'did_not_compile',
         'errored',
         `the test errored outside its call (setup or collection)${errored[0]?.message ? `: ${errored[0].message.replace(ANSI, '')}` : ''}`,
+      )
+    if (opts.rerun && run.exec.exitCode !== 0)
+      return claimed(
+        'no_report',
+        'no_report',
+        `the report says the test passed, the runner exited ${run.exec.exitCode}: the two disagree`,
       )
     return claimed('passed', 'passed', 'the test passed on the branch')
   }
@@ -476,6 +504,12 @@ export async function proveFindings(
   head: string,
   files: ProofFile[],
   findings: ReviewFinding[],
+  /**
+   * `rerun`: run again after a fix (see {@link judgeProof}). `present`: paths the head already
+   * has with the reader's test as it is (adopted unchanged): run where they are, nothing added,
+   * once the file in the export is checked to be that test.
+   */
+  opts: { rerun?: boolean; present?: Set<string> } = {},
 ): Promise<{ results: ProofResult[]; log: string }> {
   const claims = findings.flatMap((f, finding) =>
     f.test
@@ -495,7 +529,7 @@ export async function proveFindings(
   for (const path of new Set(claims.map((c) => c.test))) {
     if (!byPath.has(path)) refused.set(path, 'the reader gave no file of that path')
     else {
-      const why = await headRefusal(deps, head, path)
+      const why = await headRefusal(deps, head, path, opts.present?.has(path))
       if (why) refused.set(path, `may not be added: ${why}`)
     }
   }
@@ -506,7 +540,12 @@ export async function proveFindings(
     const tree = await deps.repo.exportTree(head)
     try {
       for (const path of take) {
-        const why = await treeRefusal(deps.profile, tree, path)
+        const why = await treeRefusal(
+          deps.profile,
+          tree,
+          path,
+          opts.present?.has(path) ? (byPath.get(path) as ProofFile).content : undefined,
+        )
         if (why) refused.set(path, `may not be added: ${why}`)
       }
       const put = take.filter((p) => !refused.has(p))
@@ -516,6 +555,7 @@ export async function proveFindings(
         ? await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
         : undefined
       for (const path of put) {
+        if (opts.present?.has(path)) continue
         await mkdir(join(tree, posix.dirname(path)), { recursive: true })
         // `wx`: a new file only, never through whatever might have appeared at the path
         await writeFile(join(tree, path), (byPath.get(path) as ProofFile).content, { flag: 'wx' })
@@ -570,7 +610,9 @@ export async function proveFindings(
     const at = runs.get(c.test)
     return {
       ...c,
-      ...judgeProof({ ...c, test_name: c.test_name }, at?.run ?? null, at?.scope),
+      ...judgeProof({ ...c, test_name: c.test_name }, at?.run ?? null, at?.scope, {
+        rerun: opts.rerun,
+      }),
     }
   })
   return { results, log }

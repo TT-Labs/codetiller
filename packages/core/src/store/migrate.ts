@@ -107,14 +107,20 @@ export const MIGRATIONS: Migration[] = [
     },
   },
   {
-    name: "a proven test run again after the fix names the head it ran on, and the agent's refusal (work_proofs.after_fix_head, .refusal)",
-    // proofs from before were never run after a fix nor refused
+    name: "a proven test run again after the fix keeps its result per head, and the agent's refusal (work_proof_checks; work_proofs.after_fix_head, .refusal)",
+    // proofs from before were never run after a fix nor refused. schema.sql creates
+    // work_proof_checks on every open, before this step: the step checks it is there.
     up: (db) => {
       const columns = (
         db.prepare('PRAGMA table_info(work_proofs)').all() as { name: string }[]
       ).map((c) => c.name)
       for (const column of ['after_fix_head', 'refusal'])
         if (!columns.includes(column)) db.exec(`ALTER TABLE work_proofs ADD COLUMN ${column} TEXT`)
+      const checks = (
+        db.prepare('PRAGMA table_info(work_proof_checks)').all() as { name: string }[]
+      ).map((c) => c.name)
+      for (const column of ['run_id', 'finding', 'head', 'outcome'])
+        if (!checks.includes(column)) throw new Error(`work_proof_checks has no column ${column}`)
     },
   },
 ]

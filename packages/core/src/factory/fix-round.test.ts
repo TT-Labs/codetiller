@@ -135,46 +135,51 @@ it("the agent's refusals are read from its summary, by path", () => {
   expect(parseRefusals('').size).toBe(0)
 })
 
-it('what runs again at a new head: proven and sent, not yet passing, not run there yet', () => {
-  const sent = reading({ sent: [1, 2, 3] })
-  const proofs = [
-    proof(1),
-    proof(2, { result_after_fix: 'passed', after_fix_head: 'x'.repeat(40) }),
-    proof(3, { state: 'claimed', reason: 'passed' }),
-    proof(0),
-  ]
-  expect(toRecheck([sent], proofs, NEW).map((c) => [c.proof.finding, c.title])).toEqual([
-    [1, 'token'],
-  ])
-  // not sent (the note): nothing; the reading's own head: nothing; run there already: nothing
-  expect(toRecheck([reading()], proofs, NEW)).toEqual([])
-  expect(toRecheck([sent], proofs, OLD)).toEqual([])
-  expect(
-    toRecheck([sent], [proof(1, { after_fix_head: NEW, result_after_fix: 'failed' })], NEW),
-  ).toEqual([])
-  // still failing at an earlier head: runs again
-  expect(
-    toRecheck([sent], [proof(1, { after_fix_head: OLD, result_after_fix: 'failed' })], NEW),
-  ).toHaveLength(1)
+const MID = 'm'.repeat(40)
+const check = (finding: number, head: string, outcome: 'passed' | 'failed') => ({
+  run_id: 'rv',
+  finding,
+  head,
+  outcome,
 })
 
-it('open at a head: proven there, or sent and not seen passing since; findings without proof never', () => {
+it('what runs again at a new head: proven and sent, not run there yet, whatever it did before', () => {
+  const sent = reading({ sent: [1, 2, 3] })
+  const proofs = [proof(1), proof(2), proof(3, { state: 'claimed', reason: 'passed' }), proof(0)]
+  // a pass on an earlier head spares nothing: both proven and sent ones run on NEW
+  const before = [check(1, MID, 'failed'), check(2, MID, 'passed')]
+  expect(toRecheck([sent], proofs, before, NEW).map((c) => [c.proof.finding, c.title])).toEqual([
+    [1, 'token'],
+    [2, 'audit'],
+  ])
+  // not sent (the note): nothing; the reading's own head: nothing; run there already: nothing
+  expect(toRecheck([reading()], proofs, [], NEW)).toEqual([])
+  expect(toRecheck([sent], proofs, [], OLD)).toEqual([])
+  expect(
+    toRecheck([sent], proofs, [check(1, NEW, 'failed'), check(2, NEW, 'passed')], NEW),
+  ).toEqual([])
+})
+
+it('open at a head: proven there, or sent and not passing on that very head; findings without proof never', () => {
   const sent = reading({ sent: [1, 2, 3, 4] })
-  const proofs = [
-    proof(1, { result_after_fix: 'passed', after_fix_head: NEW }),
-    proof(2, { result_after_fix: 'failed', after_fix_head: NEW }),
-  ]
-  const titles = (r: StoredReview[], p: StoredProof[], head: string) =>
-    openProven(r, p, head).map((f) => f.title)
-  expect(titles([sent], proofs, NEW)).toEqual(['audit'])
-  // never run at a head (not delivered by the factory): open, it fails closed
-  expect(titles([sent], [proof(1)], NEW)).toEqual(['token'])
+  const proofs = [proof(1), proof(2)]
+  const titles = (r: StoredReview[], c: ReturnType<typeof check>[], head: string) =>
+    openProven(r, proofs, c, head).map((f) => f.title)
+  // H2 (MID): token passed, audit failed. H3 (NEW): token failed again
+  const checks = [check(1, MID, 'passed'), check(2, MID, 'failed'), check(1, NEW, 'failed')]
+  expect(titles([sent], checks, MID)).toEqual(['audit'])
+  // a pass at MID closes nothing at NEW; audit never ran at NEW: open, it fails closed
+  expect(titles([sent], checks, NEW)).toEqual(['token', 'audit'])
+  // a head never run on (a foreign push): every sent proven finding is open
+  expect(titles([sent], checks, 'f'.repeat(40))).toEqual(['token', 'audit'])
   // the reading of the head itself proved them: both open
-  expect(titles([sent], proofs, OLD)).toEqual(['token', 'audit'])
+  expect(titles([sent], checks, OLD)).toEqual(['token', 'audit'])
   // not sent and of an older reading: the reading of the head says what is open
-  expect(titles([reading()], [proof(1)], NEW)).toEqual([])
+  expect(titles([reading()], [], NEW)).toEqual([])
   // a claimed one is never open as proven
-  expect(titles([sent], [proof(1, { state: 'claimed', reason: 'passed' })], OLD)).toEqual([])
+  expect(openProven([sent], [proof(1, { state: 'claimed', reason: 'passed' })], [], OLD)).toEqual(
+    [],
+  )
 })
 
 it('a refusal before the pull request opens is in its body, with the test', () => {
@@ -189,7 +194,9 @@ it('a refusal before the pull request opens is in its body, with the test', () =
     }),
   ]
   const section = provenSection(
-    openProven([sent], proofs, NEW).filter((f) => f.proof.after_fix_head !== null),
+    openProven([sent], proofs, [check(1, NEW, 'passed'), check(2, NEW, 'failed')], NEW).filter(
+      (f) => f.proof.after_fix_head !== null,
+    ),
   )
   const item = {
     id: 'T-1',
@@ -220,7 +227,7 @@ it('a refusal before the pull request opens is in its body, with the test', () =
 
 it("the timeline's entry after the fix: closed and open, a refusal with its test", () => {
   const sent = reading({ sent: [1, 2] })
-  const [a, b] = toRecheck([sent], [proof(1), proof(2)], NEW)
+  const [a, b] = toRecheck([sent], [proof(1), proof(2)], [], NEW)
   const text = recheckedText(NEW, [
     { ...(a as NonNullable<typeof a>), outcome: 'passed', detail: 'the test passed on the branch' },
     {

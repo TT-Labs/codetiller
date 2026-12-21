@@ -333,12 +333,13 @@ it('a database from before proofs were kept gets the table, empty, and the versi
   )
 })
 
-it('proofs from before a fix was checked get the columns, never run after a fix nor refused', () => {
+it('proofs from before a fix was checked get the columns and the table, never run after a fix nor refused', () => {
   const db = new Database(':memory:')
   migrate(db, ':memory:', [])
   // as the build before this migration left it
   db.exec('ALTER TABLE work_proofs DROP COLUMN after_fix_head')
   db.exec('ALTER TABLE work_proofs DROP COLUMN refusal')
+  db.exec('DROP TABLE work_proof_checks')
   db.pragma('user_version = 9')
   db.prepare(
     "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES ('T-1', 't', '', 'o/r', '', 'default', 'abc', 'tiller/t-1', 'PR_OPEN', 'manual', 't', 't')",
@@ -350,4 +351,8 @@ it('proofs from before a fix was checked get the columns, never run after a fix 
   expect(
     db.prepare('SELECT after_fix_head, refusal, result_after_fix FROM work_proofs').get(),
   ).toEqual({ after_fix_head: null, refusal: null, result_after_fix: null })
+  expect(columns(db, 'work_proof_checks')).toEqual(
+    expect.arrayContaining(['run_id', 'finding', 'head', 'outcome']),
+  )
+  expect(db.prepare('SELECT count(*) FROM work_proof_checks').pluck().get()).toBe(0)
 })
