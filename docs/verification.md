@@ -279,7 +279,7 @@ factory:
     round_reading: true      # default; false: every reading reads the whole change
 ```
 
-A repository can override any of these in its own `.factory/factory.yaml`, which wins field by field. It is read from git at the task's base commit, never from the agent's workspace:
+A repository can override any of these in its own `.factory/factory.yaml`, which wins field by field, except the settings for [proving a finding with a test](configuration.md#factoryreview) (`deep_prove`, `prove`, `prove_timeout_s`), which only the factory's `tiller.yaml` sets. It is read from git at the task's base commit, never from the agent's workspace:
 
 ```yaml
 # .factory/factory.yaml

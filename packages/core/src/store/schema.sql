@@ -256,6 +256,34 @@ CREATE TABLE IF NOT EXISTS work_reviews (
   sent TEXT
 );
 
+-- A reader's test for one of its findings (`factory/proof.ts`): run on a fresh export of the head
+-- it read, in a fresh container, never in the task's workspace. One row per finding that names a
+-- test. `run_id` = the reading (work_reviews.run_id); `finding` = the finding's place in that
+-- reading's report (0-based, as the reader wrote them). `state`: `proven` (the test failed on the
+-- branch with the failure the reader named) or `claimed`; `reason` = why not (passed,
+-- did_not_compile, no_report, other_failure, bad_assertion, not_run). The test as the reader
+-- wrote it is `test_content`, or a file at `artifact`. `result_on_branch` and `result_after_fix`
+-- = what the test did (passed, failed, errored, no_report, not_run); NULL after the fix = not run
+-- there yet.
+CREATE TABLE IF NOT EXISTS work_proofs (
+  run_id TEXT NOT NULL,
+  item_id TEXT NOT NULL REFERENCES work_items(id),
+  finding INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  test_path TEXT NOT NULL,
+  test_name TEXT,
+  assertion TEXT,
+  test_content TEXT,
+  artifact TEXT,
+  result_on_branch TEXT NOT NULL,
+  result_after_fix TEXT,
+  reason TEXT,
+  detail TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, finding)
+);
+
 -- Repositories the factory works on, added by onboarding (`tiller repo add`). `profile` = the
 -- sandbox profile proposed then, used until the repository carries its own
 -- (.factory/factory.yaml → sandbox); `config` = agent config of its tasks; `label` = issues with

@@ -17,6 +17,8 @@ import {
   parseReview,
   parseRoundAnswer,
   pickFindings,
+  proves,
+  proveTimeout,
   REVIEW_DEFAULTS,
   type ReviewReport,
   renderReview,
@@ -148,14 +150,15 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     fix: 'off',
     level: 'concerns',
     max_rounds: 1,
+    deep_prove: true,
+    prove: false,
+    prove_timeout_s: 300,
     round_reading: true,
   })
   expect(reviewSettings({ enabled: true, fix: 'auto', model: 'claude-opus-5-5' })).toEqual({
+    ...REVIEW_DEFAULTS,
     enabled: true,
     fix: 'auto',
-    level: 'concerns',
-    max_rounds: 1,
-    round_reading: true,
     model: 'claude-opus-5-5',
   })
   expect(reviewSettings({ fix: 'auto', level: 'notes' }).level).toBe('notes')
@@ -170,9 +173,8 @@ it("a repository's .factory/factory.yaml overrides the factory's review settings
   expect(resolveReview(factory, 'sandbox: {}\n')).toEqual(factory)
   expect(resolveReview(factory, 'review: { fix: off }\n')).toEqual({ ...factory, fix: 'off' })
   expect(resolveReview(REVIEW_DEFAULTS, 'review: { enabled: true, max_rounds: 2 }\n')).toEqual({
+    ...REVIEW_DEFAULTS,
     enabled: true,
-    fix: 'off',
-    level: 'concerns',
     max_rounds: 2,
     round_reading: true,
   })
@@ -183,6 +185,41 @@ it("a repository's .factory/factory.yaml overrides the factory's review settings
   expect(() => resolveReview(factory, 'review: { fix: maybe }\n')).toThrow(
     /^\.factory\/factory\.yaml review: /,
   )
+})
+
+it("proving is the factory's setting: on for the deep reader, off for the second, never set by a repository", () => {
+  expect(proves(REVIEW_DEFAULTS, 'deep')).toBe(true)
+  expect(proves(REVIEW_DEFAULTS, 'second')).toBe(false)
+  expect(proves({}, 'deep')).toBe(true)
+  expect(proveTimeout({})).toBe(300)
+  const set = reviewSettings({ deep_prove: false, prove: true, prove_timeout_s: 600 })
+  expect([proves(set, 'deep'), proves(set, 'second'), proveTimeout(set)]).toEqual([
+    false,
+    true,
+    600,
+  ])
+  expect(() => reviewSettings({ prove_timeout_s: 10 })).toThrow()
+  expect(() => reviewSettings({ prove_timeout_s: 7200 })).toThrow()
+  expect(() => reviewSettings({ prove: 'yes' })).toThrow()
+  // a repository's file is written by the changes the readers read: it cannot switch proving on
+  expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { prove: true }\n')).toThrow(
+    ".factory/factory.yaml review: prove is a setting of the factory's tiller.yaml (factory.review) only; a repository cannot set it",
+  )
+  expect(() =>
+    resolveReview(
+      REVIEW_DEFAULTS,
+      'review: { enabled: true, deep_prove: false, prove_timeout_s: 60 }\n',
+    ),
+  ).toThrow(
+    ".factory/factory.yaml review: deep_prove, prove_timeout_s are settings of the factory's tiller.yaml (factory.review) only; a repository cannot set them",
+  )
+  // what the factory set stays as it is under a repository's other settings
+  expect(resolveReview(set, 'review: { enabled: true }\n')).toMatchObject({
+    enabled: true,
+    deep_prove: false,
+    prove: true,
+    prove_timeout_s: 600,
+  })
 })
 
 it('concerns go back to the agent only with fix auto, before the PR, while rounds are left', () => {

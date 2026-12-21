@@ -42,6 +42,11 @@ factory:
   # verification); a change touching one is read once more with an adversarial brief, on
   # deep_model (default: model, else the task's). Default: none. Usually set per repository.
   # deep_max_diff_chars (default 80000): the guarded paths' diff must fit whole, else a human reads.
+  # deep_prove (default true) / prove (default false): the deep / second reader may back a finding
+  # with a test it wrote, run on the branch in a fresh container (no network, no credentials);
+  # proven = it fails with the failure the finding names. prove_timeout_s (default 300): the most
+  # one proof run may take. Only set here, never in a repository's .factory/factory.yaml.
+  # Not wired into a reading yet.
   review: { enabled: false }
   # the repository's own CI on a task's pull request. fix: ask = a failure is shown and a human
   # sends it to the agent (button, `tiller task ci --fix`, `/tiller ci` on the PR); auto = the

@@ -22,6 +22,15 @@ const FindingSchema = z.object({
   line: z.number().int().nonnegative().optional().catch(undefined),
   title: z.string().min(1),
   detail: z.string().default(''),
+  /**
+   * A test the reader wrote to show the finding (`factory/proof.ts`): the repo-relative path of
+   * its file, the test's name in it, and the failure message the reader expects on the branch.
+   * All optional: a finding without them is a claim, as findings always were. A value that is not
+   * a string is read as absent, so one bad field does not cost the reading.
+   */
+  test: z.string().min(1).optional().catch(undefined),
+  test_name: z.string().min(1).optional().catch(undefined),
+  assertion: z.string().trim().min(1).optional().catch(undefined),
 })
 
 export const ReviewReportSchema = z.object({
@@ -245,6 +254,17 @@ export interface ReviewSettings {
    * the guarded paths' diff must fit whole, else the deep reading is an error
    */
   deep_max_diff_chars?: number
+  /**
+   * The deep reader may back a finding with a test that must fail on the branch for the reason it
+   * names (`factory/proof.ts`). Runs only where the deep reader reads (`deep` matches).
+   * Factory only: a repository's `.factory/factory.yaml` cannot set it. Default
+   * {@link PROVE_DEFAULTS}, as for the two below.
+   */
+  deep_prove?: boolean
+  /** the same for the second reader; factory only */
+  prove?: boolean
+  /** the most seconds one proof run (a reading's tests in a fresh container) may take; factory only */
+  prove_timeout_s?: number
 }
 
 export const REVIEW_LEVELS = ['concerns', 'notes'] as const
@@ -272,8 +292,17 @@ export const ReviewSettingsSchema = z
       .optional(),
     deep_model: z.string().min(1).optional(),
     deep_max_diff_chars: z.number().int().min(1_000).max(1_000_000).optional(),
+    deep_prove: z.boolean().optional(),
+    prove: z.boolean().optional(),
+    prove_timeout_s: z.number().int().min(30).max(3_600).optional(),
   })
   .strict()
+
+/**
+ * The settings only the factory's tiller.yaml sets: whether a reader may run tests it wrote, and
+ * for how long. A repository's own file is written by the same changes the readers read.
+ */
+export const FACTORY_ONLY_REVIEW = ['deep_prove', 'prove', 'prove_timeout_s'] as const
 
 export type ReviewOverride = z.infer<typeof ReviewSettingsSchema>
 
@@ -291,17 +320,37 @@ export function readerHarness(
   return isLocalModel(model, local) ? 'opencode' : 'claude-code'
 }
 
+/**
+ * Proving: on for the deep reader, which reads few changes and those where a wrong finding costs
+ * most; off for the second reader, which reads every change. Five minutes per proof run.
+ */
+export const PROVE_DEFAULTS = { deep_prove: true, prove: false, prove_timeout_s: 300 } as const
+
 export const REVIEW_DEFAULTS: ReviewSettings = {
   enabled: false,
   fix: 'off',
   level: 'concerns',
   max_rounds: 1,
   round_reading: true,
+  ...PROVE_DEFAULTS,
 }
 
 /** `review.deep_max_diff_chars`, or its default */
 export const deepMaxDiff = (s: Pick<ReviewSettings, 'deep_max_diff_chars'>) =>
   s.deep_max_diff_chars ?? MAX_DIFF_CHARS
+
+/**
+ * May `reader` back its findings with tests it wrote (`review.deep_prove`, `review.prove`)? The
+ * deep reader reads only where `review.deep` matches, so its setting only counts there.
+ */
+export const proves = (s: Pick<ReviewSettings, 'deep_prove' | 'prove'>, reader: Reader) =>
+  reader === 'deep'
+    ? (s.deep_prove ?? PROVE_DEFAULTS.deep_prove)
+    : (s.prove ?? PROVE_DEFAULTS.prove)
+
+/** `review.prove_timeout_s`, or its default */
+export const proveTimeout = (s: Pick<ReviewSettings, 'prove_timeout_s'>) =>
+  s.prove_timeout_s ?? PROVE_DEFAULTS.prove_timeout_s
 
 /** the model the deep reader reads with; undefined = the task's */
 export const deepModel = (s: ReviewSettings) => s.deep_model ?? s.model
@@ -346,8 +395,16 @@ export function resolveReview(factory: ReviewSettings, repoFile?: string): Revie
   if (repoFile === undefined) return factory
   let own: ReviewOverride
   try {
-    own = ReviewSettingsSchema.parse((parse(repoFile) as { review?: unknown } | null)?.review ?? {})
+    const raw = (parse(repoFile) as { review?: unknown } | null)?.review ?? {}
+    const set =
+      raw && typeof raw === 'object' ? FACTORY_ONLY_REVIEW.filter((k) => Object.hasOwn(raw, k)) : []
+    if (set.length)
+      throw new UserError(
+        `.factory/factory.yaml review: ${set.join(', ')} ${set.length === 1 ? 'is a setting' : 'are settings'} of the factory's tiller.yaml (factory.review) only; a repository cannot set ${set.length === 1 ? 'it' : 'them'}`,
+      )
+    own = ReviewSettingsSchema.parse(raw)
   } catch (e) {
+    if (e instanceof UserError) throw e
     throw new UserError(
       `.factory/factory.yaml review: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
     )

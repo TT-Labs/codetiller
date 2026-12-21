@@ -184,7 +184,7 @@ export function commandDir(command: string): string {
  * {@link commandDir} can tell which: a `cd`/`pushd` anywhere, or a flag that sets a tool's
  * working directory.
  */
-const MOVES = /(^|[\s;&|("'`])(cd|pushd)\s|(^|\s)(-C|--prefix|--cwd|--dir)(\s|=|$)/
+export const MOVES = /(^|[\s;&|("'`])(cd|pushd)\s|(^|\s)(-C|--prefix|--cwd|--dir)(\s|=|$)/
 
 /** One word for `sh`, whatever the path holds (spaces, quotes, `$(…)`). */
 export const shellQuote = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`

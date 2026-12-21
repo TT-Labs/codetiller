@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { type Db, fromJson, toJson } from '../store/db.js'
 import type { CiCheck, CiStatus } from './forge.js'
 import type { WorkItem } from './model.js'
+import type { ClaimReason, ProofOutcome, ProofResult, ProofState } from './proof.js'
 import {
   type Reader,
   type ReviewReport,
@@ -66,6 +67,30 @@ export interface StoredReview {
   scope: ReviewScope
   /** the numbers (concerns first, 1-based) of its findings last sent to the agent; null = none */
   sent: number[] | null
+}
+
+/** A reader's test for one finding and what it showed (`work_proofs`). */
+export interface StoredProof {
+  /** the reading (work_reviews.run_id) */
+  run_id: string
+  item_id: string
+  /** the finding's place in the reading's report (0-based, as the reader wrote them) */
+  finding: number
+  state: ProofState
+  test_path: string
+  test_name: string | null
+  assertion: string | null
+  /** the test as the reader wrote it; null when it is kept as a file (`artifact`) */
+  test_content: string | null
+  artifact: string | null
+  result_on_branch: ProofOutcome
+  /** null = not run after a fix (yet) */
+  result_after_fix: ProofOutcome | null
+  /** why it is not proven; null when it is */
+  reason: ClaimReason | null
+  detail: string | null
+  created_at: string
+  updated_at: string
 }
 
 const SentNumbers = z.array(z.number().int().positive())
@@ -209,6 +234,69 @@ export class Pulls {
         'SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM work_reviews WHERE item_id = ?',
         itemId,
       )?.usd ?? 0
+    )
+  }
+
+  /**
+   * Keep what a reading's tests showed: one row per finding of `result`, replacing an earlier row
+   * of the same reading and finding. `test`: the reader's test, as its content or as the path of
+   * the file it is kept in.
+   */
+  addProof(
+    runId: string,
+    itemId: string,
+    result: ProofResult,
+    test: { content: string } | { artifact: string },
+  ) {
+    const now = this.db.now()
+    this.db.run(
+      `INSERT OR REPLACE INTO work_proofs
+         (run_id, item_id, finding, state, test_path, test_name, assertion, test_content, artifact,
+          result_on_branch, result_after_fix, reason, detail, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+      runId,
+      itemId,
+      result.finding,
+      result.state,
+      result.test,
+      result.test_name,
+      result.assertion,
+      'content' in test ? test.content : null,
+      'artifact' in test ? test.artifact : null,
+      result.outcome,
+      result.reason ?? null,
+      result.detail,
+      now,
+      now,
+    )
+  }
+
+  /** What the same test did once the finding was fixed; false = no such proof. */
+  setProofAfterFix(runId: string, finding: number, outcome: ProofOutcome): boolean {
+    return (
+      this.db.run(
+        'UPDATE work_proofs SET result_after_fix = ?, updated_at = ? WHERE run_id = ? AND finding = ?',
+        outcome,
+        this.db.now(),
+        runId,
+        finding,
+      ) > 0
+    )
+  }
+
+  /** The proofs of one reading, by finding. */
+  proofs(runId: string): StoredProof[] {
+    return this.db.all<StoredProof>(
+      'SELECT * FROM work_proofs WHERE run_id = ? ORDER BY finding',
+      runId,
+    )
+  }
+
+  /** Every proof of a task's readings, oldest reading first. */
+  itemProofs(itemId: string): StoredProof[] {
+    return this.db.all<StoredProof>(
+      'SELECT * FROM work_proofs WHERE item_id = ? ORDER BY created_at, run_id, finding',
+      itemId,
     )
   }
 

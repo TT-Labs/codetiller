@@ -224,6 +224,65 @@ it('an entry without a stored verdict is read as the build that wrote it meant i
   expect(items.lastVerified(id)?.verdict).toMatchObject({ status: 'error', failing: [], more: {} })
 })
 
+it("a reading's proofs round-trip: the test kept as text or as a file, the result after a fix set later", () => {
+  const { items, id } = setup()
+  const proven = {
+    finding: 0,
+    test: 'src/auth.proof.test.ts',
+    test_name: 'lets an expired token in',
+    assertion: 'expected 401',
+    state: 'proven',
+    outcome: 'failed',
+    detail: 'AssertionError: expected 401, got 200',
+  } as const
+  const claimed = {
+    finding: 2,
+    test: 'src/b.proof.test.ts',
+    test_name: 'x',
+    assertion: null,
+    state: 'claimed',
+    reason: 'passed',
+    outcome: 'passed',
+    detail: 'the test passed on the branch',
+  } as const
+  items.pulls.addProof('rv', id, claimed, { artifact: 'artifacts/T-1/proofs/rv/2.ts' })
+  items.pulls.addProof('rv', id, proven, { content: 'it("lets an expired token in", …)' })
+  expect(items.pulls.proofs('rv')).toEqual([
+    expect.objectContaining({
+      run_id: 'rv',
+      item_id: id,
+      finding: 0,
+      state: 'proven',
+      test_path: 'src/auth.proof.test.ts',
+      test_name: 'lets an expired token in',
+      assertion: 'expected 401',
+      test_content: 'it("lets an expired token in", …)',
+      artifact: null,
+      result_on_branch: 'failed',
+      result_after_fix: null,
+      reason: null,
+      detail: 'AssertionError: expected 401, got 200',
+    }),
+    expect.objectContaining({
+      finding: 2,
+      state: 'claimed',
+      reason: 'passed',
+      test_content: null,
+      artifact: 'artifacts/T-1/proofs/rv/2.ts',
+      assertion: null,
+    }),
+  ])
+  expect(items.pulls.setProofAfterFix('rv', 0, 'passed')).toBe(true)
+  expect(items.pulls.setProofAfterFix('rv', 9, 'passed')).toBe(false)
+  expect(items.pulls.proofs('rv')[0]?.result_after_fix).toBe('passed')
+  // the same reading and finding again replaces the row
+  items.pulls.addProof('rv', id, { ...claimed, detail: 'again' }, { content: 'c' })
+  expect(items.pulls.proofs('rv')).toHaveLength(2)
+  expect(items.pulls.proofs('rv')[1]).toMatchObject({ detail: 'again', test_content: 'c' })
+  expect(items.pulls.itemProofs(id)).toHaveLength(2)
+  expect(items.pulls.itemProofs('T-none')).toEqual([])
+})
+
 it('findings sent from a reading add up: two sends before the run are both on record', () => {
   const { items, id } = setup()
   items.pulls.addReview({
