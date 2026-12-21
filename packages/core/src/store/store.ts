@@ -1,5 +1,5 @@
 import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
 import type { Config } from '../config/config.js'
@@ -81,6 +81,16 @@ export interface ConfigRecord {
 const Names = z.array(z.string())
 const Limits = z.record(z.string(), z.number())
 
+/**
+ * How to read a database of an older schema without touching it: the CLI opens (and migrates)
+ * `tiller.db` of the directory it runs in, so a copy in a directory of its own is upgraded there
+ * and read with `tiller analyze --db`. A directory without tiller.yaml is enough for that.
+ */
+const upgradeCopyHint = (dbPath: string) => {
+  const name = basename(dbPath)
+  return `to leave it as it is, upgrade a copy: copy ${name} with its ${name}-wal and ${name}-shm files (where there are) into a new directory${name === 'tiller.db' ? '' : ', named tiller.db there'}, run \`tiller task list\` in that directory (it upgrades the copy), then run \`tiller analyze --db <that directory>/tiller.db\``
+}
+
 export class Store {
   readonly db: Database.Database
   /** typed queries on `db` */
@@ -110,7 +120,7 @@ export class Store {
       if (found !== latest) {
         this.db.close()
         throw new UserError(
-          `${dbPath} has schema version ${found}, this tiller reads ${latest}: ${found > latest ? 'upgrade tiller' : 'open it once with this tiller (e.g. `tiller task list`) to upgrade it, then read it'}`,
+          `${dbPath} has schema version ${found}, this tiller reads ${latest}: ${found > latest ? 'upgrade tiller' : upgradeCopyHint(dbPath)}`,
         )
       }
       this.migrated = { from: found, to: found }

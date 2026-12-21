@@ -46,7 +46,20 @@ export const REPO_FACTORY_FILE = '.factory/factory.yaml'
  * a repository must not switch off a human gate; that stays with the factory's tiller.yaml.
  */
 const RepoPreflightSchema = PreflightOverrideSchema.omit({ accept_recommendations: true }).strict()
-const RepoFactorySchema = z.object({ preflight: RepoPreflightSchema.optional() })
+const RepoFactorySchema = z.object({ preflight: RepoPreflightSchema.nullish() })
+
+/**
+ * The error for keys of a section of a repository's `.factory/factory.yaml` that only the
+ * factory's tiller.yaml may set: the section, each key, and where in tiller.yaml the operator
+ * sets them (`where`, e.g. `factory.preflight, or preflight: of the repository's entry in
+ * factory.projects`). One wording for every section.
+ */
+export function factoryOnlyError(section: string, keys: readonly string[], where: string) {
+  const one = keys.length === 1
+  return new UserError(
+    `${REPO_FACTORY_FILE}: ${keys.map((k) => `${section}.${k}`).join(', ')} ${one ? 'is a setting' : 'are settings'} of the factory's tiller.yaml only (${where}); a repository cannot set ${one ? 'it' : 'them'}`,
+  )
+}
 
 /** the factory-only keys of `preflight:`, refused in a repository's own file */
 const FACTORY_ONLY = ['accept_recommendations'] as const
@@ -87,12 +100,16 @@ export function resolveLimits(
     try {
       const raw = parse(repoFile) ?? {}
       const own = (raw as { preflight?: unknown })?.preflight
-      for (const key of FACTORY_ONLY)
-        if (own && typeof own === 'object' && key in own)
-          throw new UserError(
-            `${REPO_FACTORY_FILE}: preflight.${key} can be set only in the factory's tiller.yaml (factory.preflight or the project's entry), not by a repository`,
-          )
-      repo = RepoFactorySchema.parse(raw).preflight
+      const set =
+        own && typeof own === 'object' ? FACTORY_ONLY.filter((k) => Object.hasOwn(own, k)) : []
+      if (set.length)
+        throw factoryOnlyError(
+          'preflight',
+          set,
+          "factory.preflight, or preflight: of the repository's entry in factory.projects",
+        )
+      // an empty `preflight:` (null) sets nothing, as an absent one
+      repo = RepoFactorySchema.parse(raw).preflight ?? undefined
     } catch (e) {
       if (e instanceof UserError) throw e
       throw new UserError(

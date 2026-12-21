@@ -58,9 +58,10 @@ export interface MergeInput {
   /**
    * the deep reader's word on the head, where the head touches a path of `review.deep`; null = no
    * deep reading of that commit; `unknown` = whether the head touches one could not be told;
-   * absent = none needed
+   * `off` = it touches one, but the second reader is switched off (`review.enabled: false`), so
+   * the deep reader never reads it; absent = none needed
    */
-  deep?: ReviewVerdict | null | 'unknown'
+  deep?: ReviewVerdict | null | 'unknown' | 'off'
   /**
    * the titles of the readers' proven findings open at the head (`fix-round.ts` `openProven`): a
    * test that failed on the branch and was not seen passing since; absent = not looked at
@@ -171,6 +172,11 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   else if (input.review === 'error') fail('review', 'the second reader could not read the change')
   if (input.deep === 'unknown')
     fail('review', 'whether the change touches a path of review.deep could not be told')
+  else if (input.deep === 'off')
+    fail(
+      'review',
+      'the head touches a path of review.deep, but the second reader is off (review.enabled: false), so the deep reader never reads it',
+    )
   else if (input.deep === null) fail('review', 'the deep reader has not read the head')
   else if (input.deep === 'concerns') fail('review', 'the deep reader raised concerns')
   else if (input.deep === 'error') fail('review', 'the deep reader could not read the change')

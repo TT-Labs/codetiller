@@ -707,16 +707,18 @@ export class Sync {
   /**
    * The deep reader's part of the merge decision, worked out again from the change at `head`: a
    * head that touches a path of `review.deep` needs the deep reader's reading of that head; one
-   * that does not, none. When it cannot be told, a human decides (fails closed).
+   * that does not, none. With the reader switched off (`review.enabled: false`) no deep reading
+   * will come: `off`, and a human decides. When it cannot be told, a human decides (fails closed).
    */
   private async deepFor(item: WorkItem, head: string): Promise<Pick<MergeInput, 'deep'>> {
-    let guarded: string[]
+    let needed: { paths: string[]; off: boolean }
     try {
-      guarded = await this.delivery.deepNeeded(item, head)
+      needed = await this.delivery.deepNeeded(item, head)
     } catch {
       return { deep: 'unknown' }
     }
-    if (!guarded.length) return {}
+    if (!needed.paths.length) return {}
+    if (needed.off) return { deep: 'off' }
     const read = this.items.pulls.review(item.id, 'deep')
     return { deep: read?.head === head ? read.verdict : null }
   }

@@ -131,6 +131,11 @@ it('each rule failing on its own keeps the pull request for a human and names th
     ['review', { deep: null }, /^the deep reader has not read the head$/],
     [
       'review',
+      { deep: 'off' },
+      /^the head touches a path of review\.deep, but the second reader is off \(review\.enabled: false\), so the deep reader never reads it$/,
+    ],
+    [
+      'review',
       { deep: 'unknown' },
       /^whether the change touches a path of review\.deep could not be told$/,
     ],

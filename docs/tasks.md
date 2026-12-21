@@ -249,7 +249,7 @@ factory:
 ```
 
 > [!WARNING]
-> A repository's own `.factory/factory.yaml` cannot set it. Whoever can write to the repository must not be able to switch off a human gate. A repository file that sets it, to `true` or `false`, is an error that stops the task's preflight: `.factory/factory.yaml: preflight.accept_recommendations can be set only in the factory's tiller.yaml (factory.preflight or the project's entry), not by a repository`.
+> A repository's own `.factory/factory.yaml` cannot set it. Whoever can write to the repository must not be able to switch off a human gate. A repository file that sets it, to `true` or `false`, is an error that stops the task's preflight: `.factory/factory.yaml: preflight.accept_recommendations is a setting of the factory's tiller.yaml only (factory.preflight, or preflight: of the repository's entry in factory.projects); a repository cannot set it`.
 
 ### Limits per repository and per model
 
@@ -266,7 +266,7 @@ Each limit is looked up on its own, in this order, and the first level that sets
 
 The report says which model's limits applied. A task you will run on a larger model is judged against that model's limits, so choose the model before you queue the task.
 
-The keys of `preflight:` in the repository file and in a project entry are `enabled`, `max_files`, `max_concepts` and `tolerance`. A project entry also takes [`accept_recommendations`](#answering-with-the-recommendations-by-setting); the repository file does not. A model's entry sets `max_files` and `max_concepts` only.
+The keys of `preflight:` in the repository file and in a project entry are `enabled`, `max_files`, `max_concepts` and `tolerance`. A project entry also takes [`accept_recommendations`](#answering-with-the-recommendations-by-setting); the repository file does not. A model's entry sets `max_files` and `max_concepts` only. An empty `preflight:` in the repository file sets nothing: the levels below apply, as without it.
 
 ### Splits
 
