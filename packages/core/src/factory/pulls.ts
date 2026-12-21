@@ -2,7 +2,12 @@ import { z } from 'zod'
 import { type Db, fromJson, toJson } from '../store/db.js'
 import type { CiCheck, CiStatus } from './forge.js'
 import type { WorkItem } from './model.js'
-import { type ReviewReport, ReviewReportSchema, type ReviewVerdict } from './review.js'
+import {
+  type ReviewReport,
+  ReviewReportSchema,
+  type ReviewScope,
+  type ReviewVerdict,
+} from './review.js'
 
 // what a forge left out of a check (no link, no job) is absent; an entry that cannot be read at
 // all is left out, and the ones that can stay
@@ -54,7 +59,13 @@ export interface StoredReview {
   turns: number | null
   duration_s: number | null
   created_at: string
+  /** the whole change, or only a round's (see `work_reviews.scope`) */
+  scope: ReviewScope
+  /** the numbers (concerns first, 1-based) of its findings last sent to the agent; null = none */
+  sent: number[] | null
 }
+
+const SentNumbers = z.array(z.number().int().positive())
 
 /** What the factory keeps about a task's pull request: where it is, how it stands, who read it. */
 export class Pulls {
@@ -137,20 +148,34 @@ export class Pulls {
 
   /** The second reader's latest reading of the task's change; undefined = none yet. */
   review(itemId: string): StoredReview | undefined {
-    const row = this.db.one<Omit<StoredReview, 'report'> & { report: string | null }>(
+    const row = this.db.one<
+      Omit<StoredReview, 'report' | 'sent'> & { report: string | null; sent: string | null }
+    >(
       'SELECT * FROM work_reviews WHERE item_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
       itemId,
     )
-    return row && { ...row, report: fromJson(row.report, ReviewReportSchema, 'review report') }
+    return (
+      row && {
+        ...row,
+        report: fromJson(row.report, ReviewReportSchema, 'review report'),
+        sent: fromJson(row.sent, SentNumbers, 'findings sent') ?? null,
+      }
+    )
   }
 
-  addReview(r: Omit<StoredReview, 'created_at'>) {
+  /** `scope` omitted = a full reading */
+  addReview(r: Omit<StoredReview, 'created_at' | 'scope' | 'sent'> & { scope?: ReviewScope }) {
     this.db.run(
       `INSERT OR REPLACE INTO work_reviews
-         (run_id, item_id, head, verdict, report, cost_usd, turns, duration_s, created_at)
-       VALUES (@run_id, @item_id, @head, @verdict, @report, @cost_usd, @turns, @duration_s, @created_at)`,
-      { ...r, report: toJson(r.report), created_at: this.db.now() },
+         (run_id, item_id, head, verdict, report, cost_usd, turns, duration_s, created_at, scope)
+       VALUES (@run_id, @item_id, @head, @verdict, @report, @cost_usd, @turns, @duration_s, @created_at, @scope)`,
+      { ...r, scope: r.scope ?? 'full', report: toJson(r.report), created_at: this.db.now() },
     )
+  }
+
+  /** Which findings of a reading (numbers, concerns first) went to the agent, the last time. */
+  setSent(runId: string, sent: number[]) {
+    this.db.run('UPDATE work_reviews SET sent = ? WHERE run_id = ?', toJson(sent), runId)
   }
 
   /** what every reading of the task cost so far */

@@ -29,7 +29,7 @@ import type { WorkItems } from './items.js'
 import { spentOver } from './launcher.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { attemptNote, issueText, prBody } from './messages.js'
-import type { WorkItem, WorkRun } from './model.js'
+import type { WorkEvent, WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { PushFailed, pushFailedText } from './push-text.js'
@@ -46,12 +46,14 @@ import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
 import {
   diffForPrompt,
   factorySection,
+  findingNumbers,
   findingsAt,
   findingsMessage,
   type LockfileWrite,
   lockfileWritten,
   lockfileWrittenText,
   parseReview,
+  parseRoundAnswer,
   pickFindings,
   REVIEW_DEFAULTS,
   type ReviewLevel,
@@ -62,6 +64,8 @@ import {
   renderReview,
   resolveReview,
   reviewVerdict,
+  roundFindings,
+  roundReport,
   sendsBack,
   sentFindings,
 } from './review.js'
@@ -179,12 +183,12 @@ export class Delivery {
         settings = s
         // a skipped check said nothing about the change: the reader is not told of it
         const checked = resolved && resolved.status !== 'skipped' ? resolved.lines : undefined
-        return this.secondRead(item, head, log, s, checked)
+        return this.secondRead(item, head, log, s, checked, of.run)
       })
       .catch((e: Error) => {
         const text = `second reader failed: ${e.message.slice(0, 300)}`
         items.event(item.id, 'factory', 'review', text, run.id)
-        return { text, verdict: 'error' as const, report: null }
+        return { text, verdict: 'error' as const, report: null, run_id: null }
       })
     const rounds = this.reviewRounds(item.id)
     if (
@@ -197,6 +201,7 @@ export class Delivery {
     ) {
       const round = { n: rounds + 1, of: settings.max_rounds }
       const findings = findingsAt(read.report, settings.level)
+      if (read.run_id) items.pulls.setSent(read.run_id, findingNumbers(read.report, findings))
       items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }))
       const sent = `${sentFindings(findings)} sent to the agent (round ${round.n} of ${round.of})`
       items.event(item.id, 'factory', 'enqueued', `${REVIEW_ROUND}: ${sent}`, run.id)
@@ -563,7 +568,9 @@ export class Delivery {
    * Second reader: a read-only agent reads the verified change against the task and
    * says what tests cannot: code that works on the checks instead of the behaviour, and what a
    * maintainer would not merge although the tests pass. Returns its word for the timeline and
-   * the PR; undefined when it is off. A head already read is not read again.
+   * the PR; undefined when it is off. A head already read is not read again. A run that answered
+   * findings sent to the agent from the last reading, on an open pull request, is read as a round
+   * (see {@link roundOf}); every other reading reads the whole change.
    */
   private async secondRead(
     item: WorkItem,
@@ -572,7 +579,12 @@ export class Delivery {
     settings: ReviewSettings,
     /** the resolved-version check's result at `head`, when there was one */
     resolved?: string[],
-  ): Promise<{ text: string; verdict: ReviewVerdict; report: ReviewReport | null } | undefined> {
+    /** the agent run whose change is read; undefined = a change of the factory's */
+    run?: WorkRun,
+  ): Promise<
+    | { text: string; verdict: ReviewVerdict; report: ReviewReport | null; run_id: string | null }
+    | undefined
+  > {
     if (!settings.enabled) return undefined
     const { items } = this.deps
     if (!this.deps.env) {
@@ -580,14 +592,21 @@ export class Delivery {
       const text = 'second reader skipped: this process has no model credentials to run it'
       items.event(item.id, 'factory', 'review', text)
       log(text)
-      return { text, verdict: 'error', report: null }
+      return { text, verdict: 'error', report: null, run_id: null }
     }
     const last = items.pulls.review(item.id)
     if (last?.head === head && last.report)
-      return { text: renderReview(last.report), verdict: last.verdict, report: last.report }
-    const result = await this.readChange(item, item.base_commit, head, {
+      return {
+        text: renderReview(last.report),
+        verdict: last.verdict,
+        report: last.report,
+        run_id: last.run_id,
+      }
+    const round = await this.roundOf(item, run, head)
+    const result = await this.readChange(item, round?.from ?? item.base_commit, head, {
       model: settings.model,
       resolved,
+      ...(round ? { round } : {}),
     })
     if (result.retried) {
       items.event(item.id, 'factory', 'review', result.retried.text, result.retried.run_id)
@@ -595,8 +614,39 @@ export class Delivery {
     }
     items.pulls.addReview({ item_id: item.id, head, ...result.stored })
     items.event(item.id, 'factory', 'review', result.text, result.stored.run_id)
-    log(`second reader: ${result.stored.verdict}`)
-    return { text: result.text, verdict: result.stored.verdict, report: result.report }
+    log(`second reader${round ? ' (round)' : ''}: ${result.stored.verdict}`)
+    return {
+      text: result.text,
+      verdict: result.stored.verdict,
+      report: result.report,
+      run_id: result.stored.run_id,
+    }
+  }
+
+  /**
+   * Is the change of `run` read as a round: only what it changed since the last reading, against
+   * the findings sent from that reading? Only while a pull request is open (every reading before
+   * it reads the whole change), only for an agent run queued by findings sent to it and nothing
+   * else (no human message, PR comment, CI failure, base update or retry in between), and only
+   * when the last reading recorded what was sent, read a commit before this head and is its
+   * ancestor. undefined = read in full.
+   */
+  private async roundOf(
+    item: WorkItem,
+    run: WorkRun | undefined,
+    head: string,
+  ): Promise<{ from: string; previous: ReviewReport; sent: number[] } | undefined> {
+    if (!run || !this.items.pulls.pr(item.id)) return undefined
+    const previous = this.items.pulls.review(item.id)
+    if (!previous?.report || !previous.sent?.length || previous.head === head) return undefined
+    if (!answersSentFindings(this.items.events(item.id), run.id)) return undefined
+    const repo = this.base.paths.repo(item.id)
+    const ancestor = await repo
+      .git(['merge-base', '--is-ancestor', previous.head, head])
+      .then(() => true)
+      .catch(() => false)
+    if (!ancestor) return undefined
+    return { from: previous.head, previous: previous.report, sent: previous.sent }
   }
 
   /**
@@ -681,7 +731,7 @@ export class Delivery {
     id: string,
     which: 'all' | ReviewLevel | number[],
     opts: { reading: string; head: string; person?: string },
-  ): { message: string; note: string } {
+  ): { message: string; note: string; reading: string; sent: number[] } {
     const reading = this.items.pulls.review(id)
     if (!reading?.report?.findings.length)
       throw new UserError('the second reader has no findings on this task')
@@ -697,6 +747,8 @@ export class Delivery {
     return {
       message: findingsMessage(findings, { person: opts.person }),
       note: `${SENT_BY_HAND}: ${sentFindings(findings)}`,
+      reading: reading.run_id,
+      sent: findingNumbers(reading.report, findings),
     }
   }
 
@@ -711,7 +763,10 @@ export class Delivery {
 
   /**
    * One reading of `base..head` of a task's repo, on a clean read-only export of `head`. Used
-   * after verification, and on its own to try the reader on a change of the past.
+   * after verification, and on its own to try the reader on a change of the past. With `round`,
+   * `base` is the head the previous reading read: the reader gets only that round's change and the
+   * findings sent from that reading, and says for each whether it is resolved; the report is
+   * what stays open ({@link roundReport}).
    */
   async readChange(
     item: WorkItem,
@@ -722,8 +777,15 @@ export class Delivery {
      * reader on a past state); `model`: read with this model in place of the task's;
      * `resolved`: the resolved-version check's result at `head`
      */
-    opts: { messages?: boolean; model?: string; resolved?: string[] } = {},
+    opts: {
+      messages?: boolean
+      model?: string
+      resolved?: string[]
+      round?: { previous: ReviewReport; sent: number[] }
+    } = {},
   ) {
+    const { round } = opts
+    const template = round ? 'review-round.md' : 'review.md'
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(item)
@@ -746,9 +808,12 @@ export class Delivery {
       written: await this.lockfilesWritten(item.id, repo, base, head),
       resolved: opts.resolved,
     })
-    const text = (await this.base.paths.prompt('review.md'))
+    // `{{from}}` (more than once in the template) before the task and the findings are put in
+    const text = (await this.base.paths.prompt(template))
+      .replaceAll('{{from}}', () => base.slice(0, 7))
       .replace('{{issue}}', () => issue)
       .replace('{{factory}}', () => factory)
+      .replace('{{findings}}', () => (round ? roundFindings(round.previous, round.sent) : ''))
       .replace('{{diff}}', () => diffForPrompt(diff))
     const readOnce = async () => {
       const runId = runIdFor(`${item.id}-review`)
@@ -768,7 +833,7 @@ export class Delivery {
         skills: [],
         image: profile.image,
         workspace: tree,
-        template: 'review.md',
+        template,
         prompt: text,
         context: '',
         resumed: null,
@@ -797,7 +862,9 @@ export class Delivery {
         break
       }
       try {
-        report = parseReview(run.agent.finalText)
+        report = round
+          ? roundReport(round.previous, round.sent, parseRoundAnswer(run.agent.finalText), base)
+          : parseReview(run.agent.finalText)
         verdict = reviewVerdict(report)
         word = renderReview(report)
         break
@@ -816,7 +883,13 @@ export class Delivery {
       text: word,
       report,
       retried,
-      stored: { run_id: runId, verdict, report, ...spentOver(agents) },
+      stored: {
+        run_id: runId,
+        verdict,
+        report,
+        scope: round ? ('round' as const) : ('full' as const),
+        ...spentOver(agents),
+      },
     }
   }
 
@@ -849,4 +922,24 @@ export class Delivery {
       this.items.event(item.id, 'factory', 'pr', message, runId)
     }
   }
+}
+
+/**
+ * Was the write run `runId` queued by findings sent to the agent (by a person, or by the factory's
+ * automatic round) and by nothing else? Between the run before it and this run: at least one
+ * `enqueued` entry, each of them findings being sent, and no message to the agent but the findings
+ * themselves (one per sending). A run with no `enqueued` entry since the one before (a retry) was
+ * not.
+ */
+export function answersSentFindings(events: WorkEvent[], runId: string): boolean {
+  const started = events.find((e) => e.kind === 'run_started' && e.run_id === runId)
+  if (!started) return false
+  const before = events.findLast((e) => e.kind === 'run_started' && e.id < started.id)
+  const between = events.filter((e) => e.id < started.id && (!before || e.id > before.id))
+  const queued = between.filter((e) => e.kind === 'enqueued')
+  const sent = (e: WorkEvent) =>
+    (e.actor === 'human' && Boolean(e.text?.startsWith(SENT_BY_HAND))) ||
+    (e.actor === 'factory' && Boolean(e.text?.startsWith(REVIEW_ROUND)))
+  const messages = between.filter((e) => e.kind === 'message')
+  return queued.length > 0 && queued.every(sent) && messages.length === queued.length
 }

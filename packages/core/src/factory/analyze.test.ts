@@ -451,3 +451,30 @@ describe('on a database file', () => {
     expect(existsSync(`${dbPath}.missing`)).toBe(false)
   })
 })
+
+it('what readings cost, full and round ones apart and per task with a reading', () => {
+  const read = (scope: string | undefined, cost: number) => ({
+    run_id: `r-${++seq}`,
+    verdict: 'ok',
+    cost_usd: cost,
+    duration_s: 10,
+    created_at: at(1),
+    ...(scope ? { scope } : {}),
+  })
+  // a reading from before scopes were kept counts as full
+  const a = task({ readings: [read(undefined, 0.5), read('round', 0.25), read('round', 0.25)] })
+  const b = task({ readings: [read('full', 1.5)] })
+  const none = task({})
+  const r = analyze([a, b, none], {})
+  expect(r.readingCost).toEqual({
+    full: { count: 2, cost_usd: 2, perReading: 1 },
+    round: { count: 2, cost_usd: 0.5, perReading: 0.25 },
+    tasks: 2,
+    perTask: 1.25,
+  })
+  const text = renderAnalysis(r)
+  expect(text).toContain('full          2 readings · $2.00 · $1.00 per reading')
+  expect(text).toContain('round         2 readings · $0.50 · $0.25 per reading')
+  expect(text).toContain('per task  $1.25 over 2 tasks with a reading')
+  expect(renderAnalysis(analyze([none], {}))).not.toContain('per reading')
+})

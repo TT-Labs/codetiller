@@ -228,7 +228,11 @@ CREATE TABLE IF NOT EXISTS work_experiments (
 );
 
 -- Second reader: a read-only agent reads a change that passed verification, before it is pushed.
--- One row per reading; `head` = the commit read. Advisory: `verdict` is ok, concerns or error.
+-- One row per reading; `head` = the commit read. Advisory: `verdict` is ok, notes, concerns or
+-- error. `scope`: `full` = the whole change against the task's base commit; `round` = only the
+-- change of a round that answered findings sent from the reading before it (its `report` then
+-- holds what stays open). `sent` = JSON list of the numbers (concerns first, 1-based) of this
+-- reading's findings last sent to the agent; NULL = none were.
 CREATE TABLE IF NOT EXISTS work_reviews (
   run_id TEXT PRIMARY KEY,
   item_id TEXT NOT NULL REFERENCES work_items(id),
@@ -238,7 +242,9 @@ CREATE TABLE IF NOT EXISTS work_reviews (
   cost_usd REAL,
   turns INTEGER,
   duration_s REAL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'full',
+  sent TEXT
 );
 
 -- Repositories the factory works on, added by onboarding (`tiller repo add`). `profile` = the

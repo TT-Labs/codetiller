@@ -136,7 +136,7 @@ Factory [skills](skills.md) every task receives, before the repository's own and
 
 ### factory.review
 
-Turns on the [second reader](verification.md#second-reader): after a change passes verification, a read-only agent reads it against the task and reports what tests cannot say. It costs one more agent call per verified change.
+Turns on the [second reader](verification.md#second-reader): after a change passes verification, a read-only agent reads it against the task and reports what tests cannot say. It costs one more agent call per verified change. Once the pull request is open, a run that only answered findings sent to it is read as a [round reading](verification.md#reading-only-the-rounds-change), on that round's diff alone.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

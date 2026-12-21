@@ -106,6 +106,7 @@ export {
   numberedFindings,
   REVIEW_LEVELS,
   type ReviewLevel,
+  type ReviewScope,
   type ReviewSettings,
   type ReviewVerdict,
   reviewSettings,
