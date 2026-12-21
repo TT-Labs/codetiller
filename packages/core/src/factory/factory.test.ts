@@ -9120,6 +9120,47 @@ it('review.after_pr_budget_usd: once the readings since the pull request opened 
   expect(decision.some((l) => l.includes('has not read the head'))).toBe(false)
 })
 
+it('review.after_pr_budget_usd after an upgrade: readings from before it do not count, readings after it do', async () => {
+  const { items, item, update, readings } = await readOnOpenPr({ after_pr_budget_usd: 2 })
+  const db = (
+    items as unknown as {
+      db: { run(sql: string, ...a: unknown[]): void; one<T>(sql: string, ...a: unknown[]): T }
+    }
+  ).db
+  const reading = (id: string, at: string) =>
+    db.run(
+      "INSERT INTO work_reviews (run_id, item_id, head, verdict, report, cost_usd, created_at) VALUES (?, ?, 'old', 'ok', NULL, 5, ?)",
+      id,
+      item.id,
+      at,
+    )
+  const opened = Date.parse(
+    db.one<{ created_at: string }>('SELECT created_at FROM work_prs WHERE item_id = ?', item.id)
+      .created_at,
+  )
+  // $5 of readings made after the pull request opened, by the build before the cap
+  reading('rv-old', new Date(opened + 1).toISOString())
+  expect(items.pulls.readingCostSincePr(item.id)).toBe(5)
+  // the upgrade: the cap counts from then on
+  db.run(
+    "INSERT INTO factory_marks (key, at) VALUES ('after_pr_budget_usd', ?)",
+    new Date(opened + 2).toISOString(),
+  )
+  expect(items.pulls.readingCostSincePr(item.id)).toBe(0)
+  const before = readings()
+  await update('one.txt')
+  expect(readings()).toBe(before + 1)
+
+  // $5 of readings after the upgrade: the next head is not read
+  reading('rv-new', new Date().toISOString())
+  expect(items.pulls.readingCostSincePr(item.id)).toBeGreaterThanOrEqual(5)
+  await update('two.txt')
+  expect(readings()).toBe(before + 1)
+  expect(items.events(item.id).findLast((e) => e.kind === 'review')?.text).toContain(
+    'second reader skipped: review.after_pr_budget_usd ($2.00) is spent for this task',
+  )
+})
+
 it('review.skip_base_update_readings: a clean base update is not read, and the merge decision names the setting; an agent run after it is read', async () => {
   const { items, factory, item, repo, comments, update, readings, lastReview } = await readOnOpenPr(
     { skip_base_update_readings: true },

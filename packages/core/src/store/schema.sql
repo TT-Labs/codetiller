@@ -538,3 +538,13 @@ CREATE TABLE IF NOT EXISTS factory_costs (
   finished_at TEXT,
   artifact TEXT
 );
+
+-- When a behaviour took effect on this database, written by the migration that brought it to a
+-- database made before it (`key` → `at`, a timestamp like every `created_at`). A database made
+-- with the behaviour has no row. `after_pr_budget_usd`: the upgrade from which
+-- `review.after_pr_budget_usd` counts a task's readings; readings recorded before it do not count
+-- toward the cap (`factory/pulls.ts`, `readingCostSincePr`).
+CREATE TABLE IF NOT EXISTS factory_marks (
+  key TEXT PRIMARY KEY,
+  at TEXT NOT NULL
+);
