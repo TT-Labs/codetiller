@@ -496,7 +496,10 @@ Options:
   --findings       print the findings of the task's last reading, numbered (concerns first); reads
                    nothing
   --send <which>   send findings of the task's last reading to the agent and queue a run: all,
-                   concerns, notes, or numbers from --findings (1,3); not counted as a review round
+                   concerns, notes, or numbers from --findings (1,3); needs --reading; not counted
+                   as a review round
+  --reading <run>  with --send: the reading --findings printed; refused when the change was read
+                   again since
   -h, --help       display help for command
 
 $ tiller task ci --help

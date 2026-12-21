@@ -295,11 +295,14 @@ tiller task review T-1 --base <sha> --head <sha>
 Where the round is not automatic (`fix: off`, a reading at `level: concerns` with only notes, the rounds used up, or a pull request already open), a person sends the last reading's findings to the agent in one action:
 
 - On the dashboard, the task's status block lists the findings, concerns first, each with a box. All are ticked at first. The button **Send all to the agent** (or **Send 2 to the agent** when two are ticked) sends the ticked ones.
-- On the command line, `tiller task review T-1 --findings` prints them numbered, and `tiller task review T-1 --send <which>` sends them. `<which>` is `all`, `concerns`, `notes`, or numbers such as `1,3`.
+- On the command line, `tiller task review T-1 --findings` prints them numbered, with the reading's run id. `tiller task review T-1 --reading <run> --send <which>` sends them. `<which>` is `all`, `concerns`, `notes`, or numbers such as `1,3`.
 
-The findings become the agent's next message and a run is queued, as with `tiller task enqueue`. The task must be in a state a run can be queued from. If the change was read again after the dashboard showed the reading, the send is refused, so a person never sends findings they have not seen.
+The findings become the agent's next message, from the person who sent them, and a run is queued the way `tiller task enqueue` queues it. The task must be in a state a run can be queued from. A part of a split that waits for the part before it says so and starts when that part is merged. The send is refused:
 
-The timeline records who sent which findings: `findings of the second reader sent to the agent by hand: 1 note ([note] …)`, under the person's name when the [sign-in proxy](operations.md#sign-in-through-a-proxy) names them. Like a `/tiller` comment, this is not a review round: it is not counted toward `max_rounds` and not capped by it.
+- when the change was read again after the dashboard or `--findings` showed the reading, so a person never sends findings they have not seen;
+- when the branch moved on after the reading, for example when the agent committed again and verification then failed, so findings it may have worked on already are not sent again.
+
+The timeline records who sent which findings. The message is the person's, as if they had written it (it counts as a human intervention in the [metrics](tasks.md#metrics)), and the line `findings of the second reader sent to the agent by hand: 1 note ([note] …)` follows. Both are under the person's name when the [sign-in proxy](operations.md#sign-in-through-a-proxy) names them. Like a `/tiller` comment, this is not a review round: it is not counted toward `max_rounds` and not capped by it.
 
 ## Known open
 

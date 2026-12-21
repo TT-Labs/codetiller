@@ -104,7 +104,11 @@ function registerTaskChecks(task: Command) {
     )
     .option(
       '--send <which>',
-      "send findings of the task's last reading to the agent and queue a run: all, concerns, notes, or numbers from --findings (1,3); not counted as a review round",
+      "send findings of the task's last reading to the agent and queue a run: all, concerns, notes, or numbers from --findings (1,3); needs --reading; not counted as a review round",
+    )
+    .option(
+      '--reading <run>',
+      'with --send: the reading --findings printed; refused when the change was read again since',
     )
     .action(taskReview)
   task
@@ -352,6 +356,7 @@ async function taskReview(
     taskOnly?: boolean
     findings?: boolean
     send?: string
+    reading?: string
   },
 ) {
   await withFactory(async (factory) => {
@@ -362,12 +367,18 @@ async function taskReview(
       if (!last?.report) return console.log('no reading with a report on this task')
       const lines = numberedFindings(last.report)
       console.log(
-        `reading of ${last.head.slice(0, 7)} (${last.verdict}, ${last.created_at})\n\n${lines.join('\n') || 'no findings'}`,
+        `reading ${last.run_id} of ${last.head.slice(0, 7)} (${last.verdict}, ${last.created_at})\n\n${lines.join('\n') || 'no findings'}`,
       )
+      if (lines.length)
+        console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
       return
     }
     if (opts.send !== undefined) {
-      const t = factory.sendReview(id, parseWhich(opts.send))
+      if (!opts.reading)
+        throw new UserError(
+          '--send needs --reading <run>: the reading `--findings` printed, so no newer one is sent unseen',
+        )
+      const t = await factory.sendReview(id, parseWhich(opts.send), { reading: opts.reading })
       console.log(`sent to the agent (${t.state}); run the worker`)
       return
     }

@@ -148,7 +148,8 @@ Options of `tiller task review`:
 | `--json` | Print the report as JSON. `retried` is `null`, or `{ text, run_id }` when the first report could not be read and the change was read once more (`run_id` is that first reading's run). |
 | `--task-only` | Give the reader the task text without the human messages that came later. |
 | `--findings` | Print the findings of the task's last reading, numbered, concerns first. Reads nothing. |
-| `--send <which>` | Send findings of the task's last reading to the agent and queue a run: `all`, `concerns`, `notes`, or numbers from `--findings` (`1,3`). Recorded on the timeline, not counted as a review round. See [Send findings by hand](verification.md#send-findings-by-hand). |
+| `--send <which>` | Send findings of the task's last reading to the agent and queue a run: `all`, `concerns`, `notes`, or numbers from `--findings` (`1,3`). Needs `--reading`. Refused when the branch moved on after the reading. Recorded on the timeline, not counted as a review round. See [Send findings by hand](verification.md#send-findings-by-hand). |
+| `--reading <run>` | With `--send`: the run id of the reading `--findings` printed. Refused when the change was read again since. |
 
 ### Models and experiments
 

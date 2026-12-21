@@ -29,7 +29,7 @@ import type { WorkItems } from './items.js'
 import { spentOver } from './launcher.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { attemptNote, issueText, prBody } from './messages.js'
-import { QUEUEABLE, type WorkItem, type WorkRun } from './model.js'
+import type { WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { PushFailed, pushFailedText } from './push-text.js'
@@ -671,18 +671,17 @@ export class Delivery {
   }
 
   /**
-   * A person sends findings of the task's latest reading to the agent: `which` picks them (by
-   * number, concerns first, or `all`, `concerns`, `notes`). They become the agent's next message
-   * and a run is queued. Recorded with who sent them, but not a review round: `max_rounds` caps
-   * the automatic round only, as with `/tiller` comments. `reading`: the reading the person saw
-   * (its run id); refused when the change was read again since.
+   * Findings of the task's latest reading a person chose to send to the agent (`which`: by
+   * number, concerns first, or `all`, `concerns`, `notes`), as the agent's message and the
+   * timeline's line; `Factory.sendReview` queues them. Refused: no findings; `reading` (the run id
+   * of the reading the person saw) is not the latest; the reading is of another commit than the
+   * branch's `head` (the agent committed after it, and may have worked on them already).
    */
-  sendReview(
+  findingsToSend(
     id: string,
     which: 'all' | ReviewLevel | number[],
-    opts: { reading?: string; person?: string } = {},
-  ) {
-    const item = this.base.mustGet(id)
+    opts: { reading?: string; head: string; person?: string },
+  ): { message: string; note: string } {
     const reading = this.items.pulls.review(id)
     if (!reading?.report?.findings.length)
       throw new UserError('the second reader has no findings on this task')
@@ -690,21 +689,15 @@ export class Delivery {
       throw new UserError(
         'the second reader has read the change again since: look at its new reading',
       )
+    if (reading.head !== opts.head)
+      throw new UserError(
+        `the second reader read ${reading.head.slice(0, 7)}, the branch is at ${opts.head.slice(0, 7)} since: its findings may be worked on already`,
+      )
     const findings = pickFindings(reading.report, which)
-    if (!this.items.transition(id, QUEUEABLE, 'QUEUED'))
-      throw new UserError(`can't queue a ${item.state} task`)
-    const { person } = opts
-    this.items.event(id, 'factory', 'message', findingsMessage(findings, { person }))
-    this.items.event(
-      id,
-      'human',
-      'enqueued',
-      `${SENT_BY_HAND}: ${sentFindings(findings)}`,
-      undefined,
-      person,
-    )
-    this.base.kick()
-    return this.base.mustGet(id)
+    return {
+      message: findingsMessage(findings, { person: opts.person }),
+      note: `${SENT_BY_HAND}: ${sentFindings(findings)}`,
+    }
   }
 
   /** Review rounds that already went back to the agent for this task. */

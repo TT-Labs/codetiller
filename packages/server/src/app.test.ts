@@ -11,7 +11,7 @@ import {
   Store,
   WorkItems,
 } from '@codetiller/core'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createApi } from './app.js'
 import { startServer } from './serve.js'
 
@@ -413,6 +413,7 @@ describe('sign-in through a proxy', () => {
   let own: Store
   let items: WorkItems
   let signed: ReturnType<typeof createApi>
+  let proxied: Factory
 
   beforeAll(() => {
     own = new Store(':memory:', join(root, 'artifacts'))
@@ -435,6 +436,7 @@ describe('sign-in through a proxy', () => {
       root,
       models: { 'claude-code': ['claude-sonnet-5-5'], codex: [] },
     })
+    proxied = factory
     signed = createApi({
       store: own,
       root,
@@ -595,6 +597,12 @@ describe('sign-in through a proxy', () => {
     })
     const alice = { 'x-forwarded-user': 'alice' }
     const path = `/api/tasks/${t.id}/review/send`
+    // the branch moved on after the reading: refused
+    const head = vi.spyOn(proxied, 'head').mockResolvedValue('later')
+    const moved = await write(PROXY, path, { findings: 'all', reading: 'rv-1' }, alice)
+    expect(moved.status).toBe(400)
+    expect(((await moved.json()) as { error: string }).error).toMatch(/the branch is at later/)
+    head.mockResolvedValue('h')
     expect((await write(PROXY, path, { findings: 'some' }, alice)).status).toBe(400)
     expect((await write(PROXY, path, { findings: [5], reading: 'rv-1' }, alice)).status).toBe(400)
     const r = await write(PROXY, path, { findings: [2], reading: 'rv-1' }, alice)
@@ -606,6 +614,12 @@ describe('sign-in through a proxy', () => {
       text: 'findings of the second reader sent to the agent by hand: 1 note ([note] style)',
       person: 'alice',
     })
+    expect(items.events(t.id).at(-2)).toMatchObject({
+      actor: 'human',
+      kind: 'message',
+      person: 'alice',
+    })
+    head.mockRestore()
   })
 })
 

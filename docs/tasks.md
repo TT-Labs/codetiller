@@ -300,7 +300,7 @@ The factory reports, over all tasks and per repository, config and model:
 
 - a funnel: created, started, stopped by preflight, agent ran, delivered (verified), pull request opened, accepted;
 - the first-pass rate: the share of delivered tasks that needed a single run and no human message;
-- human interventions per task. Only messages a human wrote count, not the factory's own messages to the agent;
+- human interventions per task. Only messages from a human count (including second-reader findings a person [sent by hand](verification.md#send-findings-by-hand)), not the factory's own messages to the agent;
 - cost per delivered task and total cost.
 
 ### Experiments
