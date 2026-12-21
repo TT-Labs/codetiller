@@ -9,25 +9,25 @@ codetiller is young. The path from a task to a verified draft pull request is te
 
 **From a task to a pull request**
 
-- A task from issue to draft pull request, with Claude Code, or with OpenCode on a model you run yourself (Ollama, llama.cpp) through the model gateway. See [Tasks](tasks.md).
+- A task from issue to draft pull request, with Claude Code, or with OpenCode on a model you run yourself (Ollama, llama.cpp) through the model gateway. Local models run on a Docker host only, and the gateway still needs `ANTHROPIC_API_KEY` to start. See [Tasks](tasks.md).
 - GitHub: issue intake, review comments, following the repository's CI. See [Pull requests](pull-requests.md).
 - The factory as its own GitHub App: pull requests, comments and commits by its bot.
 - An integration branch per repository: tasks start from it and their pull requests target it.
 - Several attempts at one task side by side, on different models; a human picks one.
 - A queue that holds a task whose files overlap work in flight, and preflight questions answered in one action.
-- A model API rate limit holds runs back and queues them again, instead of failing the task.
+- A model API rate limit holds runs back and queues them again, up to five times, instead of failing the task at once.
 
 **Security work**
 
 - Dependabot alerts (one task per package) and code scanning alerts (one per alert) as task sources; queued automatically if a repository opts in, within daily count and cost limits. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
 - Lockfiles written by the factory through the registry proxy, after the agent edits a manifest.
-- For npm the target version is picked from registry facts; for npm, Go and pip the resolved version is checked after the lockfile step (not vulnerable, not newly deprecated).
+- For npm the target version is picked from registry facts; for npm, Go and pip the resolved version is checked after the lockfile step (not vulnerable; for npm, not newly deprecated).
 - Opt-in [auto-merge](configuration.md#auto-merge) for a dependency bump that passes every rule: the factory turns on GitHub's auto-merge, never merges itself, and a human on the pull request switches it off.
 
 **Verification and review**
 
 - The full suite, type check, lint and build on a clean export in a fresh, offline container, compared with the base commit. See [Verification](verification.md).
-- Tests known to be unstable on the base branch: found at onboarding and reported apart in verification.
+- Tests known to be unstable on the default branch: found at onboarding and reported apart in verification.
 - Review before a person looks (opt-in): a second reader, a deep reader for paths that guard something, findings proven by a test the factory runs, and a [review loop](verification.md#the-review-loop-before-the-pull-request) capped by rounds and budget.
 
 **Running it**
@@ -50,8 +50,8 @@ codetiller is young. The path from a task to a verified draft pull request is te
 - Services for tests (databases), private registries, JVM.
 - Skills shared across an organization.
 
-Each page of these docs ends with what is missing in its own area. The open work is in the [issues on GitHub](https://github.com/TT-Labs/codetiller/issues).
+Most pages of these docs end with a Limits section for their own area. The open work is in the [issues on GitHub](https://github.com/TT-Labs/codetiller/issues).
 
 ## What it sends out
 
-Nothing but model calls. There is no telemetry, no account and no control plane elsewhere: the factory talks to the model API (or a model server you run), to GitHub, and to the package and image registries it installs from, and to no other host. Model usage is billed by your provider, on your key, capped per run.
+Nothing to us. There is no telemetry, no account and no control plane elsewhere: the factory talks to the model API (or a model server you run), to GitHub, and to the package and image registries it installs from, and to no other host. Model usage is billed by your provider, on your key, capped per run.

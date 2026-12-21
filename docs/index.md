@@ -39,12 +39,7 @@ Two exceptions are opt-in per repository, for tasks made from security alerts on
 
 ## Status
 
-codetiller is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes, and each page of these docs ends with what is not built yet. [Status](status.md) lists what works and what does not; the larger gaps today:
-
-- Access to the UI is by one API token. Sign-in through GitHub and roles do not exist yet.
-- The GitHub App is set up by hand, and the factory polls GitHub: it does not receive webhooks yet.
-- Tests that need a service (a database), private package registries and JVM projects are not covered.
-- Claude Code runs Anthropic models; OpenCode runs local models through the model gateway. Codex has a shipped config, but its adapter refuses to run.
+codetiller is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. [Status](status.md) lists what works today and what is not built yet: there are no roles, the GitHub App is set up by hand, tests that need a service are not covered, and Claude Code is the only agent for hosted models.
 
 ## Where to start
 
