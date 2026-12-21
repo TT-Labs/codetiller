@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { answersSentFindings, budgetSpentWithin, provenRules } from './delivery.js'
+import { afterPrSkip, answersSentFindings, budgetSpentWithin, provenRules } from './delivery.js'
 import type { WorkEvent } from './model.js'
 import { REVIEW_DEFAULTS } from './review.js'
 
@@ -225,4 +225,30 @@ it('the review budget within a round: spent once what was spent reaches it, only
   expect(budgetSpentWithin({ ...loop, round_cost_usd: 1 }, { ...at, spent: 1, rounds: 0 })).toBe(
     true,
   )
+})
+
+it('after the pull request opens: a head is not read once the readings since reach the cap, nor a clean base update with the skip on', () => {
+  const settings = { after_pr_budget_usd: 2, skip_base_update_readings: false }
+  const at = (spent: number, baseUpdate = false) => ({ baseUpdate, spent: () => spent })
+  expect(afterPrSkip(settings, at(0))).toBeUndefined()
+  expect(afterPrSkip(settings, at(1.99))).toBeUndefined()
+  // a base update is read as any head while the skip is off
+  expect(afterPrSkip(settings, at(1.99, true))).toBeUndefined()
+  // reached, not only passed: the reading that crossed the cap was the last one
+  expect(afterPrSkip(settings, at(2))).toBe(
+    'review.after_pr_budget_usd ($2.00) is spent for this task ($2.00 of readings since the pull request opened)',
+  )
+  expect(afterPrSkip(settings, at(2.345, true))).toMatch(
+    /^review\.after_pr_budget_usd \(\$2\.00\) is spent for this task \(\$2\.35 /,
+  )
+  // 0: nothing is read after the pull request opens
+  expect(afterPrSkip({ ...settings, after_pr_budget_usd: 0 }, at(0))).toMatch(
+    /after_pr_budget_usd \(\$0\.00\)/,
+  )
+  // the skip: only a clean base update, whatever is left of the cap
+  const skip = { ...settings, skip_base_update_readings: true }
+  expect(afterPrSkip(skip, at(0, true))).toBe(
+    'review.skip_base_update_readings is on, and this head is a clean update from the base branch',
+  )
+  expect(afterPrSkip(skip, at(0))).toBeUndefined()
 })

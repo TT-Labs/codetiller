@@ -63,6 +63,12 @@ export interface MergeInput {
    */
   deep?: ReviewVerdict | null | 'unknown' | 'off'
   /**
+   * why no reader read the head, when a setting left it unread after the pull request opened
+   * (`review.after_pr_budget_usd`, `review.skip_base_update_readings`): a missing reading of the
+   * head names it; absent = not left unread by a setting
+   */
+  unread?: string
+  /**
    * the titles of the readers' proven findings open at the head (`fix-round.ts` `openProven`): a
    * test that failed on the branch and was not seen passing since (with `review.prove_after_fix`
    * off, only those a reading of the head itself proved); absent = not looked at
@@ -167,7 +173,14 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   }
   if (input.ci?.state === 'failed')
     fail('ci', `CI fails on the head: ${list(input.ci.failing) || 'a check'}`)
-  if (input.review === null) fail('review', 'the second reader has not read the head')
+  const unread = input.unread ? `: ${input.unread}` : ''
+  if (input.review === null)
+    fail(
+      'review',
+      unread
+        ? `the second reader did not read the head${unread}`
+        : 'the second reader has not read the head',
+    )
   else if (input.review === 'concerns') fail('review', 'the second reader raised concerns')
   else if (input.review === 'error') fail('review', 'the second reader could not read the change')
   if (input.deep === 'unknown')
@@ -177,7 +190,13 @@ export function mergeDecision(input: MergeInput): MergeDecision {
       'review',
       'the head touches a path of review.deep, but the second reader is off (review.enabled: false), so the deep reader never reads it',
     )
-  else if (input.deep === null) fail('review', 'the deep reader has not read the head')
+  else if (input.deep === null)
+    fail(
+      'review',
+      unread
+        ? `the deep reader did not read the head${unread}`
+        : 'the deep reader has not read the head',
+    )
   else if (input.deep === 'concerns') fail('review', 'the deep reader raised concerns')
   else if (input.deep === 'error') fail('review', 'the deep reader could not read the change')
   if (input.proven?.length)

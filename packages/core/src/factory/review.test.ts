@@ -266,6 +266,8 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     max_rounds: 2,
     counts: 'evidence',
     budget_usd: 3,
+    after_pr_budget_usd: 2,
+    skip_base_update_readings: false,
     deep_prove: true,
     prove: false,
     prove_timeout_s: 300,
@@ -294,6 +296,11 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
   })
   expect(() => reviewSettings({ counts: 'some' })).toThrow()
   expect(() => reviewSettings({ budget_usd: -1 })).toThrow()
+  expect(
+    reviewSettings({ after_pr_budget_usd: 0.5, skip_base_update_readings: true }),
+  ).toMatchObject({ after_pr_budget_usd: 0.5, skip_base_update_readings: true })
+  expect(() => reviewSettings({ after_pr_budget_usd: -1 })).toThrow()
+  expect(() => reviewSettings({ skip_base_update_readings: 'yes' })).toThrow()
 })
 
 it("a repository's .factory/factory.yaml overrides the factory's review settings, field by field", () => {
@@ -347,6 +354,21 @@ it("the review's spend is the operator's: a repository may narrow it, never wide
   expect(raises(on, 'review: { level: notes }\n')).toThrow(/level: notes/)
   expect(raises(on, 'review: { counts: all }\n')).toThrow(/counts: all/)
   expect(raises(on, 'review: { round_reading: false }\n')).toThrow(/round_reading: false/)
+  // the cap on readings after the pull request opens: lowered, never raised
+  expect(raises(on, 'review: { after_pr_budget_usd: 5 }\n')).toThrow(
+    /after_pr_budget_usd: 5 would raise .* \(after_pr_budget_usd: 2\)/,
+  )
+  expect(resolveReview(on, 'review: { after_pr_budget_usd: 0.5 }\n').after_pr_budget_usd).toBe(0.5)
+  // skipping the readings of base updates: switched on, never off against the operator
+  expect(resolveReview(on, 'review: { skip_base_update_readings: true }\n')).toMatchObject({
+    skip_base_update_readings: true,
+  })
+  expect(
+    raises(
+      { ...on, skip_base_update_readings: true },
+      'review: { skip_base_update_readings: false }\n',
+    ),
+  ).toThrow(/skip_base_update_readings: false would raise .* \(skip_base_update_readings: true\)/)
   // under weight every concern weighed blocking starts a round, as counts: all does
   expect(raises(on, 'review: { classify: weight }\n')).toThrow(
     /classify: weight would raise .* \(classify: scenario\)/,

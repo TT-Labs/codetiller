@@ -688,6 +688,7 @@ export class Sync {
       verdict,
       ci: ciForDecision(live),
       review: review?.head === head ? review.verdict : null,
+      ...this.unreadFor(item, head),
       ...(await this.deepFor(item, head)),
       ...(await this.provenFor(item, head)),
       changes: await this.changesOf(item, head).catch(() => null),
@@ -703,6 +704,16 @@ export class Sync {
   private async provenFor(item: WorkItem, head: string): Promise<Pick<MergeInput, 'proven'>> {
     const proven = await this.delivery.provenOpen(item, head)
     return proven ? { proven } : {}
+  }
+
+  /**
+   * Why no reader read `head`, when a setting left it unread after the pull request opened
+   * (`review.after_pr_budget_usd`, `review.skip_base_update_readings`; `Delivery.unreadBy`): the
+   * decision's `review` step names the setting instead of a reading that is merely missing.
+   */
+  private unreadFor(item: WorkItem, head: string): Pick<MergeInput, 'unread'> {
+    const unread = this.delivery.unreadBy(item, head)
+    return unread ? { unread } : {}
   }
 
   /**
@@ -1205,7 +1216,8 @@ export class Sync {
     const from = branchWords(branch)
     const dir = await this.items.store.runDir(runIdFor(`${item.id}-update`))
     const what = `update to ${base.slice(0, 8)}`
-    const d = await this.delivery.deliver(item, { label: what, dir }, '', (m) =>
+    // a clean merge and nothing else: with `review.skip_base_update_readings` it is not read
+    const d = await this.delivery.deliver(item, { label: what, dir, baseUpdate: true }, '', (m) =>
       this.base.log(`${item.id}: ${m}`),
     )
     // merged cleanly as text but the tests say otherwise: that is a conflict too, and the human

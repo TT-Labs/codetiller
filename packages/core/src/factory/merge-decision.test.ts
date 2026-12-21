@@ -129,6 +129,17 @@ it('each rule failing on its own keeps the pull request for a human and names th
     ['review', { deep: 'concerns' }, /^the deep reader raised concerns$/],
     ['review', { deep: 'error' }, /^the deep reader could not read the change$/],
     ['review', { deep: null }, /^the deep reader has not read the head$/],
+    // a head a setting left unread after the pull request opened: the setting is named
+    [
+      'review',
+      { review: null, unread: 'review.after_pr_budget_usd ($2.00) is spent for this task' },
+      /^the second reader did not read the head: review\.after_pr_budget_usd \(\$2\.00\) is spent for this task$/,
+    ],
+    [
+      'review',
+      { review: 'ok', deep: null, unread: 'review.skip_base_update_readings is on' },
+      /^the deep reader did not read the head: review\.skip_base_update_readings is on$/,
+    ],
     [
       'review',
       { deep: 'off' },

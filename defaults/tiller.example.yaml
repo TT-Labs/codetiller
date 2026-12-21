@@ -49,6 +49,11 @@ factory:
   # round_cost_usd (default 1, factory only) = a round's expected cost before the task has one
   # (after that: the mean of its rounds). round_reading (default true): a run that only
   # answered findings is read on its own change.
+  # after_pr_budget_usd (default 2, recommended): once the PR is open, a head is not read (nor its
+  # findings proven) when what the task's readings cost since the PR opened has reached it; the
+  # unread head holds the merge decision, which names the setting. A repository may lower it.
+  # skip_base_update_readings (default false, recommended): true = a clean update from the base
+  # branch is not read once the PR is open (it holds the merge decision the same way).
   # deep: [globs] = paths that guard something (auth, sandbox, gateway, merge decision,
   # verification); a change touching one is read once more with an adversarial brief, on
   # deep_model (default: model, else the task's). Default: none. Usually set per repository.
