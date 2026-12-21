@@ -51,7 +51,7 @@ import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
 import { RateLimits } from './rate-limit.js'
 import type { RegistryFacts } from './registry-facts.js'
 import { TaskRepo } from './repo.js'
-import type { ReviewSettings } from './review.js'
+import { REVIEW_DEFAULTS, type ReviewReport, type ReviewSettings } from './review.js'
 import { repoSettings } from './security.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
 
@@ -4611,8 +4611,10 @@ async function lockfileTask(
     prs?: string[]
     /** GitHub's answer when an alert is asked for again (throws = it cannot be asked) */
     alertApi?: (n: number) => Promise<DependabotAlert>
-    /** the second reader reads the change once it passes */
-    review?: boolean
+    /** the second reader reads the change once it passes (with these settings over advisory) */
+    review?: boolean | Partial<ReviewSettings>
+    /** what the second reader reports (else it answers as the agent does: no report) */
+    reader?: object
     /**
      * tiller.yaml `factory.repos.o/r.security`; with it the task is queued as intake does under
      * `queue: auto` (by `human`, too: queued by the factory before, then by a human)
@@ -4682,6 +4684,10 @@ async function lockfileTask(
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
       if (promptFile) {
         fx.prompts.push(readFileSync(promptFile, 'utf8'))
+        if (pm.reader && fx.prompts.at(-1)?.includes('You are the second reader')) {
+          const read = { type: 'result', subtype: 'success', result: answerWith(pm.reader) }
+          return { ...ok, stdout: JSON.stringify({ ...read, total_cost_usd: 0.01, num_turns: 2 }) }
+        }
         if (pm.preflight && !assessed) {
           assessed = true
           pm.preflight.during?.(root)
@@ -4737,9 +4743,9 @@ async function lockfileTask(
   const { prs, alertApi } = pm
   if (pm.review)
     (deps as unknown as { review: ReviewSettings }).review = {
+      ...REVIEW_DEFAULTS,
       enabled: true,
-      fix: 'off',
-      max_rounds: 1,
+      ...(pm.review === true ? {} : pm.review),
     }
   if (alertApi)
     (deps as unknown as { tracker: unknown }).tracker = {
@@ -5942,4 +5948,182 @@ it('a known-unstable test that passed at base and with the change counts a clean
   // the repository clears after one clean run
   const cleared = await listed(1)
   expect(cleared.items.repos.unstable('o/r').map((t) => t.test_id)).toEqual(['b.test.ts > other'])
+})
+
+const NOTES_ONLY = {
+  summary: 'Fine.',
+  findings: [
+    { kind: 'quality', weight: 'note', file: 'package.json', title: 'pin it', detail: 'exactly' },
+  ],
+}
+
+it('fix auto at level notes: a reading with only notes goes back to the agent, once per max_rounds', async () => {
+  const prs: string[] = []
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto', level: 'notes', max_rounds: 1 },
+    reader: NOTES_ONLY,
+    prs,
+  })
+  // the notes went back instead of a pull request
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(prs).toEqual([])
+  const events = items.events(item.id)
+  const message = events.findLast((e) => e.kind === 'message')
+  expect(message).toMatchObject({ actor: 'factory' })
+  expect(message?.text).toContain('has notes on this change. This is review round 1 of 1')
+  expect(message?.text).toContain('- [note] `package.json` pin it: exactly')
+  expect(events.at(-1)).toMatchObject({
+    actor: 'factory',
+    kind: 'enqueued',
+    text: 'second reader: 1 note ([note] pin it) sent to the agent (round 1 of 1)',
+    person: null,
+  })
+  // the rounds are used up: the next reading's notes stay with the human, the PR opens
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(prs).toHaveLength(1)
+  expect(prs[0]).toContain('1 review round with the agent before this pull request')
+  expect(
+    items.events(item.id).filter((e) => e.kind === 'enqueued' && e.actor === 'factory'),
+  ).toHaveLength(1)
+})
+
+it('fix auto at level concerns (the default) keeps a reading with only notes for the human', async () => {
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto' },
+    reader: NOTES_ONLY,
+    prs,
+  })
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(prs).toHaveLength(1)
+})
+
+const READING: ReviewReport = {
+  summary: 's',
+  findings: [
+    { kind: 'quality', weight: 'note', file: '', title: 'style', detail: 'x' },
+    { kind: 'quality', weight: 'change', file: 'a.txt', line: 1, title: 'not asked', detail: '' },
+  ],
+}
+
+it('a person sends chosen findings to the agent: recorded with who, not counted as a round, not capped', async () => {
+  const { items, factory, item, repo, ws } = await taskWithPr()
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
+    'the second reader has no findings on this task',
+  )
+  const read = async (run_id: string) =>
+    items.pulls.addReview({
+      run_id,
+      item_id: item.id,
+      head: await repo.head(),
+      verdict: 'concerns',
+      report: READING,
+      cost_usd: 0.01,
+      turns: 1,
+      duration_s: 1,
+    })
+  await read('rv-1')
+  const delivery = (factory as unknown as { delivery: { reviewRounds(id: string): number } })
+    .delivery
+  // the automatic round was used up
+  items.event(
+    item.id,
+    'factory',
+    'enqueued',
+    'second reader: 1 concern (…) sent to the agent (round 1 of 1)',
+  )
+  expect(delivery.reviewRounds(item.id)).toBe(1)
+  // numbers count concerns first: 2 is the note
+  const t = await factory.sendReview(item.id, [2], { reading: 'rv-1', person: 'alice' })
+  expect(t.state).toBe('QUEUED')
+  const [message, enqueued] = items.events(item.id).slice(-2)
+  // the person's message, as if they had typed it: a human stepping in
+  expect(message).toMatchObject({ actor: 'human', kind: 'message', person: 'alice' })
+  expect(message?.text).toMatch(/^alice sends you these findings of a second reader/)
+  expect(message?.text).toContain('- [note] style: x')
+  expect(message?.text).not.toContain('not asked')
+  expect(enqueued).toMatchObject({
+    actor: 'human',
+    kind: 'enqueued',
+    text: 'findings of the second reader sent to the agent by hand: 1 note ([note] style)',
+    person: 'alice',
+  })
+  // not a round
+  expect(delivery.reviewRounds(item.id)).toBe(1)
+  // a task already queued cannot be queued again
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
+    "can't enqueue a QUEUED task",
+  )
+  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  // a newer reading than the one the person saw is refused
+  await read('rv-2')
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
+    /read the change again since/,
+  )
+  // the reading is required of every caller
+  await expect(factory.sendReview(item.id, 'all', { reading: '' })).rejects.toThrow(
+    'which reading the findings are from is required',
+  )
+  await expect(factory.sendReview(item.id, [3], { reading: 'rv-2' })).rejects.toThrow(
+    'no finding 3',
+  )
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  // the agent committed after the reading (its findings may be worked on already): refused
+  const read2 = await repo.head()
+  writeFileSync(join(ws, 'a.txt'), 'worked on\n')
+  await repo.commitAll('tiller: run 2')
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-2' })).rejects.toThrow(
+    `the second reader read ${read2.slice(0, 7)}, the branch is at ${(await repo.head()).slice(0, 7)} since`,
+  )
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  await read('rv-3')
+  await factory.sendReview(item.id, 'all', { reading: 'rv-3' })
+  expect(items.events(item.id).at(-1)?.text).toBe(
+    'findings of the second reader sent to the agent by hand: 1 concern and 1 note ([quality] not asked; [note] style)',
+  )
+  expect(delivery.reviewRounds(item.id)).toBe(1)
+})
+
+it('findings sent by hand to a part of a split go the way of enqueue: it waits for the part before it', async () => {
+  const { items, factory, item, repo } = await taskWithPr()
+  const before = items.create({
+    title: 'Part 1',
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: item.base_commit,
+    source: 'manual',
+    external_url: null,
+  })
+  items.setOrder(item.id, { after_id: before.id, parent_id: before.id, position: 2, total: 2 })
+  items.pulls.addReview({
+    run_id: 'rv-1',
+    item_id: item.id,
+    head: await repo.head(),
+    verdict: 'notes',
+    report: READING,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  await factory.sendReview(item.id, 'notes', { reading: 'rv-1' })
+  expect(items.events(item.id).at(-1)).toMatchObject({
+    actor: 'human',
+    kind: 'enqueued',
+    text: `findings of the second reader sent to the agent by hand: 1 note ([note] style); starts when ${before.id} (the part before it) is merged`,
+    person: null,
+  })
+  expect(factory.orderOf(item.id)?.waitsFor?.id).toBe(before.id)
 })

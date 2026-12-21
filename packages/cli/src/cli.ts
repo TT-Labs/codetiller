@@ -3,6 +3,7 @@ import './dotenv.js'
 
 import { factoryVersion } from '@codetiller/core'
 import { Command } from 'commander'
+import { register as analyze } from './commands/analyze.js'
 import { register as benchmark } from './commands/benchmark.js'
 import { register as compare } from './commands/compare.js'
 import { register as dataset } from './commands/dataset.js'
@@ -23,5 +24,6 @@ compare(program)
 improve(program)
 ops(program)
 factory(program)
+analyze(program)
 
 await run(program)

@@ -4,9 +4,10 @@ import Database from 'better-sqlite3'
 import { z } from 'zod'
 import type { Config } from '../config/config.js'
 import type { CheckResult } from '../score/score.js'
+import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import { Db, fromJson } from './db.js'
-import { type Migrated, migrate } from './migrate.js'
+import { BASE_VERSION, MIGRATIONS, type Migrated, migrate, schemaVersion } from './migrate.js'
 
 /** What the store keeps of a benchmark task; the task file holds the rest. */
 export interface TaskRow {
@@ -87,14 +88,38 @@ export class Store {
   /** schema version found and reached when this store was opened */
   readonly migrated: Migrated
 
+  /**
+   * `readOnly`: the file is opened read-only and never changed, not even migrated (`tiller
+   * analyze`, possibly on a copy); a database at another schema version than this build's is
+   * refused.
+   */
   constructor(
     dbPath: string,
     readonly artifactsDir: string,
+    opts: { readOnly?: boolean } = {},
   ) {
-    this.db = new Database(dbPath)
-    this.db.pragma('journal_mode = WAL')
-    this.db.pragma('foreign_keys = ON')
-    this.migrated = migrate(this.db, dbPath)
+    if (opts.readOnly) {
+      try {
+        this.db = new Database(dbPath, { readonly: true, fileMustExist: true })
+      } catch (e) {
+        throw new UserError(`cannot open ${dbPath}: ${(e as Error).message}`)
+      }
+      this.db.pragma('query_only = ON')
+      const found = schemaVersion(this.db)
+      const latest = BASE_VERSION + MIGRATIONS.length
+      if (found !== latest) {
+        this.db.close()
+        throw new UserError(
+          `${dbPath} has schema version ${found}, this tiller reads ${latest}: ${found > latest ? 'upgrade tiller' : 'open it once with this tiller (e.g. `tiller task list`) to upgrade it, then read it'}`,
+        )
+      }
+      this.migrated = { from: found, to: found }
+    } else {
+      this.db = new Database(dbPath)
+      this.db.pragma('journal_mode = WAL')
+      this.db.pragma('foreign_keys = ON')
+      this.migrated = migrate(this.db, dbPath)
+    }
     this.sql = new Db(this.db)
   }
 

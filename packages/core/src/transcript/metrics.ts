@@ -1,7 +1,7 @@
 import type { TranscriptEvent } from './transcript.js'
 
 // a test runner started directly or through a package-manager script
-const TEST_RUN =
+export const TEST_RUN =
   /\b(?:vitest|jest|mocha|pytest|go test|cargo test|(?:pnpm|npm|yarn|bun)(?: run)? test)\b/
 
 export interface ProcessMetrics {

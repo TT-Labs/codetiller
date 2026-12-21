@@ -40,6 +40,12 @@ export {
   leakWarnings,
   sanitizeSkill,
 } from './evals/improve/improve.js'
+export {
+  humanMessages,
+  MessageAnalyst,
+  renderMessageAnalysis,
+  sanitizeProposals,
+} from './evals/improve/messages.js'
 export { compareRuns, compareSolvable } from './evals/report/compare.js'
 export {
   gateVerdict,
@@ -53,6 +59,12 @@ export {
   taskNoise,
 } from './evals/report/noise.js'
 export { runTask } from './evals/run.js'
+export {
+  type Analysis,
+  analyze,
+  loadAnalyzedTasks,
+  renderAnalysis,
+} from './factory/analyze.js'
 export { maxConcurrentSetting } from './factory/deps.js'
 export { Factory } from './factory/factory.js'
 export { GitHubForge } from './factory/forge.js'
@@ -91,6 +103,9 @@ export {
 // named by the inferred types of the API routes
 export type { PrSyncState } from './factory/pulls.js'
 export {
+  numberedFindings,
+  REVIEW_LEVELS,
+  type ReviewLevel,
   type ReviewSettings,
   type ReviewVerdict,
   reviewSettings,

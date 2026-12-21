@@ -251,6 +251,27 @@ export const taskRoutes = (ctx: ServerContext) => {
           return failed(c, e)
         }
       })
+      .post('/:id/review/send', async (c) => {
+        const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+        return attempt(c, () => {
+          // the findings by number (concerns first), or all / concerns / notes
+          const which =
+            Array.isArray(b.findings) && b.findings.every((n) => typeof n === 'number')
+              ? (b.findings as number[])
+              : b.findings === 'all' || b.findings === 'concerns' || b.findings === 'notes'
+                ? b.findings
+                : undefined
+          if (which === undefined)
+            throw new UserError('findings must be finding numbers, all, concerns or notes')
+          // the reading the person saw: a newer one is never sent unseen
+          const reading = str(b.reading, 200)
+          if (!reading) throw new UserError('reading (the run id of the reading shown) is required')
+          return factory().sendReview(c.req.param('id'), which, {
+            reading,
+            person: c.get('person'),
+          })
+        })
+      })
       .post('/:id/verify', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         try {

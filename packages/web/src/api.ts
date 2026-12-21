@@ -280,6 +280,27 @@ export const useEnqueue = (id: string) =>
     write(api.tasks[':id'].enqueue.$post({ param: { id } }, json(v))),
   )
 
+/**
+ * send findings of the second reader's latest reading (`reading`: its run id) to the agent;
+ * `findings`: their numbers, concerns first, as the server orders them
+ */
+export const useSendReview = (id: string) => {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (v: { reading: string; findings: number[] }) => {
+      const res = await api.tasks[':id'].review.send.$post({ param: { id } }, json(v))
+      const body = (await res.json().catch(() => ({ ok: false, error: 'bad response' }))) as
+        | { ok: true }
+        | { ok: false; error: string }
+      if (!body.ok) throw new Error(body.error)
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['tasks'] })
+      qc.invalidateQueries({ queryKey: ['task', id] })
+    },
+  })
+}
+
 /** hand the failing CI checks of the task's pull request to the agent */
 export const useFixCi = (id: string) => {
   const qc = useQueryClient()

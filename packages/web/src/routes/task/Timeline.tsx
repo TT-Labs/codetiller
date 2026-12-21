@@ -147,8 +147,13 @@ function TimelineEvent({
     case 'message':
       return (
         <Item icon={<User className="size-3.5" />}>
-          {/* the person the sign-in proxy named; without one it was this dashboard's user */}
-          <Bubble who={e.person ?? 'you'} time={time} className="bg-subtle">
+          {/* the factory's own message to the agent (review findings, CI logs, conflicts); else
+              the person the sign-in proxy named, without one this dashboard's user */}
+          <Bubble
+            who={e.actor === 'factory' ? 'factory' : (e.person ?? 'you')}
+            time={time}
+            className="bg-subtle"
+          >
             <Markdown>{e.text ?? ''}</Markdown>
           </Bubble>
         </Item>
