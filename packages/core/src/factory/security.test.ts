@@ -220,3 +220,16 @@ it('reads base, a branch name, and refuses one git would not take', () => {
     /tiller.yaml factory.repos.o\/r: base: .*expected string/,
   )
 })
+
+it('a repository may set its own queue.overlap; absent = the factory setting', () => {
+  expect(repoSettings({ 'o/r': { queue: { overlap: 'off' } } })).toEqual({
+    'o/r': { security: SECURITY_OFF, queue: { overlap: 'off' } },
+  })
+  expect(repoSettings({ 'o/r': { queue: {} } })).toEqual({ 'o/r': { security: SECURITY_OFF } })
+  expect(() => repoSettings({ 'o/r': { queue: { overlap: 'wait' } } })).toThrow(
+    /factory\.repos\.o\/r: queue\.overlap: "wait" is not one of hold, off/,
+  )
+  expect(() => repoSettings({ 'o/r': { queue: { overlpa: 'off' } } })).toThrow(
+    /factory\.repos\.o\/r: queue: unknown key overlpa/,
+  )
+})

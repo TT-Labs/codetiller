@@ -9,6 +9,7 @@ import {
   failedOverlap,
   fileHold as holdIn,
   inFlight,
+  queueSetting,
   sharedPaths,
   wasHeld,
 } from './overlap.js'
@@ -194,4 +195,91 @@ it('the timeline says whether the queue held a task back', () => {
     describeHold({ id: 'T-9', state: 'PR_OPEN', why: 'pr', pr: 2, files: ['a.ts'] }),
   )
   expect(wasHeld(items, t.id)).toBe(true)
+})
+
+/** a write run of the task, as the review loop's rounds and a person's answers leave them */
+function ran(items: WorkItems, id: string, n = 1) {
+  const sql = items.store.sql
+  if (!items.store.getConfig('cfg'))
+    sql.run(
+      `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+       VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+    )
+  items.startRun({ id: `${id}-r${n}`, item_id: id, config_id: 'cfg', session_id: null })
+}
+
+it('a task between rounds of the review loop holds an overlapping one back', () => {
+  const { items, task } = store()
+  const mine = task(['src/a.ts'])
+  const looping = task(['src/a.ts'])
+  // round 1 ran; the loop queued round 2, no pull request yet
+  items.transition(looping.id, ['IMPORTED'], 'RUNNING')
+  ran(items, looping.id)
+  items.transition(looping.id, ['RUNNING'], 'QUEUED')
+  const hold = fileHold(items, new Set(), mine.id)
+  expect(hold).toMatchObject({
+    id: looping.id,
+    state: 'QUEUED',
+    why: 'started',
+    files: ['src/a.ts'],
+  })
+  const said = hold && describeHold(hold)
+  expect(said).toBe(
+    `waits for ${looping.id} (QUEUED, no open pull request): both are expected to change src/a.ts. Starts once ${looping.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
+  )
+  // the timeline entry counts as held (metrics, the base moved when its turn comes)
+  items.event(mine.id, 'factory', 'state', said ?? '')
+  expect(wasHeld(items, mine.id)).toBe(true)
+  // round 2 opens the pull request: held by it now
+  items.transition(looping.id, ['QUEUED'], 'PR_OPEN')
+  items.pulls.setPr(looping.id, { number: 4, url: 'u' })
+  expect(fileHold(items, new Set(), mine.id)).toMatchObject({ why: 'pr', pr: 4 })
+})
+
+it('a task waiting for a person, or in local review, holds back until it is done', () => {
+  const { items, task } = store()
+  const mine = task(['src/a.ts'])
+  const asking = task(['src/'])
+  items.transition(asking.id, ['IMPORTED'], 'RUNNING')
+  ran(items, asking.id)
+  items.transition(asking.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+  expect(fileHold(items, new Set(), mine.id)).toMatchObject({
+    id: asking.id,
+    state: 'WAITING_FOR_HUMAN',
+    why: 'started',
+    files: ['src/a.ts'],
+  })
+  items.transition(asking.id, ['WAITING_FOR_HUMAN'], 'REVIEW')
+  expect(fileHold(items, new Set(), mine.id)).toMatchObject({ id: asking.id, state: 'REVIEW' })
+  for (const done of ['COMPLETED', 'CANCELLED', 'FAILED'] as const) {
+    items.transition(asking.id, ['REVIEW', 'COMPLETED', 'CANCELLED', 'FAILED'], done)
+    expect(fileHold(items, new Set(), mine.id)).toBeUndefined()
+    expect(failedOverlap(items, inFlight(items, new Set()), mine.id)).toBeUndefined()
+  }
+})
+
+it('a task that has not run yet holds no one, wherever its preflight stopped it', () => {
+  const { items, task } = store()
+  const mine = task(['src/a.ts'])
+  // stopped at the preflight's gate: no write run, nothing of it on the base yet
+  const gated = task(['src/a.ts'])
+  items.transition(gated.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  const queued = task(['src/a.ts'])
+  items.transition(queued.id, ['IMPORTED'], 'QUEUED')
+  expect(fileHold(items, new Set(), mine.id)).toBeUndefined()
+  expect(inFlight(items, new Set())).toEqual([])
+})
+
+it('factory.queue.overlap is hold or off, hold when absent', () => {
+  expect(queueSetting(undefined)).toEqual({ overlap: 'hold' })
+  expect(queueSetting(null)).toEqual({ overlap: 'hold' })
+  expect(queueSetting({})).toEqual({ overlap: 'hold' })
+  expect(queueSetting({ overlap: 'off' })).toEqual({ overlap: 'off' })
+  expect(queueSetting({ overlap: 'hold' })).toEqual({ overlap: 'hold' })
+  expect(() => queueSetting({ overlap: 'wait' })).toThrow(
+    'tiller.yaml factory.queue.overlap: "wait" is not one of hold, off',
+  )
+  expect(() => queueSetting({ overlap: false })).toThrow(/factory\.queue\.overlap: false/)
+  expect(() => queueSetting({ overlpa: 'off' })).toThrow(/factory\.queue: unknown key overlpa/)
+  expect(() => queueSetting('off')).toThrow(/factory\.queue: a map/)
 })

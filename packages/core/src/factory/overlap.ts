@@ -1,9 +1,37 @@
+import { UserError } from '../util/errors.js'
 import type { WorkItems } from './items.js'
 import type { WorkItem } from './model.js'
 
 /**
+ * tiller.yaml `factory.queue.overlap` (overridable in `factory.repos.<repo>.queue.overlap`):
+ * `hold` (default) = a task whose files overlap with work in flight waits before its first run;
+ * `off` = it starts as soon as the queue reaches it.
+ */
+export const OVERLAP_MODES = ['hold', 'off'] as const
+export type OverlapMode = (typeof OVERLAP_MODES)[number]
+export const OVERLAP_DEFAULT: OverlapMode = 'hold'
+
+/** tiller.yaml `factory.queue`, checked: `overlap` is `hold` or `off`, `hold` when absent. */
+export function queueSetting(raw: unknown): { overlap: OverlapMode } {
+  if (raw === undefined || raw === null) return { overlap: OVERLAP_DEFAULT }
+  if (typeof raw !== 'object' || Array.isArray(raw))
+    throw new UserError('tiller.yaml factory.queue: a map, for example { overlap: hold }')
+  const { overlap, ...rest } = raw as Record<string, unknown>
+  const unknown = Object.keys(rest)
+  if (unknown.length)
+    throw new UserError(`tiller.yaml factory.queue: unknown key ${unknown.join(', ')}`)
+  if (overlap === undefined || overlap === null) return { overlap: OVERLAP_DEFAULT }
+  if (!OVERLAP_MODES.includes(overlap as OverlapMode))
+    throw new UserError(
+      `tiller.yaml factory.queue.overlap: ${JSON.stringify(overlap)} is not one of ${OVERLAP_MODES.join(', ')}`,
+    )
+  return { overlap: overlap as OverlapMode }
+}
+
+/**
  * A task that is about to start and whose estimated files overlap with work in flight on the same
- * repository: a running task, or a task of the factory with an open pull request. Started side by
+ * repository: a running task, a task of the factory with an open pull request, or a task that
+ * has run and is not done yet (between rounds, waiting for a person). Started side by
  * side, the later one meets the earlier one as a moved base (a merge into its branch, often a
  * conflict); queued behind it, it starts from the base that already has it (`runs.ts` moves a
  * held task to the current head of its branch when its turn comes).
@@ -12,8 +40,11 @@ export interface FileHold {
   /** the task it waits for */
   id: string
   state: WorkItem['state']
-  /** `running` = its run is under way; `pr` = its pull request is open */
-  why: 'running' | 'pr'
+  /**
+   * `running` = its run is under way; `pr` = its pull request is open; `started` = it has run, is
+   * not done and has no open pull request (queued for its next round, waiting for a person)
+   */
+  why: 'running' | 'pr' | 'started'
   /** the number of the open pull request (`why: pr`) */
   pr?: number
   /** the files both are expected to change, as the preflight named them */
@@ -110,8 +141,10 @@ export interface InFlight {
 /**
  * The work in flight that queued tasks are compared with, read once per pass of the queue:
  * running tasks first (or taken off the queue, `active`, and not RUNNING yet: they move the base
- * next), then tasks with an open pull request. Only those with an estimate: one without cannot
- * hold anyone back.
+ * next), then tasks with an open pull request, then every other task that has run and is not
+ * COMPLETED, CANCELLED or FAILED: one between rounds of the review loop (QUEUED for its next
+ * run), in REVIEW or WAITING_FOR_HUMAN, with no pull request yet. Its next run moves the base the
+ * same way. Only those with an estimate: one without cannot hold anyone back.
  */
 export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFlight[] {
   const out: InFlight[] = []
@@ -128,6 +161,7 @@ export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFligh
     if (item && !['COMPLETED', 'CANCELLED'].includes(item.state)) add(item, 'running')
   }
   for (const { item, pr } of items.pulls.open()) add(item, 'pr', pr.number)
+  for (const item of items.started()) add(item, 'started')
   return out
 }
 
@@ -188,7 +222,8 @@ export function failedOverlap(
 }
 
 /** a timeline entry of the factory saying the queue held the task back (`describeHold`) */
-export const HELD = /^waits for \S+(, which is running| \(PR #\d+ open\)):/
+export const HELD =
+  /^waits for \S+(, which is running| \(PR #\d+ open\)| \([A-Z_]+, no open pull request\)):/
 
 /** The queue held the task back at some point: its timeline says so. */
 export function wasHeld(items: WorkItems, id: string): boolean {
@@ -203,7 +238,9 @@ export function describeHold(h: FileHold): string {
   const both = `both are expected to change ${h.files.slice(0, 5).join(', ')}${more}`
   if (!holds(h))
     return `overlaps with ${h.id} (FAILED${h.pr ? `, PR #${h.pr} open` : ''}): ${both}. Does not wait for a failed task`
-  return h.why === 'running'
-    ? `waits for ${h.id}, which is running: ${both}. Starts once ${h.id} is done (its pull request merged or closed, or its run ended without one)`
-    : `waits for ${h.id} (PR #${h.pr} open): ${both}. Starts when that pull request is merged or closed`
+  if (h.why === 'running')
+    return `waits for ${h.id}, which is running: ${both}. Starts once ${h.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`
+  if (h.why === 'started')
+    return `waits for ${h.id} (${h.state}, no open pull request): ${both}. Starts once ${h.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`
+  return `waits for ${h.id} (PR #${h.pr} open): ${both}. Starts when that pull request is merged or closed`
 }

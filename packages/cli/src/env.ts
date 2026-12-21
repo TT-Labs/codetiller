@@ -29,6 +29,7 @@ import {
   modelsByHarness,
   type NamingSettings,
   namingSettings,
+  type OverlapMode,
   PRICES,
   type PreflightLimits,
   PreflightLimitsSchema,
@@ -38,6 +39,7 @@ import {
   ProjectSchema,
   type ProxyAuth,
   proxyAuthSetting,
+  queueSetting,
   RepoProfileSchema,
   type RepoSettings,
   type ReviewSettings,
@@ -262,7 +264,7 @@ export function stringList(v: unknown, what: string): string[] {
 /**
  * tiller.yaml `factory`: `projects` (intake; none = no intake) and `preflight` limits (defaults
  * apply without the section; `enabled: false` turns the assessment off), `max_concurrent` (tasks
- * at once), `repos` (per repository: `security`). A broken value is an error here, when the
+ * at once), `queue` (the overlap hold), `repos` (per repository: `security`, `base`, `queue`). A broken value is an error here, when the
  * file is read.
  */
 function attemptsMax(raw: unknown): number {
@@ -283,6 +285,7 @@ export function loadFactoryConfig(): {
   attempts: { max: number }
   ci: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
   maxConcurrent: number
+  queue: { overlap: OverlapMode }
   repos: Record<string, RepoSettings>
   localModels: LocalModels | undefined
 } {
@@ -303,6 +306,7 @@ export function loadFactoryConfig(): {
         attempts?: { max?: unknown }
         ci?: { fix?: unknown; max_attempts?: unknown }
         max_concurrent?: unknown
+        queue?: unknown
         repos?: unknown
         local_models?: unknown
       }
@@ -334,6 +338,8 @@ export function loadFactoryConfig(): {
     },
     // how many tasks run at once: fewer on a small host or a rate-limited token
     maxConcurrent: maxConcurrentSetting(factory?.max_concurrent),
+    // whether a task whose files overlap with work in flight waits before its first run
+    queue: queueSetting(factory?.queue),
     // what the operator grants per repository (security work); all off without an entry
     repos: repoSettings(factory?.repos),
     // a local model server and the models it runs: those need no price and cost nothing
