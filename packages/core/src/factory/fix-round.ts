@@ -306,10 +306,17 @@ export function provenSection(open: ProvenFinding[]): string {
   return out.join('\n')
 }
 
-/** A reading's proof of one finding as the task page and `tiller task review --findings` show it. */
+/**
+ * A proof of one finding of a reading as the task page and `tiller task review --findings` show
+ * it: made by that reading or by any other reading of the task of the same finding (its id).
+ */
 export interface ProofStatus {
   /** the finding's id (`work_findings.id`, the `id` of the finding in the reading's report) */
   finding_id: number
+  /** the reading that made the proof (work_reviews.run_id) */
+  run_id: string
+  /** the commit that reading read: where the test failed on the branch */
+  head: string
   state: StoredProof['state']
   test_path: string
   test_name: string | null
@@ -329,8 +336,11 @@ export interface ProofStatus {
 }
 
 /**
- * The proofs of `reading`, by finding, each with whether it is open at `head` (the task's head;
- * the reading's own when the task has none). `readings`, `proofs`, `checks`: all of the task's.
+ * The proofs of the findings of `reading`, by finding: every proof of the task whose finding id
+ * is one of the reading's, whichever reading made it (a round reading carries a finding proven
+ * by the reading before it), newest first per finding; each with the head it was made at and
+ * whether it is open at `head` (the task's head; the reading's own when the task has none).
+ * `readings`, `proofs`, `checks`: all of the task's.
  */
 export function proofStatus(
   reading: StoredReview,
@@ -341,11 +351,26 @@ export function proofStatus(
   rules: ProvenRules,
 ): ProofStatus[] {
   const open = openProven(readings, proofs, checks, head, rules).map((f) => f.proof)
+  const ids = new Set(reading.report?.findings.flatMap((f) => (f.id === undefined ? [] : [f.id])))
+  const headOf = new Map(readings.map((r) => [r.run_id, r.head]))
+  // newest first: by when the reading was made, the shown reading's own proof before an older one
+  const age = new Map(readings.map((r) => [r.run_id, r.created_at]))
   return proofs
-    .filter((p) => p.run_id === reading.run_id)
-    .sort((a, b) => a.finding_id - b.finding_id)
-    .map((p) => ({
+    .flatMap((p, i) => {
+      const at = p.run_id === reading.run_id ? reading.head : headOf.get(p.run_id)
+      return ids.has(p.finding_id) && at !== undefined ? [{ p, at, i }] : []
+    })
+    .sort(
+      (a, b) =>
+        a.p.finding_id - b.p.finding_id ||
+        Number(b.p.run_id === reading.run_id) - Number(a.p.run_id === reading.run_id) ||
+        (age.get(b.p.run_id) ?? '').localeCompare(age.get(a.p.run_id) ?? '') ||
+        b.i - a.i,
+    )
+    .map(({ p, at }) => ({
       finding_id: p.finding_id,
+      run_id: p.run_id,
+      head: at,
       state: p.state,
       test_path: p.test_path,
       test_name: p.test_name,
@@ -368,27 +393,31 @@ export function proofStatusLines(report: ReviewReport, proofs: ProofStatus[]): s
   const numbered = numberedFindings(report)
   if (!proofs.length) return numbered
   return orderedFindings(report).flatMap((f, i) => {
-    const p = f.id === undefined ? undefined : proofs.find((x) => x.finding_id === f.id)
+    const mine = f.id === undefined ? [] : proofs.filter((x) => x.finding_id === f.id)
     const line = numbered[i] as string
-    if (!p) return [line, '   claimed: no test, a claim in words']
-    const state =
-      p.state !== 'proven'
-        ? 'claimed'
-        : p.open
-          ? 'proven, still open'
-          : p.result_after_fix === 'passed'
-            ? 'proven, fixed'
-            : 'proven'
-    const why = p.reason ? ` (${p.reason})` : ''
-    const after = p.result_after_fix
-      ? `${p.result_after_fix}${p.after_fix_head ? ` at ${p.after_fix_head.slice(0, 7)}` : ''}`
-      : 'not run yet'
-    return [
-      line,
-      `   ${state}: test ${testOf(p)}`,
-      `   on the branch: ${p.result_on_branch}${why}${p.detail ? `: ${oneLine(p.detail, 400)}` : ''}`,
-      `   after the fix: ${after}`,
-      ...(p.refusal ? [`   refused by the agent: ${oneLine(p.refusal, 400)}`] : []),
-    ]
+    if (!mine.length) return [line, '   claimed: no test, a claim in words']
+    return [line, ...mine.flatMap(proofStatusLine)]
   })
+}
+
+/** one proof of a finding, under it: state and test, where it was made, both results */
+function proofStatusLine(p: ProofStatus): string[] {
+  const state =
+    p.state !== 'proven'
+      ? 'claimed'
+      : p.open
+        ? 'proven, still open'
+        : p.result_after_fix === 'passed'
+          ? 'proven, fixed'
+          : 'proven'
+  const why = p.reason ? ` (${p.reason})` : ''
+  const after = p.result_after_fix
+    ? `${p.result_after_fix}${p.after_fix_head ? ` at ${p.after_fix_head.slice(0, 7)}` : ''}`
+    : 'not run yet'
+  return [
+    `   ${state}: test ${testOf(p)}`,
+    `   on the branch at ${p.head.slice(0, 7)}: ${p.result_on_branch}${why}${p.detail ? `: ${oneLine(p.detail, 400)}` : ''}`,
+    `   after the fix: ${after}`,
+    ...(p.refusal ? [`   refused by the agent: ${oneLine(p.refusal, 400)}`] : []),
+  ]
 }

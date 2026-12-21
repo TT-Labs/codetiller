@@ -484,6 +484,8 @@ describe('tasks', () => {
       expect(review?.proofs).toEqual([
         {
           finding_id: ids[0],
+          run_id: 'pr-1',
+          head: 'h1',
           state: 'proven',
           test_path: 'src/p0.test.ts',
           test_name: 'case 0',
@@ -516,6 +518,38 @@ describe('tasks', () => {
       // without a branch, at the reading's own head
       head.mockRejectedValue(new Error('the task has not run yet: there is no branch'))
       expect((await detail()).review?.proofs.map((p) => p.open)).toEqual([true, true, false])
+      // a round reading at h2 carries `open` and `claimed` (in another order) and resolved
+      // `fixed`: the task page shows the proofs of its findings, made by the reading at h1
+      const first = items.pulls.review(t.id)?.report
+      items.pulls.addReview({
+        run_id: 'pr-2',
+        item_id: t.id,
+        head: 'h2',
+        verdict: 'concerns',
+        scope: 'round',
+        report: {
+          summary: '',
+          findings: [first?.findings[2], first?.findings[0]] as NonNullable<
+            typeof first
+          >['findings'],
+          round: {
+            from: 'h1',
+            resolved: [first?.findings[1]] as NonNullable<typeof first>['findings'],
+          },
+        },
+        cost_usd: null,
+        turns: null,
+        duration_s: null,
+      })
+      head.mockResolvedValue('h2')
+      const carried = (await detail()).review
+      expect(carried?.run_id).toBe('pr-2')
+      expect(carried?.proofs.map((p) => [p.finding_id, p.run_id, p.head, p.state, p.open])).toEqual(
+        [
+          [ids[0], 'pr-1', 'h1', 'proven', true],
+          [ids[2], 'pr-1', 'h1', 'claimed', false],
+        ],
+      )
     } finally {
       head.mockRestore()
     }

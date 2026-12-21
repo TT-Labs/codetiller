@@ -409,6 +409,8 @@ it('a task that cannot be queued shows the findings without boxes', () => {
 })
 
 const proof = (over: Record<string, unknown>) => ({
+  run_id: 'rv-1',
+  head: 'abc1234567',
   state: 'proven',
   test_name: null,
   reason: null,
@@ -487,7 +489,7 @@ it('per finding: proven or claimed, the test, the result on the branch and after
   expect(open.getByText('proven')).toBeTruthy()
   expect(open.getByText('still open')).toBeTruthy()
   expect(open.getByText('src/a.proof.test.ts › rejects empty')).toBeTruthy()
-  expect(open.getByText('On the branch: failed: expected 1 to be 2')).toBeTruthy()
+  expect(open.getByText('On the branch at abc1234: failed: expected 1 to be 2')).toBeTruthy()
   expect(open.getByText('After the fix: failed at def4567')).toBeTruthy()
   // proven, fixed: its test passes after the fix
   const fixed = within(item('was broken'))
@@ -501,7 +503,9 @@ it('per finding: proven or claimed, the test, the result on the branch and after
   expect(claimed.queryByText('proven')).toBeNull()
   expect(claimed.queryByText('still open')).toBeNull()
   expect(claimed.getByText('src/c.proof.test.ts')).toBeTruthy()
-  expect(claimed.getByText('On the branch: passed (passed): the test passed')).toBeTruthy()
+  expect(
+    claimed.getByText('On the branch at abc1234: passed (passed): the test passed'),
+  ).toBeTruthy()
   expect(claimed.getByText('After the fix: not run yet')).toBeTruthy()
   // a finding without a test is a claim in words
   const words = within(item('in words'))

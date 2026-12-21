@@ -388,20 +388,51 @@ it('`--findings` lines: each finding with proven (still open or fixed) or claime
   expect(proofStatusLines(REPORT, proofs)).toEqual([
     '1. [quality] `src/a.ts` token',
     '   proven, fixed: test `src/p1.test.ts` › `p > x`',
-    '   on the branch: failed: AssertionError: expected 401, got 200',
+    '   on the branch at ooooooo: failed: AssertionError: expected 401, got 200',
     `   after the fix: passed at ${NEW.slice(0, 7)}`,
     '2. [quality] `src/a.ts` audit',
     '   proven, still open: test `src/p2.test.ts` › `p > x`',
-    '   on the branch: failed: AssertionError: expected 401, got 200',
+    '   on the branch at ooooooo: failed: AssertionError: expected 401, got 200',
     `   after the fix: failed at ${NEW.slice(0, 7)}`,
     '   refused by the agent: not asked for',
     '3. [quality] `src/a.ts` words',
     '   claimed: test `src/p3.test.ts`',
-    '   on the branch: passed (passed): the test passed',
+    '   on the branch at ooooooo: passed (passed): the test passed',
     '   after the fix: not run yet',
     '4. [note] `src/a.ts` a note',
     '   claimed: no test, a claim in words',
   ])
   // a reading that proved nothing: the findings alone
   expect(proofStatusLines(REPORT, [])).toHaveLength(4)
+})
+
+it("a round reading that carries a proven finding shows that finding's proof, with the head it was made at; newest first", () => {
+  const sent = reading({ sent: ids(1, 2) })
+  // the round reading at NEW: `audit` still open, listed first now, `token` resolved
+  const round = reading({
+    run_id: 'rv-round',
+    head: NEW,
+    created_at: 'u',
+    scope: 'round',
+    report: { summary: '', findings: [REPORT.findings[2] as ReviewFinding] },
+  })
+  const proofs = [proof(1), proof(2)]
+  const status = proofStatus(round, [sent, round], proofs, [], NEW, EVERY)
+  // only the finding the round reading has, from the reading that proved it
+  expect(status.map((p) => [p.finding_id, p.run_id, p.head])).toEqual([[13, 'rv', OLD]])
+  const lines = proofStatusLines(round.report as ReviewReport, status)
+  expect(lines.slice(0, 3)).toEqual([
+    '1. [quality] `src/a.ts` audit',
+    '   proven, still open: test `src/p2.test.ts` › `p > x`',
+    '   on the branch at ooooooo: failed: AssertionError: expected 401, got 200',
+  ])
+  // a later reading that proved it again: both, its own first
+  const again = { ...proof(2), run_id: 'rv-round', test_path: 'src/again.test.ts' }
+  const both = proofStatus(round, [sent, round], [...proofs, again], [], NEW, EVERY)
+  expect(both.map((p) => [p.run_id, p.head])).toEqual([
+    ['rv-round', NEW],
+    ['rv', OLD],
+  ])
+  // a proof of a reading not of this task's readings is not shown
+  expect(proofStatus(round, [round], proofs, [], NEW, EVERY)).toEqual([])
 })

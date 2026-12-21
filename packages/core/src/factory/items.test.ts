@@ -388,3 +388,37 @@ it('a run the rate limit cut off, as the timeline records it, keeps the next run
   expect(items.cutOffRuns(id)).toEqual(new Set(['rB']))
   expect(answersSentFindings(items.events(id), 'rC', items.cutOffRuns(id))).toBe(false)
 })
+
+it('a new finding of a round never takes the id of one the round resolved: each id once per reading', () => {
+  const { items, id } = setup()
+  const c1 = (line: number) => ({
+    kind: 'quality' as const,
+    weight: 'change' as const,
+    file: 'a.ts',
+    line,
+    title: 'Off by one',
+    detail: '',
+  })
+  const first = items.findingIds.assign(id, 'second', 'rv-1', {
+    summary: '',
+    findings: [c1(10)],
+  })
+  const old = first.findings[0]?.id as number
+  // the round resolved c1 at line 10 and brought a c1 of its own at line 12: two findings
+  const round = items.findingIds.assign(id, 'second', 'rv-2', {
+    summary: '',
+    findings: [c1(12)],
+    round: { from: 'h1', resolved: [{ ...c1(10), id: old }] },
+  })
+  expect(round.round?.resolved[0]?.id).toBe(old)
+  expect(round.findings[0]?.id).toEqual(expect.any(Number))
+  expect(round.findings[0]?.id).not.toBe(old)
+  // the same when the resolved finding comes without its id (a report from before ids)
+  const bare = items.findingIds.assign(id, 'second', 'rv-3', {
+    summary: '',
+    findings: [c1(12)],
+    round: { from: 'h1', resolved: [c1(10)] },
+  })
+  expect(bare.round?.resolved[0]?.id).toBe(old)
+  expect(bare.findings[0]?.id).not.toBe(old)
+})

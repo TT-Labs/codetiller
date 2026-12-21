@@ -770,3 +770,41 @@ it('findings named by their place get one id across readings: a round report tha
     'tiller.db has schema version 14, this tiller knows 13',
   )
 })
+
+it("the upgrade gives a round's new finding its own id, never the id of one the round resolved", () => {
+  const db = new Database(':memory:')
+  migrate(db, ':memory:', [])
+  findingsByPlace(db)
+  db.pragma('user_version = 13')
+  db.prepare(
+    "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES ('T-1', 't', '', 'o/r', '', 'default', 'abc', 'tiller/t-1', 'RUNNING', 'manual', 't', 't')",
+  ).run()
+  const c1 = (line: number) => ({
+    kind: 'quality',
+    weight: 'change',
+    file: 'a.ts',
+    line,
+    title: 'Off by one',
+    detail: '',
+  })
+  const reading = db.prepare(
+    "INSERT INTO work_reviews (run_id, item_id, head, verdict, report, created_at, reader, scope) VALUES (?, 'T-1', ?, 'concerns', ?, ?, 'second', ?)",
+  )
+  reading.run('rv-1', 'h1', JSON.stringify({ summary: '', findings: [c1(10)] }), 't1', 'full')
+  reading.run(
+    'rv-2',
+    'h2',
+    JSON.stringify({ summary: '', findings: [c1(12)], round: { from: 'h1', resolved: [c1(10)] } }),
+    't2',
+    'round',
+  )
+  migrate(db, ':memory:')
+  const report = (run: string) =>
+    JSON.parse(
+      db.prepare('SELECT report FROM work_reviews WHERE run_id = ?').pluck().get(run) as string,
+    ) as { findings: { id: number }[]; round?: { resolved: { id: number }[] } }
+  const old = report('rv-1').findings[0]?.id
+  expect(report('rv-2').round?.resolved[0]?.id).toBe(old)
+  expect(report('rv-2').findings[0]?.id).toEqual(expect.any(Number))
+  expect(report('rv-2').findings[0]?.id).not.toBe(old)
+})

@@ -36,10 +36,44 @@ export class FindingIds {
       itemId,
       reader,
     )
-    const kept = new Set(report.findings.flatMap((f) => (f.id === undefined ? [] : [f.id])))
+    const idOf = (f: ReviewFinding) => (f.id === undefined ? [] : [f.id])
+    // taken: the ids the report carries already, an open finding's and a resolved one's
+    const taken = new Set([
+      ...report.findings.flatMap(idOf),
+      ...(report.round?.resolved ?? []).flatMap(idOf),
+    ])
+    // a resolved finding is one of the reading before: it has its id already (one from before ids
+    // were given is matched, never made new); its id is taken for the rest of the reading
+    let resolved = report.round?.resolved
+    if (resolved) {
+      const bare = resolved.filter((f) => f.id === undefined)
+      const matchedResolved = matchFindings(
+        rows.filter((r) => !taken.has(r.id)),
+        reader,
+        bare,
+      )
+      const resolvedIds = new Map<ReviewFinding, number>()
+      for (const [i, f] of bare.entries()) {
+        const row = matchedResolved[i]
+        if (row) {
+          resolvedIds.set(f, row.id)
+          taken.add(row.id)
+        }
+      }
+      resolved = resolved.map((f) => {
+        const id = f.id ?? resolvedIds.get(f)
+        return id === undefined ? f : { ...f, id }
+      })
+    }
+    // a new finding is one of an earlier reading only where that finding's id is not taken: each
+    // id goes to one finding of a reading at most, so a new finding never takes the id of one the
+    // round resolved
     const fresh = report.findings.filter((f) => f.id === undefined)
-    const free = rows.filter((r) => !kept.has(r.id))
-    const matched = matchFindings(free, reader, fresh)
+    const matched = matchFindings(
+      rows.filter((r) => !taken.has(r.id)),
+      reader,
+      fresh,
+    )
     const ids = new Map<ReviewFinding, number>()
     for (const [i, f] of fresh.entries()) {
       const row = matched[i]
@@ -60,14 +94,7 @@ export class FindingIds {
         f.id,
         itemId,
       )
-    if (!report.round) return { ...report, findings }
-    // a resolved finding is one of the reading before: it has its id already (one from before ids
-    // were given is matched, never made new)
-    const resolvedRows = matchFindings(rows, reader, report.round.resolved)
-    const resolved = report.round.resolved.map((f, i) => {
-      const id = f.id ?? resolvedRows[i]?.id
-      return id === undefined ? f : { ...f, id }
-    })
+    if (!report.round || !resolved) return { ...report, findings }
     return { ...report, findings, round: { ...report.round, resolved } }
   }
 

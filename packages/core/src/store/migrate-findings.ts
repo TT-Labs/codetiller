@@ -116,7 +116,16 @@ export function findingIds(db: Database.Database) {
     const findings = Array.isArray(report?.findings) ? report.findings : []
     const known = rows.get(`${r.item_id}\u0000${r.reader}`) ?? []
     rows.set(`${r.item_id}\u0000${r.reader}`, known)
-    const matched = match(known, r.reader, findings)
+    // a round's resolved findings are of the reading before: their ids first, and taken, so that
+    // no finding of this reading takes the id of one the round resolved
+    const resolved = Array.isArray(report?.round?.resolved) ? report.round.resolved : []
+    const resolvedRows = match(known, r.reader, resolved)
+    const taken = new Set(resolvedRows.flatMap((row) => (row ? [row.id] : [])))
+    const matched = match(
+      known.filter((row) => !taken.has(row.id)),
+      r.reader,
+      findings,
+    )
     const ids = findings.map((f, i) => {
       const row = matched[i]
       if (row) {
@@ -135,8 +144,6 @@ export function findingIds(db: Database.Database) {
       continue
     }
     for (const [i, f] of findings.entries()) f.id = ids[i]
-    const resolved = Array.isArray(report.round?.resolved) ? report.round.resolved : []
-    const resolvedRows = match(known, r.reader, resolved)
     for (const [i, f] of resolved.entries()) {
       const row = resolvedRows[i]
       if (row) f.id = row.id
