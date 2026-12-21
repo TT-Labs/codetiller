@@ -276,7 +276,7 @@ export const useImportIssues = () => {
 }
 
 export const useEnqueue = (id: string) =>
-  useTaskMutation((v: { message: string; skipPreflight?: boolean }) =>
+  useTaskMutation((v: { message: string; skipPreflight?: boolean; outOfOrder?: boolean }) =>
     write(api.tasks[':id'].enqueue.$post({ param: { id } }, json(v))),
   )
 

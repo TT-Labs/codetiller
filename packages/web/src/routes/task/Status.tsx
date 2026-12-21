@@ -2,6 +2,7 @@ import { clsx } from 'clsx'
 import { type ReactNode, useState } from 'react'
 import {
   type TaskDetail,
+  useEnqueue,
   useFixCi,
   useSendReview,
   useSetExperiment,
@@ -51,10 +52,12 @@ function waitingFor(data: TaskDetail): string {
     case 'IMPORTED':
       if (data.order?.waitsFor)
         return `Not started. It builds on ${data.order.waitsFor.id}, the part before it: enqueue it now and it starts when that one is merged.`
+      if (data.hold) return `Not started. Enqueued now, it ${data.hold.text}.`
       return 'Not started. Enqueue a run to start the agent.'
     case 'QUEUED':
       if (data.order?.waitsFor)
         return `Queued. Starts when ${data.order.waitsFor.id}, the part before it, is merged.`
+      if (data.hold) return `Queued. It ${data.hold.text}.`
       return data.canRun
         ? 'Queued: waiting for the worker to pick it up.'
         : 'Queued, but no worker can run it: the model key is missing.'
@@ -312,6 +315,9 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
   const verify = useVerifyAgain(data.item.id)
   const experiment = useSetExperiment(data.item.id)
   const fixCi = useFixCi(data.item.id)
+  const startNow = useEnqueue(data.item.id)
+  // queued behind work its files overlap with: a person may send it out of order
+  const held = data.item.state === 'QUEUED' && data.hold?.waits
   const ci = pr ? data.ci : null
   // first line is the verdict in words; the lists under it come from the stored verdict
   const verdictLine = (verification?.text ?? '').split('\n')[0]
@@ -321,6 +327,19 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
     <Card>
       <div className="px-4 pt-4 pb-3">
         <p className="max-w-prose font-medium text-fg leading-relaxed">{waitingFor(data)}</p>
+        {held ? (
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <Button
+              className="h-7 px-2"
+              disabled={startNow.isPending}
+              title="Start without waiting: the task and the work it waits for may then meet as a moved base, or a conflict."
+              onClick={() => startNow.mutate({ message: '', outOfOrder: true })}
+            >
+              {startNow.isPending ? 'Starting…' : 'Start without waiting'}
+            </Button>
+            {startNow.error ? <ErrorBox error={startNow.error} className="w-full" /> : null}
+          </div>
+        ) : null}
       </div>
       <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 border-line border-t px-4 py-3">
         <Fact label="Verification">

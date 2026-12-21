@@ -1,5 +1,6 @@
 import type { Preflight } from './items.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
+import { HELD } from './overlap.js'
 
 /** Everything the factory recorded about one task. */
 export interface TaskFacts {
@@ -59,6 +60,24 @@ export interface ReviewOutcomes {
   asIsRate: number | null
 }
 
+/**
+ * How often a task met a moved base, for the tasks that ran, by the week they were created (its
+ * Monday, UTC): `merges` = the factory merged the base branch into the task's branch (an update),
+ * `conflicts` = that merge left conflicts, or the pull request was found conflicting with its
+ * base; the finding and the update count as one, in either order. `held` = tasks the queue held back
+ * behind work their files overlap with. Week over week, it shows what holding tasks back does to
+ * merges and conflicts.
+ */
+export interface BaseMoves {
+  key: string
+  tasks: number
+  held: number
+  merges: number
+  conflicts: number
+  mergesPerTask: number | null
+  conflictsPerTask: number | null
+}
+
 export interface FactoryMetrics {
   total: GroupMetrics
   review: ReviewOutcomes
@@ -71,6 +90,8 @@ export interface FactoryMetrics {
   byConfig: ({ key: string } & GroupMetrics)[]
   /** tasks that ran, under the model of their last run */
   byModel: ({ key: string } & GroupMetrics)[]
+  /** base merges and conflicts per task, week by week */
+  baseMoves: BaseMoves[]
   /** tasks marked as experiments: in none of the figures above */
   experiments: number
 }
@@ -148,6 +169,84 @@ function reviewOutcomes(tasks: TaskFacts[]): ReviewOutcomes {
   return { ...out, asIsRate: ratio(out.acceptedAsIs, decided) }
 }
 
+// the timeline entries of `sync.ts` (an update) and of the queue (`overlap.ts`)
+const MERGED = /^update [0-9a-f]+ → [0-9a-f]+: (merged without conflicts|\d+ file\(s\) conflict)/
+const PR_CONFLICT = /^PR #\d+ conflicts with /
+
+const UPDATE = /^update [0-9a-f]+ → ([0-9a-f]+): (merged without conflicts|\d+ file\(s\) conflict)/
+
+/** an update on the timeline: the base head it merged and whether that left conflicts */
+function update(e: WorkEvent): { head: string; conflict: boolean } | undefined {
+  if (e.actor !== 'factory' || e.kind !== 'state') return undefined
+  const m = UPDATE.exec(e.text ?? '')
+  return m ? { head: m[1] as string, conflict: m[2] !== 'merged without conflicts' } : undefined
+}
+
+/**
+ * The conflicts of one task, each counted once: keyed on the base head it is resolved onto. An
+ * update that merged a head with conflicts is the conflict with that head. The forge finding the
+ * pull request conflicting is the same conflict either way round:
+ * - logged after such an update, with no update since (the agent has not resolved it yet): the
+ *   conflict with the head that update merged;
+ * - else: the conflict with the head the next update merges (with conflicts, or cleanly after
+ *   all); none yet = a conflict of its own, with what the task is based on now.
+ */
+function conflicts(t: TaskFacts): number {
+  const keys = new Set<string>()
+  const events = t.events.filter((e) => e.actor === 'factory')
+  let last: { head: string; conflict: boolean } | undefined
+  for (const [i, e] of events.entries()) {
+    const u = update(e)
+    if (u) {
+      last = u
+      if (u.conflict) keys.add(u.head)
+      continue
+    }
+    if (e.kind !== 'pr' || !PR_CONFLICT.test(e.text ?? '')) continue
+    if (last?.conflict) keys.add(last.head)
+    else {
+      const next = events
+        .slice(i + 1)
+        .map(update)
+        .find(Boolean)
+      keys.add(next ? next.head : `unresolved after ${last?.head ?? 'the first base'}`)
+    }
+  }
+  return keys.size
+}
+
+const factoryText = (t: TaskFacts, kinds: WorkEvent['kind'][], re: RegExp) =>
+  t.events.filter((e) => e.actor === 'factory' && kinds.includes(e.kind) && re.test(e.text ?? ''))
+    .length
+
+/** the Monday (UTC) of the week `at` falls in, as YYYY-MM-DD */
+export function weekOf(at: string): string {
+  const d = new Date(at)
+  if (Number.isNaN(d.getTime())) return 'unknown'
+  d.setUTCHours(0, 0, 0, 0)
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7))
+  return d.toISOString().slice(0, 10)
+}
+
+function baseMoves(tasks: TaskFacts[]): BaseMoves[] {
+  const ran = tasks.filter((t) => t.runs.length > 0)
+  return [...new Set(ran.map((t) => weekOf(t.item.created_at)))].sort().map((key) => {
+    const week = ran.filter((t) => weekOf(t.item.created_at) === key)
+    const sum = (f: (t: TaskFacts) => number) => week.reduce((s, t) => s + f(t), 0)
+    const merges = sum((t) => factoryText(t, ['state'], MERGED))
+    const conflicted = sum(conflicts)
+    return {
+      key,
+      tasks: week.length,
+      held: week.filter((t) => factoryText(t, ['state'], HELD) > 0).length,
+      merges,
+      conflicts: conflicted,
+      mergesPerTask: ratio(merges, week.length),
+      conflictsPerTask: ratio(conflicted, week.length),
+    }
+  })
+}
+
 const by = (tasks: TaskFacts[], key: (t: TaskFacts) => string) =>
   [...new Set(tasks.map(key))]
     .sort()
@@ -187,6 +286,7 @@ export function factoryMetrics(tasks: TaskFacts[], experiments = 0): FactoryMetr
       tasks.filter((t) => t.runs.length > 0),
       (t) => t.model ?? 'unknown',
     ),
+    baseMoves: baseMoves(tasks),
     experiments,
   }
 }

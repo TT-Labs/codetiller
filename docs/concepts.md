@@ -26,7 +26,7 @@ Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the fac
 | State | Meaning |
 | --- | --- |
 | `IMPORTED` | Created, nothing queued. |
-| `QUEUED` | A human asked for a run; the worker will pick it up. |
+| `QUEUED` | A human asked for a run; the worker will pick it up. A part of a split, or a task whose files overlap with work in flight, waits here for its turn. |
 | `PREFLIGHT` | The read-only assessment before the first run is in progress. |
 | `RUNNING` | The agent is working. |
 | `WAITING_FOR_HUMAN` | The preflight stopped the task, or the agent asked a question. |

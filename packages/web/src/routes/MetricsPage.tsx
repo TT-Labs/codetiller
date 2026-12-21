@@ -188,6 +188,35 @@ export function MetricsPage() {
               />
             </div>
           </div>
+          {m.baseMoves?.length ? (
+            <Section
+              title="Moved base"
+              hint="per week the tasks that ran were created: base merges into their branches and conflicts with their base"
+            >
+              <Table minWidth="min-w-0">
+                <thead>
+                  <tr>
+                    <Th>Week of</Th>
+                    <Th num>Tasks</Th>
+                    <Th num>Held back</Th>
+                    <Th num>Merges / task</Th>
+                    <Th num>Conflicts / task</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {m.baseMoves.map((w) => (
+                    <tr key={w.key}>
+                      <Td>{w.key}</Td>
+                      <Td num>{w.tasks}</Td>
+                      <Td num>{w.held}</Td>
+                      <Td num>{per(w.mergesPerTask)}</Td>
+                      <Td num>{per(w.conflictsPerTask)}</Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </Section>
+          ) : null}
           <Groups title="By repository" hint="" rows={m.byRepo} />
           <Groups
             title="By config"
