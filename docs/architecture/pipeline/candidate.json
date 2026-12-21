@@ -10,7 +10,7 @@
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
       "link_mode": "web",
-      "revision": "befa3fee12cfdb56357ac56c717c7c6d3b23c8c0"
+      "revision": "b9081e0535ed0bd13cefe6b637e7d00d1038f702"
     },
     "legend": {
       "entries": {
@@ -141,8 +141,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 115,
-          "end_line": 129,
+          "line": 124,
+          "end_line": 138,
           "label": "insert as IMPORTED"
         },
         {
@@ -181,12 +181,12 @@
       "label": "Enqueue",
       "sublabel": "UI · CLI",
       "tag": "human gate",
-      "explanation": "A human queues the run: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act. The one opt-in exception: with security.queue: auto the factory queues alert tasks itself, within the repository's daily limits; never an issue, never after a failure. Before its first run, a task whose estimated files overlap a running task or an open factory PR waits behind it and then starts from the current head; a person may send it out of order. factory.queue.overlap: off turns the hold off.",
+      "explanation": "A human queues the run: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act. The one opt-in exception: with security.queue: auto the factory queues alert tasks itself, within the repository's daily limits; never an issue, never after a failure. Before its first run, a task whose estimated files overlap a running task or an open factory PR waits behind it and then starts from the current head; a person may send it out of order. A task in REVIEW or WAITING_FOR_HUMAN with no activity for factory.queue.overlap_stale_days (3) stops holding others; factory.queue.overlap: off turns the hold off.",
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 260,
-          "end_line": 298
+          "line": 265,
+          "end_line": 303
         },
         {
           "path": "packages/core/src/factory/model.ts",
@@ -204,22 +204,22 @@
       "label": "Preflight",
       "sublabel": "read-only, size limits",
       "tag": "first run only",
-      "explanation": "Before a task's first run a read-only agent estimates files and concepts, lists blocking questions and may propose a split. The factory's gate compares the estimate with the limits (default 10 files, 3 concepts, 20% tolerance). Assessed once; skipped when turned off.",
+      "explanation": "Before a task's first run a read-only agent estimates files and concepts, lists blocking questions and may propose a split. The factory's gate compares the estimate with the limits (default 10 files, 3 concepts, 20% tolerance). Assessed once; skipped when turned off. A preflight cut off by the model API’s rate limit goes back to the queue.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 95,
-          "end_line": 114
+          "line": 97,
+          "end_line": 116
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 401,
-          "end_line": 538
+          "line": 407,
+          "end_line": 544
         },
         {
           "path": "packages/core/src/factory/preflight.ts",
-          "line": 244,
-          "end_line": 250,
+          "line": 264,
+          "end_line": 270,
           "label": "gate"
         }
       ]
@@ -236,19 +236,19 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 140,
-          "end_line": 142
+          "line": 145,
+          "end_line": 147
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 855,
-          "end_line": 860,
+          "line": 902,
+          "end_line": 907,
           "label": "agent question"
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 408,
-          "end_line": 457,
+          "line": 432,
+          "end_line": 481,
           "label": "split"
         }
       ]
@@ -264,8 +264,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 620,
-          "end_line": 788
+          "line": 659,
+          "end_line": 827
         }
       ]
     },
@@ -279,13 +279,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 840,
-          "end_line": 854
+          "line": 887,
+          "end_line": 901
         },
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 539,
-          "end_line": 549,
+          "line": 576,
+          "end_line": 586,
           "label": "restart mid-run"
         }
       ]
@@ -302,14 +302,14 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 257,
-          "end_line": 263,
+          "line": 314,
+          "end_line": 320,
           "label": "before verification"
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 505,
-          "end_line": 573,
+          "line": 577,
+          "end_line": 645,
           "label": "commit lockfiles"
         },
         {
@@ -332,8 +332,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 271,
-          "end_line": 289
+          "line": 328,
+          "end_line": 346
         },
         {
           "path": "packages/core/src/factory/verify.ts",
@@ -358,8 +358,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 866,
-          "end_line": 868
+          "line": 913,
+          "end_line": 915
         },
         {
           "path": "packages/core/src/factory/model.ts",
@@ -376,24 +376,24 @@
       "label": "Readers",
       "sublabel": "second · deep · proofs",
       "tag": "optional",
-      "explanation": "Off by default. The second reader reads the verified change against the task; a finding that names a failing case is a concern. A change to a path listed in review.deep gets one more, adversarial reading by the deep reader, which may prove a finding with a test the factory runs in a fresh offline container. With fix: auto the review loop sends the findings that count (a failing case or a proof) back to the agent, which fixes each with a test or refuses it with a reason, for up to max_rounds (2) and review.budget_usd before the PR opens. After that, a round is read on its own change.",
+      "explanation": "Off by default. The second reader reads the verified change against the task; a finding that names a failing case is a concern. A change to a path listed in review.deep gets one more, adversarial reading by the deep reader, which may prove a finding with a test the factory runs in a fresh offline container. With fix: auto the review loop sends the findings that count (a failing case or a proof) back to the agent, which fixes each with a test or refuses it with a reason, for up to max_rounds (2) and review.budget_usd before the PR opens. After that, a round is read on its own change, readings diff against the merge-base, and readings after the PR opens stop at review.after_pr_budget_usd (a head left unread holds auto-merge). A fixed finding whose proven test fails again is reopened.",
       "sources": [
         {
           "path": "packages/core/src/factory/review-loop.ts",
-          "line": 210,
-          "end_line": 210,
+          "line": 239,
+          "end_line": 239,
           "label": "review loop"
         },
         {
           "path": "packages/core/src/factory/proof.ts",
-          "line": 502,
-          "end_line": 502,
+          "line": 503,
+          "end_line": 503,
           "label": "proof runner"
         },
         {
           "path": "packages/core/src/factory/review.ts",
-          "line": 114,
-          "end_line": 114,
+          "line": 122,
+          "end_line": 122,
           "label": "concern or note"
         }
       ]
@@ -409,8 +409,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 374,
-          "end_line": 403
+          "line": 442,
+          "end_line": 471
         }
       ]
     },
@@ -431,8 +431,8 @@
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 1322,
-          "end_line": 1339
+          "line": 1337,
+          "end_line": 1354
         },
         {
           "path": "packages/core/src/factory/feedback.ts",
@@ -462,8 +462,8 @@
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 1022,
-          "end_line": 1068,
+          "line": 1036,
+          "end_line": 1082,
           "label": "fixCi"
         }
       ]

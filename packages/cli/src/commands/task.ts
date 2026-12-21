@@ -135,7 +135,7 @@ function registerTaskChecks(task: Command) {
     )
     .option(
       '--reread',
-      "read the second reader's recorded notes and ok readings again with today's prompt, at the head and against the base each read (of all tasks, or of <id>); prints old against new verdicts, records nothing",
+      "read the second reader's recorded notes and ok readings again with today's prompt, at the head and against the base each read (of all tasks, or of <id>); prints old against new verdicts; records nothing on the tasks, its spend is kept as the factory's (tiller analyze)",
     )
     .option('--since <date>', 'with --reread: readings made on or after this date (required)')
     .option('--until <date>', 'with --reread: and before this date')
