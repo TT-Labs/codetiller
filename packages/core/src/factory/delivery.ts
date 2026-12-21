@@ -232,6 +232,30 @@ export function budgetSpentWithin(
   return at.spent + at.extra >= settings.budget_usd
 }
 
+/** what a reading a setting skipped says before its reason ({@link Delivery.unreadBy}) */
+const SKIPPED = ' skipped: '
+
+const usd = (n: number) => `$${n.toFixed(2)}`
+
+/**
+ * Why a head is not read once the task's pull request is open; undefined = it is read. A clean
+ * base update (`baseUpdate`) with `review.skip_base_update_readings` on; or what the task's
+ * readings cost since the pull request opened (`spent`) reached `review.after_pr_budget_usd`.
+ * The words are the timeline's, the pull request's and the merge decision's: each names the
+ * setting.
+ */
+export function afterPrSkip(
+  settings: Pick<ReviewSettings, 'after_pr_budget_usd' | 'skip_base_update_readings'>,
+  at: { baseUpdate: boolean; spent: () => number },
+): string | undefined {
+  if (at.baseUpdate && settings.skip_base_update_readings)
+    return 'review.skip_base_update_readings is on, and this head is a clean update from the base branch'
+  const cap = settings.after_pr_budget_usd
+  const spent = at.spent()
+  if (spent < cap) return undefined
+  return `review.after_pr_budget_usd (${usd(cap)}) is spent for this task (${usd(spent)} of readings since the pull request opened)`
+}
+
 /** After the agent says done: verification on a clean export, the second reader, push and draft PR. */
 export class Delivery {
   private readonly deps: FactoryDeps
@@ -250,8 +274,11 @@ export class Delivery {
    */
   async deliver(
     item: WorkItem,
-    /** what is being delivered: an agent run, or a factory update of the branch */
-    of: { run?: WorkRun; label: string; dir: string },
+    /**
+     * what is being delivered: an agent run, or a factory update of the branch; `baseUpdate` = a
+     * clean merge of the base branch and nothing else (`review.skip_base_update_readings`)
+     */
+    of: { run?: WorkRun; label: string; dir: string; baseUpdate?: boolean },
     summary: string,
     log: (m: string) => void,
   ): Promise<Delivered> {
@@ -266,7 +293,7 @@ export class Delivery {
 
   private async deliverChange(
     item: WorkItem,
-    of: { run?: WorkRun; label: string; dir: string },
+    of: { run?: WorkRun; label: string; dir: string; baseUpdate?: boolean },
     summary: string,
     log: (m: string) => void,
   ): Promise<Delivered> {
@@ -352,7 +379,7 @@ export class Delivery {
         settings = s
         // a skipped check said nothing about the change: the reader is not told of it
         const checked = resolved && resolved.status !== 'skipped' ? resolved.lines : undefined
-        return this.secondRead(item, head, log, s, checked, of.run)
+        return this.secondRead(item, head, log, s, checked, of.run, of.baseUpdate)
       })
       .catch((e: Error) => {
         const text = `second reader failed: ${e.message.slice(0, 300)}`
@@ -802,6 +829,8 @@ export class Delivery {
     resolved?: string[],
     /** the agent run whose change is read; undefined = a change of the factory's */
     run?: WorkRun,
+    /** the change is a clean update from the base branch alone (`skip_base_update_readings`) */
+    baseUpdate?: boolean,
   ): Promise<
     | {
         text: string
@@ -849,6 +878,17 @@ export class Delivery {
       const skipped = 'deep reader skipped: this process has no model credentials to run it'
       return both(second, this.deepFailed(item, head, skipped, log))
     }
+    // after the pull request opened, a setting may leave the head unread (the spend cap, a base
+    // update): neither reader reads it and nothing is proven; the tests of findings proven before
+    // still ran again (`recheckProven`). The merge decision holds an unread head and names why.
+    const skip = this.readingSkip(item, head, settings, baseUpdate, guarded)
+    if (skip) {
+      const deepToo = typeof guarded === 'string' || guarded.length > 0
+      const text = `${deepToo ? 'second reader and deep reader' : 'second reader'}${SKIPPED}${skip}`
+      items.event(item.id, 'factory', 'review', text, undefined, undefined, 'reading_skipped')
+      log(text)
+      return { text, verdict: 'error', report: null }
+    }
     const round = settings.round_reading ? await this.roundOf(item, run, head) : undefined
     const budgetSpent = this.budgetCheck(item, settings, run)
     const second = await this.reading(item, head, log, 'second', {
@@ -882,6 +922,51 @@ export class Delivery {
     }).catch((e: Error) => this.deepFailed(item, head, `deep reader failed: ${e.message}`, log))
     const spent = second.budget || ('budget' in deep && deep.budget)
     return { ...both(second, deep), ...(spent ? { budget: true } : {}) }
+  }
+
+  /**
+   * Why `head` is not read while the task's pull request is open; undefined = it is read (or there
+   * is no pull request yet). `review.skip_base_update_readings` on and the change a clean base
+   * update; or what the task's readings cost since the pull request opened reached
+   * `review.after_pr_budget_usd`. A head every reader it needs has read already is not skipped:
+   * its readings are reused and cost nothing.
+   */
+  private readingSkip(
+    item: WorkItem,
+    head: string,
+    settings: ReviewSettings,
+    baseUpdate: boolean | undefined,
+    guarded: string[] | string,
+  ): string | undefined {
+    const { pulls } = this.items
+    if (!pulls.pr(item.id)) return undefined
+    const readAt = (reader: Reader) => {
+      const last = pulls.review(item.id, reader)
+      return last?.head === head && last.report !== null
+    }
+    const deepNeeded = typeof guarded === 'string' || guarded.length > 0
+    if (readAt('second') && (!deepNeeded || readAt('deep'))) return undefined
+    return afterPrSkip(settings, {
+      baseUpdate: Boolean(baseUpdate),
+      spent: () => pulls.readingCostSincePr(item.id),
+    })
+  }
+
+  /**
+   * Why no reader read `head`, when a setting left it unread (`review.after_pr_budget_usd`,
+   * `review.skip_base_update_readings`): the reason the timeline gave, for the merge decision.
+   * Only when the factory's latest verification is of `head` and the skip came after it;
+   * undefined = not left unread by a setting.
+   */
+  unreadBy(item: WorkItem, head: string): string | undefined {
+    const events = this.items.events(item.id)
+    const verified = events.findLast((e) => e.kind === 'verification' && e.actor === 'factory')
+    if (!verified || verified.verdict?.head !== head) return undefined
+    const skipped = events.findLast((e) => e.cause === 'reading_skipped')
+    if (!skipped || skipped.id < verified.id) return undefined
+    const text = skipped.text ?? ''
+    const at = text.indexOf(SKIPPED)
+    return at < 0 ? text : text.slice(at + SKIPPED.length)
   }
 
   /** the review loop's cap within a round for `item` ({@link budgetSpentWithin}); undefined = none */

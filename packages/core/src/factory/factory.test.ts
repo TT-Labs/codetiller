@@ -4994,7 +4994,10 @@ it("a second reader's report cut off once is read again; the timeline says so", 
       ): Promise<{ verdict: string; report: unknown }>
     }
   }
-  const r = await reader.delivery.secondRead(item, await repo.head(), () => {}, { enabled: true })
+  const r = await reader.delivery.secondRead(item, await repo.head(), () => {}, {
+    ...REVIEW_DEFAULTS,
+    enabled: true,
+  })
   expect(requests.length).toBe(before + 2)
   expect(r).toMatchObject({ verdict: 'ok', report })
   expect(items.pulls.review(item.id)).toMatchObject({ cost_usd: 0.08, turns: 10 })
@@ -9020,4 +9023,118 @@ it('review.round_reading: false reads the run that answered sent findings in ful
   expect(second?.scope).toBe('full')
   const prompt = prompts.findLast((p) => p.includes('You are the second reader')) as string
   expect(prompt).toContain('diff against the commit the task started from')
+})
+
+/** a lockfile task whose pull request is open, with the default branch to update from */
+async function readOnOpenPr(review: Partial<ReviewSettings>) {
+  const comments: string[] = []
+  const fx = await lockfileTask({
+    passes: true,
+    review,
+    reader: { summary: 'Fine.', findings: [] },
+    prs: [],
+    forge: {
+      comment: async (_repo, _n, body) => {
+        comments.push(body)
+      },
+    },
+  })
+  expect(fx.items.get(fx.item.id)?.state).toBe('PR_OPEN')
+  const remote = join(fx.root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  /** a commit on the default branch, and the task updated from it (merged cleanly, verified) */
+  const update = async (file: string) => {
+    writeFileSync(join(remote, file), `${file}\n`)
+    g('add', '-A')
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', `main: ${file}`)
+    const { result, done } = await fx.factory.update(fx.item.id)
+    expect(result).toBe('merged')
+    await done
+    expect(fx.items.get(fx.item.id)?.state).toBe('PR_OPEN')
+  }
+  const readings = () => fx.prompts.filter((p) => p.includes('You are the second reader')).length
+  const lastReview = () => fx.items.events(fx.item.id).findLast((e) => e.kind === 'review')
+  const taskRepo = (
+    fx.factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths.repo(fx.item.id)
+  return { ...fx, repo: taskRepo, comments, update, readings, lastReview }
+}
+
+it('review.after_pr_budget_usd: once the readings since the pull request opened reach it, a base update is not read and auto-merge is held, naming the setting', async () => {
+  const { items, factory, item, repo, comments, update, readings, lastReview } = await readOnOpenPr(
+    { after_pr_budget_usd: 0.01 },
+  )
+  // the reading before the pull request opened does not count
+  expect(readings()).toBe(1)
+  expect(items.pulls.readingCostSincePr(item.id)).toBe(0)
+  // within the cap: the update is read
+  await update('one.txt')
+  expect(readings()).toBe(2)
+  const spent = items.pulls.readingCostSincePr(item.id)
+  expect(spent).toBeGreaterThanOrEqual(0.01)
+  expect(lastReview()?.cause).toBeNull()
+  // the cap reached: the next update is verified and pushed, but no reader reads it
+  await update('two.txt')
+  expect(readings()).toBe(2)
+  const head = await repo.head()
+  expect(items.pulls.review(item.id)?.head).not.toBe(head)
+  expect(items.lastVerified(item.id)?.verdict).toMatchObject({ status: 'pass', head })
+  const reason = `review.after_pr_budget_usd ($0.01) is spent for this task ($${spent.toFixed(2)} of readings since the pull request opened)`
+  expect(lastReview()).toMatchObject({
+    actor: 'factory',
+    text: `second reader skipped: ${reason}`,
+    cause: 'reading_skipped',
+  })
+  // the pull request's comment on the update says so, in the second reader's section
+  expect(comments.at(-1)).toContain(`## Second reader\n\nsecond reader skipped: ${reason}`)
+  expect(items.pulls.readingCostSincePr(item.id)).toBe(spent)
+
+  // auto-merge: the unread head holds it, and the decision names the setting
+  const deps = (factory as unknown as { deps: FactoryDeps & { forge: Forge } }).deps
+  deps.repos = repoSettings({
+    'o/r': { security: { sources: ['dependabot'], merge: 'auto', merge_only: ['patch', 'minor'] } },
+  })
+  const enabled: string[] = []
+  deps.forge.enableAutoMerge = async (_repo, number) => {
+    enabled.push(`#${number}`)
+    return { readied: true, enabled: true, state: 'BLOCKED' }
+  }
+  const live = withCi(factory, head)
+  live.ci = { state: 'passed', failing: [], total: 1, passed: ['ci'] }
+  await factory.syncPrs()
+  expect(enabled).toEqual([])
+  const decision = lastDecision(items, item.id) ?? []
+  expect(decision[0]).toBe('merge decision: a human merges, the pull request stays a draft')
+  expect(decision).toContain(`- review: the second reader did not read the head: ${reason}`)
+  expect(decision.some((l) => l.includes('has not read the head'))).toBe(false)
+})
+
+it('review.skip_base_update_readings: a clean base update is not read, and the merge decision names the setting; an agent run after it is read', async () => {
+  const { items, factory, item, repo, comments, update, readings, lastReview } = await readOnOpenPr(
+    { skip_base_update_readings: true },
+  )
+  await update('one.txt')
+  expect(readings()).toBe(1)
+  const reason =
+    'review.skip_base_update_readings is on, and this head is a clean update from the base branch'
+  expect(lastReview()).toMatchObject({
+    text: `second reader skipped: ${reason}`,
+    cause: 'reading_skipped',
+  })
+  expect(comments.at(-1)).toContain(`second reader skipped: ${reason}`)
+  const sync = (factory as unknown as { sync: { unreadFor(i: WorkItem, h: string): unknown } }).sync
+  expect(sync.unreadFor(item, await repo.head())).toEqual({ unread: reason })
+  // an agent run on the open pull request is read
+  await factory.enqueue(item.id, 'also rename it')
+  await factory.execute(item.id)
+  expect(readings()).toBe(2)
+  expect(items.pulls.review(item.id)?.head).toBe(await repo.head())
+  expect(sync.unreadFor(item, await repo.head())).toEqual({})
+})
+
+it('with the skip off (the default), a clean base update is read as any head', async () => {
+  const { update, readings, lastReview } = await readOnOpenPr({})
+  await update('one.txt')
+  expect(readings()).toBe(2)
+  expect(lastReview()?.cause).toBeNull()
 })

@@ -383,6 +383,21 @@ export interface ReviewSettings {
    */
   round_cost_usd?: number
   /**
+   * The cap (USD) on what a task's readings cost once its pull request is open: the costs of the
+   * readings recorded since it opened (`work_reviews.cost_usd`) are summed before each head is
+   * read, and once they reach the cap the head is not read, nor are its findings proven (the tests
+   * of findings proven before still run again). A head left unread holds the merge decision. A
+   * repository's file may only lower it. 0 = no reading after the pull request opens. Default
+   * {@link AFTER_PR_BUDGET_DEFAULT}.
+   */
+  after_pr_budget_usd: number
+  /**
+   * A clean update from the base branch (merged without conflicts, no agent run) is not read
+   * once the pull request is open; it holds the merge decision as any unread head does. A
+   * repository's file may only switch it on. Default false.
+   */
+  skip_base_update_readings: boolean
+  /**
    * Once the pull request is open, a run that only answered findings sent to it is read as a
    * round: its own change, against those findings. false = every reading reads the whole change.
    */
@@ -453,6 +468,8 @@ export const ReviewSettingsSchema = z
     counts: z.enum(LOOP_COUNTS).optional(),
     budget_usd: z.number().min(0).optional(),
     round_cost_usd: z.number().min(0).optional(),
+    after_pr_budget_usd: z.number().min(0).optional(),
+    skip_base_update_readings: z.boolean().optional(),
     round_reading: z.boolean().optional(),
     deep: z
       .array(
@@ -533,6 +550,12 @@ export const DEEP_SEND_DEFAULT = true
  */
 export const ROUND_COST_DEFAULT = 1
 
+/**
+ * what a task's readings may cost (USD) once its pull request is open: about two full readings of
+ * a mid-sized change on the default model, enough for a base update and a CI fix to be read
+ */
+export const AFTER_PR_BUDGET_DEFAULT = 2
+
 /** `review.round_cost_usd`, or its default */
 export const roundCost = (s: Pick<ReviewSettings, 'round_cost_usd'>) =>
   s.round_cost_usd ?? ROUND_COST_DEFAULT
@@ -547,6 +570,8 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   max_rounds: 2,
   counts: 'evidence',
   budget_usd: 3,
+  after_pr_budget_usd: AFTER_PR_BUDGET_DEFAULT,
+  skip_base_update_readings: false,
   round_reading: true,
   ...PROVE_DEFAULTS,
   reopen_on_failed_rerun: REOPEN_DEFAULT,
@@ -650,6 +675,8 @@ export const NARROW_ONLY_REVIEW: {
   level: (own, op) => own === 'notes' && op.level !== 'notes',
   counts: (own, op) => own === 'all' && op.counts !== 'all',
   round_reading: (own, op) => !own && op.round_reading,
+  after_pr_budget_usd: (own, op) => own > op.after_pr_budget_usd,
+  skip_base_update_readings: (own, op) => !own && op.skip_base_update_readings,
   deep_max_diff_chars: (own, op) => own > deepMaxDiff(op),
   // under `weight` every concern the reader weighs as blocking counts and starts a round
   // (`review-loop.ts` `counts`), under `scenario` only one with a failing case or a proof

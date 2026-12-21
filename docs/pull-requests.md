@@ -101,7 +101,7 @@ While a pull request is open, the branch it targets moves on: the base branch, w
 
 A human asks for the update — the button on the task, `tiller task update T-1`, or `/tiller update` on the pull request. The factory then merges the base branch into the task branch with its own git:
 
-- **No collision:** the merged result is verified and pushed. No agent run, no model cost.
+- **No collision:** the merged result is verified and pushed, with no agent run. The pull request gets a comment that says so, with the verification and the second reader's word on the new head. The [second reader](verification.md#second-reader) reads it like any other head, which is the update's only model cost. It does not read it with [`review.skip_base_update_readings`](configuration.md#factoryreview) on, or once the task's readings since the pull request opened have reached [`review.after_pr_budget_usd`](configuration.md#factoryreview) (default $2). The comment's second reader section then names the setting, for example `second reader skipped: review.after_pr_budget_usd ($2.00) is spent for this task ($2.04 of readings since the pull request opened)`. An unread head holds the [merge decision](configuration.md#merge-decision), which names the same setting; see [Readings after the pull request opens](verification.md#readings-after-the-pull-request-opens).
 - **Conflicts, or tests that fail after a clean merge:** the agent resolves it in its next run, which is verified like any other.
 
 From then on the task is measured against the new base.

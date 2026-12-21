@@ -222,6 +222,22 @@ export class Pulls {
     return row && stored(row)
   }
 
+  /**
+   * What the task's readings (both readers, every scope) recorded since its pull request opened
+   * cost (USD): `work_reviews.cost_usd` of the rows created after the task's `work_prs` row. 0 =
+   * none, or no pull request.
+   */
+  readingCostSincePr(itemId: string): number {
+    return (
+      this.db.one<{ usd: number | null }>(
+        `SELECT SUM(r.cost_usd) AS usd FROM work_reviews r
+           JOIN work_prs p ON p.item_id = r.item_id
+          WHERE r.item_id = ? AND r.created_at > p.created_at`,
+        itemId,
+      )?.usd ?? 0
+    )
+  }
+
   /** Every reading of one reader of the task's change, oldest first. */
   reviews(itemId: string, reader: Reader = 'second'): StoredReview[] {
     return this.db

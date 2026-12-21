@@ -444,6 +444,19 @@ When a person sends findings from the same reading twice before the run that ans
 
 `tiller analyze` shows what full and round readings cost apart, per reading and per task with a reading (see [Analyze the factory](cli.md#analyze-the-factory)). Use `--since` to compare a period before round readings with one after.
 
+### Readings after the pull request opens
+
+Before the pull request opens, the [review loop](#the-review-loop-before-the-pull-request) caps what readings cost (`review.budget_usd`). After it opens, every head the factory delivers is read again, by the second reader and, where the head touches a path of `review.deep`, by the deep reader: an agent run after a `/tiller` comment or a CI failure, an [update from the base branch](pull-requests.md#when-the-base-branch-moves), a verification again. [`review.after_pr_budget_usd`](configuration.md#factoryreview) (default $2) caps that per task:
+
+- Before a head is read, the factory adds up the cost of the task's readings recorded since the pull request opened (both readers, full and round readings). Only readings count, not the agent's runs.
+- Once that reaches the cap, the head is not read, by either reader, and none of its findings are proven. The tests of findings proven before still run again on it, as [`prove_after_fix`](#a-proven-finding-in-the-round) says, and a proven finding whose test still fails still holds the merge.
+- The timeline and the pull request's comment on that head say so: `second reader skipped: review.after_pr_budget_usd ($2.00) is spent for this task ($2.04 of readings since the pull request opened)` (`second reader and deep reader skipped: …` where the head touches a guarded path).
+- The reading that reaches the cap is made whole, so the readings can end above the cap by one head's readings. A head both readers have already read is not read again and is never skipped.
+
+With [`review.skip_base_update_readings`](configuration.md#factoryreview) on (default off), a clean update from the base branch (merged without conflicts, verified, no agent run) is not read either, whatever is left of the cap: `second reader skipped: review.skip_base_update_readings is on, and this head is a clean update from the base branch`. An update that conflicted, or whose tests failed, goes to the agent, and that run is read as usual.
+
+An unread head still needs a reading for the [merge decision](configuration.md#merge-decision): its `review` step fails and names the setting, for example `review: the second reader did not read the head: review.after_pr_budget_usd ($2.00) is spent for this task (…)`, so auto-merge does not go ahead and a person decides. To have the head read anyway, raise the setting for the repository in `tiller.yaml` and verify the branch again (`tiller task verify`).
+
 ### A deeper reading of guarded paths
 
 Some code guards something: the model gateway, the sandbox, verification, a merge decision. A mistake there lets something through that should not pass, and tests that check what a guard lets in rarely check what it should keep out. A repository lists such paths in `review.deep`, as globs. The operator may list some too, in `tiller.yaml` (`factory.review.deep`, or `factory.repos.<owner/name>.review.deep`): those are a floor. The paths that apply are both lists together, the operator's first, each path once, so a repository's own list adds paths but never drops one the operator listed, also not when it is empty. Which paths a change touches is read from where its head left the base branch, as the readings diff: after an [update](pull-requests.md#when-the-base-branch-moves), a path only the base branch changed is not the change's. A change that touches one of them gets one more reading, by the **deep reader**, after the second reader:

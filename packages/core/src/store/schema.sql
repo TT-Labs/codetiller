@@ -129,7 +129,9 @@ CREATE TABLE IF NOT EXISTS work_events (
   person TEXT,
   -- what an `enqueued` entry sent the agent, as data rather than its text: `review_round` (the
   -- factory's review round, see work_review_rounds.event_id), `findings_by_hand` (a person sent
-  -- the second reader's findings) or `deep_findings_by_hand` (the deep reader's); NULL = none of these
+  -- the second reader's findings) or `deep_findings_by_hand` (the deep reader's); on a `review`
+  -- entry, `reading_skipped`: a setting left the head the verification before it verified unread
+  -- (`review.after_pr_budget_usd`, `review.skip_base_update_readings`); NULL = none of these
   cause TEXT
 );
 
