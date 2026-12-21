@@ -302,7 +302,10 @@ it("a repository's .factory/factory.yaml overrides the factory's review settings
       'review: { enabled: true, max_rounds: 2 }\n',
     ),
   ).toEqual({ ...REVIEW_DEFAULTS, enabled: true, max_rounds: 2 })
-  expect(resolveReview(REVIEW_DEFAULTS, 'review: { classify: weight }\n').classify).toBe('weight')
+  expect(
+    resolveReview({ ...REVIEW_DEFAULTS, classify: 'weight' }, 'review: { classify: scenario }\n')
+      .classify,
+  ).toBe('scenario')
   expect(resolveReview({ ...factory, level: 'notes' }, 'review: { level: concerns }\n')).toEqual({
     ...factory,
     level: 'concerns',
@@ -338,6 +341,11 @@ it("the review's spend is the operator's: a repository may narrow it, never wide
   expect(raises(on, 'review: { level: notes }\n')).toThrow(/level: notes/)
   expect(raises(on, 'review: { counts: all }\n')).toThrow(/counts: all/)
   expect(raises(on, 'review: { round_reading: false }\n')).toThrow(/round_reading: false/)
+  // under weight every concern weighed blocking starts a round, as counts: all does
+  expect(raises(on, 'review: { classify: weight }\n')).toThrow(
+    /classify: weight would raise .* \(classify: scenario\)/,
+  )
+  expect(raises({ ...on, classify: 'weight' }, 'review: { classify: weight }\n')).not.toThrow()
   expect(raises(on, 'review: { deep_max_diff_chars: 100000 }\n')).toThrow(
     /deep_max_diff_chars: 100000 would raise .* \(deep_max_diff_chars: 80000\)/,
   )
@@ -353,8 +361,15 @@ it("the review's spend is the operator's: a repository may narrow it, never wide
   })
   expect(
     resolveReview(
-      { ...on, level: 'notes', counts: 'all', round_reading: false, deep_max_diff_chars: 200_000 },
-      'review: { fix: off, max_rounds: 1, level: concerns, counts: evidence, round_reading: true, deep_max_diff_chars: 50000, model: claude-sonnet-5-5, deep_model: claude-sonnet-5-5 }\n',
+      {
+        ...on,
+        level: 'notes',
+        counts: 'all',
+        round_reading: false,
+        deep_max_diff_chars: 200_000,
+        classify: 'weight',
+      },
+      'review: { classify: scenario, fix: off, max_rounds: 1, level: concerns, counts: evidence, round_reading: true, deep_max_diff_chars: 50000, model: claude-sonnet-5-5, deep_model: claude-sonnet-5-5 }\n',
     ),
   ).toMatchObject({
     fix: 'off',
@@ -363,6 +378,7 @@ it("the review's spend is the operator's: a repository may narrow it, never wide
     counts: 'evidence',
     round_reading: true,
     deep_max_diff_chars: 50_000,
+    classify: 'scenario',
   })
   // what the operator sets for the repository in tiller.yaml is the bound the file is held to
   const forRepo = operatorReview(off, { enabled: true, fix: 'auto', max_rounds: 4 })

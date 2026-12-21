@@ -554,10 +554,13 @@ export const NARROW_ONLY_REVIEW: {
   counts: (own, op) => own === 'all' && op.counts !== 'all',
   round_reading: (own, op) => !own && op.round_reading,
   deep_max_diff_chars: (own, op) => own > deepMaxDiff(op),
-  // free for a repository: what guards something is its knowledge; how a reader classifies
-  // costs the same either way
+  // under `weight` every concern the reader weighs as blocking counts and starts a round
+  // (`review-loop.ts` `counts`), under `scenario` only one with a failing case or a proof
+  classify: (own, op) => own === 'weight' && op.classify !== 'weight',
+  // free for a repository: what guards something is its knowledge. It adds spend (a deep reading
+  // of each matching change, proving runs with `deep_prove`): the operator caps that with
+  // `enabled`, `deep_prove` and `budget_usd`
   deep: null,
-  classify: null,
   // factory only: rejected before (FACTORY_ONLY_REVIEW)
   budget_usd: null,
   deep_prove: null,
@@ -581,8 +584,8 @@ const operatorValue = (k: keyof ReviewOverride, op: ReviewSettings) =>
 /**
  * The settings for one task: the repository's own `.factory/factory.yaml` (at the task's base
  * commit) over the operator's (`factory`: tiller.yaml's, with the repository's entry there; see
- * {@link operatorReview}), field by field. The spend is the operator's: the file may set `deep`
- * and `classify`, and move every other setting toward less spend only ({@link NARROW_ONLY_REVIEW});
+ * {@link operatorReview}), field by field. The spend is the operator's: the file may set `deep`,
+ * and move every other setting toward less spend only ({@link NARROW_ONLY_REVIEW});
  * one that raises it, or a factory-only setting, is an error that names it.
  */
 export function resolveReview(factory: ReviewSettings, repoFile?: string): ReviewSettings {
