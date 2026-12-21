@@ -1,8 +1,9 @@
 import { clsx } from 'clsx'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import {
   type TaskDetail,
   useFixCi,
+  useSendReview,
   useSetExperiment,
   useUpdateTask,
   useVerifyAgain,
@@ -189,6 +190,108 @@ function Named({
   )
 }
 
+// states from which a run can be queued (core's QUEUEABLE)
+const QUEUEABLE = ['IMPORTED', 'WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']
+
+type Finding = NonNullable<NonNullable<TaskDetail['review']>['report']>['findings'][number]
+
+// a finding about the checks is never a mere note, whatever the reader called it
+const blocks = (f: Finding) => f.weight === 'change' || f.kind === 'verification'
+
+/**
+ * The second reader's findings, concerns first, each with a box: the ones ticked go to the agent
+ * as its next message, in one action. All are ticked at first. Numbered as the server takes them.
+ */
+function ReaderFindings({
+  taskId,
+  reading,
+  findings,
+  canSend,
+}: {
+  taskId: string
+  /** the reading's run id: the server refuses a send when the change was read again since */
+  reading: string
+  findings: Finding[]
+  canSend: boolean
+}) {
+  const send = useSendReview(taskId)
+  const ordered = [...findings.filter(blocks), ...findings.filter((f) => !blocks(f))]
+  // unticked numbers (1-based): a new reading starts with all of its findings ticked
+  const [off, setOff] = useState<{ reading: string; numbers: number[] }>({ reading, numbers: [] })
+  const unticked = off.reading === reading ? off.numbers : []
+  const picked = ordered.map((_, i) => i + 1).filter((n) => !unticked.includes(n))
+  const toggle = (n: number) =>
+    setOff({
+      reading,
+      numbers: unticked.includes(n) ? unticked.filter((x) => x !== n) : [...unticked, n],
+    })
+  return (
+    <div className="border-line border-t px-4 py-3">
+      <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className="font-medium text-fg text-xs">Second reader</span>
+        <span className="text-fg-subtle text-xs">
+          a read-only agent read the verified change; its word is advice, not a check
+        </span>
+        {canSend ? (
+          <Button
+            className="h-7 px-2"
+            disabled={send.isPending || !picked.length}
+            title="The ticked findings become the agent's next message and a run is queued. Recorded under your name; not counted as a review round."
+            onClick={() => send.mutate({ reading, findings: picked })}
+          >
+            {send.isPending
+              ? 'Sending…'
+              : `Send ${picked.length === ordered.length ? 'all' : picked.length} to the agent`}
+          </Button>
+        ) : null}
+      </div>
+      <ul className="space-y-1.5">
+        {ordered.map((f, i) => {
+          const n = i + 1
+          const body = (
+            <>
+              <Badge tone={blocks(f) ? 'warning' : 'neutral'}>{blocks(f) ? f.kind : 'note'}</Badge>{' '}
+              <span className="font-medium text-fg">{f.title}</span>
+              {f.file ? (
+                <span className="ml-1.5 break-all font-mono text-fg-subtle text-xs">
+                  {f.file}
+                  {f.line ? `:${f.line}` : ''}
+                </span>
+              ) : null}
+              {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
+            </>
+          )
+          return (
+            <li
+              key={`${n}:${f.file}:${f.line ?? ''}:${f.title}`}
+              className="text-13 leading-relaxed"
+            >
+              {canSend ? (
+                <label className="flex cursor-pointer gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-1 shrink-0"
+                    checked={!unticked.includes(n)}
+                    onChange={() => toggle(n)}
+                  />
+                  <span className="min-w-0">{body}</span>
+                </label>
+              ) : (
+                body
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {send.error ? (
+        <div className="mt-2">
+          <ErrorBox error={send.error} />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 // a branch exists and no run is in flight
 const UPDATABLE = ['WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']
 
@@ -202,9 +305,6 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
     (data.reviewCost ?? 0)
   const reading = data.review
   const findings = reading?.report?.findings ?? []
-  // a finding about the checks is never a mere note, whatever the reader called it
-  const blocks = (f: (typeof findings)[number]) =>
-    f.weight === 'change' || f.kind === 'verification'
   const time = runs.reduce((s, r) => s + (r.duration_s ?? 0), 0)
   const messages = data.events.filter((e) => e.kind === 'message').length
   const last = runs.at(-1)
@@ -448,32 +548,13 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           </ul>
         </div>
       ) : null}
-      {findings.length ? (
-        <div className="border-line border-t px-4 py-3">
-          <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2">
-            <span className="font-medium text-fg text-xs">Second reader</span>
-            <span className="text-fg-subtle text-xs">
-              a read-only agent read the verified change; its word is advice, not a check
-            </span>
-          </div>
-          <ul className="space-y-1.5">
-            {[...findings.filter(blocks), ...findings.filter((f) => !blocks(f))].map((f) => (
-              <li key={`${f.file}:${f.line ?? ''}:${f.title}`} className="text-13 leading-relaxed">
-                <Badge tone={blocks(f) ? 'warning' : 'neutral'}>
-                  {blocks(f) ? f.kind : 'note'}
-                </Badge>{' '}
-                <span className="font-medium text-fg">{f.title}</span>
-                {f.file ? (
-                  <span className="ml-1.5 break-all font-mono text-fg-subtle text-xs">
-                    {f.file}
-                    {f.line ? `:${f.line}` : ''}
-                  </span>
-                ) : null}
-                {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
-              </li>
-            ))}
-          </ul>
-        </div>
+      {reading?.report && findings.length ? (
+        <ReaderFindings
+          taskId={data.item.id}
+          reading={reading.run_id}
+          findings={findings}
+          canSend={QUEUEABLE.includes(data.item.state)}
+        />
       ) : null}
       {latest?.text ? (
         <div className="border-line border-t px-4 py-3">

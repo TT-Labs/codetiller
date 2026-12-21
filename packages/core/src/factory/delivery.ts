@@ -2,6 +2,7 @@ import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentResult } from '../agents/agent.js'
 import { configHash } from '../config/config.js'
+import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import {
   confirmedText,
@@ -43,14 +44,17 @@ import {
 } from './resolved-check.js'
 import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
 import {
-  concernsMessage,
   diffForPrompt,
   factorySection,
+  findingsAt,
+  findingsMessage,
   type LockfileWrite,
   lockfileWritten,
   lockfileWrittenText,
   parseReview,
+  pickFindings,
   REVIEW_DEFAULTS,
+  type ReviewLevel,
   type ReviewReport,
   type ReviewSettings,
   type ReviewVerdict,
@@ -59,6 +63,7 @@ import {
   resolveReview,
   reviewVerdict,
   sendsBack,
+  sentFindings,
 } from './review.js'
 import { verifySettings } from './unstable.js'
 import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
@@ -67,6 +72,8 @@ import { RESOLVED, verificationSummary } from './verify-text.js'
 
 /** how the timeline marks a review round sent back to the agent (and how rounds are counted) */
 const REVIEW_ROUND = 'second reader'
+/** how the timeline marks findings a person sent (not a round: not counted, not capped) */
+const SENT_BY_HAND = 'findings of the second reader sent to the agent by hand'
 
 /** After the agent says done: verification on a clean export, the second reader, push and draft PR. */
 export class Delivery {
@@ -188,21 +195,12 @@ export class Delivery {
         rounds,
       })
     ) {
-      const round = rounds + 1
-      items.event(
-        item.id,
-        'factory',
-        'message',
-        concernsMessage(read.report, round, settings.max_rounds),
-      )
-      items.event(
-        item.id,
-        'factory',
-        'enqueued',
-        `${REVIEW_ROUND}: concerns sent to the agent (round ${round} of ${settings.max_rounds})`,
-        run.id,
-      )
-      log(`second reader: concerns sent back (round ${round} of ${settings.max_rounds})`)
+      const round = { n: rounds + 1, of: settings.max_rounds }
+      const findings = findingsAt(read.report, settings.level)
+      items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }))
+      const sent = `${sentFindings(findings)} sent to the agent (round ${round.n} of ${round.of})`
+      items.event(item.id, 'factory', 'enqueued', `${REVIEW_ROUND}: ${sent}`, run.id)
+      log(`second reader: ${sent}`)
       return { pushed: false, note, status, reading: read.text, requeued: true }
     }
     const reading =
@@ -670,6 +668,36 @@ export class Delivery {
       (f) => f.path === REPO_FACTORY_FILE,
     )
     return resolveReview(factory, file?.text)
+  }
+
+  /**
+   * Findings of the task's latest reading a person chose to send to the agent (`which`: by
+   * number, concerns first, or `all`, `concerns`, `notes`), as the agent's message and the
+   * timeline's line; `Factory.sendReview` queues them. Refused: no findings; `reading` (the run id
+   * of the reading the person saw) is not the latest; the reading is of another commit than the
+   * branch's `head` (the agent committed after it, and may have worked on them already).
+   */
+  findingsToSend(
+    id: string,
+    which: 'all' | ReviewLevel | number[],
+    opts: { reading: string; head: string; person?: string },
+  ): { message: string; note: string } {
+    const reading = this.items.pulls.review(id)
+    if (!reading?.report?.findings.length)
+      throw new UserError('the second reader has no findings on this task')
+    if (opts.reading !== reading.run_id)
+      throw new UserError(
+        'the second reader has read the change again since: look at its new reading',
+      )
+    if (reading.head !== opts.head)
+      throw new UserError(
+        `the second reader read ${reading.head.slice(0, 7)}, the branch is at ${opts.head.slice(0, 7)} since: its findings may be worked on already`,
+      )
+    const findings = pickFindings(reading.report, which)
+    return {
+      message: findingsMessage(findings, { person: opts.person }),
+      note: `${SENT_BY_HAND}: ${sentFindings(findings)}`,
+    }
   }
 
   /** Review rounds that already went back to the agent for this task. */

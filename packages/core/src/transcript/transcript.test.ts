@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { parseClaudeCodeTranscript, parseTranscript } from './transcript.js'
+import {
+  parseClaudeCodeTranscript,
+  parseOpenCodeTranscript,
+  parseTranscript,
+} from './transcript.js'
 
 const lines = [
   {
@@ -54,6 +58,42 @@ describe('parseClaudeCodeTranscript', () => {
         turns: 3,
         duration_ms: undefined,
         usage: undefined,
+      },
+    ])
+  })
+
+  it('skips an odd line, not the transcript', () => {
+    const odd = [
+      'null',
+      '42',
+      '[1, 2]',
+      JSON.stringify({ type: 'assistant', message: null }),
+      JSON.stringify({ type: 'assistant', message: { content: [null, 7] } }),
+      JSON.stringify({ type: 'assistant', message: { content: { type: 'text' } } }),
+      JSON.stringify({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', content: [null] }] },
+      }),
+      JSON.stringify({ type: 'system', subtype: 'init', tools: 'Bash' }),
+      JSON.stringify({ type: 'result', subtype: 'success', usage: 'many' }),
+    ].join('\n')
+    const events = parseClaudeCodeTranscript(`${odd}\n${raw}`)
+    expect(events.filter((e) => e.kind === 'tool_call')).toHaveLength(1)
+    expect(events.filter((e) => e.kind === 'result')).toHaveLength(2)
+    expect(events[0]).toMatchObject({ kind: 'tool_result', output: '' })
+    expect(events[1]).toMatchObject({ kind: 'init', tools: [] })
+    expect(
+      parseOpenCodeTranscript(
+        'null\n{"type":"tool_use","part":null}\n{"type":"step_finish","part":{"reason":"stop","tokens":null}}',
+      ),
+    ).toEqual([
+      { kind: 'tool_call', id: '', name: 'undefined', input: undefined },
+      {
+        kind: 'result',
+        ok: true,
+        text: undefined,
+        turns: 1,
+        usage: { input_tokens: 0, output_tokens: 0 },
       },
     ])
   })
