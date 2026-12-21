@@ -183,11 +183,11 @@ A task is assessed once. When it stops, you have these choices:
 
 - **Run as one task**: the dashboard's button next to the proposed split, or `tiller task enqueue T-1 --as-one`. The task runs regardless of the limits, without the split.
 - **Accept recommendations**: the dashboard's button next to the questions, or `tiller task enqueue T-1 --accept-recommendations`. Each question is answered with the option it recommends. It is offered only when every question carries a recommendation. A question carries one only in the form the preflight is asked for, `Recommended: <option>` after the question; a question that merely mentions the word ("the not-recommended API") does not. For a task that was also too large, accepting needs **Run as one task** too, so the timeline records that the split was not taken: the dashboard's button does both, and on the command line add `--as-one`.
-
-An answer to the gate is taken once. A second click, or a task that has moved on meanwhile, is refused and nothing is written.
 - **Queue it again** with your answers as the message.
 - **Approve the split** with `tiller task split T-1`.
 - **Cancel** it.
+
+An answer to the gate is taken once. A second click, or a task that has moved on meanwhile, is refused and nothing is written.
 
 ### Answering with the recommendations by setting
 

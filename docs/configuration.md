@@ -83,10 +83,10 @@ How many tasks the factory runs at once, a positive integer. Default `2`. Each r
 
 ### factory.preflight
 
-The limits of the [preflight](tasks.md#preflight). `tolerance` is the share of a limit an estimate may exceed and still pass: with `0.2`, a limit of 10 files tolerates 12. `accept_recommendations` (default `false`) answers the preflight's questions with their recommendations instead of stopping the task, when every question carries one. A task over the size limits stops anyway. See [Answering with the recommendations by setting](tasks.md#answering-with-the-recommendations-by-setting). A repository can override the limits in its own `.factory/factory.yaml`, which wins over everything here.
+The limits of the [preflight](tasks.md#preflight). `tolerance` is the share of a limit an estimate may exceed and still pass: with `0.2`, a limit of 10 files tolerates 12. `accept_recommendations` (default `false`) answers the preflight's questions with their recommendations instead of stopping the task, when every question carries one. A task over the size limits stops anyway. See [Answering with the recommendations by setting](tasks.md#answering-with-the-recommendations-by-setting). A repository can override the limits in its own `.factory/factory.yaml`, which wins over everything here. A model's entry in [`factory.model_limits`](#factorymodel_limits) wins over the size limits here too.
 
 > [!WARNING]
-> `accept_recommendations` is set only in `tiller.yaml`: here, or in the `preflight:` of a repository's entry under [`factory.projects`](#factoryprojects). A repository's own `.factory/factory.yaml` cannot set it, because write access to a repository must not switch off a human gate. A repository file that sets it is an error naming the key, and the task's preflight stops on it. A model's entry in [`factory.model_limits`](#factorymodel_limits) wins over these too.
+> `accept_recommendations` is set only in `tiller.yaml`: here, or in the `preflight:` of a repository's entry under [`factory.projects`](#factoryprojects). A repository's own `.factory/factory.yaml` cannot set it, because write access to a repository must not switch off a human gate. A repository file that sets it is an error naming the key, and the task's preflight stops on it.
 
 ### factory.model_limits
 
