@@ -67,6 +67,11 @@ function registerTaskBasics(task: Command) {
       '--out-of-order',
       'start without waiting: for the part before it in a split, or for running work and open pull requests its files overlap with (also for a queued task)',
     )
+    .option('--as-one', 'preflight found it too large: run it as one task, without the split')
+    .option(
+      '--accept-recommendations',
+      "answer each of the preflight's questions with the option it recommends",
+    )
     .action(taskEnqueue)
   task
     .command('experiment <ids...>')
@@ -287,7 +292,13 @@ function taskDiff(id: string) {
 function taskEnqueue(
   id: string,
   message: string[],
-  opts: { preflight: boolean; model?: string; outOfOrder?: boolean },
+  opts: {
+    preflight: boolean
+    model?: string
+    outOfOrder?: boolean
+    asOne?: boolean
+    acceptRecommendations?: boolean
+  },
 ) {
   return withFactory(async (factory) => {
     const model = opts.model === 'default' ? null : opts.model
@@ -295,6 +306,8 @@ function taskEnqueue(
       skipPreflight: !opts.preflight,
       model,
       outOfOrder: opts.outOfOrder,
+      asOne: opts.asOne,
+      acceptRecommendations: opts.acceptRecommendations,
     })
     const waits = factory.waitsFor(id)
     const hold = factory.heldBy(id)

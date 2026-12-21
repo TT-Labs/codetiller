@@ -2,10 +2,12 @@ import { expect, it } from 'vitest'
 import {
   describeSizeLimits,
   gate,
+  hasRecommendation,
   PreflightLimitsSchema,
   type PreflightReport,
   PreflightReportSchema,
   parsePreflight,
+  recommendsAll,
   renderPreflight,
   resolveLimits,
   tolerated,
@@ -56,7 +58,13 @@ it('accepts list entries the agent structured on its own', () => {
 })
 
 it('defaults: enabled, 10 files, 3 concepts, 20 % tolerance', () => {
-  expect(limits).toEqual({ enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2 })
+  expect(limits).toEqual({
+    enabled: true,
+    max_files: 10,
+    max_concepts: 3,
+    tolerance: 0.2,
+    accept_recommendations: false,
+  })
 })
 
 it('tolerates a small overrun: two files over a limit of ten is not worth a split', () => {
@@ -87,6 +95,66 @@ it('gates on the numbers; size wins over questions', () => {
   expect(gate(report({ subtasks: [{ title: 'part', body: 'b' }] }), limits)).toBe('pass')
 })
 
+it('answers questions that each carry a recommendation when the setting says so; size still stops', () => {
+  const files = (n: number) => Array.from({ length: n }, (_, i) => `f${i}.ts`)
+  const accepts = { ...limits, accept_recommendations: true }
+  const recommended = ['A or B? Recommended: A', 'Keep the old flag?\nRecommended: keep it']
+  expect(recommended.every(hasRecommendation)).toBe(true)
+  expect(recommendsAll([])).toBe(false)
+  // off by default: questions stop the task
+  expect(gate(report({ questions: recommended }), limits)).toBe('unclear')
+  expect(gate(report({ questions: recommended }), accepts)).toBe('answered')
+  // one question without a recommendation is the human's to answer
+  expect(gate(report({ questions: [...recommended, 'C or D?'] }), accepts)).toBe('unclear')
+  expect(gate(report(), accepts)).toBe('pass')
+  // the size limits stop a task whatever the setting
+  expect(gate(report({ files: files(13), questions: recommended }), accepts)).toBe('too_large')
+  expect(gate(report({ concepts: ['a', 'b', 'c', 'd'], questions: recommended }), accepts)).toBe(
+    'too_large',
+  )
+})
+
+it('a question that only mentions the word carries no recommendation', () => {
+  const accepts = { ...limits, accept_recommendations: true }
+  const mentions = [
+    'Keep the not-recommended legacy API or drop it?',
+    'Not recommended: the old API. Keep it or drop it?',
+    'Use the recommended defaults of the library, or ours?',
+    'Which one do you recommend?',
+    'Should the docs say what is recommended: A or B?',
+  ]
+  for (const q of mentions) {
+    expect(hasRecommendation(q), q).toBe(false)
+    expect(gate(report({ questions: [q] }), accepts), q).toBe('unclear')
+  }
+  // the form the prompt asks for, after the question or a separator
+  for (const q of ['A or B? Recommended: A', 'A or B — Recommended: B', 'Recommended: A. A or B?'])
+    expect(hasRecommendation(q), q).toBe(true)
+})
+
+it('keeps the recommendation of a question the agent structured on its own', () => {
+  const r = parsePreflight(
+    `\`\`\`json\n${JSON.stringify({
+      questions: [
+        { question: 'Sessions or tokens?', options: ['session', 'JWT'], recommendation: 'session' },
+      ],
+    })}\n\`\`\``,
+  )
+  expect(r.questions).toEqual(['Sessions or tokens? — session; JWT — Recommended: session'])
+  expect(recommendsAll(r.questions)).toBe(true)
+  // the recommendation trails whatever order the keys came in; an empty one is none
+  const first = parsePreflight(
+    `\`\`\`json\n${JSON.stringify({
+      questions: [
+        { recommended: 'JWT', question: 'Sessions or tokens?' },
+        { question: 'Keep it?', recommendation: '' },
+      ],
+    })}\n\`\`\``,
+  )
+  expect(first.questions).toEqual(['Sessions or tokens? — Recommended: JWT', 'Keep it?'])
+  expect(recommendsAll(first.questions)).toBe(false)
+})
+
 it('renders the verdict with its numbers and the next steps', () => {
   const big = report({
     files: Array.from({ length: 14 }, (_, i) => `f${i}.ts`),
@@ -110,6 +178,23 @@ it('renders the verdict with its numbers and the next steps', () => {
   expect(text).toContain('Next: split into these tasks')
   expect(renderPreflight(report({ questions: ['A or B?'] }), 'unclear', limits)).toContain(
     'Questions:\n1. A or B?\n\nNext: enqueue with your answers, or cancel.',
+  )
+  const recommended = report({ questions: ['A or B? Recommended: A'] })
+  expect(renderPreflight(recommended, 'unclear', limits)).toContain(
+    'Next: accept the recommendations, enqueue with your answers, or cancel.',
+  )
+  const answered = renderPreflight(recommended, 'answered', {
+    ...resolveLimits(limits, { accept_recommendations: true }),
+  })
+  expect(answered.split('\n')[0]).toBe(
+    'Preflight passed: questions answered with their recommendations · 1 files (limit 10) · 1 concepts (limit 3) · limits set for this project (tiller.yaml)',
+  )
+  expect(answered).toContain('Questions:\n1. A or B? Recommended: A')
+  expect(answered).toContain(
+    'Each question is answered with its recommendation (accept_recommendations, the project in tiller.yaml). The run starts.',
+  )
+  expect(renderPreflight(report({ subtasks: [] }), 'too_large', limits)).toContain(
+    'Next: run it as one task anyway, or cancel.',
   )
   const pass = renderPreflight(report(), 'pass', limits)
   expect(pass).not.toContain('Next:')
@@ -145,6 +230,14 @@ it('resolves limits per repository: repo file over project entry over default, f
   expect(resolveLimits(limits, { tolerance: 0.5 }, 'preflight: { tolerance: 0 }').tolerance).toBe(0)
   expect(resolveLimits(limits, { tolerance: 0.5 }).tolerance).toBe(0.5)
   expect(resolveLimits(limits, undefined, 'preflight: { enabled: false }').enabled).toBe(false)
+  // tiller.yaml lets recommendations answer the questions: for all, or for one project
+  expect(resolveLimits(limits, { accept_recommendations: true })).toMatchObject({
+    accept_recommendations: true,
+    from: { accept_recommendations: 'project' },
+  })
+  expect(
+    resolveLimits({ ...limits, accept_recommendations: true }, undefined, 'preflight: {}'),
+  ).toMatchObject({ accept_recommendations: true, from: { accept_recommendations: 'default' } })
   // a file without a preflight section, or an empty one, changes nothing
   expect(resolveLimits(limits, { max_files: 15 }, 'other: 1\n').source).toBe('project')
   expect(resolveLimits(limits, undefined, '').source).toBe('default')
@@ -161,9 +254,16 @@ it('resolves size limits: repository > project > model > factory.preflight, fiel
     max_files: 20,
     max_concepts: 5,
     tolerance: 0.2,
+    accept_recommendations: false,
     source: 'model',
     model: 'claude-opus-5-5',
-    from: { enabled: 'default', max_files: 'model', max_concepts: 'model', tolerance: 'default' },
+    from: {
+      enabled: 'default',
+      max_files: 'model',
+      max_concepts: 'model',
+      tolerance: 'default',
+      accept_recommendations: 'default',
+    },
   })
   // the project's entry over the model's; what it leaves out still comes from the model
   expect(resolveLimits(limits, { max_files: 12 }, undefined, opus)).toMatchObject({
@@ -188,6 +288,21 @@ it('resolves size limits: repository > project > model > factory.preflight, fiel
       source: 'default',
       model: model.name,
     })
+})
+
+it("a repository cannot switch off the human gate: accept_recommendations is the factory's", () => {
+  for (const value of ['true', 'false'])
+    expect(() =>
+      resolveLimits(
+        { ...limits, accept_recommendations: true },
+        undefined,
+        `preflight:\n  max_files: 20\n  accept_recommendations: ${value}\n`,
+      ),
+    ).toThrow(
+      ".factory/factory.yaml: preflight.accept_recommendations can be set only in the factory's tiller.yaml (factory.preflight or the project's entry), not by a repository",
+    )
+  // the limits next to it stay the repository's to set
+  expect(resolveLimits(limits, undefined, 'preflight: { max_files: 20 }').max_files).toBe(20)
 })
 
 it('a broken repository config is an error that names the file, not a silent default', () => {
@@ -238,6 +353,9 @@ it("says which model's limits the size was judged by", () => {
   // an older record: no sources, no model
   expect(describeSizeLimits({ ...limits, source: 'project' })).toBe(
     '10 files · 3 concepts · tolerance 0.2',
+  )
+  expect(describeSizeLimits(resolveLimits(limits, { accept_recommendations: true }))).toBe(
+    '10 files (default) · 3 concepts (default) · tolerance 0.2 (default) · accepts recommendations (project)',
   )
 })
 

@@ -13,6 +13,7 @@ const per = (x: number | null) => (x === null ? '—' : x.toFixed(2))
 // keyed by string: a verdict added on the server still gets a row
 const PREFLIGHT: Record<string, string> = {
   pass: 'passed',
+  answered: 'answered by recommendation',
   too_large: 'too large',
   unclear: 'needs answers',
   error: 'failed',

@@ -706,3 +706,67 @@ describe('sign-in through a proxy, over HTTP', () => {
     expect((await raw([user('ad\u202Emin')])).status).toBe(401)
   })
 })
+
+describe("answers at the preflight's gate", () => {
+  it('detail says whether every question recommends; enqueue takes the answers', async () => {
+    const own = new Store(':memory:', join(root, 'artifacts'))
+    const items = new WorkItems(own)
+    const task = items.create({
+      title: 'Sort it',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    const report = {
+      summary: 's',
+      files: ['a.ts'],
+      concepts: ['x'],
+      dependencies: [],
+      risks: [],
+      questions: ['By date or title? Recommended: by date'],
+      subtasks: [],
+    }
+    items.setPreflight(task.id, {
+      verdict: 'unclear',
+      report,
+      run_id: null,
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    items.transition(task.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+    const factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+    })
+    const ownApi = createApi({ store: own, root, factory })
+    const detail = async () =>
+      (await (await ownApi.request(`/api/tasks/${task.id}`)).json()) as {
+        preflightRecommends: boolean
+      }
+    expect((await detail()).preflightRecommends).toBe(true)
+    const post = (body: unknown) =>
+      ownApi.request(`/api/tasks/${task.id}/enqueue`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', host: 'localhost' },
+      })
+    // the split is not there to decline
+    const asOne = await post({ asOne: true })
+    expect(asOne.status).toBe(400)
+    expect(((await asOne.json()) as { error: string }).error).toMatch(/too large/)
+    const r = await post({ acceptRecommendations: true })
+    expect(r.status).toBe(200)
+    expect(((await r.json()) as { item: { state: string } }).item.state).toBe('QUEUED')
+    expect(items.pendingMessages(task.id)).toEqual([
+      'Each question raised before the run is answered with the option it recommends: implement that.',
+    ])
+    own.close()
+  })
+})

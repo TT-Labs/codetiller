@@ -16,6 +16,7 @@ import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { describeHold, type FileHold, failedOverlap, type InFlight } from './overlap.js'
 import { exists } from './paths.js'
+import { ACCEPTED_RECOMMENDATIONS, recommendsAll } from './preflight.js'
 import type { ReviewLevel } from './review.js'
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
@@ -260,11 +261,16 @@ export class Factory {
      * `outOfOrder`: the task starts without waiting: neither for the part before it in a split
      * nor for running work and open pull requests its files overlap with. A task already queued
      * and held back may be sent out of order too.
+     * `asOne`: at the preflight's gate, run a task it found too large as one task, not split.
+     * `acceptRecommendations`: at the preflight's gate, answer each of its questions with the
+     * option the question recommends.
      */
     opts: {
       skipPreflight?: boolean
       model?: string | null
       outOfOrder?: boolean
+      asOne?: boolean
+      acceptRecommendations?: boolean
       person?: string
       /** what the timeline's `enqueued` line says (findings a person sent), before any wait */
       note?: string
@@ -276,6 +282,7 @@ export class Factory {
     const held = item.state === 'QUEUED' && opts.outOfOrder
     if (!QUEUEABLE.includes(item.state) && !held)
       throw new UserError(`can't enqueue a ${item.state} task`)
+    this.checkGateAnswer(id, opts)
     if (opts.model !== undefined)
       this.base.models.set(item, opts.model, await this.base.harnessOf(item), person)
     if (opts.outOfOrder && this.waitsFor(id)) {
@@ -305,12 +312,36 @@ export class Factory {
       )
     }
     const text = message?.trim()
-    if (text) this.items.event(id, 'human', 'message', text, undefined, person)
-    if (held) {
-      this.kick()
-      return this.base.mustGet(id)
+    if (opts.asOne || opts.acceptRecommendations) {
+      // An answer to the gate is given once, to the gate: from WAITING_FOR_HUMAN only, checked
+      // again after the awaits above, its words written with the transition or not at all. A
+      // second click, or a task that moved on meanwhile, gets nothing twice.
+      this.items.store.db.transaction(() => {
+        this.checkGateAnswer(id, opts)
+        if (!this.items.transition(id, ['WAITING_FOR_HUMAN'], 'QUEUED'))
+          throw new UserError('task changed, retry')
+        if (opts.asOne)
+          this.items.event(
+            id,
+            'human',
+            'preflight',
+            'run as one task: the proposed split is not taken',
+            undefined,
+            person,
+          )
+        if (opts.acceptRecommendations)
+          this.items.event(id, 'human', 'message', ACCEPTED_RECOMMENDATIONS, undefined, person)
+        if (text) this.items.event(id, 'human', 'message', text, undefined, person)
+      })()
+    } else {
+      if (text) this.items.event(id, 'human', 'message', text, undefined, person)
+      if (held) {
+        this.kick()
+        return this.base.mustGet(id)
+      }
+      if (!this.items.transition(id, QUEUEABLE, 'QUEUED'))
+        throw new UserError('task changed, retry')
     }
-    if (!this.items.transition(id, QUEUEABLE, 'QUEUED')) throw new UserError('task changed, retry')
     if (opts.skipPreflight && this.base.wantsPreflight(id)) {
       this.items.setPreflight(id, { ...NO_PREFLIGHT, verdict: 'skipped' })
       this.items.event(
@@ -335,6 +366,34 @@ export class Factory {
     )
     this.kick()
     return this.base.mustGet(id)
+  }
+
+  /**
+   * The answers to the preflight's gate make sense only at that gate: before any run, stopped by
+   * a preflight that found the task too large (`asOne`) or asked questions that each carry a
+   * recommendation (`acceptRecommendations`).
+   */
+  private checkGateAnswer(id: string, opts: { asOne?: boolean; acceptRecommendations?: boolean }) {
+    if (!opts.asOne && !opts.acceptRecommendations) return
+    const p = this.items.preflight(id)
+    const gated =
+      this.base.mustGet(id).state === 'WAITING_FOR_HUMAN' &&
+      this.items.runs(id).length === 0 &&
+      (p?.verdict === 'too_large' || p?.verdict === 'unclear')
+    if (!gated) throw new UserError('the task is not stopped by its preflight')
+    if (opts.asOne && p?.verdict !== 'too_large')
+      throw new UserError('the preflight did not find the task too large')
+    // a task too large runs unsplit only when that is said, so the timeline always records it
+    if (p?.verdict === 'too_large' && !opts.asOne)
+      throw new UserError(
+        'the preflight found the task too large: run it as one task (--as-one) to accept the recommendations',
+      )
+    if (opts.acceptRecommendations && !recommendsAll(p?.report?.questions ?? []))
+      throw new UserError(
+        p?.report?.questions.length
+          ? 'not every question of the preflight carries a recommendation: answer them instead'
+          : 'the preflight asked no questions',
+      )
   }
 
   /**

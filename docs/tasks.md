@@ -207,11 +207,35 @@ The factory, not the agent, decides what happens next. It compares the estimate 
 
 The agent's report is a JSON block at the end of its answer. When that block is missing, cut off or not valid JSON, the factory runs the assessment once more with the same prompt. The timeline says so (`Preflight report could not be read: …`), and both runs count toward the task's cost. The assessment fails only when the second report cannot be read either. An agent that did not finish (a limit, a full disk) is not run again.
 
-A task is assessed once. When it stops, you have three choices:
+A task is assessed once. When it stops, you have these choices:
 
-- **Queue it again**, with answers to the questions if there were any. It then runs regardless of the limits.
+- **Run as one task**: the dashboard's button next to the proposed split, or `tiller task enqueue T-1 --as-one`. The task runs regardless of the limits, without the split.
+- **Accept recommendations**: the dashboard's button next to the questions, or `tiller task enqueue T-1 --accept-recommendations`. Each question is answered with the option it recommends. It is offered only when every question carries a recommendation. A question carries one only in the form the preflight is asked for, `Recommended: <option>` after the question; a question that merely mentions the word ("the not-recommended API") does not. For a task that was also too large, accepting needs **Run as one task** too, so the timeline records that the split was not taken: the dashboard's button does both, and on the command line add `--as-one`.
+- **Queue it again** with your answers as the message.
 - **Approve the split** with `tiller task split T-1`.
 - **Cancel** it.
+
+An answer to the gate is taken once. A second click, or a task that has moved on meanwhile, is refused and nothing is written.
+
+### Answering with the recommendations by setting
+
+`accept_recommendations: true` under `preflight:` answers the questions without a human: when every question of the report carries a recommendation, the task goes on to its run, and the write run is told to implement the recommended options. The run's task text has that under `From the factory`, apart from what humans said. The preflight's verdict is then `answered`, and the timeline says so (`Preflight passed: questions answered with their recommendations … (accept_recommendations, …). The run starts.`). Off by default.
+
+It answers questions only. A task over the size limits, including the limits of its model in [`factory.model_limits`](configuration.md#factorymodel_limits), still stops at `WAITING_FOR_HUMAN`, whatever the setting says. A question without a recommendation also stops the task.
+
+It is set in the factory's `tiller.yaml` only: under `factory.preflight` for all repositories, or under `preflight:` of a repository's entry in `factory.projects` for that one:
+
+```yaml
+factory:
+  projects:
+    - repo: acme/shop
+      profile: shop
+      config: default
+      preflight: { accept_recommendations: true }
+```
+
+> [!WARNING]
+> A repository's own `.factory/factory.yaml` cannot set it. Whoever can write to the repository must not be able to switch off a human gate. A repository file that sets it, to `true` or `false`, is an error that stops the task's preflight: `.factory/factory.yaml: preflight.accept_recommendations can be set only in the factory's tiller.yaml (factory.preflight or the project's entry), not by a repository`.
 
 ### Limits per repository and per model
 
@@ -228,7 +252,7 @@ Each limit is looked up on its own, in this order, and the first level that sets
 
 The report says which model's limits applied. A task you will run on a larger model is judged against that model's limits, so choose the model before you queue the task.
 
-The keys of `preflight:` in the repository file and in a project entry are `enabled`, `max_files`, `max_concepts` and `tolerance`. A model's entry sets `max_files` and `max_concepts` only.
+The keys of `preflight:` in the repository file and in a project entry are `enabled`, `max_files`, `max_concepts` and `tolerance`. A project entry also takes [`accept_recommendations`](#answering-with-the-recommendations-by-setting); the repository file does not. A model's entry sets `max_files` and `max_concepts` only.
 
 ### Splits
 

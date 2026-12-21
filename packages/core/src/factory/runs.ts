@@ -40,6 +40,7 @@ import type { RunLimitSources } from './model-limits.js'
 import { commitMessage } from './naming.js'
 import { wasHeld } from './overlap.js'
 import {
+  ACCEPTED_RECOMMENDATIONS,
   gate,
   type PreflightLimits,
   parsePreflight,
@@ -429,7 +430,9 @@ export class Runs {
     const messages = items.pendingMessageEvents(item.id)
     const issue = issueText(
       item,
-      messages.map((m) => m.text),
+      messages.filter((m) => m.actor !== 'factory').map((m) => m.text),
+      [],
+      messages.filter((m) => m.actor === 'factory').map((m) => m.text),
     )
     const prompt = (await this.base.paths.prompt('preflight.md'))
       // the sizes that actually stop a task: limit plus tolerance
@@ -532,8 +535,11 @@ export class Runs {
     // every attempt counts: the stored run is the one whose report decided
     items.setPreflight(item.id, { verdict, report, limits, run_id: runId, ...spentOver(agents) })
     items.event(item.id, 'factory', 'preflight', text, runId)
+    // the repository's setting answered the questions: the write run hears it as a message
+    if (verdict === 'answered')
+      items.event(item.id, 'factory', 'message', ACCEPTED_RECOMMENDATIONS, runId)
     this.base.log(`${item.id}: preflight ${verdict}`)
-    return verdict === 'pass'
+    return verdict === 'pass' || verdict === 'answered'
   }
 
   /**
@@ -560,6 +566,8 @@ export class Runs {
     const implement = await this.base.paths.prompt('implement.md')
     const pending = items.pendingMessageEvents(item.id)
     const messages = pending.map((m) => m.text)
+    // what the factory adds itself: on a first run under its own heading, not the human's
+    const notes: string[] = []
     const resume = item.session_id ?? undefined
     // The agent's last commit did not pass verification and a human sends it back: it has to
     // know what failed, whatever the human wrote. (An update or a CI failure says so itself.)
@@ -573,28 +581,33 @@ export class Runs {
       verdict.run_id === lastRun?.id &&
       (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
     if (resume && failedLast && !messages.some((m) => m.includes('verification')))
-      messages.unshift(
+      notes.push(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
       )
     // the same session goes on: it has to know why it stopped
     const last = runs.at(-1)
     if (resume && last && cutOff.has(last.id))
-      messages.unshift(
+      notes.unshift(
         "Your last run was cut off by the model API's rate limit before it ended. Go on where it stopped: what is above still applies.",
       )
     // An open merge is concluded by this run's commit, markers and all: the agent hears of it
     // even when the update's own message is no longer pending (a worker restarted mid-run, an
     // update that died before it queued the task).
     const open = (await repo.merging()) ? await repo.conflicts() : []
-    if (open.length) messages.unshift(openMergeMessage(open))
+    if (open.length) notes.unshift(openMergeMessage(open))
     // replacer functions: `$&`, `$'` or `$$` in an issue or a message must stay literal
     const prompt = resume
       ? (await this.base.paths.prompt('continue.md')).replace('{{message}}', () =>
-          messages.join('\n\n---\n\n'),
+          [...notes, ...messages].join('\n\n---\n\n'),
         )
       : implement.replace('{{issue}}', () =>
           [
-            issueText(item, messages, items.preflight(item.id)?.report?.questions),
+            issueText(
+              item,
+              pending.filter((m) => m.actor !== 'factory').map((m) => m.text),
+              items.preflight(item.id)?.report?.questions,
+              [...notes, ...pending.filter((m) => m.actor === 'factory').map((m) => m.text)],
+            ),
             // the repository's known-unstable tests: a failure of one is not the run's to chase
             unstableSection(items.repos.unstable(item.repo)),
           ]
