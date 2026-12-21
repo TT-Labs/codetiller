@@ -4,6 +4,7 @@ import type { Harness } from '../config/config.js'
 import { isLocalModel, type LocalModels } from '../sandbox/local-models.js'
 import { UserError } from '../util/errors.js'
 import { globProblem, matchGlobs } from '../util/glob.js'
+import { factoryOnlyError } from './preflight.js'
 import type { ProofResult } from './proof.js'
 
 /**
@@ -631,9 +632,7 @@ export function resolveReview(factory: ReviewSettings, repoFile?: string): Revie
     const set =
       raw && typeof raw === 'object' ? FACTORY_ONLY_REVIEW.filter((k) => Object.hasOwn(raw, k)) : []
     if (set.length)
-      throw new UserError(
-        `.factory/factory.yaml review: ${set.join(', ')} ${set.length === 1 ? 'is a setting' : 'are settings'} of the factory's tiller.yaml (factory.review) only; a repository cannot set ${set.length === 1 ? 'it' : 'them'}`,
-      )
+      throw factoryOnlyError('review', set, 'factory.review, or factory.repos.<owner/name>.review')
     own = ReviewSettingsSchema.parse(raw)
   } catch (e) {
     if (e instanceof UserError) throw e

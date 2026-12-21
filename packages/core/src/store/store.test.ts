@@ -1,4 +1,10 @@
+import { copyFileSync } from 'node:fs'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { expect, it } from 'vitest'
+import { schemaVersion } from './migrate.js'
 import { Store } from './store.js'
 
 it('creates schema in memory', () => {
@@ -50,4 +56,38 @@ it('schema.ts matches schema.sql', async () => {
   const { readFile } = await import('node:fs/promises')
   const { SCHEMA } = await import('./schema.js')
   expect(SCHEMA).toBe(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'))
+})
+
+it('read-only, a database of an older schema is refused with how to upgrade a copy, a newer one with upgrade tiller; neither is changed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-store-'))
+  const dbPath = join(dir, 'tiller.db')
+  const created = new Store(dbPath, dir)
+  const latest = schemaVersion(created.db)
+  created.close()
+  const at = (v: number) => {
+    const db = new Database(dbPath)
+    db.pragma(`user_version = ${v}`)
+    db.close()
+  }
+  at(latest - 1)
+  expect(() => new Store(dbPath, dir, { readOnly: true })).toThrow(
+    `${dbPath} has schema version ${latest - 1}, this tiller reads ${latest}: to leave it as it is, upgrade a copy: copy tiller.db with its tiller.db-wal and tiller.db-shm files (where there are) into a new directory, run \`tiller task list\` in that directory (it upgrades the copy), then run \`tiller analyze --db <that directory>/tiller.db\``,
+  )
+  const version = () => {
+    const db = new Database(dbPath, { readonly: true })
+    const v = schemaVersion(db)
+    db.close()
+    return v
+  }
+  expect(version()).toBe(latest - 1)
+  // a copy of another name is named tiller.db where `tiller task list` opens it
+  copyFileSync(dbPath, join(dir, 'live.db'))
+  expect(() => new Store(join(dir, 'live.db'), dir, { readOnly: true })).toThrow(
+    /copy live\.db with its live\.db-wal and live\.db-shm files \(where there are\) into a new directory, named tiller\.db there, run `tiller task list`/,
+  )
+  at(latest + 1)
+  expect(() => new Store(dbPath, dir, { readOnly: true })).toThrow(
+    `${dbPath} has schema version ${latest + 1}, this tiller reads ${latest}: upgrade tiller`,
+  )
+  expect(version()).toBe(latest + 1)
 })

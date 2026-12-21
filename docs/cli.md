@@ -178,6 +178,25 @@ Options of `tiller task review`:
 
 `tiller analyze` reports on the factory's own runs, so you can judge a change to the factory the same way as the last one. It only reads: it opens the database read-only and never migrates or changes it. Point `--db` at a copy to analyze a database without touching the live one.
 
+### Reading a database of an older tiller
+
+`tiller analyze` does not migrate. On a database from an older tiller it stops with:
+
+```text
+/srv/tiller/tiller.db has schema version 11, this tiller reads 12: to leave it as it is, upgrade a copy: copy tiller.db with its tiller.db-wal and tiller.db-shm files (where there are) into a new directory, run `tiller task list` in that directory (it upgrades the copy), then run `tiller analyze --db <that directory>/tiller.db`
+```
+
+Every other command opens `tiller.db` of the directory it runs in and upgrades it, so upgrade a copy in a directory of its own. The directory needs nothing else, no `tiller.yaml`:
+
+```sh
+mkdir /tmp/tiller-copy
+cp tiller.db tiller.db-wal tiller.db-shm /tmp/tiller-copy/   # the -wal and -shm files where there are
+(cd /tmp/tiller-copy && tiller task list)                     # upgrades the copy
+tiller analyze --db /tmp/tiller-copy/tiller.db
+```
+
+The `-wal` file holds writes not yet in `tiller.db`: a copy without it can miss the latest ones. The upgrade keeps the copy as it was next to it (`tiller.db.before-v<N>`). A copy of another name is named `tiller.db` in the new directory, as the message says.
+
 | Section | What it shows |
 | --- | --- |
 | Spend | Cost and count of write runs, second reader readings, deep reader readings (on a line of their own) and preflights. Cost per completed task (merged or accepted). Delivered tasks and the first-pass rate, as `tiller task metrics` counts them: of the delivered tasks (a pull request, or the last verification passed), those done by one run without a human message after work started. Runs per task that ran. |
@@ -195,7 +214,7 @@ Options of `tiller analyze`:
 | --- | --- | --- |
 | `--since <date>` | | Only tasks created on or after this date, e.g. `2026-11-01`. |
 | `--repo <name>` | | Only tasks of this repository (`owner/name`). |
-| `--db <file>` | `tiller.db` | The database to read, e.g. a copy. It must be at the schema version of this tiller. A database from an older tiller is refused: open it once with any other command first. |
+| `--db <file>` | `tiller.db` | The database to read, e.g. a copy. It must be at the schema version of this tiller. A database from an older tiller is refused, with how to [upgrade a copy](#reading-a-database-of-an-older-tiller); one from a newer tiller is refused with `upgrade tiller`. |
 | `--artifacts <dir>` | `artifacts` | Where the run transcripts are. |
 | `--json` | | Print the report as JSON, a stable shape for scripts. With `--messages`, the groups and proposals are under `messages`. |
 | `--messages` | | An agent groups the human messages sent after work started by what they ask for, and proposes what belongs in the factory prompt, a skill or a repository setting. Needs `ANTHROPIC_API_KEY`. |

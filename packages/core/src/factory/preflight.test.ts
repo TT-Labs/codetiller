@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest'
+import { UserError } from '../util/errors.js'
 import {
   describeSizeLimits,
+  factoryOnlyError,
   gate,
   hasRecommendation,
   PreflightLimitsSchema,
@@ -299,10 +301,32 @@ it("a repository cannot switch off the human gate: accept_recommendations is the
         `preflight:\n  max_files: 20\n  accept_recommendations: ${value}\n`,
       ),
     ).toThrow(
-      ".factory/factory.yaml: preflight.accept_recommendations can be set only in the factory's tiller.yaml (factory.preflight or the project's entry), not by a repository",
+      ".factory/factory.yaml: preflight.accept_recommendations is a setting of the factory's tiller.yaml only (factory.preflight, or preflight: of the repository's entry in factory.projects); a repository cannot set it",
     )
   // the limits next to it stay the repository's to set
   expect(resolveLimits(limits, undefined, 'preflight: { max_files: 20 }').max_files).toBe(20)
+})
+
+it('an empty preflight: in the repository file sets nothing, as review: does', () => {
+  for (const file of ['preflight:\n', 'preflight:\nreview:\n', 'preflight: null\n', ''])
+    expect(resolveLimits(limits, { max_files: 15 }, file)).toMatchObject({
+      max_files: 15,
+      source: 'project',
+      from: { max_files: 'project', max_concepts: 'default' },
+    })
+  expect(resolveLimits(limits, undefined, 'preflight:\n').source).toBe('default')
+})
+
+it('the factory-only keys of preflight: and review: are refused in one wording, naming each key and where tiller.yaml sets it', () => {
+  expect(
+    factoryOnlyError('preflight', ['accept_recommendations'], 'factory.preflight').message,
+  ).toBe(
+    ".factory/factory.yaml: preflight.accept_recommendations is a setting of the factory's tiller.yaml only (factory.preflight); a repository cannot set it",
+  )
+  expect(factoryOnlyError('review', ['prove', 'budget_usd'], 'factory.review').message).toBe(
+    ".factory/factory.yaml: review.prove, review.budget_usd are settings of the factory's tiller.yaml only (factory.review); a repository cannot set them",
+  )
+  expect(factoryOnlyError('review', ['prove'], 'factory.review')).toBeInstanceOf(UserError)
 })
 
 it('a broken repository config is an error that names the file, not a silent default', () => {

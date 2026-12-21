@@ -5204,6 +5204,23 @@ it('security.merge: auto: a head that touches a path of review.deep needs a deep
   expect(calls).toEqual(['gate main', `enable #7 ${head}`])
 })
 
+it('security.merge: auto: a head that touches a path of review.deep with the reader off is left to a human, saying why', async () => {
+  const { items, item, factory, head, calls, deps } = await eligibleTask()
+  deps.review = { ...REVIEW_DEFAULTS, enabled: false, deep: ['a.txt'] }
+  // even a deep reading of the head from when the reader was on does not open it: off fails closed
+  deepRow(items, item.id, 'deep-1', head, 'ok')
+  await factory.syncPrs()
+  expect(calls).toEqual([])
+  expect(lastDecision(items, item.id)).toEqual([
+    'merge decision: a human merges, the pull request stays a draft',
+    '- review: the head touches a path of review.deep, but the second reader is off (review.enabled: false), so the deep reader never reads it',
+  ])
+  // a head that touches no path of review.deep needs no deep reader, on or off
+  deps.review = { ...REVIEW_DEFAULTS, enabled: false, deep: ['src/sandbox/**'] }
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${head}`])
+})
+
 it('security.merge: auto: a deep reading of an earlier head counts for nothing once the head no longer touches review.deep', async () => {
   const { items, item, factory, head, calls, deps } = await eligibleTask()
   deps.review = { ...REVIEW_DEFAULTS, enabled: true, deep: ['src/sandbox/**'] }

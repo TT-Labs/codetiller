@@ -829,10 +829,12 @@ export class Delivery {
   /**
    * Whether the merge decision needs a deep reading of `head`: the paths of `review.deep` (the
    * repository's `.factory/factory.yaml` at the task's base over tiller.yaml) the change touches,
-   * whether or not the reader is switched on. Throws when it cannot tell.
+   * whether or not the reader is switched on, and whether it is (`off`: `review.enabled` false in
+   * the resolved settings, so no deep reading of the head will come). Throws when it cannot tell.
    */
-  async deepNeeded(item: WorkItem, head: string): Promise<string[]> {
-    return this.guarded(item, head, await this.reviewFor(item))
+  async deepNeeded(item: WorkItem, head: string): Promise<{ paths: string[]; off: boolean }> {
+    const settings = await this.reviewFor(item)
+    return { paths: await this.guarded(item, head, settings), off: !settings.enabled }
   }
 
   /** a deep reading that could not be made, recorded as a failed reading of `head` */
