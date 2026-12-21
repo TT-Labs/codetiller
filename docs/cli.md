@@ -130,7 +130,7 @@ Options of `tiller task enqueue`:
 | `tiller task update <id>` | Brings the base branch (the one the pull request targets) into the task. A clean merge is verified and pushed; conflicts are queued for the agent. Before a pull request exists it merges the branch the task started from, and refuses for a task that started on neither the base nor the default branch. |
 | `tiller task verify <id>` | Verifies the task branch again without an agent run, and pushes when it passes. |
 | `tiller task ci <id>` | What the repository's CI says about the task's pull request. `--fix` sends the failing checks and the end of their logs to the agent. |
-| `tiller task review <id>` | Runs the second reader on its own. Nothing is recorded on the task. When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
+| `tiller task review <id>` | Runs the second reader on its own, or with `--deep` the [deep reader](verification.md#a-deeper-reading-of-guarded-paths). Nothing is recorded on the task. When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
 
 Options of `tiller task verify`:
 
@@ -147,6 +147,7 @@ Options of `tiller task review`:
 | `--head <commit>` | Up to this commit. Default: the head of the task branch. |
 | `--json` | Print the report as JSON. `retried` is `null`, or `{ text, run_id }` when the first report could not be read and the change was read once more (`run_id` is that first reading's run). |
 | `--task-only` | Give the reader the task text without the human messages that came later. |
+| `--deep` | The deep reader in place of the second reader: the adversarial brief, on `review.deep_model` (else `review.model`, else the task's model). It reads the changed paths that the repository's `review.deep` (its `.factory/factory.yaml` at the task's base, over tiller.yaml) matches, or every changed path when none does, and the output starts with which. With `--json`, `deep` holds the globs, the guarded paths and the model. |
 
 ### Models and experiments
 

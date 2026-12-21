@@ -679,6 +679,9 @@ export class Sync {
       this.items.events(item.id).findLast((e) => e.kind === 'verification' && e.actor === 'factory')
         ?.verdict ?? null
     const review = this.items.pulls.review(item.id)
+    // a task the deep reader read once needs its reading of this head too: the guarded paths
+    // were in the change (a later head that no longer touches them waits for a human)
+    const deep = this.items.pulls.review(item.id, 'deep')
     return mergeDecision({
       repo: item.repo,
       settings,
@@ -687,6 +690,7 @@ export class Sync {
       verdict,
       ci: ciForDecision(live),
       review: review?.head === head ? review.verdict : null,
+      ...(deep ? { deep: deep.head === head ? deep.verdict : null } : {}),
       changes: await this.changesOf(item, head).catch(() => null),
       alerts: this.items.alerts.forItem(item.id),
     })

@@ -280,7 +280,32 @@ review: { fix: off }
 ```bash
 tiller task review T-1                          # run it on its own; nothing is recorded on the task
 tiller task review T-1 --base <sha> --head <sha>
+tiller task review T-1 --deep                   # the deep reader on its own (below)
 ```
+
+### A deeper reading of guarded paths
+
+Some code guards something: the model gateway, the sandbox, verification, a merge decision. A mistake there lets something through that should not pass, and tests that check what a guard lets in rarely check what it should keep out. A repository lists such paths in `review.deep`, as globs. A change that touches one of them gets one more reading, by the **deep reader**, after the second reader:
+
+```yaml
+# .factory/factory.yaml
+review:
+  deep:
+    - packages/core/src/sandbox/**
+    - packages/core/src/verify/**
+    - "**/merge-decision.ts"
+  deep_model: claude-opus-5-5   # optional; default: review.model, else the task's model
+```
+
+The deep reader is read-only and runs like the second reader: its own session, a clean export of the commit, no editing tools, the same limits, on the harness of its model. Its brief is adversarial: find an input that makes the guard pass wrongly, such as a symlinked parent directory, data that leaves through another field than the one checked, or a check of a file's path but not its content. Its prompt names the guarded paths the change touches. A finding names the input and the line that lets it through.
+
+- **When.** Only when the second reader is enabled and the change (base to head, a renamed file under both its paths) touches a path a glob matches. Otherwise nothing runs and nothing is recorded.
+- **Recorded like a reading.** Its verdict and cost are kept per head next to the second reader's, and count toward the task's cost and the day's. The timeline and the pull request show its word after the second reader's, starting `deep reader:` and ending with the guarded paths it read for. A head already read is not read again.
+- **Its findings go the way the second reader's do.** Its concerns count as the change's concerns: with `fix: auto` they go back to the agent in the same review round, after the second reader's. For the [merge decision](configuration.md#merge-decision), a task that has a deep reading needs one of the pull request's head without concerns. A deep reader that fails or cannot run says so (`deep reader failed: …`) and counts as a reading that failed.
+
+The globs match the whole path from the repository's root. `*` and `?` stay within one directory, `**` as a whole segment matches any number of directories (none included), and a trailing `/` means everything below. There are no braces, character classes or negations. So `src/*.ts` does not match `src/a/b.ts`, `src/**` does, and `gateway.ts` matches only a file at the root, while `**/gateway.ts` matches it anywhere.
+
+`tiller task review <id> --deep` runs the deep reader on its own, on the task's change or on `--base`/`--head`, for example to check it against past tasks whose findings came from a human. It reads the paths of `review.deep` the change touches, or every changed path when there are none, and says which. Nothing is recorded on the task.
 
 ## Known open
 

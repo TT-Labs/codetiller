@@ -91,6 +91,7 @@ export {
 // named by the inferred types of the API routes
 export type { PrSyncState } from './factory/pulls.js'
 export {
+  type Reader,
   type ReviewSettings,
   type ReviewVerdict,
   reviewSettings,

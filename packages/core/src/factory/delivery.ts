@@ -43,7 +43,11 @@ import {
 } from './resolved-check.js'
 import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
 import {
+  combinedVerdict,
   concernsMessage,
+  deepModel,
+  deepPaths,
+  deepPathsText,
   diffForPrompt,
   factorySection,
   type LockfileWrite,
@@ -51,10 +55,12 @@ import {
   lockfileWrittenText,
   parseReview,
   REVIEW_DEFAULTS,
+  type Reader,
   type ReviewReport,
   type ReviewSettings,
   type ReviewVerdict,
   readerHarness,
+  readerName,
   renderReview,
   resolveReview,
   reviewVerdict,
@@ -64,6 +70,15 @@ import { verifySettings } from './unstable.js'
 import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
 import { RESOLVED, verificationSummary } from './verify-text.js'
+
+/** how one reading of a change is made: see {@link Delivery.readChange} */
+export interface ReadChangeOptions {
+  messages?: boolean
+  model?: string
+  resolved?: string[]
+  reader?: Reader
+  paths?: string[]
+}
 
 /** how the timeline marks a review round sent back to the agent (and how rounds are counted) */
 const REVIEW_ROUND = 'second reader'
@@ -177,11 +192,11 @@ export class Delivery {
       .catch((e: Error) => {
         const text = `second reader failed: ${e.message.slice(0, 300)}`
         items.event(item.id, 'factory', 'review', text, run.id)
-        return { text, verdict: 'error' as const, report: null }
+        return { text, verdict: 'error' as const, report: null, deep: null }
       })
     const rounds = this.reviewRounds(item.id)
     if (
-      read?.report &&
+      (read?.report || read?.deep) &&
       sendsBack(settings, read.verdict, {
         agentRun: Boolean(of.run),
         prOpen: Boolean(items.pulls.pr(item.id)),
@@ -193,7 +208,7 @@ export class Delivery {
         item.id,
         'factory',
         'message',
-        concernsMessage(read.report, round, settings.max_rounds),
+        concernsMessage(read.report, round, settings.max_rounds, read.deep),
       )
       items.event(
         item.id,
@@ -564,8 +579,11 @@ export class Delivery {
   /**
    * Second reader: a read-only agent reads the verified change against the task and
    * says what tests cannot: code that works on the checks instead of the behaviour, and what a
-   * maintainer would not merge although the tests pass. Returns its word for the timeline and
-   * the PR; undefined when it is off. A head already read is not read again.
+   * maintainer would not merge although the tests pass. A change that touches a path of
+   * `review.deep` is then read once more by the deep reader, with an adversarial brief: find an
+   * input that makes the guard pass wrongly. Returns their word for the timeline and the PR, and
+   * the weightier verdict of the two; undefined when the reader is off. A head already read is not
+   * read again.
    */
   private async secondRead(
     item: WorkItem,
@@ -574,7 +592,15 @@ export class Delivery {
     settings: ReviewSettings,
     /** the resolved-version check's result at `head`, when there was one */
     resolved?: string[],
-  ): Promise<{ text: string; verdict: ReviewVerdict; report: ReviewReport | null } | undefined> {
+  ): Promise<
+    | {
+        text: string
+        verdict: ReviewVerdict
+        report: ReviewReport | null
+        deep?: ReviewReport | null
+      }
+    | undefined
+  > {
     if (!settings.enabled) return undefined
     const { items } = this.deps
     if (!this.deps.env) {
@@ -584,21 +610,97 @@ export class Delivery {
       log(text)
       return { text, verdict: 'error', report: null }
     }
-    const last = items.pulls.review(item.id)
-    if (last?.head === head && last.report)
-      return { text: renderReview(last.report), verdict: last.verdict, report: last.report }
-    const result = await this.readChange(item, item.base_commit, head, {
+    const second = await this.reading(item, head, log, 'second', {
       model: settings.model,
       resolved,
     })
+    const paths = settings.deep?.length
+      ? deepPaths(await this.changedPaths(item.id, item.base_commit, head), settings)
+      : []
+    if (!paths.length) return second
+    // a deep reading that cannot run is said and counts as a failed one: the guarded paths were
+    // not read the way the repository asked
+    const deep = await this.reading(item, head, log, 'deep', {
+      model: deepModel(settings),
+      resolved,
+      paths,
+    }).catch((e: Error) => {
+      const text = `deep reader failed: ${e.message.slice(0, 300)}`
+      const run_id = runIdFor(`${item.id}-deep-review`)
+      items.pulls.addReview({
+        item_id: item.id,
+        head,
+        reader: 'deep',
+        run_id,
+        verdict: 'error',
+        report: null,
+        cost_usd: null,
+        turns: null,
+        duration_s: null,
+      })
+      items.event(item.id, 'factory', 'review', text, run_id)
+      log(text)
+      return { text, verdict: 'error' as const, report: null }
+    })
+    return {
+      text: `${second.text}\n\n${deep.text}`,
+      verdict: combinedVerdict(second.verdict, deep.verdict),
+      report: second.report,
+      deep: deep.report,
+    }
+  }
+
+  /** One reader's reading of `base..head`, recorded on the task; a head already read is reused. */
+  private async reading(
+    item: WorkItem,
+    head: string,
+    log: (m: string) => void,
+    reader: Reader,
+    opts: { model?: string; resolved?: string[]; paths?: string[] },
+  ): Promise<{ text: string; verdict: ReviewVerdict; report: ReviewReport | null }> {
+    const { items } = this.deps
+    const what = reader === 'deep' ? `\n\n${deepPathsText(opts.paths ?? [])}` : ''
+    const last = items.pulls.review(item.id, reader)
+    if (last?.head === head && last.report)
+      return {
+        text: `${renderReview(last.report, reader)}${what}`,
+        verdict: last.verdict,
+        report: last.report,
+      }
+    const result = await this.readChange(item, item.base_commit, head, { ...opts, reader })
     if (result.retried) {
       items.event(item.id, 'factory', 'review', result.retried.text, result.retried.run_id)
       log(result.retried.text)
     }
-    items.pulls.addReview({ item_id: item.id, head, ...result.stored })
-    items.event(item.id, 'factory', 'review', result.text, result.stored.run_id)
-    log(`second reader: ${result.stored.verdict}`)
-    return { text: result.text, verdict: result.stored.verdict, report: result.report }
+    const text = `${result.text}${what}`
+    items.pulls.addReview({ item_id: item.id, head, reader, ...result.stored })
+    items.event(item.id, 'factory', 'review', text, result.stored.run_id)
+    log(`${readerName(reader)}: ${result.stored.verdict}`)
+    return { text, verdict: result.stored.verdict, report: result.report }
+  }
+
+  /** the paths `base..head` changes; a renamed file under both its paths */
+  private async changedPaths(id: string, base: string, head: string): Promise<string[]> {
+    const out = await this.base.paths
+      .repo(id)
+      .git(['diff', '--name-only', '--no-renames', '-z', base, head])
+    return out.split('\0').filter(Boolean)
+  }
+
+  /**
+   * What the deep reader would read for `base..head` of a task: the repository's `review.deep`
+   * (its `.factory/factory.yaml` at the task's base over tiller.yaml), the changed paths those
+   * globs match, all changed paths, and the deep reader's model. For `tiller task review --deep`.
+   */
+  async deepScope(item: WorkItem, base: string, head: string) {
+    const settings = await this.reviewFor(item)
+    const changed = await this.changedPaths(item.id, base, head)
+    return {
+      globs: settings.deep ?? [],
+      paths: deepPaths(changed, settings),
+      changed,
+      model: deepModel(settings),
+    }
   }
 
   /**
@@ -692,10 +794,14 @@ export class Delivery {
     /**
      * `messages: false`: the task text alone, without what the human said later (for trying the
      * reader on a past state); `model`: read with this model in place of the task's;
-     * `resolved`: the resolved-version check's result at `head`
+     * `resolved`: the resolved-version check's result at `head`; `reader: 'deep'`: the deep
+     * reader's adversarial brief on `paths`, the guarded paths of the change
      */
-    opts: { messages?: boolean; model?: string; resolved?: string[] } = {},
+    opts: ReadChangeOptions = {},
   ) {
+    const reader = opts.reader ?? 'second'
+    const who = readerName(reader)
+    const deep = reader === 'deep'
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(item)
@@ -718,12 +824,15 @@ export class Delivery {
       written: await this.lockfilesWritten(item.id, repo, base, head),
       resolved: opts.resolved,
     })
-    const text = (await this.base.paths.prompt('review.md'))
+    const template = deep ? 'review-deep.md' : 'review.md'
+    const guarded = (opts.paths ?? []).map((p) => `- \`${p}\``).join('\n')
+    const text = (await this.base.paths.prompt(template))
+      .replace('{{paths}}', () => guarded || '- (none named: every path of the change)')
       .replace('{{issue}}', () => issue)
       .replace('{{factory}}', () => factory)
       .replace('{{diff}}', () => diffForPrompt(diff))
     const readOnce = async () => {
-      const runId = runIdFor(`${item.id}-review`)
+      const runId = runIdFor(`${item.id}-${deep ? 'deep-' : ''}review`)
       const dir = await items.store.runDir(runId)
       await writeFile(join(dir, 'diff.patch'), diff)
       const tree = await repo.exportTree(head)
@@ -733,14 +842,14 @@ export class Delivery {
         kind: 'review',
         seq: null,
         head,
-        label: `${item.id} review`,
+        label: `${item.id} ${deep ? 'deep ' : ''}review`,
         config: read,
         limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model, config)),
         configId: configHash(read, text, ''),
         skills: [],
         image: profile.image,
         workspace: tree,
-        template: 'review.md',
+        template,
         prompt: text,
         context: '',
         resumed: null,
@@ -765,21 +874,21 @@ export class Delivery {
       runId = run.runId
       if (run.agent.exit !== 'ok') {
         verdict = 'error'
-        word = `second reader failed: agent ${run.agent.exit}`
+        word = `${who} failed: agent ${run.agent.exit}`
         break
       }
       try {
-        report = parseReview(run.agent.finalText)
+        report = parseReview(run.agent.finalText, reader)
         verdict = reviewVerdict(report)
-        word = renderReview(report)
+        word = renderReview(report, reader)
         break
       } catch (e) {
         verdict = 'error'
         const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
-        word = `second reader failed: ${why}`
+        word = `${who} failed: ${why}`
         if (attempt === 1)
           retried = {
-            text: `second reader's report could not be read: ${why}; reading once more`,
+            text: `${who}'s report could not be read: ${why}; reading once more`,
             run_id: runId,
           }
       }

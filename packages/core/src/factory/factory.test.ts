@@ -51,7 +51,7 @@ import { type PreflightLimits, PreflightLimitsSchema } from './preflight.js'
 import { RateLimits } from './rate-limit.js'
 import type { RegistryFacts } from './registry-facts.js'
 import { TaskRepo } from './repo.js'
-import type { ReviewSettings } from './review.js'
+import { REVIEW_DEFAULTS, type ReviewSettings } from './review.js'
 import { repoSettings } from './security.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
 
@@ -1352,7 +1352,7 @@ function fixtureRoot() {
   )
   mkdirSync(join(root, 'prompts', 'factory'), { recursive: true })
   // the real prompts: what the factory sends is what is tested
-  for (const name of ['preflight.md', 'review.md']) {
+  for (const name of ['preflight.md', 'review.md', 'review-deep.md']) {
     const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
     writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
   }
@@ -2905,6 +2905,118 @@ it("the second reader runs on the harness of its own model, not the task's", asy
   expect(ownManifest.agent).toMatchObject({ harness: 'opencode', model: 'qwen3-coder:30b' })
 })
 
+/** the factory's second reading after verification, with these review settings */
+const secondRead = (factory: unknown) =>
+  (
+    factory as {
+      delivery: {
+        secondRead(
+          i: WorkItem,
+          head: string,
+          log: (m: string) => void,
+          s: ReviewSettings,
+        ): Promise<{ text: string; verdict: string; report: unknown; deep?: unknown }>
+      }
+    }
+  ).delivery.secondRead.bind((factory as { delivery: object }).delivery)
+
+it('a change to a path of review.deep is read once more by the deep reader, on its own model', async () => {
+  const second = { summary: 'Fine.', findings: [] }
+  const deep = {
+    summary: 'Tried a symlinked parent.',
+    findings: [
+      {
+        kind: 'quality',
+        weight: 'change',
+        file: 'a.txt',
+        line: 1,
+        title: 'symlinked parent followed',
+        detail: 'd',
+      },
+    ],
+  }
+  const { items, factory, item, repo, requests, prompts } = await taskWithPr([
+    answerWith(second),
+    answerWith(deep),
+  ])
+  const head = await repo.head()
+  const before = requests.length
+  const settings: ReviewSettings = {
+    ...REVIEW_DEFAULTS,
+    enabled: true,
+    model: 'reader-model',
+    deep: ['docs/**', '*.txt'],
+    deep_model: 'deep-model',
+  }
+  const r = await secondRead(factory)(item, head, () => {}, settings)
+  expect(requests.length).toBe(before + 2)
+  // the concerns of the deep reader are the change's concerns
+  expect(r).toMatchObject({ verdict: 'concerns', report: second, deep })
+  expect(r.text.split('\n\n')).toEqual([
+    'second reader: no concerns',
+    'Fine.',
+    'deep reader: 1 concern',
+    'Tried a symlinked parent.',
+    '- [quality] `a.txt:1` symlinked parent followed: d',
+    '(read for the guarded paths of review.deep: `a.txt`)',
+  ])
+  // the adversarial brief, told which guarded paths the change touches, with the task and diff
+  const brief = prompts.at(-1) as string
+  expect(brief).toContain('You are the deep reader')
+  expect(brief).toContain('- `a.txt`')
+  expect(brief).toContain('+task version')
+  expect(prompts.at(-2)).toContain('You are the second reader')
+  // recorded like a reading: verdict and cost of each, told apart by reader
+  expect(items.pulls.review(item.id)).toMatchObject({ reader: 'second', verdict: 'ok', head })
+  const stored = items.pulls.review(item.id, 'deep')
+  expect(stored).toMatchObject({ reader: 'deep', verdict: 'concerns', head, cost_usd: 0.04 })
+  expect(items.pulls.reviewCost(item.id)).toBeCloseTo(0.08, 9)
+  const manifest = await readManifest(join(items.store.artifactsDir, stored?.run_id as string))
+  expect(manifest.run.kind).toBe('review')
+  expect(manifest.agent.model).toBe('deep-model')
+  expect(manifest.sandbox.workspace).toBe('read-only')
+  expect(
+    items
+      .events(item.id)
+      .filter((e) => e.kind === 'review')
+      .map((e) => e.text?.split('\n')[0]),
+  ).toEqual(['second reader: no concerns', 'deep reader: 1 concern'])
+  // a head already read is not read again, by either reader
+  const again = await secondRead(factory)(item, head, () => {}, settings)
+  expect(requests.length).toBe(before + 2)
+  expect(again.text).toBe(r.text)
+  expect(again.verdict).toBe('concerns')
+})
+
+it('a change that touches no path of review.deep gets no deep reading', async () => {
+  const { items, factory, item, repo, requests } = await taskWithPr(
+    answerWith({ summary: '', findings: [] }),
+  )
+  const before = requests.length
+  const settings = { ...REVIEW_DEFAULTS, enabled: true, deep: ['src/sandbox/**'] }
+  const r = await secondRead(factory)(item, await repo.head(), () => {}, settings)
+  expect(requests.length).toBe(before + 1)
+  expect(r).toMatchObject({ verdict: 'ok', text: 'second reader: no concerns' })
+  expect(items.pulls.review(item.id, 'deep')).toBeUndefined()
+})
+
+it('a deep reading that cannot run is recorded as failed and weighs as an error', async () => {
+  const { items, factory, item, repo } = await taskWithPr(answerWith({ summary: '', findings: [] }))
+  const internals = factory as unknown as {
+    delivery: { readChange(...a: unknown[]): Promise<unknown> }
+  }
+  const read = internals.delivery.readChange.bind(internals.delivery)
+  internals.delivery.readChange = async (...a: unknown[]) => {
+    if ((a[3] as { reader?: string }).reader === 'deep') throw new Error('no image')
+    return read(...a)
+  }
+  const settings = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a.txt'] }
+  const r = await secondRead(factory)(item, await repo.head(), () => {}, settings)
+  expect(r).toMatchObject({ verdict: 'error', deep: null })
+  expect(r.text).toBe('second reader: no concerns\n\ndeep reader failed: no image')
+  expect(items.pulls.review(item.id, 'deep')).toMatchObject({ verdict: 'error', report: null })
+})
+
 it('a second reader that cannot be understood twice says so and decides nothing', async () => {
   const { factory, item, repo, requests } = await taskWithPr('I think it is fine.')
   const before = requests.length
@@ -3574,6 +3686,44 @@ it('security.merge: auto: an eligible pull request is marked ready and gets auto
   await factory.syncPrs()
   expect(calls).toHaveLength(2)
   expect(timeline()).toHaveLength(2)
+})
+
+it('security.merge: auto: a deep reading of the task must be of the head and without concerns', async () => {
+  const { items, item, factory, head, calls } = await eligibleTask()
+  const decision = () =>
+    items
+      .events(item.id)
+      .findLast((e) => e.text?.startsWith('merge decision:'))
+      ?.text?.split('\n')
+  const deep = (run_id: string, at: string, verdict: 'ok' | 'concerns') =>
+    items.pulls.addReview({
+      run_id,
+      item_id: item.id,
+      head: at,
+      reader: 'deep',
+      verdict,
+      report: null,
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+  // the deep reader read an earlier commit: this head is not read where it matters most
+  deep('deep-1', 'f'.repeat(40), 'ok')
+  await factory.syncPrs()
+  expect(calls).toEqual([])
+  expect(decision()).toEqual([
+    'merge decision: a human merges, the pull request stays a draft',
+    '- review: the deep reader has not read the head',
+  ])
+  // the second reader's latest reading is still the one that counts as its own
+  expect(items.pulls.review(item.id)?.run_id).toBe('review-1')
+  // the timeline keeps the decision of a settled CI state; auto-merge computes it again each sync
+  deep('deep-2', head, 'concerns')
+  await factory.syncPrs()
+  expect(calls).toEqual([])
+  deep('deep-3', head, 'ok')
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${head}`])
 })
 
 it('security.merge: auto: a pull request GitHub could merge at once is marked ready and left to a human, with one comment', async () => {

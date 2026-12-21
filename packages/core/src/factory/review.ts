@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { Harness } from '../config/config.js'
 import { isLocalModel, type LocalModels } from '../sandbox/local-models.js'
 import { UserError } from '../util/errors.js'
+import { matchGlobs } from '../util/glob.js'
 
 /**
  * The second reader. After a change passed verification, a read-only agent reads it
@@ -38,11 +39,20 @@ export type ReviewVerdict = 'ok' | 'notes' | 'concerns' | 'error'
 
 const FENCE = /```json\s*\n([\s\S]*?)```/g
 
+/** Who read: the second reader, or the deep reader of a change to the paths in `review.deep`. */
+export type Reader = 'second' | 'deep'
+
+/** how the timeline, the pull request and the agent's message name a reader */
+export const readerName = (reader: Reader) => (reader === 'deep' ? 'deep reader' : 'second reader')
+
 /** The report is the last fenced JSON block of the reader's final message. */
-export function parseReview(finalText: string | undefined): ReviewReport {
+export function parseReview(
+  finalText: string | undefined,
+  reader: Reader = 'second',
+): ReviewReport {
   const blocks = [...(finalText ?? '').matchAll(FENCE)]
   const raw = blocks.at(-1)?.[1]
-  if (!raw) throw new Error("no JSON block in the second reader's answer")
+  if (!raw) throw new Error(`no JSON block in the ${readerName(reader)}'s answer`)
   return ReviewReportSchema.parse(JSON.parse(raw))
 }
 
@@ -52,12 +62,23 @@ const blocking = (f: ReviewFinding) => f.weight === 'change' || f.kind === 'veri
 export const reviewVerdict = (r: ReviewReport): ReviewVerdict =>
   r.findings.some(blocking) ? 'concerns' : r.findings.length ? 'notes' : 'ok'
 
+const WEIGHT: Record<ReviewVerdict, number> = { ok: 0, notes: 1, error: 2, concerns: 3 }
+
+/**
+ * The verdict of the second reading and the deep one together: the weightier one. Concerns of
+ * either reader are concerns of the change; a deep reading that failed leaves the change unread
+ * where it mattered most, so it is not outweighed by a second reading without concerns.
+ */
+export const combinedVerdict = (...verdicts: ReviewVerdict[]): ReviewVerdict =>
+  verdicts.reduce((a, b) => (WEIGHT[b] > WEIGHT[a] ? b : a), 'ok')
+
 const where = (f: ReviewFinding) => (f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '')
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 /** For the timeline and the PR: the verdict line, then one entry per finding, concerns first. */
-export function renderReview(r: ReviewReport): string {
-  if (!r.findings.length) return `second reader: no concerns${r.summary ? `\n\n${r.summary}` : ''}`
+export function renderReview(r: ReviewReport, reader: Reader = 'second'): string {
+  const who = readerName(reader)
+  if (!r.findings.length) return `${who}: no concerns${r.summary ? `\n\n${r.summary}` : ''}`
   const concerns = r.findings.filter(blocking)
   const notes = r.findings.filter((f) => !blocking(f))
   const head = [
@@ -70,7 +91,7 @@ export function renderReview(r: ReviewReport): string {
     return `- [${tag}] ${at ? `\`${at}\` ` : ''}${f.title}${f.detail ? `: ${f.detail}` : ''}`
   }
   return [
-    `second reader: ${head}`,
+    `${who}: ${head}`,
     ...(r.summary ? ['', r.summary] : []),
     '',
     ...concerns.map(line),
@@ -155,6 +176,13 @@ export interface ReviewSettings {
   model?: string
   fix: 'off' | 'auto'
   max_rounds: number
+  /**
+   * Globs of paths that guard something (`util/glob.ts`): a change touching one is read once
+   * more, by the deep reader, with an adversarial brief. None or empty = no deep reading.
+   */
+  deep?: string[]
+  /** the deep reader's model; none = the second reader's (`model`, else the task's) */
+  deep_model?: string
 }
 
 export const ReviewSettingsSchema = z
@@ -163,6 +191,8 @@ export const ReviewSettingsSchema = z
     model: z.string().min(1).optional(),
     fix: z.enum(['off', 'auto']).optional(),
     max_rounds: z.number().int().min(0).optional(),
+    deep: z.array(z.string().min(1)).optional(),
+    deep_model: z.string().min(1).optional(),
   })
   .strict()
 
@@ -183,6 +213,20 @@ export function readerHarness(
 }
 
 export const REVIEW_DEFAULTS: ReviewSettings = { enabled: false, fix: 'off', max_rounds: 1 }
+
+/** the model the deep reader reads with; undefined = the task's */
+export const deepModel = (s: ReviewSettings) => s.deep_model ?? s.model
+
+/** the line under a deep reading that says which guarded paths it read for (ten named at most) */
+export function deepPathsText(paths: string[]): string {
+  const named = paths.slice(0, 10).map((p) => `\`${p}\``)
+  const more = paths.length > named.length ? `, and ${paths.length - named.length} more` : ''
+  return `(read for the guarded paths of review.deep: ${named.join(', ')}${more})`
+}
+
+/** The changed paths the deep reader is for: those `review.deep` lists, sorted. */
+export const deepPaths = (changed: string[], s: Pick<ReviewSettings, 'deep'>) =>
+  matchGlobs([...new Set(changed)].sort(), s.deep ?? [])
 
 /** tiller.yaml `factory.review` over the defaults */
 export function reviewSettings(raw: unknown): ReviewSettings {
@@ -210,15 +254,35 @@ export function resolveReview(factory: ReviewSettings, repoFile?: string): Revie
   return { ...factory, ...defined(own) }
 }
 
-/** The concerns of a reading, as the agent's next message. Notes stay with the human. */
-export function concernsMessage(r: ReviewReport, round: number, rounds: number): string {
+/**
+ * The concerns of a reading, as the agent's next message: the second reader's, then the deep
+ * reader's (either may be absent). Notes stay with the human.
+ */
+export function concernsMessage(
+  r: ReviewReport | null,
+  round: number,
+  rounds: number,
+  deep?: ReviewReport | null,
+): string {
   const at = (f: ReviewFinding) => (where(f) ? `\`${where(f)}\` ` : '')
-  return [
-    `A second reader (a separate, read-only session that saw only the task and your diff) has concerns about this change. This is review round ${round} of ${rounds}; a human reviews the pull request after it.`,
-    '',
-    ...r.findings
+  const list = (report: ReviewReport | null | undefined) =>
+    (report?.findings ?? [])
       .filter(blocking)
-      .map((f) => `- [${f.kind}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`),
+      .map((f) => `- [${f.kind}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`)
+  const second = list(r)
+  const deeper = list(deep)
+  const who =
+    second.length && deeper.length
+      ? 'A second reader and a deep reader (separate, read-only sessions that saw only the task and your diff; the deep reader looked for inputs that get past the guards this change touches) have'
+      : deeper.length
+        ? 'A deep reader (a separate, read-only session that saw only the task and your diff, and looked for inputs that get past the guards this change touches) has'
+        : 'A second reader (a separate, read-only session that saw only the task and your diff) has'
+  return [
+    `${who} concerns about this change. This is review round ${round} of ${rounds}; a human reviews the pull request after it.`,
+    '',
+    ...second,
+    ...(second.length && deeper.length ? ['', 'The deep reader:', ''] : []),
+    ...deeper,
     '',
     'Fix what is right. Where a concern is wrong, leave the code and say why in your summary.',
   ].join('\n')

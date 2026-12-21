@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest'
 import {
+  combinedVerdict,
   concernsMessage,
+  deepModel,
+  deepPaths,
+  deepPathsText,
   diffForPrompt,
   factorySection,
   lockfileWritten,
@@ -201,4 +205,88 @@ it('the message to the agent carries the concerns, not the notes', () => {
   // a finding about the checks is a concern whatever its weight
   expect(m).toContain('- [verification] `a.test.ts` asserts nothing')
   expect(m).not.toContain('style')
+})
+
+const finding = (title: string, weight: 'change' | 'note' = 'change') => ({
+  kind: 'quality' as const,
+  weight,
+  file: 'gw.ts',
+  title,
+  detail: '',
+})
+
+it('review.deep and review.deep_model: set in tiller.yaml or by the repository, field by field', () => {
+  expect(reviewSettings({ deep: ['src/sandbox/**'], deep_model: 'claude-opus-5-5' })).toEqual({
+    ...REVIEW_DEFAULTS,
+    deep: ['src/sandbox/**'],
+    deep_model: 'claude-opus-5-5',
+  })
+  expect(() => reviewSettings({ deep: 'src/**' })).toThrow()
+  expect(() => reviewSettings({ deep: [''] })).toThrow()
+  const factory = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a/**'] }
+  expect(resolveReview(factory, 'review: { deep: [b/**, c.ts] }\n')).toEqual({
+    ...factory,
+    deep: ['b/**', 'c.ts'],
+  })
+  // the deep reader reads on its own model, else the second reader's, else the task's
+  expect(deepModel({ ...REVIEW_DEFAULTS, model: 'a', deep_model: 'b' })).toBe('b')
+  expect(deepModel({ ...REVIEW_DEFAULTS, model: 'a' })).toBe('a')
+  expect(deepModel(REVIEW_DEFAULTS)).toBeUndefined()
+})
+
+it('the deep reader is for the changed paths review.deep lists, and for none without it', () => {
+  const changed = [
+    'src/sandbox/gateway.ts',
+    'README.md',
+    'src/verify/run.ts',
+    'src/sandbox/gateway.ts',
+  ]
+  expect(deepPaths(changed, { deep: ['src/verify/**', 'src/sandbox/**'] })).toEqual([
+    'src/sandbox/gateway.ts',
+    'src/verify/run.ts',
+  ])
+  expect(deepPaths(changed, { deep: ['docs/**'] })).toEqual([])
+  expect(deepPaths(changed, {})).toEqual([])
+  expect(deepPathsText(['a', 'b'])).toBe('(read for the guarded paths of review.deep: `a`, `b`)')
+  const many = Array.from({ length: 12 }, (_, i) => `f${i}`)
+  expect(deepPathsText(many)).toMatch(/`f9`, and 2 more\)$/)
+})
+
+it("the two readings' verdict is the weightier one; a failed deep reading outweighs no concerns", () => {
+  expect(combinedVerdict('ok', 'ok')).toBe('ok')
+  expect(combinedVerdict('ok', 'notes')).toBe('notes')
+  expect(combinedVerdict('notes', 'error')).toBe('error')
+  expect(combinedVerdict('concerns', 'error')).toBe('concerns')
+  expect(combinedVerdict('ok', 'concerns')).toBe('concerns')
+  expect(combinedVerdict('error', 'ok')).toBe('error')
+})
+
+it('the deep reader is named as such in its rendering and its parse error', () => {
+  expect(renderReview({ summary: '', findings: [finding('symlinked parent')] }, 'deep')).toMatch(
+    /^deep reader: 1 concern\n\n- \[quality\] `gw.ts` symlinked parent$/,
+  )
+  expect(renderReview({ summary: 's', findings: [] }, 'deep')).toBe('deep reader: no concerns\n\ns')
+  expect(() => parseReview('no block', 'deep')).toThrow("no JSON block in the deep reader's answer")
+})
+
+it("the message to the agent carries the deep reader's concerns, also without the second's", () => {
+  const second: ReviewReport = { summary: '', findings: [finding('wrong name')] }
+  const deep: ReviewReport = {
+    summary: '',
+    findings: [finding('URL field leaks'), finding('maybe', 'note')],
+  }
+  const both = concernsMessage(second, 1, 1, deep)
+  expect(both).toMatch(/^A second reader and a deep reader/)
+  expect(both).toContain(
+    '- [quality] `gw.ts` wrong name\n\nThe deep reader:\n\n- [quality] `gw.ts` URL field leaks',
+  )
+  expect(both).not.toContain('maybe')
+  const deepOnly = concernsMessage(null, 1, 1, deep)
+  expect(deepOnly).toMatch(/^A deep reader \(/)
+  expect(deepOnly).toContain('- [quality] `gw.ts` URL field leaks')
+  expect(deepOnly).not.toContain('The deep reader:')
+  // the second reader alone: as before
+  expect(concernsMessage(second, 1, 1, { summary: '', findings: [] })).toMatch(
+    /^A second reader \(/,
+  )
 })

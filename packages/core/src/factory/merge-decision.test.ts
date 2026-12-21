@@ -85,6 +85,9 @@ it('all rules hold: may merge without a human', () => {
   )
   // notes of the second reader are no concerns
   expect(mergeDecision({ ...ok(), review: 'notes' }).decision).toBe('merge')
+  // a deep reading of the head without concerns: as good as none needed
+  expect(mergeDecision({ ...ok(), deep: 'ok' }).decision).toBe('merge')
+  expect(mergeDecision({ ...ok(), deep: 'notes' }).decision).toBe('merge')
 })
 
 it('each rule failing on its own keeps the pull request for a human and names the rule', () => {
@@ -123,6 +126,9 @@ it('each rule failing on its own keeps the pull request for a human and names th
     ['review', { review: 'concerns' }, /raised concerns/],
     ['review', { review: 'error' }, /could not read/],
     ['review', { review: null }, /has not read the head/],
+    ['review', { deep: 'concerns' }, /^the deep reader raised concerns$/],
+    ['review', { deep: 'error' }, /^the deep reader could not read the change$/],
+    ['review', { deep: null }, /^the deep reader has not read the head$/],
     [
       'diff',
       { changes: [...changes(), { path: 'src/a.ts', base: 'a', head: 'b' }] },

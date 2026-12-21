@@ -70,6 +70,17 @@ export const MIGRATIONS: Migration[] = [
       if (!columns.includes('target')) db.exec('ALTER TABLE work_prs ADD COLUMN target TEXT')
     },
   },
+  {
+    name: 'a reading names its reader, the second or the deep one (work_reviews.reader)',
+    // readings from before were all the second reader's
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_reviews)').all() as { name: string }[]
+      ).map((c) => c.name)
+      if (!columns.includes('reader'))
+        db.exec("ALTER TABLE work_reviews ADD COLUMN reader TEXT NOT NULL DEFAULT 'second'")
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */
