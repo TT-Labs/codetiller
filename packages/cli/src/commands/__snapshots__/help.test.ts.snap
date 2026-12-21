@@ -500,38 +500,41 @@ shell, its tests run by the factory; nothing is recorded on the task, also with 
 the recorded notes and ok readings of a period, read again
 
 Options:
-  --base <commit>    read the change from this commit (default: the task's base)
-  --head <commit>    up to this commit (default: the head of the task branch)
-  --json             print the report as JSON
-  --task-only        give the reader the task text without the human messages that came later
-  --deep             the deep reader in place of the second: an adversarial reading of the paths the
-                     repository's review.deep lists (all changed paths when none match), on
-                     review.deep_model; with --send, send the deep reader's last reading's findings
-                     (review.deep_send)
-  --prove            the reader may back its findings with tests: it reads on a throwaway writable
-                     export with a shell, and the factory runs the tests its findings name on the
-                     head in a fresh container without network (review.prove_timeout_s); prints each
-                     finding proven or claimed
-  --findings         print the findings of the task's last reading (and the deep reader's), numbered
-                     (concerns first), each with its proof when the reading proved: proven (still
-                     open or fixed) or claimed, the test, its result on the branch and after the
-                     fix; reads nothing
-  --send <which>     send findings of the task's last reading (the second reader's; with --deep the
-                     deep reader's) to the agent and queue a run: all, concerns, notes, or numbers
-                     from --findings (1,3); needs --reading; not counted as a review round
-  --reading <run>    with --send: the reading --findings printed; refused when the change was read
-                     again since
-  --reread           read the second reader's recorded notes and ok readings again with today's
-                     prompt, at the head each read (of all tasks, or of <id>); prints old against
-                     new verdicts, records nothing
-  --since <date>     with --reread: readings made on or after this date (required)
-  --until <date>     with --reread: and before this date
-  --repo <name>      with --reread: readings of tasks of this repository (owner/name)
-  --classify <mode>  with --reread: scenario or weight in place of each task's review.classify
-  --yes              with --reread: start without asking about the expected cost
-  --max-usd <n>      with --reread: stop once the readings have spent this much (default: the
-                     expected cost and a margin)
-  -h, --help         display help for command
+  --base <commit>       read the change from this commit (default: the task's base)
+  --head <commit>       up to this commit (default: the head of the task branch)
+  --json                print the report as JSON
+  --task-only           give the reader the task text without the human messages that came later
+  --deep                the deep reader in place of the second: an adversarial reading of the paths
+                        the repository's review.deep lists (all changed paths when none match), on
+                        review.deep_model; with --send, send the deep reader's last reading's
+                        findings (review.deep_send)
+  --prove               the reader may back its findings with tests: it reads on a throwaway
+                        writable export with a shell, and the factory runs the tests its findings
+                        name on the head in a fresh container without network
+                        (review.prove_timeout_s); prints each finding proven or claimed
+  --findings            print the findings of the task's last reading (and the deep reader's),
+                        numbered (concerns first), each with its proof when the reading proved:
+                        proven (still open or fixed) or claimed, the test, its result on the branch
+                        and after the fix; reads nothing
+  --send <which>        send findings of the task's last reading (the second reader's; with --deep
+                        the deep reader's) to the agent and queue a run: all, concerns, notes, or
+                        numbers from --findings (1,3); needs --reading; not counted as a review
+                        round
+  --reading <run>       with --send: the reading --findings printed; refused when the change was
+                        read again since
+  --reread              read the second reader's recorded notes and ok readings again with today's
+                        prompt, at the head each read (of all tasks, or of <id>); prints old against
+                        new verdicts, records nothing
+  --since <date>        with --reread: readings made on or after this date (required)
+  --until <date>        with --reread: and before this date
+  --repo <name>         with --reread: readings of tasks of this repository (owner/name)
+  --classify <mode>     with --reread: scenario or weight in place of each task's review.classify
+  --yes                 with --reread: start without asking about the expected cost
+  --max-usd <n>         with --reread: stop once the readings have spent this much (default: the
+                        expected cost and a margin)
+  --max-wait <minutes>  with --reread: wait at most this long in all for the model API's rate limit
+                        before stopping (default 60)
+  -h, --help            display help for command
 
 $ tiller task ci --help
 Usage: tiller task ci [options] <id>

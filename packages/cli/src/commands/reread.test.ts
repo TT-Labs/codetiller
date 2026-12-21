@@ -197,3 +197,76 @@ it('--reread --json: stdout carries only the JSON, the rest goes to stderr', asy
   expect(t.err[0]).toContain('expected cost about $0.50')
   expect(t.err.at(-1)).toBe(`spent $0.25 on 1 reading; written to ${batchFile(t.artifacts)}`)
 })
+
+/** a reader that answers the rate limit (429) `limited` times per reading before it reads */
+function limitedFake(limited: number, retryAfterS?: number) {
+  const calls: string[] = []
+  const factory: Rereader = {
+    rereadCandidates: () => ({ candidates: readings.slice(0, 2), rounds: 0 }),
+    reread: async (c) => {
+      calls.push(c.reading.run_id)
+      const n = calls.filter((r) => r === c.reading.run_id).length
+      const base = { candidate: c, classify: 'scenario' as const, run_id: `N-${n}` }
+      return n <= limited
+        ? {
+            ...base,
+            verdict: 'error',
+            cost_usd: 0,
+            text: "second reader failed: agent error (the model API's rate limit)",
+            rateLimited: retryAfterS === undefined ? {} : { retryAfterS },
+          }
+        : { ...base, verdict: 'concerns', cost_usd: 0.25, text: 'second reader: …' }
+    },
+  }
+  return { factory, calls }
+}
+
+it('--reread waits out a 429 with the back-off of runs and reads that reading again: done, not an error', async () => {
+  const { factory, calls } = limitedFake(2)
+  const t = io()
+  const slept: number[] = []
+  await rereadCommand(
+    factory,
+    undefined,
+    { since: '2026-12-01', yes: true },
+    { ...t.io, sleep: async (ms) => void slept.push(ms) },
+  )
+  expect(calls).toEqual(['R-1', 'R-1', 'R-1', 'R-2', 'R-2', 'R-2'])
+  // 5 min, then doubled; a reading that succeeds starts the doubling over
+  expect(slept).toEqual([300_000, 600_000, 300_000, 600_000])
+  expect(t.err).toContain("T-1 R-1: the model API's rate limit; reading it again in 300 s")
+  const text = t.out.join('\n')
+  expect(text).toContain('T-1 R-1 at 1aaaaaa: notes → concerns (a human message followed)')
+  expect(text).not.toContain('errors')
+  expect(text).not.toContain('not read')
+  const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
+  expect(batch.summary).toMatchObject({ readings: 2, errors: 0, notRead: 0 })
+  expect(batch).toMatchObject({ waited_s: 1800, stopped: null, not_read: [] })
+  expect(batch.readings.map((r: { new: string }) => r.new)).toEqual(['concerns', 'concerns'])
+})
+
+it("--reread waits at least the API's retry-after, and stops at --max-wait: the rest not read, not errors", async () => {
+  const { factory, calls } = limitedFake(99, 900)
+  const t = io()
+  const slept: number[] = []
+  await rereadCommand(
+    factory,
+    undefined,
+    { since: '2026-12-01', yes: true, maxWait: '30' },
+    { ...t.io, sleep: async (ms) => void slept.push(ms) },
+  )
+  // 900 s (the retry-after over 300), then 900 again (over 600); 1200 more would pass 30 min
+  expect(slept).toEqual([900_000, 900_000])
+  expect(calls).toEqual(['R-1', 'R-1', 'R-1'])
+  expect(t.out).toContain(
+    "stopped on the model API's rate limit: waiting 1200 s more would pass --max-wait 30 min (30 min waited): 2 of 2 readings not read",
+  )
+  expect(t.out.join('\n')).toContain('not read 2 readings: the batch stopped before them')
+  const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
+  expect(batch.summary).toMatchObject({ readings: 0, errors: 0, notRead: 2 })
+  expect(batch).toMatchObject({ waited_s: 1800, not_read: ['R-1', 'R-2'] })
+  for (const bad of ['-1', 'long', ''])
+    await expect(
+      rereadCommand(factory, undefined, { since: '2026-12-01', maxWait: bad }, io().io),
+    ).rejects.toThrow(/--max-wait: not a number of minutes/)
+})

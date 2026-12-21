@@ -113,6 +113,11 @@ export interface RereadResult {
   cost_usd: number | null
   /** the new reading's word (as on the timeline), or why it failed */
   text: string
+  /**
+   * the model API's rate limit (HTTP 429) ended the reading, and how long it asked to wait: not a
+   * reading that errored but one not done yet; `--reread` waits and reads it again
+   */
+  rateLimited?: { retryAfterS?: number }
 }
 
 export interface RereadSummary {
@@ -142,9 +147,14 @@ export interface RereadSummary {
   }
   /** readings that could not be read again */
   errors: number
+  /**
+   * readings not done: the batch stopped before them (`--max-usd`, or the model API's rate limit
+   * outlasted `--max-wait`); not counted as errors
+   */
+  notRead: number
 }
 
-export function rereadSummary(results: RereadResult[], rounds = 0): RereadSummary {
+export function rereadSummary(results: RereadResult[], rounds = 0, notRead = 0): RereadSummary {
   const of = (v: RereadVerdict) => results.filter((r) => r.candidate.reading.verdict === v)
   const notes = of('notes')
   const ok = of('ok')
@@ -167,6 +177,7 @@ export function rereadSummary(results: RereadResult[], rounds = 0): RereadSummar
       nowNotes: ok.filter((r) => r.verdict === 'notes').length,
     },
     errors: results.filter((r) => r.verdict === 'error').length,
+    notRead,
   }
 }
 
@@ -186,5 +197,6 @@ export function renderRereadSummary(s: RereadSummary): string {
     `notes  ${s.notes.readings} readings · a human message followed ${s.notes.actedOn} · of those now concerns ${s.notes.actedOnNowConcerns}${pct(s.notes.actedOnNowConcerns, s.notes.actedOn)} · without a human message now concerns ${s.notes.otherNowConcerns}`,
     `ok     ${s.ok.readings} readings · now concerns without a human message (false alarms) ${s.ok.falseAlarms}${pct(s.ok.falseAlarms, s.ok.readings)} · now concerns after which a human message followed ${s.ok.nowConcernsActedOn} · now notes ${s.ok.nowNotes}`,
     ...(s.errors ? [`errors ${s.errors} readings could not be read again`] : []),
+    ...(s.notRead ? [`not read ${s.notRead} readings: the batch stopped before them`] : []),
   ].join('\n')
 }

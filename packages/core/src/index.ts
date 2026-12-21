@@ -106,6 +106,7 @@ export {
 // named by the inferred types of the API routes
 export type { ClaimReason, ProofOutcome, ProofState } from './factory/proof.js'
 export type { PrSyncState } from './factory/pulls.js'
+export { backoffSeconds } from './factory/rate-limit.js'
 export {
   expectedCost,
   type RereadCandidate,

@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import {
+  backoffSeconds,
   CLASSIFY_MODES,
   type Classify,
   expectedCost,
@@ -22,6 +23,8 @@ export interface RereadOpts {
   json?: boolean
   /** stop once the batch's readings have spent this much (US dollars) */
   maxUsd?: string
+  /** wait at most this many minutes in all for the model API's rate limit */
+  maxWait?: string
 }
 
 /** what `--reread` needs of the factory */
@@ -58,13 +61,19 @@ export async function askToContinue(question: string): Promise<boolean> {
  */
 export const defaultMaxUsd = (expected: number) => Math.max(expected * 1.25, expected + 1)
 
+/** `--max-wait` when none is given (minutes): the rate limit may hold the batch this long in all */
+export const DEFAULT_MAX_WAIT_MIN = 60
+
 const usd = (n: number) => `$${n.toFixed(2)}`
 
 /**
  * `tiller task review --reread`: the second reader's recorded `notes` and `ok` readings of a
  * period read again with today's prompt, at the head each one read. The expected cost and the cap
  * (`--max-usd`) are said first and asked about (unless `--yes`); the batch stops once what it
- * spent reaches the cap. Prints old against new verdicts and the total spent, and writes it all to
+ * spent reaches the cap. A reading the model API's rate limit (HTTP 429) cut off is read again after
+ * the back-off of the factory's runs (doubling from 5 minutes, at least the API's `retry-after`),
+ * as long as the waits stay within `--max-wait` in all; else the batch stops there and the
+ * readings left are not read (not errors). Prints old against new verdicts and the total spent, and writes it all to
  * `<artifacts>/reread-<time>/reread.json`. Records nothing on the tasks, and its cost counts toward
  * no budget. The question and messages go to stderr; stdout carries the readings and the summary,
  * or with `--json` the JSON alone.
@@ -82,6 +91,8 @@ export async function rereadCommand(
     err?: (s: string) => void
     confirm?: (question: string) => Promise<boolean>
     now?: () => Date
+    /** waits out a rate limit's back-off */
+    sleep?: (ms: number) => Promise<void>
   },
 ) {
   const out = io.out ?? ((s: string) => process.stdout.write(`${s}\n`))
@@ -98,6 +109,13 @@ export async function rereadCommand(
     if (!opts.maxUsd.trim() || !Number.isFinite(maxUsd) || maxUsd <= 0)
       throw new UserError(`--max-usd: not an amount above 0: ${opts.maxUsd}`)
   }
+  let maxWaitMin = DEFAULT_MAX_WAIT_MIN
+  if (opts.maxWait !== undefined) {
+    maxWaitMin = Number(opts.maxWait)
+    if (!opts.maxWait.trim() || !Number.isFinite(maxWaitMin) || maxWaitMin < 0)
+      throw new UserError(`--max-wait: not a number of minutes: ${opts.maxWait}`)
+  }
+  const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const filter = {
     since: instant('--since', opts.since),
     ...(opts.until !== undefined ? { until: instant('--until', opts.until) } : {}),
@@ -126,19 +144,47 @@ export async function rereadCommand(
   const started = (io.now ?? (() => new Date()))()
   const results: RereadResult[] = []
   let spent = 0
+  /** seconds waited for the rate limit, in all */
+  let waited = 0
+  /** readings cut off by the rate limit in a row: the back-off doubles with each */
+  let inRow = 0
+  let stop: string | undefined
   for (const c of candidates) {
-    if (spent >= cap) break
-    const r = await factory.reread(c, classify)
+    let r: RereadResult | undefined
+    while (!stop && !r) {
+      if (spent >= cap) {
+        stop = `stopped at --max-usd ${usd(cap)}`
+        break
+      }
+      const read = await factory.reread(c, classify)
+      spent += read.cost_usd ?? 0
+      if (!read.rateLimited) {
+        inRow = 0
+        r = read
+        break
+      }
+      inRow++
+      const wait = backoffSeconds(inRow, read.rateLimited.retryAfterS)
+      if (waited + wait > maxWaitMin * 60) {
+        stop = `stopped on the model API's rate limit: waiting ${wait} s more would pass --max-wait ${maxWaitMin} min (${Math.round(waited / 60)} min waited)`
+        break
+      }
+      err(
+        `${c.item.id} ${c.reading.run_id}: the model API's rate limit; reading it again in ${wait} s`,
+      )
+      await sleep(wait * 1000)
+      waited += wait
+    }
+    if (!r) break
     results.push(r)
-    spent += r.cost_usd ?? 0
     if (!opts.json) out(`${rereadLine(r)}${r.verdict === 'error' ? `: ${r.text}` : ''}`)
   }
   const notRead = candidates.slice(results.length)
-  const stopped = notRead.length
-    ? `stopped at --max-usd ${usd(cap)}: ${notRead.length} of ${candidates.length} readings not read`
+  const stopped = stop
+    ? `${stop}: ${notRead.length} of ${candidates.length} readings not read`
     : undefined
   const spentLine = `spent ${usd(spent)} on ${results.length} reading${results.length === 1 ? '' : 's'}`
-  const summary = rereadSummary(results, rounds)
+  const summary = rereadSummary(results, rounds, notRead.length)
   const dir = join(io.artifacts, `reread-${started.toISOString().replace(/[:.]/g, '-')}`)
   const file = join(dir, 'reread.json')
   const batch = {
@@ -147,6 +193,9 @@ export async function rereadCommand(
     expected_usd: cost.usd,
     max_usd: cap,
     spent_usd: spent,
+    max_wait_min: maxWaitMin,
+    waited_s: waited,
+    stopped: stopped ?? null,
     not_read: notRead.map((c) => c.reading.run_id),
     summary,
     readings: results.map((r) => ({

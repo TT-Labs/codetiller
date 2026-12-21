@@ -3479,6 +3479,49 @@ it('--reread: recorded notes and ok readings of a period, read again at their he
   expect(failed.text).toMatch(/^could not be read again: /)
 })
 
+it("--reread: a reading the model API's rate limit cut off says so, with the retry-after, for the batch to wait", async () => {
+  const report = { summary: '', findings: [] }
+  const { items, factory, item, repo } = await taskWithPr(answerWith(report))
+  const head = await repo.head()
+  items.pulls.addReview({
+    item_id: item.id,
+    head,
+    run_id: 'R-ok',
+    verdict: 'ok',
+    report,
+    cost_usd: 0.5,
+    turns: 3,
+    duration_s: 10,
+  })
+  const [candidate] = factory.rereadCandidates({ since: '2000-01-01' }).candidates
+  const deps = (factory as unknown as { deps: { sandbox: Sandbox } }).deps
+  const inner = deps.sandbox
+  let left = 1
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const reading = req.mounts?.some((m) => m.container === '/tiller/prompt.md')
+      if (!reading || left === 0) return inner.exec(req)
+      left--
+      const result = { type: 'result', subtype: 'success', is_error: true, result: RATE_LIMIT_TEXT }
+      return {
+        exitCode: 1,
+        timedOut: false,
+        stdout: JSON.stringify(result),
+        stderr: '',
+        duration_s: 1,
+      }
+    },
+  }
+  const cut = await factory.reread(candidate as RereadCandidate)
+  expect(cut).toMatchObject({ verdict: 'error', rateLimited: {} })
+  expect(cut.text).toContain("the model API's rate limit")
+  // the next reading succeeds, and says nothing of a rate limit
+  const read = await factory.reread(candidate as RereadCandidate)
+  expect(read.verdict).toBe('ok')
+  expect(read.rateLimited).toBeUndefined()
+})
+
 it("the second reader can read with a model of its own, and that model's limits", async () => {
   const report = { summary: '', findings: [] }
   const { items, factory, item, repo, requests } = await taskWithPr(answerWith(report))
