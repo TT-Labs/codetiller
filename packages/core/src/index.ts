@@ -103,6 +103,9 @@ export {
 // named by the inferred types of the API routes
 export type { PrSyncState } from './factory/pulls.js'
 export {
+  numberedFindings,
+  REVIEW_LEVELS,
+  type ReviewLevel,
   type ReviewSettings,
   type ReviewVerdict,
   reviewSettings,

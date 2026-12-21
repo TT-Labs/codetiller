@@ -215,7 +215,7 @@ Parts run in order. Each part waits for the one before it to be merged or cancel
 3. Questions put the task into `WAITING_FOR_HUMAN`. Answer by queuing a run with the answer as the message.
 4. A finished run is [verified](verification.md). A verified commit is pushed and a draft pull request is opened (`PR_OPEN`). Without a GitHub token, or when verification fails, the task goes to `REVIEW` and nothing is pushed.
 5. A run that errors or times out leaves the task `FAILED`. It can be queued again. A run that stops at one of its [limits](configuration.md#agent-configs) shows on the timeline which limit and its value, for example `the run hit its turn limit of 150 turns (limits.max_turns)`. The same goes for `limits.timeout_s` and `limits.budget_usd`. A limit set for the run's model is named by that setting instead, for example `(factory.model_limits.claude-opus-5-5.max_turns)`. When the agent fails with any other error (a full disk, a sandbox that did not start), the timeline shows the last lines of its `agent.stderr.log`. A failed assessment shows them too. See [Operations](operations.md#disk).
-6. A run cut off by the model API's rate limit (HTTP 429) does not fail its task. The task goes back to `QUEUED`, and its timeline says `model API rate limit on <model>; retrying at <time> (retry 1 of 5)`. No run on that model starts before that time. The wait is 5 minutes, doubled after each further cut-off run of the task in a row, up to an hour, or longer if the model API asked for longer. The retry continues the same session and gets the same messages: the human's, the second reader's concerns, or the conflicts of an [update from the base branch](pull-requests.md#when-the-base-branch-moves). The cut-off run gets no delivery and no pull request comment. Its cost counts. After 5 retries in a row the task is `FAILED`. Queue it again to start the count over. See [Operations](operations.md#model-api-rate-limits).
+6. A run cut off by the model API's rate limit (HTTP 429) does not fail its task. The task goes back to `QUEUED`, and its timeline says `model API rate limit on <model>; retrying at <time> (retry 1 of 5)`. No run on that model starts before that time. The wait is 5 minutes, doubled after each further cut-off run of the task in a row, up to an hour, or longer if the model API asked for longer. The retry continues the same session and gets the same messages: the human's, the second reader's findings, or the conflicts of an [update from the base branch](pull-requests.md#when-the-base-branch-moves). The cut-off run gets no delivery and no pull request comment. Its cost counts. After 5 retries in a row the task is `FAILED`. Queue it again to start the count over. See [Operations](operations.md#model-api-rate-limits).
 
 Follow-up runs continue the agent's session, so the agent remembers what it did and why.
 
@@ -300,7 +300,7 @@ The factory reports, over all tasks and per repository, config and model:
 
 - a funnel: created, started, stopped by preflight, agent ran, delivered (verified), pull request opened, accepted;
 - the first-pass rate: the share of delivered tasks that needed a single run and no human message;
-- human interventions per task. Only messages a human wrote count, not the factory's own messages to the agent;
+- human interventions per task. Only messages from a human count (including second-reader findings a person [sent by hand](verification.md#send-findings-by-hand)), not the factory's own messages to the agent;
 - cost per delivered task and total cost.
 
 ### Experiments

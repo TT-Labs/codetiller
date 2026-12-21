@@ -15,6 +15,7 @@ import { CANCELLABLE, CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
 import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { exists } from './paths.js'
+import type { ReviewLevel } from './review.js'
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
 import { Sync } from './sync.js'
@@ -262,6 +263,8 @@ export class Factory {
       model?: string | null
       outOfOrder?: boolean
       person?: string
+      /** what the timeline's `enqueued` line says (findings a person sent), before any wait */
+      note?: string
     } = {},
   ) {
     const { person } = opts
@@ -300,7 +303,9 @@ export class Factory {
       id,
       'human',
       'enqueued',
-      waits ? `starts when ${waits.id} (the part before it) is merged` : null,
+      [opts.note, waits ? `starts when ${waits.id} (the part before it) is merged` : '']
+        .filter(Boolean)
+        .join('; ') || null,
       undefined,
       person,
     )
@@ -771,6 +776,27 @@ export class Factory {
 
   readChange(item: WorkItem, base: string, head: string, opts: { messages?: boolean } = {}) {
     return this.delivery.readChange(item, base, head, opts)
+  }
+
+  /**
+   * A person sends findings of the task's latest reading to the agent (which ones:
+   * `Delivery.findingsToSend`): their message and a run queued, as with `enqueue`, under the
+   * person's name. Not a review round: `max_rounds` caps the automatic round only, as with
+   * `/tiller` comments. `reading` (required): the run id of the reading the person saw, so no
+   * caller sends findings of a newer reading unseen.
+   */
+  async sendReview(
+    id: string,
+    which: 'all' | ReviewLevel | number[],
+    opts: { reading: string; person?: string },
+  ) {
+    if (!opts.reading)
+      throw new UserError('which reading the findings are from is required (its run id)')
+    const item = this.base.mustGet(id)
+    if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
+    const head = await this.head(id)
+    const { message, note } = this.delivery.findingsToSend(id, which, { ...opts, head })
+    return this.enqueue(id, message, { person: opts.person, note })
   }
 
   onboard(repo: string, opts: Parameters<typeof onboardRepo>[2]) {
