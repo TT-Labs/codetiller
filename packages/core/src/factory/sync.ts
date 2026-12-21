@@ -689,9 +689,19 @@ export class Sync {
       ci: ciForDecision(live),
       review: review?.head === head ? review.verdict : null,
       ...(await this.deepFor(item, head)),
+      ...(await this.provenFor(item, head)),
       changes: await this.changesOf(item, head).catch(() => null),
       alerts: this.items.alerts.forItem(item.id),
     })
+  }
+
+  /**
+   * The proven findings open at `head` (`review.prove_after_fix`): a reader's test that failed on
+   * the branch and has not passed since holds the merge back, whatever the agent said of it.
+   */
+  private async provenFor(item: WorkItem, head: string): Promise<Pick<MergeInput, 'proven'>> {
+    const proven = await this.delivery.provenOpen(item, head)
+    return proven ? { proven } : {}
   }
 
   /**

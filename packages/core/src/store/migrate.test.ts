@@ -123,7 +123,7 @@ it('timeline entries from before verdicts were stored get theirs from the text',
   )
   add.run('factory', 'state', 'verification failed: not an entry of that kind')
 
-  expect(migrate(db, path)).toMatchObject({ from: 2, to: 9, backup: `${path}.before-v9` })
+  expect(migrate(db, path)).toMatchObject({ from: 2, to: 10, backup: `${path}.before-v10` })
   const verdicts = (
     db.prepare('SELECT verdict FROM work_events ORDER BY id').pluck().all() as (string | null)[]
   ).map((v) => (v === null ? null : JSON.parse(v)))
@@ -154,10 +154,10 @@ it('timeline entries from before verdicts were stored get theirs from the text',
     null,
   ])
   // the copy from before the upgrade still has no column
-  const copy = new Database(`${path}.before-v9`, { readonly: true })
+  const copy = new Database(`${path}.before-v10`, { readonly: true })
   expect(columns(copy, 'work_events')).not.toContain('verdict')
   // a second open changes nothing
-  expect(migrate(db, path)).toEqual({ from: 9, to: 9 })
+  expect(migrate(db, path)).toEqual({ from: 10, to: 10 })
 })
 
 it('alerts from before ranges were kept get the columns, with nothing in them', () => {
@@ -173,7 +173,7 @@ it('alerts from before ranges were kept get the columns, with nothing in them', 
   db.prepare(
     "INSERT INTO work_alerts (repo, source, number, item_id, ecosystem, package, manifest, at) VALUES ('o/r', 'dependabot', 1, 'T-1', 'npm', 'lodash', 'package.json', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 9 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 10 })
   expect(columns(db, 'work_alerts')).toEqual(
     expect.arrayContaining(['vulnerable_range', 'first_patched']),
   )
@@ -251,7 +251,7 @@ it('timeline entries from before people were named get the column, naming nobody
   db.prepare(
     "INSERT INTO work_events (item_id, at, actor, kind, text) VALUES ('T-1', 't', 'human', 'message', 'hi')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 9 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 10 })
   expect(columns(db, 'work_events')).toContain('person')
   expect(db.prepare('SELECT person FROM work_events').pluck().get()).toBeNull()
 })
@@ -268,7 +268,7 @@ it('pull requests from before their target was kept get the column, NULL = the d
   db.prepare(
     "INSERT INTO work_prs (item_id, number, url, created_at) VALUES ('T-1', 7, 'u', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 5, to: 9 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 5, to: 10 })
   expect(columns(db, 'work_prs')).toContain('target')
   expect(db.prepare('SELECT target FROM work_prs').pluck().get()).toBeNull()
 })
@@ -287,7 +287,7 @@ it("readings from before readers were named get the column, as the second reader
   db.prepare(
     "INSERT INTO work_reviews (run_id, item_id, head, verdict, created_at) VALUES ('r1', 'T-1', 'h', 'ok', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 6, to: 9 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 6, to: 10 })
   expect(db.prepare('SELECT reader FROM work_reviews').pluck().get()).toBe('second')
 })
 
@@ -304,7 +304,7 @@ it('readings from before their scope was kept get the columns: full, nothing sen
   db.prepare(
     "INSERT INTO work_reviews (run_id, item_id, head, verdict, created_at) VALUES ('rv-1', 'T-1', 'h', 'ok', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 7, to: 9 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 7, to: 10 })
   expect(db.prepare('SELECT reader, scope, sent FROM work_reviews').get()).toEqual({
     reader: 'second',
     scope: 'full',
@@ -321,14 +321,38 @@ it('a database from before proofs were kept gets the table, empty, and the versi
   db.prepare(
     "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES ('T-1', 't', '', 'o/r', '', 'default', 'abc', 'tiller/t-1', 'PR_OPEN', 'manual', 't', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 8, to: 9 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 8, to: 10 })
   expect(columns(db, 'work_proofs')).toEqual(
     expect.arrayContaining(['run_id', 'item_id', 'finding', 'state', 'result_after_fix']),
   )
   expect(db.prepare('SELECT count(*) FROM work_proofs').pluck().get()).toBe(0)
   expect(db.prepare('SELECT title FROM work_items').pluck().get()).toBe('t')
   // a tiller from before proofs refuses the database instead of leaving them unread
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -1))).toThrow(
-    'tiller.db has schema version 9, this tiller knows 8',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -2))).toThrow(
+    'tiller.db has schema version 10, this tiller knows 8',
   )
+})
+
+it('proofs from before a fix was checked get the columns and the table, never run after a fix nor refused', () => {
+  const db = new Database(':memory:')
+  migrate(db, ':memory:', [])
+  // as the build before this migration left it
+  db.exec('ALTER TABLE work_proofs DROP COLUMN after_fix_head')
+  db.exec('ALTER TABLE work_proofs DROP COLUMN refusal')
+  db.exec('DROP TABLE work_proof_checks')
+  db.pragma('user_version = 9')
+  db.prepare(
+    "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES ('T-1', 't', '', 'o/r', '', 'default', 'abc', 'tiller/t-1', 'PR_OPEN', 'manual', 't', 't')",
+  ).run()
+  db.prepare(
+    "INSERT INTO work_proofs (run_id, item_id, finding, state, test_path, result_on_branch, created_at, updated_at) VALUES ('r1', 'T-1', 0, 'proven', 'a.test.ts', 'failed', 't', 't')",
+  ).run()
+  expect(migrate(db, ':memory:')).toEqual({ from: 9, to: 10 })
+  expect(
+    db.prepare('SELECT after_fix_head, refusal, result_after_fix FROM work_proofs').get(),
+  ).toEqual({ after_fix_head: null, refusal: null, result_after_fix: null })
+  expect(columns(db, 'work_proof_checks')).toEqual(
+    expect.arrayContaining(['run_id', 'finding', 'head', 'outcome']),
+  )
+  expect(db.prepare('SELECT count(*) FROM work_proof_checks').pluck().get()).toBe(0)
 })

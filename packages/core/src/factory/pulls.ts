@@ -91,6 +91,20 @@ export interface StoredProof {
   detail: string | null
   created_at: string
   updated_at: string
+  /** the commit `result_after_fix` is of; null = not run after a fix (yet) */
+  after_fix_head: string | null
+  /** the agent's reason for refusing the test; null = not refused */
+  refusal: string | null
+}
+
+/** What a proven test did on one head after a fix (`work_proof_checks`). */
+export interface StoredProofCheck {
+  run_id: string
+  finding: number
+  head: string
+  outcome: ProofOutcome
+  detail: string | null
+  at: string
 }
 
 const SentNumbers = z.array(z.number().int().positive())
@@ -285,12 +299,35 @@ export class Pulls {
     )
   }
 
-  /** What the same test did once the finding was fixed; false = no such proof. */
-  setProofAfterFix(runId: string, finding: number, outcome: ProofOutcome): boolean {
+  /**
+   * What the same test did once the finding was answered, on `at.head` (kept per head in
+   * `work_proof_checks`, the latest run on a head replacing an earlier one), and the agent's
+   * refusal of it (`at.refusal`; absent = the one on record stays); false = no such proof.
+   */
+  setProofAfterFix(
+    runId: string,
+    finding: number,
+    outcome: ProofOutcome,
+    at: { head?: string; refusal?: string | null; detail?: string } = {},
+  ): boolean {
+    const refusal = at.refusal === undefined ? 'refusal' : '?'
+    if (at.head)
+      this.db.run(
+        `INSERT OR REPLACE INTO work_proof_checks (run_id, finding, item_id, head, outcome, detail, at)
+         SELECT run_id, finding, item_id, ?, ?, ?, ? FROM work_proofs WHERE run_id = ? AND finding = ?`,
+        at.head,
+        outcome,
+        at.detail ?? null,
+        this.db.now(),
+        runId,
+        finding,
+      )
     return (
       this.db.run(
-        'UPDATE work_proofs SET result_after_fix = ?, updated_at = ? WHERE run_id = ? AND finding = ?',
+        `UPDATE work_proofs SET result_after_fix = ?, after_fix_head = ?, refusal = ${refusal}, updated_at = ? WHERE run_id = ? AND finding = ?`,
         outcome,
+        at.head ?? null,
+        ...(at.refusal === undefined ? [] : [at.refusal]),
         this.db.now(),
         runId,
         finding,
@@ -310,6 +347,14 @@ export class Pulls {
   itemProofs(itemId: string): StoredProof[] {
     return this.db.all<StoredProof>(
       'SELECT * FROM work_proofs WHERE item_id = ? ORDER BY created_at, run_id, finding',
+      itemId,
+    )
+  }
+
+  /** What each proven test of a task's readings did when it ran again after a fix, per head. */
+  proofChecks(itemId: string): StoredProofCheck[] {
+    return this.db.all<StoredProofCheck>(
+      'SELECT run_id, finding, head, outcome, detail, at FROM work_proof_checks WHERE item_id = ? ORDER BY at',
       itemId,
     )
   }

@@ -45,7 +45,9 @@ factory:
   # deep_prove (default true) / prove (default false): the deep / second reader may back a finding
   # with a test it wrote, run on the branch in a fresh container (no network, no credentials);
   # proven = it fails with the failure the finding names. prove_timeout_s (default 300): the most
-  # one proof run may take. Only set here, never in a repository's .factory/factory.yaml.
+  # one proof run may take. prove_after_fix (default true): a proven finding sent to the agent
+  # carries its test, the test runs again on the fix, and one that still fails stays open and
+  # holds back the merge decision. Only set here, never in a repository's .factory/factory.yaml.
   # Not wired into a reading yet.
   review: { enabled: false }
   # the repository's own CI on a task's pull request. fix: ask = a failure is shown and a human

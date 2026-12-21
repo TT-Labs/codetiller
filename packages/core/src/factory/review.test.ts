@@ -20,6 +20,7 @@ import {
   pickFindings,
   proofLines,
   proves,
+  provesAfterFix,
   proveTimeout,
   REVIEW_DEFAULTS,
   type ReviewReport,
@@ -257,6 +258,7 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     deep_prove: true,
     prove: false,
     prove_timeout_s: 300,
+    prove_after_fix: true,
     round_reading: true,
     classify: 'scenario',
   })
@@ -310,6 +312,11 @@ it("proving is the factory's setting: on for the deep reader, off for the second
   expect(() => reviewSettings({ prove_timeout_s: 10 })).toThrow()
   expect(() => reviewSettings({ prove_timeout_s: 7200 })).toThrow()
   expect(() => reviewSettings({ prove: 'yes' })).toThrow()
+  expect(provesAfterFix({})).toBe(true)
+  expect(provesAfterFix(reviewSettings({ prove_after_fix: false }))).toBe(false)
+  expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { prove_after_fix: false }\n')).toThrow(
+    ".factory/factory.yaml review: prove_after_fix is a setting of the factory's tiller.yaml (factory.review) only; a repository cannot set it",
+  )
   // a repository's file is written by the changes the readers read: it cannot switch proving on
   expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { prove: true }\n')).toThrow(
     ".factory/factory.yaml review: prove is a setting of the factory's tiller.yaml (factory.review) only; a repository cannot set it",

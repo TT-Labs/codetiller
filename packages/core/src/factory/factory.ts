@@ -937,7 +937,7 @@ export class Factory {
     const item = this.base.mustGet(id)
     if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
     const head = await this.head(id)
-    const { message, note, reading, sent } = this.delivery.findingsToSend(id, which, {
+    const { message, note, reading, sent } = await this.delivery.findingsToSend(id, which, {
       ...opts,
       head,
     })

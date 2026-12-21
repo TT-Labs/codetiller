@@ -135,6 +135,16 @@ it('each rule failing on its own keeps the pull request for a human and names th
       /^whether the change touches a path of review\.deep could not be told$/,
     ],
     [
+      'review',
+      { proven: ['audit line dropped'] },
+      /^a finding proven by a test is open at the head \(the test does not pass there\): audit line dropped$/,
+    ],
+    [
+      'review',
+      { proven: ['a', 'b'] },
+      /^2 findings proven by a test are open at the head \(the test does not pass there\): a, b$/,
+    ],
+    [
       'diff',
       { changes: [...changes(), { path: 'src/a.ts', base: 'a', head: 'b' }] },
       /src\/a\.ts: a file the alerts do not name/,
@@ -350,4 +360,20 @@ it('a partial CI reading is not read: its passed is not yet, its failure is a fa
     state: 'passed',
     failing: [],
   })
+})
+
+it('proven findings: one still open at the head holds the merge back; none open, or not looked at, decides as before', () => {
+  // the agent's run fixed every proven finding: their tests pass at the head
+  expect(mergeDecision({ ...ok(), proven: [] })).toMatchObject({ decision: 'merge', failed: [] })
+  // review.prove_after_fix off: not looked at, as before proofs
+  expect(mergeDecision(ok()).decision).toBe('merge')
+  // a test that still fails: whatever the reading's verdict, a human decides
+  const d = mergeDecision({ ...ok(), review: 'ok', proven: ['audit line dropped'] })
+  expect(d.decision).toBe('human')
+  expect(d.failed).toEqual([
+    {
+      rule: 'review',
+      why: 'a finding proven by a test is open at the head (the test does not pass there): audit line dropped',
+    },
+  ])
 })

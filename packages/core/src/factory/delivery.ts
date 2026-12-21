@@ -18,7 +18,18 @@ import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { AlertRow } from './dependabot.js'
 import { withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
+import {
+  openProven,
+  provenSection,
+  provenTests,
+  type Rechecked,
+  recheckedText,
+  recheckProofs,
+  refusalText,
+  toRecheck,
+} from './fix-round.js'
 import type { PrStatus } from './forge.js'
+import { forgeSafe } from './forge-text.js'
 import {
   lastSaidNotImported,
   notImportedNote,
@@ -66,13 +77,17 @@ import {
   lockfileWrittenText,
   MAX_DIFF_CHARS,
   type ProofMark,
+  type ProvenTest,
+  parseRefusals,
   parseReview,
   parseRoundAnswer,
   pickFindings,
   proves,
+  provesAfterFix,
   proveTimeout,
   REVIEW_DEFAULTS,
   type Reader,
+  type ReviewFinding,
   type ReviewLevel,
   type ReviewReport,
   type ReviewSettings,
@@ -234,6 +249,15 @@ export class Delivery {
     log(`verification ${v.status}`)
     const status = v.status
     if (status !== 'pass') return { pushed: false, note, status }
+    // the proven findings the agent was sent: their tests run again on this head, whatever its
+    // summary says of them. A failure here is a note: the findings stay open (fails closed).
+    await this.recheckProven(item, head, of.run ? summary : '', log, run.id, dir).catch(
+      (e: Error) => {
+        const text = `proven findings not checked again: ${e.message.slice(0, 300)}`
+        items.event(item.id, 'factory', 'review', text, run.id)
+        log(text)
+      },
+    )
     // the tests pass: a second reader says what they cannot. Its word goes to the human with
     // the change, and a reader that fails is a note, not a stop. With `fix: auto` its concerns
     // go back to the agent first, a bounded number of times, before there is a pull request.
@@ -263,8 +287,16 @@ export class Delivery {
       const latest = findings.length ? items.pulls.review(item.id) : undefined
       if (latest?.report)
         items.pulls.setSent(latest.run_id, findingNumbers(latest.report, findings))
+      // the deep reader's too: a proven one among them is checked again after the run
+      const latestDeep = deep.length ? items.pulls.review(item.id, 'deep') : undefined
+      if (latestDeep?.report)
+        items.pulls.setSent(latestDeep.run_id, findingNumbers(latestDeep.report, deep))
+      // a proven finding goes with its test: the fix must make it pass
+      const proven = provesAfterFix(settings)
+        ? [...this.provenOf(latest, findings), ...this.provenOf(latestDeep, deep)]
+        : []
       // the deep reader's findings go the way the second reader's do, after them
-      items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }, deep))
+      items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }, deep, proven))
       const sent = `${sentFindings([...findings, ...deep])} sent to the agent (round ${round.n} of ${round.of})`
       items.event(item.id, 'factory', 'enqueued', `${REVIEW_ROUND}: ${sent}`, run.id)
       log(`second reader: ${sent}`)
@@ -311,7 +343,17 @@ export class Delivery {
         head: item.branch,
         ...(target ? { base: target } : {}),
         title: prTitle(await this.base.naming(item.repo, item.base_commit), item),
-        body: prBody(item, summary, v, reading, this.attemptOf(item.id), importNote),
+        body: prBody(
+          item,
+          summary,
+          v,
+          reading,
+          this.attemptOf(item.id),
+          importNote,
+          provenSection(
+            this.openProvenFindings(item.id, head).filter((f) => f.proof.after_fix_head !== null),
+          ),
+        ),
       })
       items.pulls.setPr(item.id, pr, target ?? null)
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
@@ -938,11 +980,11 @@ export class Delivery {
    * of the reading the person saw) is not the latest; the reading is of another commit than the
    * branch's `head` (the agent committed after it, and may have worked on them already).
    */
-  findingsToSend(
+  async findingsToSend(
     id: string,
     which: 'all' | ReviewLevel | number[],
     opts: { reading: string; head: string; person?: string },
-  ): { message: string; note: string; reading: string; sent: number[] } {
+  ): Promise<{ message: string; note: string; reading: string; sent: number[] }> {
     const reading = this.items.pulls.review(id)
     if (!reading?.report?.findings.length)
       throw new UserError('the second reader has no findings on this task')
@@ -955,8 +997,14 @@ export class Delivery {
         `the second reader read ${reading.head.slice(0, 7)}, the branch is at ${opts.head.slice(0, 7)} since: its findings may be worked on already`,
       )
     const findings = pickFindings(reading.report, which)
+    // a proven finding goes with its test, as in the automatic round
+    const item = this.items.get(id)
+    const settings = item
+      ? await this.reviewFor(item).catch(() => this.deps.review ?? REVIEW_DEFAULTS)
+      : (this.deps.review ?? REVIEW_DEFAULTS)
+    const proven = provesAfterFix(settings) ? this.provenOf(reading, findings) : []
     return {
-      message: findingsMessage(findings, { person: opts.person }),
+      message: findingsMessage(findings, { person: opts.person }, [], proven),
       note: `${SENT_BY_HAND}: ${sentFindings(findings)}`,
       reading: reading.run_id,
       sent: findingNumbers(reading.report, findings),
@@ -1322,6 +1370,111 @@ export class Delivery {
     if (!written.length) return []
     const commits = (await repo.git(['rev-list', `${base}..${head}`])).split('\n').filter(Boolean)
     return written.filter((w) => commits.some((c) => c.startsWith(w.commit)))
+  }
+
+  /** the proven tests of `findings`, sent from `reading` */
+  private provenOf(
+    reading: { run_id: string; report: ReviewReport | null } | undefined,
+    findings: ReviewFinding[],
+  ): ProvenTest[] {
+    if (!reading?.report || !findings.length) return []
+    return provenTests(reading.report, this.items.pulls.proofs(reading.run_id), findings)
+  }
+
+  /** every reading of the task, both readers' */
+  private allReadings(id: string) {
+    return [...this.items.pulls.reviews(id, 'second'), ...this.items.pulls.reviews(id, 'deep')]
+  }
+
+  /** the proven findings open at `head` (`fix-round.ts` `openProven`) */
+  private openProvenFindings(id: string, head: string) {
+    const { pulls } = this.items
+    return openProven(this.allReadings(id), pulls.itemProofs(id), pulls.proofChecks(id), head)
+  }
+
+  /**
+   * The titles of the proven findings open at `head`, for the merge decision; undefined = not
+   * looked at (`review.prove_after_fix` off). Settings that cannot be read count as the factory's.
+   */
+  async provenOpen(item: WorkItem, head: string): Promise<string[] | undefined> {
+    const factory = this.deps.review ?? REVIEW_DEFAULTS
+    const settings = await this.reviewFor(item).catch(() => factory)
+    if (!provesAfterFix(settings)) return undefined
+    return this.openProvenFindings(item.id, head).map((f) => f.title)
+  }
+
+  /**
+   * After the agent answered proven findings (`review.prove_after_fix`): each one's test runs
+   * again on `head`, unchanged, as the reader's tests ran (`fix-round.ts`), and what it did is
+   * kept for that head (`work_proof_checks`). One that passes closes its finding at `head` only,
+   * one that does not keeps it open; every new head runs it again. A test the agent refused (`summary`) goes, with its refusal, to the
+   * timeline and, while the pull request is open, to a comment on it; before it opens, the pull
+   * request's body says it. A run that cannot be made leaves the findings open.
+   */
+  private async recheckProven(
+    item: WorkItem,
+    head: string,
+    summary: string,
+    log: (m: string) => void,
+    runId: string | undefined,
+    dir: string,
+  ) {
+    const { items } = this
+    const settings = await this.reviewFor(item).catch(() => undefined)
+    if (!settings || !provesAfterFix(settings)) return
+    const checks = toRecheck(
+      this.allReadings(item.id),
+      items.pulls.itemProofs(item.id),
+      items.pulls.proofChecks(item.id),
+      head,
+    )
+    if (!checks.length) return
+    const refusals = parseRefusals(summary)
+    let results: Rechecked[]
+    try {
+      const profile = await this.base.profiles.forTask(item)
+      const done = await recheckProofs(
+        {
+          sandbox: this.deps.sandbox,
+          profile,
+          repo: this.base.paths.repo(item.id),
+          repoName: item.repo,
+          timeout_s: proveTimeout(settings),
+          log,
+        },
+        head,
+        checks,
+        refusals,
+      )
+      results = done.results
+      if (done.log) await writeFile(join(dir, 'proof-after-fix.log'), done.log).catch(() => {})
+    } catch (e) {
+      const why = `the test run could not be made: ${(e as Error).message.slice(0, 300)}`
+      results = checks.map((c) => {
+        const refusal = refusals.get(c.proof.test_path)
+        return { ...c, outcome: 'no_report' as const, detail: why, ...(refusal ? { refusal } : {}) }
+      })
+    }
+    for (const r of results)
+      items.pulls.setProofAfterFix(r.proof.run_id, r.proof.finding, r.outcome, {
+        head,
+        detail: r.detail,
+        ...(r.refusal ? { refusal: r.refusal } : {}),
+      })
+    const text = recheckedText(head, results)
+    items.event(item.id, 'factory', 'review', text, runId)
+    log(text.split('\n')[0] as string)
+    // before the pull request opens its body says them; after, each is a comment of its own
+    const pr = items.pulls.pr(item.id)
+    if (!pr) return
+    for (const r of results)
+      if (r.refusal)
+        await this.reply(
+          item,
+          pr.number,
+          `**Proven test refused.** ${forgeSafe(refusalText(r, r.refusal))}\n\n— codetiller · ${item.id}`,
+          runId,
+        )
   }
 
   /** Tell the PR what a run did. A failed comment is a timeline note, never a failed run. */

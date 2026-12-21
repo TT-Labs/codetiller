@@ -3498,7 +3498,18 @@ async function provingTask(
         .trim()
         .split('\n')
         .map((l) => {
-          const [title, result, ...message] = l.split(' ')
+          const [title, said, ...message] = l.split(' ')
+          // `fail-unless-fixed`: fails until the head has the fix (a file `fixed.txt`);
+          // `pass-exit-1`: the report says passed, the runner exits 1 (code that rewrote it)
+          if (said === 'pass-exit-1') failed = true
+          const result =
+            said === 'pass-exit-1'
+              ? 'pass'
+              : said === 'fail-unless-fixed'
+                ? existsSync(join(tree, 'fixed.txt'))
+                  ? 'pass'
+                  : 'fail'
+                : said
           if (result === 'fail') failed = true
           return {
             ancestorTitles: ['proof'],
@@ -3645,6 +3656,286 @@ it('a deep reading with proving: on a throwaway export with a shell, its tests r
   expect(again.text).toBe(r.text)
   expect(seen.runs).toHaveLength(1)
   expect(comments).toEqual([])
+})
+
+/** what the proven findings of a reading look like in the fix round (see `fix-round.ts`) */
+const FIXED_TEST = 'src/fixed.proof.test.ts'
+const OPEN_TEST = 'src/open.proof.test.ts'
+const ADOPTED_TEST = 'src/adopted.proof.test.ts'
+const FIX_ROUND_TESTS = {
+  [FIXED_TEST]: 'lets fail-unless-fixed AssertionError: lets an expired token in\n',
+  [OPEN_TEST]: 'drops fail AssertionError: drops the audit line\n',
+  [ADOPTED_TEST]: 'kept fail-unless-fixed AssertionError: keeps a stale session\n',
+}
+const FIX_ROUND_READING = {
+  summary: 'Three proven, one in words.',
+  findings: [
+    proofFinding('expired token accepted', {
+      test: FIXED_TEST,
+      test_name: 'proof > lets',
+      assertion: 'lets an expired token in',
+    }),
+    proofFinding('audit line dropped', {
+      test: OPEN_TEST,
+      test_name: 'proof > drops',
+      assertion: 'drops the audit line',
+    }),
+    proofFinding('stale session kept', {
+      test: ADOPTED_TEST,
+      test_name: 'proof > kept',
+      assertion: 'keeps a stale session',
+    }),
+    proofFinding('a case in words'),
+  ],
+}
+
+/** a task whose second reading of `head` proved three findings, all four sent to the agent */
+async function provenRound(review?: Partial<ReviewSettings>) {
+  const fx = await provingTask([], {})
+  const { items, item, head, factory } = fx
+  if (review)
+    (factory as unknown as { deps: FactoryDeps }).deps.review = { ...REVIEW_DEFAULTS, ...review }
+  const report = FIX_ROUND_READING as unknown as ReviewReport
+  items.pulls.addReview({
+    item_id: item.id,
+    head,
+    run_id: 'rv-proven',
+    verdict: 'concerns',
+    report,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  for (const [finding, test] of [FIXED_TEST, OPEN_TEST, ADOPTED_TEST].entries())
+    items.pulls.addProof(
+      'rv-proven',
+      item.id,
+      {
+        finding,
+        test,
+        test_name: report.findings[finding]?.test_name ?? null,
+        assertion: report.findings[finding]?.assertion ?? null,
+        state: 'proven',
+        outcome: 'failed',
+        detail: `AssertionError: ${report.findings[finding]?.assertion}`,
+      },
+      { content: FIX_ROUND_TESTS[test] as string },
+    )
+  items.pulls.setSent('rv-proven', [1, 2, 3, 4])
+  const delivery = (
+    factory as unknown as {
+      delivery: {
+        findingsToSend(
+          id: string,
+          which: 'all',
+          o: { reading: string; head: string },
+        ): Promise<{ message: string }>
+        recheckProven(
+          i: WorkItem,
+          head: string,
+          summary: string,
+          log: (m: string) => void,
+          runId: string | undefined,
+          dir: string,
+        ): Promise<void>
+        provenOpen(i: WorkItem, head: string): Promise<string[] | undefined>
+      }
+    }
+  ).delivery
+  return { ...fx, delivery }
+}
+
+it('a proven finding sent to the agent goes with its test, framed as what the fix must pass', async () => {
+  const { item, head, delivery } = await provenRound()
+  const { message } = await delivery.findingsToSend(item.id, 'all', {
+    reading: 'rv-proven',
+    head,
+  })
+  expect(message).toContain(
+    '- [quality] `a.txt:1` expired token accepted: d\n\n  Proven: the test `src/fixed.proof.test.ts` › `proof > lets` fails on your change: AssertionError: lets an expired token in\n\n```ts\nlets fail-unless-fixed AssertionError: lets an expired token in\n```',
+  )
+  expect(message).toContain('The fix must make that test pass')
+  expect(message).toContain('You may adopt the test as the regression test')
+  expect(message).toContain('`Refuse test <path>: <reason>`')
+  // a finding without a test goes as it always did
+  expect(message).toContain('- [quality] `a.txt:1` a case in words: d\n')
+  expect(message).not.toContain('Proven: the test `undefined')
+  // switched off: the message as before proofs
+  const off = await provenRound({ prove_after_fix: false })
+  const plain = await off.delivery.findingsToSend(off.item.id, 'all', {
+    reading: 'rv-proven',
+    head: off.head,
+  })
+  expect(plain.message).not.toContain('Proven:')
+  expect(plain.message).not.toContain('Refuse test')
+})
+
+it('after the fix each proven test runs again on the new head: passing closes it, failing keeps it open, a refusal goes to the timeline and the PR', async () => {
+  const { items, item, ws, repo, head, delivery, seen, comments } = await provenRound()
+  // the agent's fix, and the test of the third finding adopted unchanged as a regression test
+  writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
+  mkdirSync(join(ws, 'src'), { recursive: true })
+  writeFileSync(join(ws, ADOPTED_TEST), FIX_ROUND_TESTS[ADOPTED_TEST])
+  await repo.commitAll('tiller: run 3')
+  const fixed = await repo.head()
+  expect(await delivery.provenOpen(item, head)).toEqual([
+    'expired token accepted',
+    'audit line dropped',
+    'stale session kept',
+  ])
+  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  const summary = [
+    'Fixed the expiry check.',
+    'Refuse test `src/open.proof.test.ts`: the task never asked for an audit line',
+  ].join('\n')
+  await delivery.recheckProven(item, fixed, summary, () => {}, undefined, dir)
+  // a run per test file on a fresh export, offline, of the reader's tests as they were written;
+  // the adopted one runs where the head has it (it is that very test); the finding in words has
+  // nothing to run
+  expect(seen.runs.map((r) => [r.network, r.files])).toEqual([
+    ['none', [FIXED_TEST]],
+    ['none', [OPEN_TEST]],
+    ['none', [ADOPTED_TEST]],
+  ])
+  expect(existsSync(join(ws, OPEN_TEST))).toBe(false)
+  expect(
+    items.pulls
+      .proofs('rv-proven')
+      .map((p) => [p.finding, p.result_after_fix, p.after_fix_head, p.refusal]),
+  ).toEqual([
+    [0, 'passed', fixed, null],
+    [1, 'failed', fixed, 'the task never asked for an audit line'],
+    [2, 'passed', fixed, null],
+  ])
+  // the one that still fails stays open, whatever the summary said; it holds the merge back
+  expect(await delivery.provenOpen(item, fixed)).toEqual(['audit line dropped'])
+  const said = items.events(item.id).findLast((e) => e.kind === 'review')?.text as string
+  expect(said).toContain(`proven findings checked again on ${fixed.slice(0, 7)}: 2 closed, 1 open`)
+  expect(said).toContain(
+    '- [second reader] expired token accepted: test `src/fixed.proof.test.ts` › `proof > lets` passes: closed',
+  )
+  expect(said).toContain(
+    '- [second reader] audit line dropped: test `src/open.proof.test.ts` › `proof > drops` still fails: stays open (AssertionError: drops the audit line)',
+  )
+  expect(said).toContain(
+    'The agent refused the test of the second reader\'s proven finding "audit line dropped", `src/open.proof.test.ts` › `proof > drops`: the task never asked for an audit line',
+  )
+  expect(said).toContain('```ts\ndrops fail AssertionError: drops the audit line\n```')
+  // the pull request is open: the refusal is a comment of its own, signed
+  expect(comments).toHaveLength(1)
+  expect(comments[0]).toContain('**Proven test refused.**')
+  expect(comments[0]).toContain('the task never asked for an audit line')
+  expect(comments[0]).toContain('drops fail AssertionError: drops the audit line')
+  expect(comments[0]).toMatch(new RegExp(`— codetiller · ${item.id}$`))
+  expect(existsSync(join(dir, 'proof-after-fix.log'))).toBe(true)
+  // the same head again runs nothing
+  await delivery.recheckProven(item, fixed, '', () => {}, undefined, dir)
+  expect(seen.runs).toHaveLength(3)
+  // the refusal on record stays; no second comment without a new one
+  expect(comments).toHaveLength(1)
+})
+
+it('a pass closes a proven finding only on the head it passed on: a later head that brings the bug back runs it again and it is open there', async () => {
+  const { items, item, ws, repo, delivery, seen } = await provenRound()
+  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  // H2: the agent's fix; the first finding's test passes, it is closed at H2
+  writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
+  await repo.commitAll('tiller: run 3')
+  const h2 = await repo.head()
+  await delivery.recheckProven(item, h2, '', () => {}, undefined, dir)
+  expect(await delivery.provenOpen(item, h2)).toEqual(['audit line dropped'])
+  // H3: a later round takes the fix out again. Every sent proven test runs again, the closed one too
+  rmSync(join(ws, 'fixed.txt'))
+  await repo.commitAll('tiller: run 4')
+  const h3 = await repo.head()
+  // before it ran on H3, nothing of H2 counts for H3: all open (fails closed, as a foreign push)
+  expect(await delivery.provenOpen(item, h3)).toEqual([
+    'expired token accepted',
+    'audit line dropped',
+    'stale session kept',
+  ])
+  await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
+  expect(seen.runs.map((r) => r.files)).toEqual([
+    [FIXED_TEST],
+    [OPEN_TEST],
+    [ADOPTED_TEST],
+    [FIXED_TEST],
+    [OPEN_TEST],
+    [ADOPTED_TEST],
+  ])
+  expect(await delivery.provenOpen(item, h3)).toEqual([
+    'expired token accepted',
+    'audit line dropped',
+    'stale session kept',
+  ])
+  // each head keeps its own result; H2's stays what it was
+  expect(await delivery.provenOpen(item, h2)).toEqual(['audit line dropped'])
+  expect(
+    items.pulls
+      .proofChecks(item.id)
+      .filter((c) => c.finding === 0)
+      .map((c) => [c.head, c.outcome]),
+  ).toEqual([
+    [h2, 'passed'],
+    [h3, 'failed'],
+  ])
+  expect(items.pulls.proofs('rv-proven')[0]).toMatchObject({
+    after_fix_head: h3,
+    result_after_fix: 'failed',
+  })
+  // a head pushed by someone else, never run on: open
+  writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
+  await repo.commitAll('someone else')
+  expect(await delivery.provenOpen(item, await repo.head())).toHaveLength(3)
+})
+
+it("a re-run's pass counts only when the runner's exit code agrees", async () => {
+  const { items, item, ws, repo, delivery } = await provenRound()
+  // the head's code rewrites the report: the named test says passed, the runner exits 1
+  writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
+  await repo.commitAll('tiller: run 3')
+  const h2 = await repo.head()
+  items.pulls.addProof(
+    'rv-proven',
+    item.id,
+    {
+      finding: 0,
+      test: FIXED_TEST,
+      test_name: 'proof > lets',
+      assertion: 'lets an expired token in',
+      state: 'proven',
+      outcome: 'failed',
+      detail: 'AssertionError: lets an expired token in',
+    },
+    { content: 'lets pass-exit-1\n' },
+  )
+  await delivery.recheckProven(item, h2, '', () => {}, undefined, mkdtempSync(join(tmpdir(), 'f-')))
+  expect(items.pulls.proofs('rv-proven')[0]).toMatchObject({ result_after_fix: 'no_report' })
+  expect(await delivery.provenOpen(item, h2)).toContain('expired token accepted')
+})
+
+it('an adopted test that differs from the stored one is not taken for it: the stored test runs beside it', async () => {
+  const { items, item, ws, repo, delivery, seen } = await provenRound()
+  // the agent "adopted" the third test, but weakened it to pass; the fix is not there
+  mkdirSync(join(ws, 'src'), { recursive: true })
+  writeFileSync(join(ws, ADOPTED_TEST), 'kept pass\n')
+  await repo.commitAll('tiller: run 3')
+  const h2 = await repo.head()
+  await delivery.recheckProven(item, h2, '', () => {}, undefined, mkdtempSync(join(tmpdir(), 'f-')))
+  expect(seen.runs.flatMap((r) => r.files)).toContain('src/adopted.proof.tiller-proof.test.ts')
+  expect(items.pulls.proofs('rv-proven')[2]).toMatchObject({ result_after_fix: 'failed' })
+  expect(await delivery.provenOpen(item, h2)).toContain('stale session kept')
+})
+
+it('with prove_after_fix off nothing runs again and the merge decision is not told of proofs', async () => {
+  const { item, ws, repo, delivery, seen } = await provenRound({ prove_after_fix: false })
+  writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
+  await repo.commitAll('tiller: run 3')
+  const fixed = await repo.head()
+  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  await delivery.recheckProven(item, fixed, '', () => {}, undefined, dir)
+  expect(seen.runs).toEqual([])
+  expect(await delivery.provenOpen(item, fixed)).toBeUndefined()
 })
 
 it('a proving reading whose export cannot give its tests still stands, and its export is removed', async () => {

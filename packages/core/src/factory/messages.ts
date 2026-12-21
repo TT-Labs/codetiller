@@ -96,11 +96,18 @@ export function prBody(
   attempt?: string,
   /** factory notes on what the tests cannot say (a dependency nothing imports) */
   note?: string,
+  /**
+   * proven findings still open after a review round, with the agent's refusals and their tests
+   * (`fix-round.ts` `provenSection`): rounds before the pull request; later ones are comments
+   */
+  proven?: string,
 ): string {
   return [
     ...(attempt ? [attempt] : []),
     forgeSafe(summary) || '(agent gave no summary)',
     checks({ note: verificationSummary(v, item.source), reading }),
+    // the reader's test and the agent's reason are agents' text: neutralized like the rest
+    ...(proven ? [forgeSafe(proven)] : []),
     // what the verdict is worth: the suite ran the agent's own code and tests
     "Verification ran the repository's tests on this change in a sandbox, against the tests that passed before it. It says the tests still run and pass, not that the change is right: the diff is what you review.",
     ...(note ? [note] : []),
