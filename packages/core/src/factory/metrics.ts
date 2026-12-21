@@ -1,5 +1,6 @@
 import type { Preflight } from './items.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
+import { HELD } from './overlap.js'
 
 /** Everything the factory recorded about one task. */
 export interface TaskFacts {
@@ -63,8 +64,9 @@ export interface ReviewOutcomes {
  * How often a task met a moved base, for the tasks that ran, by the week they were created (its
  * Monday, UTC): `merges` = the factory merged the base branch into the task's branch (an update),
  * `conflicts` = that merge left conflicts, or the pull request was found conflicting with its
- * base. `held` = tasks the queue held back behind work their files overlap with. Week over week,
- * it shows what holding tasks back does to merges and conflicts.
+ * base; the finding and the update it asks for count as one. `held` = tasks the queue held back
+ * behind work their files overlap with. Week over week, it shows what holding tasks back does to
+ * merges and conflicts.
  */
 export interface BaseMoves {
   key: string
@@ -162,7 +164,29 @@ function reviewOutcomes(tasks: TaskFacts[]): ReviewOutcomes {
 const MERGED = /^update [0-9a-f]+ → [0-9a-f]+: (merged without conflicts|\d+ file\(s\) conflict)/
 const MERGE_CONFLICT = /^update [0-9a-f]+ → [0-9a-f]+: \d+ file\(s\) conflict/
 const PR_CONFLICT = /^PR #\d+ conflicts with /
-const HELD = /^waits for \S+(, which is running| \(PR #\d+ open\)):/
+
+/**
+ * The conflicts of one task, each counted once. The forge finding the pull request conflicting
+ * and the update that then merges the base (with conflicts, or cleanly after all) are one
+ * conflict: it begins with whichever is logged first and ends with the update. A conflict found
+ * again after that update is a new one.
+ */
+function conflicts(t: TaskFacts): number {
+  let n = 0
+  let open = false
+  for (const e of t.events) {
+    if (e.actor !== 'factory') continue
+    const text = e.text ?? ''
+    if (e.kind === 'pr' && PR_CONFLICT.test(text)) {
+      if (!open) n++
+      open = true
+    } else if (e.kind === 'state' && MERGED.test(text)) {
+      if (MERGE_CONFLICT.test(text) && !open) n++
+      open = false
+    }
+  }
+  return n
+}
 
 const factoryText = (t: TaskFacts, kinds: WorkEvent['kind'][], re: RegExp) =>
   t.events.filter((e) => e.actor === 'factory' && kinds.includes(e.kind) && re.test(e.text ?? ''))
@@ -183,17 +207,15 @@ function baseMoves(tasks: TaskFacts[]): BaseMoves[] {
     const week = ran.filter((t) => weekOf(t.item.created_at) === key)
     const sum = (f: (t: TaskFacts) => number) => week.reduce((s, t) => s + f(t), 0)
     const merges = sum((t) => factoryText(t, ['state'], MERGED))
-    const conflicts = sum(
-      (t) => factoryText(t, ['state'], MERGE_CONFLICT) + factoryText(t, ['pr'], PR_CONFLICT),
-    )
+    const conflicted = sum(conflicts)
     return {
       key,
       tasks: week.length,
       held: week.filter((t) => factoryText(t, ['state'], HELD) > 0).length,
       merges,
-      conflicts,
+      conflicts: conflicted,
       mergesPerTask: ratio(merges, week.length),
-      conflictsPerTask: ratio(conflicts, week.length),
+      conflictsPerTask: ratio(conflicted, week.length),
     }
   })
 }

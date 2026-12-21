@@ -211,6 +211,14 @@ export class WorkItems {
     )
   }
 
+  /** the tasks in `state`, oldest change first */
+  inState(state: WorkState): WorkItem[] {
+    return this.db.all<WorkItem>(
+      'SELECT * FROM work_items WHERE state = ? ORDER BY updated_at',
+      state,
+    )
+  }
+
   queued(): WorkItem[] {
     return this.db.all<WorkItem>(
       `SELECT * FROM work_items WHERE state = 'QUEUED' ORDER BY updated_at`,

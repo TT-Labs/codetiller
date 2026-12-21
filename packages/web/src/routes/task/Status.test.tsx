@@ -283,6 +283,7 @@ it('a queued task held back by overlapping files says what it waits for and can 
         why: 'pr',
         pr: 7,
         files: ['src/a.ts'],
+        waits: true,
         text: 'waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed',
       },
     }),
@@ -298,4 +299,24 @@ it('a queued task held back by overlapping files says what it waits for and can 
     url: '/api/tasks/T-2/enqueue',
     body: { message: '', outOfOrder: true },
   })
+})
+
+it('an overlap with a failed task is named, but the task does not wait for it', () => {
+  show(
+    detail({
+      item: { id: 'T-2', title: 'Add export', state: 'QUEUED', repo: 'o/r' },
+      runs: [],
+      hold: {
+        id: 'T-1',
+        state: 'FAILED',
+        why: 'pr',
+        pr: 7,
+        files: ['src/a.ts'],
+        waits: false,
+        text: 'overlaps with T-1 (FAILED, PR #7 open): both are expected to change src/a.ts. Does not wait for a failed task',
+      },
+    }),
+  )
+  expect(screen.getByText(/^Queued\. It overlaps with T-1 \(FAILED, PR #7 open\)/)).toBeTruthy()
+  expect(screen.queryByText('Start without waiting')).toBeNull()
 })

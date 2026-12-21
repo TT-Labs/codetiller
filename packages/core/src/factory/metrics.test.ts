@@ -248,3 +248,25 @@ it('counts base merges and conflicts per task that ran, by the week it was creat
   expect(weekOf('2026-12-20T23:59:59Z')).toBe('2026-12-14')
   expect(weekOf('2026-12-21T00:00:00Z')).toBe('2026-12-21')
 })
+
+it('a conflict the forge found and the update that resolves it count once', () => {
+  const at = (t: TaskFacts) => ({ ...t, item: { ...t.item, created_at: '2026-12-14T00:00:00Z' } })
+  const found = 'PR #4 conflicts with the default branch: update the task to resolve it'
+  const m = factoryMetrics([
+    at(
+      task({
+        runs: [run(0.1)],
+        events: [
+          ev('pr', found),
+          // sync finds it again before the update: the same conflict
+          ev('pr', found),
+          ev('state', 'update 1a2b3c4d → 5e6f7a8b: 2 file(s) conflict; queued for the agent'),
+          // found again after the update: a new one, resolved by a clean merge
+          ev('pr', found),
+          ev('state', 'update 5e6f7a8b → 9a8b7c6d: merged without conflicts'),
+        ],
+      }),
+    ),
+  ])
+  expect(m.baseMoves[0]).toMatchObject({ merges: 2, conflicts: 2 })
+})

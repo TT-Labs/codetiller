@@ -2760,7 +2760,7 @@ async function openPr(factory: Factory, items: WorkItems, files: string[], numbe
 }
 
 it('a task whose files overlap with an open pull request waits behind it after its preflight', async () => {
-  const { items, factory, item, prompts } = await preflightFactory(answerWith(SMALL))
+  const { root, items, factory, item, prompts } = await preflightFactory(answerWith(SMALL))
   const other = await openPr(factory, items, ['apps/api/shelves.go — scope', 'web/x.ts'])
   await factory.enqueue(item.id)
   await factory.drain()
@@ -2777,12 +2777,62 @@ it('a task whose files overlap with an open pull request waits behind it after i
   expect(items.events(item.id).filter((e) => e.text === said)).toHaveLength(1)
   expect(items.get(item.id)?.state).toBe('QUEUED')
 
-  // the pull request is merged: the task starts, without a second assessment
+  // `tiller task run` names what stays queued
+  expect(await factory.drain()).toEqual([{ id: item.id, waits: said }])
+
+  // the pull request is merged into the default branch: the task starts from there, without a
+  // second assessment, though a manual task otherwise keeps the base it was created at
+  const assessedAt = items.get(item.id)?.base_commit
+  const remote = join(root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  writeFileSync(join(remote, 'merged.txt'), 'the change it waited for')
+  g('add', '-A')
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'merge #9')
+  const head = g('rev-parse', 'HEAD')
   items.transition(other.id, ['PR_OPEN'], 'COMPLETED')
   expect(factory.heldBy(item.id)).toBeNull()
-  await factory.drain()
+  expect(await factory.drain()).toEqual([])
   expect(prompts).toHaveLength(1)
+  expect(items.get(item.id)?.base_commit).toBe(head)
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    `base moved to the current default branch: ${assessedAt?.slice(0, 8)} → ${head.slice(0, 8)} (it waited for overlapping work)`,
+  )
+  const internals = (factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }).base
+  expect(await internals.paths.repo(item.id).head()).toBe(head)
   // (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  expect(items.get(item.id)?.state).toBe('FAILED')
+})
+
+it('a manual task that was never held keeps the base it was created at', async () => {
+  const { root, items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const created = item.base_commit
+  const remote = join(root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  writeFileSync(join(remote, 'later.txt'), 'x')
+  g('add', '-A')
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later')
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.base_commit).toBe(created)
+})
+
+it('a failed task with an open pull request holds no one back, but the task page names it', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await openPr(factory, items, ['apps/api/export.go'])
+  items.transition(other.id, ['PR_OPEN'], 'FAILED')
+  // assessed already (queued again after a stop): it has its estimate before it is queued
+  items.setPreflight(item.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: { ...SMALL, dependencies: [], risks: [], questions: [], subtasks: [] },
+  })
+  expect(factory.heldBy(item.id)).toMatchObject({
+    id: other.id,
+    waits: false,
+    text: `overlaps with ${other.id} (FAILED, PR #9 open): both are expected to change apps/api/export.go. Does not wait for a failed task`,
+  })
+  await factory.enqueue(item.id)
+  await factory.drain()
   expect(items.get(item.id)?.state).toBe('FAILED')
 })
 

@@ -2,7 +2,20 @@ import { expect, it } from 'vitest'
 import { Store } from '../store/store.js'
 import { NO_PREFLIGHT } from './base.js'
 import { WorkItems } from './items.js'
-import { entryPath, estimatedPaths, fileHold, sharedPaths } from './overlap.js'
+import {
+  describeHold,
+  entryPath,
+  estimatedPaths,
+  failedOverlap,
+  fileHold as holdIn,
+  inFlight,
+  sharedPaths,
+  wasHeld,
+} from './overlap.js'
+
+/** the hold as a pass of the queue sees it, work in flight read once */
+const fileHold = (items: WorkItems, active: ReadonlySet<string>, id: string) =>
+  holdIn(items, inFlight(items, active), id)
 
 it('finds the path in what a preflight names a file by', () => {
   expect(entryPath('src/a.ts')).toBe('src/a.ts')
@@ -17,6 +30,32 @@ it('finds the path in what a preflight names a file by', () => {
   expect(entryPath('/etc/passwd')).toBeUndefined()
   expect(entryPath('../other/a.ts')).toBeUndefined()
   expect(estimatedPaths(['src/a.ts — x', '`src/a.ts`', 'tests'])).toEqual(['src/a.ts'])
+})
+
+it('brackets that form a route segment and parentheses are part of the path', () => {
+  // Next.js and SvelteKit dynamic routes, not globs
+  expect(entryPath('app/[id]/page.tsx')).toBe('app/[id]/page.tsx')
+  expect(entryPath('`app/[id]/page.tsx` — the detail page')).toBe('app/[id]/page.tsx')
+  expect(entryPath('pages/[id].tsx')).toBe('pages/[id].tsx')
+  expect(entryPath('app/[...slug]/page.tsx')).toBe('app/[...slug]/page.tsx')
+  expect(entryPath('app/[[...slug]]/page.tsx')).toBe('app/[[...slug]]/page.tsx')
+  expect(entryPath('src/routes/blog/[slug]/+page.svelte')).toBe(
+    'src/routes/blog/[slug]/+page.svelte',
+  )
+  expect(entryPath('app/blog/[slug]')).toBe('app/blog/[slug]')
+  // route groups keep their parentheses
+  expect(entryPath('app/(marketing)/about/page.tsx (new)')).toBe('app/(marketing)/about/page.tsx')
+  expect(entryPath('(marketing)/layout.tsx')).toBe('(marketing)/layout.tsx')
+  // a bracket or parenthesis the path did not open is the entry's
+  expect(entryPath('[src/a.ts]')).toBe('src/a.ts')
+  expect(entryPath('see src/a.ts)')).toBeUndefined()
+  // a character class is still a glob
+  expect(entryPath('src/[ab]*.ts')).toBe('src/')
+  expect(entryPath('src/file[0-9].ts')).toBe('src/')
+  // one dynamic route no longer covers its siblings
+  expect(
+    sharedPaths(estimatedPaths(['app/[id]/page.tsx']), estimatedPaths(['app/about/page.tsx'])),
+  ).toEqual([])
 })
 
 it('files overlap when they are the same or one lies under a directory the other names', () => {
@@ -104,4 +143,55 @@ it('no estimate on either side, another repository, an attempt of the same group
   expect(fileHold(items, new Set(), mine.id)).toMatchObject({ id: busy.id })
   items.setOutOfOrder(mine.id)
   expect(fileHold(items, new Set(), mine.id)).toBeUndefined()
+})
+
+it('a failed task holds no one back; it is still named as an overlap', () => {
+  const { items, task } = store()
+  const mine = task(['src/a.ts'])
+  const failed = task(['src/a.ts'])
+  items.transition(failed.id, ['IMPORTED'], 'FAILED')
+  items.pulls.setPr(failed.id, { number: 3, url: 'u' })
+  const flight = inFlight(items, new Set())
+  expect(holdIn(items, flight, mine.id)).toBeUndefined()
+  const named = failedOverlap(items, flight, mine.id)
+  expect(named).toMatchObject({ id: failed.id, state: 'FAILED', why: 'pr', pr: 3 })
+  expect(named && describeHold(named)).toBe(
+    `overlaps with ${failed.id} (FAILED, PR #3 open): both are expected to change src/a.ts. Does not wait for a failed task`,
+  )
+  // a task in flight that holds comes first
+  const running = task(['src/a.ts'])
+  items.transition(running.id, ['IMPORTED'], 'RUNNING')
+  expect(fileHold(items, new Set(), mine.id)).toMatchObject({ id: running.id })
+})
+
+it('work in flight is read once: running, taken off the queue, open pull requests, with estimates', () => {
+  const { items, task } = store()
+  const running = task(['a.ts'])
+  items.transition(running.id, ['IMPORTED'], 'RUNNING')
+  const taken = task(['b.ts'])
+  const unestimated = task(null)
+  items.transition(unestimated.id, ['IMPORTED'], 'RUNNING')
+  const pr = task(['c.ts'])
+  items.transition(pr.id, ['IMPORTED'], 'PR_OPEN')
+  items.pulls.setPr(pr.id, { number: 5, url: 'u' })
+  // running with a pull request (an update): listed once, as running
+  items.pulls.setPr(running.id, { number: 6, url: 'u' })
+  expect(inFlight(items, new Set([taken.id])).map((f) => [f.item.id, f.why])).toEqual([
+    [running.id, 'running'],
+    [taken.id, 'running'],
+    [pr.id, 'pr'],
+  ])
+})
+
+it('the timeline says whether the queue held a task back', () => {
+  const { items, task } = store()
+  const t = task(['a.ts'])
+  expect(wasHeld(items, t.id)).toBe(false)
+  items.event(
+    t.id,
+    'factory',
+    'state',
+    describeHold({ id: 'T-9', state: 'PR_OPEN', why: 'pr', pr: 2, files: ['a.ts'] }),
+  )
+  expect(wasHeld(items, t.id)).toBe(true)
 })

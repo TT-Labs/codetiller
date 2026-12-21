@@ -5,7 +5,8 @@ import type { WorkItem } from './model.js'
  * A task that is about to start and whose estimated files overlap with work in flight on the same
  * repository: a running task, or a task of the factory with an open pull request. Started side by
  * side, the later one meets the earlier one as a moved base (a merge into its branch, often a
- * conflict); queued behind it, it starts from the base that already has it.
+ * conflict); queued behind it, it starts from the base that already has it (`runs.ts` moves a
+ * held task to the current head of its branch when its turn comes).
  */
 export interface FileHold {
   /** the task it waits for */
@@ -19,14 +20,39 @@ export interface FileHold {
   files: string[]
 }
 
-// what a preflight names a file by: `path — why`, `` `path` (new) ``, `./path:` …
-const LEADING = /^[\s"'`*([-]+/
-const TRAILING = /["'`*),;:.\]]+$/
+// what a preflight names a file by: `path — why`, `` `path` (new) ``, `./path:` … Parentheses are
+// kept: a route group (`app/(marketing)/page.tsx`) is part of the path, and `(new)` after the
+// path is a word of its own.
+const LEADING = /^[\s"'`*-]+/
+const TRAILING = /["'`*,;:.]+$/
+const GLOB = /[*?{[]/
+/**
+ * A segment whose brackets are a name, not a glob: the dynamic routes of Next.js and SvelteKit
+ * (`[id]`, `[...slug]`, `[[...slug]]`, `[id].tsx`). The brackets open the segment and close at its
+ * end or before its extension.
+ */
+const ROUTE_SEGMENT = /^\[\[?(\.\.\.)?[A-Za-z0-9_-]+\]\]?(\.[A-Za-z0-9.]+)?$/
+
+/**
+ * `p` cut before the segment of its first wildcard: the directory the glob lies in stands for
+ * it. Brackets that form a route segment are not a wildcard.
+ */
+function cutAtGlob(p: string): string {
+  let at = 0
+  for (const seg of p.split('/')) {
+    if (!ROUTE_SEGMENT.test(seg) && GLOB.test(seg)) return p.slice(0, at)
+    at += seg.length + 1
+  }
+  return p
+}
+
+const count = (s: string, c: string) => s.split(c).length - 1
 
 /**
  * The repo-relative path in one preflight `files` entry, or undefined when the entry names none
- * (a sentence, a bare word). A directory keeps its trailing `/`, a glob is cut at its first
- * wildcard: both stand for every file below.
+ * (a sentence, a bare word). A directory keeps its trailing `/`, a glob is cut to the directory
+ * it lies in: both stand for every file below. Brackets that form a whole segment
+ * (`app/[id]/page.tsx`) are a route's name and taken literally; so are parentheses.
  */
 export function entryPath(entry: string): string | undefined {
   const first = entry.replace(LEADING, '').split(/\s+/)[0] ?? ''
@@ -34,9 +60,17 @@ export function entryPath(entry: string): string | undefined {
     .replace(TRAILING, '')
     .replace(/^\/workspace\//, '')
     .replace(/^\.\//, '')
-  const glob = p.search(/[*?{[]/)
-  if (glob >= 0) p = p.slice(0, glob)
-  if (!p || p.startsWith('/') || p.includes('..')) return undefined
+  // a bracket or parenthesis around the path (`[src/a.ts]`) belongs to the entry: one that opens
+  // the path but does not close in its first segment, or closes what the path did not open
+  for (const [open, close] of [
+    ['[', ']'],
+    ['(', ')'],
+  ] as const) {
+    if (p.startsWith(open) && !(p.split('/')[0] ?? '').includes(close)) p = p.slice(1)
+    while (p.endsWith(close) && count(p, close) > count(p, open)) p = p.slice(0, -1)
+  }
+  p = cutAtGlob(p.replace(TRAILING, ''))
+  if (!p || p.startsWith('/') || p.split('/').includes('..')) return undefined
   // `README.md`, `src/a.ts`, `docs/`: a path has a slash or an extension; `persistence` has neither
   if (!p.includes('/') && !/\.[A-Za-z0-9]+$/.test(p)) return undefined
   return p
@@ -65,48 +99,110 @@ export function estimateOf(items: WorkItems, id: string): string[] {
   return estimatedPaths(items.preflight(id)?.report?.files ?? [])
 }
 
+/** One task of work in flight, with what its preflight estimated. */
+export interface InFlight {
+  item: WorkItem
+  why: FileHold['why']
+  pr?: number
+  paths: string[]
+}
+
 /**
- * What the task `id` waits for before its first run, by its files; undefined = nothing. Only the
- * start waits, as for the parts of a split: once a task has run, its later runs are its own. A
- * task without an estimate is never held, and holds no one: the queue cannot tell what it touches.
- * `active` = tasks the worker has taken off the queue and that may not show RUNNING yet.
- * Attempts of the same group are not held by each other: they do the same work on purpose.
+ * The work in flight that queued tasks are compared with, read once per pass of the queue:
+ * running tasks first (or taken off the queue, `active`, and not RUNNING yet: they move the base
+ * next), then tasks with an open pull request. Only those with an estimate: one without cannot
+ * hold anyone back.
  */
+export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFlight[] {
+  const out: InFlight[] = []
+  const seen = new Set<string>()
+  const add = (item: WorkItem, why: FileHold['why'], pr?: number) => {
+    if (seen.has(item.id)) return
+    seen.add(item.id)
+    const paths = estimateOf(items, item.id)
+    if (paths.length) out.push({ item, why, ...(pr ? { pr } : {}), paths })
+  }
+  for (const item of items.inState('RUNNING')) add(item, 'running')
+  for (const id of active) {
+    const item = items.get(id)
+    if (item && !['COMPLETED', 'CANCELLED'].includes(item.state)) add(item, 'running')
+  }
+  for (const { item, pr } of items.pulls.open()) add(item, 'pr', pr.number)
+  return out
+}
+
+/**
+ * Work in flight the task `id` overlaps with before its first run, in the order of `flight`.
+ * Only the start waits, as for the parts of a split: once a task has run, its later runs are its
+ * own. A task without an estimate overlaps with nothing: the queue cannot tell what it touches.
+ * Attempts of the same group do the same work on purpose and do not count.
+ */
+function overlaps(items: WorkItems, flight: readonly InFlight[], id: string): FileHold[] {
+  if (!flight.length || items.outOfOrder(id) || items.runs(id).length > 0) return []
+  const item = items.get(id)
+  if (!item) return []
+  const mine = estimateOf(items, id)
+  if (!mine.length) return []
+  const group = new Set(items.attempts(id).map((a) => a.item_id))
+  const out: FileHold[] = []
+  for (const f of flight) {
+    if (f.item.id === id || f.item.repo !== item.repo || group.has(f.item.id)) continue
+    const files = sharedPaths(mine, f.paths)
+    if (files.length)
+      out.push({
+        id: f.item.id,
+        state: f.item.state,
+        why: f.why,
+        ...(f.pr ? { pr: f.pr } : {}),
+        files,
+      })
+  }
+  return out
+}
+
+/**
+ * A failed task is not in flight: nothing moves it on until a human does, and its open pull
+ * request would hold others back for as long as nobody looks. It holds no one.
+ */
+const holds = (h: FileHold) => h.state !== 'FAILED'
+
+/** What the task `id` waits for before its first run, by its files; undefined = nothing. */
 export function fileHold(
   items: WorkItems,
-  active: ReadonlySet<string>,
+  flight: readonly InFlight[],
   id: string,
 ): FileHold | undefined {
-  if (items.outOfOrder(id) || items.runs(id).length > 0) return undefined
-  const item = items.get(id)
-  if (!item) return undefined
-  const mine = estimateOf(items, id)
-  if (!mine.length) return undefined
-  const group = new Set(items.attempts(id).map((a) => a.item_id))
-  const others = (x: WorkItem) => x.id !== id && x.repo === item.repo && !group.has(x.id)
-  const check = (other: WorkItem, why: FileHold['why'], pr?: number): FileHold | undefined => {
-    const files = sharedPaths(mine, estimateOf(items, other.id))
-    if (!files.length) return undefined
-    return { id: other.id, state: other.state, why, ...(pr ? { pr } : {}), files }
-  }
-  // running first (or taken off the queue in this pass, not RUNNING yet): it moves the base next
-  for (const other of items.list()) {
-    if (!others(other) || !(other.state === 'RUNNING' || active.has(other.id))) continue
-    const hold = check(other, 'running')
-    if (hold) return hold
-  }
-  for (const { item: other, pr } of items.pulls.open()) {
-    if (!others(other)) continue
-    const hold = check(other, 'pr', pr.number)
-    if (hold) return hold
-  }
-  return undefined
+  return overlaps(items, flight, id).find(holds)
+}
+
+/**
+ * A failed task the task `id` overlaps with but does not wait for: named on the task page all
+ * the same, because the conflict may still come.
+ */
+export function failedOverlap(
+  items: WorkItems,
+  flight: readonly InFlight[],
+  id: string,
+): FileHold | undefined {
+  return overlaps(items, flight, id).find((h) => !holds(h))
+}
+
+/** a timeline entry of the factory saying the queue held the task back (`describeHold`) */
+export const HELD = /^waits for \S+(, which is running| \(PR #\d+ open\)):/
+
+/** The queue held the task back at some point: its timeline says so. */
+export function wasHeld(items: WorkItems, id: string): boolean {
+  return items
+    .events(id)
+    .some((e) => e.actor === 'factory' && e.kind === 'state' && HELD.test(e.text ?? ''))
 }
 
 /** How the task page and the timeline say it: what it waits for, and why. */
 export function describeHold(h: FileHold): string {
   const more = h.files.length > 5 ? ` and ${h.files.length - 5} more` : ''
   const both = `both are expected to change ${h.files.slice(0, 5).join(', ')}${more}`
+  if (!holds(h))
+    return `overlaps with ${h.id} (FAILED${h.pr ? `, PR #${h.pr} open` : ''}): ${both}. Does not wait for a failed task`
   return h.why === 'running'
     ? `waits for ${h.id}, which is running: ${both}. Starts once ${h.id} is done (its pull request merged or closed, or its run ended without one)`
     : `waits for ${h.id} (PR #${h.pr} open): ${both}. Starts when that pull request is merged or closed`

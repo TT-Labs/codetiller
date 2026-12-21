@@ -217,7 +217,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
   const fixCi = useFixCi(data.item.id)
   const startNow = useEnqueue(data.item.id)
   // queued behind work its files overlap with: a person may send it out of order
-  const held = data.item.state === 'QUEUED' && data.hold
+  const held = data.item.state === 'QUEUED' && data.hold?.waits
   const ci = pr ? data.ci : null
   // first line is the verdict in words; the lists under it come from the stored verdict
   const verdictLine = (verification?.text ?? '').split('\n')[0]

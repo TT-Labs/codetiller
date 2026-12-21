@@ -25,7 +25,7 @@ Commands act on the working directory they run in: its `tiller.db`, `artifacts/`
 | --- | --- |
 | `tiller ui` | Starts the API, the web UI and the worker, and prints the link with the API token. |
 | `tiller daemon` | The worker without the UI: imports labelled issues, follows pull requests, executes the runs humans queued. |
-| `tiller task run` | Executes queued runs in the foreground until the queue is empty. A queued task held back by the model API's rate limit is waited for: the command keeps running until the back-off ends and the task has run. See [Operations](operations.md#model-api-rate-limits). |
+| `tiller task run` | Executes queued runs in the foreground until the queue is empty. A queued task held back by the model API's rate limit is waited for: the command keeps running until the back-off ends and the task has run. See [Operations](operations.md#model-api-rate-limits). A task that waits for other work (the part before it in a split, or [work its files overlap with](tasks.md#tasks-that-touch-the-same-files)) stays queued: the command lists each one with what it waits for. |
 
 Run one of the three at a time on a working directory.
 

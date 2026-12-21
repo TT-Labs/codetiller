@@ -500,6 +500,11 @@ async function taskSync() {
 async function taskRun() {
   await withFactory(async (factory) => {
     if (!factory.canRun) throw new Error('ANTHROPIC_API_KEY not set (.env)')
-    await factory.drain()
+    // what the worker could not start: it waits for other work, which a later run picks up
+    const left = await factory.drain()
+    if (left.length) {
+      console.log(`${left.length} task(s) stay queued:`)
+      for (const t of left) console.log(`  ${t.id}: ${t.waits}`)
+    }
   })
 }

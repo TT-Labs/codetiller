@@ -38,6 +38,7 @@ import {
 } from './model.js'
 import type { RunLimitSources } from './model-limits.js'
 import { commitMessage } from './naming.js'
+import { wasHeld } from './overlap.js'
 import {
   gate,
   type PreflightLimits,
@@ -132,7 +133,7 @@ export class Runs {
       // the estimate it just got overlaps with work in flight: back to the queue, behind that
       // work (the assessment stays: it is not run again when the task's turn comes)
       if (go && this.base.fileHold(id) && this.items.transition(id, ['PREFLIGHT'], 'QUEUED')) {
-        this.base.fileHold(id, true)
+        this.base.fileHold(id, { note: true })
         return
       }
       // the human gate: enqueue again (with answers / to run anyway), split, or cancel
@@ -294,6 +295,7 @@ export class Runs {
    * from the tracker (an issue, a Dependabot alert) or from a split starts from where its branch
    * (`FactoryBase.branchOf`: the repository's `base`, else the default branch) is now, not where
    * it was at import: weeks may have passed, and the earlier parts of a split have been merged.
+   * So does any task the queue held back behind work its files overlap with (`overlap.ts`).
    */
   private async workspace(item: WorkItem) {
     const repo = this.base.paths.repo(item.id)
@@ -309,14 +311,19 @@ export class Runs {
       // a task that started where its pull request cannot go would run for nothing
       if (!MOVES_TO_HEAD.includes(item.source) && !this.items.pulls.pr(item.id))
         await this.mayStart(item)
-      // a dependency bump on an old base would update a stale lockfile
-      if (MOVES_TO_HEAD.includes(item.source)) {
+      // a dependency bump on an old base would update a stale lockfile; a task the queue held
+      // back behind overlapping work starts from the base that has that work, else it waited
+      // for nothing
+      const moves = MOVES_TO_HEAD.includes(item.source)
+      const held = !moves && wasHeld(this.items, item.id)
+      if (moves || held) {
         await this.deps.workspaces.fetch(item.repo)
-        const branch = this.base.branchOf(item)
+        // a held task stays on the branch it started on (`mayStart` checked it is one it may)
+        const branch = moves ? this.base.branchOf(item) : await this.startBranch(item)
         const head = await this.base.branchHead(item.repo, branch)
         if (head !== item.base_commit) {
           this.items.setBase(item.id, head)
-          const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
+          const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}${held ? ' (it waited for overlapping work)' : ''}`
           this.items.event(item.id, 'factory', 'state', moved)
           current = this.base.mustGet(item.id)
         }
@@ -333,6 +340,12 @@ export class Runs {
    * be on the branch its pull request will target, or on the default branch. The cache is
    * fetched again before a refusal: the branch may have taken the commit in since.
    */
+  /** The branch a task that has no pull request yet started on (see `FactoryBase.startedOn`). */
+  private async startBranch(item: WorkItem): Promise<string | undefined> {
+    const started = await this.base.startedOn(item)
+    return 'refused' in started ? this.base.branchOf(item) : started.branch
+  }
+
   private async mayStart(item: WorkItem) {
     let started = await this.base.startedOn(item)
     if (!('refused' in started)) return

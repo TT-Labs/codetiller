@@ -14,7 +14,7 @@ import { type FactoryMetrics, factoryMetrics } from './metrics.js'
 import { CANCELLABLE, CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
 import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
-import { describeHold, type FileHold } from './overlap.js'
+import { describeHold, type FileHold, failedOverlap, type InFlight } from './overlap.js'
 import { exists } from './paths.js'
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
@@ -564,11 +564,15 @@ export class Factory {
    * What the task waits for by its files before its first run: running work or an open pull
    * request of the factory its preflight estimate overlaps with; null = nothing (or no estimate).
    */
-  heldBy(id: string): (FileHold & { text: string }) | null {
+  heldBy(id: string): (FileHold & { waits: boolean; text: string }) | null {
     const item = this.items.get(id)
     if (!item || !['IMPORTED', 'QUEUED'].includes(item.state)) return null
-    const hold = this.base.fileHold(id)
-    return hold ? { ...hold, text: describeHold(hold) } : null
+    const flight = this.base.inFlight()
+    const hold = this.base.fileHold(id, { flight })
+    if (hold) return { ...hold, waits: true, text: describeHold(hold) }
+    // a failed task does not hold, but the page names it: the conflict may still come
+    const failed = failedOverlap(this.items, flight, id)
+    return failed ? { ...failed, waits: false, text: describeHold(failed) } : null
   }
 
   /** What the task page shows of a split: place in the series, and what it waits for. */
@@ -654,6 +658,9 @@ export class Factory {
   kick() {
     if (!this.canRun || !this.working) return
     const max = this.deps.maxConcurrent ?? MAX_CONCURRENT
+    // the work in flight queued tasks are compared with: read once per pass, again only after a
+    // task was taken off the queue (it is in flight from then on)
+    let flight: InFlight[] | undefined
     for (const item of this.items.queued()) {
       if (this.base.active.size >= max) return
       if (this.base.active.has(item.id)) continue
@@ -661,7 +668,8 @@ export class Factory {
       if (this.waitsFor(item.id)) continue
       // its files overlap with a running task or an open pull request of the factory: started
       // now, one of the two would meet the other as a moved base, often a conflict
-      if (this.base.fileHold(item.id, true)) continue
+      flight ??= this.base.inFlight()
+      if (this.base.fileHold(item.id, { note: true, flight })) continue
       // its model is held back by the model API's rate limit: tried again after the back-off,
       // or as soon as the task is moved to another model
       if (this.base.rateLimits.heldUntil(item.id)) {
@@ -669,6 +677,7 @@ export class Factory {
         continue
       }
       this.base.active.add(item.id)
+      flight = undefined
       this.execute(item.id)
         .catch((e: Error) => this.base.log(`${item.id}: ${e.message}`))
         .finally(() => {
@@ -680,9 +689,11 @@ export class Factory {
 
   /**
    * Run until the queue is empty (CLI foreground mode). One worker process at a time. A task
-   * held back by the model API's rate limit is waited for: it runs after its back-off.
+   * held back by the model API's rate limit is waited for: it runs after its back-off. Tasks
+   * that wait for other work (the part before them, overlapping files) are not: they are
+   * returned, each with what it waits for, and start in a later run of the queue.
    */
-  async drain(pollMs = 500) {
+  async drain(pollMs = 500): Promise<{ id: string; waits: string }[]> {
     for (const id of this.items.recoverInterrupted())
       this.base.log(`${id}: interrupted run → FAILED`)
     this.working = true
@@ -692,6 +703,24 @@ export class Factory {
       this.kick()
     }
     this.working = false
+    return this.stillQueued()
+  }
+
+  /** The queued tasks and what each one waits for, in words. */
+  stillQueued(): { id: string; waits: string }[] {
+    const flight = this.base.inFlight()
+    return this.items.queued().map((item) => {
+      const before = this.waitsFor(item.id)
+      const hold = before ? undefined : this.base.fileHold(item.id, { flight })
+      return {
+        id: item.id,
+        waits: before
+          ? `waits for ${before.id} (the part before it) to be merged`
+          : hold
+            ? describeHold(hold)
+            : 'not started',
+      }
+    })
   }
 
   /** held tasks whose model is being looked up (`recheckHold`) */
