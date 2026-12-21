@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { expect, it } from 'vitest'
+import { ReviewLoops } from '../factory/review-loop.js'
+import { Db } from './db.js'
 import { BASE_VERSION, MIGRATIONS, type Migration, migrate, schemaVersion } from './migrate.js'
 
 const STEPS: Migration[] = [
@@ -570,4 +572,85 @@ it('round entries from before the rounds were kept as data get their cause and t
   expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -1))).toThrow(
     'tiller.db has schema version 13, this tiller knows 12',
   )
+})
+
+it('a backfilled round is answered by its first run that delivered a commit; with none it stays sent', () => {
+  const db = new Database(':memory:')
+  migrate(db, ':memory:', [])
+  db.exec('ALTER TABLE work_events DROP COLUMN cause')
+  db.exec('ALTER TABLE work_review_rounds DROP COLUMN event_id')
+  db.pragma('user_version = 12')
+  db.prepare(
+    "INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at) VALUES ('c', 'h', 'm', '[]', 'x', '{}', 't')",
+  ).run()
+  for (const id of ['T-32', 'T-33'])
+    db.prepare(
+      "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES (?, 't', '', 'o/r', '', 'default', 'abc', 'b', 'QUEUED', 'manual', 't', 't')",
+    ).run(id)
+  const workRun = (
+    id: string,
+    itemId: string,
+    seq: number,
+    at: string,
+    commit: string | null,
+    cost: number,
+  ) => {
+    db.prepare(
+      "INSERT INTO work_runs (id, item_id, seq, config_id, started_at, commit_sha, cost_usd) VALUES (?, ?, ?, 'c', ?, ?, ?)",
+    ).run(id, itemId, seq, at, commit, cost)
+    return event(itemId, at, 'factory', 'run_started', `run ${seq}`, id)
+  }
+  const event = (
+    itemId: string,
+    at: string,
+    actor: string,
+    kind: string,
+    text: string,
+    run?: string,
+  ) =>
+    db
+      .prepare(
+        'INSERT INTO work_events (item_id, at, actor, kind, text, run_id) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run(itemId, at, actor, kind, text, run ?? null).lastInsertRowid as number
+  const ROUND = 'second reader: 1 concern ([quality] x) sent to the agent (round 1 of 2)'
+  // T-32: run 2 asked a question (needs_human, no commit), run 3 delivered f34bc51, run 4 after it
+  workRun('r1', 'T-32', 1, '2026-01-01T00:00:00Z', 'a1', 1)
+  event('T-32', '2026-01-01T00:03:00Z', 'factory', 'enqueued', ROUND, 'r1')
+  workRun('r2', 'T-32', 2, '2026-01-01T00:04:00Z', null, 0.5)
+  event('T-32', '2026-01-01T00:05:00Z', 'human', 'enqueued', 'answered the question')
+  workRun('r3', 'T-32', 3, '2026-01-01T00:06:00Z', 'f34bc51', 0.25)
+  workRun('r4', 'T-32', 4, '2026-01-01T00:09:00Z', 'b2', 2)
+  // T-33: round 1's only run delivered nothing; round 2 followed, its run delivered c3: that run is
+  // round 2's, not round 1's answer
+  workRun('s1', 'T-33', 1, '2026-01-01T00:00:00Z', 'c1', 1)
+  event('T-33', '2026-01-01T00:03:00Z', 'factory', 'enqueued', ROUND, 's1')
+  workRun('s2', 'T-33', 2, '2026-01-01T00:04:00Z', null, 0.5)
+  event(
+    'T-33',
+    '2026-01-01T00:05:00Z',
+    'factory',
+    'enqueued',
+    ROUND.replace('round 1', 'round 2'),
+    's2',
+  )
+  workRun('s3', 'T-33', 3, '2026-01-01T00:06:00Z', 'c3', 0.25)
+
+  expect(migrate(db, ':memory:')).toEqual({ from: 12, to: 13 })
+  const rounds = (id: string) =>
+    db
+      .prepare(
+        'SELECT n, state, run_id, answer_head FROM work_review_rounds WHERE item_id = ? ORDER BY n',
+      )
+      .all(id)
+  expect(rounds('T-32')).toEqual([
+    { n: 1, state: 'answered', run_id: 'r3', answer_head: 'f34bc51' },
+  ])
+  expect(rounds('T-33')).toEqual([
+    { n: 1, state: 'sent', run_id: null, answer_head: null },
+    { n: 2, state: 'answered', run_id: 's3', answer_head: 'c3' },
+  ])
+  // the round's cost: its runs up to the answer (the question and the answer), not the one after
+  const loops = new ReviewLoops(new Db(db))
+  expect(loops.roundCosts('T-32')).toMatchObject([{ n: 1, run_cost_usd: 0.75 }])
 })

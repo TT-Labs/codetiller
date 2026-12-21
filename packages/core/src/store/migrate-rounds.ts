@@ -58,11 +58,14 @@ export function roundRows(db: Database.Database) {
        (SELECT commit_sha FROM work_runs WHERE id = @run),
        '') AS head`,
   )
-  // the write run that answered: the first one started after the entry
+  // the write run that answered: the first run of the round (started after its entry, before the
+  // next round's) that delivered a commit. Runs before it (a question, a failure, one cut off)
+  // are the round's too: they fall within its cost up to this one. None delivered = not answered.
   const answerOf = db.prepare(
     `SELECT e.run_id AS run_id, w.commit_sha AS head FROM work_events e
-       LEFT JOIN work_runs w ON w.id = e.run_id
-     WHERE e.item_id = ? AND e.kind = 'run_started' AND e.id > ? AND e.run_id IS NOT NULL
+       JOIN work_runs w ON w.id = e.run_id
+     WHERE e.item_id = @item AND e.kind = 'run_started' AND e.id > @from
+       AND (@until IS NULL OR e.id < @until) AND w.commit_sha IS NOT NULL
      ORDER BY e.id LIMIT 1`,
   )
   const insert = db.prepare(
@@ -70,7 +73,9 @@ export function roundRows(db: Database.Database) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const seen = new Map<string, number>()
-  for (const e of events) {
+  for (const [i, e] of events.entries()) {
+    const next = events[i + 1]
+    const until = next?.item_id === e.item_id ? next.id : null
     const n = (seen.get(e.item_id) ?? 0) + 1
     seen.set(e.item_id, n)
     if (row.get(e.item_id, n)) {
@@ -78,8 +83,8 @@ export function roundRows(db: Database.Database) {
       continue
     }
     const { head } = headOf.get({ item: e.item_id, at: e.at, run: e.run_id }) as { head: string }
-    const answer = answerOf.get(e.item_id, e.id) as
-      | { run_id: string; head: string | null }
+    const answer = answerOf.get({ item: e.item_id, from: e.id, until }) as
+      | { run_id: string; head: string }
       | undefined
     insert.run(
       e.item_id,
