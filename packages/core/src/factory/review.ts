@@ -229,6 +229,11 @@ export interface ReviewSettings {
   level: ReviewLevel
   max_rounds: number
   /**
+   * Once the pull request is open, a run that only answered findings sent to it is read as a
+   * round: its own change, against those findings. false = every reading reads the whole change.
+   */
+  round_reading: boolean
+  /**
    * Globs of paths that guard something (`util/glob.ts`): a change touching one is read once
    * more, by the deep reader, with an adversarial brief. None or empty = no deep reading.
    */
@@ -252,6 +257,7 @@ export const ReviewSettingsSchema = z
     fix: z.enum(['off', 'auto']).optional(),
     level: z.enum(REVIEW_LEVELS).optional(),
     max_rounds: z.number().int().min(0).optional(),
+    round_reading: z.boolean().optional(),
     deep: z
       .array(
         z.string().superRefine((glob, ctx) => {
@@ -290,6 +296,7 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   fix: 'off',
   level: 'concerns',
   max_rounds: 1,
+  round_reading: true,
 }
 
 /** `review.deep_max_diff_chars`, or its default */

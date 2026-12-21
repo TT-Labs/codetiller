@@ -653,7 +653,7 @@ export class Delivery {
       const skipped = 'deep reader skipped: this process has no model credentials to run it'
       return both(second, this.deepFailed(item, head, skipped, log))
     }
-    const round = await this.roundOf(item, run, head)
+    const round = settings.round_reading ? await this.roundOf(item, run, head) : undefined
     const second = await this.reading(item, head, log, 'second', {
       model: settings.model,
       resolved,
@@ -748,7 +748,8 @@ export class Delivery {
    * Is the change of `run` read as a round: only what it changed since the last reading, against
    * the findings sent from that reading? Only while a pull request is open (every reading before
    * it reads the whole change), only for an agent run queued by findings sent to it and nothing
-   * else (no human message, PR comment, CI failure, base update or retry in between), and only
+   * else (no human message, PR comment, CI failure, base update, retry or run the rate limit cut
+   * off in between: {@link answersSentFindings}), and only
    * when the last reading recorded what was sent, read a commit before this head and is its
    * ancestor. undefined = read in full.
    */
@@ -760,7 +761,8 @@ export class Delivery {
     if (!run || !this.items.pulls.pr(item.id)) return undefined
     const previous = this.items.pulls.review(item.id)
     if (!previous?.report || !previous.sent?.length || previous.head === head) return undefined
-    if (!answersSentFindings(this.items.events(item.id), run.id)) return undefined
+    const cutOff = this.items.cutOffRuns(item.id)
+    if (!answersSentFindings(this.items.events(item.id), run.id, cutOff)) return undefined
     const repo = this.base.paths.repo(item.id)
     const ancestor = await repo
       .git(['merge-base', '--is-ancestor', previous.head, head])
@@ -1102,16 +1104,26 @@ export class Delivery {
 
 /**
  * Was the write run `runId` queued by findings sent to the agent (by a person, or by the factory's
- * automatic round) and by nothing else? Between the run before it and this run: at least one
- * `enqueued` entry, each of them findings being sent, and no message to the agent but the findings
- * themselves (one per sending). A run with no `enqueued` entry since the one before (a retry) was
- * not.
+ * automatic round) and by nothing else? The window is anchored as the run's messages are
+ * (`WorkItems.pendingMessageEvents`): after the last write run before it that the model API's
+ * rate limit did not cut off (`cutOff`). In it: at least one `enqueued` entry, each of them
+ * findings being sent, no message to the agent but the findings themselves (one per sending),
+ * and no other run start: a run cut off in between left its own messages (a `/tiller` comment)
+ * or an open merge (an update from the base branch) for this run to carry, so it is not a round.
+ * A run with no `enqueued` entry since the one before (a retry) is not either.
  */
-export function answersSentFindings(events: WorkEvent[], runId: string): boolean {
+export function answersSentFindings(
+  events: WorkEvent[],
+  runId: string,
+  cutOff: ReadonlySet<string> = new Set(),
+): boolean {
   const started = events.find((e) => e.kind === 'run_started' && e.run_id === runId)
   if (!started) return false
-  const before = events.findLast((e) => e.kind === 'run_started' && e.id < started.id)
+  const before = events.findLast(
+    (e) => e.kind === 'run_started' && e.id < started.id && !cutOff.has(e.run_id ?? ''),
+  )
   const between = events.filter((e) => e.id < started.id && (!before || e.id > before.id))
+  if (between.some((e) => e.kind === 'run_started')) return false
   const queued = between.filter((e) => e.kind === 'enqueued')
   const sent = (e: WorkEvent) =>
     (e.actor === 'human' && Boolean(e.text?.startsWith(SENT_BY_HAND))) ||

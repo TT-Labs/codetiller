@@ -148,12 +148,14 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     fix: 'off',
     level: 'concerns',
     max_rounds: 1,
+    round_reading: true,
   })
   expect(reviewSettings({ enabled: true, fix: 'auto', model: 'claude-opus-5-5' })).toEqual({
     enabled: true,
     fix: 'auto',
     level: 'concerns',
     max_rounds: 1,
+    round_reading: true,
     model: 'claude-opus-5-5',
   })
   expect(reviewSettings({ fix: 'auto', level: 'notes' }).level).toBe('notes')
@@ -172,6 +174,7 @@ it("a repository's .factory/factory.yaml overrides the factory's review settings
     fix: 'off',
     level: 'concerns',
     max_rounds: 2,
+    round_reading: true,
   })
   expect(resolveReview(factory, 'review: { level: notes }\n')).toEqual({
     ...factory,
@@ -484,3 +487,12 @@ it('a round reading: a sent finding resolved goes, one not resolved or not answe
 })
 
 const answer_ = (report: unknown) => `\`\`\`json\n${JSON.stringify(report)}\n\`\`\``
+
+it('review.round_reading: on by default, set in tiller.yaml or by the repository', () => {
+  expect(REVIEW_DEFAULTS.round_reading).toBe(true)
+  expect(reviewSettings({ round_reading: false }).round_reading).toBe(false)
+  expect(() => reviewSettings({ round_reading: 'no' })).toThrow()
+  expect(resolveReview(REVIEW_DEFAULTS, 'review: { round_reading: false }\n').round_reading).toBe(
+    false,
+  )
+})

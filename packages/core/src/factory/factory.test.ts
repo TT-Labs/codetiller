@@ -6734,3 +6734,25 @@ it('on an open pull request, a run that answers findings sent by hand is read as
   expect(fullPrompt).toContain('diff against the commit the task started from')
   expect(fullPrompt.slice(fullPrompt.indexOf('```diff'))).toContain('lodash')
 })
+
+it('review.round_reading: false reads the run that answered sent findings in full, too', async () => {
+  let fixes = 0
+  const { items, factory, item, prompts } = await lockfileTask({
+    passes: true,
+    review: { round_reading: false },
+    reader: {
+      summary: 'Full.',
+      findings: [{ kind: 'quality', weight: 'change', file: 'a.txt', title: 'x', detail: '' }],
+    },
+    prs: [],
+    agent: (ws) => writeFileSync(join(ws, 'fix.txt'), `fix ${++fixes}\n`),
+  })
+  const first = items.pulls.review(item.id)
+  await factory.sendReview(item.id, 'all', { reading: first?.run_id as string })
+  await factory.execute(item.id)
+  const second = items.pulls.review(item.id)
+  expect(second?.run_id).not.toBe(first?.run_id)
+  expect(second?.scope).toBe('full')
+  const prompt = prompts.findLast((p) => p.includes('You are the second reader')) as string
+  expect(prompt).toContain('diff against the commit the task started from')
+})

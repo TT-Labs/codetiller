@@ -188,9 +188,18 @@ export class Pulls {
     )
   }
 
-  /** Which findings of a reading (numbers, concerns first) went to the agent, the last time. */
+  /**
+   * Findings of a reading (numbers, concerns first) that went to the agent: added to those sent
+   * from it before, so two sends before the run that answers them are both on record.
+   */
   setSent(runId: string, sent: number[]) {
-    this.db.run('UPDATE work_reviews SET sent = ? WHERE run_id = ?', toJson(sent), runId)
+    const row = this.db.one<{ sent: string | null }>(
+      'SELECT sent FROM work_reviews WHERE run_id = ?',
+      runId,
+    )
+    const before = row ? (fromJson(row.sent, SentNumbers, 'findings sent') ?? []) : []
+    const all = [...new Set([...before, ...sent])].sort((a, b) => a - b)
+    this.db.run('UPDATE work_reviews SET sent = ? WHERE run_id = ?', toJson(all), runId)
   }
 
   /** what every reading of the task cost so far, the deep reader's included */

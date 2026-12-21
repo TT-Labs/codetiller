@@ -276,6 +276,7 @@ factory:
     fix: auto                # off (default): advisory · auto: findings go back to the agent
     level: concerns          # concerns (default) · notes: the notes go back as well
     max_rounds: 1            # review rounds before the pull request opens
+    round_reading: true      # default; false: every reading reads the whole change
 ```
 
 A repository can override any of these in its own `.factory/factory.yaml`, which wins field by field. It is read from git at the task's base commit, never from the agent's workspace:
@@ -307,7 +308,7 @@ The timeline records who sent which findings. The message is the person's, as if
 
 ### Reading only the round's change
 
-A full reading reads the whole change again, also after a small fix round. So once the pull request is open, a run that only answered findings sent to it is read as a **round reading**: the reader gets the diff of that round alone (from the commit it read last to the new head), the task, and the findings that were sent, numbered. For each finding it says whether the round resolved it, and it reports what the round's own diff brought that it would raise. It reads with the prompt `prompts/factory/review-round.md`, which a working directory can override like any other prompt.
+A full reading reads the whole change again, also after a small fix round. So once the pull request is open, with [`review.round_reading`](configuration.md#factoryreview) on (the default), a run that only answered findings sent to it is read as a **round reading**: the reader gets the diff of that round alone (from the commit it read last to the new head), the task, and the findings that were sent, numbered. For each finding it says whether the round resolved it, and it reports what the round's own diff brought that it would raise. It reads with the prompt `prompts/factory/review-round.md`, which a working directory can override like any other prompt.
 
 The round reading becomes the task's reading, as any other does:
 
@@ -323,8 +324,12 @@ Only the second reader reads rounds. The [deep reader](#a-deeper-reading-of-guar
 - every reading before the pull request opens, the readings of [automatic review rounds](#a-review-round-before-the-pull-request) included;
 - a run queued by anything besides sent findings, or by sent findings together with something else: a human message, a `/tiller` comment, a CI failure, an [update from the base branch](pull-requests.md#when-the-base-branch-moves);
 - a retry, and a run after a failed verification;
+- a run after a write run that the model API's [rate limit](operations.md#model-api-rate-limits) cut off. The cut-off run's messages (a `/tiller` comment, say) and a merge of the base branch it left open reach the next run, so that run carries more than the findings;
 - a change the factory made without a run (an update from the base branch);
-- a run whose head does not descend from the commit the last reading read, such as after the branch was made again from a new base.
+- a run whose head does not descend from the commit the last reading read, such as after the branch was made again from a new base;
+- every run, with `review.round_reading: false`.
+
+When a person sends findings from the same reading twice before the run that answers them, both sends count: the round reading gets the findings of both.
 
 `tiller analyze` shows what full and round readings cost apart, per reading and per task with a reading (see [Analyze the factory](cli.md#analyze-the-factory)). Use `--since` to compare a period before round readings with one after.
 

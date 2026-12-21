@@ -92,3 +92,55 @@ it('a run is a round only when findings sent to the agent queued it, and nothing
   expect(answersSentFindings(run1(), 'r1')).toBe(false)
   expect(answersSentFindings(run1(), 'nope')).toBe(false)
 })
+
+it('a run the rate limit cut off since the last run: its messages and an open merge reach this run, so it is no round', () => {
+  // PR open; `/tiller do X` queues run B, the rate limit cuts it off (until FAILED); a person
+  // sends the old reading's findings, run C carries "do X" too
+  const doX = () => [
+    ...run1(),
+    ev('human', 'message', 'do X'),
+    ev('human', 'enqueued', 'PR comment'),
+    ev('factory', 'run_started', 'run 2', 'rB'),
+    ev('factory', 'state', 'model API rate limit on m …', 'rB'),
+    ev('human', 'message', 'A human sends…'),
+    ev('human', 'enqueued', BY_HAND),
+    ev('factory', 'run_started', 'run 3', 'rC'),
+  ]
+  expect(answersSentFindings(doX(), 'rC', new Set(['rB']))).toBe(false)
+  // an `/tiller update` whose merge the cut-off run left open: the base's changes are in C's diff
+  const update = [
+    ...run1(),
+    ev('factory', 'enqueued', 'update from main: conflicts in a.ts'),
+    ev('factory', 'run_started', 'run 2', 'rB'),
+    ev('factory', 'state', 'model API rate limit on m …', 'rB'),
+    ev('human', 'message', 'A human sends…'),
+    ev('human', 'enqueued', BY_HAND),
+    ev('factory', 'run_started', 'run 3', 'rC'),
+  ]
+  expect(answersSentFindings(update, 'rC', new Set(['rB']))).toBe(false)
+  // the findings run itself cut off: its retry is read in full too
+  const retried = [
+    ...run1(),
+    ev('human', 'message', 'A human sends…'),
+    ev('human', 'enqueued', BY_HAND),
+    ev('factory', 'run_started', 'run 2', 'rB'),
+    ev('factory', 'state', 'model API rate limit on m …', 'rB'),
+    ev('factory', 'run_started', 'run 3', 'rC'),
+  ]
+  expect(answersSentFindings(retried, 'rC', new Set(['rB']))).toBe(false)
+  // two sends before the run, nothing cut off: still a round
+  expect(
+    answersSentFindings(
+      [
+        ...run1(),
+        ev('human', 'message', 'A human sends…'),
+        ev('human', 'enqueued', BY_HAND),
+        ev('human', 'message', 'A human sends…'),
+        ev('human', 'enqueued', BY_HAND),
+        run2(),
+      ],
+      'r2',
+      new Set(),
+    ),
+  ).toBe(true)
+})
