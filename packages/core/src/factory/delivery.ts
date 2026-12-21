@@ -1129,7 +1129,7 @@ export class Delivery {
     return sendsDeep(await this.reviewFor(item).catch(() => factory))
   }
 
-  /** which proven findings outlive their reading for `item` (`review.prove_every_head`) */
+  /** which proven findings outlive their reading for `item` ({@link provenRules}) */
   async proofRules(item: WorkItem): Promise<ProvenRules> {
     const factory = this.operatorReviewFor(item)
     return provenRules(await this.reviewFor(item).catch(() => factory))
@@ -1783,13 +1783,14 @@ export class Delivery {
   }
 
   /**
-   * The titles of the proven findings open at `head`, for the merge decision; undefined = not
-   * looked at (`review.prove_after_fix` off). Settings that cannot be read count as the factory's.
+   * The titles of the proven findings open at `head`, for the merge decision. With
+   * `review.prove_after_fix` off, those a reading of `head` itself proved: only a finding carried
+   * past its reading stops counting ({@link provenRules}). Settings that cannot be read count as
+   * the factory's.
    */
-  async provenOpen(item: WorkItem, head: string): Promise<string[] | undefined> {
+  async provenOpen(item: WorkItem, head: string): Promise<string[]> {
     const factory = this.operatorReviewFor(item)
     const settings = await this.reviewFor(item).catch(() => factory)
-    if (!provesAfterFix(settings)) return undefined
     return this.openProvenFindings(item.id, head, provenRules(settings)).map((f) => f.title)
   }
 
@@ -1902,8 +1903,12 @@ export class Delivery {
   }
 }
 
-/** which proven findings outlive their reading under `settings` (`review.prove_every_head`) */
+/**
+ * which proven findings outlive their reading under `settings`: none with `review.prove_after_fix`
+ * off, else as `review.prove_every_head` says
+ */
 export const provenRules = (settings: ReviewSettings): ProvenRules => ({
+  afterFix: provesAfterFix(settings),
   everyHead: provesEveryHead(settings),
 })
 

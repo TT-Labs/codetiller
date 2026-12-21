@@ -370,7 +370,7 @@ it('a partial CI reading is not read: its passed is not yet, its failure is a fa
 it('proven findings: one still open at the head holds the merge back; none open, or not looked at, decides as before', () => {
   // the agent's run fixed every proven finding: their tests pass at the head
   expect(mergeDecision({ ...ok(), proven: [] })).toMatchObject({ decision: 'merge', failed: [] })
-  // review.prove_after_fix off: not looked at, as before proofs
+  // not looked at (absent): as before proofs
   expect(mergeDecision(ok()).decision).toBe('merge')
   // a test that still fails: whatever the reading's verdict, a human decides
   const d = mergeDecision({ ...ok(), review: 'ok', proven: ['audit line dropped'] })

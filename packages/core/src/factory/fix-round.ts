@@ -86,16 +86,19 @@ const checkAt = (
 ) => checks.find((c) => c.run_id === p.run_id && c.finding === p.finding && c.head === head)
 
 /**
- * Which proven findings outlive the reading they are of (`review.prove_every_head`): `true`, every
- * one, sent to the agent or not; `false`, only those sent to it.
+ * Which proven findings outlive the reading they are of. `afterFix` (`review.prove_after_fix`):
+ * off, none does, as no test runs again past its reading; a finding counts at its reading's head
+ * only. `everyHead` (`review.prove_every_head`), with `afterFix` on: `true`, every one, sent to
+ * the agent or not; `false`, only those sent to it.
  */
 export interface ProvenRules {
+  afterFix: boolean
   everyHead: boolean
 }
 
 /** does `p` stay with the task past its own reading's head? */
 const carried = (reading: StoredReview, p: StoredProof, rules: ProvenRules) =>
-  rules.everyHead || wasSent(reading, p)
+  rules.afterFix && (rules.everyHead || wasSent(reading, p))
 
 /**
  * The proven findings whose test runs again at `head`: of a reading of another commit, not run at
@@ -123,7 +126,7 @@ export function toRecheck(
  * reading (`rules`: every one, or only one sent to the agent) whose test did not pass when it ran
  * again on `head` itself (it failed there, or it never ran there: fails closed). A pass on another
  * head says nothing of this one. With `everyHead` off, a proven finding that was not sent belongs
- * to the reading it is of, which a later reading replaces.
+ * to the reading it is of, which a later reading replaces; with `afterFix` off, every one does.
  */
 export function openProven(
   readings: StoredReview[],

@@ -3874,7 +3874,7 @@ async function provenRound(review?: Partial<ReviewSettings>) {
           runId: string | undefined,
           dir: string,
         ): Promise<void>
-        provenOpen(i: WorkItem, head: string): Promise<string[] | undefined>
+        provenOpen(i: WorkItem, head: string): Promise<string[]>
       }
     }
   ).delivery
@@ -3904,6 +3904,24 @@ it('a proven finding sent to the agent goes with its test, framed as what the fi
   })
   expect(plain.message).not.toContain('Proven:')
   expect(plain.message).not.toContain('Refuse test')
+})
+
+it('prove_after_fix off: the proven findings of a reading of the head still hold the merge back; carried past it, none does', async () => {
+  const { item, ws, repo, head, delivery, seen } = await provenRound({ prove_after_fix: false })
+  // the reading of the decision head proved them: they count, as with prove_after_fix on
+  expect(await delivery.provenOpen(item, head)).toEqual([
+    'expired token accepted',
+    'audit line dropped',
+    'stale session kept',
+  ])
+  // a later head: no test runs again, and nothing of the earlier reading is carried to it
+  writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
+  await repo.commitAll('tiller: run 3')
+  const later = await repo.head()
+  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  await delivery.recheckProven(item, later, 'Fixed.', () => {}, undefined, dir)
+  expect(seen.runs).toEqual([])
+  expect(await delivery.provenOpen(item, later)).toEqual([])
 })
 
 it('after the fix each proven test runs again on the new head: passing closes it, failing keeps it open, a refusal goes to the timeline and the PR', async () => {
@@ -4155,17 +4173,6 @@ it('an adopted test that differs from the stored one is not taken for it: the st
   expect(seen.runs.flatMap((r) => r.files)).toContain('src/adopted.proof.tiller-proof.test.ts')
   expect(items.pulls.proofs('rv-proven')[2]).toMatchObject({ result_after_fix: 'failed' })
   expect(await delivery.provenOpen(item, h2)).toContain('stale session kept')
-})
-
-it('with prove_after_fix off nothing runs again and the merge decision is not told of proofs', async () => {
-  const { item, ws, repo, delivery, seen } = await provenRound({ prove_after_fix: false })
-  writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
-  await repo.commitAll('tiller: run 3')
-  const fixed = await repo.head()
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
-  await delivery.recheckProven(item, fixed, '', () => {}, undefined, dir)
-  expect(seen.runs).toEqual([])
-  expect(await delivery.provenOpen(item, fixed)).toBeUndefined()
 })
 
 it('a proving reading whose export cannot give its tests still stands, and its export is removed', async () => {

@@ -139,8 +139,9 @@ it("the agent's refusals are read from its summary, by path", () => {
 
 const MID = 'm'.repeat(40)
 /** `review.prove_every_head` on (the default) and off */
-const EVERY = { everyHead: true }
-const SENT_ONLY = { everyHead: false }
+const EVERY = { afterFix: true, everyHead: true }
+const SENT_ONLY = { afterFix: true, everyHead: false }
+const NONE = { afterFix: false, everyHead: true }
 const check = (finding: number, head: string, outcome: 'passed' | 'failed') => ({
   run_id: 'rv',
   finding,
@@ -219,6 +220,21 @@ it('prove_every_head: a proven finding never sent runs again and stays open at e
   // off: as before, an unsent proof belongs to its reading and is neither run nor open later
   expect(toRecheck([unsent], proofs, [], MID, SENT_ONLY)).toEqual([])
   expect(openProven([unsent], proofs, [], MID, SENT_ONLY)).toEqual([])
+})
+
+it('prove_after_fix off: a proven finding counts at the head its reading read, and is carried nowhere', () => {
+  const sent = reading({ sent: [1, 2] })
+  const proofs = [proof(1), proof(2)]
+  // the reading of the head itself proved them: open there, sent or not
+  expect(openProven([sent], proofs, [], OLD, NONE).map((f) => f.title)).toEqual(['token', 'audit'])
+  expect(openProven([reading()], proofs, [], OLD, NONE).map((f) => f.title)).toEqual([
+    'token',
+    'audit',
+  ])
+  // a later head: nothing runs again, nothing is open, sent or not, a check or none
+  expect(toRecheck([sent], proofs, [], NEW, NONE)).toEqual([])
+  expect(openProven([sent], proofs, [], NEW, NONE)).toEqual([])
+  expect(openProven([sent], proofs, [check(1, NEW, 'failed')], NEW, NONE)).toEqual([])
 })
 
 it('a refusal before the pull request opens is in its body, with the test', () => {

@@ -331,7 +331,7 @@ proven findings checked again on 1a2b3c4: 1 closed, 1 open
 - [deep reader] audit line dropped: test `src/audit.proof.test.ts` › `audit > drops` still fails: stays open (AssertionError: …)
 ```
 
-A finding without a proof (claimed, or in words) goes and is read as before. With `prove_after_fix: false`, a proven finding is sent without its test, nothing runs again, and the merge decision does not look at proofs.
+A finding without a proof (claimed, or in words) goes and is read as before. With `prove_after_fix: false`, a proven finding is sent without its test and nothing runs again, so a proof is not carried past the reading that made it. The merge decision still counts the proven findings of a reading of the pull request's head itself: such a finding holds the merge back at that head, as with `prove_after_fix` on. Only a proof of an earlier head stops counting.
 
 #### A proven finding that was not sent
 
@@ -358,7 +358,7 @@ factory:
     classify: scenario       # default: a finding with a failing case is a concern · weight: as before
 ```
 
-The spend is the operator's. A repository's own `.factory/factory.yaml` may narrow these settings, field by field, but never widen them. It may switch the reader or the loop off, lower `max_rounds`, and set its `deep` paths (which add a deep reading of each change that touches them, capped by the operator's `enabled`, `deep_prove` and `budget_usd`). It cannot turn the reader or `fix: auto` on, pick a model, or go above the operator's `max_rounds`. The operator sets that per repository in `tiller.yaml` ([Who decides what](configuration.md#who-decides-what)). The settings for [proving a finding with a test](configuration.md#factoryreview) (`deep_prove`, `prove`, `prove_timeout_s`, `prove_after_fix`, `prove_every_head`) and `budget_usd` are the operator's alone. The file is read from git at the task's base commit, never from the agent's workspace:
+The spend is the operator's. A repository's own `.factory/factory.yaml` may narrow these settings, field by field, but never widen them. It may switch the reader or the loop off, lower `max_rounds`, and add `deep` paths to the operator's (which add a deep reading of each change that touches them, capped by the operator's `enabled`, `deep_prove` and `budget_usd`). It cannot turn the reader or `fix: auto` on, pick a model, or go above the operator's `max_rounds`. The operator sets that per repository in `tiller.yaml` ([Who decides what](configuration.md#who-decides-what)). The settings for [proving a finding with a test](configuration.md#factoryreview) (`deep_prove`, `prove`, `prove_timeout_s`, `prove_after_fix`, `prove_every_head`) and `budget_usd` are the operator's alone. The file is read from git at the task's base commit, never from the agent's workspace:
 
 ```yaml
 # .factory/factory.yaml
@@ -415,7 +415,7 @@ When a person sends findings from the same reading twice before the run that ans
 
 ### A deeper reading of guarded paths
 
-Some code guards something: the model gateway, the sandbox, verification, a merge decision. A mistake there lets something through that should not pass, and tests that check what a guard lets in rarely check what it should keep out. A repository lists such paths in `review.deep`, as globs. A change that touches one of them gets one more reading, by the **deep reader**, after the second reader:
+Some code guards something: the model gateway, the sandbox, verification, a merge decision. A mistake there lets something through that should not pass, and tests that check what a guard lets in rarely check what it should keep out. A repository lists such paths in `review.deep`, as globs. The operator may list some too, in `tiller.yaml` (`factory.review.deep`, or `factory.repos.<owner/name>.review.deep`): those are a floor. The paths that apply are both lists together, the operator's first, each path once, so a repository's own list adds paths but never drops one the operator listed, also not when it is empty. A change that touches one of them gets one more reading, by the **deep reader**, after the second reader:
 
 ```yaml
 # .factory/factory.yaml

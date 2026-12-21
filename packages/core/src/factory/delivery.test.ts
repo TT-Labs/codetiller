@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
-import { answersSentFindings } from './delivery.js'
+import { answersSentFindings, provenRules } from './delivery.js'
 import type { WorkEvent } from './model.js'
+import { REVIEW_DEFAULTS } from './review.js'
 
 let id = 0
 const ev = (
@@ -181,4 +182,16 @@ it('a run the rate limit cut off since the last run: its messages and an open me
       new Set(),
     ),
   ).toBe(true)
+})
+
+it('proven findings carried past their reading: none with prove_after_fix off, else as prove_every_head says', () => {
+  expect(provenRules(REVIEW_DEFAULTS)).toEqual({ afterFix: true, everyHead: true })
+  expect(provenRules({ ...REVIEW_DEFAULTS, prove_every_head: false })).toEqual({
+    afterFix: true,
+    everyHead: false,
+  })
+  // off: nothing is carried, a reading's own proofs still count at its head (fix-round.ts)
+  expect(provenRules({ ...REVIEW_DEFAULTS, prove_after_fix: false })).toMatchObject({
+    afterFix: false,
+  })
 })

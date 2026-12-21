@@ -364,6 +364,23 @@ it("the review's spend is the operator's: a repository may narrow it, never wide
   expect(raises(off, 'review: { enabled: true, fix: auto, max_rounds: 9 }\n')).toThrow(
     /review: enabled: true, fix: auto, max_rounds: 9 would raise .* \(enabled: false, fix: off, max_rounds: 2\)/,
   )
+  // deep paths: the repository adds to the operator's, which are a floor it cannot drop
+  const guarded = { ...on, deep: ['src/auth/**', 'migrations/**'] }
+  expect(resolveReview(guarded, 'review: { deep: [src/billing/**, src/auth/**] }\n').deep).toEqual([
+    'src/auth/**',
+    'migrations/**',
+    'src/billing/**',
+  ])
+  expect(resolveReview(guarded, 'review: { deep: [src/billing/**] }\n').deep).toEqual([
+    'src/auth/**',
+    'migrations/**',
+    'src/billing/**',
+  ])
+  expect(resolveReview(guarded, 'review: { deep: [] }\n').deep).toEqual([
+    'src/auth/**',
+    'migrations/**',
+  ])
+  expect(resolveReview(guarded, 'review: { fix: off }\n').deep).toEqual(guarded.deep)
   // deep paths are the repository's; turning things off or lowering is accepted
   expect(resolveReview(on, 'review: { deep: [src/auth/**], enabled: false }\n')).toEqual({
     ...on,
@@ -579,7 +596,7 @@ it('review.deep and review.deep_model: set in tiller.yaml or by the repository, 
   const factory = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a/**'] }
   expect(resolveReview(factory, 'review: { deep: [b/**, c.ts] }\n')).toEqual({
     ...factory,
-    deep: ['b/**', 'c.ts'],
+    deep: ['a/**', 'b/**', 'c.ts'],
   })
   // the deep reader reads on its own model, else the second reader's, else the task's
   expect(deepModel({ ...REVIEW_DEFAULTS, model: 'a', deep_model: 'b' })).toBe('b')
