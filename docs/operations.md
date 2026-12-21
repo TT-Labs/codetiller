@@ -350,5 +350,5 @@ Everything of an installation is in its working directory (on Kubernetes: the `t
 ## Limits
 
 - Backups are not automated beyond the copy made before a migration.
-- There is no sign-in and there are no roles: one token, full access.
+- There are no roles: the UI token, or a sign-in through an [authenticating proxy](configuration.md#serverauthproxy), gives full access.
 - The database is SQLite in the working directory. One factory, one worker.
