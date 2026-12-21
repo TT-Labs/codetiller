@@ -57,6 +57,11 @@ factory:
   # sends it to the agent (button, `tiller task ci --fix`, `/tiller ci` on the PR); auto = the
   # factory sends it itself, at most max_attempts times per task; off = CI is not read.
   ci: { fix: ask, max_attempts: 2 }
+  # a task whose preflight estimate overlaps with work in flight on the same repository (running,
+  # with an open pull request, or run and not done: between review-loop rounds, waiting for a
+  # person) waits before its first run. hold (default, recommended) | off. A repository entry in
+  # `repos` below may override it: `acme/shop: { queue: { overlap: off } }`.
+  queue: { overlap: hold }
   # models a human may choose in the UI (default model, or per task) in place of a config's own,
   # per harness: a task offers only the models of its config's harness. A flat list is read as
   # the models of claude-code. codex is not runnable yet (no adapter, no OpenAI route in the

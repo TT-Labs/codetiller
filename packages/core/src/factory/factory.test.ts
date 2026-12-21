@@ -66,7 +66,7 @@ import type { RegistryFacts } from './registry-facts.js'
 import { TaskRepo } from './repo.js'
 import type { RereadCandidate } from './reread.js'
 import { REVIEW_DEFAULTS, type ReviewReport, type ReviewSettings } from './review.js'
-import { repoSettings } from './security.js'
+import { repoSettings, SECURITY_OFF } from './security.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
 
 it('parses the agent status line', () => {
@@ -1395,6 +1395,8 @@ async function preflightFactory(
   fail?: string | Partial<ExecResult>,
   /** called while each agent container runs, as a human acting meanwhile */
   meanwhile?: () => void,
+  /** more of tiller.yaml: `queue`, `repos` */
+  extra: Partial<FactoryDeps> = {},
 ) {
   const root = fixtureRoot()
   const requests: ExecRequest[] = []
@@ -1442,6 +1444,7 @@ async function preflightFactory(
     root,
     env: { ANTHROPIC_API_KEY: 'k' },
     preflight: PreflightLimitsSchema.parse(limits),
+    ...extra,
   })
   const item = await factory.create({
     title: 'Multi-user shelves',
@@ -2959,6 +2962,93 @@ it('a task whose files overlap with an open pull request waits behind it after i
   expect(await internals.paths.repo(item.id).head()).toBe(head)
   // (this fixture's repo has no lockfile: a write run stops at the dependency step)
   expect(items.get(item.id)?.state).toBe('FAILED')
+})
+
+it('a task that has run and waits for a person holds an overlapping one back', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await factory.create({
+    title: 'o',
+    body: '',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  items.setPreflight(other.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: {
+      ...SMALL,
+      files: ['apps/api/shelves.go'],
+      dependencies: [],
+      risks: [],
+      questions: [],
+      subtasks: [],
+    },
+  })
+  // its run asked a question: no pull request yet
+  items.transition(other.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  if (!items.store.getConfig('cfg'))
+    items.store.sql.run(
+      `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+       VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+    )
+  items.startRun({ id: `run-${other.id}`, item_id: other.id, config_id: 'cfg', session_id: null })
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(factory.heldBy(item.id)).toMatchObject({
+    id: other.id,
+    why: 'started',
+    waits: true,
+    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
+  })
+  items.transition(other.id, ['WAITING_FOR_HUMAN'], 'CANCELLED')
+  expect(factory.heldBy(item.id)).toBeNull()
+})
+
+for (const [name, extra] of [
+  ['factory.queue.overlap: off', { queue: { overlap: 'off' } }],
+  [
+    'factory.repos.<repo>.queue.overlap: off',
+    {
+      queue: { overlap: 'hold' },
+      repos: { 'o/r': { security: SECURITY_OFF, queue: { overlap: 'off' } } },
+    },
+  ],
+] as const)
+  it(`${name}: a task whose files overlap is not held back, nor named`, async () => {
+    const { items, factory, item } = await preflightFactory(
+      answerWith(SMALL),
+      {},
+      undefined,
+      undefined,
+      extra as Partial<FactoryDeps>,
+    )
+    await openPr(factory, items, ['apps/api/shelves.go'])
+    await factory.enqueue(item.id)
+    expect(factory.heldBy(item.id)).toBeNull()
+    expect(await factory.drain()).toEqual([])
+    // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
+    expect(items.get(item.id)?.state).toBe('FAILED')
+    expect(items.events(item.id).some((e) => /^waits for /.test(e.text ?? ''))).toBe(false)
+  })
+
+it('a repository can hold back where the factory does not', async () => {
+  const { items, factory, item } = await preflightFactory(
+    answerWith(SMALL),
+    {},
+    undefined,
+    undefined,
+    {
+      queue: { overlap: 'off' },
+      repos: { 'o/r': { security: SECURITY_OFF, queue: { overlap: 'hold' } } },
+    },
+  )
+  const other = await openPr(factory, items, ['apps/api/shelves.go'])
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(factory.heldBy(item.id)).toMatchObject({ id: other.id, why: 'pr' })
 })
 
 it('a manual task that was never held keeps the base it was created at', async () => {

@@ -635,11 +635,14 @@ export class Factory {
 
   /**
    * What the task waits for by its files before its first run: running work or an open pull
-   * request of the factory its preflight estimate overlaps with; null = nothing (or no estimate).
+   * request of the factory, or a task that has run and is not done, its preflight estimate
+   * overlaps with; null = nothing (no estimate, or `queue.overlap: off`).
    */
   heldBy(id: string): (FileHold & { waits: boolean; text: string }) | null {
     const item = this.items.get(id)
     if (!item || !['IMPORTED', 'QUEUED'].includes(item.state)) return null
+    // `queue.overlap: off`: nothing waits, and nothing is named
+    if (this.base.overlapMode(item.repo) === 'off') return null
     const flight = this.base.inFlight()
     const hold = this.base.fileHold(id, { flight })
     if (hold) return { ...hold, waits: true, text: describeHold(hold) }
@@ -739,8 +742,9 @@ export class Factory {
       if (this.base.active.has(item.id)) continue
       // queued behind the part before it: stays queued until that one is merged
       if (this.waitsFor(item.id)) continue
-      // its files overlap with a running task or an open pull request of the factory: started
-      // now, one of the two would meet the other as a moved base, often a conflict
+      // its files overlap with work in flight (running, an open pull request of the factory, run
+      // and not done): started now, one of the two would meet the other as a moved base, often a
+      // conflict. Not under `queue.overlap: off`
       flight ??= this.base.inFlight()
       if (this.base.fileHold(item.id, { note: true, flight })) continue
       // its model is held back by the model API's rate limit: tried again after the back-off,

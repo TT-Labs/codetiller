@@ -225,6 +225,19 @@ export class WorkItems {
     )
   }
 
+  /**
+   * The tasks that have had a write run and are not done: every state but COMPLETED, CANCELLED and
+   * FAILED, oldest change first (`overlap.ts`: work in flight).
+   */
+  started(): WorkItem[] {
+    return this.db.all<WorkItem>(
+      `SELECT * FROM work_items i
+       WHERE i.state NOT IN ('COMPLETED', 'CANCELLED', 'FAILED')
+         AND EXISTS (SELECT 1 FROM work_runs r WHERE r.item_id = i.id)
+       ORDER BY i.updated_at`,
+    )
+  }
+
   queued(): WorkItem[] {
     return this.db.all<WorkItem>(
       `SELECT * FROM work_items WHERE state = 'QUEUED' ORDER BY updated_at`,

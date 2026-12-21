@@ -50,6 +50,9 @@ factory:
   # the repository's CI on a task's pull request: ask | auto | off
   ci: { fix: ask, max_attempts: 2 }
 
+  # a task whose files overlap with work in flight waits before its first run: hold | off
+  queue: { overlap: hold }
+
   # models a human may choose in the UI or with `tiller task model`, per harness
   models:
     claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
@@ -73,6 +76,7 @@ factory:
     acme/shop:
       base: next          # default: the repository's default branch
       security: { sources: [], queue: manual, merge: manual, merge_only: [] }
+      queue: { overlap: hold }   # default: factory.queue
 
 # USD per 1M tokens, per model id
 prices: {}
@@ -251,6 +255,13 @@ A repository overrides any of these in `git:` of its own `.factory/factory.yaml`
 
 What happens when the repository's CI fails on a task's pull request. `ask`: a human sends the failure to the agent. `auto`: the factory does, at most `max_attempts` times per task. `off`: CI is not read, except on the pull requests of a repository with [`security.merge: auto`](#auto-merge), where it decides the merge; no failure goes to the agent. See [Pull requests](pull-requests.md#the-repositorys-ci).
 
+### factory.queue
+
+`overlap`: whether a task whose files overlap with work in flight on the same repository waits before its first run. `hold` (default): it waits until that work is done, then starts from the base that already has it. `off`: it starts as soon as the queue reaches it, and the task page names no overlap. Work in flight is a running task, a task with an open pull request, and a task that has run and is not `COMPLETED`, `CANCELLED` or `FAILED` (between rounds of the review loop, waiting for a person). See [Tasks that touch the same files](tasks.md#tasks-that-touch-the-same-files). A repository overrides it in [`factory.repos.<owner/name>.queue`](#queue). Any other value is an error when `tiller.yaml` is read.
+
+> [!NOTE]
+> **Recommended: `hold`, the default.** Two tasks that change the same files side by side meet again as a merge into the later one's branch, often with conflicts, which costs a fix run or a person. Holding the later one costs only waiting time, and only where the preflight's estimates overlap. The price: a task waiting days for a person, or a draft pull request nobody reviews, holds every overlapping task for as long. Answer or cancel such tasks, or start one task with `tiller task enqueue --out-of-order`. Set `off` for a repository whose tasks rarely touch the same files, or whose open pull requests often sit for days while other work must go on: tasks then run side by side as before the hold existed, and the factory merges the moved base when a pull request falls behind. The hold needs the [preflight](#factorypreflight): without an estimate no task waits.
+
 ### factory.models
 
 The models a human may choose as the default or for one task, listed per harness. A task offers only the models of the harness its [agent config](#agent-configs) runs: Claude Code runs Anthropic models, Codex runs OpenAI models, OpenCode runs local models. Choosing a model of another harness for a task, in the UI or with `tiller task model`, is refused with a message that names the harness the model belongs to. Without a list for a harness no model is on offer for it and its tasks run on the model of their agent config. A model must have a price, built in or under `prices`, to run, unless it is a [local model](#factorylocal_models).
@@ -350,6 +361,20 @@ A task that started from another branch is not opened against `base`. If it star
 Onboarding and its baseline check (`tiller repo add`) stay at the default branch.
 
 `base` is checked when `tiller.yaml` is read: a value that is not a valid branch name (`a..b`, `next/`, `-x`, `HEAD`, a space) is an error that names the repository. `tiller doctor` checks that the branch exists on GitHub and fails with `FAIL base <owner/name>` when it does not. Without the branch, a new task of the repository cannot be created.
+
+#### queue
+
+`overlap`: `hold` or `off`, for this repository's tasks in place of [`factory.queue`](#factoryqueue). Default: the factory's setting.
+
+```yaml
+factory:
+  queue: { overlap: hold }
+  repos:
+    acme/shop:
+      queue: { overlap: off }   # its tasks do not wait for each other
+```
+
+A task waits only for work of its own repository, so the setting of the repository of the task that would wait decides.
 
 #### security
 

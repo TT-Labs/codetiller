@@ -1,6 +1,7 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { UserError } from '../util/errors.js'
+import { OVERLAP_MODES, type OverlapMode } from './overlap.js'
 
 /**
  * tiller.yaml `factory.repos.<owner/name>.security`: how much the factory may do on a repository
@@ -81,6 +82,11 @@ const RepoSettingsSchema = z
         error: (i) => `${JSON.stringify(i.input)} is not a valid branch name`,
       })
       .optional(),
+    /** overrides `factory.queue` for this repository */
+    queue: z
+      .object({ overlap: z.enum(OVERLAP_MODES).optional() })
+      .strict()
+      .optional(),
   })
   .strict()
 
@@ -92,6 +98,8 @@ export interface RepoSettings {
    * undefined = the repository's default branch
    */
   base?: string
+  /** overrides `factory.queue.overlap` for this repository; undefined = the factory's */
+  queue?: { overlap?: OverlapMode }
 }
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
@@ -136,6 +144,7 @@ export function repoSettings(raw: unknown): Record<string, RepoSettings> {
     out[repo] = {
       security: r.data.security ?? SECURITY_OFF,
       ...(r.data.base === undefined ? {} : { base: r.data.base }),
+      ...(r.data.queue?.overlap === undefined ? {} : { queue: { overlap: r.data.queue.overlap } }),
     }
   }
   return out
