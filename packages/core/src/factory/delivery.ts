@@ -20,6 +20,7 @@ import { withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
 import {
   openProven,
+  type ProvenRules,
   provenSection,
   provenTests,
   type Rechecked,
@@ -85,6 +86,7 @@ import {
   pickFindings,
   proves,
   provesAfterFix,
+  provesEveryHead,
   proveTimeout,
   REVIEW_DEFAULTS,
   type Reader,
@@ -100,6 +102,7 @@ import {
   reviewVerdict,
   roundFindings,
   roundReport,
+  sendsDeep,
   sentFindings,
   sentFindingsList,
 } from './review.js'
@@ -189,6 +192,11 @@ const THROWAWAY_TREE =
 const REVIEW_ROUND = 'second reader'
 /** how the timeline marks findings a person sent (not a round: not counted, not capped) */
 const SENT_BY_HAND = 'findings of the second reader sent to the agent by hand'
+/**
+ * the same for the deep reader's findings (`review.deep_send`): not a round of the second reader,
+ * so the run that answers them is read in full ({@link answersSentFindings} does not count it)
+ */
+const DEEP_SENT_BY_HAND = 'findings of the deep reader sent to the agent by hand'
 
 /** After the agent says done: verification on a clean export, the second reader, push and draft PR. */
 export class Delivery {
@@ -405,7 +413,9 @@ export class Delivery {
           this.attemptOf(item.id),
           importNote,
           provenSection(
-            this.openProvenFindings(item.id, head).filter((f) => f.proof.after_fix_head !== null),
+            this.openProvenFindings(item.id, head, provenRules(settings)).filter(
+              (f) => f.proof.after_fix_head !== null,
+            ),
           ),
           this.loopText(item.id),
         ),
@@ -1031,41 +1041,62 @@ export class Delivery {
   }
 
   /**
-   * Findings of the task's latest reading a person chose to send to the agent (`which`: by
-   * number, concerns first, or `all`, `concerns`, `notes`), as the agent's message and the
-   * timeline's line; `Factory.sendReview` queues them. Refused: no findings; `reading` (the run id
-   * of the reading the person saw) is not the latest; the reading is of another commit than the
-   * branch's `head` (the agent committed after it, and may have worked on them already).
+   * Findings of the task's latest reading of `reader` (the second reader's unless said) a person
+   * chose to send to the agent (`which`: by number, concerns first, or `all`, `concerns`, `notes`),
+   * as the agent's message and the timeline's line; `Factory.sendReview` queues them. Refused: the
+   * deep reader's with `review.deep_send` off; no findings; `reading` (the run id of the reading
+   * the person saw) is not the latest; the reading is of another commit than the branch's `head`
+   * (the agent committed after it, and may have worked on them already).
    */
   async findingsToSend(
     id: string,
     which: 'all' | ReviewLevel | number[],
-    opts: { reading: string; head: string; person?: string },
+    opts: { reading: string; head: string; person?: string; reader?: Reader },
   ): Promise<{ message: string; note: string; reading: string; sent: number[] }> {
-    const reading = this.items.pulls.review(id)
-    if (!reading?.report?.findings.length)
-      throw new UserError('the second reader has no findings on this task')
-    if (opts.reading !== reading.run_id)
-      throw new UserError(
-        'the second reader has read the change again since: look at its new reading',
-      )
-    if (reading.head !== opts.head)
-      throw new UserError(
-        `the second reader read ${reading.head.slice(0, 7)}, the branch is at ${opts.head.slice(0, 7)} since: its findings may be worked on already`,
-      )
-    const findings = pickFindings(reading.report, which)
-    // a proven finding goes with its test, as in the automatic round
+    const reader = opts.reader ?? 'second'
+    const name = readerName(reader)
     const item = this.items.get(id)
     const settings = item
       ? await this.reviewFor(item).catch(() => this.deps.review ?? REVIEW_DEFAULTS)
       : (this.deps.review ?? REVIEW_DEFAULTS)
+    if (reader === 'deep' && !sendsDeep(settings))
+      throw new UserError(
+        "the deep reader's findings are not sent by hand here (review.deep_send is off)",
+      )
+    const reading = this.items.pulls.review(id, reader)
+    if (!reading?.report?.findings.length)
+      throw new UserError(`the ${name} has no findings on this task`)
+    if (opts.reading !== reading.run_id)
+      throw new UserError(`the ${name} has read the change again since: look at its new reading`)
+    if (reading.head !== opts.head)
+      throw new UserError(
+        `the ${name} read ${reading.head.slice(0, 7)}, the branch is at ${opts.head.slice(0, 7)} since: its findings may be worked on already`,
+      )
+    const findings = pickFindings(reading.report, which)
+    // a proven finding goes with its test, as in the automatic round
     const proven = provesAfterFix(settings) ? this.provenOf(reading, findings) : []
+    const from = { person: opts.person }
     return {
-      message: findingsMessage(findings, { person: opts.person }, [], proven),
-      note: `${SENT_BY_HAND}: ${sentFindings(findings)}`,
+      message:
+        reader === 'deep'
+          ? findingsMessage([], from, findings, proven)
+          : findingsMessage(findings, from, [], proven),
+      note: `${reader === 'deep' ? DEEP_SENT_BY_HAND : SENT_BY_HAND}: ${sentFindings(findings)}`,
       reading: reading.run_id,
       sent: findingNumbers(reading.report, findings),
     }
+  }
+
+  /** may a person send the deep reader's findings of `item` by hand (`review.deep_send`)? */
+  async deepSendable(item: WorkItem): Promise<boolean> {
+    const factory = this.deps.review ?? REVIEW_DEFAULTS
+    return sendsDeep(await this.reviewFor(item).catch(() => factory))
+  }
+
+  /** which proven findings outlive their reading for `item` (`review.prove_every_head`) */
+  async proofRules(item: WorkItem): Promise<ProvenRules> {
+    const factory = this.deps.review ?? REVIEW_DEFAULTS
+    return provenRules(await this.reviewFor(item).catch(() => factory))
   }
 
   /**
@@ -1708,9 +1739,15 @@ export class Delivery {
   }
 
   /** the proven findings open at `head` (`fix-round.ts` `openProven`) */
-  private openProvenFindings(id: string, head: string) {
+  private openProvenFindings(id: string, head: string, rules: ProvenRules) {
     const { pulls } = this.items
-    return openProven(this.allReadings(id), pulls.itemProofs(id), pulls.proofChecks(id), head)
+    return openProven(
+      this.allReadings(id),
+      pulls.itemProofs(id),
+      pulls.proofChecks(id),
+      head,
+      rules,
+    )
   }
 
   /**
@@ -1721,12 +1758,13 @@ export class Delivery {
     const factory = this.deps.review ?? REVIEW_DEFAULTS
     const settings = await this.reviewFor(item).catch(() => factory)
     if (!provesAfterFix(settings)) return undefined
-    return this.openProvenFindings(item.id, head).map((f) => f.title)
+    return this.openProvenFindings(item.id, head, provenRules(settings)).map((f) => f.title)
   }
 
   /**
-   * After the agent answered proven findings (`review.prove_after_fix`): each one's test runs
-   * again on `head`, unchanged, as the reader's tests ran (`fix-round.ts`), and what it did is
+   * After the agent answered proven findings (`review.prove_after_fix`), and with
+   * `review.prove_every_head` on any proven finding of an earlier head, sent or not: each one's
+   * test runs again on `head`, unchanged, as the reader's tests ran (`fix-round.ts`), and what it did is
    * kept for that head (`work_proof_checks`). One that passes closes its finding at `head` only,
    * one that does not keeps it open; every new head runs it again. A test the agent refused (`summary`) goes, with its refusal, to the
    * timeline and, while the pull request is open, to a comment on it; before it opens, the pull
@@ -1748,6 +1786,7 @@ export class Delivery {
       items.pulls.itemProofs(item.id),
       items.pulls.proofChecks(item.id),
       head,
+      provenRules(settings),
     )
     if (!checks.length) return
     const refusals = parseRefusals(summary)
@@ -1808,6 +1847,11 @@ export class Delivery {
     }
   }
 }
+
+/** which proven findings outlive their reading under `settings` (`review.prove_every_head`) */
+export const provenRules = (settings: ReviewSettings): ProvenRules => ({
+  everyHead: provesEveryHead(settings),
+})
 
 /**
  * Was the write run `runId` queued by findings sent to the agent (by a person, or by the factory's

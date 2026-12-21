@@ -47,7 +47,10 @@ factory:
   # proven = it fails with the failure the finding names. prove_timeout_s (default 300): the most
   # one proof run may take. prove_after_fix (default true): a proven finding sent to the agent
   # carries its test, the test runs again on the fix, and one that still fails stays open and
-  # holds back the merge decision. Only set here, never in a repository's .factory/factory.yaml.
+  # holds back the merge decision. prove_every_head (default true): every proven finding, sent or
+  # not, stays open at each later head until its test passes there. Only set here, never in a
+  # repository's .factory/factory.yaml. deep_send (default true): a person may send the deep
+  # reader's findings to the agent by hand, as the second reader's.
   # Not wired into a reading yet.
   review: { enabled: false }
   # the repository's own CI on a task's pull request. fix: ask = a failure is shown and a human

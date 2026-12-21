@@ -86,42 +86,58 @@ const checkAt = (
 ) => checks.find((c) => c.run_id === p.run_id && c.finding === p.finding && c.head === head)
 
 /**
- * The proven findings whose test runs again at `head`: sent to the agent, of a reading of another
- * commit, and not run at `head` already. A pass on an earlier head does not spare it: a later
- * change can bring the failure back, so every new head runs every such test.
+ * Which proven findings outlive the reading they are of (`review.prove_every_head`): `true`, every
+ * one, sent to the agent or not; `false`, only those sent to it.
+ */
+export interface ProvenRules {
+  everyHead: boolean
+}
+
+/** does `p` stay with the task past its own reading's head? */
+const carried = (reading: StoredReview, p: StoredProof, rules: ProvenRules) =>
+  rules.everyHead || wasSent(reading, p)
+
+/**
+ * The proven findings whose test runs again at `head`: of a reading of another commit, not run at
+ * `head` already, and carried past their reading (`rules`: every one, or those sent to the agent).
+ * A pass on an earlier head does not spare it: a later change can bring the failure back, so
+ * every new head runs every such test.
  */
 export function toRecheck(
   readings: StoredReview[],
   proofs: StoredProof[],
   checks: Pick<StoredProofCheck, 'run_id' | 'finding' | 'head' | 'outcome'>[],
   head: string,
+  rules: ProvenRules,
 ): ProvenFinding[] {
   return proofs.flatMap((p) => {
     const reading = readings.find((r) => r.run_id === p.run_id)
     if (!reading || p.state !== 'proven' || reading.head === head) return []
-    if (checkAt(checks, p, head) || !wasSent(reading, p)) return []
+    if (checkAt(checks, p, head) || !carried(reading, p, rules)) return []
     return [{ proof: p, reader: reading.reader, title: titleOf(reading, p) }]
   })
 }
 
 /**
- * The proven findings open at `head`: one a reading of `head` proved, and one sent to the agent
- * whose test did not pass when it ran again on `head` itself (it failed there, or it never ran
- * there: fails closed). A pass on another head says nothing of this one. A proven finding that
- * was not sent belongs to the reading it is of, which a later reading replaces.
+ * The proven findings open at `head`: one a reading of `head` proved, and one carried past its
+ * reading (`rules`: every one, or only one sent to the agent) whose test did not pass when it ran
+ * again on `head` itself (it failed there, or it never ran there: fails closed). A pass on another
+ * head says nothing of this one. With `everyHead` off, a proven finding that was not sent belongs
+ * to the reading it is of, which a later reading replaces.
  */
 export function openProven(
   readings: StoredReview[],
   proofs: StoredProof[],
   checks: Pick<StoredProofCheck, 'run_id' | 'finding' | 'head' | 'outcome'>[],
   head: string,
+  rules: ProvenRules,
 ): ProvenFinding[] {
   return proofs.flatMap((p) => {
     const reading = readings.find((r) => r.run_id === p.run_id)
     if (!reading || p.state !== 'proven') return []
     const open =
       reading.head === head ||
-      (wasSent(reading, p) && checkAt(checks, p, head)?.outcome !== 'passed')
+      (carried(reading, p, rules) && checkAt(checks, p, head)?.outcome !== 'passed')
     return open ? [{ proof: p, reader: reading.reader, title: titleOf(reading, p) }] : []
   })
 }
@@ -289,7 +305,7 @@ export function recheckedText(head: string, results: Rechecked[]): string {
 }
 
 /**
- * The pull request's section on proven findings that went back to the agent and are still open
+ * The pull request's section on proven findings that are still open after their test ran again
  * (the caller picks them): each with its test, and where the agent refused the test, its reason
  * and the test. Empty when there is none.
  */
@@ -298,7 +314,7 @@ export function provenSection(open: ProvenFinding[]): string {
   const out = [
     '## Proven findings still open',
     '',
-    'A reader proved these findings with a test that failed on the branch. The findings went back to the agent, and the factory ran each test again, unchanged, on the commit that answered it: it did not pass. Each stays open, and holds back the merge decision, until its test passes on a later head; a human may decide otherwise.',
+    'A reader proved these findings with a test that failed on the branch. The factory ran each test again, unchanged, on a later commit: it did not pass. Each stays open, and holds back the merge decision, until its test passes on a later head; a human may decide otherwise.',
   ]
   for (const f of open) {
     out.push('', `- [${readerName(f.reader)}] ${f.title}: test ${testOf(f.proof)}`)
@@ -339,8 +355,9 @@ export function proofStatus(
   proofs: StoredProof[],
   checks: Pick<StoredProofCheck, 'run_id' | 'finding' | 'head' | 'outcome'>[],
   head: string,
+  rules: ProvenRules,
 ): ProofStatus[] {
-  const open = openProven(readings, proofs, checks, head).map((f) => f.proof)
+  const open = openProven(readings, proofs, checks, head, rules).map((f) => f.proof)
   return proofs
     .filter((p) => p.run_id === reading.run_id)
     .sort((a, b) => a.finding - b.finding)

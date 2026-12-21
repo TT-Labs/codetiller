@@ -295,7 +295,7 @@ export const useEnqueue = (id: string) =>
 export const useSendReview = (id: string) => {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (v: { reading: string; findings: number[] }) => {
+    mutationFn: async (v: { reading: string; findings: number[]; reader?: 'second' | 'deep' }) => {
       const res = await api.tasks[':id'].review.send.$post({ param: { id } }, json(v))
       const body = (await res.json().catch(() => ({ ok: false, error: 'bad response' }))) as
         | { ok: true }
