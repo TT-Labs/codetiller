@@ -12,7 +12,16 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { ExecRequest, Sandbox } from '../sandbox/sandbox.js'
-import { assertionMatches, type ProofFile, proveFindings } from './proof.js'
+import {
+  ASSERTION_MIN,
+  assertionMatches,
+  assertionProblem,
+  failureText,
+  judgeProof,
+  type ProofFile,
+  proofFiles,
+  proveFindings,
+} from './proof.js'
 import { TaskRepo } from './repo.js'
 import { parseReview, type ReviewFinding, ReviewReportSchema } from './review.js'
 
@@ -52,11 +61,20 @@ async function fixture() {
   await repo.init(src, head, 'tiller/t-1')
   const requests: ExecRequest[] = []
   const trees: string[] = []
+  const installs: { readerFile: boolean; network: string | undefined }[] = []
   const sandbox: Sandbox = {
     exec: async (req) => {
       const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
       const cmd = req.cmd.join(' ')
-      if (!cmd.includes('RUNTESTS')) return done
+      if (!cmd.includes('RUNTESTS')) {
+        // the dependency step: what of the reader's files it could see in the tree
+        const tree = req.mounts?.find((m) => m.container === '/workspace')?.host
+        installs.push({
+          readerFile: !!tree && existsSync(join(tree, FILE)),
+          network: req.network,
+        })
+        return done
+      }
       requests.push(req)
       const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
       const out = req.mounts?.find((m) => m.container === '/tiller-out')?.host as string
@@ -111,7 +129,7 @@ async function fixture() {
     parser: 'vitest-json',
   })
   const deps = { sandbox, profile, repo, repoName: 'o/r', timeout_s: 120 }
-  return { deps, head, ws, repo, requests, trees }
+  return { deps, head, ws, repo, requests, trees, installs, src }
 }
 
 const finding = (f: Partial<ReviewFinding>): ReviewFinding => ({
@@ -195,7 +213,7 @@ it('a failure the runner does not confirm, no report, or a missing test name lea
     await run('expired fail expected 401', finding({ test: FILE, assertion: 'expected 401' })),
   ).toMatchObject({ reason: 'not_run', detail: 'the finding names no test (test_name)' })
   expect(await run('expired fail expected 401', claim('expired'))).toMatchObject({
-    reason: 'other_failure',
+    reason: 'bad_assertion',
     outcome: 'failed',
   })
 })
@@ -257,7 +275,7 @@ it('only new test files are added: no runner configuration, no file of the head,
   expect(through.results[0]).toMatchObject({
     state: 'claimed',
     reason: 'not_run',
-    detail: 'may not be added: it leads outside the tree',
+    detail: 'may not be added: it runs through linked, a symbolic link at the head',
   })
   expect(existsSync(join(outside, 'x.test.ts'))).toBe(false)
 })
@@ -269,15 +287,11 @@ it('a reading without tests runs nothing', async () => {
 })
 
 it('the assertion is looked for as text, or matched as /regex/', () => {
-  expect(assertionMatches('\x1b[31mexpected 401\x1b[39m to be 200', 'expected 401 to be')).toBe(
-    true,
-  )
+  expect(assertionMatches('expected 401 to be 200', 'expected 401 to be')).toBe(true)
   expect(assertionMatches('expected\n   401', 'expected 401')).toBe(true)
   expect(assertionMatches('expected 401', 'expected 403')).toBe(false)
-  expect(assertionMatches('got 401', '/got 4\\d\\d/')).toBe(true)
-  expect(assertionMatches('GOT 401', '/got/i')).toBe(true)
-  // a regular expression that does not compile is plain text
-  expect(assertionMatches('a /(/ b', '/(/')).toBe(true)
+  expect(assertionMatches('got 401 back', '/got 4\\d\\d back/')).toBe(true)
+  expect(assertionMatches('GOT 401 BACK', '/got 401 back/i')).toBe(true)
 })
 
 it('a finding may name its test; old reports and bad values still read', () => {
@@ -296,4 +310,214 @@ it('a finding may name its test; old reports and bad values still read', () => {
   const bad = ReviewReportSchema.parse({ findings: [{ title: 'x', test: 3, assertion: '' }] })
   expect(bad.findings[0]?.test).toBeUndefined()
   expect(bad.findings[0]?.assertion).toBeUndefined()
+})
+
+it('a path through an in-tree symbolic link is refused: the root files stay as they are', async () => {
+  const { deps, ws, repo, requests } = await fixture()
+  mkdirSync(join(ws, 'tests'))
+  symlinkSync('..', join(ws, 'tests', 'up'))
+  const head = (await repo.commitAll('link up')) as string
+  const paths = ['tests/up/package.json', 'tests/up/src/auth.test.ts', 'tests/up/lock']
+  const { results } = await proveFindings(
+    deps,
+    head,
+    paths.map((path) => ({ path, content: 'expired fail expected 401' })),
+    paths.map((test) => finding({ test, test_name: 'proof > expired', assertion: 'expected 401' })),
+  )
+  expect(results.map((r) => [r.reason, r.detail])).toEqual([
+    ['not_run', 'may not be added: a manifest or lockfile: it decides what is installed'],
+    ['not_run', 'may not be added: it runs through tests/up, a symbolic link at the head'],
+    ['not_run', 'may not be added: a manifest or lockfile: it decides what is installed'],
+  ])
+  expect(requests).toHaveLength(0)
+  expect(readFileSync(join(ws, 'lock'), 'utf8')).toBe('l')
+  expect(existsSync(join(ws, 'package.json'))).toBe(false)
+  expect(existsSync(join(ws, 'src', 'auth.test.ts'))).toBe(false)
+})
+
+it("dependencies are installed on the pristine export, before the reader's files are in it", async () => {
+  const { deps, head, installs, requests } = await fixture()
+  // a repository of its own: the install of another test's volume is not done again
+  const { results } = await proveFindings(
+    { ...deps, repoName: 'o/pristine' },
+    head,
+    [{ path: FILE, content: 'expired fail AssertionError: expected 401 to be 200' }],
+    [claim('expired', 'expected 401')],
+  )
+  expect(results[0]?.state).toBe('proven')
+  expect(installs.length).toBeGreaterThan(0)
+  expect(installs.every((i) => !i.readerFile)).toBe(true)
+  // and the test run mounts them read-only, offline
+  const req = requests[0] as ExecRequest
+  expect(req.network).toBe('none')
+  expect(req.volumes?.every((v) => v.readonly)).toBe(true)
+})
+
+it('blank, short and match-everything assertions prove nothing', () => {
+  for (const a of [' ', '   ', 'expected', '/.*/', '/(?:)/', '/[\\s\\S]*/', '/.+/', '/x?/', '/(/'])
+    expect(assertionProblem(a), a).toBeDefined()
+  expect(assertionProblem(null)).toBe('the finding names no assertion')
+  expect(assertionProblem('x'.repeat(ASSERTION_MIN - 1))).toMatch(/fewer than/)
+  expect(assertionProblem('expected 401 to be 200')).toBeUndefined()
+  expect(assertionProblem('/expected 40\\d to be 200/')).toBeUndefined()
+  const run = (message: string) => ({
+    cases: [{ id: `${FILE} > proof > t`, passed: false, message }],
+    exec: { exitCode: 1, timedOut: false, stdout: '', stderr: '', duration_s: 0 },
+  })
+  for (const assertion of [' ', '/.*/', '/(?:)/'])
+    expect(
+      judgeProof({ test: FILE, test_name: 'proof > t', assertion }, run('Error: anything')),
+    ).toMatchObject({ state: 'claimed', reason: 'bad_assertion' })
+})
+
+it('the assertion is matched against the message, not the stack or the file path', () => {
+  const stack = `AssertionError: expected 200 to be 401\n    at /workspace/${FILE}:12:5\n    at runTest (node_modules/vitest/dist/x.js:1:1)`
+  expect(failureText(stack, FILE)).toBe('AssertionError: expected 200 to be 401')
+  const judge = (message: string, assertion: string) =>
+    judgeProof(
+      { test: FILE, test_name: 'proof > t', assertion },
+      {
+        cases: [{ id: `${FILE} > proof > t`, passed: false, message }],
+        exec: { exitCode: 1, timedOut: false, stdout: '', stderr: '', duration_s: 0 },
+      },
+    )
+  // the file's own path, or a frame of the stack, is no part of the failure
+  expect(judge(stack, 'src/proof.test.ts')).toMatchObject({ reason: 'other_failure' })
+  expect(judge(stack, 'runTest (node_modules')).toMatchObject({ reason: 'other_failure' })
+  expect(judge(stack, 'expected 200 to be 401')).toMatchObject({ state: 'proven' })
+  // a bad import, a name that is not there, a timeout, a hook: proves nothing, whatever it says
+  for (const [message, why] of [
+    ['TypeError: (0 , auth.check) is not a function: expected 401', "test's own code"],
+    ['ReferenceError: expected401 is not defined', "test's own code"],
+    ["Error: Cannot find module './auth' expected 401", "test's own code"],
+    ['Error: Test timed out in 5000ms. expected 401', 'timed out'],
+    [
+      'Error: expected 401 to be reachable\n    at /workspace/src/proof.test.ts:3:9\n    at callSuiteHook (node_modules/@vitest/runner/dist/index.js:1:1)',
+      'hook',
+    ],
+  ] as const)
+    expect(judge(message, 'expected 401').detail, message).toContain(why)
+  // pytest: the traceback and the source pointer are left out, the E line stays
+  const py = [
+    'AssertionError: assert 200 == 401',
+    'Traceback (most recent call last):',
+    '  File "tests/test_auth.py", line 3, in test_x',
+    'tests/test_auth.py:3: AssertionError: expected 401',
+  ].join('\n')
+  expect(failureText(py, 'tests/test_auth.py')).toBe('AssertionError: assert 200 == 401')
+  // go: the location prefix goes, the message stays
+  const go =
+    '=== RUN   TestParse\n    parse_test.go:12: expected 401, got 200\n--- FAIL: TestParse (0.00s)'
+  expect(failureText(go, 'pkg/parse_test.go')).toBe('expected 401, got 200')
+})
+
+it("go: the named test is the one of the file's package, never a test of the same name elsewhere", () => {
+  const exec = { exitCode: 1, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
+  const scope = { module: 'example.com/m', parser: 'go-test-json' as const }
+  const claimGo = {
+    test: 'pkg/parse_proof_test.go',
+    test_name: 'TestParse',
+    assertion: 'expected 401, got 200',
+  }
+  const elsewhere = {
+    id: 'example.com/m/other > TestParse',
+    passed: false,
+    message: '    parse_test.go:3: expected 401, got 200\n',
+  }
+  const broken = {
+    id: 'example.com/m/pkg > (package)',
+    passed: false,
+    message: '# example.com/m/pkg\npkg/parse_proof_test.go:5:2: undefined: Check\n',
+  }
+  expect(judgeProof(claimGo, { cases: [elsewhere, broken], exec }, scope)).toMatchObject({
+    state: 'claimed',
+    reason: 'did_not_compile',
+  })
+  expect(judgeProof(claimGo, { cases: [elsewhere], exec }, scope)).toMatchObject({
+    reason: 'not_run',
+  })
+  const mine = { ...elsewhere, id: 'example.com/m/pkg > TestParse' }
+  expect(judgeProof(claimGo, { cases: [elsewhere, mine], exec }, scope)).toMatchObject({
+    state: 'proven',
+    detail: 'expected 401, got 200',
+  })
+  // a package at the module's root
+  expect(
+    judgeProof(
+      { ...claimGo, test: 'parse_proof_test.go' },
+      { cases: [{ ...mine, id: 'example.com/m > TestParse' }], exec },
+      scope,
+    ),
+  ).toMatchObject({ state: 'proven' })
+})
+
+it('pytest: a collection error of the file did not compile; its tests are found by module', () => {
+  const exec = { exitCode: 1, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
+  const scope = { parser: 'junit-xml' as const }
+  const py = { test: 'tests/test_x.py', test_name: 'test_a', assertion: 'assert 200 == 401' }
+  expect(
+    judgeProof(
+      py,
+      {
+        cases: [
+          {
+            id: 'tests.test_x',
+            passed: false,
+            errored: true,
+            message: 'collection failure\nImportError',
+          },
+        ],
+        exec,
+      },
+      scope,
+    ),
+  ).toMatchObject({ state: 'claimed', reason: 'did_not_compile', outcome: 'errored' })
+  expect(
+    judgeProof(
+      py,
+      {
+        cases: [
+          {
+            id: 'tests.test_x > test_a',
+            passed: false,
+            message: 'AssertionError: assert 200 == 401',
+          },
+          { id: 'tests.test_other > test_a', passed: true },
+        ],
+        exec,
+      },
+      scope,
+    ),
+  ).toMatchObject({ state: 'proven' })
+})
+
+it("a proof runs only the reader's files: a command in another directory gets them relative, one that cannot be told runs nothing", async () => {
+  expect(proofFiles('RUNTESTS {{out}} {{files}}', ['src/a.test.ts'])).toEqual(["'src/a.test.ts'"])
+  expect(
+    proofFiles('cd py && pytest --junitxml={{out}} {{files}}', ['py/tests/test_x.py']),
+  ).toEqual(["'tests/test_x.py'"])
+  expect(proofFiles('cd py && pytest {{files}}', ['tests/test_x.py'])).toBeUndefined()
+  expect(proofFiles('cd "$(dirname x)" && pytest {{files}}', ['a/test_x.py'])).toBeUndefined()
+  expect(proofFiles('pnpm test --reporter=json', ['src/a.test.ts'])).toBeUndefined()
+
+  const { deps, head, requests } = await fixture()
+  const moving = {
+    ...deps,
+    profile: {
+      ...deps.profile,
+      toolchains: deps.profile.toolchains.map((t) => ({
+        ...t,
+        test: 'cd "$(pwd)" && RUNTESTS {{out}} {{files}}',
+      })),
+    },
+  }
+  const { results } = await proveFindings(
+    moving,
+    head,
+    [{ path: FILE, content: 'expired fail expected 401' }],
+    [claim('expired', 'expected 401')],
+  )
+  expect(results[0]).toMatchObject({ state: 'claimed', reason: 'not_run' })
+  expect(results[0]?.detail).toMatch(/never runs a whole suite/)
+  expect(requests).toHaveLength(0)
 })

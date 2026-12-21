@@ -261,9 +261,10 @@ CREATE TABLE IF NOT EXISTS work_reviews (
 -- test. `run_id` = the reading (work_reviews.run_id); `finding` = the finding's place in that
 -- reading's report (0-based, as the reader wrote them). `state`: `proven` (the test failed on the
 -- branch with the failure the reader named) or `claimed`; `reason` = why not (passed,
--- did_not_compile, no_report, other_failure, not_run). The test as the reader wrote it is
--- `test_content`, or a file at `artifact`. `result_on_branch` and `result_after_fix` = what the
--- test did (passed, failed, errored, no_report, not_run); NULL after the fix = not run there yet.
+-- did_not_compile, no_report, other_failure, bad_assertion, not_run). The test as the reader
+-- wrote it is `test_content`, or a file at `artifact`. `result_on_branch` and `result_after_fix`
+-- = what the test did (passed, failed, errored, no_report, not_run); NULL after the fix = not run
+-- there yet.
 CREATE TABLE IF NOT EXISTS work_proofs (
   run_id TEXT NOT NULL,
   item_id TEXT NOT NULL REFERENCES work_items(id),

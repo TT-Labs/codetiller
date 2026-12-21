@@ -160,7 +160,24 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 
 A repository overrides any of these in `review:` of its own `.factory/factory.yaml`, except `deep_prove`, `prove` and `prove_timeout_s`. Its `deep` replaces the factory's list, it does not add to it. The proving settings are the factory's alone, because the repository's file is written by the same kind of change the readers read. A repository's file that sets one of them is an error that names it, and it stops the second reader for the task like any other invalid `review` setting.
 
-A reader's test runs where the repository's own tests run in verification: on a fresh export of the head it read, in a fresh container with no network and no credentials, with the same dependency volumes. Only new test files are added. A file of the head, a runner's configuration (`vitest.config.ts`, `conftest.py`, the built-in list and [`sensitive_paths`](repositories.md#the-profile)), or a path that leads out of the tree is refused. Nothing the reader writes reaches the task's workspace or branch. A finding is **proven** only when its named test ran and failed in the test itself (not at compile or collection) and the runner's exit code agrees, and the failure message contains the named assertion (or matches it, written as `/regex/`). Otherwise it stays **claimed**, with the reason: the test passed, did not compile, there was no report, it failed with another message, or it did not run.
+A reader's test runs where the repository's own tests run in verification: on a fresh export of the head it read, in a fresh container with no network and no credentials. The dependencies are installed (or found) on that export before the reader's files are added, so nothing the reader writes decides what is installed, and the test run mounts them read-only. Only new test files are added, and only those files run. The factory refuses a path that is:
+
+- a file of the head, or anything already at that path;
+- not a test file by its name;
+- a runner's configuration (`vitest.config.ts`, `conftest.py`, the built-in list and [`sensitive_paths`](repositories.md#the-profile));
+- a manifest or lockfile (`package.json`, `go.mod`, `requirements.txt`, the profile's lockfiles);
+- a path through a directory that is a symbolic link or submodule at the head, checked again component by component in the export;
+- a path that resolves to anything other than what it says.
+
+A suite whose command changes directory gets the files relative to that directory. Where the factory cannot tell the directory, the suite is not run for a proof, never as a whole. Nothing the reader writes reaches the task's workspace or branch.
+
+A finding is **proven** only when all of these hold:
+
+- its named test ran in the file it names (for Go, in that file's package; for pytest, in that file's module);
+- it failed in the test itself, and the runner's exit code agrees;
+- the failure message, without the stack, the traceback, locations and the test file's own path, contains the named assertion (or matches it, written as `/regex/`).
+
+The assertion must have at least 8 characters, and must not match about any failure (`/.*/`, `/(?:)/`, a blank, `expected`). A failure proves nothing, whatever it says, when it happened at compile or collection, in a hook (`beforeEach`, `afterAll`), by a timeout, or by a name, type or import error of the test's own code (`TypeError`, `ReferenceError`, `ImportError`, `Cannot find module`). A proving test asserts on the behaviour, for example with `expect(() => f()).toThrow(...)` or `pytest.raises`. Otherwise the finding stays **claimed**, with the reason: `passed`, `did_not_compile`, `no_report`, `other_failure`, `bad_assertion` (none, too short, or matches anything) or `not_run`.
 
 > [!NOTE]
 > Proving is not wired into a reading yet: these settings are read and checked, and the plumbing that runs and records a proof is in place, but no reading runs one so far.

@@ -30,7 +30,7 @@ const FindingSchema = z.object({
    */
   test: z.string().min(1).optional().catch(undefined),
   test_name: z.string().min(1).optional().catch(undefined),
-  assertion: z.string().min(1).optional().catch(undefined),
+  assertion: z.string().trim().min(1).optional().catch(undefined),
 })
 
 export const ReviewReportSchema = z.object({
