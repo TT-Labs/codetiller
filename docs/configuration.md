@@ -50,8 +50,9 @@ factory:
   # the repository's CI on a task's pull request: ask | auto | off
   ci: { fix: ask, max_attempts: 2 }
 
-  # a task whose files overlap with work in flight waits before its first run: hold | off
-  queue: { overlap: hold }
+  # a task whose files overlap with work in flight waits before its first run: hold | off;
+  # a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_days holds no one
+  queue: { overlap: hold, overlap_stale_days: 3 }
 
   # models a human may choose in the UI or with `tiller task model`, per harness
   models:
@@ -76,7 +77,7 @@ factory:
     acme/shop:
       base: next          # default: the repository's default branch
       security: { sources: [], queue: manual, merge: manual, merge_only: [] }
-      queue: { overlap: hold }   # default: factory.queue
+      queue: { overlap: hold, overlap_stale_days: 3 }   # default: factory.queue
 
 # USD per 1M tokens, per model id
 prices: {}
@@ -303,8 +304,13 @@ What happens when the repository's CI fails on a task's pull request. `ask`: a h
 
 `overlap`: whether a task whose files overlap with work in flight on the same repository waits before its first run. `hold` (default): it waits until that work is done, then starts from the base that already has it. `off`: it starts as soon as the queue reaches it, and the task page names no overlap. Work in flight is a running task, a task with an open pull request, and a task that has run and is not `COMPLETED`, `CANCELLED` or `FAILED` (between rounds of the review loop, waiting for a person). See [Tasks that touch the same files](tasks.md#tasks-that-touch-the-same-files). A repository overrides it in [`factory.repos.<owner/name>.queue`](#queue). Any other value is an error when `tiller.yaml` is read.
 
+`overlap_stale_days`: after how many days without activity a task in `REVIEW` or `WAITING_FOR_HUMAN` no longer holds overlapping tasks back. Default: `3`. A whole number of days; `0` = never: such a task holds until it is done. Activity is what moves the work: a person's action on the task (a message, an enqueue, a pull request comment, a change of state), a run starting or finishing, a push to its branch. The factory's own entries (CI results, conflicts, base moves of the pull request sync) do not count. The state decides, with or without an open pull request; a running task and a task in `PR_OPEN` or `QUEUED` never go stale. The task page names the stale task all the same. A repository overrides it in [`factory.repos.<owner/name>.queue`](#queue). A negative number, a fraction or text is an error when `tiller.yaml` is read.
+
 > [!NOTE]
-> **Recommended: `hold`, the default.** Two tasks that change the same files side by side meet again as a merge into the later one's branch, often with conflicts, which costs a fix run or a person. Holding the later one costs only waiting time, and only where the preflight's estimates overlap. The price: a task waiting days for a person, or a draft pull request nobody reviews, holds every overlapping task for as long. Answer or cancel such tasks, or start one task with `tiller task enqueue --out-of-order`. Set `off` for a repository whose tasks rarely touch the same files, or whose open pull requests often sit for days while other work must go on: tasks then run side by side as before the hold existed, and the factory merges the moved base when a pull request falls behind. The hold needs the [preflight](#factorypreflight): without an estimate no task waits.
+> **Recommended `overlap_stale_days`: `3`, the default.** It outlasts a weekend: a question the agent asked on Friday still holds the overlapping work on Monday morning, when someone is likely to answer it. A task nobody touched for longer is likely forgotten, and holding everything behind it costs more than the conflict it may cause later. Raise it for a repository whose reviews regularly take a week; set `0` only where a moved base is expensive and people answer reliably.
+
+> [!NOTE]
+> **Recommended: `hold`, the default.** Two tasks that change the same files side by side meet again as a merge into the later one's branch, often with conflicts, which costs a fix run or a person. Holding the later one costs only waiting time, and only where the preflight's estimates overlap. The price: a pull request nobody reviews (`PR_OPEN`) holds every overlapping task for as long, and a task waiting for a person (`REVIEW`, `WAITING_FOR_HUMAN`) does so for up to `overlap_stale_days` without activity. Answer or cancel such tasks, or start one task with `tiller task enqueue --out-of-order`. Set `off` for a repository whose tasks rarely touch the same files, or whose open pull requests often sit for days while other work must go on: tasks then run side by side as before the hold existed, and the factory merges the moved base when a pull request falls behind. The hold needs the [preflight](#factorypreflight): without an estimate no task waits.
 
 ### factory.models
 
@@ -420,14 +426,16 @@ factory:
 
 #### queue
 
-`overlap`: `hold` or `off`, for this repository's tasks in place of [`factory.queue`](#factoryqueue). Default: the factory's setting.
+`overlap`: `hold` or `off`, and `overlap_stale_days`: a whole number of days, `0` = never, for this repository's tasks in place of [`factory.queue`](#factoryqueue). Default: the factory's setting, key by key.
 
 ```yaml
 factory:
-  queue: { overlap: hold }
+  queue: { overlap: hold, overlap_stale_days: 3 }
   repos:
     acme/shop:
       queue: { overlap: off }   # its tasks do not wait for each other
+    acme/api:
+      queue: { overlap_stale_days: 7 }   # reviews here take a week
 ```
 
 A task waits only for work of its own repository, so the setting of the repository of the task that would wait decides.

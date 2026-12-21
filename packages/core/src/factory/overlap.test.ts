@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { Store } from '../store/store.js'
 import { NO_PREFLIGHT } from './base.js'
 import { WorkItems } from './items.js'
@@ -6,13 +6,15 @@ import {
   describeHold,
   entryPath,
   estimatedPaths,
-  failedOverlap,
   fileHold as holdIn,
+  idleOverlap,
   inFlight,
   queueSetting,
   sharedPaths,
+  staleDaysSetting,
   wasHeld,
 } from './overlap.js'
+import { repoSettings, SECURITY_OFF } from './security.js'
 
 /** the hold as a pass of the queue sees it, work in flight read once */
 const fileHold = (items: WorkItems, active: ReadonlySet<string>, id: string) =>
@@ -154,7 +156,7 @@ it('a failed task holds no one back; it is still named as an overlap', () => {
   items.pulls.setPr(failed.id, { number: 3, url: 'u' })
   const flight = inFlight(items, new Set())
   expect(holdIn(items, flight, mine.id)).toBeUndefined()
-  const named = failedOverlap(items, flight, mine.id)
+  const named = idleOverlap(items, flight, mine.id)
   expect(named).toMatchObject({ id: failed.id, state: 'FAILED', why: 'pr', pr: 3 })
   expect(named && describeHold(named)).toBe(
     `overlaps with ${failed.id} (FAILED, PR #3 open): both are expected to change src/a.ts. Does not wait for a failed task`,
@@ -254,7 +256,7 @@ it('a task waiting for a person, or in local review, holds back until it is done
   for (const done of ['COMPLETED', 'CANCELLED', 'FAILED'] as const) {
     items.transition(asking.id, ['REVIEW', 'COMPLETED', 'CANCELLED', 'FAILED'], done)
     expect(fileHold(items, new Set(), mine.id)).toBeUndefined()
-    expect(failedOverlap(items, inFlight(items, new Set()), mine.id)).toBeUndefined()
+    expect(idleOverlap(items, inFlight(items, new Set()), mine.id)).toBeUndefined()
   }
 })
 
@@ -271,15 +273,210 @@ it('a task that has not run yet holds no one, wherever its preflight stopped it'
 })
 
 it('factory.queue.overlap is hold or off, hold when absent', () => {
-  expect(queueSetting(undefined)).toEqual({ overlap: 'hold' })
-  expect(queueSetting(null)).toEqual({ overlap: 'hold' })
-  expect(queueSetting({})).toEqual({ overlap: 'hold' })
-  expect(queueSetting({ overlap: 'off' })).toEqual({ overlap: 'off' })
-  expect(queueSetting({ overlap: 'hold' })).toEqual({ overlap: 'hold' })
+  const held = { overlap: 'hold', overlap_stale_days: 3 }
+  expect(queueSetting(undefined)).toEqual(held)
+  expect(queueSetting(null)).toEqual(held)
+  expect(queueSetting({})).toEqual(held)
+  expect(queueSetting({ overlap: 'off' })).toEqual({ ...held, overlap: 'off' })
+  expect(queueSetting({ overlap: 'hold' })).toEqual(held)
   expect(() => queueSetting({ overlap: 'wait' })).toThrow(
     'tiller.yaml factory.queue.overlap: "wait" is not one of hold, off',
   )
   expect(() => queueSetting({ overlap: false })).toThrow(/factory\.queue\.overlap: false/)
   expect(() => queueSetting({ overlpa: 'off' })).toThrow(/factory\.queue: unknown key overlpa/)
   expect(() => queueSetting('off')).toThrow(/factory\.queue: a map/)
+})
+
+it('factory.queue.overlap_stale_days is a whole number of days, 3 when absent, 0 = never', () => {
+  expect(queueSetting({ overlap_stale_days: 7 })).toEqual({
+    overlap: 'hold',
+    overlap_stale_days: 7,
+  })
+  expect(queueSetting({ overlap: 'off', overlap_stale_days: 0 })).toEqual({
+    overlap: 'off',
+    overlap_stale_days: 0,
+  })
+  expect(queueSetting({ overlap_stale_days: null })).toEqual({
+    overlap: 'hold',
+    overlap_stale_days: 3,
+  })
+  for (const bad of [-1, 1.5, '3', true])
+    expect(() => queueSetting({ overlap_stale_days: bad })).toThrow(
+      `tiller.yaml factory.queue.overlap_stale_days: ${JSON.stringify(bad)} is not a whole number of days (0 = never stale)`,
+    )
+  expect(staleDaysSetting(undefined, 'x')).toBeUndefined()
+})
+
+const DAY = 24 * 60 * 60 * 1000
+
+/** everything of the task happened `days` ago: its row, its timeline, its runs, its pushes */
+function age(items: WorkItems, id: string, days: number) {
+  const at = new Date(Date.now() - days * DAY - 60_000).toISOString()
+  const sql = items.store.sql
+  sql.run('UPDATE work_items SET updated_at = ? WHERE id = ?', at, id)
+  sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', at, id)
+  sql.run('UPDATE work_runs SET started_at = ?, finished_at = ? WHERE item_id = ?', at, at, id)
+  sql.run('UPDATE work_pushes SET pushed_at = ? WHERE item_id = ?', at, id)
+}
+
+it('a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_days holds no one', () => {
+  const { items, task } = store()
+  const mine = task(['src/a.ts'])
+  const asking = task(['src/a.ts'])
+  items.transition(asking.id, ['IMPORTED'], 'RUNNING')
+  ran(items, asking.id)
+  items.transition(asking.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+  items.event(asking.id, 'agent', 'message', 'which format?')
+  const hold = (staleDays?: number) =>
+    holdIn(items, inFlight(items, new Set()), mine.id, staleDays === undefined ? {} : { staleDays })
+  const idle = (staleDays?: number) =>
+    idleOverlap(
+      items,
+      inFlight(items, new Set()),
+      mine.id,
+      staleDays === undefined ? {} : { staleDays },
+    )
+
+  // fresh: it holds
+  expect(hold()).toMatchObject({ id: asking.id, why: 'started' })
+  expect(hold()?.stale).toBeUndefined()
+  // 2 days quiet: still under the default of 3
+  age(items, asking.id, 2)
+  expect(hold()).toMatchObject({ id: asking.id })
+  // 4 days quiet: stale, named but not waited for
+  age(items, asking.id, 4)
+  expect(hold()).toBeUndefined()
+  const named = idle()
+  expect(named).toMatchObject({ id: asking.id, stale: { days: 4, after: 3 } })
+  expect(named && describeHold(named)).toBe(
+    `overlaps with ${asking.id} (WAITING_FOR_HUMAN, no activity for 4 days): both are expected to change src/a.ts. Does not wait for a task without activity for 3 days`,
+  )
+  // a longer setting, or 0 (never stale): it holds again
+  expect(hold(5)).toMatchObject({ id: asking.id })
+  expect(hold(0)).toMatchObject({ id: asking.id })
+  expect(idle(0)).toBeUndefined()
+  // one day is said as such
+  const one = idle(1)
+  expect(one && describeHold(one)).toMatch(
+    /no activity for 4 days\): .* without activity for 1 day$/,
+  )
+
+  // in REVIEW with an open pull request: stale by its state, the pull request named
+  items.transition(asking.id, ['WAITING_FOR_HUMAN'], 'REVIEW')
+  items.pulls.setPr(asking.id, { number: 8, url: 'u' })
+  age(items, asking.id, 4)
+  expect(hold()).toBeUndefined()
+  expect(idle()).toMatchObject({ why: 'pr', pr: 8, state: 'REVIEW' })
+  expect(describeHold(idle() as NonNullable<ReturnType<typeof idle>>)).toBe(
+    `overlaps with ${asking.id} (REVIEW, PR #8 open, no activity for 4 days): both are expected to change src/a.ts. Does not wait for a task without activity for 3 days`,
+  )
+
+  // what moves the work counts: a person's action, a run, a push
+  items.event(asking.id, 'human', 'message', 'csv')
+  expect(hold()).toMatchObject({ id: asking.id })
+  age(items, asking.id, 4)
+  ran(items, asking.id, 2)
+  expect(hold()).toMatchObject({ id: asking.id })
+  age(items, asking.id, 4)
+  items.pulls.addPush(asking.id, 'abc123')
+  expect(hold()).toMatchObject({ id: asking.id })
+  age(items, asking.id, 4)
+  expect(hold()).toBeUndefined()
+  // an update of the task's row alone does not
+  items.store.sql.run(
+    'UPDATE work_items SET updated_at = ? WHERE id = ?',
+    new Date().toISOString(),
+    asking.id,
+  )
+  expect(hold()).toBeUndefined()
+})
+
+it("a REVIEW task whose only entries in its quiet days are the PR sync's goes stale", () => {
+  const { items, task } = store()
+  const mine = task(['src/a.ts'])
+  const idle = task(['src/a.ts'])
+  items.transition(idle.id, ['IMPORTED'], 'RUNNING')
+  ran(items, idle.id)
+  items.transition(idle.id, ['RUNNING'], 'REVIEW')
+  items.pulls.setPr(idle.id, { number: 6, url: 'u' })
+  age(items, idle.id, 4)
+  // the sync went on writing about its pull request: CI, a conflict, a base move
+  items.event(idle.id, 'factory', 'state', 'CI failed on the pull request: test')
+  items.event(idle.id, 'factory', 'state', 'pull request conflicts with main')
+  items.event(idle.id, 'factory', 'state', 'base moved: merged main into the branch')
+  items.store.sql.run(
+    'UPDATE work_items SET updated_at = ? WHERE id = ?',
+    new Date().toISOString(),
+    idle.id,
+  )
+  const flight = inFlight(items, new Set())
+  expect(holdIn(items, flight, mine.id)).toBeUndefined()
+  expect(idleOverlap(items, flight, mine.id)).toMatchObject({
+    id: idle.id,
+    state: 'REVIEW',
+    pr: 6,
+    stale: { days: 4, after: 3 },
+  })
+})
+
+it('reads when the work last moved for all tasks in flight in one query', () => {
+  const { items, task } = store()
+  const ids = [task(['src/a.ts']), task(['src/b.ts'])].map((t) => t.id)
+  for (const id of ids) {
+    items.transition(id, ['IMPORTED'], 'RUNNING')
+    ran(items, id)
+    items.transition(id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+  }
+  const spy = vi.spyOn(items, 'lastActivity')
+  expect(inFlight(items, new Set())).toHaveLength(2)
+  expect(spy).toHaveBeenCalledTimes(1)
+  expect(spy.mock.calls[0]?.[0]).toEqual(ids)
+  expect([...items.lastActivity(ids).keys()].sort()).toEqual([...ids].sort())
+  expect(items.lastActivity([]).size).toBe(0)
+})
+
+it('a running task, one between rounds and one with an open pull request in PR_OPEN never go stale', () => {
+  const { items, task } = store()
+  const mine = task(['src/a.ts'])
+  const running = task(['src/a.ts'])
+  items.transition(running.id, ['IMPORTED'], 'RUNNING')
+  age(items, running.id, 30)
+  expect(holdIn(items, inFlight(items, new Set()), mine.id)).toMatchObject({ id: running.id })
+  items.transition(running.id, ['RUNNING'], 'CANCELLED')
+  const pr = task(['src/a.ts'])
+  items.transition(pr.id, ['IMPORTED'], 'PR_OPEN')
+  items.pulls.setPr(pr.id, { number: 2, url: 'u' })
+  age(items, pr.id, 30)
+  expect(holdIn(items, inFlight(items, new Set()), mine.id)).toMatchObject({ id: pr.id })
+  items.transition(pr.id, ['PR_OPEN'], 'COMPLETED')
+  const looping = task(['src/a.ts'])
+  items.transition(looping.id, ['IMPORTED'], 'RUNNING')
+  ran(items, looping.id)
+  items.transition(looping.id, ['RUNNING'], 'QUEUED')
+  age(items, looping.id, 30)
+  expect(holdIn(items, inFlight(items, new Set()), mine.id)).toMatchObject({ id: looping.id })
+  // taken off the queue (about to run) in REVIEW: counts as running
+  items.transition(looping.id, ['QUEUED'], 'REVIEW')
+  age(items, looping.id, 30)
+  expect(holdIn(items, inFlight(items, new Set([looping.id])), mine.id)).toMatchObject({
+    id: looping.id,
+    why: 'running',
+  })
+  expect(holdIn(items, inFlight(items, new Set()), mine.id)).toBeUndefined()
+})
+
+it("a repository may set its own queue.overlap_stale_days; checked as the factory's", () => {
+  expect(repoSettings({ 'o/r': { queue: { overlap_stale_days: 10 } } })).toEqual({
+    'o/r': { security: SECURITY_OFF, queue: { overlap_stale_days: 10 } },
+  })
+  expect(repoSettings({ 'o/r': { queue: { overlap: 'off', overlap_stale_days: 0 } } })).toEqual({
+    'o/r': { security: SECURITY_OFF, queue: { overlap: 'off', overlap_stale_days: 0 } },
+  })
+  for (const bad of [-2, 2.5])
+    expect(() => repoSettings({ 'o/r': { queue: { overlap_stale_days: bad } } })).toThrow(
+      /factory\.repos\.o\/r: queue\.overlap_stale_days: a whole number of days \(0 = never stale\)/,
+    )
+  expect(() => repoSettings({ 'o/r': { queue: { overlap_stale_days: '3' } } })).toThrow(
+    /factory\.repos\.o\/r: queue\.overlap_stale_days: /,
+  )
 })

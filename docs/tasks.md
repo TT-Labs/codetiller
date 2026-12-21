@@ -174,7 +174,7 @@ Two tasks that change the same files and run side by side meet again later. One 
 
 A task that has not had a run yet holds no one back, even when its preflight stopped it in `WAITING_FOR_HUMAN`.
 
-The hold is on by default. [`factory.queue.overlap`](configuration.md#factoryqueue) turns it off, for the factory or for one repository.
+The hold is on by default. [`factory.queue.overlap`](configuration.md#factoryqueue) turns it off, for the factory or for one repository. A task in `REVIEW` or `WAITING_FOR_HUMAN` without activity for [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) stops holding (see the rules below).
 
 The files are the ones the [preflight](#preflight) estimated, for both tasks. A directory or a glob in the estimate stands for every file below it. Brackets that form a whole path segment, as in the dynamic routes of Next.js and SvelteKit (`app/[id]/page.tsx`), are part of the name, and so are parentheses (`app/(marketing)/page.tsx`).
 
@@ -194,13 +194,14 @@ or, for a task that has run and has no pull request yet:
 waits for T-12 (WAITING_FOR_HUMAN, no open pull request): both are expected to change src/export.ts. Starts once T-12 is done (its pull request merged or closed, or the task completed, cancelled or failed)
 ```
 
-A task waiting for a person holds the tasks that overlap with it for as long as nobody answers. Answer it, cancel it, or start the waiting task out of order (below).
+A task waiting for a person holds the tasks that overlap with it until someone answers, for at most [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) (default 3) without activity. Answer it, cancel it, or start the waiting task out of order (below).
 
 A few rules:
 
 - **No estimate, no wait.** A task queued without the preflight (`--no-preflight`, or with the preflight off), or whose assessment failed, is never held back. It does not hold anyone else back either.
 - **Only the first run waits.** Later runs of a task (answers, review feedback, updates) are not held back.
 - **A failed task holds no one back,** even with its pull request open: nothing moves it on until a human does. The task page still names the overlap, for example `overlaps with T-12 (FAILED, PR #48 open): both are expected to change src/export.ts. Does not wait for a failed task`.
+- **A stale task holds no one back.** A task in `REVIEW` or `WAITING_FOR_HUMAN`, with or without an open pull request, with no activity for [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) days (default 3; `0` = never) no longer holds. Activity is what moves the work: a person's action on the task (a message, an enqueue, sending findings, a pull request comment, a change of state), a run starting or finishing, a push to its branch. The factory's own timeline entries do not count: CI results, conflicts and base moves the pull request sync records on an idle task leave it stale. A running task, and a task in `PR_OPEN` or queued for its next round, never go stale. A task held back by it starts on the next pass of the queue; any activity on the stale task makes it hold again for tasks that have not started yet. The task page and `tiller task show` still name the overlap, for example `overlaps with T-12 (WAITING_FOR_HUMAN, no activity for 4 days): both are expected to change src/export.ts. Does not wait for a task without activity for 3 days`.
 - **`tiller task run`** ends when nothing else can start. It lists each task that stays queued and what it waits for. A later run of the queue starts it.
 - **Attempts of one task** ([`tiller task attempts`](#attempts-try-a-task-more-than-once)) do not wait for each other.
 - **Turned off.** With `queue.overlap: off` no task waits for overlapping work and the task page names no overlap. See [`factory.queue`](configuration.md#factoryqueue).

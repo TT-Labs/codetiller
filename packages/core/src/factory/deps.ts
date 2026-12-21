@@ -90,10 +90,11 @@ export interface FactoryDeps {
   ci?: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
   /**
    * tiller.yaml `factory.queue`: `overlap: hold` (default) = a task whose files overlap with work
-   * in flight waits before its first run; `off` = it does not. `factory.repos.<repo>.queue`
-   * overrides it per repository.
+   * in flight waits before its first run; `off` = it does not. `overlap_stale_days` (default 3):
+   * a task in REVIEW or WAITING_FOR_HUMAN without activity for that many days holds no one back;
+   * 0 = never stale. `factory.repos.<repo>.queue` overrides both per repository.
    */
-  queue?: { overlap: OverlapMode }
+  queue?: { overlap: OverlapMode; overlap_stale_days?: number }
   /** how many tasks run at once (tiller.yaml `factory.max_concurrent`); default `MAX_CONCURRENT` */
   maxConcurrent?: number
   /** `max` attempts one task may have side by side (`tiller task attempts`); 1 = off */

@@ -3130,6 +3130,87 @@ it('a failed task with an open pull request holds no one back, but the task page
   expect(items.get(item.id)?.state).toBe('FAILED')
 })
 
+/** a task of the same repository that ran, asked a question and was left alone for `days` */
+async function quietAsking(factory: Factory, items: WorkItems, days: number) {
+  const other = await factory.create({
+    title: 'o',
+    body: '',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  items.setPreflight(other.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: {
+      ...SMALL,
+      files: ['apps/api/shelves.go'],
+      dependencies: [],
+      risks: [],
+      questions: [],
+      subtasks: [],
+    },
+  })
+  items.transition(other.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  if (!items.store.getConfig('cfg'))
+    items.store.sql.run(
+      `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+       VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+    )
+  items.startRun({ id: `run-${other.id}`, item_id: other.id, config_id: 'cfg', session_id: null })
+  const at = new Date(Date.now() - days * 24 * 60 * 60 * 1000 - 60_000).toISOString()
+  const sql = items.store.sql
+  sql.run('UPDATE work_items SET updated_at = ? WHERE id = ?', at, other.id)
+  sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', at, other.id)
+  sql.run('UPDATE work_runs SET started_at = ? WHERE item_id = ?', at, other.id)
+  return other
+}
+
+it('a task waiting for a person without activity for overlap_stale_days holds no one; the page says so', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await quietAsking(factory, items, 4)
+  items.setPreflight(item.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: { ...SMALL, dependencies: [], risks: [], questions: [], subtasks: [] },
+  })
+  const text = `overlaps with ${other.id} (WAITING_FOR_HUMAN, no activity for 4 days): both are expected to change apps/api/shelves.go. Does not wait for a task without activity for 3 days`
+  expect(factory.heldBy(item.id)).toMatchObject({
+    id: other.id,
+    waits: false,
+    stale: { days: 4, after: 3 },
+    text,
+  })
+  await factory.enqueue(item.id)
+  await factory.drain()
+  // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(items.events(item.id).some((e) => /^waits for /.test(e.text ?? ''))).toBe(false)
+})
+
+it('factory.repos.<repo>.queue.overlap_stale_days overrides the factory: a quiet task holds longer', async () => {
+  const { items, factory, item } = await preflightFactory(
+    answerWith(SMALL),
+    {},
+    undefined,
+    undefined,
+    {
+      queue: { overlap: 'hold', overlap_stale_days: 2 },
+      repos: { 'o/r': { security: SECURITY_OFF, queue: { overlap_stale_days: 7 } } },
+    },
+  )
+  const other = await quietAsking(factory, items, 4)
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(factory.heldBy(item.id)).toMatchObject({
+    id: other.id,
+    waits: true,
+    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
+  })
+  expect(factory.heldBy(item.id)?.stale).toBeUndefined()
+})
+
 it('a held task can be sent out of order; a task without an estimate is not held back', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(SMALL))
   const other = await openPr(factory, items, ['apps/api/export.go'])
