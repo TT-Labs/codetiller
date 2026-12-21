@@ -34,7 +34,8 @@ factory:
 
   # second reader of every verified change. Off unless enabled here. deep: paths that get one
   # more, adversarial reading (none by default; usually set per repository).
-  review: { enabled: false, fix: off, level: concerns, max_rounds: 1, deep: [], deep_max_diff_chars: 80000 }
+  # deep_prove / prove: may a reader back a finding with a test it wrote (factory only).
+  review: { enabled: false, fix: off, level: concerns, max_rounds: 1, deep: [], deep_max_diff_chars: 80000, deep_prove: true, prove: false, prove_timeout_s: 300 }
 
   # attempts one task may have side by side (`tiller task attempts`); 1 = off
   attempts: { max: 1 }
@@ -152,8 +153,19 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | `deep` | none: no deep reading | Globs of paths that guard something. A change that touches one gets one more reading with an adversarial brief, by the deep reader. An entry without `*` or `?` also covers everything below it, and an entry that cannot name a path (empty, `..`, `//`, a backslash, `[ ]`, `{ }`) is an error. See [A deeper reading of guarded paths](verification.md#a-deeper-reading-of-guarded-paths). |
 | `deep_model` | `model`, else the task's model | The model the deep reader reads with, on that model's harness, like `model`. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the deep reader's budget. |
 | `deep_max_diff_chars` | `80000` | How many characters of diff the deep reader's prompt takes, from 1,000 to 1,000,000. The diff of the guarded paths must fit whole: when it is longer, the deep reading is an error and a human reads the change. The rest of the change fills what is left and is cut there. Raise it only for a model whose context holds it. |
+| `deep_prove` | `true` | The deep reader may back a finding with a test it wrote: the test must fail on the branch, with the failure the finding names, for the finding to count as proven. Only where the deep reader reads, that is where `deep` matches. Factory only (see below). |
+| `prove` | `false` | The same for the second reader. Factory only. |
+| `prove_timeout_s` | `300` | The most seconds one proof run may take, from 30 to 3,600: a reading's tests, per suite, in a fresh container. A run that takes longer proves nothing. Factory only. |
 
-A repository overrides any of these in `review:` of its own `.factory/factory.yaml`. Its `deep` replaces the factory's list, it does not add to it.
+A repository overrides any of these in `review:` of its own `.factory/factory.yaml`, except `deep_prove`, `prove` and `prove_timeout_s`. Its `deep` replaces the factory's list, it does not add to it. The proving settings are the factory's alone, because the repository's file is written by the same kind of change the readers read. A repository's file that sets one of them is an error that names it, and it stops the second reader for the task like any other invalid `review` setting.
+
+A reader's test runs where the repository's own tests run in verification: on a fresh export of the head it read, in a fresh container with no network and no credentials, with the same dependency volumes. Only new test files are added. A file of the head, a runner's configuration (`vitest.config.ts`, `conftest.py`, the built-in list and [`sensitive_paths`](repositories.md#the-profile)), or a path that leads out of the tree is refused. Nothing the reader writes reaches the task's workspace or branch. A finding is **proven** only when its named test ran and failed in the test itself (not at compile or collection) and the runner's exit code agrees, and the failure message contains the named assertion (or matches it, written as `/regex/`). Otherwise it stays **claimed**, with the reason: the test passed, did not compile, there was no report, it failed with another message, or it did not run.
+
+> [!NOTE]
+> Proving is not wired into a reading yet: these settings are read and checked, and the plumbing that runs and records a proof is in place, but no reading runs one so far.
+
+> [!NOTE]
+> **Recommended: keep the defaults.** `deep_prove: true`, because the deep reader reads only the few changes that touch guarded paths, and there a finding that is proven or not is worth one more test run. `prove: false`, because the second reader reads every verified change: proving there adds a container run, the dependency mount and up to `prove_timeout_s` to each one, and makes the reader spend turns and budget writing tests. Turn it on only when the second reader's findings are often disputed. `prove_timeout_s: 300`: a reader's tests are a file or two, so a run that takes longer is usually stuck; raise it for a repository whose single test files take longer to start (a slow compile, a database fixture).
 
 > [!NOTE]
 > **Recommended for `review.deep`.** List the code that guards something, where a mistake lets something through rather than breaking a feature: authentication and authorization, the sandbox and what may run in it, a gateway or proxy that decides what leaves or enters, a merge or release decision, and the verification of a change. Keep the list short. Each change that touches it costs one more reading, so a list that covers half the repository reads most changes twice. Set it in the repository's own `.factory/factory.yaml`, where the people who own the code keep it in review. `deep_model` may differ from the second reader's `model`: a stronger model for the adversarial reading of a few guarded paths, while the second reader reads every change on a cheaper one.

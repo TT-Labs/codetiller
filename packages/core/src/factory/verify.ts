@@ -60,7 +60,7 @@ const NOT_READ_BY_THE_SUITE =
   /^(\.github\/|\.gitlab-ci\.yml$|\.circleci\/|\.factory\/)|(^|\/)Jenkinsfile$/
 
 /** Is `target` inside `root` once links are followed? A path of the change may run through a symlink. */
-async function inside(root: string, target: string): Promise<boolean> {
+export async function inside(root: string, target: string): Promise<boolean> {
   let dir = dirname(target)
   // the deepest directory that exists decides where a write would land
   while (!(await realpath(dir).catch(() => null))) dir = dirname(dir)
