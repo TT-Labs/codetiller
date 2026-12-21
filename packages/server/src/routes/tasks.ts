@@ -258,8 +258,11 @@ export const taskRoutes = (ctx: ServerContext) => {
                 : undefined
           if (which === undefined)
             throw new UserError('findings must be finding numbers, all, concerns or notes')
+          // the reading the person saw: a newer one is never sent unseen
+          const reading = str(b.reading, 200)
+          if (!reading) throw new UserError('reading (the run id of the reading shown) is required')
           return factory().sendReview(c.req.param('id'), which, {
-            reading: str(b.reading, 200),
+            reading,
             person: c.get('person'),
           })
         })

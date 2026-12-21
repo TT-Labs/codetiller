@@ -680,12 +680,12 @@ export class Delivery {
   findingsToSend(
     id: string,
     which: 'all' | ReviewLevel | number[],
-    opts: { reading?: string; head: string; person?: string },
+    opts: { reading: string; head: string; person?: string },
   ): { message: string; note: string } {
     const reading = this.items.pulls.review(id)
     if (!reading?.report?.findings.length)
       throw new UserError('the second reader has no findings on this task')
-    if (opts.reading && opts.reading !== reading.run_id)
+    if (opts.reading !== reading.run_id)
       throw new UserError(
         'the second reader has read the change again since: look at its new reading',
       )

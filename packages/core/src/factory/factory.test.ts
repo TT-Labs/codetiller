@@ -5885,7 +5885,7 @@ const READING: ReviewReport = {
 
 it('a person sends chosen findings to the agent: recorded with who, not counted as a round, not capped', async () => {
   const { items, factory, item, repo, ws } = await taskWithPr()
-  await expect(factory.sendReview(item.id, 'all')).rejects.toThrow(
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
     'the second reader has no findings on this task',
   )
   const read = async (run_id: string) =>
@@ -5928,14 +5928,22 @@ it('a person sends chosen findings to the agent: recorded with who, not counted 
   // not a round
   expect(delivery.reviewRounds(item.id)).toBe(1)
   // a task already queued cannot be queued again
-  await expect(factory.sendReview(item.id, 'all')).rejects.toThrow("can't enqueue a QUEUED task")
+  await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
+    "can't enqueue a QUEUED task",
+  )
   items.transition(item.id, ['QUEUED'], 'PR_OPEN')
   // a newer reading than the one the person saw is refused
   await read('rv-2')
   await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
     /read the change again since/,
   )
-  await expect(factory.sendReview(item.id, [3])).rejects.toThrow('no finding 3')
+  // the reading is required of every caller
+  await expect(factory.sendReview(item.id, 'all', { reading: '' })).rejects.toThrow(
+    'which reading the findings are from is required',
+  )
+  await expect(factory.sendReview(item.id, [3], { reading: 'rv-2' })).rejects.toThrow(
+    'no finding 3',
+  )
   expect(items.get(item.id)?.state).toBe('PR_OPEN')
   // the agent committed after the reading (its findings may be worked on already): refused
   const read2 = await repo.head()

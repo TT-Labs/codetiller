@@ -782,13 +782,16 @@ export class Factory {
    * A person sends findings of the task's latest reading to the agent (which ones:
    * `Delivery.findingsToSend`): their message and a run queued, as with `enqueue`, under the
    * person's name. Not a review round: `max_rounds` caps the automatic round only, as with
-   * `/tiller` comments. `reading`: the run id of the reading the person saw.
+   * `/tiller` comments. `reading` (required): the run id of the reading the person saw, so no
+   * caller sends findings of a newer reading unseen.
    */
   async sendReview(
     id: string,
     which: 'all' | ReviewLevel | number[],
-    opts: { reading?: string; person?: string } = {},
+    opts: { reading: string; person?: string },
   ) {
+    if (!opts.reading)
+      throw new UserError('which reading the findings are from is required (its run id)')
     const item = this.base.mustGet(id)
     if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
     const head = await this.head(id)

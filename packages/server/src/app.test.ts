@@ -603,7 +603,18 @@ describe('sign-in through a proxy', () => {
     expect(moved.status).toBe(400)
     expect(((await moved.json()) as { error: string }).error).toMatch(/the branch is at later/)
     head.mockResolvedValue('h')
-    expect((await write(PROXY, path, { findings: 'some' }, alice)).status).toBe(400)
+    expect((await write(PROXY, path, { findings: 'some', reading: 'rv-1' }, alice)).status).toBe(
+      400,
+    )
+    // without the reading the person saw: refused, nothing queued
+    const unseen = await write(PROXY, path, { findings: 'all' }, alice)
+    expect(unseen.status).toBe(400)
+    expect(((await unseen.json()) as { error: string }).error).toMatch(/reading .* is required/)
+    expect(items.get(t.id)?.state).toBe('IMPORTED')
+    // a reading that is not the latest: refused
+    const stale = await write(PROXY, path, { findings: 'all', reading: 'rv-0' }, alice)
+    expect(stale.status).toBe(400)
+    expect(((await stale.json()) as { error: string }).error).toMatch(/read the change again since/)
     expect((await write(PROXY, path, { findings: [5], reading: 'rv-1' }, alice)).status).toBe(400)
     const r = await write(PROXY, path, { findings: [2], reading: 'rv-1' }, alice)
     expect(r.status).toBe(200)
