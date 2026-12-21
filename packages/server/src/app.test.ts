@@ -799,6 +799,58 @@ describe('sign-in through a proxy', () => {
     })
     head.mockRestore()
   })
+
+  it("a person sends the deep reader's findings to the agent, under their name", async () => {
+    const t = items.create({
+      title: 'Deep',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    items.pulls.addReview({
+      run_id: 'deep-1',
+      item_id: t.id,
+      head: 'h',
+      reader: 'deep',
+      verdict: 'concerns',
+      report: {
+        summary: '',
+        findings: [
+          { kind: 'quality', weight: 'change', file: 'a.ts', title: 'guard bypassed', detail: '' },
+        ],
+      },
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    const alice = { 'x-forwarded-user': 'alice' }
+    const path = `/api/tasks/${t.id}/review/send`
+    const head = vi.spyOn(proxied, 'head').mockResolvedValue('h')
+    const bad = await write(PROXY, path, { findings: 'all', reading: 'deep-1', reader: 'x' }, alice)
+    expect(bad.status).toBe(400)
+    // without `reader` the second reader's: it has none here
+    const second = await write(PROXY, path, { findings: 'all', reading: 'deep-1' }, alice)
+    expect(second.status).toBe(400)
+    const r = await write(
+      PROXY,
+      path,
+      { findings: 'all', reading: 'deep-1', reader: 'deep' },
+      alice,
+    )
+    expect(r.status).toBe(200)
+    expect(items.events(t.id).at(-1)).toMatchObject({
+      actor: 'human',
+      kind: 'enqueued',
+      text: 'findings of the deep reader sent to the agent by hand: 1 concern ([quality] guard bypassed)',
+      person: 'alice',
+    })
+    expect(items.pulls.review(t.id, 'deep')?.sent).toEqual([1])
+    head.mockRestore()
+  })
 })
 
 describe('sign-in through a proxy, over HTTP', () => {

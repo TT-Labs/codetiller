@@ -22,6 +22,7 @@ import {
   proofLines,
   proves,
   provesAfterFix,
+  provesEveryHead,
   proveTimeout,
   REVIEW_DEFAULTS,
   type ReviewReport,
@@ -267,6 +268,8 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     prove: false,
     prove_timeout_s: 300,
     prove_after_fix: true,
+    prove_every_head: true,
+    deep_send: true,
     round_reading: true,
     classify: 'scenario',
   })
@@ -346,6 +349,14 @@ it("the review's spend is the operator's: a repository may narrow it, never wide
     /classify: weight would raise .* \(classify: scenario\)/,
   )
   expect(raises({ ...on, classify: 'weight' }, 'review: { classify: weight }\n')).not.toThrow()
+  // a deep finding sent by hand starts a run: a repository may turn sending off, not on
+  expect(raises({ ...on, deep_send: false }, 'review: { deep_send: true }\n')).toThrow(
+    /deep_send: true would raise .* \(deep_send: false\)/,
+  )
+  expect(resolveReview(on, 'review: { deep_send: false }\n').deep_send).toBe(false)
+  expect(raises(on, 'review: { prove_every_head: false }\n')).toThrow(
+    /prove_every_head is a setting of the factory's tiller\.yaml/,
+  )
   expect(raises(on, 'review: { deep_max_diff_chars: 100000 }\n')).toThrow(
     /deep_max_diff_chars: 100000 would raise .* \(deep_max_diff_chars: 80000\)/,
   )
@@ -410,6 +421,12 @@ it("proving is the factory's setting: on for the deep reader, off for the second
   expect(provesAfterFix(reviewSettings({ prove_after_fix: false }))).toBe(false)
   expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { prove_after_fix: false }\n')).toThrow(
     ".factory/factory.yaml review: prove_after_fix is a setting of the factory's tiller.yaml (factory.review) only; a repository cannot set it",
+  )
+  expect(provesEveryHead({})).toBe(true)
+  expect(provesEveryHead(reviewSettings({ prove_every_head: false }))).toBe(false)
+  // whether an unsent proof holds the merge is the factory's, as the proving itself
+  expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { prove_every_head: false }\n')).toThrow(
+    ".factory/factory.yaml review: prove_every_head is a setting of the factory's tiller.yaml (factory.review) only; a repository cannot set it",
   )
   // a repository's file is written by the changes the readers read: it cannot switch proving on
   expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { prove: true }\n')).toThrow(

@@ -94,6 +94,7 @@ export {
   onboardingOk,
   sandboxYaml,
 } from './factory/onboard.js'
+export { type OverlapMode, queueSetting } from './factory/overlap.js'
 export {
   describeSizeLimits,
   type PreflightLimits,

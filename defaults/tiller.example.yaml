@@ -47,13 +47,21 @@ factory:
   # proven = it fails with the failure the finding names. prove_timeout_s (default 300): the most
   # one proof run may take. prove_after_fix (default true): a proven finding sent to the agent
   # carries its test, the test runs again on the fix, and one that still fails stays open and
-  # holds back the merge decision. Only set here, never in a repository's .factory/factory.yaml.
+  # holds back the merge decision. prove_every_head (default true): every proven finding, sent or
+  # not, stays open at each later head until its test passes there. Only set here, never in a
+  # repository's .factory/factory.yaml. deep_send (default true): a person may send the deep
+  # reader's findings to the agent by hand, as the second reader's.
   # Not wired into a reading yet.
   review: { enabled: false }
   # the repository's own CI on a task's pull request. fix: ask = a failure is shown and a human
   # sends it to the agent (button, `tiller task ci --fix`, `/tiller ci` on the PR); auto = the
   # factory sends it itself, at most max_attempts times per task; off = CI is not read.
   ci: { fix: ask, max_attempts: 2 }
+  # a task whose preflight estimate overlaps with work in flight on the same repository (running,
+  # with an open pull request, or run and not done: between review-loop rounds, waiting for a
+  # person) waits before its first run. hold (default, recommended) | off. A repository entry in
+  # `repos` below may override it: `acme/shop: { queue: { overlap: off } }`.
+  queue: { overlap: hold }
   # models a human may choose in the UI (default model, or per task) in place of a config's own,
   # per harness: a task offers only the models of its config's harness. A flat list is read as
   # the models of claude-code. codex is not runnable yet (no adapter, no OpenAI route in the

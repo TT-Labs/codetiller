@@ -66,7 +66,7 @@ import type { RegistryFacts } from './registry-facts.js'
 import { TaskRepo } from './repo.js'
 import type { RereadCandidate } from './reread.js'
 import { REVIEW_DEFAULTS, type ReviewReport, type ReviewSettings } from './review.js'
-import { repoSettings } from './security.js'
+import { repoSettings, SECURITY_OFF } from './security.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
 
 it('parses the agent status line', () => {
@@ -1395,6 +1395,8 @@ async function preflightFactory(
   fail?: string | Partial<ExecResult>,
   /** called while each agent container runs, as a human acting meanwhile */
   meanwhile?: () => void,
+  /** more of tiller.yaml: `queue`, `repos` */
+  extra: Partial<FactoryDeps> = {},
 ) {
   const root = fixtureRoot()
   const requests: ExecRequest[] = []
@@ -1442,6 +1444,7 @@ async function preflightFactory(
     root,
     env: { ANTHROPIC_API_KEY: 'k' },
     preflight: PreflightLimitsSchema.parse(limits),
+    ...extra,
   })
   const item = await factory.create({
     title: 'Multi-user shelves',
@@ -2961,6 +2964,93 @@ it('a task whose files overlap with an open pull request waits behind it after i
   expect(items.get(item.id)?.state).toBe('FAILED')
 })
 
+it('a task that has run and waits for a person holds an overlapping one back', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await factory.create({
+    title: 'o',
+    body: '',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  items.setPreflight(other.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: {
+      ...SMALL,
+      files: ['apps/api/shelves.go'],
+      dependencies: [],
+      risks: [],
+      questions: [],
+      subtasks: [],
+    },
+  })
+  // its run asked a question: no pull request yet
+  items.transition(other.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  if (!items.store.getConfig('cfg'))
+    items.store.sql.run(
+      `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+       VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+    )
+  items.startRun({ id: `run-${other.id}`, item_id: other.id, config_id: 'cfg', session_id: null })
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(factory.heldBy(item.id)).toMatchObject({
+    id: other.id,
+    why: 'started',
+    waits: true,
+    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
+  })
+  items.transition(other.id, ['WAITING_FOR_HUMAN'], 'CANCELLED')
+  expect(factory.heldBy(item.id)).toBeNull()
+})
+
+for (const [name, extra] of [
+  ['factory.queue.overlap: off', { queue: { overlap: 'off' } }],
+  [
+    'factory.repos.<repo>.queue.overlap: off',
+    {
+      queue: { overlap: 'hold' },
+      repos: { 'o/r': { security: SECURITY_OFF, queue: { overlap: 'off' } } },
+    },
+  ],
+] as const)
+  it(`${name}: a task whose files overlap is not held back, nor named`, async () => {
+    const { items, factory, item } = await preflightFactory(
+      answerWith(SMALL),
+      {},
+      undefined,
+      undefined,
+      extra as Partial<FactoryDeps>,
+    )
+    await openPr(factory, items, ['apps/api/shelves.go'])
+    await factory.enqueue(item.id)
+    expect(factory.heldBy(item.id)).toBeNull()
+    expect(await factory.drain()).toEqual([])
+    // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
+    expect(items.get(item.id)?.state).toBe('FAILED')
+    expect(items.events(item.id).some((e) => /^waits for /.test(e.text ?? ''))).toBe(false)
+  })
+
+it('a repository can hold back where the factory does not', async () => {
+  const { items, factory, item } = await preflightFactory(
+    answerWith(SMALL),
+    {},
+    undefined,
+    undefined,
+    {
+      queue: { overlap: 'off' },
+      repos: { 'o/r': { security: SECURITY_OFF, queue: { overlap: 'hold' } } },
+    },
+  )
+  const other = await openPr(factory, items, ['apps/api/shelves.go'])
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(factory.heldBy(item.id)).toMatchObject({ id: other.id, why: 'pr' })
+})
+
 it('a manual task that was never held keeps the base it was created at', async () => {
   const { root, items, factory, item } = await preflightFactory(answerWith(SMALL))
   const created = item.base_commit
@@ -3887,6 +3977,46 @@ it('a pass closes a proven finding only on the head it passed on: a later head t
   writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
   await repo.commitAll('someone else')
   expect(await delivery.provenOpen(item, await repo.head())).toHaveLength(3)
+})
+
+it('prove_every_head: a proven finding never sent runs again on each delivered head and stays open until its test passes there', async () => {
+  const { items, item, ws, repo, head, delivery, seen } = await provenRound()
+  // the PR was open at H1: nothing went to the agent
+  ;(items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db.run(
+    'UPDATE work_reviews SET sent = NULL WHERE run_id = ?',
+    'rv-proven',
+  )
+  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  // H2: a CI fix that does not touch the bug; every proven test runs there and fails
+  writeFileSync(join(ws, 'ci.txt'), 'ci\n')
+  await repo.commitAll('tiller: run 3')
+  const h2 = await repo.head()
+  expect(head).not.toBe(h2)
+  await delivery.recheckProven(item, h2, '', () => {}, undefined, dir)
+  expect(seen.runs.map((r) => r.files)).toEqual([[FIXED_TEST], [OPEN_TEST], [ADOPTED_TEST]])
+  expect(await delivery.provenOpen(item, h2)).toEqual([
+    'expired token accepted',
+    'audit line dropped',
+    'stale session kept',
+  ])
+  // H3: the fix of the first; it closes there, the others stay open
+  writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
+  await repo.commitAll('tiller: run 4')
+  const h3 = await repo.head()
+  await delivery.recheckProven(item, h3, '', () => {}, undefined, dir)
+  expect(await delivery.provenOpen(item, h3)).toEqual(['audit line dropped'])
+  // off: an unsent proof belongs to its reading, as before
+  const off = await provenRound({ prove_every_head: false })
+  ;(off.items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db.run(
+    'UPDATE work_reviews SET sent = NULL WHERE run_id = ?',
+    'rv-proven',
+  )
+  writeFileSync(join(off.ws, 'ci.txt'), 'ci\n')
+  await off.repo.commitAll('tiller: run 3')
+  const offHead = await off.repo.head()
+  await off.delivery.recheckProven(off.item, offHead, '', () => {}, undefined, dir)
+  expect(off.seen.runs).toEqual([])
+  expect(await off.delivery.provenOpen(off.item, offHead)).toEqual([])
 })
 
 it("a re-run's pass counts only when the runner's exit code agrees", async () => {
@@ -4978,6 +5108,90 @@ it('security.merge: auto: a deep reading of an earlier head counts for nothing o
   const { items, item, factory, head, calls, deps } = await eligibleTask()
   deps.review = { ...REVIEW_DEFAULTS, enabled: true, deep: ['src/sandbox/**'] }
   deepRow(items, item.id, 'deep-1', 'f'.repeat(40), 'concerns')
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${head}`])
+})
+
+it('security.merge: auto: a deep proof of an earlier head, never sent, holds the merge at a later head whose deep reading misses it', async () => {
+  const { items, item, factory, head, calls, deps } = await eligibleTask()
+  deps.review = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a.txt'] }
+  // H1: the deep reader proved a bug; the pull request was open, so nothing was sent
+  const h1 = 'e'.repeat(40)
+  items.pulls.addReview({
+    run_id: 'deep-h1',
+    item_id: item.id,
+    head: h1,
+    reader: 'deep',
+    verdict: 'concerns',
+    report: {
+      summary: 'One proven.',
+      findings: [{ ...proofFinding('symlinked parent accepted'), test: PROOF_FILE }],
+    } as unknown as ReviewReport,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  items.pulls.addProof(
+    'deep-h1',
+    item.id,
+    {
+      finding: 0,
+      test: PROOF_FILE,
+      test_name: 'proof > through',
+      assertion: 'accepted a symlinked parent',
+      state: 'proven',
+      outcome: 'failed',
+      detail: 'AssertionError: accepted a symlinked parent',
+    },
+    { content: 'through fail AssertionError: accepted a symlinked parent\n' },
+  )
+  // H2 (the head): a CI fix; the new deep reading misses the bug and is ok
+  deepRow(items, item.id, 'deep-h2', head, 'ok')
+  await factory.syncPrs()
+  // the H1 proof's test never passed on H2: the merge is held
+  expect(calls).toEqual([])
+  expect(lastDecision(items, item.id)).toEqual([
+    'merge decision: a human merges, the pull request stays a draft',
+    '- review: a finding proven by a test is open at the head (the test does not pass there): symlinked parent accepted',
+  ])
+  // its test passed on H2: closed there, the merge goes on
+  items.pulls.setProofAfterFix('deep-h1', 0, 'passed', { head, detail: 'the test passed' })
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${head}`])
+})
+
+it('security.merge: auto: with prove_every_head off, an unsent proof of an earlier head does not hold the merge', async () => {
+  const { items, item, factory, head, calls, deps } = await eligibleTask()
+  deps.review = { ...REVIEW_DEFAULTS, enabled: true, deep: ['a.txt'], prove_every_head: false }
+  items.pulls.addReview({
+    run_id: 'deep-h1',
+    item_id: item.id,
+    head: 'e'.repeat(40),
+    reader: 'deep',
+    verdict: 'concerns',
+    report: {
+      summary: 'One proven.',
+      findings: [{ ...proofFinding('symlinked parent accepted'), test: PROOF_FILE }],
+    } as unknown as ReviewReport,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  items.pulls.addProof(
+    'deep-h1',
+    item.id,
+    {
+      finding: 0,
+      test: PROOF_FILE,
+      test_name: 'proof > through',
+      assertion: 'accepted a symlinked parent',
+      state: 'proven',
+      outcome: 'failed',
+      detail: 'AssertionError: accepted a symlinked parent',
+    },
+    { content: 'through fail AssertionError: accepted a symlinked parent\n' },
+  )
+  deepRow(items, item.id, 'deep-h2', head, 'ok')
   await factory.syncPrs()
   expect(calls).toEqual(['gate main', `enable #7 ${head}`])
 })
@@ -7821,6 +8035,82 @@ it('a person sends chosen findings to the agent: recorded with who, not counted 
     'findings of the second reader sent to the agent by hand: 1 concern and 1 note ([quality] not asked; [note] style)',
   )
   expect(delivery.reviewRounds(item.id)).toBe(1)
+})
+
+it("a person sends the deep reader's findings by hand: with their proven test, recorded with who and on the deep reading", async () => {
+  const { items, factory, item, head } = await provingTask([], {})
+  await expect(
+    factory.sendReview(item.id, 'all', { reading: 'deep-1', reader: 'deep' }),
+  ).rejects.toThrow('the deep reader has no findings on this task')
+  items.pulls.addReview({
+    run_id: 'deep-1',
+    item_id: item.id,
+    head,
+    reader: 'deep',
+    verdict: 'concerns',
+    report: {
+      summary: 'One proven.',
+      findings: [
+        proofFinding('symlinked parent accepted', {
+          test: PROOF_FILE,
+          test_name: 'proof > through',
+          assertion: 'accepted a symlinked parent',
+        }),
+      ],
+    } as unknown as ReviewReport,
+    cost_usd: null,
+    turns: null,
+    duration_s: null,
+  })
+  items.pulls.addProof(
+    'deep-1',
+    item.id,
+    {
+      finding: 0,
+      test: PROOF_FILE,
+      test_name: 'proof > through',
+      assertion: 'accepted a symlinked parent',
+      state: 'proven',
+      outcome: 'failed',
+      detail: 'AssertionError: accepted a symlinked parent',
+    },
+    { content: 'through fail AssertionError: accepted a symlinked parent\n' },
+  )
+  // the second reader's reading is not the deep reader's: a send names the reading it saw
+  await expect(
+    factory.sendReview(item.id, 'all', { reading: 'review-x', reader: 'deep' }),
+  ).rejects.toThrow('the deep reader has read the change again since')
+  expect(await factory.deepSendable(item.id)).toBe(true)
+  const t = await factory.sendReview(item.id, 'all', {
+    reading: 'deep-1',
+    person: 'alice',
+    reader: 'deep',
+  })
+  expect(t.state).toBe('QUEUED')
+  const [message, enqueued] = items.events(item.id).slice(-2)
+  expect(message).toMatchObject({ actor: 'human', kind: 'message', person: 'alice' })
+  expect(message?.text).toMatch(/^alice sends you these findings of a deep reader/)
+  expect(message?.text).toContain('symlinked parent accepted')
+  // proven: its test goes with it, as in the automatic round
+  expect(message?.text).toContain(
+    'Proven: the test `src/guard.proof.test.ts` › `proof > through` fails on your change',
+  )
+  expect(enqueued).toMatchObject({
+    actor: 'human',
+    kind: 'enqueued',
+    text: 'findings of the deep reader sent to the agent by hand: 1 concern ([quality] symlinked parent accepted)',
+    person: 'alice',
+  })
+  // recorded on the deep reading: its proven test runs again on the head that answers it
+  expect(items.pulls.review(item.id, 'deep')?.sent).toEqual([1])
+  // review.deep_send off: refused, and the page offers no send
+  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.review = { ...REVIEW_DEFAULTS, deep_send: false }
+  expect(await factory.deepSendable(item.id)).toBe(false)
+  await expect(
+    factory.sendReview(item.id, 'all', { reading: 'deep-1', reader: 'deep' }),
+  ).rejects.toThrow('review.deep_send is off')
 })
 
 it('findings sent by hand to a part of a split go the way of enqueue: it waits for the part before it', async () => {

@@ -15,6 +15,8 @@ import {
   fileHold as findFileHold,
   type InFlight,
   inFlight,
+  OVERLAP_DEFAULT,
+  type OverlapMode,
 } from './overlap.js'
 import { Paths } from './paths.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
@@ -320,6 +322,14 @@ export class FactoryBase {
     return who ?? FACTORY_IDENTITY
   }
 
+  /**
+   * tiller.yaml `factory.repos.<repo>.queue.overlap`, else `factory.queue.overlap`, else `hold`:
+   * whether the repository's tasks wait for work in flight their files overlap with
+   */
+  overlapMode(repo: string): OverlapMode {
+    return this.deps.repos?.[repo]?.queue?.overlap ?? this.deps.queue?.overlap ?? OVERLAP_DEFAULT
+  }
+
   /** the work in flight queued tasks are compared with (`overlap.ts`): read once per pass */
   inFlight(): InFlight[] {
     return inFlight(this.items, this.active)
@@ -328,13 +338,18 @@ export class FactoryBase {
   /**
    * What the task waits for by its files (`overlap.ts`); undefined = nothing. `flight`: the work
    * in flight as read for this pass of the queue (default: read now). `note` (the queue holds it
-   * back): said on the timeline when the hold begins or changes, not on every pass.
+   * back): said on the timeline when the hold begins or changes, not on every pass. Nothing under
+   * `queue.overlap: off` for the task's repository.
    */
   fileHold(
     id: string,
     { note = false, flight }: { note?: boolean; flight?: readonly InFlight[] } = {},
   ): FileHold | undefined {
-    const hold = findFileHold(this.items, flight ?? this.inFlight(), id)
+    const repo = this.items.get(id)?.repo
+    const hold =
+      repo && this.overlapMode(repo) === 'off'
+        ? undefined
+        : findFileHold(this.items, flight ?? this.inFlight(), id)
     if (!note) return hold
     const said = hold ? `${hold.id}:${hold.why}:${hold.files.join(',')}` : undefined
     if (said === this.fileHolds.get(id)) return hold
