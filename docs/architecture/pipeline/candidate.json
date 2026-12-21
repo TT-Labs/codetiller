@@ -10,7 +10,7 @@
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
       "link_mode": "web",
-      "revision": "a25a586eee4ddb3bede77dd9c3c46d0d5c52231e"
+      "revision": "befa3fee12cfdb56357ac56c717c7c6d3b23c8c0"
     },
     "legend": {
       "entries": {
@@ -109,24 +109,24 @@
       "type": "external",
       "label": "Intake",
       "sublabel": "issue · alert · CLI",
-      "explanation": "Three sources create tasks: open GitHub issues with the repository's label, open Dependabot alerts (grouped by package) for repositories with security.sources: [dependabot], and `tiller task create`. Intake never queues a run.",
+      "explanation": "Four sources create tasks: open GitHub issues with the repository's label, open Dependabot alerts (grouped by package) and code scanning alerts, each for repositories whose security.sources name them, and `tiller task create`. Intake never queues an issue; with security.queue: auto it queues alert tasks itself, within daily limits.",
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 48,
-          "end_line": 100,
+          "line": 109,
+          "end_line": 161,
           "label": "issues + alerts"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 102,
-          "end_line": 169,
+          "line": 190,
+          "end_line": 257,
           "label": "Dependabot grouping"
         },
         {
-          "path": "packages/cli/src/commands/factory.ts",
-          "line": 108,
-          "end_line": 114,
+          "path": "packages/cli/src/commands/task.ts",
+          "line": 24,
+          "end_line": 24,
           "label": "tiller task create"
         }
       ]
@@ -137,12 +137,12 @@
       "col": 1,
       "type": "backend",
       "label": "IMPORTED",
-      "sublabel": "never auto-queued",
+      "sublabel": "issues never auto-queued",
       "sources": [
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 97,
-          "end_line": 111,
+          "line": 115,
+          "end_line": 129,
           "label": "insert as IMPORTED"
         },
         {
@@ -159,17 +159,17 @@
       "type": "backend",
       "label": "Auto-cancel",
       "sublabel": "alerts fixed, never run",
-      "explanation": "A Dependabot task that has not run yet (IMPORTED or QUEUED, no runs) and whose alerts are all fixed or dismissed is cancelled by intake.",
+      "explanation": "An alert task (Dependabot or code scanning) that has not run yet (IMPORTED or QUEUED, no runs) and whose alerts are all fixed or dismissed is cancelled by intake.",
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 171,
-          "end_line": 195
+          "line": 341,
+          "end_line": 377
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 21,
-          "end_line": 22
+          "line": 82,
+          "end_line": 83
         }
       ]
     },
@@ -181,17 +181,17 @@
       "label": "Enqueue",
       "sublabel": "UI · CLI",
       "tag": "human gate",
-      "explanation": "Every run is queued by a human: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act.",
+      "explanation": "A human queues the run: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act. The one opt-in exception: with security.queue: auto the factory queues alert tasks itself, within the repository's daily limits; never an issue, never after a failure. Before its first run, a task whose estimated files overlap a running task or an open factory PR waits behind it and then starts from the current head; a person may send it out of order. factory.queue.overlap: off turns the hold off.",
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 243,
-          "end_line": 281
+          "line": 260,
+          "end_line": 298
         },
         {
           "path": "packages/core/src/factory/model.ts",
-          "line": 21,
-          "end_line": 28,
+          "line": 22,
+          "end_line": 29,
           "label": "QUEUEABLE"
         }
       ]
@@ -208,18 +208,18 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 54,
-          "end_line": 73
+          "line": 95,
+          "end_line": 114
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 159,
-          "end_line": 248
+          "line": 401,
+          "end_line": 538
         },
         {
           "path": "packages/core/src/factory/preflight.ts",
-          "line": 167,
-          "end_line": 171,
+          "line": 244,
+          "end_line": 250,
           "label": "gate"
         }
       ]
@@ -232,23 +232,23 @@
       "label": "Answer or split",
       "sublabel": "WAITING_FOR_HUMAN",
       "tag": "human gate",
-      "explanation": "The preflight stopped the task (too large, questions, or the assessment failed) or the agent asked a question. A human queues it again with answers, approves the proposed split (`tiller task split`, the parts become new IMPORTED tasks), or cancels.",
+      "explanation": "The preflight stopped the task (too large, questions, or the assessment failed) or the agent asked a question. A human answers (typed, or in one action: run as one task, accept the recommended answers), approves the proposed split (`tiller task split`, the parts become new IMPORTED tasks), or cancels. With preflight.accept_recommendations (tiller.yaml only) questions that all carry a recommendation are answered with it; a task over the size limits still stops.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 70,
-          "end_line": 72
+          "line": 140,
+          "end_line": 142
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 462,
-          "end_line": 467,
+          "line": 855,
+          "end_line": 860,
           "label": "agent question"
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 283,
-          "end_line": 332,
+          "line": 408,
+          "end_line": 457,
           "label": "split"
         }
       ]
@@ -260,12 +260,12 @@
       "type": "messagebus",
       "label": "Agent run",
       "sublabel": "sandbox, gateway only",
-      "explanation": "The agent works in its workspace with no network but the model gateway, so it edits manifests, not lockfiles. Dependencies are installed first through the registry proxy into volumes keyed by the lockfile. The factory commits from its own git dir. A follow-up run resumes the agent's session.",
+      "explanation": "The agent (Claude Code, or OpenCode on a local model) works in its workspace with no network but the model gateway, so it edits manifests, not lockfiles. Dependencies are installed first through the registry proxy into volumes keyed by the lockfile. The factory commits from its own git dir. A follow-up run resumes the agent's session. A run cut off by the model API's rate limit puts the task back in the queue until the back-off ends.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 283,
-          "end_line": 418
+          "line": 620,
+          "end_line": 788
         }
       ]
     },
@@ -279,13 +279,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 447,
-          "end_line": 461
+          "line": 840,
+          "end_line": 854
         },
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 447,
-          "end_line": 457,
+          "line": 539,
+          "end_line": 549,
           "label": "restart mid-run"
         }
       ]
@@ -302,20 +302,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 82,
-          "end_line": 88,
+          "line": 257,
+          "end_line": 263,
           "label": "before verification"
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 193,
-          "end_line": 261,
+          "line": 505,
+          "end_line": 573,
           "label": "commit lockfiles"
         },
         {
           "path": "packages/core/src/factory/lockfile.ts",
-          "line": 232,
-          "end_line": 255,
+          "line": 248,
+          "end_line": 271,
           "label": "changed manifests"
         }
       ]
@@ -328,22 +328,22 @@
       "label": "Verification",
       "sublabel": "fresh container, offline",
       "tag": "factory decides",
-      "explanation": "A clean export of the branch head (with the factory's lockfile commit) runs the full suite and the profile's checks in a fresh container without network, against the baseline. Dependencies come from volumes keyed by the lockfile, installed through the registry proxy when new. Nothing is pushed unless it passes.",
+      "explanation": "A clean export of the branch head (with the factory's lockfile commit) runs the full suite and the profile's checks in a fresh container without network, against the baseline. Tests known to be unstable on the base are reported apart. Dependencies come from volumes keyed by the lockfile, installed through the registry proxy when new. Nothing is pushed unless it passes.",
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 89,
-          "end_line": 107
+          "line": 271,
+          "end_line": 289
         },
         {
           "path": "packages/core/src/factory/verify.ts",
-          "line": 94,
-          "end_line": 106
+          "line": 104,
+          "end_line": 116
         },
         {
           "path": "packages/core/src/sandbox/deps.ts",
-          "line": 74,
-          "end_line": 109,
+          "line": 79,
+          "end_line": 114,
           "label": "deps keyed by lockfile"
         }
       ]
@@ -358,13 +358,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 473,
-          "end_line": 475
+          "line": 866,
+          "end_line": 868
         },
         {
           "path": "packages/core/src/factory/model.ts",
-          "line": 13,
-          "end_line": 13
+          "line": 14,
+          "end_line": 14
         }
       ]
     },
@@ -373,21 +373,28 @@
       "lane": "sandbox",
       "col": 4,
       "type": "messagebus",
-      "label": "Second reader",
-      "sublabel": "read-only review",
+      "label": "Readers",
+      "sublabel": "second · deep · proofs",
       "tag": "optional",
-      "explanation": "Off by default. A read-only agent reads the verified change against the task. Its word goes on the PR. With fix: auto, concerns go back to the agent for up to max_rounds before any PR exists. A reader that fails never holds the change back.",
+      "explanation": "Off by default. The second reader reads the verified change against the task; a finding that names a failing case is a concern. A change to a path listed in review.deep gets one more, adversarial reading by the deep reader, which may prove a finding with a test the factory runs in a fresh offline container. With fix: auto the review loop sends the findings that count (a failing case or a proof) back to the agent, which fixes each with a test or refuses it with a reason, for up to max_rounds (2) and review.budget_usd before the PR opens. After that, a round is read on its own change.",
       "sources": [
         {
-          "path": "packages/core/src/factory/delivery.ts",
-          "line": 108,
-          "end_line": 147
+          "path": "packages/core/src/factory/review-loop.ts",
+          "line": 210,
+          "end_line": 210,
+          "label": "review loop"
+        },
+        {
+          "path": "packages/core/src/factory/proof.ts",
+          "line": 502,
+          "end_line": 502,
+          "label": "proof runner"
         },
         {
           "path": "packages/core/src/factory/review.ts",
-          "line": 152,
-          "end_line": 170,
-          "label": "sendsBack"
+          "line": 114,
+          "end_line": 114,
+          "label": "concern or note"
         }
       ]
     },
@@ -398,12 +405,12 @@
       "type": "cloud",
       "label": "Draft PR",
       "sublabel": "push verified head",
-      "explanation": "The factory pushes the verified branch and opens a draft PR (or pushes to the existing one): PR_OPEN. Without a forge the task goes to REVIEW.",
+      "explanation": "The factory pushes the verified branch and opens a draft PR (or pushes to the existing one): PR_OPEN. The PR lists the review rounds, open and refused findings first. Without a forge the task goes to REVIEW.",
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 152,
-          "end_line": 181
+          "line": 374,
+          "end_line": 403
         }
       ]
     },
@@ -415,17 +422,17 @@
       "label": "/tiller comment",
       "sublabel": "maintainer queues a run",
       "tag": "human gate",
-      "explanation": "A PR comment starting with /tiller from someone who may push queues a run with that text. `/tiller ci` hands failing CI to the agent; `/tiller update` merges the default branch in.",
+      "explanation": "A PR comment starting with /tiller from someone who may push queues a run with that text. `/tiller ci` hands failing CI to the agent; `/tiller update` merges the branch the PR targets in (the repository's base).",
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 265,
-          "end_line": 292
+          "line": 532,
+          "end_line": 561
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 589,
-          "end_line": 606
+          "line": 1322,
+          "end_line": 1339
         },
         {
           "path": "packages/core/src/factory/feedback.ts",
@@ -445,18 +452,18 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 252,
-          "end_line": 264
+          "line": 511,
+          "end_line": 523
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 306,
-          "end_line": 342
+          "line": 596,
+          "end_line": 632
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 344,
-          "end_line": 390,
+          "line": 1022,
+          "end_line": 1068,
           "label": "fixCi"
         }
       ]
@@ -469,12 +476,12 @@
       "label": "Merge",
       "sublabel": "COMPLETED",
       "tag": "human gate",
-      "explanation": "Only a human merges. The worker sees the merged PR and completes the task; a PR closed without merge cancels it.",
+      "explanation": "A human merges. The one opt-in exception: with security.merge: auto, the factory may turn on GitHub's auto-merge for a Dependabot PR it judged safe: a head that touches review.deep needs a clean deep reading of that head, and a proven finding whose test still fails holds it. It never merges itself, and a human on the PR switches it off for good. The worker sees the merged PR and completes the task; a PR closed without merge cancels it.",
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 215,
-          "end_line": 231
+          "line": 473,
+          "end_line": 489
         }
       ]
     }
@@ -599,7 +606,7 @@
       "id": "e-concerns",
       "from": "reader",
       "to": "agent",
-      "label": "concerns, fix: auto",
+      "label": "findings that count, fix: auto",
       "variant": "dashed",
       "role": "return"
     },
@@ -631,18 +638,18 @@
       "dot": "amber",
       "title": "Human gates",
       "items": [
-        "Intake never queues: a human enqueues every run",
+        "A human queues every run; opt-in: alert tasks within daily limits",
         "A /tiller PR comment is that human act",
-        "Only a human merges; the factory opens drafts"
+        "A human merges; opt-in: GitHub auto-merge for a safe dependency bump"
       ]
     },
     {
       "dot": "cyan",
       "title": "Factory decides",
       "items": [
-        "Preflight limits and verification are plain code",
+        "Preflight limits, verification and proofs are plain code",
         "Nothing is pushed unless verification passes",
-        "ci.fix: auto may send red CI back by itself, capped"
+        "Review loop and ci.fix: auto are capped by rounds and budget"
       ]
     }
   ]

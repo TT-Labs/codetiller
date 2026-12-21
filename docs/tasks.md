@@ -154,7 +154,7 @@ tiller task enqueue T-1
 tiller task enqueue T-1 "Use the validation helper in src/validate.ts"
 ```
 
-Queuing is the human decision to spend a run on a task. The optional message goes to the agent: an answer to its question, feedback on its work, a direction. The worker picks up queued runs; `tiller ui` and `tiller daemon` host it, and `tiller task run` executes the queue in the foreground until it is empty.
+Queuing is the human decision to spend a run on a task. The one exception: a repository with [`security.queue: auto`](configuration.md#automatic-queueing) lets the factory queue its tasks from alerts, within daily limits. The optional message goes to the agent: an answer to its question, feedback on its work, a direction. The worker picks up queued runs; `tiller ui` and `tiller daemon` host it, and `tiller task run` executes the queue in the foreground until it is empty.
 
 A run can be queued when the task is `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, `PR_OPEN` or `FAILED`.
 

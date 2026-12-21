@@ -32,15 +32,22 @@ Young. The core path is tested end to end; the second list is what a team should
 
 Works today:
 
-- A task from issue to draft pull request, with Claude Code
+- A task from issue to draft pull request, with Claude Code; OpenCode on a local model (Ollama) through the gateway, on Docker
 - GitHub: issue intake, review comments, following the repository's CI
-- Dependabot alerts as a task source, one task per package
+- Dependabot alerts (one task per package) and code scanning alerts (one per alert) as task sources;
+  opt-in, the factory queues them within daily limits and turns on GitHub auto-merge for a dependency
+  bump that passes every rule
 - Lockfiles written by the factory through the registry proxy, after the agent edits a manifest
 - Per-model limits (`factory.model_limits`): task size, turns, time and budget
 - The factory as its own GitHub App: pull requests, comments and commits by its bot
-- A second reader, with an optional review round before the pull request opens
+- Review before a person looks (opt-in): a second reader, a deep reader for paths that guard something,
+  findings proven by a test the factory runs, and a review loop that sends the findings that count back to
+  the agent before the pull request opens, capped by rounds and budget
+- A queue that holds a task whose files overlap work in flight, and preflight questions answered in one action
+- `tiller analyze`: the factory's own runs as a report (spend, rounds, what started each run)
 - Several attempts at one task side by side, on different models; a human picks one
-- JS/TS, Go and Python repositories, onboarded with one command
+- JS/TS, Go and Python repositories, onboarded with one command; unstable tests found at onboarding and
+  run again in verification
 - Docker on Linux, and Kubernetes on one node
 - Benchmarks, paired comparison and the eval gate
 - Dashboard: tasks, timelines, transcripts, diffs, metrics
@@ -49,7 +56,7 @@ Not built yet:
 
 - Sign-in and roles: access is by one API token
 - Creating the GitHub App from the CLI, and webhooks (the app is set up by hand, and the factory polls)
-- Other agents: Codex has a shipped config, but its adapter refuses to run; OpenCode and local models are planned
+- Codex: in the sandbox image with a shipped config, but its adapter refuses to run; no hosted model other than Anthropic's runs yet
 - A Helm chart
 - Runs spread over several cluster nodes
 - Services for tests (databases), private registries, JVM

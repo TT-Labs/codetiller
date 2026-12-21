@@ -10,7 +10,7 @@
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
       "link_mode": "web",
-      "revision": "a25a586eee4ddb3bede77dd9c3c46d0d5c52231e"
+      "revision": "befa3fee12cfdb56357ac56c717c7c6d3b23c8c0"
     }
   },
   "mainPath": [
@@ -27,24 +27,24 @@
       "type": "start",
       "label": "IMPORTED",
       "sublabel": "created, not queued",
-      "explanation": "Every task starts here: a labelled issue, a Dependabot alert group, a split part, or `tiller task create`. Nothing runs until a human enqueues it.",
+      "explanation": "Every task starts here: a labelled issue, a Dependabot alert group, a code scanning alert, a split part, or `tiller task create`. Nothing runs until a human enqueues it, or, with security.queue: auto, the factory queues an alert task within the repository's daily limits.",
       "sources": [
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 97,
-          "end_line": 111,
+          "line": 115,
+          "end_line": 129,
           "label": "created IMPORTED"
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 243,
-          "end_line": 281,
+          "line": 260,
+          "end_line": 298,
           "label": "enqueue"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 171,
-          "end_line": 195,
+          "line": 341,
+          "end_line": 377,
           "label": "Dependabot auto-cancel"
         }
       ]
@@ -54,17 +54,17 @@
       "type": "waiting",
       "label": "QUEUED",
       "sublabel": "waits for worker",
-      "explanation": "The worker picks queued tasks up to its concurrency limit. A split part stays queued until the part before it is merged or cancelled.",
+      "explanation": "The worker picks queued tasks up to its concurrency limit. A split part stays queued until the part before it is merged or cancelled. A task whose model is held back by the model API's rate limit stays queued until the back-off ends. Before its first run, a task whose estimated files overlap a running task or an open factory PR also waits here, unless a person sends it out of order or factory.queue.overlap is off.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 54,
-          "end_line": 73
+          "line": 95,
+          "end_line": 114
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 561,
-          "end_line": 577,
+          "line": 734,
+          "end_line": 750,
           "label": "worker pickup"
         }
       ]
@@ -79,19 +79,19 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 60,
-          "end_line": 72
+          "line": 121,
+          "end_line": 133
         },
         {
           "path": "packages/core/src/factory/base.ts",
-          "line": 209,
-          "end_line": 213,
+          "line": 492,
+          "end_line": 496,
           "label": "wantsPreflight"
         },
         {
           "path": "packages/core/src/factory/preflight.ts",
-          "line": 167,
-          "end_line": 171,
+          "line": 244,
+          "end_line": 250,
           "label": "gate"
         }
       ]
@@ -105,20 +105,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 424,
-          "end_line": 488,
+          "line": 817,
+          "end_line": 881,
           "label": "settle"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 414,
-          "end_line": 493,
+          "line": 1105,
+          "end_line": 1184,
           "label": "update"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 523,
-          "end_line": 587,
+          "line": 1246,
+          "end_line": 1310,
           "label": "verify again"
         }
       ]
@@ -131,16 +131,17 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 462,
-          "end_line": 467
+          "line": 855,
+          "end_line": 860
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 283,
-          "end_line": 332,
+          "line": 408,
+          "end_line": 457,
           "label": "split"
         }
-      ]
+      ],
+      "explanation": "undefined A human answers in one action where the preflight offers it: run as one task, or accept the recommended answers."
     },
     {
       "id": "review",
@@ -151,18 +152,18 @@
       "sources": [
         {
           "path": "packages/core/src/factory/model.ts",
-          "line": 13,
-          "end_line": 13
+          "line": 14,
+          "end_line": 14
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 106,
-          "end_line": 107
+          "line": 302,
+          "end_line": 303
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 152,
-          "end_line": 152
+          "line": 374,
+          "end_line": 374
         }
       ]
     },
@@ -175,20 +176,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 215,
-          "end_line": 231,
+          "line": 473,
+          "end_line": 489,
           "label": "merged / closed"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 589,
-          "end_line": 606,
+          "line": 1322,
+          "end_line": 1339,
           "label": "/tiller comment"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 383,
-          "end_line": 389,
+          "line": 1065,
+          "end_line": 1071,
           "label": "CI fix"
         }
       ]
@@ -201,13 +202,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 220,
-          "end_line": 224
+          "line": 478,
+          "end_line": 482
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 458,
-          "end_line": 473,
+          "line": 602,
+          "end_line": 604,
           "label": "human complete"
         }
       ]
@@ -217,22 +218,22 @@
       "type": "failure",
       "label": "FAILED",
       "sublabel": "error · timeout · budget",
-      "explanation": "The run errored, timed out or spent its budget, or the factory restarted mid-run. A human may enqueue it again.",
+      "explanation": "The run errored, timed out or spent its budget, or the factory restarted mid-run. A rate limit does not fail a run: the task goes back to QUEUED. A human may enqueue it again.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 54,
-          "end_line": 59
+          "line": 95,
+          "end_line": 100
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 447,
-          "end_line": 461
+          "line": 840,
+          "end_line": 854
         },
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 447,
-          "end_line": 457,
+          "line": 539,
+          "end_line": 549,
           "label": "restart"
         }
       ]
@@ -245,19 +246,19 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 462,
-          "end_line": 473
+          "line": 606,
+          "end_line": 608
         },
         {
           "path": "packages/core/src/factory/model.ts",
-          "line": 29,
-          "end_line": 36,
+          "line": 30,
+          "end_line": 37,
           "label": "CLOSABLE"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 21,
-          "end_line": 22,
+          "line": 82,
+          "end_line": 83,
           "label": "not yet run"
         }
       ]
@@ -393,8 +394,8 @@
       "dot": "amber",
       "title": "Humans move it on",
       "items": [
-        "Enqueue, answer, retry, /tiller: all human",
-        "Only a human merges; open states can be cancelled",
+        "Enqueue, answer, retry, /tiller: human (opt-in: alert tasks auto-queued)",
+        "A human merges (opt-in: GitHub auto-merge); open states can be cancelled",
         "Stop = too large, questions or failed preflight"
       ]
     },
@@ -403,7 +404,7 @@
       "title": "Factory moves",
       "items": [
         "No VERIFYING: lockfile step, verify, reader, push run in RUNNING",
-        "Sent back = reader concerns (fix: auto) or update conflict",
+        "Sent back = reader concerns (fix: auto), update conflict or rate limit",
         "/tiller includes red CI handed back (ci.fix: auto)",
         "Update / re-verify: REVIEW, PR_OPEN, FAILED → RUNNING"
       ]
@@ -412,7 +413,7 @@
       "dot": "rose",
       "title": "Automatic cancel",
       "items": [
-        "Dependabot task never run (IMPORTED or QUEUED), all alerts fixed or dismissed → CANCELLED"
+        "Alert task never run (IMPORTED or QUEUED), all alerts fixed or dismissed → CANCELLED"
       ]
     }
   ]

@@ -6,7 +6,7 @@ faq: true
 
 ## What is codetiller?
 
-codetiller is an open-source, self-hosted software factory: CI/CD for work done by AI coding agents. It takes a task from a GitHub issue, runs a coding agent on it in a sandbox that holds none of your credentials, verifies the result in a fresh container and opens a draft pull request. A human decides what runs and what merges.
+codetiller is an open-source, self-hosted software factory: CI/CD for work done by AI coding agents. It takes a task from a GitHub issue, runs a coding agent on it in a sandbox that holds none of your credentials, verifies the result in a fresh container and opens a draft pull request. A human decides what runs and what merges, except where you let the factory queue and auto-merge fixes of security alerts.
 
 ## How is it different from running a coding agent myself?
 
@@ -26,7 +26,7 @@ On one Linux machine with Docker, or in one namespace of a Kubernetes cluster. A
 
 ## Where does my code go?
 
-Nowhere new. Code reaches the model API through the gateway, as it does when an engineer uses the agent, and no other host. The agent's container has no other route out.
+Nowhere new. Code reaches the model API through the gateway, as it does when an engineer uses the agent, or a [local model server](trust-boundary.md#a-local-model-server) you run, and no other host. The agent's container has no other route out.
 
 ## Can the agent read my API key or GitHub token?
 
@@ -38,7 +38,7 @@ It does not claim that; it verifies what can be measured. The full test suite an
 
 ## Does it merge pull requests?
 
-No. It opens draft pull requests. Queuing a run and merging are human actions.
+No. It opens draft pull requests, and queuing a run and merging are human actions. Two exceptions are opt-in per repository, for tasks made from security alerts: with `security.queue: auto` the factory queues them within daily limits, and with `security.merge: auto` it may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges once the branch protection is satisfied; the factory never calls merge itself. See [Automatic queueing](configuration.md#automatic-queueing) and [Auto-merge](configuration.md#auto-merge).
 
 ## How do I give the agent feedback?
 
@@ -46,7 +46,7 @@ Comment on the task's pull request with a line that starts with `/tiller`, follo
 
 ## What does a run cost?
 
-What the model API charges for it, capped by the budget of the run (`budget_usd` in the agent config, 5 USD by default). `factory.model_limits.<model>.budget_usd` in `tiller.yaml` overrides it for runs on that model. The gateway counts the spend from the API's answers and stops the run at the budget. codetiller itself is free. See [Configuration](configuration.md#agent-configs) and [Recommended settings](configuration.md#recommended-settings).
+What the model API charges for it, capped by the budget of the run (`budget_usd` in the agent config, 5 USD by default). `factory.model_limits.<model>.budget_usd` in `tiller.yaml` overrides it for runs on that model. The gateway counts the spend from the API's answers and stops the run at the budget. A run on a [local model](configuration.md#factorylocal_models) costs nothing per token. codetiller itself is free. See [Configuration](configuration.md#agent-configs) and [Recommended settings](configuration.md#recommended-settings).
 
 ## What happens when a task is too large or unclear?
 
@@ -66,7 +66,7 @@ With skills: instructions the agent reads before it works, from the factory, the
 
 ## Is it production-ready?
 
-It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in and roles are not built yet, and Claude Code is the only agent that runs; every page of these docs ends with what is missing.
+It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in works only through an authenticating proxy and there are no roles yet, Claude Code is the only agent for hosted models, and OpenCode runs local models only; every page of these docs ends with what is missing.
 
 ## How is it licensed?
 
