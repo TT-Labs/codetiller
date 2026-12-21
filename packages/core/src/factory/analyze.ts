@@ -1,0 +1,506 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { Config } from '../config/config.js'
+import type { Store } from '../store/store.js'
+import { TEST_RUN } from '../transcript/metrics.js'
+import { parseTranscript, type TranscriptEvent } from '../transcript/transcript.js'
+import { AUTO_QUEUED } from './auto-queue.js'
+import { WorkItems } from './items.js'
+import { interventions } from './metrics.js'
+import type { WorkEvent, WorkItem, WorkRun } from './model.js'
+
+/**
+ * `tiller analyze`: the factory's own runs as a report. What used to be hand-written queries over
+ * `work_*` and a script over the transcripts, in one place, so the next change of the factory is
+ * judged the same way as the last. Read-only: it works on a `Store` opened read-only.
+ */
+
+/** One reading of the second reader. */
+export interface Reading {
+  run_id: string
+  verdict: string
+  cost_usd: number | null
+  duration_s: number | null
+  created_at: string
+}
+
+/** A write run, with its transcript when one is there and its harness has a parser. */
+export interface AnalyzedRun {
+  run: WorkRun
+  transcript?: TranscriptEvent[]
+}
+
+export interface AnalyzedTask {
+  item: WorkItem
+  runs: AnalyzedRun[]
+  events: WorkEvent[]
+  preflight?: { cost_usd: number | null; duration_s: number | null }
+  readings: Reading[]
+}
+
+export interface AnalyzeFilter {
+  /** tasks created on or after this instant (ISO) */
+  since?: string
+  /** tasks of this repository (owner/name) */
+  repo?: string
+}
+
+/** What started a write run. */
+export const TRIGGERS = [
+  'first', // the task's first queueing
+  'person', // a person queued it again (a message, a PR comment, the button)
+  'review_round', // the factory: the second reader's concerns went back to the agent
+  'moved_base', // the factory: the base branch moved on and the update conflicts
+  'ci', // the repository's CI failed on the pull request
+  'auto_queue', // the factory queued it by itself (security.queue: auto)
+  'retry', // no new queueing: the retry of a run the model API's rate limit cut off
+] as const
+export type Trigger = (typeof TRIGGERS)[number]
+
+/** Kinds of shell commands in a transcript; the first that matches counts. */
+export const COMMAND_KINDS = [
+  'test',
+  'install',
+  'lint',
+  'build',
+  'git',
+  'search',
+  'read',
+  'other',
+] as const
+export type CommandKind = (typeof COMMAND_KINDS)[number]
+
+export interface Distribution {
+  n: number
+  median: number | null
+  p90: number | null
+  total: number
+}
+
+export interface Spend {
+  count: number
+  cost_usd: number
+}
+
+export interface Analysis {
+  filter: { since: string | null; repo: string | null }
+  tasks: number
+  /** tasks marked as experiments: in no figure */
+  experiments: number
+  spend: {
+    runs: Spend
+    readings: Spend
+    preflights: Spend
+    total_usd: number
+    /** tasks the human took (merged or accepted) */
+    completed: number
+    costPerCompleted: number | null
+    /** completed by a single run without a human message after work started, of the completed */
+    firstPassRate: number | null
+    /** write runs per task that ran */
+    runsPerTask: number | null
+  }
+  /** seconds per phase of a round (one write run), and from created to completed */
+  time: {
+    phases: ({ phase: string } & Distribution)[]
+    createdToCompleted: Distribution
+  }
+  triggers: Record<Trigger, number>
+  /** per verdict of the second reader: readings, and how many a human message followed */
+  reader: { verdict: string; readings: number; followedByHuman: number; rate: number | null }[]
+  transcripts: {
+    /** write runs */
+    runs: number
+    /** of them, with a transcript that could be read */
+    read: number
+    commands: Record<CommandKind, number>
+    commandsPerRun: Distribution
+    toolCallsPerRun: Distribution
+    toolErrors: number
+    toolErrorsPerRun: Distribution
+    /** tool calls before the first edit; runs without an edit are counted apart */
+    callsBeforeFirstEdit: Distribution
+    runsWithoutEdit: number
+    tokens: { input: number; output: number; cache_read: number; cache_creation: number }
+  }
+}
+
+const ratio = (n: number, d: number) => (d ? n / d : null)
+
+export function distribution(values: number[]): Distribution {
+  const v = [...values].sort((a, b) => a - b)
+  const at = (q: number) =>
+    v.length ? (v[Math.min(v.length - 1, Math.ceil(q * v.length) - 1)] as number) : null
+  return {
+    n: v.length,
+    median: v.length
+      ? v.length % 2
+        ? (v[(v.length - 1) / 2] as number)
+        : ((v[v.length / 2 - 1] as number) + (v[v.length / 2] as number)) / 2
+      : null,
+    p90: at(0.9),
+    total: v.reduce((s, x) => s + x, 0),
+  }
+}
+
+const seconds = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 1000
+
+/** What started the write run whose `run_started` entry is `started`. */
+export function triggerOf(events: WorkEvent[], started: WorkEvent): Trigger {
+  const before = events.filter((e) => e.id < started.id)
+  const previousRun = before.findLast((e) => e.kind === 'run_started')
+  const queued = before.findLast(
+    (e) => e.kind === 'enqueued' && (!previousRun || e.id > previousRun.id),
+  )
+  if (!queued) return previousRun ? 'retry' : 'first'
+  const text = queued.text ?? ''
+  if (queued.actor === 'factory' && text.startsWith('second reader')) return 'review_round'
+  if (text.startsWith('CI failed')) return 'ci'
+  if (text.startsWith('update from')) return 'moved_base'
+  if (queued.actor === 'factory' && text.startsWith(AUTO_QUEUED)) return 'auto_queue'
+  return previousRun ? 'person' : 'first'
+}
+
+/** The entry that made the task COMPLETED: a human's acceptance or the merge of its PR. */
+const completedAt = (t: AnalyzedTask) =>
+  t.events.find(
+    (e) =>
+      (e.kind === 'state' && e.text === 'COMPLETED') ||
+      (e.kind === 'pr' && Boolean(e.text?.endsWith('→ COMPLETED'))),
+  )?.at ?? (t.item.state === 'COMPLETED' ? t.item.updated_at : undefined)
+
+const SHELL_PREFIX = /^\s*(?:cd\s+\S+\s*(?:&&|;)\s*|[A-Z_]+=\S*\s+)*/
+
+/** The kind of one shell command an agent ran. */
+export function commandKind(command: string): CommandKind {
+  if (TEST_RUN.test(command)) return 'test'
+  if (
+    /\b(?:(?:pnpm|npm|yarn|bun)\s+(?:install|i|add|ci)\b|pip3?\s+install|uv\s+(?:add|sync|pip)|go\s+(?:mod|get)\b|cargo\s+(?:add|fetch))/.test(
+      command,
+    )
+  )
+    return 'install'
+  if (
+    /\b(?:biome|eslint|prettier|ruff|black|gofmt|golangci-lint|go vet|clippy|lint)\b/.test(command)
+  )
+    return 'lint'
+  if (
+    /\b(?:tsc|typecheck|go build|cargo (?:build|check)|make|mypy|(?:pnpm|npm|yarn|bun)(?: run)? build)\b/.test(
+      command,
+    )
+  )
+    return 'build'
+  const first = command.replace(SHELL_PREFIX, '').split(/\s+/)[0] ?? ''
+  if (first === 'git') return 'git'
+  if (['grep', 'rg', 'find', 'fd', 'ls', 'tree', 'ag'].includes(first)) return 'search'
+  if (['cat', 'head', 'tail', 'sed', 'less', 'wc', 'awk', 'nl'].includes(first)) return 'read'
+  return 'other'
+}
+
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'edit', 'write', 'patch'])
+
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+
+/** What one transcript shows: shell commands by kind, tool calls and errors, tokens. */
+export function transcriptFacts(events: TranscriptEvent[]) {
+  const commands = Object.fromEntries(COMMAND_KINDS.map((k) => [k, 0])) as Record<
+    CommandKind,
+    number
+  >
+  let calls = 0
+  let errors = 0
+  let beforeEdit: number | null = null
+  const tokens = { input: 0, output: 0, cache_read: 0, cache_creation: 0 }
+  for (const e of events) {
+    if (e.kind === 'tool_result' && e.is_error) errors++
+    if (e.kind === 'result' && e.usage) {
+      tokens.input += num(e.usage.input_tokens)
+      tokens.output += num(e.usage.output_tokens)
+      tokens.cache_read += num(e.usage.cache_read_input_tokens)
+      tokens.cache_creation += num(e.usage.cache_creation_input_tokens)
+    }
+    if (e.kind !== 'tool_call') continue
+    if (beforeEdit === null && EDIT_TOOLS.has(e.name)) beforeEdit = calls
+    calls++
+    const command = (e.input as { command?: unknown } | null)?.command
+    if (typeof command === 'string') commands[commandKind(command)]++
+  }
+  return { commands, calls, errors, beforeEdit, tokens }
+}
+
+/** The report over the tasks of the filter; tasks marked as experiments are left out before. */
+export function analyze(
+  tasks: AnalyzedTask[],
+  filter: AnalyzeFilter = {},
+  experiments = 0,
+): Analysis {
+  const sumOf = <T>(xs: T[], f: (x: T) => number | null | undefined) =>
+    xs.reduce((s, x) => s + (f(x) ?? 0), 0)
+
+  // spend
+  const runs = tasks.flatMap((t) => t.runs.map((r) => r.run))
+  const readings = tasks.flatMap((t) => t.readings)
+  const preflights = tasks.flatMap((t) => (t.preflight ? [t.preflight] : []))
+  const spend = {
+    runs: { count: runs.length, cost_usd: sumOf(runs, (r) => r.cost_usd) },
+    readings: { count: readings.length, cost_usd: sumOf(readings, (r) => r.cost_usd) },
+    preflights: { count: preflights.length, cost_usd: sumOf(preflights, (p) => p.cost_usd) },
+  }
+  const total = spend.runs.cost_usd + spend.readings.cost_usd + spend.preflights.cost_usd
+  const completed = tasks.filter((t) => t.item.state === 'COMPLETED')
+  const firstPass = completed.filter((t) => t.runs.length === 1 && interventions(t) === 0)
+  const ran = tasks.filter((t) => t.runs.length > 0)
+
+  // time per phase of a round, and triggers
+  const phases: Record<string, number[]> = {
+    waiting: [],
+    agent: [],
+    verification: [],
+    'second reader': [],
+    delivery: [],
+  }
+  const triggers = Object.fromEntries(TRIGGERS.map((k) => [k, 0])) as Record<Trigger, number>
+  for (const t of tasks) {
+    for (const { run } of t.runs) {
+      const started = t.events.find((e) => e.kind === 'run_started' && e.run_id === run.id)
+      if (!started) continue
+      triggers[triggerOf(t.events, started)]++
+      const next = t.events.find((e) => e.kind === 'run_started' && e.id > started.id)
+      const inRound = (e: WorkEvent) => e.id > started.id && (!next || e.id < next.id)
+      // a retry has no queueing of its own: its wait is not a queue's
+      const previous = t.events.findLast((e) => e.kind === 'run_started' && e.id < started.id)
+      const queued = t.events.findLast(
+        (e) => e.kind === 'enqueued' && e.id < started.id && (!previous || e.id > previous.id),
+      )
+      if (queued) phases.waiting?.push(seconds(queued.at, started.at))
+      const finished = t.events.find(
+        (e) => e.kind === 'run_finished' && e.run_id === run.id && inRound(e),
+      )
+      if (!finished) continue
+      phases.agent?.push(seconds(started.at, finished.at))
+      const verified = t.events.find(
+        (e) =>
+          e.kind === 'verification' && e.actor === 'factory' && e.id > finished.id && inRound(e),
+      )
+      if (!verified) continue
+      phases.verification?.push(seconds(finished.at, verified.at))
+      const read = t.events.find(
+        (e) => e.kind === 'review' && e.actor === 'factory' && e.id > verified.id && inRound(e),
+      )
+      if (read) phases['second reader']?.push(seconds(verified.at, read.at))
+      const pushed = t.events.find(
+        (e) =>
+          e.kind === 'pr' &&
+          e.run_id === run.id &&
+          e.id > (read ?? verified).id &&
+          inRound(e) &&
+          !e.text?.startsWith('no pull request'),
+      )
+      if (pushed) phases.delivery?.push(seconds((read ?? verified).at, pushed.at))
+    }
+  }
+  const createdToCompleted = completed.flatMap((t) => {
+    const at = completedAt(t)
+    return at ? [seconds(t.item.created_at, at)] : []
+  })
+
+  // second reader: was it followed by a human message before the task's next write run
+  const reader = new Map<string, { readings: number; followed: number }>()
+  for (const t of tasks) {
+    for (const r of t.readings) {
+      const nextRun = t.events.find((e) => e.kind === 'run_started' && e.at > r.created_at)
+      const followed = t.events.some(
+        (e) =>
+          e.kind === 'message' &&
+          e.actor === 'human' &&
+          e.at > r.created_at &&
+          (!nextRun || e.id < nextRun.id),
+      )
+      const v = reader.get(r.verdict) ?? { readings: 0, followed: 0 }
+      v.readings++
+      if (followed) v.followed++
+      reader.set(r.verdict, v)
+    }
+  }
+
+  // transcripts
+  const facts = tasks.flatMap((t) =>
+    t.runs.flatMap((r) => (r.transcript ? [transcriptFacts(r.transcript)] : [])),
+  )
+  const commands = Object.fromEntries(COMMAND_KINDS.map((k) => [k, 0])) as Record<
+    CommandKind,
+    number
+  >
+  const tokens = { input: 0, output: 0, cache_read: 0, cache_creation: 0 }
+  for (const f of facts) {
+    for (const k of COMMAND_KINDS) commands[k] += f.commands[k]
+    for (const k of Object.keys(tokens) as (keyof typeof tokens)[]) tokens[k] += f.tokens[k]
+  }
+  const edited = facts.flatMap((f) => (f.beforeEdit === null ? [] : [f.beforeEdit]))
+
+  return {
+    filter: { since: filter.since ?? null, repo: filter.repo ?? null },
+    tasks: tasks.length,
+    experiments,
+    spend: {
+      ...spend,
+      total_usd: total,
+      completed: completed.length,
+      costPerCompleted: ratio(total, completed.length),
+      firstPassRate: ratio(firstPass.length, completed.length),
+      runsPerTask: ratio(runs.length, ran.length),
+    },
+    time: {
+      phases: Object.entries(phases).map(([phase, v]) => ({ phase, ...distribution(v) })),
+      createdToCompleted: distribution(createdToCompleted),
+    },
+    triggers,
+    reader: [...reader.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([verdict, v]) => ({
+        verdict,
+        readings: v.readings,
+        followedByHuman: v.followed,
+        rate: ratio(v.followed, v.readings),
+      })),
+    transcripts: {
+      runs: runs.length,
+      read: facts.length,
+      commands,
+      commandsPerRun: distribution(
+        facts.map((f) => COMMAND_KINDS.reduce((s, k) => s + f.commands[k], 0)),
+      ),
+      toolCallsPerRun: distribution(facts.map((f) => f.calls)),
+      toolErrors: facts.reduce((s, f) => s + f.errors, 0),
+      toolErrorsPerRun: distribution(facts.map((f) => f.errors)),
+      callsBeforeFirstEdit: distribution(edited),
+      runsWithoutEdit: facts.length - edited.length,
+      tokens,
+    },
+  }
+}
+
+/** The tasks of the filter as the store and the run artifacts have them; nothing is written. */
+export async function loadAnalyzedTasks(
+  store: Store,
+  filter: AnalyzeFilter = {},
+): Promise<{ tasks: AnalyzedTask[]; experiments: number }> {
+  const items = new WorkItems(store)
+  const marked = items.experiments()
+  const since = filter.since ? Date.parse(filter.since) : undefined
+  const inFilter = items
+    .list()
+    .filter((i) => !filter.repo || i.repo === filter.repo)
+    .filter((i) => since === undefined || Date.parse(i.created_at) >= since)
+  const harness = new Map<string, Config['harness'] | undefined>()
+  const harnessOf = (configId: string) => {
+    if (!harness.has(configId))
+      harness.set(configId, store.getConfig(configId)?.harness as Config['harness'] | undefined)
+    return harness.get(configId)
+  }
+  const tasks = await Promise.all(
+    inFilter
+      .filter((i) => !marked.has(i.id))
+      .map(async (item): Promise<AnalyzedTask> => {
+        const runs = await Promise.all(
+          items.runs(item.id).map(async (run) => ({
+            run,
+            transcript: await readTranscript(store.artifactsDir, run.id, harnessOf(run.config_id)),
+          })),
+        )
+        const preflight = items.preflight(item.id)
+        return {
+          item,
+          runs,
+          events: items.events(item.id),
+          preflight: preflight && {
+            cost_usd: preflight.cost_usd,
+            duration_s: preflight.duration_s,
+          },
+          readings: store.sql.all<Reading>(
+            'SELECT run_id, verdict, cost_usd, duration_s, created_at FROM work_reviews WHERE item_id = ? ORDER BY created_at',
+            item.id,
+          ),
+        }
+      }),
+  )
+  return { tasks, experiments: inFilter.length - tasks.length }
+}
+
+async function readTranscript(
+  artifactsDir: string,
+  runId: string,
+  harness: Config['harness'] | undefined,
+): Promise<TranscriptEvent[] | undefined> {
+  if (!harness) return undefined
+  const raw = await readFile(join(artifactsDir, runId, 'transcript.jsonl'), 'utf8').catch(
+    () => null,
+  )
+  if (raw === null) return undefined
+  try {
+    return parseTranscript(harness, raw)
+  } catch {
+    return undefined // a harness without a transcript parser
+  }
+}
+
+const usd = (n: number | null) => (n === null ? '—' : `$${n.toFixed(2)}`)
+const pct = (n: number | null) => (n === null ? '—' : `${Math.round(n * 100)}%`)
+const dec = (n: number | null) => (n === null ? '—' : n.toFixed(1))
+
+/** a duration in seconds as people read it: 42s, 3.5m, 2.1h, 1.4d */
+export function duration(s: number | null): string {
+  if (s === null) return '—'
+  if (s < 90) return `${Math.round(s)}s`
+  if (s < 90 * 60) return `${(s / 60).toFixed(1)}m`
+  if (s < 36 * 3600) return `${(s / 3600).toFixed(1)}h`
+  return `${(s / 86400).toFixed(1)}d`
+}
+
+const tokens = (n: number) =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : String(n)
+
+/** The report as text for the terminal. */
+export function renderAnalysis(a: Analysis): string {
+  const scope = [
+    a.filter.repo ? `repo ${a.filter.repo}` : 'all repositories',
+    a.filter.since ? `tasks created since ${a.filter.since}` : 'all time',
+  ].join(' · ')
+  const s = a.spend
+  const t = a.transcripts
+  const lines = [
+    `${a.tasks} tasks (${scope})${a.experiments ? ` · ${a.experiments} experiments left out` : ''}`,
+    '',
+    '## Spend',
+    `runs        ${String(s.runs.count).padStart(5)}  ${usd(s.runs.cost_usd)}`,
+    `readings    ${String(s.readings.count).padStart(5)}  ${usd(s.readings.cost_usd)}`,
+    `preflights  ${String(s.preflights.count).padStart(5)}  ${usd(s.preflights.cost_usd)}`,
+    `total              ${usd(s.total_usd)}`,
+    `completed ${s.completed} · cost per completed task ${usd(s.costPerCompleted)} · first pass ${pct(s.firstPassRate)} · runs per task ${dec(s.runsPerTask)}`,
+    '',
+    '## Time (median / p90 / rounds)',
+    ...a.time.phases.map(
+      (p) =>
+        `${p.phase.padEnd(20)}${duration(p.median).padStart(7)} ${duration(p.p90).padStart(7)} ${String(p.n).padStart(5)}`,
+    ),
+    `${'created → completed'.padEnd(20)}${duration(a.time.createdToCompleted.median).padStart(7)} ${duration(a.time.createdToCompleted.p90).padStart(7)} ${String(a.time.createdToCompleted.n).padStart(5)}`,
+    '',
+    '## What started each run',
+    ...TRIGGERS.map((k) => `${k.padEnd(14)}${a.triggers[k]}`),
+    '',
+    '## Second reader',
+    ...(a.reader.length
+      ? a.reader.map(
+          (r) =>
+            `${r.verdict.padEnd(10)}${String(r.readings).padStart(5)} readings · a human message followed ${r.followedByHuman} (${pct(r.rate)})`,
+        )
+      : ['no readings']),
+    '',
+    `## Transcripts (${t.read} of ${t.runs} runs)`,
+    `commands     ${COMMAND_KINDS.map((k) => `${k} ${t.commands[k]}`).join(' · ')}`,
+    `per run      commands ${dec(t.commandsPerRun.median)} · tool calls ${dec(t.toolCallsPerRun.median)} · tool errors ${dec(t.toolErrorsPerRun.median)} (median; ${t.toolErrors} errors in all)`,
+    `first edit   after ${dec(t.callsBeforeFirstEdit.median)} calls (median, p90 ${dec(t.callsBeforeFirstEdit.p90)}) · ${t.runsWithoutEdit} runs without an edit`,
+    `tokens       input ${tokens(t.tokens.input)} · output ${tokens(t.tokens.output)} · cache read ${tokens(t.tokens.cache_read)} · cache write ${tokens(t.tokens.cache_creation)}`,
+  ]
+  return lines.join('\n')
+}

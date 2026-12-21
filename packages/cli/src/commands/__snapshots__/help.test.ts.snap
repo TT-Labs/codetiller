@@ -44,6 +44,8 @@ Commands:
   repo                                   repositories the factory works on: onboarding, their
                                          sandbox profile, the baseline check
   task                                   factory tasks: human-queued agent runs
+  analyze [options]                      the factory's own runs as a report: spend, time per phase,
+                                         what started runs, second reader, transcripts (read-only)
   help [command]                         display help for command
 
 $ tiller dataset --help
@@ -607,5 +609,22 @@ Usage: tiller task cancel [options] <id>
 
 Options:
   -h, --help  display help for command
+
+$ tiller analyze --help
+Usage: tiller analyze [options]
+
+the factory's own runs as a report: spend, time per phase, what started runs, second reader,
+transcripts (read-only)
+
+Options:
+  --since <date>     tasks created on or after this date (e.g. 2026-11-01)
+  --repo <name>      tasks of this repository (owner/name)
+  --db <file>        the database to read, e.g. a copy; opened read-only (default: "tiller.db")
+  --artifacts <dir>  where the run transcripts are (default: "artifacts")
+  --json             print the report as JSON
+  --messages         an agent groups the human messages and proposes prompt, skill or repository
+                     setting changes
+  --out <dir>        where --messages writes its proposals (default artifacts/analyze-<time>)
+  -h, --help         display help for command
 "
 `;

@@ -1,0 +1,393 @@
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { Store } from '../store/store.js'
+import type { TranscriptEvent } from '../transcript/transcript.js'
+import {
+  type AnalyzedTask,
+  analyze,
+  commandKind,
+  distribution,
+  duration,
+  loadAnalyzedTasks,
+  renderAnalysis,
+  transcriptFacts,
+  triggerOf,
+} from './analyze.js'
+import { humanMessages } from './analyze-messages.js'
+import { WorkItems } from './items.js'
+import type { WorkEvent, WorkItem, WorkRun } from './model.js'
+import { bareVerdict } from './verdict.js'
+
+let seq = 0
+const at = (min: number) => new Date(Date.UTC(2026, 10, 1, 0, min)).toISOString()
+
+/** a timeline from `[minute, actor, kind, text?, run?]` rows */
+function timeline(
+  rows: [number, WorkEvent['actor'], WorkEvent['kind'], (string | null)?, string?][],
+): WorkEvent[] {
+  return rows.map(([min, actor, kind, text = null, run]) => ({
+    id: ++seq,
+    item_id: 'T',
+    at: at(min),
+    actor,
+    kind,
+    text,
+    run_id: run ?? null,
+    verdict: kind === 'verification' ? bareVerdict('pass') : null,
+    person: null,
+  }))
+}
+
+const run = (id: string, cost: number): WorkRun =>
+  ({ id, cost_usd: cost, duration_s: 60, config_id: 'c' }) as WorkRun
+
+const task = (over: Partial<AnalyzedTask> & { state?: WorkItem['state'] }): AnalyzedTask => ({
+  item: {
+    id: `T-${++seq}`,
+    repo: 'o/r',
+    title: 't',
+    state: over.state ?? 'PR_OPEN',
+    created_at: at(0),
+    updated_at: at(0),
+  } as WorkItem,
+  runs: [],
+  events: [],
+  readings: [],
+  ...over,
+})
+
+describe('distribution', () => {
+  it('median, p90 and total; null without values', () => {
+    expect(distribution([3, 1, 2, 10])).toEqual({ n: 4, median: 2.5, p90: 10, total: 16 })
+    expect(distribution([])).toEqual({ n: 0, median: null, p90: null, total: 0 })
+  })
+  it('durations read as people read them', () => {
+    expect([duration(42), duration(600), duration(7200), duration(3 * 86400)]).toEqual([
+      '42s',
+      '10.0m',
+      '2.0h',
+      '3.0d',
+    ])
+  })
+})
+
+describe('commandKind', () => {
+  it.each([
+    ['pnpm test', 'test'],
+    ['cd packages/core && npx vitest run x', 'test'],
+    ['pnpm install', 'install'],
+    ['pip install -e .', 'install'],
+    ['pnpm exec biome check .', 'lint'],
+    ['pnpm -r typecheck', 'build'],
+    ['git status', 'git'],
+    ['cd /workspace && git diff', 'git'],
+    ['grep -rn foo src', 'search'],
+    ['sed -n 1,20p a.ts', 'read'],
+    ['node script.js', 'other'],
+  ])('%s → %s', (command, kind) => {
+    expect(commandKind(command)).toBe(kind)
+  })
+})
+
+it('reads commands, errors, calls before the first edit and tokens from a transcript', () => {
+  const events: TranscriptEvent[] = [
+    { kind: 'tool_call', id: '1', name: 'Bash', input: { command: 'grep -rn x .' } },
+    { kind: 'tool_result', id: '1', output: '', is_error: true },
+    { kind: 'tool_call', id: '2', name: 'Read', input: { file_path: 'a.ts' } },
+    { kind: 'tool_call', id: '3', name: 'Edit', input: {} },
+    { kind: 'tool_call', id: '4', name: 'Bash', input: { command: 'pnpm test' } },
+    {
+      kind: 'result',
+      ok: true,
+      usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100 },
+    },
+  ]
+  expect(transcriptFacts(events)).toMatchObject({
+    calls: 4,
+    errors: 1,
+    beforeEdit: 2,
+    commands: { search: 1, test: 1, other: 0 },
+    tokens: { input: 10, output: 5, cache_read: 100, cache_creation: 0 },
+  })
+  expect(transcriptFacts([]).beforeEdit).toBeNull()
+})
+
+describe('triggerOf', () => {
+  const started = (events: WorkEvent[]) => events.filter((e) => e.kind === 'run_started')
+  it('tells the first queueing, a person, the factory and a retry apart', () => {
+    const events = timeline([
+      [0, 'human', 'created'],
+      [1, 'human', 'enqueued'],
+      [2, 'factory', 'run_started', 'run 1', 'a'],
+      [3, 'factory', 'enqueued', 'second reader: concerns sent to the agent (round 1 of 2)'],
+      [4, 'factory', 'run_started', 'run 2', 'b'],
+      [5, 'human', 'message', 'please also do x'],
+      [5, 'human', 'enqueued', 'PR comment by jan'],
+      [6, 'factory', 'run_started', 'run 3', 'c'],
+      [7, 'factory', 'run_started', 'run 4', 'd'],
+      [8, 'human', 'enqueued', 'update from main'],
+      [9, 'factory', 'run_started', 'run 5', 'e'],
+      [10, 'factory', 'enqueued', 'CI failed on the pull request'],
+      [11, 'factory', 'run_started', 'run 6', 'f'],
+    ])
+    expect(started(events).map((s) => triggerOf(events, s))).toEqual([
+      'first',
+      'review_round',
+      'person',
+      'retry',
+      'moved_base',
+      'ci',
+    ])
+  })
+  it('a task the factory queued by itself', () => {
+    const events = timeline([
+      [0, 'factory', 'enqueued', 'queued automatically: security.queue is auto'],
+      [1, 'factory', 'run_started', 'run 1', 'a'],
+    ])
+    expect(triggerOf(events, started(events)[0] as WorkEvent)).toBe('auto_queue')
+  })
+})
+
+it('spend by kind, cost per completed task, first pass and runs per task', () => {
+  const firstPass = task({
+    state: 'COMPLETED',
+    runs: [{ run: run('a', 2) }],
+    preflight: { cost_usd: 0.5, duration_s: 30 },
+    readings: [{ run_id: 'x', verdict: 'ok', cost_usd: 0.5, duration_s: 20, created_at: at(5) }],
+    events: timeline([
+      [0, 'human', 'enqueued'],
+      [1, 'factory', 'preflight'],
+      [2, 'factory', 'run_started', 'run 1', 'a'],
+    ]),
+  })
+  const twoRuns = task({
+    state: 'COMPLETED',
+    runs: [{ run: run('b', 3) }, { run: run('c', 1) }],
+    events: timeline([
+      [0, 'human', 'enqueued'],
+      [2, 'factory', 'run_started', 'run 1', 'b'],
+      [3, 'human', 'message', 'more'],
+      [3, 'human', 'enqueued'],
+      [4, 'factory', 'run_started', 'run 2', 'c'],
+    ]),
+  })
+  const open = task({ runs: [{ run: run('d', 1) }] })
+  const a = analyze([firstPass, twoRuns, open], {}, 2)
+  expect(a.tasks).toBe(3)
+  expect(a.experiments).toBe(2)
+  expect(a.spend).toMatchObject({
+    runs: { count: 4, cost_usd: 7 },
+    readings: { count: 1, cost_usd: 0.5 },
+    preflights: { count: 1, cost_usd: 0.5 },
+    total_usd: 8,
+    completed: 2,
+    costPerCompleted: 4,
+    firstPassRate: 0.5,
+    runsPerTask: 4 / 3,
+  })
+  expect(a.triggers).toMatchObject({ first: 2, person: 1, retry: 0 })
+})
+
+it('time per phase of a round and from created to completed', () => {
+  const t = task({
+    state: 'COMPLETED',
+    runs: [{ run: run('a', 1) }],
+    events: timeline([
+      [0, 'human', 'created'],
+      [2, 'human', 'enqueued'],
+      [5, 'factory', 'run_started', 'run 1', 'a'],
+      [25, 'factory', 'run_finished', 'run 1: ok', 'a'],
+      [28, 'factory', 'verification', 'passed', 'a'],
+      [30, 'factory', 'review', 'second reader: ok', 'a'],
+      [31, 'factory', 'pr', 'draft PR #1: url', 'a'],
+      [120, 'factory', 'pr', 'PR #1 merged → COMPLETED'],
+    ]),
+  })
+  const a = analyze([t])
+  const phase = (name: string) => a.time.phases.find((p) => p.phase === name)?.median
+  expect([
+    phase('waiting'),
+    phase('agent'),
+    phase('verification'),
+    phase('second reader'),
+    phase('delivery'),
+  ]).toEqual([180, 1200, 180, 120, 60])
+  expect(a.time.createdToCompleted.median).toBe(120 * 60)
+})
+
+it("the second reader's verdicts, and whether a human message followed before the next run", () => {
+  const t = task({
+    readings: [
+      { run_id: 'r1', verdict: 'concerns', cost_usd: 0, duration_s: 0, created_at: at(10) },
+      { run_id: 'r2', verdict: 'ok', cost_usd: 0, duration_s: 0, created_at: at(30) },
+      { run_id: 'r3', verdict: 'ok', cost_usd: 0, duration_s: 0, created_at: at(50) },
+    ],
+    events: timeline([
+      [0, 'factory', 'run_started', 'run 1', 'a'],
+      [11, 'factory', 'run_started', 'run 2', 'b'],
+      // after the second reading, before any further run: it followed
+      [40, 'human', 'message', 'change y'],
+      [45, 'factory', 'run_started', 'run 3', 'c'],
+    ]),
+  })
+  expect(analyze([t]).reader).toEqual([
+    { verdict: 'concerns', readings: 1, followedByHuman: 0, rate: 0 },
+    { verdict: 'ok', readings: 2, followedByHuman: 1, rate: 0.5 },
+  ])
+})
+
+it('human messages are those after work started', () => {
+  const t = task({
+    events: timeline([
+      [0, 'human', 'message', 'the instructions'],
+      [1, 'factory', 'run_started', 'run 1', 'a'],
+      [2, 'human', 'message', 'feedback'],
+      [3, 'factory', 'message', 'conflict to resolve'],
+    ]),
+  })
+  expect(humanMessages([t]).map((m) => m.text)).toEqual(['feedback'])
+})
+
+describe('on a database file', () => {
+  function seed() {
+    const dir = mkdtempSync(join(tmpdir(), 'tiller-analyze-'))
+    const dbPath = join(dir, 'tiller.db')
+    const artifacts = join(dir, 'artifacts')
+    const store = new Store(dbPath, artifacts)
+    let clock = 0
+    ;(store.sql as { now: () => string }).now = () => at(clock++)
+    store.sql.run(
+      `INSERT INTO configs (id, name, harness, model, skills, prompt_template_hash, limits, created_at)
+       VALUES ('cfg', 'default', 'claude-code', 'm', '[]', 'h', '{}', ?)`,
+      at(0),
+    )
+    const items = new WorkItems(store)
+    const mk = (repo: string) =>
+      items.create({
+        title: 't',
+        body: '',
+        repo,
+        dataset: '',
+        config: 'default',
+        base_commit: 'abc',
+        source: 'manual',
+        external_url: null,
+      })
+    const a = mk('o/a')
+    const b = mk('o/b')
+    const x = mk('o/a')
+    items.setExperiment(x.id, true)
+    items.event(a.id, 'human', 'enqueued', null)
+    items.startRun({ id: 'run-a', item_id: a.id, config_id: 'cfg', session_id: null })
+    items.event(a.id, 'factory', 'run_started', 'run 1', 'run-a')
+    items.finishRun('run-a', {
+      session_id: null,
+      duration_s: 60,
+      cost_usd: 1.5,
+      turns: 3,
+      agent_exit: 'ok',
+      signal: 'done',
+      commit_sha: null,
+      diff_files: 1,
+      diff_lines: 2,
+    })
+    items.event(a.id, 'factory', 'run_finished', 'run 1: ok', 'run-a')
+    // the reading of run 1, then a human's message
+    store.sql.run(
+      `INSERT INTO work_reviews (run_id, item_id, head, verdict, cost_usd, created_at)
+       VALUES ('read-a', ?, 'h', 'concerns', 0.25, ?)`,
+      a.id,
+      store.sql.now(),
+    )
+    items.event(a.id, 'human', 'message', 'please rename it')
+    mkdirSync(join(artifacts, 'run-a'), { recursive: true })
+    writeFileSync(
+      join(artifacts, 'run-a', 'transcript.jsonl'),
+      `${[
+        {
+          type: 'assistant',
+          message: {
+            content: [
+              { type: 'tool_use', id: '1', name: 'Bash', input: { command: 'pnpm test' } },
+              { type: 'tool_use', id: '2', name: 'Edit', input: {} },
+            ],
+          },
+        },
+        { type: 'result', subtype: 'success', usage: { input_tokens: 7, output_tokens: 3 } },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join('\n')}\n`,
+    )
+    store.close()
+    return { dbPath, artifacts, a, b }
+  }
+
+  const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex')
+
+  it('reads tasks, runs, readings and transcripts, and never writes to the file', async () => {
+    const { dbPath, artifacts, a } = seed()
+    const before = hash(dbPath)
+    const store = new Store(dbPath, artifacts, { readOnly: true })
+    const { tasks, experiments } = await loadAnalyzedTasks(store, { repo: 'o/a' })
+    expect(() => store.sql.run("UPDATE work_items SET title = 'x'")).toThrow()
+    store.close()
+    expect(tasks.map((t) => t.item.id)).toEqual([a.id])
+    expect(experiments).toBe(1)
+    const report = analyze(tasks, { repo: 'o/a' }, experiments)
+    expect(report.spend).toMatchObject({
+      runs: { count: 1, cost_usd: 1.5 },
+      readings: { count: 1, cost_usd: 0.25 },
+    })
+    expect(report.triggers.first).toBe(1)
+    expect(report.reader).toEqual([
+      { verdict: 'concerns', readings: 1, followedByHuman: 1, rate: 1 },
+    ])
+    expect(report.transcripts).toMatchObject({
+      runs: 1,
+      read: 1,
+      commands: { test: 1 },
+      callsBeforeFirstEdit: { median: 1 },
+      tokens: { input: 7, output: 3 },
+    })
+    expect(renderAnalysis(report)).toContain('repo o/a')
+    expect(hash(dbPath)).toBe(before)
+    // no copy made for a migration; SQLite's own -wal/-shm side files of a reader aside
+    expect(
+      readdirSync(dirname(dbPath))
+        .filter((f) => !/^tiller\.db-(wal|shm)$/.test(f))
+        .sort(),
+    ).toEqual(['artifacts', 'tiller.db'])
+  })
+
+  it('--since leaves out tasks created before it', async () => {
+    const { dbPath, artifacts } = seed()
+    const store = new Store(dbPath, artifacts, { readOnly: true })
+    const all = await loadAnalyzedTasks(store)
+    const later = await loadAnalyzedTasks(store, { since: at(1) })
+    store.close()
+    expect(all.tasks).toHaveLength(2)
+    expect(later.tasks.map((t) => t.item.repo)).toEqual(['o/b'])
+  })
+
+  it('refuses a database at another schema version, and a missing file', () => {
+    const { dbPath, artifacts } = seed()
+    const raw = new Store(dbPath, artifacts)
+    raw.db.pragma('user_version = 2')
+    raw.close()
+    expect(() => new Store(dbPath, artifacts, { readOnly: true })).toThrow(/schema version 2/)
+    expect(() => new Store(`${dbPath}.missing`, artifacts, { readOnly: true })).toThrow(
+      /cannot open/,
+    )
+    expect(existsSync(`${dbPath}.missing`)).toBe(false)
+  })
+})

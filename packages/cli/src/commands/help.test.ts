@@ -1,5 +1,6 @@
 import { Command } from 'commander'
 import { expect, it } from 'vitest'
+import { register as analyze } from './analyze.js'
 import { register as benchmark } from './benchmark.js'
 import { register as compare } from './compare.js'
 import { register as dataset } from './dataset.js'
@@ -21,6 +22,7 @@ function program() {
   improve(p)
   ops(p)
   factory(p)
+  analyze(p)
   return p
 }
 

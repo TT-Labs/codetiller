@@ -159,6 +159,38 @@ Options of `tiller task review`:
 | `tiller task attempts <id>` | Tries a task that has not run more than once, side by side: `--models a,b` (one per model) or `--count N`. Needs `factory.attempts.max` above 1. See [Attempts](tasks.md#attempts-try-a-task-more-than-once). |
 | `tiller task pick <id>` | This attempt is the one: the other attempts are cancelled and their pull requests closed. |
 
+## Analyze the factory
+
+`tiller analyze` reports on the factory's own runs, so you can judge a change to the factory the same way as the last one. It only reads: it opens the database read-only and never migrates or changes it. Point `--db` at a copy to analyze a database without touching the live one.
+
+| Section | What it shows |
+| --- | --- |
+| Spend | Cost and count of write runs, second reader readings and preflights. Cost per completed task (merged or accepted). First-pass rate: completed tasks done by one run without a human message after work started. Runs per task that ran. |
+| Time | Median and 90th percentile per phase of a round: `waiting` (queued to run started, including the preflight), `agent`, `verification`, `second reader`, `delivery` (to the push or pull request). Also created to completed. |
+| What started each run | `first` (the first queueing), `person` (a message, a `/tiller` comment, queued again), `review_round` (the second reader's concerns), `moved_base` (an update from the base branch that conflicts), `ci` (CI failed on the pull request), `auto_queue` (`security.queue: auto`), `retry` (after the model API's rate limit). |
+| Second reader | Readings per verdict, and how often a human message followed a reading before the task's next run. |
+| Transcripts | From each write run's `transcript.jsonl`: shell commands by kind (`test`, `install`, `lint`, `build`, `git`, `search`, `read`, `other`), tool calls, tool errors, tool calls before the first edit, and tokens. |
+
+Tasks marked as experiments are left out, as in `tiller task metrics`.
+
+Options of `tiller analyze`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--since <date>` | | Only tasks created on or after this date, e.g. `2026-11-01`. |
+| `--repo <name>` | | Only tasks of this repository (`owner/name`). |
+| `--db <file>` | `tiller.db` | The database to read, e.g. a copy. It must be at the schema version of this tiller. A database from an older tiller is refused: open it once with any other command first. |
+| `--artifacts <dir>` | `artifacts` | Where the run transcripts are. |
+| `--json` | | Print the report as JSON, the shape the dashboard's metrics page reads. With `--messages`, the groups and proposals are under `messages`. |
+| `--messages` | | An agent groups the human messages sent after work started by what they ask for, and proposes what belongs in the factory prompt, a skill or a repository setting. Needs `ANTHROPIC_API_KEY`. |
+| `--out <dir>` | `artifacts/analyze-<time>` | Where `--messages` writes `messages.md` and `messages.json`. |
+
+> [!NOTE]
+> The proposals of `--messages` are drafts and nothing is changed. Like a skill from `tiller improve`, each one goes through the [gate](evals.md#the-gate) before it is adopted.
+
+> [!NOTE]
+> SQLite may create the database's `-wal` and `-shm` files next to it while it is read. The database file itself does not change.
+
 ## Evals
 
 | Command | What it does |

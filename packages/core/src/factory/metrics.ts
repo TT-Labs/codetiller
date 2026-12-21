@@ -84,7 +84,7 @@ const lastVerdict = (t: TaskFacts) =>
 const delivered = (t: TaskFacts) => Boolean(t.pr) || lastVerdict(t) === 'pass'
 
 /** messages after the first assessment or run started; earlier ones are the task's instructions */
-function interventions(t: TaskFacts): number {
+export function interventions(t: Pick<TaskFacts, 'events'>): number {
   const start = t.events.find((e) => e.kind === 'run_started' || e.kind === 'preflight')
   if (!start) return 0
   // the factory's own messages to the agent (a conflict to resolve) are not a human stepping in
