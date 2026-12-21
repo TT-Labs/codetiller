@@ -93,6 +93,19 @@ export const MIGRATIONS: Migration[] = [
       if (!columns.includes('sent')) db.exec('ALTER TABLE work_reviews ADD COLUMN sent TEXT')
     },
   },
+  {
+    name: "a reader's test for a finding and what it proved are kept (work_proofs)",
+    // schema.sql creates the table on every open, before this step; the step is the version a
+    // database with proofs carries, so a tiller from before them refuses it instead of opening it
+    // and leaving its proofs unread. It checks that the table is there as this build reads it.
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_proofs)').all() as { name: string }[]
+      ).map((c) => c.name)
+      for (const column of ['run_id', 'item_id', 'finding', 'state', 'result_on_branch'])
+        if (!columns.includes(column)) throw new Error(`work_proofs has no column ${column}`)
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */
