@@ -381,6 +381,18 @@ export interface ReviewSettings {
    * Factory only. Default {@link PROVE_DEFAULTS}.
    */
   prove_after_fix?: boolean
+  /**
+   * With `prove_after_fix` on: every proven finding, sent to the agent or not, stays open at each
+   * later head until its test passes on that head, and its test runs again on every head the
+   * factory delivers. `false`: only a proven finding sent to the agent does; one that was not sent
+   * belongs to the reading it is of. Factory only. Default {@link PROVE_DEFAULTS}.
+   */
+  prove_every_head?: boolean
+  /**
+   * A person may send the deep reader's findings to the agent by hand (dashboard, API,
+   * `tiller task review --send --deep`), as the second reader's. Default {@link DEEP_SEND_DEFAULT}.
+   */
+  deep_send?: boolean
 }
 
 export const REVIEW_LEVELS = ['concerns', 'notes'] as const
@@ -415,6 +427,8 @@ export const ReviewSettingsSchema = z
     prove: z.boolean().optional(),
     prove_timeout_s: z.number().int().min(30).max(3_600).optional(),
     prove_after_fix: z.boolean().optional(),
+    prove_every_head: z.boolean().optional(),
+    deep_send: z.boolean().optional(),
   })
   .strict()
 
@@ -429,6 +443,7 @@ export const FACTORY_ONLY_REVIEW = [
   'prove',
   'prove_timeout_s',
   'prove_after_fix',
+  'prove_every_head',
 ] as const
 
 export type ReviewOverride = z.infer<typeof ReviewSettingsSchema>
@@ -457,7 +472,11 @@ export const PROVE_DEFAULTS = {
   prove: false,
   prove_timeout_s: 300,
   prove_after_fix: true,
+  prove_every_head: true,
 } as const
+
+/** a person may send the deep reader's findings by hand, as the second reader's */
+export const DEEP_SEND_DEFAULT = true
 
 export const REVIEW_DEFAULTS: ReviewSettings = {
   enabled: false,
@@ -468,6 +487,7 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   budget_usd: 3,
   round_reading: true,
   ...PROVE_DEFAULTS,
+  deep_send: DEEP_SEND_DEFAULT,
   classify: 'scenario',
 }
 
@@ -491,6 +511,16 @@ export const proveTimeout = (s: Pick<ReviewSettings, 'prove_timeout_s'>) =>
 /** `review.prove_after_fix`, or its default */
 export const provesAfterFix = (s: Pick<ReviewSettings, 'prove_after_fix'>) =>
   s.prove_after_fix ?? PROVE_DEFAULTS.prove_after_fix
+
+/**
+ * `review.prove_every_head`, or its default: do proven findings that were not sent outlive their
+ * reading (`fix-round.ts` `openProven`)? Only with `prove_after_fix` on.
+ */
+export const provesEveryHead = (s: Pick<ReviewSettings, 'prove_every_head'>) =>
+  s.prove_every_head ?? PROVE_DEFAULTS.prove_every_head
+
+/** `review.deep_send`, or its default */
+export const sendsDeep = (s: Pick<ReviewSettings, 'deep_send'>) => s.deep_send ?? DEEP_SEND_DEFAULT
 
 /** the model the deep reader reads with; undefined = the task's */
 export const deepModel = (s: ReviewSettings) => s.deep_model ?? s.model
@@ -587,7 +617,11 @@ export function findingsMessage(
   const head =
     'round' in from
       ? `${who} ${what} this change. This is review round ${from.round.n} of ${from.round.of}; a human reviews the pull request after it.`
-      : `${from.person ?? 'A human'} sends you these findings of a second reader (a separate, read-only session that saw only the task and your diff) about this change.`
+      : `${from.person ?? 'A human'} sends you these findings of ${
+          findings.length || !deep.length
+            ? 'a second reader (a separate, read-only session that saw only the task and your diff)'
+            : 'a deep reader (a separate, read-only session that saw only the task and your diff, and looked for inputs that get past the guards this change touches)'
+        } about this change.`
   // an automatic round numbers its findings, second reader's then deep reader's: the agent
   // answers each by its number (`parseFindingAnswers`)
   const round = 'round' in from

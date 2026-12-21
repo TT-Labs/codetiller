@@ -161,6 +161,11 @@ export const taskRoutes = (ctx: ServerContext) => {
           review,
           deepReview,
         )
+        const deepSend = deepReview
+          ? await factory()
+              .deepSendable(id)
+              .catch(() => false)
+          : false
         // a config file that is gone must not take the page down
         const model = await factory()
           .modelOf(id)
@@ -194,6 +199,8 @@ export const taskRoutes = (ctx: ServerContext) => {
           review: review ? { ...review, proofs: reviewProofs } : null,
           /** the deep reader's latest reading, of a change to a path of `review.deep`; null = none */
           deepReview: deepReview ? { ...deepReview, proofs: deepProofs } : null,
+          /** a person may send the deep reader's findings by hand (`review.deep_send`) */
+          deepSend,
           reviewCost: factory().items.pulls.reviewCost(id),
           /**
            * the review loop (`review.fix: auto`): its rounds with their cost, each finding it weighed
@@ -290,9 +297,13 @@ export const taskRoutes = (ctx: ServerContext) => {
           // the reading the person saw: a newer one is never sent unseen
           const reading = str(b.reading, 200)
           if (!reading) throw new UserError('reading (the run id of the reading shown) is required')
+          // whose findings: the second reader's unless said (the deep reader's: `review.deep_send`)
+          if (b.reader !== undefined && b.reader !== 'second' && b.reader !== 'deep')
+            throw new UserError('reader must be second or deep')
           return factory().sendReview(c.req.param('id'), which, {
             reading,
             person: c.get('person'),
+            reader: b.reader === 'deep' ? 'deep' : 'second',
           })
         })
       })

@@ -112,7 +112,7 @@ function registerTaskChecks(task: Command) {
     )
     .option(
       '--deep',
-      "the deep reader in place of the second: an adversarial reading of the paths the repository's review.deep lists (all changed paths when none match), on review.deep_model",
+      "the deep reader in place of the second: an adversarial reading of the paths the repository's review.deep lists (all changed paths when none match), on review.deep_model; with --send, send the deep reader's last reading's findings (review.deep_send)",
     )
     .option(
       '--prove',
@@ -124,7 +124,7 @@ function registerTaskChecks(task: Command) {
     )
     .option(
       '--send <which>',
-      "send findings of the task's last reading to the agent and queue a run: all, concerns, notes, or numbers from --findings (1,3); needs --reading; not counted as a review round",
+      "send findings of the task's last reading (the second reader's; with --deep the deep reader's) to the agent and queue a run: all, concerns, notes, or numbers from --findings (1,3); needs --reading; not counted as a review round",
     )
     .option(
       '--reading <run>',
@@ -436,10 +436,12 @@ async function taskReview(
     if (!id) throw new UserError('which task: tiller task review <id>')
     const item = factory.items.get(id)
     if (!item) throw new Error(`no task ${id}`)
-    if ((opts.deep || opts.prove) && (opts.findings || opts.send !== undefined))
+    if (opts.prove && (opts.findings || opts.send !== undefined))
       throw new UserError(
-        `${opts.deep ? '--deep' : '--prove'} reads the change; --findings and --send are of the second reader's last reading`,
+        "--prove reads the change; --findings and --send are of the readers' last readings",
       )
+    if (opts.deep && opts.findings)
+      throw new UserError("--findings prints the deep reader's last reading too; not with --deep")
     if (opts.findings) {
       const last = factory.items.pulls.review(id)
       const deep = factory.items.pulls.review(id, 'deep')
@@ -450,8 +452,13 @@ async function taskReview(
         if (last.report.findings.length)
           console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
       }
-      if (deep?.report)
-        console.log(`\ndeep reader (not sent with --send): ${findingsText(deep, deepProofs)}`)
+      if (deep?.report) {
+        console.log(`\ndeep reader: ${findingsText(deep, deepProofs)}`)
+        if (deep.report.findings.length && (await factory.deepSendable(id)))
+          console.log(
+            `\nsend: tiller task review ${id} --deep --reading ${deep.run_id} --send all|1,3`,
+          )
+      }
       return
     }
     if (opts.send !== undefined) {
@@ -459,7 +466,10 @@ async function taskReview(
         throw new UserError(
           '--send needs --reading <run>: the reading `--findings` printed, so no newer one is sent unseen',
         )
-      const t = await factory.sendReview(id, parseWhich(opts.send), { reading: opts.reading })
+      const t = await factory.sendReview(id, parseWhich(opts.send), {
+        reading: opts.reading,
+        ...(opts.deep ? { reader: 'deep' as const } : {}),
+      })
       console.log(`sent to the agent (${t.state}); run the worker`)
       return
     }

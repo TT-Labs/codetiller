@@ -6,7 +6,7 @@ import { loadSkill } from '../context/skills.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import { FactoryBase, NO_PREFLIGHT, originRef } from './base.js'
-import { Delivery, type ReadChangeOptions } from './delivery.js'
+import { Delivery, provenRules, type ReadChangeOptions } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
 import { type ProofStatus, proofStatus } from './fix-round.js'
 import type { WorkItems } from './items.js'
@@ -20,7 +20,13 @@ import { exists } from './paths.js'
 import { ACCEPTED_RECOMMENDATIONS, recommendsAll } from './preflight.js'
 import type { StoredReview } from './pulls.js'
 import { type RereadCandidate, type RereadFilter, rereadCandidates } from './reread.js'
-import type { Classify, ReviewLevel } from './review.js'
+import {
+  type Classify,
+  REVIEW_DEFAULTS,
+  type Reader,
+  type ReviewLevel,
+  sendsDeep,
+} from './review.js'
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
 import { Sync } from './sync.js'
@@ -839,7 +845,20 @@ export class Factory {
     const head = await this.head(id).catch(() => undefined)
     const all = [...pulls.reviews(id, 'second'), ...pulls.reviews(id, 'deep')]
     const checks = pulls.proofChecks(id)
-    return readings.map((r) => (r ? proofStatus(r, all, proofs, checks, head ?? r.head) : []))
+    const item = this.items.get(id)
+    const rules = item
+      ? await this.delivery.proofRules(item)
+      : provenRules(this.deps.review ?? REVIEW_DEFAULTS)
+    return readings.map((r) =>
+      r ? proofStatus(r, all, proofs, checks, head ?? r.head, rules) : [],
+    )
+  }
+
+  /** may a person send the deep reader's findings of task `id` by hand (`review.deep_send`)? */
+  async deepSendable(id: string): Promise<boolean> {
+    const item = this.items.get(id)
+    if (item) return this.delivery.deepSendable(item)
+    return sendsDeep(this.deps.review ?? REVIEW_DEFAULTS)
   }
 
   // ---- parts: what the API, the CLI and the UI call, done elsewhere ---------------------------
@@ -942,8 +961,8 @@ export class Factory {
   }
 
   /**
-   * A person sends findings of the task's latest reading to the agent (which ones:
-   * `Delivery.findingsToSend`): their message and a run queued, as with `enqueue`, under the
+   * A person sends findings of the task's latest reading to the agent, the second reader's or,
+   * with `reader: 'deep'`, the deep reader's (which ones: `Delivery.findingsToSend`): their message and a run queued, as with `enqueue`, under the
    * person's name. Not a review round: `max_rounds` caps the automatic round only, as with
    * `/tiller` comments. `reading` (required): the run id of the reading the person saw, so no
    * caller sends findings of a newer reading unseen.
@@ -951,7 +970,7 @@ export class Factory {
   async sendReview(
     id: string,
     which: 'all' | ReviewLevel | number[],
-    opts: { reading: string; person?: string },
+    opts: { reading: string; person?: string; reader?: Reader },
   ) {
     if (!opts.reading)
       throw new UserError('which reading the findings are from is required (its run id)')
