@@ -207,7 +207,10 @@ it('the review budget within a round: spent once what was spent reaches it, only
   expect(budgetSpentWithin(loop, { ...at, spent: 1.2, prOpen: true })).toBe(false)
   expect(budgetSpentWithin({ ...loop, fix: 'off' }, { ...at, spent: 1.2 })).toBe(false)
   expect(budgetSpentWithin({ ...loop, enabled: false }, { ...at, spent: 1.2 })).toBe(false)
-  // budget 0: no round starts, but nothing spent leaves the first readings alone
+  // budget 0: no round starts, so nothing to cap: the first readings are made, whatever they cost
   expect(budgetSpentWithin({ ...loop, budget_usd: 0 }, { ...at, spent: 0 })).toBe(false)
-  expect(budgetSpentWithin({ ...loop, budget_usd: 0 }, { ...at, spent: 0, extra: 0.01 })).toBe(true)
+  expect(budgetSpentWithin({ ...loop, budget_usd: 0 }, { ...at, spent: 0, extra: 0.01 })).toBe(
+    false,
+  )
+  expect(budgetSpentWithin({ ...loop, budget_usd: 0 }, { ...at, spent: 2 })).toBe(false)
 })

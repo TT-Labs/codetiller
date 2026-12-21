@@ -8693,6 +8693,27 @@ it('the review budget within a round: a report that does not parse is not read o
   expect(said).toContain(`review loop stopped after 0 rounds: ${BUDGET_SPENT}`)
 }, 30_000)
 
+it('budget_usd 0: no round starts, but the first head still gets its deep reading', async () => {
+  const { items, item, prompts } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto', deep: ['package.json'], budget_usd: 0 },
+    reader: { summary: 's', findings: [OFF_BY_ONE] },
+    deepReader: { summary: 'd', findings: [] },
+    prs: [],
+  })
+  expect(prompts.filter((p) => p.startsWith('You are the deep reader'))).toHaveLength(1)
+  expect(items.pulls.review(item.id, 'deep')).toMatchObject({ verdict: 'ok' })
+  expect(items.events(item.id).map((e) => e.text)).not.toContain(
+    `deep reader not run: ${BUDGET_SPENT}`,
+  )
+  expect(items.loops.rounds(item.id)).toEqual([])
+  expect(items.loops.stop(item.id)).toMatchObject({ stop: 'budget', rounds: 0 })
+}, 30_000)
+
 const READING: ReviewReport = {
   summary: 's',
   findings: [
