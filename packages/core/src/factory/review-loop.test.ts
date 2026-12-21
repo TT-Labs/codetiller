@@ -345,8 +345,10 @@ it('a repository cannot raise the budget of its review rounds', () => {
   expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { budget_usd: 100 }\n')).toThrow(
     /budget_usd is a setting of the factory's tiller\.yaml/,
   )
-  expect(resolveReview(REVIEW_DEFAULTS, 'review: { counts: all, max_rounds: 1 }\n')).toMatchObject({
-    counts: 'all',
+  expect(
+    resolveReview(REVIEW_DEFAULTS, 'review: { counts: evidence, max_rounds: 1 }\n'),
+  ).toMatchObject({
+    counts: 'evidence',
     max_rounds: 1,
     budget_usd: 3,
   })

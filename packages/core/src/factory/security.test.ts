@@ -221,6 +221,20 @@ it('reads base, a branch name, and refuses one git would not take', () => {
   )
 })
 
+it("reads the operator's review settings for a repository, checked as factory.review is", () => {
+  expect(
+    repoSettings({ 'acme/shop': { review: { enabled: true, fix: 'auto', max_rounds: 3 } } }),
+  ).toEqual({
+    'acme/shop': { security: SECURITY_OFF, review: { enabled: true, fix: 'auto', max_rounds: 3 } },
+  })
+  expect(() => repoSettings({ 'acme/shop': { review: { fix: 'always' } } })).toThrow(
+    /tiller\.yaml factory\.repos\.acme\/shop: review\.fix: "always" is not one of off, auto/,
+  )
+  expect(() => repoSettings({ 'acme/shop': { review: { rounds: 2 } } })).toThrow(
+    /acme\/shop: review: unknown key rounds/,
+  )
+})
+
 it('a repository may set its own queue.overlap; absent = the factory setting', () => {
   expect(repoSettings({ 'o/r': { queue: { overlap: 'off' } } })).toEqual({
     'o/r': { security: SECURITY_OFF, queue: { overlap: 'off' } },

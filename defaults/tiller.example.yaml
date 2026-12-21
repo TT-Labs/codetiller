@@ -88,4 +88,7 @@ factory:
   # accord. All off without an entry; only this file grants it, never the repository's
   # .factory/factory.yaml.
   #   acme/shop: { base: next, security: { sources: [dependabot], queue: manual, merge: manual, merge_only: [patch] } }
+  # `review` here is factory.review for that repository only; the repository's own file may only
+  # narrow it (switch readers off, lower max_rounds), never turn them or fix: auto on:
+  #   acme/payments: { review: { fix: auto, max_rounds: 3 } }
   repos: {}

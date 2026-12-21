@@ -6134,6 +6134,8 @@ async function lockfileTask(
     summary?: (run: number) => string
     /** the test command reports its test failed in this tree (the head's, the base's) */
     failsIn?: (tree: string) => boolean
+    /** tiller.yaml `factory.repos.o/r.review`: what the operator sets for the repository */
+    repoReview?: Record<string, unknown>
   } = {},
 ) {
   let writeRuns = 0
@@ -6270,6 +6272,10 @@ async function lockfileTask(
       enabled: true,
       ...(pm.review === true ? {} : pm.review),
     }
+  if (pm.repoReview)
+    (deps as unknown as { repos: unknown }).repos = repoSettings({
+      'o/r': { review: pm.repoReview },
+    })
   if (alertApi)
     (deps as unknown as { tracker: unknown }).tracker = {
       ready: async () => [],
@@ -7545,6 +7551,38 @@ it("a failed deep reading does not keep the second reader's notes from going bac
   expect(message?.text).toMatch(/^A second reader \(/)
   expect(message?.text).toContain('1. [note] `package.json` pin it: exactly')
   expect(message?.text).not.toContain('deep reader')
+})
+
+it("a repository's file cannot switch the review loop on: the operator does, in tiller.yaml", async () => {
+  const task = (pm: { files?: Record<string, string>; repoReview?: Record<string, unknown> }) =>
+    lockfileTask({
+      files: { 'pnpm-lock.yaml': T22_LOCK, ...pm.files },
+      alerts: [t22Alert('< 4.17.22')],
+      registry: T22_LODASH,
+      write: resolvesTo('4.18.1'),
+      passes: true,
+      review: true,
+      repoReview: pm.repoReview,
+      reader: { summary: 's', findings: [OFF_BY_ONE] },
+      agent: changing,
+      prs: [],
+    })
+  // `fix: auto` in the repository's own file: the reader does not run, and says why
+  const widened = await task({ files: { '.factory/factory.yaml': 'review: { fix: auto }\n' } })
+  expect(widened.items.events(widened.item.id).map((e) => e.text)).toContainEqual(
+    expect.stringMatching(
+      /^second reader failed: \.factory\/factory\.yaml review: fix: auto would raise what the factory's tiller\.yaml sets for this repository \(fix: off\)/,
+    ),
+  )
+  expect(widened.items.loops.rounds(widened.item.id)).toEqual([])
+  expect(widened.items.get(widened.item.id)?.state).toBe('PR_OPEN')
+  // the operator's entry for the repository turns it on; the file may then lower max_rounds
+  const granted = await task({
+    repoReview: { fix: 'auto', max_rounds: 3 },
+    files: { '.factory/factory.yaml': 'review: { max_rounds: 1 }\n' },
+  })
+  expect(granted.items.loops.rounds(granted.item.id)).toMatchObject([{ n: 1, state: 'sent' }])
+  expect(granted.items.get(granted.item.id)?.state).toBe('QUEUED')
 })
 
 it('fix auto at level concerns (the default) keeps a reading with only notes for the human', async () => {

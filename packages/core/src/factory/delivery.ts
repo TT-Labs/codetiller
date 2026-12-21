@@ -78,6 +78,7 @@ import {
   lockfileWritten,
   lockfileWrittenText,
   MAX_DIFF_CHARS,
+  operatorReview,
   type ProofMark,
   type ProvenTest,
   parseRefusals,
@@ -312,7 +313,7 @@ export class Delivery {
     // the tests pass: a second reader says what they cannot. Its word goes to the human with
     // the change, and a reader that fails is a note, not a stop. With `fix: auto` its concerns
     // go back to the agent first, a bounded number of times, before there is a pull request.
-    let settings: ReviewSettings = this.deps.review ?? REVIEW_DEFAULTS
+    let settings: ReviewSettings = this.operatorReviewFor(item)
     const read = await this.reviewFor(item)
       .then((s) => {
         settings = s
@@ -1030,8 +1031,17 @@ export class Delivery {
       )
   }
 
+  /**
+   * The review settings the operator decides for the task's repository: tiller.yaml
+   * `factory.review` with `factory.repos.<repo>.review` over it. A repository's own file may only
+   * lower them (`reviewFor`).
+   */
+  private operatorReviewFor(item: WorkItem): ReviewSettings {
+    return operatorReview(this.deps.review ?? REVIEW_DEFAULTS, this.deps.repos?.[item.repo]?.review)
+  }
+
   private async reviewFor(item: WorkItem): Promise<ReviewSettings> {
-    const factory = this.deps.review ?? REVIEW_DEFAULTS
+    const factory = this.operatorReviewFor(item)
     const repo = this.base.paths.repo(item.id)
     if (!(await repo.exists())) return factory
     const file = (await repo.files(item.base_commit, '.factory')).find(
@@ -1057,7 +1067,7 @@ export class Delivery {
     const name = readerName(reader)
     const item = this.items.get(id)
     const settings = item
-      ? await this.reviewFor(item).catch(() => this.deps.review ?? REVIEW_DEFAULTS)
+      ? await this.reviewFor(item).catch(() => this.operatorReviewFor(item))
       : (this.deps.review ?? REVIEW_DEFAULTS)
     if (reader === 'deep' && !sendsDeep(settings))
       throw new UserError(
@@ -1429,7 +1439,7 @@ export class Delivery {
     const round = deep ? undefined : opts.round
     const prove = Boolean(opts.prove) && !round
     const say = (m: string) => this.base.log(`${item.id}: ${m}`)
-    const timeout_s = proveTimeout(this.deps.review ?? REVIEW_DEFAULTS)
+    const timeout_s = proveTimeout(this.operatorReviewFor(item))
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(item)
@@ -1755,7 +1765,7 @@ export class Delivery {
    * looked at (`review.prove_after_fix` off). Settings that cannot be read count as the factory's.
    */
   async provenOpen(item: WorkItem, head: string): Promise<string[] | undefined> {
-    const factory = this.deps.review ?? REVIEW_DEFAULTS
+    const factory = this.operatorReviewFor(item)
     const settings = await this.reviewFor(item).catch(() => factory)
     if (!provesAfterFix(settings)) return undefined
     return this.openProvenFindings(item.id, head, provenRules(settings)).map((f) => f.title)
