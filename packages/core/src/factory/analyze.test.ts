@@ -10,6 +10,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { humanMessages } from '../evals/improve/messages.js'
 import { Store } from '../store/store.js'
 import type { TranscriptEvent } from '../transcript/transcript.js'
 import {
@@ -23,8 +24,8 @@ import {
   transcriptFacts,
   triggerOf,
 } from './analyze.js'
-import { humanMessages } from './analyze-messages.js'
 import { WorkItems } from './items.js'
+import { factoryMetrics } from './metrics.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
 import { bareVerdict } from './verdict.js'
 
@@ -93,10 +94,48 @@ describe('commandKind', () => {
     ['cd /workspace && git diff', 'git'],
     ['grep -rn foo src', 'search'],
     ['sed -n 1,20p a.ts', 'read'],
+    ['cat src/a.ts', 'read'],
     ['node script.js', 'other'],
+    // edits through the shell
+    ["sed -i 's/a/b/' src/a.ts", 'edit'],
+    ["cd /workspace && sed -i.bak -e 's/a/b/' src/a.ts", 'edit'],
+    ["perl -pi -e 's/a/b/' src/a.ts", 'edit'],
+    ["cat > src/new.ts <<'EOF'\nexport const x = a > b\nEOF", 'edit'],
+    ['echo "x" >> notes.md', 'edit'],
+    ["printf 'x' | tee src/a.ts", 'edit'],
+    [
+      "python3 - <<'EOF'\np='src/a.ts'\ns=open(p).read()\ns=s.replace('a','b')\nopen(p,'w').write(s)\nEOF",
+      'edit',
+    ],
+    ["python3 -c \"import pathlib; pathlib.Path('a').write_text('x')\"", 'edit'],
+    ["node -e \"require('fs').writeFileSync('a.json', '{}')\"", 'edit'],
+    ['git apply /tmp/fix.patch', 'edit'],
+    // not edits: devices and scratch files, code that only reads, a `>` inside quotes or code
+    ['pnpm test 2>&1 | tail -20', 'test'],
+    ['ls src > /dev/null 2>&1', 'search'],
+    ['grep -rn foo src > /tmp/hits.txt', 'search'],
+    ["grep -rn 'a > b' src", 'search'],
+    ["python3 - <<'EOF'\nprint(1 > 0, open('a').read())\nEOF", 'other'],
+    ['node -e "const f = (x) => x > 1"', 'other'],
   ])('%s → %s', (command, kind) => {
     expect(commandKind(command)).toBe(kind)
   })
+})
+
+it('an edit through the shell is the first edit', () => {
+  const bash = (id: string, command: string): TranscriptEvent => ({
+    kind: 'tool_call',
+    id,
+    name: 'Bash',
+    input: { command },
+  })
+  const facts = transcriptFacts([
+    bash('1', 'grep -rn x src'),
+    bash('2', 'sed -n 1,40p src/a.ts'),
+    bash('3', "sed -i 's/x/y/' src/a.ts"),
+    { kind: 'tool_call', id: '4', name: 'Edit', input: {} },
+  ])
+  expect(facts).toMatchObject({ beforeEdit: 2, commands: { search: 1, read: 1, edit: 1 } })
 })
 
 it('reads commands, errors, calls before the first edit and tokens from a transcript', () => {
@@ -159,8 +198,10 @@ describe('triggerOf', () => {
 })
 
 it('spend by kind, cost per completed task, first pass and runs per task', () => {
+  const pr = { number: 1, url: 'u' }
   const firstPass = task({
     state: 'COMPLETED',
+    pr,
     runs: [{ run: run('a', 2) }],
     preflight: { cost_usd: 0.5, duration_s: 30 },
     readings: [{ run_id: 'x', verdict: 'ok', cost_usd: 0.5, duration_s: 20, created_at: at(5) }],
@@ -172,6 +213,7 @@ it('spend by kind, cost per completed task, first pass and runs per task', () =>
   })
   const twoRuns = task({
     state: 'COMPLETED',
+    pr,
     runs: [{ run: run('b', 3) }, { run: run('c', 1) }],
     events: timeline([
       [0, 'human', 'enqueued'],
@@ -192,10 +234,24 @@ it('spend by kind, cost per completed task, first pass and runs per task', () =>
     total_usd: 8,
     completed: 2,
     costPerCompleted: 4,
+    delivered: 2,
     firstPassRate: 0.5,
     runsPerTask: 4 / 3,
   })
   expect(a.triggers).toMatchObject({ first: 2, person: 1, retry: 0 })
+  // the same name, the same number as `tiller task metrics`
+  const facts = [firstPass, twoRuns, open].map((t) => ({ ...t, runs: t.runs.map((r) => r.run) }))
+  expect(a.spend.firstPassRate).toBe(factoryMetrics(facts).total.firstPassRate)
+})
+
+it('first pass is over delivered tasks: a delivered task not yet merged counts', () => {
+  const t = task({
+    state: 'PR_OPEN',
+    pr: { number: 2, url: 'u' },
+    runs: [{ run: run('a', 1) }],
+    events: timeline([[0, 'factory', 'run_started', 'run 1', 'a']]),
+  })
+  expect(analyze([t]).spend).toMatchObject({ completed: 0, delivered: 1, firstPassRate: 1 })
 })
 
 it('time per phase of a round and from created to completed', () => {
@@ -323,6 +379,10 @@ describe('on a database file', () => {
             ],
           },
         },
+        // odd lines: skipped, the transcript stays
+        null,
+        { type: 'assistant', message: { content: [null] } },
+        { type: 'assistant', message: { content: { type: 'text' } } },
         { type: 'result', subtype: 'success', usage: { input_tokens: 7, output_tokens: 3 } },
       ]
         .map((l) => JSON.stringify(l))

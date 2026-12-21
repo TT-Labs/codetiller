@@ -40,6 +40,12 @@ export {
   leakWarnings,
   sanitizeSkill,
 } from './evals/improve/improve.js'
+export {
+  humanMessages,
+  MessageAnalyst,
+  renderMessageAnalysis,
+  sanitizeProposals,
+} from './evals/improve/messages.js'
 export { compareRuns, compareSolvable } from './evals/report/compare.js'
 export {
   gateVerdict,
@@ -59,11 +65,6 @@ export {
   loadAnalyzedTasks,
   renderAnalysis,
 } from './factory/analyze.js'
-export {
-  humanMessages,
-  MessageAnalyst,
-  renderMessageAnalysis,
-} from './factory/analyze-messages.js'
 export { maxConcurrentSetting } from './factory/deps.js'
 export { Factory } from './factory/factory.js'
 export { GitHubForge } from './factory/forge.js'

@@ -1,7 +1,7 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store, WorkItems } from '@codetiller/core'
+import { MessageAnalyst, Store, WorkItems } from '@codetiller/core'
 import { afterEach, expect, it, vi } from 'vitest'
 import { analyzeCommand } from './analyze.js'
 
@@ -21,6 +21,8 @@ function seed() {
     external_url: null,
   })
   items.event(item.id, 'human', 'enqueued', null)
+  items.event(item.id, 'factory', 'run_started', 'run 1', 'run-1')
+  items.event(item.id, 'human', 'message', 'run pnpm lint before you finish; rename fooBar')
   store.close()
   return { db, artifacts: join(dir, 'artifacts') }
 }
@@ -51,5 +53,58 @@ it('refuses a --since that is no date, and --messages without a model key', asyn
   vi.stubEnv('ANTHROPIC_API_KEY', '')
   await expect(analyzeCommand({ db, artifacts, messages: true })).rejects.toThrow(
     'ANTHROPIC_API_KEY',
+  )
+})
+
+it('--messages: groups and proposals next to --artifacts, through the leak guard', async () => {
+  const { db, artifacts } = seed()
+  const systems: string[] = []
+  const client = {
+    messages: {
+      parse: async (req: { system: string }) => {
+        systems.push(req.system)
+        const leakGuard = req.system.includes('leakage')
+        return {
+          stop_reason: 'end_turn',
+          parsed_output: leakGuard
+            ? {
+                removed: [{ task_id: 'x', passage: 'rename fooBar', why: 'one task' }],
+                skill_markdown: 'Run the linter before finishing.',
+              }
+            : {
+                groups: [{ slug: 'lint', summary: 'run the linter', message_ids: [3] }],
+                proposals: [
+                  {
+                    target: 'prompt',
+                    repo: null,
+                    title: 'lint first',
+                    text: 'Run the linter before finishing; rename fooBar.',
+                    rationale: 'asked for',
+                    groups: ['lint'],
+                  },
+                ],
+              },
+        }
+      },
+    },
+  }
+  const out: string[] = []
+  await analyzeCommand({ db, artifacts, json: true, messages: true }, (s) => out.push(s), {
+    analyst: () => new MessageAnalyst(client as never, 'test-model'),
+  })
+  expect(systems).toHaveLength(2)
+  const report = JSON.parse(out.join('\n'))
+  expect(report.messages).toMatchObject({ count: 1, groups: 1, removed: 1 })
+  expect(report.messages.proposals[0].text).toBe('Run the linter before finishing.')
+  const [dir] = readdirSync(artifacts).filter((d) => d.startsWith('analyze-'))
+  expect(report.messages.dir).toBe(join(artifacts, dir as string))
+  const written = JSON.parse(readFileSync(join(artifacts, dir as string, 'messages.json'), 'utf8'))
+  expect(written).toMatchObject({
+    model: 'test-model',
+    unsanitized: ['Run the linter before finishing; rename fooBar.'],
+    removed: [{ proposal: 'lint first', passage: 'rename fooBar' }],
+  })
+  expect(readFileSync(join(artifacts, dir as string, 'messages.md'), 'utf8')).toContain(
+    'Removed by semantic leak guard',
   )
 })

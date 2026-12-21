@@ -77,20 +77,29 @@ export interface FactoryMetrics {
 
 const ratio = (n: number, d: number) => (d ? n / d : null)
 
-const lastVerdict = (t: TaskFacts) =>
+const lastVerdict = (t: Pick<TaskFacts, 'events'>) =>
   t.events.findLast((e) => e.kind === 'verification' && e.actor === 'factory')?.verdict?.status ??
   'none'
 
-const delivered = (t: TaskFacts) => Boolean(t.pr) || lastVerdict(t) === 'pass'
+/** verified work reached the human: a PR exists, or the last verification passed */
+export const delivered = (t: Pick<TaskFacts, 'pr' | 'events'>) =>
+  Boolean(t.pr) || lastVerdict(t) === 'pass'
 
 /** messages after the first assessment or run started; earlier ones are the task's instructions */
-export function interventions(t: Pick<TaskFacts, 'events'>): number {
+function interventions(t: Pick<TaskFacts, 'events'>): number {
   const start = t.events.find((e) => e.kind === 'run_started' || e.kind === 'preflight')
   if (!start) return 0
   // the factory's own messages to the agent (a conflict to resolve) are not a human stepping in
   return t.events.filter((e) => e.kind === 'message' && e.actor === 'human' && e.id > start.id)
     .length
 }
+
+/**
+ * First pass: delivered by a single run without a human message after work started. The rate is
+ * over delivered tasks (`firstPassRate`); `tiller analyze` uses the same.
+ */
+export const firstPass = (t: Pick<TaskFacts, 'pr' | 'events'> & { runs: unknown[] }) =>
+  delivered(t) && t.runs.length === 1 && interventions(t) === 0
 
 function group(tasks: TaskFacts[]): GroupMetrics {
   const ran = tasks.filter((t) => t.runs.length > 0)
@@ -104,19 +113,19 @@ function group(tasks: TaskFacts[]): GroupMetrics {
       (t.reviewCost ?? 0),
   )
   const asked = sum(interventions)
-  const firstPass = done.filter((t) => t.runs.length === 1 && interventions(t) === 0).length
+  const firstPassed = tasks.filter(firstPass).length
   return {
     tasks: tasks.length,
     ran: ran.length,
     delivered: done.length,
     accepted,
-    firstPass,
+    firstPass: firstPassed,
     interventions: asked,
     runs: sum((t) => t.runs.length),
     cost_usd: cost,
     agent_s: sum((t) => t.runs.reduce((s, r) => s + (r.duration_s ?? 0), 0)),
     interventionsPerTask: ratio(asked, ran.length),
-    firstPassRate: ratio(firstPass, done.length),
+    firstPassRate: ratio(firstPassed, done.length),
     costPerDelivered: ratio(cost, done.length),
     costPerAccepted: ratio(cost, accepted),
   }

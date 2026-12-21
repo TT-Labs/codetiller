@@ -8,6 +8,7 @@ import {
   renderAnalysis,
   renderMessageAnalysis,
   Store,
+  sanitizeProposals,
   UserError,
 } from '@codetiller/core'
 import type { Command } from 'commander'
@@ -41,47 +42,66 @@ export function register(program: Command) {
     )
     .option(
       '--out <dir>',
-      'where --messages writes its proposals (default artifacts/analyze-<time>)',
+      'where --messages writes its proposals (default <artifacts>/analyze-<time>)',
     )
     .action((opts: AnalyzeOpts) => analyzeCommand(opts))
 }
 
-export async function analyzeCommand(opts: AnalyzeOpts, log: (s: string) => void = console.log) {
+export async function analyzeCommand(
+  opts: AnalyzeOpts,
+  log: (s: string) => void = console.log,
+  deps: { analyst?: () => MessageAnalyst } = {},
+) {
   let since: string | undefined
   if (opts.since !== undefined) {
     const t = Date.parse(opts.since)
     if (Number.isNaN(t)) throw new UserError(`--since: not a date: ${opts.since}`)
     since = new Date(t).toISOString()
   }
-  if (opts.messages) modelKey() // before reading anything: the step needs the model
+  // before reading anything: the step needs the model
+  if (opts.messages && !deps.analyst) modelKey()
   const store = new Store(resolve(opts.db), resolve(opts.artifacts), { readOnly: true })
   try {
     const filter = { since, repo: opts.repo }
     const { tasks, experiments } = await loadAnalyzedTasks(store, filter)
     const report = analyze(tasks, filter, experiments)
-    let messages: { count: number; dir: string; groups: number; proposals: unknown[] } | undefined
+    let messages:
+      | { count: number; dir: string; groups: number; proposals: unknown[]; removed: number }
+      | undefined
     if (opts.messages) {
       const found = humanMessages(tasks)
+      // next to the run artifacts that were read, unless told otherwise
       const dir = resolve(
         opts.out ??
-          resolve('artifacts', `analyze-${new Date().toISOString().replace(/[:.]/g, '-')}`),
+          resolve(opts.artifacts, `analyze-${new Date().toISOString().replace(/[:.]/g, '-')}`),
       )
       if (found.length === 0) {
-        messages = { count: 0, dir, groups: 0, proposals: [] }
+        messages = { count: 0, dir, groups: 0, proposals: [], removed: 0 }
       } else {
-        const analyst = new MessageAnalyst()
-        const result = await analyst.analyze(found)
+        const analyst = deps.analyst?.() ?? new MessageAnalyst()
+        const proposed = await analyst.analyze(found)
+        // the leak guard of `tiller improve`: no task's answer in a proposal
+        const { analysis, removed, unsanitized } = await sanitizeProposals(
+          analyst,
+          proposed,
+          found,
+          tasks,
+        )
         await mkdir(dir, { recursive: true })
         await writeFile(
           resolve(dir, 'messages.json'),
-          `${JSON.stringify({ model: analyst.model, filter, messages: found, ...result }, null, 2)}\n`,
+          `${JSON.stringify({ model: analyst.model, filter, messages: found, ...analysis, removed, unsanitized }, null, 2)}\n`,
         )
-        await writeFile(resolve(dir, 'messages.md'), `${renderMessageAnalysis(result, found)}\n`)
+        await writeFile(
+          resolve(dir, 'messages.md'),
+          `${renderMessageAnalysis(analysis, found, removed)}\n`,
+        )
         messages = {
           count: found.length,
           dir,
-          groups: result.groups.length,
-          proposals: result.proposals,
+          groups: analysis.groups.length,
+          proposals: analysis.proposals,
+          removed: removed.length,
         }
       }
     }
@@ -94,7 +114,7 @@ export async function analyzeCommand(opts: AnalyzeOpts, log: (s: string) => void
       log('')
       log(
         messages.count
-          ? `## Human messages\n${messages.count} messages → ${messages.groups} groups, ${messages.proposals.length} proposals (each goes through \`tiller gate\` before it is adopted)\n${resolve(messages.dir, 'messages.md')}`
+          ? `## Human messages\n${messages.count} messages → ${messages.groups} groups, ${messages.proposals.length} proposals, ${messages.removed} passages removed by the leak guard (each proposal goes through \`tiller gate\` before it is adopted)\n${resolve(messages.dir, 'messages.md')}`
           : '## Human messages\nnone after work started',
       )
     }

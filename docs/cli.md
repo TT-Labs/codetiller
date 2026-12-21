@@ -165,11 +165,11 @@ Options of `tiller task review`:
 
 | Section | What it shows |
 | --- | --- |
-| Spend | Cost and count of write runs, second reader readings and preflights. Cost per completed task (merged or accepted). First-pass rate: completed tasks done by one run without a human message after work started. Runs per task that ran. |
+| Spend | Cost and count of write runs, second reader readings and preflights. Cost per completed task (merged or accepted). Delivered tasks and the first-pass rate, as `tiller task metrics` counts them: of the delivered tasks (a pull request, or the last verification passed), those done by one run without a human message after work started. Runs per task that ran. |
 | Time | Median and 90th percentile per phase of a round: `waiting` (queued to run started, including the preflight), `agent`, `verification`, `second reader`, `delivery` (to the push or pull request). Also created to completed. |
 | What started each run | `first` (the first queueing), `person` (a message, a `/tiller` comment, queued again), `review_round` (the second reader's concerns), `moved_base` (an update from the base branch that conflicts), `ci` (CI failed on the pull request), `auto_queue` (`security.queue: auto`), `retry` (after the model API's rate limit). |
 | Second reader | Readings per verdict, and how often a human message followed a reading before the task's next run. |
-| Transcripts | From each write run's `transcript.jsonl`: shell commands by kind (`test`, `install`, `lint`, `build`, `git`, `search`, `read`, `other`), tool calls, tool errors, tool calls before the first edit, and tokens. |
+| Transcripts | From each write run's `transcript.jsonl`: shell commands by kind (`edit`, `test`, `install`, `lint`, `build`, `git`, `search`, `read`, `other`), tool calls, tool errors, tool calls before the first edit, and tokens. An edit is an edit tool call or a shell command that changes files: `sed -i`, `perl -i`, a redirect or `tee` into a file (not under `/dev` or `/tmp`), Python or Node code that writes a file, `git apply`, `patch`. A transcript line that cannot be read is skipped; the rest of the transcript counts. |
 
 Tasks marked as experiments are left out, as in `tiller task metrics`.
 
@@ -181,12 +181,12 @@ Options of `tiller analyze`:
 | `--repo <name>` | | Only tasks of this repository (`owner/name`). |
 | `--db <file>` | `tiller.db` | The database to read, e.g. a copy. It must be at the schema version of this tiller. A database from an older tiller is refused: open it once with any other command first. |
 | `--artifacts <dir>` | `artifacts` | Where the run transcripts are. |
-| `--json` | | Print the report as JSON, the shape the dashboard's metrics page reads. With `--messages`, the groups and proposals are under `messages`. |
+| `--json` | | Print the report as JSON, a stable shape for scripts. With `--messages`, the groups and proposals are under `messages`. |
 | `--messages` | | An agent groups the human messages sent after work started by what they ask for, and proposes what belongs in the factory prompt, a skill or a repository setting. Needs `ANTHROPIC_API_KEY`. |
-| `--out <dir>` | `artifacts/analyze-<time>` | Where `--messages` writes `messages.md` and `messages.json`. |
+| `--out <dir>` | `<artifacts>/analyze-<time>` | Where `--messages` writes `messages.md` and `messages.json`: next to the `--artifacts` that were read. |
 
 > [!NOTE]
-> The proposals of `--messages` are drafts and nothing is changed. Like a skill from `tiller improve`, each one goes through the [gate](evals.md#the-gate) before it is adopted.
+> The proposals of `--messages` are drafts and nothing is changed. Like a skill from `tiller improve`, each one passes the semantic leak guard (a passage that carries one task's answer is removed or generalised; `messages.json` keeps the text from before under `unsanitized`), and goes through the [gate](evals.md#the-gate) before it is adopted.
 
 > [!NOTE]
 > SQLite may create the database's `-wal` and `-shm` files next to it while it is read. The database file itself does not change.

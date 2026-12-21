@@ -1,13 +1,15 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
 import { z } from 'zod'
-import type { AnalyzedTask } from './analyze.js'
+import type { AnalyzedTask } from '../../factory/analyze.js'
+import { IMPROVE_MODEL, type SanitizeInput, sanitizeSkill } from './improve.js'
 
 /**
  * `tiller analyze --messages`: what humans had to tell the agent after work started, grouped by
  * what it asks for, and where that would belong so nobody has to say it again: the factory's
  * prompt, a skill, or a repository's setting. Proposals only: each goes through the eval gate
- * (`tiller gate`) before anything is changed, like a skill from `tiller improve`.
+ * (`tiller gate`) before anything is changed, like a skill from `tiller improve`, and passes the
+ * same semantic leak guard (`sanitizeSkill`) on the way.
  */
 
 export interface HumanMessage {
@@ -66,15 +68,12 @@ export function humanMessages(tasks: AnalyzedTask[]): HumanMessage[] {
   })
 }
 
-/** the model that reads the messages: the one `tiller improve` learns with */
-export const ANALYZE_MODEL = 'claude-opus-5-5'
-
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…[truncated]` : s)
 
 export class MessageAnalyst {
   constructor(
     readonly client = new Anthropic(),
-    readonly model = ANALYZE_MODEL,
+    readonly model = IMPROVE_MODEL,
   ) {}
 
   async analyze(messages: HumanMessage[]): Promise<MessageAnalysis> {
@@ -111,8 +110,64 @@ export class MessageAnalyst {
   }
 }
 
+/** What the leak guard took out of a proposal. */
+export interface Removed {
+  proposal: string
+  task_id: string
+  passage: string
+  why: string
+}
+
+/**
+ * The leak guard of `tiller improve` over each proposal: a passage that carries the answer of
+ * one task (what its human said, for its issue) is removed or generalised. The tasks checked are
+ * those whose messages are in the groups the proposal addresses.
+ */
+export async function sanitizeProposals(
+  analyst: { client: Anthropic; model: string },
+  analysis: MessageAnalysis,
+  messages: HumanMessage[],
+  tasks: Pick<AnalyzedTask, 'item'>[],
+): Promise<{ analysis: MessageAnalysis; removed: Removed[]; unsanitized: string[] }> {
+  const byTask = new Map(tasks.map((t) => [t.item.id, t.item]))
+  const byId = new Map(messages.map((m) => [m.id, m]))
+  const removed: Removed[] = []
+  const proposals = []
+  for (const p of analysis.proposals) {
+    const ids = analysis.groups
+      .filter((g) => p.groups.includes(g.slug))
+      .flatMap((g) => g.message_ids)
+    const said = new Map<string, string[]>()
+    for (const id of ids) {
+      const m = byId.get(id)
+      if (m) said.set(m.task, [...(said.get(m.task) ?? []), m.text])
+    }
+    const inputs: SanitizeInput[] = [...said].map(([task_id, texts]) => {
+      const item = byTask.get(task_id)
+      return {
+        task_id,
+        issue: item ? `${item.title}\n\n${item.body}` : '',
+        // what the human told the agent on this task: the task-specific answer to keep out
+        reference_diff: texts.join('\n\n'),
+      }
+    })
+    const clean = await sanitizeSkill(analyst, p.text, inputs)
+    removed.push(...clean.removed.map((r) => ({ proposal: p.title, ...r })))
+    proposals.push({ ...p, text: clean.skill_markdown })
+  }
+  return {
+    analysis: { ...analysis, proposals },
+    removed,
+    unsanitized: analysis.proposals.map((p) => p.text),
+  }
+}
+
 /** The groups and proposals as markdown, for review. */
-export function renderMessageAnalysis(a: MessageAnalysis, messages: HumanMessage[]): string {
+export function renderMessageAnalysis(
+  a: MessageAnalysis,
+  messages: HumanMessage[],
+  removed: Removed[] = [],
+): string {
   const byId = new Map(messages.map((m) => [m.id, m]))
   return [
     '# Human messages: groups and proposals',
@@ -141,5 +196,10 @@ export function renderMessageAnalysis(a: MessageAnalysis, messages: HumanMessage
       p.text.trim(),
       '```',
     ]),
+    '',
+    '## Removed by semantic leak guard',
+    ...(removed.length
+      ? removed.map((r) => `- ${r.proposal} / ${r.task_id}: "${clip(r.passage, 200)}" — ${r.why}`)
+      : ['- none']),
   ].join('\n')
 }

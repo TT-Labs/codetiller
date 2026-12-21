@@ -6,7 +6,7 @@ import { TEST_RUN } from '../transcript/metrics.js'
 import { parseTranscript, type TranscriptEvent } from '../transcript/transcript.js'
 import { AUTO_QUEUED } from './auto-queue.js'
 import { WorkItems } from './items.js'
-import { interventions } from './metrics.js'
+import { delivered, firstPass } from './metrics.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
 
 /**
@@ -32,6 +32,8 @@ export interface AnalyzedRun {
 
 export interface AnalyzedTask {
   item: WorkItem
+  /** the task's pull request; undefined = none */
+  pr?: { number: number; url: string }
   runs: AnalyzedRun[]
   events: WorkEvent[]
   preflight?: { cost_usd: number | null; duration_s: number | null }
@@ -57,8 +59,9 @@ export const TRIGGERS = [
 ] as const
 export type Trigger = (typeof TRIGGERS)[number]
 
-/** Kinds of shell commands in a transcript; the first that matches counts. */
+/** Kinds of shell commands in a transcript, in the order they are told apart: the first counts. */
 export const COMMAND_KINDS = [
+  'edit',
   'test',
   'install',
   'lint',
@@ -95,7 +98,9 @@ export interface Analysis {
     /** tasks the human took (merged or accepted) */
     completed: number
     costPerCompleted: number | null
-    /** completed by a single run without a human message after work started, of the completed */
+    /** verified work reached the human: a pull request, or the last verification passed */
+    delivered: number
+    /** as `tiller task metrics`: delivered by one run without a human message after work started, of the delivered */
     firstPassRate: number | null
     /** write runs per task that ran */
     runsPerTask: number | null
@@ -171,8 +176,52 @@ const completedAt = (t: AnalyzedTask) =>
 
 const SHELL_PREFIX = /^\s*(?:cd\s+\S+\s*(?:&&|;)\s*|[A-Z_]+=\S*\s+)*/
 
+/** The shell lines of a command and the bodies of its heredocs, apart. */
+function splitHeredocs(command: string): { shell: string; bodies: string } {
+  const shell: string[] = []
+  const bodies: string[] = []
+  const lines = command.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string
+    shell.push(line)
+    for (const m of line.matchAll(/<<-?\s*(['"]?)([A-Za-z_][\w-]*)\1/g)) {
+      const end = m[2]
+      while (++i < lines.length && (lines[i] as string).trim() !== end)
+        bodies.push(lines[i] as string)
+    }
+  }
+  return { shell: shell.join('\n'), bodies: bodies.join('\n') }
+}
+
+/** a target of a redirect or of `tee` that is not a file of the work: a device, a scratch file */
+const scratch = (target: string) => /^\/(?:dev|tmp)\//.test(target)
+
+/** an interpreter writing files: Python, Node, Ruby, Perl code */
+const WRITES_FILES =
+  /\bopen\([^)]*,\s*(?:mode\s*=\s*)?['"][wax]b?\+?['"]|\.write_(?:text|bytes)\(|\bwriteFile(?:Sync)?\(|\bFile\.write\(|\bos\.(?:replace|rename)\(|\bshutil\.(?:copy\w*|move)\(/
+const INTERPRETER = /(?:^|[\s;&|(])(?:python3?|node|ruby|perl|deno|bun)\b/
+
+/**
+ * Whether a shell command changes files of the work: `sed -i`, `perl -i`, a redirect or `tee`
+ * into a file, an interpreter that writes files (a heredoc or `-c`/`-e`), `git apply`, `patch`.
+ * Agents edit through the shell as often as through an edit tool.
+ */
+export function isEditCommand(command: string): boolean {
+  const { shell, bodies } = splitHeredocs(command)
+  // quoted strings are arguments (a sed script, code), not the shell's redirects
+  const bare = shell.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''")
+  if (/\b(?:g?sed|perl)\b[^|;&\n]*?\s(?:-[a-zA-Z]*i|--in-place)/.test(bare)) return true
+  for (const m of bare.matchAll(/(?:^|[^0-9&<>])>>?\s*([^\s&|;<>()]+)/g))
+    if (!scratch(m[1] as string)) return true
+  for (const m of bare.matchAll(/(?:^|[|;&]\s*)tee\s+(?:-a\s+)?([^\s|;&]+)/g))
+    if (!scratch(m[1] as string)) return true
+  if (/(?:^|[\s;&|])(?:git\s+apply|patch)\s/.test(bare)) return true
+  return INTERPRETER.test(bare) && WRITES_FILES.test(`${shell}\n${bodies}`)
+}
+
 /** The kind of one shell command an agent ran. */
 export function commandKind(command: string): CommandKind {
+  if (isEditCommand(command)) return 'edit'
   if (TEST_RUN.test(command)) return 'test'
   if (
     /\b(?:(?:pnpm|npm|yarn|bun)\s+(?:install|i|add|ci)\b|pip3?\s+install|uv\s+(?:add|sync|pip)|go\s+(?:mod|get)\b|cargo\s+(?:add|fetch))/.test(
@@ -220,10 +269,11 @@ export function transcriptFacts(events: TranscriptEvent[]) {
       tokens.cache_creation += num(e.usage.cache_creation_input_tokens)
     }
     if (e.kind !== 'tool_call') continue
-    if (beforeEdit === null && EDIT_TOOLS.has(e.name)) beforeEdit = calls
-    calls++
     const command = (e.input as { command?: unknown } | null)?.command
-    if (typeof command === 'string') commands[commandKind(command)]++
+    const kind = typeof command === 'string' ? commandKind(command) : undefined
+    if (kind) commands[kind]++
+    if (beforeEdit === null && (EDIT_TOOLS.has(e.name) || kind === 'edit')) beforeEdit = calls
+    calls++
   }
   return { commands, calls, errors, beforeEdit, tokens }
 }
@@ -248,7 +298,7 @@ export function analyze(
   }
   const total = spend.runs.cost_usd + spend.readings.cost_usd + spend.preflights.cost_usd
   const completed = tasks.filter((t) => t.item.state === 'COMPLETED')
-  const firstPass = completed.filter((t) => t.runs.length === 1 && interventions(t) === 0)
+  const done = tasks.filter(delivered)
   const ran = tasks.filter((t) => t.runs.length > 0)
 
   // time per phase of a round, and triggers
@@ -347,7 +397,8 @@ export function analyze(
       total_usd: total,
       completed: completed.length,
       costPerCompleted: ratio(total, completed.length),
-      firstPassRate: ratio(firstPass.length, completed.length),
+      delivered: done.length,
+      firstPassRate: ratio(tasks.filter(firstPass).length, done.length),
       runsPerTask: ratio(runs.length, ran.length),
     },
     time: {
@@ -413,6 +464,7 @@ export async function loadAnalyzedTasks(
           item,
           runs,
           events: items.events(item.id),
+          pr: items.pulls.pr(item.id),
           preflight: preflight && {
             cost_usd: preflight.cost_usd,
             duration_s: preflight.duration_s,
@@ -438,9 +490,10 @@ async function readTranscript(
   )
   if (raw === null) return undefined
   try {
+    // an odd line (not JSON, `null`, a message without its blocks) is skipped by the parser
     return parseTranscript(harness, raw)
   } catch {
-    return undefined // a harness without a transcript parser
+    return undefined // only a harness without a transcript parser throws
   }
 }
 
@@ -476,7 +529,7 @@ export function renderAnalysis(a: Analysis): string {
     `readings    ${String(s.readings.count).padStart(5)}  ${usd(s.readings.cost_usd)}`,
     `preflights  ${String(s.preflights.count).padStart(5)}  ${usd(s.preflights.cost_usd)}`,
     `total              ${usd(s.total_usd)}`,
-    `completed ${s.completed} · cost per completed task ${usd(s.costPerCompleted)} · first pass ${pct(s.firstPassRate)} · runs per task ${dec(s.runsPerTask)}`,
+    `delivered ${s.delivered} · first pass ${pct(s.firstPassRate)} of delivered · completed ${s.completed} · cost per completed task ${usd(s.costPerCompleted)} · runs per task ${dec(s.runsPerTask)}`,
     '',
     '## Time (median / p90 / rounds)',
     ...a.time.phases.map(

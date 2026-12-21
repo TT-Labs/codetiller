@@ -624,7 +624,7 @@ Options:
   --json             print the report as JSON
   --messages         an agent groups the human messages and proposes prompt, skill or repository
                      setting changes
-  --out <dir>        where --messages writes its proposals (default artifacts/analyze-<time>)
+  --out <dir>        where --messages writes its proposals (default <artifacts>/analyze-<time>)
   -h, --help         display help for command
 "
 `;
