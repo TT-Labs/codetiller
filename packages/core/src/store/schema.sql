@@ -235,7 +235,9 @@ CREATE TABLE IF NOT EXISTS work_experiments (
 );
 
 -- Second reader: a read-only agent reads a change that passed verification, before it is pushed.
--- One row per reading; `head` = the commit read. Advisory: `verdict` is ok, concerns or error.
+-- One row per reading; `head` = the commit read. Advisory: `verdict` is ok, notes, concerns or
+-- error. `reader` = `second`, or `deep`: the reading with an adversarial brief of a change that
+-- touches a path of `review.deep`.
 CREATE TABLE IF NOT EXISTS work_reviews (
   run_id TEXT PRIMARY KEY,
   item_id TEXT NOT NULL REFERENCES work_items(id),
@@ -245,7 +247,8 @@ CREATE TABLE IF NOT EXISTS work_reviews (
   cost_usd REAL,
   turns INTEGER,
   duration_s REAL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  reader TEXT NOT NULL DEFAULT 'second'
 );
 
 -- Repositories the factory works on, added by onboarding (`tiller repo add`). `profile` = the

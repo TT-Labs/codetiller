@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { Harness } from '../config/config.js'
 import { isLocalModel, type LocalModels } from '../sandbox/local-models.js'
 import { UserError } from '../util/errors.js'
+import { globProblem, matchGlobs } from '../util/glob.js'
 
 /**
  * The second reader. After a change passed verification, a read-only agent reads it
@@ -38,11 +39,20 @@ export type ReviewVerdict = 'ok' | 'notes' | 'concerns' | 'error'
 
 const FENCE = /```json\s*\n([\s\S]*?)```/g
 
+/** Who read: the second reader, or the deep reader of a change to the paths in `review.deep`. */
+export type Reader = 'second' | 'deep'
+
+/** how the timeline, the pull request and the agent's message name a reader */
+export const readerName = (reader: Reader) => (reader === 'deep' ? 'deep reader' : 'second reader')
+
 /** The report is the last fenced JSON block of the reader's final message. */
-export function parseReview(finalText: string | undefined): ReviewReport {
+export function parseReview(
+  finalText: string | undefined,
+  reader: Reader = 'second',
+): ReviewReport {
   const blocks = [...(finalText ?? '').matchAll(FENCE)]
   const raw = blocks.at(-1)?.[1]
-  if (!raw) throw new Error("no JSON block in the second reader's answer")
+  if (!raw) throw new Error(`no JSON block in the ${readerName(reader)}'s answer`)
   return ReviewReportSchema.parse(JSON.parse(raw))
 }
 
@@ -61,12 +71,23 @@ export const orderedFindings = (r: ReviewReport): ReviewFinding[] => [
 export const reviewVerdict = (r: ReviewReport): ReviewVerdict =>
   r.findings.some(blocking) ? 'concerns' : r.findings.length ? 'notes' : 'ok'
 
+const WEIGHT: Record<ReviewVerdict, number> = { ok: 0, notes: 1, error: 2, concerns: 3 }
+
+/**
+ * The verdict of the second reading and the deep one together: the weightier one. Concerns of
+ * either reader are concerns of the change; a deep reading that failed leaves the change unread
+ * where it mattered most, so it is not outweighed by a second reading without concerns.
+ */
+export const combinedVerdict = (...verdicts: ReviewVerdict[]): ReviewVerdict =>
+  verdicts.reduce((a, b) => (WEIGHT[b] > WEIGHT[a] ? b : a), 'ok')
+
 const where = (f: ReviewFinding) => (f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '')
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 /** For the timeline and the PR: the verdict line, then one entry per finding, concerns first. */
-export function renderReview(r: ReviewReport): string {
-  if (!r.findings.length) return `second reader: no concerns${r.summary ? `\n\n${r.summary}` : ''}`
+export function renderReview(r: ReviewReport, reader: Reader = 'second'): string {
+  const who = readerName(reader)
+  if (!r.findings.length) return `${who}: no concerns${r.summary ? `\n\n${r.summary}` : ''}`
   const concerns = r.findings.filter(blocking)
   const notes = r.findings.filter((f) => !blocking(f))
   const head = [
@@ -79,7 +100,7 @@ export function renderReview(r: ReviewReport): string {
     return `- [${tag}] ${at ? `\`${at}\` ` : ''}${f.title}${f.detail ? `: ${f.detail}` : ''}`
   }
   return [
-    `second reader: ${head}`,
+    `${who}: ${head}`,
     ...(r.summary ? ['', r.summary] : []),
     '',
     ...[...concerns, ...notes].map(line),
@@ -92,6 +113,25 @@ export const MAX_DIFF_CHARS = 80_000
 export function diffForPrompt(diff: string): string {
   if (diff.length <= MAX_DIFF_CHARS) return diff
   return `${diff.slice(0, MAX_DIFF_CHARS)}\n… (diff cut here: ${diff.length - MAX_DIFF_CHARS} more characters; read the files in /workspace for the rest)`
+}
+
+/**
+ * The deep reader's diff: that of the guarded paths first and whole, then that of the other paths
+ * of the change, cut where the prompt is full. `tooLarge` = the guarded paths' diff alone is
+ * longer than a prompt takes: the reader would answer on a diff it never saw, so it does not read.
+ */
+export function deepDiffForPrompt(
+  guarded: string,
+  rest: string,
+  /** `review.deep_max_diff_chars` */
+  max = MAX_DIFF_CHARS,
+): { text: string } | { tooLarge: number } {
+  if (guarded.length > max) return { tooLarge: guarded.length }
+  const room = max - guarded.length
+  if (rest.length <= room) return { text: `${guarded}${rest}` }
+  return {
+    text: `${guarded}${rest.slice(0, room)}\n… (diff of the paths outside review.deep cut here: ${rest.length - room} more characters; read the files in /workspace for the rest)`,
+  }
 }
 
 /** A lockfile the factory's lockfile step wrote and committed onto the task branch. */
@@ -165,6 +205,18 @@ export interface ReviewSettings {
   fix: 'off' | 'auto'
   level: ReviewLevel
   max_rounds: number
+  /**
+   * Globs of paths that guard something (`util/glob.ts`): a change touching one is read once
+   * more, by the deep reader, with an adversarial brief. None or empty = no deep reading.
+   */
+  deep?: string[]
+  /** the deep reader's model; none = the second reader's (`model`, else the task's) */
+  deep_model?: string
+  /**
+   * the most characters of diff the deep reader's prompt takes (default {@link MAX_DIFF_CHARS}):
+   * the guarded paths' diff must fit whole, else the deep reading is an error
+   */
+  deep_max_diff_chars?: number
 }
 
 export const REVIEW_LEVELS = ['concerns', 'notes'] as const
@@ -177,6 +229,20 @@ export const ReviewSettingsSchema = z
     fix: z.enum(['off', 'auto']).optional(),
     level: z.enum(REVIEW_LEVELS).optional(),
     max_rounds: z.number().int().min(0).optional(),
+    deep: z
+      .array(
+        z.string().superRefine((glob, ctx) => {
+          const problem = globProblem(glob)
+          if (problem)
+            ctx.addIssue({
+              code: 'custom',
+              message: `deep entry '${glob}' ${problem}`,
+            })
+        }),
+      )
+      .optional(),
+    deep_model: z.string().min(1).optional(),
+    deep_max_diff_chars: z.number().int().min(1_000).max(1_000_000).optional(),
   })
   .strict()
 
@@ -202,6 +268,36 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   level: 'concerns',
   max_rounds: 1,
 }
+
+/** `review.deep_max_diff_chars`, or its default */
+export const deepMaxDiff = (s: Pick<ReviewSettings, 'deep_max_diff_chars'>) =>
+  s.deep_max_diff_chars ?? MAX_DIFF_CHARS
+
+/** the model the deep reader reads with; undefined = the task's */
+export const deepModel = (s: ReviewSettings) => s.deep_model ?? s.model
+
+/**
+ * The guarded paths for the deep reader's prompt: a JSON array of strings, one per line, in the
+ * prompt's material next to the diff. A path is a name the change chose and may carry text that
+ * reads as an instruction; as a JSON string it stays one value, and a backtick is escaped
+ * (`\u0060`) so no name can close the fence around the list.
+ */
+export function guardedPathsJson(paths: string[]): string {
+  if (!paths.length) return '[]'
+  const quoted = paths.map((p) => `  ${JSON.stringify(p).replace(/`/g, '\\u0060')}`)
+  return `[\n${quoted.join(',\n')}\n]`
+}
+
+/** the line under a deep reading that says which guarded paths it read for (ten named at most) */
+export function deepPathsText(paths: string[]): string {
+  const named = paths.slice(0, 10).map((p) => `\`${p}\``)
+  const more = paths.length > named.length ? `, and ${paths.length - named.length} more` : ''
+  return `(read for the guarded paths of review.deep: ${named.join(', ')}${more})`
+}
+
+/** The changed paths the deep reader is for: those `review.deep` lists, sorted. */
+export const deepPaths = (changed: string[], s: Pick<ReviewSettings, 'deep'>) =>
+  matchGlobs([...new Set(changed)].sort(), s.deep ?? [])
 
 /** tiller.yaml `factory.review` over the defaults */
 export function reviewSettings(raw: unknown): ReviewSettings {
@@ -239,22 +335,35 @@ export const findingsAt = (r: ReviewReport, level: ReviewLevel): ReviewFinding[]
 /**
  * Findings of a reading, as the agent's next message. `round`: sent by the automatic round
  * (`fix: auto`), round `n` of `of`; else a person chose them (`person`, when the sign-in proxy
- * named them).
+ * named them). `deep`: the deep reader's findings of the same round, listed after the second
+ * reader's (either list may be empty).
  */
 export function findingsMessage(
   findings: ReviewFinding[],
   from: { round: { n: number; of: number } } | { person?: string },
+  deep: ReviewFinding[] = [],
 ): string {
-  const notesOnly = findings.every((f) => !blocking(f))
+  const all = [...findings, ...deep]
+  const notesOnly = all.every((f) => !blocking(f))
   const what = notesOnly ? 'notes on' : 'concerns about'
+  const who =
+    findings.length && deep.length
+      ? 'A second reader and a deep reader (separate, read-only sessions that saw only the task and your diff; the deep reader looked for inputs that get past the guards this change touches) have'
+      : deep.length
+        ? 'A deep reader (a separate, read-only session that saw only the task and your diff, and looked for inputs that get past the guards this change touches) has'
+        : 'A second reader (a separate, read-only session that saw only the task and your diff) has'
   const head =
     'round' in from
-      ? `A second reader (a separate, read-only session that saw only the task and your diff) has ${what} this change. This is review round ${from.round.n} of ${from.round.of}; a human reviews the pull request after it.`
+      ? `${who} ${what} this change. This is review round ${from.round.n} of ${from.round.of}; a human reviews the pull request after it.`
       : `${from.person ?? 'A human'} sends you these findings of a second reader (a separate, read-only session that saw only the task and your diff) about this change.`
+  const line = (f: ReviewFinding) =>
+    `- [${tagOf(f)}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`
   return [
     head,
     '',
-    ...findings.map((f) => `- [${tagOf(f)}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`),
+    ...findings.map(line),
+    ...(findings.length && deep.length ? ['', 'The deep reader:', ''] : []),
+    ...deep.map(line),
     '',
     notesOnly
       ? 'Change what is worth it. Where a note is wrong or not worth a change, leave the code and say why in your summary.'
@@ -328,4 +437,31 @@ export function sendsBack(
     !at.prOpen &&
     at.rounds < settings.max_rounds
   )
+}
+
+/**
+ * The findings an automatic review round sends: each reader's by the usual rules
+ * ({@link sendsBack}, `level`), on that reader's own verdict. A deep reading that failed sends
+ * nothing and holds back nothing of the second reader's: the weightier verdict of the two
+ * (`error`) is for the pull request and the merge decision, which fail closed on it.
+ */
+export function roundFindings(
+  settings: ReviewSettings,
+  read:
+    | {
+        verdict: ReviewVerdict
+        report: ReviewReport | null
+        deep?: ReviewReport | null
+        /** each reader's own verdict; absent = the second reader's is `verdict` */
+        verdicts?: { second: ReviewVerdict; deep: ReviewVerdict }
+      }
+    | undefined,
+  at: { agentRun: boolean; prOpen: boolean; rounds: number },
+): { findings: ReviewFinding[]; deep: ReviewFinding[] } {
+  const back = (report: ReviewReport | null | undefined, verdict: ReviewVerdict | undefined) =>
+    report && verdict && sendsBack(settings, verdict, at) ? findingsAt(report, settings.level) : []
+  return {
+    findings: back(read?.report, read?.verdicts?.second ?? read?.verdict),
+    deep: back(read?.deep, read?.verdicts?.deep),
+  }
 }

@@ -55,6 +55,12 @@ export interface MergeInput {
   ci: { state: CiStatus['state']; failing: string[] } | null
   /** the second reader's word on the pull request's head; null = no reading of that commit */
   review: ReviewVerdict | null
+  /**
+   * the deep reader's word on the head, where the head touches a path of `review.deep`; null = no
+   * deep reading of that commit; `unknown` = whether the head touches one could not be told;
+   * absent = none needed
+   */
+  deep?: ReviewVerdict | null | 'unknown'
   /** each file the change touches, base to head, with its text on both sides; null = could not be read */
   changes: FileChange[] | null
   /** the task's alerts: the package and the files they name */
@@ -157,6 +163,11 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.review === null) fail('review', 'the second reader has not read the head')
   else if (input.review === 'concerns') fail('review', 'the second reader raised concerns')
   else if (input.review === 'error') fail('review', 'the second reader could not read the change')
+  if (input.deep === 'unknown')
+    fail('review', 'whether the change touches a path of review.deep could not be told')
+  else if (input.deep === null) fail('review', 'the deep reader has not read the head')
+  else if (input.deep === 'concerns') fail('review', 'the deep reader raised concerns')
+  else if (input.deep === 'error') fail('review', 'the deep reader could not read the change')
   if (input.changes === null) fail('diff', 'the files the change touches could not be read')
   else {
     const packages = [...new Set(input.alerts.map((a) => `${a.ecosystem}:${a.package}`))]

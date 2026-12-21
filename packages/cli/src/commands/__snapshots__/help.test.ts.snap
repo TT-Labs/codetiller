@@ -499,6 +499,9 @@ Options:
   --head <commit>  up to this commit (default: the head of the task branch)
   --json           print the report as JSON
   --task-only      give the reader the task text without the human messages that came later
+  --deep           the deep reader in place of the second: an adversarial reading of the paths the
+                   repository's review.deep lists (all changed paths when none match), on
+                   review.deep_model
   --findings       print the findings of the task's last reading, numbered (concerns first); reads
                    nothing
   --send <which>   send findings of the task's last reading to the agent and queue a run: all,

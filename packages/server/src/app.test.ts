@@ -347,6 +347,22 @@ describe('tasks', () => {
     items.verified('T-1', 'skipped: no changes on the branch', null)
     expect((await detail()).verification).toMatchObject({ status: 'none', failing: [] })
     expect(one.runs).toEqual([])
+    // the readings: the second reader's and the deep reader's, each its own
+    expect(one).toMatchObject({ review: null, deepReview: null })
+    const row = { head: 'h', report: null, cost_usd: 0.1, turns: 1, duration_s: 1 }
+    items.pulls.addReview({ ...row, run_id: 'rv-1', item_id: 'T-1', verdict: 'ok' })
+    items.pulls.addReview({
+      ...row,
+      run_id: 'rv-2',
+      item_id: 'T-1',
+      reader: 'deep',
+      verdict: 'concerns',
+    })
+    expect(await detail()).toMatchObject({
+      review: { run_id: 'rv-1', reader: 'second', verdict: 'ok' },
+      deepReview: { run_id: 'rv-2', reader: 'deep', verdict: 'concerns' },
+      reviewCost: 0.2,
+    })
   })
 
   it('reports factory status; sync without a forge is a 400', async () => {

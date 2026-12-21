@@ -6,7 +6,7 @@ import { loadSkill } from '../context/skills.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import { FactoryBase, NO_PREFLIGHT, originRef } from './base.js'
-import { Delivery } from './delivery.js'
+import { Delivery, type ReadChangeOptions } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
 import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
@@ -900,8 +900,13 @@ export class Factory {
     return this.runs.execute(id)
   }
 
-  readChange(item: WorkItem, base: string, head: string, opts: { messages?: boolean } = {}) {
+  readChange(item: WorkItem, base: string, head: string, opts: ReadChangeOptions = {}) {
     return this.delivery.readChange(item, base, head, opts)
+  }
+
+  /** what the deep reader reads for `base..head` of a task (`tiller task review --deep`) */
+  deepScope(item: WorkItem, base: string, head: string) {
+    return this.delivery.deepScope(item, base, head)
   }
 
   /**

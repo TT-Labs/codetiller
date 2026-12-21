@@ -107,6 +107,10 @@ function registerTaskChecks(task: Command) {
       'give the reader the task text without the human messages that came later',
     )
     .option(
+      '--deep',
+      "the deep reader in place of the second: an adversarial reading of the paths the repository's review.deep lists (all changed paths when none match), on review.deep_model",
+    )
+    .option(
       '--findings',
       "print the findings of the task's last reading, numbered (concerns first); reads nothing",
     )
@@ -379,6 +383,7 @@ async function taskReview(
     head?: string
     json?: boolean
     taskOnly?: boolean
+    deep?: boolean
     findings?: boolean
     send?: string
     reading?: string
@@ -387,6 +392,10 @@ async function taskReview(
   await withFactory(async (factory) => {
     const item = factory.items.get(id)
     if (!item) throw new Error(`no task ${id}`)
+    if (opts.deep && (opts.findings || opts.send !== undefined))
+      throw new UserError(
+        "--deep reads the change; --findings and --send are of the second reader's last reading",
+      )
     if (opts.findings) {
       const last = factory.items.pulls.review(id)
       if (!last?.report) return console.log('no reading with a report on this task')
@@ -408,17 +417,43 @@ async function taskReview(
       return
     }
     const head = opts.head ?? (await factory.head(id))
-    const r = await factory.readChange(item, opts.base ?? item.base_commit, head, {
+    const base = opts.base ?? item.base_commit
+    const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
+    const r = await factory.readChange(item, base, head, {
       messages: !opts.taskOnly,
+      ...(scope
+        ? {
+            reader: 'deep' as const,
+            paths: scope.paths,
+            model: scope.model,
+            maxDiff: scope.maxDiff,
+          }
+        : {}),
     })
     const cost = r.stored.cost_usd === null ? '?' : `$${r.stored.cost_usd.toFixed(3)}`
+    const deep = scope && { globs: scope.globs, paths: scope.paths, model: scope.model ?? null }
     if (opts.json)
-      console.log(JSON.stringify({ ...r.stored, text: r.text, retried: r.retried }, null, 2))
+      console.log(
+        JSON.stringify(
+          { ...r.stored, text: r.text, retried: r.retried, ...(deep ? { deep } : {}) },
+          null,
+          2,
+        ),
+      )
     else
       console.log(
-        `${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
+        `${scope ? `${deepScopeLine(scope)}\n\n` : ''}${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
       )
   })
+}
+
+/** what `--deep` read: the guarded paths of the change, or why it read all of them */
+function deepScopeLine(s: { globs: string[]; paths: string[]; changed: string[] }) {
+  if (!s.globs.length)
+    return `deep reading of all ${s.changed.length} changed paths (the repository lists no review.deep)`
+  if (!s.paths.length)
+    return `deep reading of all ${s.changed.length} changed paths (none matches review.deep: ${s.globs.join(', ')})`
+  return `deep reading of ${s.paths.length} of ${s.changed.length} changed paths (review.deep: ${s.globs.join(', ')}): ${s.paths.join(', ')}`
 }
 
 async function taskCi(id: string, opts: { fix?: boolean }) {

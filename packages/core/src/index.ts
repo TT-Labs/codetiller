@@ -106,6 +106,7 @@ export type { PrSyncState } from './factory/pulls.js'
 export {
   numberedFindings,
   REVIEW_LEVELS,
+  type Reader,
   type ReviewLevel,
   type ReviewSettings,
   type ReviewVerdict,

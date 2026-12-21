@@ -196,10 +196,48 @@ function Named({
 // states from which a run can be queued (core's QUEUEABLE)
 const QUEUEABLE = ['IMPORTED', 'WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']
 
-type Finding = NonNullable<NonNullable<TaskDetail['review']>['report']>['findings'][number]
+type StoredReading = NonNullable<TaskDetail['review']>
+type Finding = NonNullable<StoredReading['report']>['findings'][number]
 
 // a finding about the checks is never a mere note, whatever the reader called it
 const blocks = (f: Finding) => f.weight === 'change' || f.kind === 'verification'
+
+/** a reader's findings, those that ask for a change first; nothing without any */
+function Findings({
+  label,
+  hint,
+  reading,
+}: {
+  label: string
+  hint: string
+  reading: StoredReading | null
+}) {
+  const findings = reading?.report?.findings ?? []
+  if (!findings.length) return null
+  return (
+    <div className="border-line border-t px-4 py-3">
+      <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2">
+        <span className="font-medium text-fg text-xs">{label}</span>
+        <span className="text-fg-subtle text-xs">{hint}</span>
+      </div>
+      <ul className="space-y-1.5">
+        {[...findings.filter(blocks), ...findings.filter((f) => !blocks(f))].map((f) => (
+          <li key={`${f.file}:${f.line ?? ''}:${f.title}`} className="text-13 leading-relaxed">
+            <Badge tone={blocks(f) ? 'warning' : 'neutral'}>{blocks(f) ? f.kind : 'note'}</Badge>{' '}
+            <span className="font-medium text-fg">{f.title}</span>
+            {f.file ? (
+              <span className="ml-1.5 break-all font-mono text-fg-subtle text-xs">
+                {f.file}
+                {f.line ? `:${f.line}` : ''}
+              </span>
+            ) : null}
+            {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 /**
  * The second reader's findings, concerns first, each with a box: the ones ticked go to the agent
@@ -292,6 +330,25 @@ function ReaderFindings({
         </div>
       ) : null}
     </div>
+  )
+}
+
+/** a reader's latest reading: its verdict, and how many findings ask for a change */
+function Reading({ label, reading }: { label: string; reading: StoredReading }) {
+  const findings = reading.report?.findings ?? []
+  const blocking = findings.filter(blocks)
+  const notes = findings.length - blocking.length
+  return (
+    <Fact label={label}>
+      <Badge tone={READER[reading.verdict]?.tone ?? 'neutral'}>
+        {READER[reading.verdict]?.label ?? reading.verdict}
+      </Badge>
+      {findings.length ? (
+        <span className="text-fg-muted tabular-nums">
+          {blocking.length} to change · {notes === 1 ? '1 note' : `${notes} notes`}
+        </span>
+      ) : null}
+    </Fact>
   )
 }
 
@@ -399,21 +456,8 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
             ) : null}
           </Fact>
         ) : null}
-        {reading ? (
-          <Fact label="Second reader">
-            <Badge tone={READER[reading.verdict]?.tone ?? 'neutral'}>
-              {READER[reading.verdict]?.label ?? reading.verdict}
-            </Badge>
-            {findings.length ? (
-              <span className="text-fg-muted tabular-nums">
-                {findings.filter(blocks).length} to change ·{' '}
-                {findings.filter((f) => !blocks(f)).length === 1
-                  ? '1 note'
-                  : `${findings.filter((f) => !blocks(f)).length} notes`}
-              </span>
-            ) : null}
-          </Fact>
-        ) : null}
+        {data.review ? <Reading label="Second reader" reading={data.review} /> : null}
+        {data.deepReview ? <Reading label="Deep reader" reading={data.deepReview} /> : null}
         {preflight ? (
           <Fact label="Preflight">
             <Badge tone={verdictOf(preflight.verdict).tone}>
@@ -575,6 +619,11 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           canSend={QUEUEABLE.includes(data.item.state)}
         />
       ) : null}
+      <Findings
+        label="Deep reader"
+        hint="the change touches a path of review.deep: a read-only agent looked for inputs that get past its guards"
+        reading={data.deepReview}
+      />
       {latest?.text ? (
         <div className="border-line border-t px-4 py-3">
           <div className="mb-1.5 flex items-baseline gap-2">

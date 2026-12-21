@@ -288,6 +288,7 @@ review: { fix: off }
 ```bash
 tiller task review T-1                          # run it on its own; nothing is recorded on the task
 tiller task review T-1 --base <sha> --head <sha>
+tiller task review T-1 --deep                   # the deep reader on its own (below)
 ```
 
 ### Send findings by hand
@@ -303,6 +304,40 @@ The findings become the agent's next message, from the person who sent them, and
 - when the branch moved on after the reading, for example when the agent committed again and verification then failed, so findings it may have worked on already are not sent again.
 
 The timeline records who sent which findings. The message is the person's, as if they had written it (it counts as a human intervention in the [metrics](tasks.md#metrics)), and the line `findings of the second reader sent to the agent by hand: 1 note ([note] …)` follows. Both are under the person's name when the [sign-in proxy](operations.md#sign-in-through-a-proxy) names them. Like a `/tiller` comment, this is not a review round: it is not counted toward `max_rounds` and not capped by it.
+
+### A deeper reading of guarded paths
+
+Some code guards something: the model gateway, the sandbox, verification, a merge decision. A mistake there lets something through that should not pass, and tests that check what a guard lets in rarely check what it should keep out. A repository lists such paths in `review.deep`, as globs. A change that touches one of them gets one more reading, by the **deep reader**, after the second reader:
+
+```yaml
+# .factory/factory.yaml
+review:
+  deep:
+    - packages/core/src/sandbox/**
+    - packages/core/src/verify/**
+    - "**/merge-decision.ts"
+  deep_model: claude-opus-5-5   # optional; default: review.model, else the task's model
+```
+
+The deep reader is read-only and runs like the second reader: its own session, a clean export of the commit, no editing tools, the same limits, on the harness of its model. Its brief is adversarial: find an input that makes the guard pass wrongly, such as a symlinked parent directory, data that leaves through another field than the one checked, or a check of a file's path but not its content. Its prompt lists the guarded paths the change touches next to the diff, as a JSON array of strings: a file name is chosen by the change, so the brief tells the reader that the list is data, like the diff, and a name that reads as an instruction is itself a finding. A finding names the input and the line that lets it through.
+
+Both readers see every file of the diff as text, whatever the change's `.gitattributes` say (`-diff`, `binary`) and without diff drivers, so an attribute cannot turn a change into a binary blob they cannot read. `tiller task diff` stays a binary-safe patch for `git apply`.
+
+The deep reader's diff starts with the diff of the guarded paths, whole, and the rest of the change follows. Only that rest is cut when the prompt is full ([`review.deep_max_diff_chars`](configuration.md#factoryreview), default 80,000 characters), so a large lockfile cannot push the guarded code out of the diff. When the guarded paths' diff alone is longer than that, the deep reader does not read: the reading is an error (`deep reader failed: the diff of the guarded paths is … characters, …`), and a human reads it.
+
+The deep reading is a guard itself, so it fails closed:
+
+- **When.** Only when the second reader is enabled and the change (base to head, a renamed file under both its paths) touches a path a glob matches. Otherwise nothing runs and nothing is recorded.
+- **Recorded like a reading.** Its verdict and cost are kept per head next to the second reader's, and count toward the task's cost and the day's. The timeline and the pull request show its word after the second reader's, starting `deep reader:` and ending with the guarded paths it read for. The task page shows its verdict and findings under **Deep reader**. A head already read is not read again.
+- **Its findings go the way the second reader's do.** Its concerns count as the change's concerns: with `fix: auto` they go back to the agent in the same review round, after the second reader's, at the same `level` (with `level: notes`, its notes too). Each reader's findings go back on that reader's own verdict: a deep reading that failed sends nothing, and it does not hold back the second reader's findings, which go back as they would without it. Its error still counts for the pull request and the merge decision. [Sending findings by hand](#send-findings-by-hand) sends the second reader's; the deep reader's are shown on the task page.
+- **A reading that cannot be made is a failed one.** It is recorded as an error for the head, said on the timeline and the pull request, and weighs like concerns in the merge decision: a deep reader that fails (`deep reader failed: …`), a process without model credentials (`deep reader skipped: this process has no model credentials to run it`, next to the second reader's skip), and changed paths that cannot be listed (`deep reader failed: the changed paths could not be read: …`).
+- **Merge decision.** The [merge decision](configuration.md#merge-decision) works out again, for the pull request's head, whether it touches a path of `review.deep` (from the base commit's `.factory/factory.yaml`, as above). If it does, it needs the deep reader's reading of exactly that head, without concerns and without an error; notes are fine. No such reading, or not being able to tell whether the head touches a guarded path, means a human decides.
+
+The globs match the whole path from the repository's root. `*` and `?` stay within one directory, `**` as a whole segment matches any number of directories (none included), and a trailing `/` means everything below. There are no braces, character classes or negations. So `src/*.ts` does not match `src/a/b.ts`, `src/**` does, and `gateway.ts` matches only a file at the root, while `**/gateway.ts` matches it anywhere.
+
+An entry is read the way a list of paths is meant, so that none silently matches nothing. Whitespace around it is dropped, a leading `/` or `./` is the repository's root, and an entry without `*` or `?` names a file or a directory: the path itself and everything below it (`src/auth` is `src/auth` and `src/auth/**`). An entry that cannot name a path of the repository is an error when the settings are read, naming the entry: an empty entry, a `.` or `..` segment, `//`, a backslash, `[ ]` or `{ }`. In a repository's `.factory/factory.yaml` that error stops the second reader for the task, like any invalid `review` setting.
+
+`tiller task review <id> --deep` runs the deep reader on its own, on the task's change or on `--base`/`--head`, for example to check it against past tasks whose findings came from a human. It reads the paths of `review.deep` the change touches, or every changed path when there are none, and says which. Nothing is recorded on the task.
 
 ## Known open
 

@@ -181,6 +181,8 @@ export const taskRoutes = (ctx: ServerContext) => {
           ci: factory().items.pulls.ci(id) ?? null,
           /** the second reader's latest reading of the change (advisory); null = none */
           review: factory().items.pulls.review(id) ?? null,
+          /** the deep reader's latest reading, of a change to a path of `review.deep`; null = none */
+          deepReview: factory().items.pulls.review(id, 'deep') ?? null,
           reviewCost: factory().items.pulls.reviewCost(id),
           /** assessment before the first run: verdict, estimates, proposed split; null = none yet */
           preflight: factory().items.preflight(id) ?? null,

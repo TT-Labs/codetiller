@@ -132,7 +132,7 @@ Options of `tiller task enqueue`:
 | `tiller task update <id>` | Brings the base branch (the one the pull request targets) into the task. A clean merge is verified and pushed; conflicts are queued for the agent. Before a pull request exists it merges the branch the task started from, and refuses for a task that started on neither the base nor the default branch. |
 | `tiller task verify <id>` | Verifies the task branch again without an agent run, and pushes when it passes. |
 | `tiller task ci <id>` | What the repository's CI says about the task's pull request. `--fix` sends the failing checks and the end of their logs to the agent. |
-| `tiller task review <id>` | Runs the second reader on its own. Nothing is recorded on the task (except with `--send`, which reads nothing and sends the last reading's findings to the agent). When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
+| `tiller task review <id>` | Runs the second reader on its own, or with `--deep` the [deep reader](verification.md#a-deeper-reading-of-guarded-paths). Nothing is recorded on the task (except with `--send`, which reads nothing and sends the last reading's findings to the agent). When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
 
 Options of `tiller task verify`:
 
@@ -149,6 +149,7 @@ Options of `tiller task review`:
 | `--head <commit>` | Up to this commit. Default: the head of the task branch. |
 | `--json` | Print the report as JSON. `retried` is `null`, or `{ text, run_id }` when the first report could not be read and the change was read once more (`run_id` is that first reading's run). |
 | `--task-only` | Give the reader the task text without the human messages that came later. |
+| `--deep` | The deep reader in place of the second reader: the adversarial brief, on `review.deep_model` (else `review.model`, else the task's model). It reads the changed paths that the repository's `review.deep` (its `.factory/factory.yaml` at the task's base, over tiller.yaml) matches, or every changed path when none does, and the output starts with which. With `--json`, `deep` holds the globs, the guarded paths and the model. Not with `--findings` or `--send`, which are of the second reader's last reading. |
 | `--findings` | Print the findings of the task's last reading, numbered, concerns first. Reads nothing. |
 | `--send <which>` | Send findings of the task's last reading to the agent and queue a run: `all`, `concerns`, `notes`, or numbers from `--findings` (`1,3`). Needs `--reading`. Refused when the branch moved on after the reading. Recorded on the timeline, not counted as a review round. See [Send findings by hand](verification.md#send-findings-by-hand). |
 | `--reading <run>` | With `--send`: the run id of the reading `--findings` printed. Refused when the change was read again since. |
@@ -170,10 +171,10 @@ Options of `tiller task review`:
 
 | Section | What it shows |
 | --- | --- |
-| Spend | Cost and count of write runs, second reader readings and preflights. Cost per completed task (merged or accepted). Delivered tasks and the first-pass rate, as `tiller task metrics` counts them: of the delivered tasks (a pull request, or the last verification passed), those done by one run without a human message after work started. Runs per task that ran. |
+| Spend | Cost and count of write runs, second reader readings, deep reader readings (on a line of their own) and preflights. Cost per completed task (merged or accepted). Delivered tasks and the first-pass rate, as `tiller task metrics` counts them: of the delivered tasks (a pull request, or the last verification passed), those done by one run without a human message after work started. Runs per task that ran. |
 | Time | Median and 90th percentile per phase of a round: `waiting` (queued to run started, including the preflight), `agent`, `verification`, `second reader`, `delivery` (to the push or pull request). Also created to completed. |
 | What started each run | `first` (the first queueing), `person` (a message, a `/tiller` comment, queued again), `review_round` (the second reader's concerns), `moved_base` (an update from the base branch that conflicts), `ci` (CI failed on the pull request), `auto_queue` (`security.queue: auto`), `retry` (after the model API's rate limit). |
-| Second reader | Readings per verdict, and how often a human message followed a reading before the task's next run. |
+| Second reader | The second reader's readings per verdict, and how often a human message followed one before the task's next run. The deep reader's readings are not counted here. |
 | Transcripts | From each write run's `transcript.jsonl`: shell commands by kind (`edit`, `test`, `install`, `lint`, `build`, `git`, `search`, `read`, `other`), tool calls, tool errors, tool calls before the first edit, and tokens. An edit is an edit tool call or a shell command that changes files: `sed -i`, `perl -i`, a redirect or `tee` into a file (not under `/dev` or `/tmp`), Python or Node code that writes a file, `git apply`, `patch`. A transcript line that cannot be read is skipped; the rest of the transcript counts. |
 
 Tasks marked as experiments are left out, as in `tiller task metrics`.
