@@ -17,7 +17,8 @@ import { onboardRepo } from './onboarding.js'
 import { describeHold, type FileHold, failedOverlap, type InFlight } from './overlap.js'
 import { exists } from './paths.js'
 import { ACCEPTED_RECOMMENDATIONS, recommendsAll } from './preflight.js'
-import type { ReviewLevel } from './review.js'
+import { type RereadCandidate, type RereadFilter, rereadCandidates } from './reread.js'
+import type { Classify, ReviewLevel } from './review.js'
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
 import { Sync } from './sync.js'
@@ -902,6 +903,16 @@ export class Factory {
 
   readChange(item: WorkItem, base: string, head: string, opts: ReadChangeOptions = {}) {
     return this.delivery.readChange(item, base, head, opts)
+  }
+
+  /** the second reader's recorded readings to read again (`tiller task review --reread`) */
+  rereadCandidates(filter: RereadFilter) {
+    return rereadCandidates(this.items, filter)
+  }
+
+  /** one recorded reading read again with today's reader; nothing is recorded on the task */
+  reread(c: RereadCandidate, classify?: Classify) {
+    return this.delivery.reread(c, classify)
   }
 
   /** what the deep reader reads for `base..head` of a task (`tiller task review --deep`) */
