@@ -47,7 +47,6 @@ import type { EventCause, WorkEvent, WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import { type ProofFile, type ProofResult, proveFindings, takeProofFiles } from './proof.js'
-import type { StoredReview } from './pulls.js'
 import { PushFailed, pushFailedText } from './push-text.js'
 import { rateLimited } from './rate-limit.js'
 import { blocked, describeFacts, type RegistryFacts, registryFacts } from './registry-facts.js'
@@ -101,6 +100,7 @@ import {
   readerHarness,
   readerName,
   renderReview,
+  reopensOnFailedRerun,
   resolveReview,
   reviewVerdict,
   roundFindings,
@@ -117,8 +117,10 @@ import {
   nextRound,
   parseFindingAnswers,
   raisedIn,
+  reopenedText,
   rowsOf,
   stopText,
+  toReopen,
 } from './review-loop.js'
 import { verifySettings } from './unstable.js'
 import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
@@ -1255,16 +1257,13 @@ export class Delivery {
       second: read.report ? items.pulls.review(item.id) : undefined,
       deep: 'deep' in read && read.deep ? items.pulls.review(item.id, 'deep') : undefined,
     }
-    const provenAt = (reading: StoredReview | undefined) =>
-      new Set(
-        reading
-          ? items.pulls
-              .proofs(reading.run_id)
-              .filter((p) => p.state === 'proven')
-              .map((p) => p.finding_id)
-          : [],
-      )
-    const proven = { second: provenAt(readings.second), deep: provenAt(readings.deep) }
+    // a finding is proven by a proof of its id, whichever reading of the task made it
+    const provenIds = new Set(
+      items.pulls
+        .itemProofs(item.id)
+        .filter((p) => p.state === 'proven')
+        .map((p) => p.finding_id),
+    )
     // the loop's row of each finding of a reading of this head, if any: the row of its id
     const rows = loops.findings(item.id)
     const rowOf = (reader: Reader, f: ReviewFinding) =>
@@ -1280,7 +1279,7 @@ export class Delivery {
             reader,
             finding: { ...f, id: f.id },
             reading: reading.run_id,
-            proven: proven[reader].has(f.id),
+            proven: provenIds.has(f.id),
             ...(row ? { row } : {}),
           },
         ]
@@ -1387,26 +1386,37 @@ export class Delivery {
       return there ? undefined : `the test the agent named, \`${path}\`, is not in the head`
     }
     const counted = { fixed: 0, fixed_no_test: 0, refused: 0, open: 0 }
+    // a finding's proofs by its id, whichever reading of the task made them
+    const allProofs = items.pulls.itemProofs(item.id)
+    const headOf = new Map(this.allReadings(item.id).map((r) => [r.run_id, r.head]))
     for (const f of items.loops.sentIn(item.id, round.n)) {
-      const proof = items.pulls
-        .proofs(f.reading)
-        .find((p) => p.finding_id === f.finding_id && p.state === 'proven')
-      const check =
-        proof &&
-        checks.find(
-          (c) => c.run_id === f.reading && c.finding_id === f.finding_id && c.head === head,
+      const proofs = allProofs.filter((p) => p.finding_id === f.finding_id && p.state === 'proven')
+      // the one it was sent with (its reading's), else the newest
+      const proof = proofs.find((p) => p.run_id === f.reading) ?? proofs.at(-1)
+      // passed: every proof of it that ran again on `head` passed, at least one did, and no
+      // reading of `head` itself proved it again
+      const ran = proofs.flatMap((p) => {
+        const c = checks.find(
+          (x) => x.run_id === p.run_id && x.finding_id === p.finding_id && x.head === head,
         )
+        return c ? [c] : []
+      })
+      const proofPassed =
+        ran.length > 0 &&
+        ran.every((c) => c.outcome === 'passed') &&
+        !proofs.some((p) => headOf.get(p.run_id) === head)
       const reading = items.pulls.review(item.id, f.reader)
       const now = reading?.head === head ? reading.report : null
       const number = f.number ?? 0
       const refusal =
-        answers.refused.get(number) ?? (proof ? testRefusals.get(proof.test_path) : undefined)
+        answers.refused.get(number) ??
+        proofs.map((p) => testRefusals.get(p.test_path)).find((r) => r !== undefined)
       const named = answers.fixed.get(number) ?? null
       // a proven finding is settled by its test where the test ran again (`prove_after_fix`)
       const settledByProof = Boolean(proof && rechecks)
       const o = answeredOutcome({
         ...(refusal ? { refusal } : {}),
-        ...(settledByProof ? { proofPassed: check?.outcome === 'passed' } : {}),
+        ...(settledByProof ? { proofPassed } : {}),
         ...(now ? { stillRaised: raisedIn(f, now.findings) } : {}),
         ...(settledByProof
           ? {}
@@ -1810,13 +1820,20 @@ export class Delivery {
     return written.filter((w) => commits.some((c) => c.startsWith(w.commit)))
   }
 
-  /** the proven tests of `findings`, sent from `reading` */
+  /**
+   * the proven tests of `findings`, sent from `reading`: a finding's proofs joined by its id over
+   * every reading of the task (a proof an earlier reading made counts), the reading's own first,
+   * then the newest
+   */
   private provenOf(
-    reading: { run_id: string; report: ReviewReport | null } | undefined,
+    reading: { run_id: string; item_id: string; report: ReviewReport | null } | undefined,
     findings: ReviewFinding[],
   ): ProvenTest[] {
     if (!reading?.report || !findings.length) return []
-    return provenTests(this.items.pulls.proofs(reading.run_id), findings)
+    const all = this.items.pulls.itemProofs(reading.item_id)
+    const own = all.filter((p) => p.run_id === reading.run_id)
+    const others = all.filter((p) => p.run_id !== reading.run_id).reverse()
+    return provenTests([...own, ...others], findings)
   }
 
   /** every reading of the task, both readers' */
@@ -1915,9 +1932,33 @@ export class Delivery {
     const text = recheckedText(head, results)
     items.event(item.id, 'factory', 'review', text, runId)
     log(text.split('\n')[0] as string)
+    // a finding the loop marked fixed whose test did not pass here is open again
+    // (`review.reopen_on_failed_rerun`): the loop's row follows the merge decision
+    const reopened = reopensOnFailedRerun(settings)
+      ? toReopen(
+          items.loops.findings(item.id),
+          results.map((r) => ({ finding_id: r.proof.finding_id, outcome: r.outcome })),
+          head,
+        )
+      : []
+    for (const { row, reason } of reopened) {
+      items.loops.setOutcome(row.id, 'open', { reason })
+      const said = `review loop: "${row.title}" (${readerName(row.reader)}), fixed${row.round ? ` in round ${row.round}` : ''}, is open again: ${reason}`
+      items.event(item.id, 'factory', 'review', said, runId)
+      log(said)
+    }
     // before the pull request opens its body says them; after, each is a comment of its own
     const pr = items.pulls.pr(item.id)
     if (!pr) return
+    // a reopened finding: its body's loop section said fixed. Once per finding and head: a test
+    // runs once per head, and only a row that was fixed is reopened
+    for (const { row, reason } of reopened)
+      await this.reply(
+        item,
+        pr.number,
+        `${forgeSafe(reopenedText(row, reason))}\n\n— codetiller · ${item.id}`,
+        runId,
+      )
     // once per finding and reason: a refusal the pull request was given already (in the body it
     // opened with, or a comment that was posted) is not said again; one that was not, is
     for (const r of results)
