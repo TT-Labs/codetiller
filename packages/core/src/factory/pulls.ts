@@ -70,6 +70,17 @@ export interface StoredReview {
 
 const SentNumbers = z.array(z.number().int().positive())
 
+type StoredRow = Omit<StoredReview, 'report' | 'sent'> & {
+  report: string | null
+  sent: string | null
+}
+
+const stored = (row: StoredRow): StoredReview => ({
+  ...row,
+  report: fromJson(row.report, ReviewReportSchema, 'review report'),
+  sent: fromJson(row.sent, SentNumbers, 'findings sent') ?? null,
+})
+
 /** What the factory keeps about a task's pull request: where it is, how it stands, who read it. */
 export class Pulls {
   constructor(private readonly db: Db) {}
@@ -151,20 +162,23 @@ export class Pulls {
 
   /** One reader's latest reading of the task's change; undefined = none yet. */
   review(itemId: string, reader: Reader = 'second'): StoredReview | undefined {
-    const row = this.db.one<
-      Omit<StoredReview, 'report' | 'sent'> & { report: string | null; sent: string | null }
-    >(
+    const row = this.db.one<StoredRow>(
       'SELECT * FROM work_reviews WHERE item_id = ? AND reader = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
       itemId,
       reader,
     )
-    return (
-      row && {
-        ...row,
-        report: fromJson(row.report, ReviewReportSchema, 'review report'),
-        sent: fromJson(row.sent, SentNumbers, 'findings sent') ?? null,
-      }
-    )
+    return row && stored(row)
+  }
+
+  /** Every reading of one reader of the task's change, oldest first. */
+  reviews(itemId: string, reader: Reader = 'second'): StoredReview[] {
+    return this.db
+      .all<StoredRow>(
+        'SELECT * FROM work_reviews WHERE item_id = ? AND reader = ? ORDER BY created_at, rowid',
+        itemId,
+        reader,
+      )
+      .map(stored)
   }
 
   /** `reader` omitted = the second reader; `scope` omitted = a full reading */

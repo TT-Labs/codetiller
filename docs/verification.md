@@ -241,6 +241,14 @@ So a task that ran OpenCode on a local model is read by Claude Code when `review
 
 Each finding is either a `change` — the reader would not approve without it — or a `note`.
 
+### Concern or note
+
+A finding that is a `change`, or that is about the checks (`verification`), is a **concern**; any other finding is a **note**. A reading with a concern has the verdict `concerns`, one with only notes `notes`, one without findings `ok`.
+
+With [`review.classify: scenario`](configuration.md#factoryreview) (the default), the reader gives every finding its **failing case** (`scenario`): a concrete input or state and the wrong result the change gives for it, such as `package.json and go.mod side by side → both read as npm`, or `null` when there is none. A finding with a failing case is a concern, whatever weight the reader gave it. A note is what has no failing case: style, naming, docs, something outside the task, a follow-up. The failing case is shown with the finding on the timeline, in the pull request, on the task page and in the findings sent to the agent (`(failing case: …)`). With `review.classify: weight`, the reader is not asked for one and its own weight decides, as before. The deep reader's weights always stand as it gave them.
+
+To see what the classification changes before you switch, read recorded readings again: `tiller task review --reread --since 2026-12-01 --until 2026-12-08` reads each full reading of the second reader in that week whose verdict was `notes` or `ok` once more, at the commit it read, with today's prompt (and `--classify` to choose one), and prints the old verdict against the new one. Of the `notes` readings a human acted on (a human message followed before the task's next run, as [`tiller analyze`](cli.md#analyze-the-factory) counts it), it counts how many are now `concerns`; of the `ok` readings, how many are now `concerns` although no human message followed: false alarms. See [`tiller task review`](cli.md#pull-requests-verification-ci).
+
 When the reader's report (a JSON block at the end of its answer) cannot be read, the change is read once more. The timeline says so, and both readings count toward the cost. If the second report cannot be read either, the reading fails (`second reader failed: …`).
 
 The reader sees only the diff, so it is also told what the factory itself did after the agent's run. When the [lockfile step](#what-verification-does) committed lockfiles that are in the diff (in this delivery or an earlier review round), the prompt lists each file with the command that wrote it and the commit. It says that these files came from the package manager through the registry proxy, not from the agent, so integrity hashes and resolved entries need no check by hand. The reader still judges whether the manifest change that caused them is right. For a task of npm, Go or pip Dependabot alerts, the prompt also carries the result of the resolved-version check (allowed, target) when the check passed or failed, so the reader does not work it out again. A skipped check is left out. The section's heading names only what is there: what the factory wrote, what it checked, or both. Without either, the prompt has no such section.
@@ -277,6 +285,7 @@ factory:
     level: concerns          # concerns (default) · notes: the notes go back as well
     max_rounds: 1            # review rounds before the pull request opens
     round_reading: true      # default; false: every reading reads the whole change
+    classify: scenario       # default: a finding with a failing case is a concern · weight: as before
 ```
 
 A repository can override any of these in its own `.factory/factory.yaml`, which wins field by field. It is read from git at the task's base commit, never from the agent's workspace:
@@ -308,7 +317,7 @@ The timeline records who sent which findings. The message is the person's, as if
 
 ### Reading only the round's change
 
-A full reading reads the whole change again, also after a small fix round. So once the pull request is open, with [`review.round_reading`](configuration.md#factoryreview) on (the default), a run that only answered findings sent to it is read as a **round reading**: the reader gets the diff of that round alone (from the commit it read last to the new head), the task, and the findings that were sent, numbered. For each finding it says whether the round resolved it, and it reports what the round's own diff brought that it would raise. It reads with the prompt `prompts/factory/review-round.md`, which a working directory can override like any other prompt.
+A full reading reads the whole change again, also after a small fix round. So once the pull request is open, with [`review.round_reading`](configuration.md#factoryreview) on (the default), a run that only answered findings sent to it is read as a **round reading**: the reader gets the diff of that round alone (from the commit it read last to the new head), the task, and the findings that were sent, numbered. For each finding it says whether the round resolved it, and it reports what the round's own diff brought that it would raise. It reads with the prompt `prompts/factory/review-round.md` (`review-round-weight.md` with `review.classify: weight`), which a working directory can override like any other prompt.
 
 The round reading becomes the task's reading, as any other does:
 

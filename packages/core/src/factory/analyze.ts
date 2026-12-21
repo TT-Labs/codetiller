@@ -401,14 +401,7 @@ export function analyze(
   const reader = new Map<string, { readings: number; followed: number }>()
   for (const t of tasks) {
     for (const r of t.readings.filter(isSecond)) {
-      const nextRun = t.events.find((e) => e.kind === 'run_started' && e.at > r.created_at)
-      const followed = t.events.some(
-        (e) =>
-          e.kind === 'message' &&
-          e.actor === 'human' &&
-          e.at > r.created_at &&
-          (!nextRun || e.id < nextRun.id),
-      )
+      const followed = followedByHuman(t.events, r.created_at)
       const v = reader.get(r.verdict) ?? { readings: 0, followed: 0 }
       v.readings++
       if (followed) v.followed++
@@ -473,6 +466,19 @@ export function analyze(
       tokens,
     },
   }
+}
+
+/**
+ * Was a reading made at `at` followed by a human message before the task's next write run: the
+ * human acted on it (or on what it missed). How `tiller analyze` and `tiller task review
+ * --reread` count it.
+ */
+export function followedByHuman(events: WorkEvent[], at: string): boolean {
+  const nextRun = events.find((e) => e.kind === 'run_started' && e.at > at)
+  return events.some(
+    (e) =>
+      e.kind === 'message' && e.actor === 'human' && e.at > at && (!nextRun || e.id < nextRun.id),
+  )
 }
 
 /** The tasks of the filter as the store and the run artifacts have them; nothing is written. */

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import {
+  classified,
   combinedVerdict,
   deepMaxDiff,
   deepModel,
@@ -31,6 +32,63 @@ import {
 } from './review.js'
 
 const answer = (report: unknown) => `Read it.\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``
+
+it('review.classify scenario: a finding that names its failing case is a concern, whatever its weight', () => {
+  const text = answer({
+    summary: 'Adds a lockfile rule.',
+    findings: [
+      {
+        kind: 'quality',
+        weight: 'note',
+        file: 'rules.ts',
+        line: 4,
+        title: 'rule matches every manifest',
+        detail: 'The glob is `**`.',
+        scenario: 'a repository with package.json and go.mod → both are treated as npm',
+      },
+      { kind: 'quality', weight: 'note', file: 'a.ts', title: 'naming', scenario: null },
+      { kind: 'quality', weight: 'note', file: 'b.ts', title: 'docs', scenario: ' none ' },
+      { kind: 'quality', weight: 'note', file: 'c.ts', title: 'follow-up' },
+    ],
+  })
+  const r = parseReview(text)
+  expect(r.findings.map((f) => [f.title, f.weight, f.scenario])).toEqual([
+    [
+      'rule matches every manifest',
+      'change',
+      'a repository with package.json and go.mod → both are treated as npm',
+    ],
+    ['naming', 'note', null],
+    ['docs', 'note', null],
+    ['follow-up', 'note', undefined],
+  ])
+  expect(reviewVerdict(r)).toBe('concerns')
+  // the failing case goes wherever the finding is shown
+  expect(renderReview(r)).toContain(
+    '- [quality] `rules.ts:4` rule matches every manifest: The glob is `**`. (failing case: a repository with package.json and go.mod → both are treated as npm)',
+  )
+  expect(numberedFindings(r)[0]).toContain('(failing case: a repository')
+  expect(findingsMessage(findingsAt(r, 'concerns'), { person: 'jan' })).toContain(
+    '(failing case: a repository',
+  )
+  // weight: the classification of before; the failing case is shown, the weight stands
+  const before = parseReview(text, 'second', 'weight')
+  expect(reviewVerdict(before)).toBe('notes')
+  expect(before.findings[0]?.scenario).toContain('package.json')
+  // the deep reader's weights stand as given
+  expect(reviewVerdict(parseReview(text, 'deep'))).toBe('notes')
+  // a round's report: the new findings and the resolved ones alike; classifying twice changes nothing
+  const round = {
+    ...r,
+    findings: [...before.findings],
+    round: { from: 'abc', resolved: [before.findings[0] as (typeof r.findings)[0]] },
+  }
+  const once = classified(round, 'scenario')
+  expect(once.findings[0]?.weight).toBe('change')
+  expect(once.round?.resolved[0]?.weight).toBe('change')
+  expect(classified(once, 'scenario')).toEqual(once)
+  expect(classified(round, 'weight')).toBe(round)
+})
 
 it('reads the findings from the last JSON block and renders them for the human', () => {
   const r = parseReview(
@@ -149,6 +207,7 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     level: 'concerns',
     max_rounds: 1,
     round_reading: true,
+    classify: 'scenario',
   })
   expect(reviewSettings({ enabled: true, fix: 'auto', model: 'claude-opus-5-5' })).toEqual({
     enabled: true,
@@ -156,9 +215,12 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     level: 'concerns',
     max_rounds: 1,
     round_reading: true,
+    classify: 'scenario',
     model: 'claude-opus-5-5',
   })
   expect(reviewSettings({ fix: 'auto', level: 'notes' }).level).toBe('notes')
+  expect(reviewSettings({ classify: 'weight' }).classify).toBe('weight')
+  expect(() => reviewSettings({ classify: 'strict' })).toThrow()
   expect(() => reviewSettings({ fix: 'always' })).toThrow()
   expect(() => reviewSettings({ level: 'all' })).toThrow()
   expect(() => reviewSettings({ rounds: 2 })).toThrow()
@@ -175,7 +237,9 @@ it("a repository's .factory/factory.yaml overrides the factory's review settings
     level: 'concerns',
     max_rounds: 2,
     round_reading: true,
+    classify: 'scenario',
   })
+  expect(resolveReview(REVIEW_DEFAULTS, 'review: { classify: weight }\n').classify).toBe('weight')
   expect(resolveReview(factory, 'review: { level: notes }\n')).toEqual({
     ...factory,
     level: 'notes',

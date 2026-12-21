@@ -35,6 +35,7 @@ import { REPO_FACTORY_FILE } from './preflight.js'
 import { PushFailed, pushFailedText } from './push-text.js'
 import { blocked, describeFacts, type RegistryFacts, registryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
+import type { RereadCandidate, RereadResult } from './reread.js'
 import {
   checkResolved,
   checksResolved,
@@ -44,6 +45,8 @@ import {
 } from './resolved-check.js'
 import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
 import {
+  type Classify,
+  classified,
   combinedVerdict,
   deepDiffForPrompt,
   deepMaxDiff,
@@ -86,6 +89,13 @@ import { RESOLVED, verificationSummary } from './verify-text.js'
 /** how one reading of a change is made: see {@link Delivery.readChange} */
 export interface ReadChangeOptions {
   messages?: boolean
+  /** only the human messages said before this instant (ISO): the task as a reading of then saw it */
+  saidBefore?: string
+  /**
+   * the second reader: how it tells a concern from a note, and with which prompt; default the
+   * task's `review.classify` (the repository's `.factory/factory.yaml` over tiller.yaml)
+   */
+  classify?: Classify
   model?: string
   resolved?: string[]
   reader?: Reader
@@ -656,6 +666,7 @@ export class Delivery {
     const round = settings.round_reading ? await this.roundOf(item, run, head) : undefined
     const second = await this.reading(item, head, log, 'second', {
       model: settings.model,
+      classify: settings.classify,
       resolved,
       ...(round ? { round } : {}),
     })
@@ -713,6 +724,7 @@ export class Delivery {
     reader: Reader,
     opts: {
       model?: string
+      classify?: Classify
       resolved?: string[]
       paths?: string[]
       maxDiff?: number
@@ -900,6 +912,37 @@ export class Delivery {
     }
   }
 
+  /**
+   * A recorded reading of the second reader read again (`tiller task review --reread`): the whole
+   * change from the task's base to the head it read, with the task's reader settings of today
+   * (`classify` in place of `review.classify` when given) and the human messages said before it.
+   * Nothing is recorded on the task. A head that cannot be read any more is an `error` result.
+   */
+  async reread(c: RereadCandidate, classify?: Classify): Promise<RereadResult> {
+    let used: Classify | null = null
+    try {
+      const settings = await this.reviewFor(c.item)
+      used = classify ?? settings.classify
+      const r = await this.readChange(c.item, c.item.base_commit, c.reading.head, {
+        saidBefore: c.reading.created_at,
+        model: settings.model,
+        classify: used,
+      })
+      const { verdict, run_id, cost_usd } = r.stored
+      return { candidate: c, verdict, classify: used, run_id, cost_usd, text: r.text }
+    } catch (e) {
+      const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
+      return {
+        candidate: c,
+        verdict: 'error',
+        classify: used,
+        run_id: null,
+        cost_usd: null,
+        text: `could not be read again: ${why}`,
+      }
+    }
+  }
+
   /** Review rounds that already went back to the agent for this task. */
   reviewRounds(id: string): number {
     return this.items
@@ -948,6 +991,7 @@ export class Delivery {
         : items
             .events(item.id)
             .filter((e) => e.kind === 'message' && e.actor === 'human')
+            .filter((e) => opts.saidBefore === undefined || e.at < opts.saidBefore)
             .map((e) => e.text ?? '')
     const issue = issueText(item, said)
     // as text whatever the agent's .gitattributes say: an attribute must not hide a change
@@ -978,7 +1022,10 @@ export class Delivery {
       written: await this.lockfilesWritten(item.id, repo, base, head),
       resolved: opts.resolved,
     })
-    const template = deep ? 'review-deep.md' : round ? 'review-round.md' : 'review.md'
+    const classify = deep ? undefined : (opts.classify ?? (await this.reviewFor(item)).classify)
+    // the failing case is asked for by the prompt: `weight` reads with the prompts of before
+    const own = classify === 'weight' ? '-weight' : ''
+    const template = deep ? 'review-deep.md' : round ? `review-round${own}.md` : `review${own}.md`
     const guarded = guardedPathsJson(opts.paths ?? [])
     // one pass: text put in (a path name, the task, the diff) is never read as a placeholder
     const values: Record<string, string> = {
@@ -1041,8 +1088,11 @@ export class Delivery {
       }
       try {
         report = round
-          ? roundReport(round.previous, round.sent, parseRoundAnswer(run.agent.finalText), base)
-          : parseReview(run.agent.finalText, reader)
+          ? classified(
+              roundReport(round.previous, round.sent, parseRoundAnswer(run.agent.finalText), base),
+              classify ?? 'scenario',
+            )
+          : parseReview(run.agent.finalText, reader, classify)
         verdict = reviewVerdict(report)
         word = renderReview(report, reader)
         break

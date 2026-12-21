@@ -55,6 +55,7 @@ import {
 import { RateLimits } from './rate-limit.js'
 import type { RegistryFacts } from './registry-facts.js'
 import { TaskRepo } from './repo.js'
+import type { RereadCandidate } from './reread.js'
 import { REVIEW_DEFAULTS, type ReviewReport, type ReviewSettings } from './review.js'
 import { repoSettings } from './security.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
@@ -1356,7 +1357,14 @@ function fixtureRoot() {
   )
   mkdirSync(join(root, 'prompts', 'factory'), { recursive: true })
   // the real prompts: what the factory sends is what is tested
-  for (const name of ['preflight.md', 'review.md', 'review-deep.md', 'review-round.md']) {
+  for (const name of [
+    'preflight.md',
+    'review.md',
+    'review-deep.md',
+    'review-round.md',
+    'review-weight.md',
+    'review-round-weight.md',
+  ]) {
     const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
     writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
   }
@@ -3100,6 +3108,120 @@ it('the second reader reads a clean read-only export of the change, with the tas
   const manifest = await readManifest(join(items.store.artifactsDir, r.stored.run_id))
   expect(manifest.run.kind).toBe('review')
   expect(manifest.sandbox.workspace).toBe('read-only')
+})
+
+it('review.classify: scenario asks for the failing case and makes one a concern; weight reads as before', async () => {
+  const report = {
+    summary: 'Adds a rule.',
+    findings: [
+      {
+        kind: 'quality',
+        weight: 'note',
+        file: 'a.txt',
+        line: 1,
+        title: 'rule matches every manifest',
+        detail: '',
+        scenario: 'package.json and go.mod side by side → both read as npm',
+      },
+    ],
+  }
+  const { factory, item, repo, prompts } = await taskWithPr(answerWith(report))
+  const head = await repo.head()
+  // default: the task's review.classify, scenario
+  const now = await factory.readChange(item, item.base_commit, head)
+  expect(prompts.at(-1)).toContain('"scenario"')
+  expect(now.stored.verdict).toBe('concerns')
+  expect(now.text).toContain(
+    '(failing case: package.json and go.mod side by side → both read as npm)',
+  )
+  // weight: the prompt of before, the reader's weight stands
+  const before = await factory.readChange(item, item.base_commit, head, { classify: 'weight' })
+  expect(prompts.at(-1)).toContain('You are the second reader')
+  expect(prompts.at(-1)).not.toContain('"scenario"')
+  expect(before.stored.verdict).toBe('notes')
+})
+
+it('--reread: recorded notes and ok readings of a period, read again at their head; nothing is recorded', async () => {
+  const report = {
+    summary: '',
+    findings: [
+      {
+        kind: 'quality',
+        weight: 'note',
+        file: 'a.txt',
+        title: 'conflict markers committed',
+        scenario: 'a build that reads a.txt → fails on <<<<<<<',
+      },
+    ],
+  }
+  const { items, factory, item, repo, prompts } = await taskWithPr(answerWith(report))
+  const head = await repo.head()
+  const sql = items.store.sql
+  const reading = (run_id: string, verdict: string, at: string, more = {}) => {
+    items.pulls.addReview({
+      item_id: item.id,
+      head,
+      run_id,
+      verdict: verdict as 'ok',
+      report: { summary: '', findings: [] },
+      cost_usd: 0.5,
+      turns: 3,
+      duration_s: 10,
+      ...more,
+    })
+    sql.run('UPDATE work_reviews SET created_at = ? WHERE run_id = ?', at, run_id)
+  }
+  const said = (text: string, at: string) => {
+    items.event(item.id, 'human', 'message', text)
+    sql.run(
+      'UPDATE work_events SET at = ? WHERE id = (SELECT MAX(id) FROM work_events WHERE item_id = ?)',
+      at,
+      item.id,
+    )
+  }
+  reading('R-old', 'notes', '2026-11-20T10:00:00.000Z') // before the period
+  reading('R-notes', 'notes', '2026-12-01T10:00:00.000Z')
+  said('the build fails: conflict markers in a.txt', '2026-12-01T11:00:00.000Z')
+  reading('R-ok', 'ok', '2026-12-02T10:00:00.000Z')
+  reading('R-concerns', 'concerns', '2026-12-02T11:00:00.000Z')
+  reading('R-round', 'notes', '2026-12-02T12:00:00.000Z', { scope: 'round' })
+  reading('R-deep', 'notes', '2026-12-02T13:00:00.000Z', { reader: 'deep' })
+  const { candidates, rounds } = factory.rereadCandidates({ since: '2026-12-01T00:00:00.000Z' })
+  expect(rounds).toBe(1)
+  expect(candidates.map((c) => [c.reading.run_id, c.reading.verdict, c.actedOn])).toEqual([
+    ['R-notes', 'notes', true],
+    ['R-ok', 'ok', false],
+  ])
+  expect(
+    factory.rereadCandidates({
+      since: '2026-12-01T00:00:00.000Z',
+      until: '2026-12-02T00:00:00.000Z',
+    }).candidates.length,
+  ).toBe(1)
+  expect(factory.rereadCandidates({ since: '2026-12-01', repo: 'other/repo' }).candidates).toEqual(
+    [],
+  )
+  const readings = () => sql.all('SELECT run_id FROM work_reviews').length
+  const recorded = readings()
+  const events = items.events(item.id).length
+  const [notes, ok] = [
+    await factory.reread(candidates[0] as RereadCandidate),
+    await factory.reread(candidates[1] as RereadCandidate),
+  ]
+  // the task as the reading saw it: not what the human said after it
+  expect(prompts.at(-2)).not.toContain('conflict markers in a.txt')
+  expect(prompts.at(-1)).toContain('conflict markers in a.txt')
+  expect([notes?.verdict, ok?.verdict]).toEqual(['concerns', 'concerns'])
+  expect(notes).toMatchObject({ classify: 'scenario', cost_usd: 0.04 })
+  // nothing on the task
+  expect(readings()).toBe(recorded)
+  expect(items.events(item.id).length).toBe(events)
+  // a head that is gone is an error of that reading, not of the batch
+  const gone = { ...(candidates[0] as RereadCandidate) }
+  gone.reading = { ...gone.reading, head: 'f'.repeat(40) }
+  const failed = await factory.reread(gone, 'weight')
+  expect(failed).toMatchObject({ verdict: 'error', classify: 'weight', run_id: null })
+  expect(failed.text).toMatch(/^could not be read again: /)
 })
 
 it("the second reader can read with a model of its own, and that model's limits", async () => {
@@ -6687,7 +6809,7 @@ it('on an open pull request, a run that answers findings sent by hand is read as
           findings: [
             { kind: 'quality', weight: 'change', file: 'a.txt', title: 'not asked', detail: '' },
             { kind: 'verification', weight: 'change', file: 'b.txt', title: 'loose', detail: '' },
-            { kind: 'quality', weight: 'note', file: '', title: 'style', detail: '' },
+            { kind: 'quality', weight: 'note', file: '', title: 'unsent remark', detail: '' },
           ],
         }
   const { items, factory, item, prompts } = await lockfileTask({
@@ -6712,13 +6834,13 @@ it('on an open pull request, a run that answers findings sent by hand is read as
   expect(prompt).not.toContain('{{')
   // the sent findings, numbered for the round; not the note that was not sent
   expect(prompt).toContain('1. [quality] `a.txt` not asked\n2. [verification] `b.txt` loose')
-  expect(prompt).not.toContain('style')
+  expect(prompt).not.toContain('unsent remark')
   // only the round's change: the agent's second fix, not the first run's lodash bump
   const diff = prompt.slice(prompt.indexOf('```diff'))
   expect(diff).toContain('-fix 1\n+fix 2')
   expect(diff).not.toContain('lodash')
   // what the round did not resolve stays open on the task, with the note nobody sent
-  expect(round?.report?.findings.map((f) => f.title)).toEqual(['loose', 'style'])
+  expect(round?.report?.findings.map((f) => f.title)).toEqual(['loose', 'unsent remark'])
   expect(round?.report?.round?.resolved.map((f) => f.title)).toEqual(['not asked'])
   expect(round?.verdict).toBe('concerns')
   const said = items.events(item.id).findLast((e) => e.kind === 'review')?.text ?? ''

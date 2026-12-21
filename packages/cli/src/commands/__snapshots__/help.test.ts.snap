@@ -375,9 +375,10 @@ Commands:
                                        of the harness that offers it (\`none\` = each config decides).
                                        \`<task> <model>\`: for one task, one of its config's harness
                                        (\`default\` = no own choice)
-  review [options] <id>                second reader on its own: a read-only agent reads the task's
+  review [options] [id]                second reader on its own: a read-only agent reads the task's
                                        change (or --base..--head of its repo) and reports what tests
-                                       cannot say; nothing is recorded on the task
+                                       cannot say; nothing is recorded on the task. --reread: the
+                                       recorded notes and ok readings of a period, read again
   ci [options] <id>                    what the repository's CI says about the task's pull request;
                                        --fix sends the failing checks and the end of their logs to
                                        the agent
@@ -489,27 +490,36 @@ Options:
   -h, --help        display help for command
 
 $ tiller task review --help
-Usage: tiller task review [options] <id>
+Usage: tiller task review [options] [id]
 
 second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo)
-and reports what tests cannot say; nothing is recorded on the task
+and reports what tests cannot say; nothing is recorded on the task. --reread: the recorded notes and
+ok readings of a period, read again
 
 Options:
-  --base <commit>  read the change from this commit (default: the task's base)
-  --head <commit>  up to this commit (default: the head of the task branch)
-  --json           print the report as JSON
-  --task-only      give the reader the task text without the human messages that came later
-  --deep           the deep reader in place of the second: an adversarial reading of the paths the
-                   repository's review.deep lists (all changed paths when none match), on
-                   review.deep_model
-  --findings       print the findings of the task's last reading, numbered (concerns first); reads
-                   nothing
-  --send <which>   send findings of the task's last reading to the agent and queue a run: all,
-                   concerns, notes, or numbers from --findings (1,3); needs --reading; not counted
-                   as a review round
-  --reading <run>  with --send: the reading --findings printed; refused when the change was read
-                   again since
-  -h, --help       display help for command
+  --base <commit>    read the change from this commit (default: the task's base)
+  --head <commit>    up to this commit (default: the head of the task branch)
+  --json             print the report as JSON
+  --task-only        give the reader the task text without the human messages that came later
+  --deep             the deep reader in place of the second: an adversarial reading of the paths the
+                     repository's review.deep lists (all changed paths when none match), on
+                     review.deep_model
+  --findings         print the findings of the task's last reading, numbered (concerns first); reads
+                     nothing
+  --send <which>     send findings of the task's last reading to the agent and queue a run: all,
+                     concerns, notes, or numbers from --findings (1,3); needs --reading; not counted
+                     as a review round
+  --reading <run>    with --send: the reading --findings printed; refused when the change was read
+                     again since
+  --reread           read the second reader's recorded notes and ok readings again with today's
+                     prompt, at the head each read (of all tasks, or of <id>); prints old against
+                     new verdicts, records nothing
+  --since <date>     with --reread: readings made on or after this date (required)
+  --until <date>     with --reread: and before this date
+  --repo <name>      with --reread: readings of tasks of this repository (owner/name)
+  --classify <mode>  with --reread: scenario or weight in place of each task's review.classify
+  --yes              with --reread: start without asking about the expected cost
+  -h, --help         display help for command
 
 $ tiller task ci --help
 Usage: tiller task ci [options] <id>

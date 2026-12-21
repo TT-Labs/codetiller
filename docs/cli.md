@@ -133,6 +133,7 @@ Options of `tiller task enqueue`:
 | `tiller task verify <id>` | Verifies the task branch again without an agent run, and pushes when it passes. |
 | `tiller task ci <id>` | What the repository's CI says about the task's pull request. `--fix` sends the failing checks and the end of their logs to the agent. |
 | `tiller task review <id>` | Runs the second reader on its own, or with `--deep` the [deep reader](verification.md#a-deeper-reading-of-guarded-paths). Nothing is recorded on the task (except with `--send`, which reads nothing and sends the last reading's findings to the agent). When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
+| `tiller task review --reread --since <date>` | Reads the second reader's recorded readings of a period again, to measure a change of its prompt or [classification](verification.md#concern-or-note) on readings a human already answered. See below. |
 
 Options of `tiller task verify`:
 
@@ -147,12 +148,18 @@ Options of `tiller task review`:
 | --- | --- |
 | `--base <commit>` | Read the change from this commit. Default: the task's base. |
 | `--head <commit>` | Up to this commit. Default: the head of the task branch. |
-| `--json` | Print the report as JSON. `retried` is `null`, or `{ text, run_id }` when the first report could not be read and the change was read once more (`run_id` is that first reading's run). |
+| `--json` | Print the report as JSON. `retried` is `null`, or `{ text, run_id }` when the first report could not be read and the change was read once more (`run_id` is that first reading's run). With `--reread`: `summary` and one entry per reading (`task`, `reading`, `head`, `acted_on`, `old`, `new`, `classify`, `run_id`, `cost_usd`, `text`), without the cost line. |
 | `--task-only` | Give the reader the task text without the human messages that came later. |
 | `--deep` | The deep reader in place of the second reader: the adversarial brief, on `review.deep_model` (else `review.model`, else the task's model). It reads the changed paths that the repository's `review.deep` (its `.factory/factory.yaml` at the task's base, over tiller.yaml) matches, or every changed path when none does, and the output starts with which. With `--json`, `deep` holds the globs, the guarded paths and the model. Not with `--findings` or `--send`, which are of the second reader's last reading. |
 | `--findings` | Print the findings of the task's last reading, numbered, concerns first. Reads nothing. |
 | `--send <which>` | Send findings of the task's last reading to the agent and queue a run: `all`, `concerns`, `notes`, or numbers from `--findings` (`1,3`). Needs `--reading`. Refused when the branch moved on after the reading. Recorded on the timeline, not counted as a review round. See [Send findings by hand](verification.md#send-findings-by-hand). |
 | `--reading <run>` | With `--send`: the run id of the reading `--findings` printed. Refused when the change was read again since. |
+| `--reread` | Read the second reader's recorded readings again, of all tasks or of `<id>`: each full reading with verdict `notes` or `ok` made in the period, at the commit it read, against the task's base, with today's prompt and the task's reader settings (`review.model`, `review.classify`). The reader gets the task text and the human messages said before that reading, not those after. Round readings are left out and counted. Tasks marked as experiments are left out. Before it starts it says how many readings it reads and the expected cost (what those readings cost when they were recorded) and asks to continue; without a terminal it needs `--yes`. It prints one line per reading (`T-7 <run> at 1a2b3c4: notes → concerns (a human message followed)`) and a summary: of the `notes` readings a human acted on (a human message followed before the task's next run, as `tiller analyze` counts it), how many are now `concerns`; of the `ok` readings, how many are now `concerns` without a human message having followed (false alarms), and how many are now `notes`. A reading whose commit cannot be read any more counts as an error. Nothing is recorded on the tasks; the new readings' runs and their cost count toward the day like any reading. Not with `--base`, `--head`, `--task-only`, `--deep`, `--findings`, `--send` or `--reading`. |
+| `--since <date>` | With `--reread`, required: readings made on or after this date. |
+| `--until <date>` | With `--reread`: and before this date. |
+| `--repo <name>` | With `--reread`: readings of tasks of this repository (`owner/name`). |
+| `--classify <mode>` | With `--reread`: `scenario` or `weight` in place of each task's `review.classify`, to measure one before switching to it. |
+| `--yes` | With `--reread`: start without asking about the expected cost. |
 
 ### Models and experiments
 

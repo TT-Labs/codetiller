@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import {
+  CLASSIFY_MODES,
   describeSizeLimits,
   type Factory,
   HARNESSES,
@@ -14,6 +15,7 @@ import {
 import type { Command } from 'commander'
 
 import { withFactory } from '../env.js'
+import { type RereadOpts, rereadCommand } from './reread.js'
 
 /** `tiller task`: factory tasks, the agent runs a human queues on them. */
 export function registerTask(program: Command) {
@@ -95,9 +97,9 @@ function registerTaskBasics(task: Command) {
 /** review, ci, verify, update */
 function registerTaskChecks(task: Command) {
   task
-    .command('review <id>')
+    .command('review [id]')
     .description(
-      "second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo) and reports what tests cannot say; nothing is recorded on the task",
+      "second reader on its own: a read-only agent reads the task's change (or --base..--head of its repo) and reports what tests cannot say; nothing is recorded on the task. --reread: the recorded notes and ok readings of a period, read again",
     )
     .option('--base <commit>', "read the change from this commit (default: the task's base)")
     .option('--head <commit>', 'up to this commit (default: the head of the task branch)')
@@ -122,6 +124,18 @@ function registerTaskChecks(task: Command) {
       '--reading <run>',
       'with --send: the reading --findings printed; refused when the change was read again since',
     )
+    .option(
+      '--reread',
+      "read the second reader's recorded notes and ok readings again with today's prompt, at the head each read (of all tasks, or of <id>); prints old against new verdicts, records nothing",
+    )
+    .option('--since <date>', 'with --reread: readings made on or after this date (required)')
+    .option('--until <date>', 'with --reread: and before this date')
+    .option('--repo <name>', 'with --reread: readings of tasks of this repository (owner/name)')
+    .option(
+      '--classify <mode>',
+      `with --reread: ${CLASSIFY_MODES.join(' or ')} in place of each task's review.classify`,
+    )
+    .option('--yes', 'with --reread: start without asking about the expected cost')
     .action(taskReview)
   task
     .command('ci <id>')
@@ -377,8 +391,9 @@ export function parseWhich(v: string): 'all' | ReviewLevel | number[] {
 }
 
 async function taskReview(
-  id: string,
-  opts: {
+  id: string | undefined,
+  opts: RereadOpts & {
+    reread?: boolean
     base?: string
     head?: string
     json?: boolean
@@ -389,7 +404,22 @@ async function taskReview(
     reading?: string
   },
 ) {
+  const rereadOnly = (['since', 'until', 'repo', 'classify', 'yes'] as const).filter(
+    (k) => opts[k] !== undefined,
+  )
+  if (opts.reread) {
+    const other = (['base', 'head', 'taskOnly', 'deep', 'findings', 'send', 'reading'] as const)
+      .filter((k) => opts[k] !== undefined)
+      .map(flag)
+    if (other.length)
+      throw new UserError(
+        `--reread reads recorded readings at their own head; not with ${other.join(', ')}`,
+      )
+  } else if (rereadOnly.length)
+    throw new UserError(`${rereadOnly.map(flag).join(', ')}: only with --reread`)
   await withFactory(async (factory) => {
+    if (opts.reread) return rereadCommand(factory, id, opts)
+    if (!id) throw new UserError('which task: tiller task review <id>')
     const item = factory.items.get(id)
     if (!item) throw new Error(`no task ${id}`)
     if (opts.deep && (opts.findings || opts.send !== undefined))
@@ -446,6 +476,9 @@ async function taskReview(
       )
   })
 }
+
+/** an option's flag: `taskOnly` → `--task-only` */
+const flag = (k: string) => `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`
 
 /** what `--deep` read: the guarded paths of the change, or why it read all of them */
 function deepScopeLine(s: { globs: string[]; paths: string[]; changed: string[] }) {
