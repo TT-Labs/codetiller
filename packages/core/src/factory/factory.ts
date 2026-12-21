@@ -8,6 +8,7 @@ import { git } from '../workspace/git.js'
 import { FactoryBase, NO_PREFLIGHT, originRef } from './base.js'
 import { Delivery, type ReadChangeOptions } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
+import { type ProofStatus, proofStatus } from './fix-round.js'
 import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
@@ -17,6 +18,7 @@ import { onboardRepo } from './onboarding.js'
 import { describeHold, type FileHold, failedOverlap, type InFlight } from './overlap.js'
 import { exists } from './paths.js'
 import { ACCEPTED_RECOMMENDATIONS, recommendsAll } from './preflight.js'
+import type { StoredReview } from './pulls.js'
 import { type RereadCandidate, type RereadFilter, rereadCandidates } from './reread.js'
 import type { Classify, ReviewLevel } from './review.js'
 import { Runs } from './runs.js'
@@ -819,6 +821,25 @@ export class Factory {
     const repo = this.base.paths.repo(id)
     if (!(await repo.exists())) throw new UserError('the task has not run yet: there is no branch')
     return repo.head()
+  }
+
+  /**
+   * The proofs of each of `readings` (readings of task `id`), by finding, each proven one marked
+   * open or not at the branch's head as the merge decision counts it (`fix-round.ts`); without a
+   * branch, at the reading's own head. An absent reading has none.
+   */
+  async readingProofs(
+    id: string,
+    ...readings: (StoredReview | undefined)[]
+  ): Promise<ProofStatus[][]> {
+    if (!readings.some(Boolean)) return readings.map(() => [])
+    const { pulls } = this.items
+    const proofs = pulls.itemProofs(id)
+    if (!proofs.length) return readings.map(() => [])
+    const head = await this.head(id).catch(() => undefined)
+    const all = [...pulls.reviews(id, 'second'), ...pulls.reviews(id, 'deep')]
+    const checks = pulls.proofChecks(id)
+    return readings.map((r) => (r ? proofStatus(r, all, proofs, checks, head ?? r.head) : []))
   }
 
   // ---- parts: what the API, the CLI and the UI call, done elsewhere ---------------------------

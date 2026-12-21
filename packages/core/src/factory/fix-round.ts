@@ -2,6 +2,7 @@ import { type ProofDeps, type ProofOutcome, type ProofResult, proveFindings } fr
 import type { StoredProof, StoredProofCheck, StoredReview } from './pulls.js'
 import {
   fenced,
+  numberedFindings,
   orderedFindings,
   type ProvenTest,
   type Reader,
@@ -304,4 +305,90 @@ export function provenSection(open: ProvenFinding[]): string {
     if (f.proof.refusal) out.push('', refusalText(f, f.proof.refusal))
   }
   return out.join('\n')
+}
+
+/** A reading's proof of one finding as the task page and `tiller task review --findings` show it. */
+export interface ProofStatus {
+  /** the finding's place in the reading's report (0-based, as the reader wrote them) */
+  finding: number
+  state: StoredProof['state']
+  test_path: string
+  test_name: string | null
+  /** why it is not proven; null when it is */
+  reason: StoredProof['reason']
+  /** what was seen on the branch (the failure message, the refusal, the runner's end) */
+  detail: string | null
+  result_on_branch: ProofOutcome
+  /** what the test did when it ran again after a fix; null = not run yet */
+  result_after_fix: ProofOutcome | null
+  /** the commit `result_after_fix` is of; null = not run yet */
+  after_fix_head: string | null
+  /** the agent's reason for refusing the test; null = not refused */
+  refusal: string | null
+  /** proven and still open at `head`, as the merge decision counts it ({@link openProven}) */
+  open: boolean
+}
+
+/**
+ * The proofs of `reading`, by finding, each with whether it is open at `head` (the task's head;
+ * the reading's own when the task has none). `readings`, `proofs`, `checks`: all of the task's.
+ */
+export function proofStatus(
+  reading: StoredReview,
+  readings: StoredReview[],
+  proofs: StoredProof[],
+  checks: Pick<StoredProofCheck, 'run_id' | 'finding' | 'head' | 'outcome'>[],
+  head: string,
+): ProofStatus[] {
+  const open = openProven(readings, proofs, checks, head).map((f) => f.proof)
+  return proofs
+    .filter((p) => p.run_id === reading.run_id)
+    .sort((a, b) => a.finding - b.finding)
+    .map((p) => ({
+      finding: p.finding,
+      state: p.state,
+      test_path: p.test_path,
+      test_name: p.test_name,
+      reason: p.reason,
+      detail: p.detail,
+      result_on_branch: p.result_on_branch,
+      result_after_fix: p.result_after_fix,
+      after_fix_head: p.after_fix_head,
+      refusal: p.refusal,
+      open: open.some((o) => o.run_id === p.run_id && o.finding === p.finding),
+    }))
+}
+
+/**
+ * A reading's findings, numbered as `numberedFindings` numbers them, each with its proof under
+ * it: proven (open or fixed) or claimed, the test, what it did on the branch and after the fix.
+ * Without any proof (the reading did not prove) the findings alone.
+ */
+export function proofStatusLines(report: ReviewReport, proofs: ProofStatus[]): string[] {
+  const numbered = numberedFindings(report)
+  if (!proofs.length) return numbered
+  return orderedFindings(report).flatMap((f, i) => {
+    const p = proofs.find((x) => x.finding === report.findings.indexOf(f))
+    const line = numbered[i] as string
+    if (!p) return [line, '   claimed: no test, a claim in words']
+    const state =
+      p.state !== 'proven'
+        ? 'claimed'
+        : p.open
+          ? 'proven, still open'
+          : p.result_after_fix === 'passed'
+            ? 'proven, fixed'
+            : 'proven'
+    const why = p.reason ? ` (${p.reason})` : ''
+    const after = p.result_after_fix
+      ? `${p.result_after_fix}${p.after_fix_head ? ` at ${p.after_fix_head.slice(0, 7)}` : ''}`
+      : 'not run yet'
+    return [
+      line,
+      `   ${state}: test ${testOf(p)}`,
+      `   on the branch: ${p.result_on_branch}${why}${p.detail ? `: ${oneLine(p.detail, 400)}` : ''}`,
+      `   after the fix: ${after}`,
+      ...(p.refusal ? [`   refused by the agent: ${oneLine(p.refusal, 400)}`] : []),
+    ]
+  })
 }

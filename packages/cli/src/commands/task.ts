@@ -6,8 +6,9 @@ import {
   type Factory,
   HARNESSES,
   manifestLimitsLine,
-  numberedFindings,
+  type ProofStatus,
   proofLines,
+  proofStatusLines,
   REVIEW_LEVELS,
   type ReviewLevel,
   type Store,
@@ -119,7 +120,7 @@ function registerTaskChecks(task: Command) {
     )
     .option(
       '--findings',
-      "print the findings of the task's last reading, numbered (concerns first); reads nothing",
+      "print the findings of the task's last reading (and the deep reader's), numbered (concerns first), each with its proof when the reading proved: proven (still open or fixed) or claimed, the test, its result on the branch and after the fix; reads nothing",
     )
     .option(
       '--send <which>',
@@ -441,13 +442,16 @@ async function taskReview(
       )
     if (opts.findings) {
       const last = factory.items.pulls.review(id)
-      if (!last?.report) return console.log('no reading with a report on this task')
-      const lines = numberedFindings(last.report)
-      console.log(
-        `reading ${last.run_id} of ${last.head.slice(0, 7)} (${last.verdict}, ${last.created_at})\n\n${lines.join('\n') || 'no findings'}`,
-      )
-      if (lines.length)
-        console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
+      const deep = factory.items.pulls.review(id, 'deep')
+      const [proofs = [], deepProofs = []] = await factory.readingProofs(id, last, deep)
+      if (!last?.report) console.log('no reading with a report on this task')
+      else {
+        console.log(findingsText(last, proofs))
+        if (last.report.findings.length)
+          console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
+      }
+      if (deep?.report)
+        console.log(`\ndeep reader (not sent with --send): ${findingsText(deep, deepProofs)}`)
       return
     }
     if (opts.send !== undefined) {
@@ -495,6 +499,24 @@ async function taskReview(
         `${scope ? `${deepScopeLine(scope)}\n\n` : ''}${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}${opts.prove ? `\n\n${proveText(r.report, r.proofs?.results, head)}` : ''}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
       )
   })
+}
+
+/**
+ * What `--findings` prints of a reading: its findings, numbered, each with its proof when the
+ * reading proved (proven, still open or fixed, or claimed; the test; on the branch; after the fix).
+ */
+export function findingsText(
+  reading: {
+    run_id: string
+    head: string
+    verdict: string
+    created_at: string
+    report: Parameters<typeof proofStatusLines>[0] | null
+  },
+  proofs: ProofStatus[],
+): string {
+  const lines = reading.report ? proofStatusLines(reading.report, proofs) : []
+  return `reading ${reading.run_id} of ${reading.head.slice(0, 7)} (${reading.verdict}, ${reading.created_at})\n\n${lines.join('\n') || 'no findings'}`
 }
 
 /** what `--prove` showed: each finding proven or claimed, with what its test did */

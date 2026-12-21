@@ -3,6 +3,8 @@ import {
   besidePath,
   findingNumber,
   openProven,
+  proofStatus,
+  proofStatusLines,
   provenSection,
   provenTests,
   recheckedText,
@@ -252,4 +254,68 @@ it('a test the head has a file of runs beside it, under a name of the same kind'
   expect(besidePath('pkg/a_test.go')).toBe('pkg/a_tiller_proof_test.go')
   expect(besidePath('tests/test_a.py')).toBe('tests/test_a_tiller_proof.py')
   expect(besidePath('tests/a_test.py')).toBe('tests/a_tiller_proof_test.py')
+})
+
+it("a reading's proofs for the page: by finding, a proven one open at the head as the merge counts it", () => {
+  const sent = reading({ sent: [1, 2] })
+  const proofs = [
+    proof(2, { result_after_fix: 'failed', after_fix_head: NEW }),
+    proof(1, { result_after_fix: 'passed', after_fix_head: NEW }),
+    proof(3, { state: 'claimed', reason: 'passed', result_on_branch: 'passed' }),
+    proof(1, { run_id: 'other' }),
+  ]
+  const checks = [check(1, NEW, 'passed'), check(2, NEW, 'failed')]
+  const status = proofStatus(sent, [sent], proofs, checks, NEW)
+  expect(status.map((p) => [p.finding, p.state, p.result_after_fix, p.open])).toEqual([
+    [1, 'proven', 'passed', false],
+    [2, 'proven', 'failed', true],
+    [3, 'claimed', null, false],
+  ])
+  expect(status[0]).not.toHaveProperty('test_content')
+  // on the head the reader read, every proven one is open
+  expect(proofStatus(sent, [sent], proofs, [], OLD).map((p) => p.open)).toEqual([true, true, false])
+})
+
+it('`--findings` lines: each finding with proven (still open or fixed) or claimed, the test and both results', () => {
+  const sent = reading({ sent: [1, 2] })
+  const proofs = proofStatus(
+    sent,
+    [sent],
+    [
+      proof(1, { result_after_fix: 'passed', after_fix_head: NEW }),
+      proof(2, {
+        result_after_fix: 'failed',
+        after_fix_head: NEW,
+        refusal: 'not asked for',
+      }),
+      proof(3, {
+        state: 'claimed',
+        reason: 'passed',
+        result_on_branch: 'passed',
+        test_name: null,
+        detail: 'the test passed',
+      }),
+    ],
+    [check(1, NEW, 'passed'), check(2, NEW, 'failed')],
+    NEW,
+  )
+  expect(proofStatusLines(REPORT, proofs)).toEqual([
+    '1. [quality] `src/a.ts` token',
+    '   proven, fixed: test `src/p1.test.ts` › `p > x`',
+    '   on the branch: failed: AssertionError: expected 401, got 200',
+    `   after the fix: passed at ${NEW.slice(0, 7)}`,
+    '2. [quality] `src/a.ts` audit',
+    '   proven, still open: test `src/p2.test.ts` › `p > x`',
+    '   on the branch: failed: AssertionError: expected 401, got 200',
+    `   after the fix: failed at ${NEW.slice(0, 7)}`,
+    '   refused by the agent: not asked for',
+    '3. [quality] `src/a.ts` words',
+    '   claimed: test `src/p3.test.ts`',
+    '   on the branch: passed (passed): the test passed',
+    '   after the fix: not run yet',
+    '4. [note] `src/a.ts` a note',
+    '   claimed: no test, a claim in words',
+  ])
+  // a reading that proved nothing: the findings alone
+  expect(proofStatusLines(REPORT, [])).toHaveLength(4)
 })

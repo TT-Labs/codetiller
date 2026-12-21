@@ -365,6 +365,113 @@ describe('tasks', () => {
     })
   })
 
+  it("task detail carries each reading's proofs: proven or claimed, results, open at the head", async () => {
+    const items = new WorkItems(store)
+    const t = items.create({
+      title: 'Proofs',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    const detail = async () =>
+      (await (await api.request(`/api/tasks/${t.id}`)).json()) as {
+        review: { run_id: string; proofs: Record<string, unknown>[] } | null
+        deepReview: { proofs: unknown[] } | null
+      }
+    const finding = (title: string) => ({
+      kind: 'quality' as const,
+      weight: 'change' as const,
+      file: 'a.ts',
+      title,
+      detail: '',
+    })
+    items.pulls.addReview({
+      run_id: 'pr-1',
+      item_id: t.id,
+      head: 'h1',
+      verdict: 'concerns',
+      report: { summary: '', findings: ['open', 'fixed', 'claimed'].map(finding) },
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    items.pulls.addReview({
+      run_id: 'pr-d',
+      item_id: t.id,
+      head: 'h1',
+      reader: 'deep',
+      verdict: 'ok',
+      report: { summary: '', findings: [] },
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    // a reading that proved nothing: no proofs
+    expect(await detail()).toMatchObject({ review: { proofs: [] }, deepReview: { proofs: [] } })
+    const proof = (finding: number, state: 'proven' | 'claimed') => ({
+      finding,
+      test: `src/p${finding}.test.ts`,
+      test_name: `case ${finding}`,
+      assertion: 'expected 1 to be 2',
+      state,
+      ...(state === 'claimed' ? { reason: 'passed' as const } : {}),
+      outcome: state === 'proven' ? ('failed' as const) : ('passed' as const),
+      detail: state === 'proven' ? 'expected 1 to be 2' : 'the test passed',
+    })
+    items.pulls.addProof('pr-1', t.id, proof(0, 'proven'), { content: 'test' })
+    items.pulls.addProof('pr-1', t.id, proof(1, 'proven'), { content: 'test' })
+    items.pulls.addProof('pr-1', t.id, proof(2, 'claimed'), { content: 'test' })
+    items.pulls.setSent('pr-1', [1, 2])
+    items.pulls.setProofAfterFix('pr-1', 0, 'failed', { head: 'h2', detail: 'still 1' })
+    items.pulls.setProofAfterFix('pr-1', 1, 'passed', { head: 'h2', detail: '' })
+    // the branch is at the commit that answered them
+    const head = vi.spyOn(Factory.prototype, 'head').mockResolvedValue('h2')
+    try {
+      const { review } = await detail()
+      expect(review?.proofs).toEqual([
+        {
+          finding: 0,
+          state: 'proven',
+          test_path: 'src/p0.test.ts',
+          test_name: 'case 0',
+          reason: null,
+          detail: 'expected 1 to be 2',
+          result_on_branch: 'failed',
+          result_after_fix: 'failed',
+          after_fix_head: 'h2',
+          refusal: null,
+          open: true,
+        },
+        expect.objectContaining({
+          finding: 1,
+          state: 'proven',
+          result_after_fix: 'passed',
+          open: false,
+        }),
+        expect.objectContaining({
+          finding: 2,
+          state: 'claimed',
+          reason: 'passed',
+          result_on_branch: 'passed',
+          result_after_fix: null,
+          open: false,
+        }),
+      ])
+      // on the head the reader read, both proven findings are open
+      head.mockResolvedValue('h1')
+      expect((await detail()).review?.proofs.map((p) => p.open)).toEqual([true, true, false])
+      // without a branch, at the reading's own head
+      head.mockRejectedValue(new Error('the task has not run yet: there is no branch'))
+      expect((await detail()).review?.proofs.map((p) => p.open)).toEqual([true, true, false])
+    } finally {
+      head.mockRestore()
+    }
+  })
+
   it('reports factory status; sync without a forge is a 400', async () => {
     const s = (await (await api.request('/api/tasks/status')).json()) as Record<string, unknown>
     expect(s).toMatchObject({
