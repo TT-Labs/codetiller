@@ -50,7 +50,7 @@ What the model API charges for it, capped by the budget of the run (`budget_usd`
 
 ## What happens when a task is too large or unclear?
 
-Before the first run, a read-only agent estimates how many files and concepts the work touches and lists blocking questions. Over the limits, the task stops and waits for a human, who can answer, accept the agent's recommendations with one button, split it into the proposed parts, or run it as one task. A repository can let recommended answers through without a human (`accept_recommendations`). A task over the size limits still stops. See [Tasks](tasks.md#preflight).
+Before the first run, a read-only agent estimates how many files and concepts the work touches and lists blocking questions. Over the limits, the task stops and waits for a human, who can answer, accept the agent's recommendations with one button, split it into the proposed parts, or run it as one task. The factory's `tiller.yaml` can let recommended answers through without a human (`accept_recommendations`), for all repositories or for one project; a repository's own `.factory/factory.yaml` cannot. A task over the size limits still stops. See [Tasks](tasks.md#preflight) and [Answering with the recommendations by setting](tasks.md#answering-with-the-recommendations-by-setting).
 
 ## Can it try a task with several models?
 
