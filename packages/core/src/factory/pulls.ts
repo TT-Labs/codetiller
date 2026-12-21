@@ -75,6 +75,19 @@ export interface StoredReview {
   base: string | null
 }
 
+/** A head a setting left unread after the pull request opened (`work_reading_skips`). */
+export interface ReadingSkip {
+  /** its `review` entry on the timeline (`cause` reading_skipped) */
+  event_id: number
+  item_id: string
+  head: string
+  /** `both`: neither reader read the head; `deep`: only the deep reading was skipped */
+  readers: 'both' | 'deep'
+  /** why, naming the setting (`review.after_pr_budget_usd …`) */
+  reason: string
+  at: string
+}
+
 /** A reader's test for one finding and what it showed (`work_proofs`). */
 export interface StoredProof {
   /** the reading (work_reviews.run_id) */
@@ -235,6 +248,35 @@ export class Pulls {
           WHERE r.item_id = ? AND r.created_at > p.created_at`,
         itemId,
       )?.usd ?? 0
+    )
+  }
+
+  /**
+   * A setting left `head` unread (`work_reading_skips`): `readers` which of the readings were
+   * skipped, `reason` why, naming the setting; `eventId` its `review` entry on the timeline.
+   */
+  addReadingSkip(
+    itemId: string,
+    skip: Pick<ReadingSkip, 'head' | 'readers' | 'reason'>,
+    eventId: number,
+  ) {
+    this.db.run(
+      'INSERT INTO work_reading_skips (event_id, item_id, head, readers, reason, at) VALUES (?, ?, ?, ?, ?, ?)',
+      eventId,
+      itemId,
+      skip.head,
+      skip.readers,
+      skip.reason,
+      this.db.now(),
+    )
+  }
+
+  /** The latest time a setting left `head` unread; undefined = none did. */
+  readingSkip(itemId: string, head: string): ReadingSkip | undefined {
+    return this.db.one<ReadingSkip>(
+      'SELECT * FROM work_reading_skips WHERE item_id = ? AND head = ? ORDER BY event_id DESC LIMIT 1',
+      itemId,
+      head,
     )
   }
 

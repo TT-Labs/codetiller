@@ -9085,6 +9085,13 @@ it('review.after_pr_budget_usd: once the readings since the pull request opened 
     text: `second reader skipped: ${reason}`,
     cause: 'reading_skipped',
   })
+  // kept as data with its timeline entry: the head, which readings, why
+  expect(items.pulls.readingSkip(item.id, head)).toMatchObject({
+    event_id: lastReview()?.id,
+    head,
+    readers: 'both',
+    reason,
+  })
   // the pull request's comment on the update says so, in the second reader's section
   expect(comments.at(-1)).toContain(`## Second reader\n\nsecond reader skipped: ${reason}`)
   expect(items.pulls.readingCostSincePr(item.id)).toBe(spent)
@@ -9101,6 +9108,10 @@ it('review.after_pr_budget_usd: once the readings since the pull request opened 
   }
   const live = withCi(factory, head)
   live.ci = { state: 'passed', failing: [], total: 1, passed: ['ci'] }
+  // the merge decision reads the reason from the row, never from the entry's words
+  ;(items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db.run(
+    `UPDATE work_events SET text = 'reworded' WHERE cause = 'reading_skipped'`,
+  )
   await factory.syncPrs()
   expect(enabled).toEqual([])
   const decision = lastDecision(items, item.id) ?? []
@@ -9128,8 +9139,8 @@ it('review.skip_base_update_readings: a clean base update is not read, and the m
   await factory.enqueue(item.id, 'also rename it')
   await factory.execute(item.id)
   expect(readings()).toBe(2)
-  expect(items.pulls.review(item.id)?.head).toBe(await repo.head())
-  expect(sync.unreadFor(item, await repo.head())).toEqual({})
+  // the run left the head where the update put it: now read, so the decision reads that reading
+  expect(items.pulls.review(item.id)).toMatchObject({ head: await repo.head(), verdict: 'ok' })
 })
 
 it('with the skip off (the default), a clean base update is read as any head', async () => {
@@ -9137,4 +9148,48 @@ it('with the skip off (the default), a clean base update is read as any head', a
   await update('one.txt')
   expect(readings()).toBe(2)
   expect(lastReview()?.cause).toBeNull()
+})
+
+it('after_pr_budget_usd: a head the second reader already read is not read again; only the deep reading is skipped, and only it is named', async () => {
+  // the deep reader gives no report before the pull request: its reading of the head failed
+  const comments: string[] = []
+  const fx = await lockfileTask({
+    passes: true,
+    review: { deep: ['package.json'] },
+    reader: { summary: 'Fine.', findings: [] },
+    prs: [],
+    forge: {
+      comment: async (_repo, _n, body) => {
+        comments.push(body)
+      },
+    },
+  })
+  const { items, factory, item } = fx
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  const repo = (
+    factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths.repo(item.id)
+  const head = await repo.head()
+  expect(items.pulls.review(item.id)).toMatchObject({ head, verdict: 'ok' })
+  expect(items.pulls.review(item.id, 'deep')).toMatchObject({ head, report: null })
+  const readings = () => fx.prompts.filter((p) => /You are the (second|deep) reader/.test(p)).length
+  const before = readings()
+  // nothing may be read after the pull request opens; the branch is verified again
+  ;(factory as unknown as { deps: { review: ReviewSettings } }).deps.review.after_pr_budget_usd = 0
+  await (await factory.verifyAgain(item.id)).done
+  expect(readings()).toBe(before)
+  const reason =
+    'review.after_pr_budget_usd ($0.00) is spent for this task ($0.00 of readings since the pull request opened)'
+  const said = items.events(item.id).findLast((e) => e.kind === 'review')
+  expect(said).toMatchObject({ text: `deep reader skipped: ${reason}`, cause: 'reading_skipped' })
+  expect(items.pulls.readingSkip(item.id, head)).toMatchObject({ readers: 'deep', reason })
+  // the pull request: the second reader's reading as it was, then the deep reader's skip alone
+  const comment = comments.at(-1) ?? ''
+  expect(comment).toContain('second reader: no concerns')
+  expect(comment).toContain(`deep reader skipped: ${reason}`)
+  expect(comment).not.toContain('second reader skipped')
+  expect(comment).not.toContain('second reader and deep reader')
+  // the merge decision: the second reader's reading counts, the deep one is missing for the setting
+  const sync = (factory as unknown as { sync: { unreadFor(i: WorkItem, h: string): unknown } }).sync
+  expect(sync.unreadFor(item, head)).toEqual({ unread: reason })
 })

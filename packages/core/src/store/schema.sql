@@ -130,8 +130,8 @@ CREATE TABLE IF NOT EXISTS work_events (
   -- what an `enqueued` entry sent the agent, as data rather than its text: `review_round` (the
   -- factory's review round, see work_review_rounds.event_id), `findings_by_hand` (a person sent
   -- the second reader's findings) or `deep_findings_by_hand` (the deep reader's); on a `review`
-  -- entry, `reading_skipped`: a setting left the head the verification before it verified unread
-  -- (`review.after_pr_budget_usd`, `review.skip_base_update_readings`); NULL = none of these
+  -- entry, `reading_skipped`: a setting left a head unread (see work_reading_skips.event_id);
+  -- NULL = none of these
   cause TEXT
 );
 
@@ -400,6 +400,21 @@ CREATE TABLE IF NOT EXISTS work_review_findings (
 );
 
 CREATE INDEX IF NOT EXISTS work_review_findings_item ON work_review_findings (item_id);
+
+-- A head a setting left unread once the task's pull request was open, one row per skip:
+-- `review.after_pr_budget_usd` (the task's readings since the pull request opened reached it) or
+-- `review.skip_base_update_readings` (a clean update from the base branch). `readers` = `both`
+-- (neither reader read it) or `deep` (the second reader had read it, the deep reading was
+-- skipped); `reason` = why, naming the setting, as the merge decision says it; `event_id` = its
+-- `review` entry (work_events.id, `cause` reading_skipped).
+CREATE TABLE IF NOT EXISTS work_reading_skips (
+  event_id INTEGER PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES work_items(id),
+  head TEXT NOT NULL,
+  readers TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  at TEXT NOT NULL
+);
 
 -- Why the review loop last stopped for a task (one row per task, the latest stop): `stop` =
 -- no_findings, max_rounds, budget, no_change, verification_failed or reader_failed; `head` = the

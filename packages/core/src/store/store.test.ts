@@ -43,6 +43,7 @@ it('creates schema in memory', () => {
     'work_proofs',
     'work_prs',
     'work_pushes',
+    'work_reading_skips',
     'work_registry_facts',
     'work_review_findings',
     'work_review_loops',

@@ -232,9 +232,6 @@ export function budgetSpentWithin(
   return at.spent + at.extra >= settings.budget_usd
 }
 
-/** what a reading a setting skipped says before its reason ({@link Delivery.unreadBy}) */
-const SKIPPED = ' skipped: '
-
 const usd = (n: number) => `$${n.toFixed(2)}`
 
 /**
@@ -881,12 +878,12 @@ export class Delivery {
     // after the pull request opened, a setting may leave the head unread (the spend cap, a base
     // update): neither reader reads it and nothing is proven; the tests of findings proven before
     // still ran again (`recheckProven`). The merge decision holds an unread head and names why.
+    // The second reader read the head already: only the deep reading is skipped, below.
     const skip = this.readingSkip(item, head, settings, baseUpdate, guarded)
-    if (skip) {
+    if (skip?.readers === 'both') {
       const deepToo = typeof guarded === 'string' || guarded.length > 0
-      const text = `${deepToo ? 'second reader and deep reader' : 'second reader'}${SKIPPED}${skip}`
-      items.event(item.id, 'factory', 'review', text, undefined, undefined, 'reading_skipped')
-      log(text)
+      const who = deepToo ? 'second reader and deep reader' : 'second reader'
+      const text = this.skipped(item, head, skip, who, log)
       return { text, verdict: 'error', report: null }
     }
     const round = settings.round_reading ? await this.roundOf(item, run, head) : undefined
@@ -903,6 +900,10 @@ export class Delivery {
     if (typeof guarded === 'string')
       return { ...both(second, this.deepFailed(item, head, guarded, log)), ...budget }
     if (!guarded.length) return second
+    if (skip) {
+      const text = this.skipped(item, head, skip, 'deep reader', log)
+      return both(second, { text, verdict: 'error', report: null })
+    }
     // the budget spent (the second reading's cost recorded): no deep reading. Nothing is
     // recorded as read: a missing deep reading of the head holds the merge, and the reading
     // counts as failed, so no finding goes back on it.
@@ -929,7 +930,8 @@ export class Delivery {
    * is no pull request yet). `review.skip_base_update_readings` on and the change a clean base
    * update; or what the task's readings cost since the pull request opened reached
    * `review.after_pr_budget_usd`. A head every reader it needs has read already is not skipped:
-   * its readings are reused and cost nothing.
+   * its readings are reused and cost nothing. `readers`: `deep` when the second reader read the
+   * head already, so only the deep reading is left out; else `both`.
    */
   private readingSkip(
     item: WorkItem,
@@ -937,7 +939,7 @@ export class Delivery {
     settings: ReviewSettings,
     baseUpdate: boolean | undefined,
     guarded: string[] | string,
-  ): string | undefined {
+  ): { readers: 'both' | 'deep'; reason: string } | undefined {
     const { pulls } = this.items
     if (!pulls.pr(item.id)) return undefined
     const readAt = (reader: Reader) => {
@@ -945,28 +947,54 @@ export class Delivery {
       return last?.head === head && last.report !== null
     }
     const deepNeeded = typeof guarded === 'string' || guarded.length > 0
-    if (readAt('second') && (!deepNeeded || readAt('deep'))) return undefined
-    return afterPrSkip(settings, {
+    const secondRead = readAt('second')
+    if (secondRead && (!deepNeeded || readAt('deep'))) return undefined
+    const reason = afterPrSkip(settings, {
       baseUpdate: Boolean(baseUpdate),
       spent: () => pulls.readingCostSincePr(item.id),
     })
+    return reason ? { readers: secondRead ? 'deep' : 'both', reason } : undefined
   }
 
   /**
-   * Why no reader read `head`, when a setting left it unread (`review.after_pr_budget_usd`,
-   * `review.skip_base_update_readings`): the reason the timeline gave, for the merge decision.
-   * Only when the factory's latest verification is of `head` and the skip came after it;
-   * undefined = not left unread by a setting.
+   * A skip of {@link readingSkip}, said on the timeline (`<who> skipped: <reason>`, cause
+   * `reading_skipped`) and kept as data with its entry (`work_reading_skips`), which the merge
+   * decision reads ({@link unreadBy}). Returns the text, for the pull request.
+   */
+  private skipped(
+    item: WorkItem,
+    head: string,
+    skip: { readers: 'both' | 'deep'; reason: string },
+    who: string,
+    log: (m: string) => void,
+  ): string {
+    const { items } = this
+    const text = `${who} skipped: ${skip.reason}`
+    items.store.db.transaction(() => {
+      const event = items.event(
+        item.id,
+        'factory',
+        'review',
+        text,
+        undefined,
+        undefined,
+        'reading_skipped',
+      )
+      items.pulls.addReadingSkip(item.id, { head, ...skip }, event)
+    })()
+    log(text)
+    return text
+  }
+
+  /**
+   * Why a reader did not read `head`, when a setting left it unread (`review.after_pr_budget_usd`,
+   * `review.skip_base_update_readings`): the reason of its latest skip (`work_reading_skips`),
+   * for the merge decision. undefined = no setting left it unread. A reading of the head made
+   * after the skip (the cap raised, verified again) is what the decision reads instead: the
+   * reason only names why a reading the decision needs is missing.
    */
   unreadBy(item: WorkItem, head: string): string | undefined {
-    const events = this.items.events(item.id)
-    const verified = events.findLast((e) => e.kind === 'verification' && e.actor === 'factory')
-    if (!verified || verified.verdict?.head !== head) return undefined
-    const skipped = events.findLast((e) => e.cause === 'reading_skipped')
-    if (!skipped || skipped.id < verified.id) return undefined
-    const text = skipped.text ?? ''
-    const at = text.indexOf(SKIPPED)
-    return at < 0 ? text : text.slice(at + SKIPPED.length)
+    return this.items.pulls.readingSkip(item.id, head)?.reason
   }
 
   /** the review loop's cap within a round for `item` ({@link budgetSpentWithin}); undefined = none */

@@ -123,8 +123,8 @@ export interface WorkEvent {
  * What an `enqueued` entry sent the agent, kept with it so nothing reads its text to tell:
  * `review_round` = the factory's review round (`work_review_rounds.event_id`), `findings_by_hand`
  * = a person sent the second reader's findings, `deep_findings_by_hand` = the deep reader's. On a
- * `review` entry, `reading_skipped` = a setting left the head of the verification before it unread
- * (`review.after_pr_budget_usd`, `review.skip_base_update_readings`; `Delivery.unreadBy`).
+ * `review` entry, `reading_skipped` = a setting left a head unread (`review.after_pr_budget_usd`,
+ * `review.skip_base_update_readings`): the head and the reason are its `work_reading_skips` row.
  */
 export const EVENT_CAUSES = [
   'review_round',
