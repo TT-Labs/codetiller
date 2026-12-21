@@ -642,7 +642,12 @@ export const deepPaths = (changed: string[], s: Pick<ReviewSettings, 'deep'>) =>
 
 /** tiller.yaml `factory.review` over the defaults */
 export function reviewSettings(raw: unknown): ReviewSettings {
-  const o = ReviewSettingsSchema.parse(raw ?? {})
+  const parsed = ReviewSettingsSchema.safeParse(raw ?? {})
+  if (!parsed.success)
+    throw new UserError(
+      `tiller.yaml factory.review: ${parsed.error.issues.map((i) => (i.path.length ? `${i.path.join('.')}: ` : '') + i.message).join('; ')}`,
+    )
+  const o = parsed.data
   return { ...REVIEW_DEFAULTS, ...defined(o) }
 }
 
