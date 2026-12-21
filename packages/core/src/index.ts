@@ -111,6 +111,7 @@ export {
   expectedCost,
   type RereadCandidate,
   type RereadResult,
+  type RereadSpend,
   renderRereadSummary,
   rereadLine,
   rereadSummary,

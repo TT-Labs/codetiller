@@ -1,7 +1,14 @@
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { RereadCandidate, RereadResult } from '@codetiller/core'
+import {
+  Factory,
+  type RereadCandidate,
+  type RereadResult,
+  type RereadSpend,
+  Store,
+  WorkItems,
+} from '@codetiller/core'
 import { expect, it } from 'vitest'
 import { type Rereader, rereadCommand } from './reread.js'
 
@@ -27,7 +34,12 @@ const candidate = (
 function fake(candidates: RereadCandidate[], now: Record<string, RereadResult['verdict']>) {
   const calls: { run: string; classify?: string }[] = []
   const filters: unknown[] = []
+  const spends: RereadSpend[] = []
   const factory: Rereader = {
+    recordReread: (spend) => {
+      spends.push(spend)
+      return spend.id ?? 1
+    },
     rereadCandidates: (filter) => {
       filters.push(filter)
       return { candidates, rounds: 2 }
@@ -44,7 +56,7 @@ function fake(candidates: RereadCandidate[], now: Record<string, RereadResult['v
       }
     },
   }
-  return { factory, calls, filters }
+  return { factory, calls, filters, spends }
 }
 
 const readings = [
@@ -202,6 +214,7 @@ it('--reread --json: stdout carries only the JSON, the rest goes to stderr', asy
 function limitedFake(limited: number, retryAfterS?: number) {
   const calls: string[] = []
   const factory: Rereader = {
+    recordReread: (spend) => spend.id ?? 1,
     rereadCandidates: () => ({ candidates: readings.slice(0, 2), rounds: 0 }),
     reread: async (c) => {
       calls.push(c.reading.run_id)
@@ -300,4 +313,83 @@ it('--reread skips a reading whose base cannot be told: said on its line and in 
   const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
   expect(batch.summary).toMatchObject({ readings: 1, skipped: 1, errors: 0 })
   expect(batch.readings[1]).toMatchObject({ reading: 'R-2', new: 'skipped' })
+})
+
+/** the factory's record of the batches (`factory_costs`), as `Factory.recordReread` keeps it */
+function recorded() {
+  const dir = mkdtempSync(join(tmpdir(), 'reread-db-'))
+  const items = new WorkItems(new Store(join(dir, 'tiller.db'), join(dir, 'artifacts')))
+  const record = (spend: RereadSpend) =>
+    Factory.prototype.recordReread.call({ items } as unknown as Factory, spend)
+  return { items, record }
+}
+
+it("--reread records what it spends as the factory's after each reading, and closes the record when done", async () => {
+  const { factory, spends } = fake(readings.slice(0, 3), answers)
+  const { items, record } = recorded()
+  const t = io()
+  factory.recordReread = (spend) => {
+    spends.push(spend)
+    return record(spend)
+  }
+  await rereadCommand(factory, undefined, { since: '2026-12-01', yes: true }, t.io)
+  // made before the first reading, then once per reading, then closed
+  expect(spends.map((s) => [s.cost_usd, s.readings, s.finished ?? false])).toEqual([
+    [0, 0, false],
+    [0.25, 1, false],
+    [0.5, 2, false],
+    [0.75, 3, false],
+    [0.75, 3, true],
+  ])
+  expect(new Set(spends.slice(1).map((s) => s.id))).toEqual(new Set([1]))
+  expect(items.costs.list()).toEqual([
+    {
+      id: 1,
+      kind: 'reread',
+      cost_usd: 0.75,
+      readings: 3,
+      started_at: '2026-12-21T10:00:00.000Z',
+      finished_at: expect.any(String),
+      artifact: batchFile(t.artifacts),
+    },
+  ])
+  // nothing read: nothing recorded
+  const no = io(async () => false)
+  await rereadCommand(factory, undefined, { since: '2026-12-01' }, no.io)
+  expect(items.costs.list()).toHaveLength(1)
+})
+
+it('--reread interrupted keeps what it spent up to then, the record left unfinished', async () => {
+  const { factory } = fake(readings.slice(0, 3), answers)
+  const { items, record } = recorded()
+  factory.recordReread = record
+  const reread = factory.reread
+  factory.reread = async (c, classify) => {
+    if (c.reading.run_id === 'R-3') throw new Error('interrupted')
+    return reread(c, classify)
+  }
+  await expect(
+    rereadCommand(factory, undefined, { since: '2026-12-01', yes: true }, io().io),
+  ).rejects.toThrow('interrupted')
+  expect(items.costs.list()).toMatchObject([
+    { kind: 'reread', cost_usd: 0.5, readings: 2, finished_at: null },
+  ])
+})
+
+it('--reread: a reading cut off by the rate limit adds what it cost, not a reading', async () => {
+  const { factory } = limitedFake(1)
+  const { items, record } = recorded()
+  const spends: RereadSpend[] = []
+  factory.recordReread = (spend) => {
+    spends.push(spend)
+    return record(spend)
+  }
+  await rereadCommand(
+    factory,
+    undefined,
+    { since: '2026-12-01', yes: true },
+    { ...io().io, sleep: async () => {} },
+  )
+  expect(spends.map((s) => s.readings)).toEqual([0, 0, 1, 1, 2, 2])
+  expect(items.costs.list()).toMatchObject([{ cost_usd: 0.5, readings: 2 }])
 })

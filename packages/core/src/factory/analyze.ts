@@ -5,6 +5,7 @@ import type { Store } from '../store/store.js'
 import { TEST_RUN } from '../transcript/metrics.js'
 import { parseTranscript, type TranscriptEvent } from '../transcript/transcript.js'
 import { AUTO_QUEUED } from './auto-queue.js'
+import type { FactoryCost } from './factory-costs.js'
 import { WorkItems } from './items.js'
 import { delivered, firstPass } from './metrics.js'
 import type { WorkEvent, WorkItem, WorkRun } from './model.js'
@@ -113,7 +114,15 @@ export interface Analysis {
     /** the deep reader's, of changes to a path of `review.deep` */
     deepReadings: Spend
     preflights: Spend
+    /** what the tasks cost: runs, readings, deep readings, preflights */
     total_usd: number
+    /**
+     * `tiller task review --reread` batches started in the period (`--since`; of all
+     * repositories): readings read again, apart from the tasks' spend: in no task's cost, not in
+     * `total_usd`, counted by no budget. `count` = readings; `interrupted` = batches that never
+     * finished (what they spent up to then is counted).
+     */
+    reread: Spend & { batches: number; interrupted: number }
     /** tasks the human took (merged or accepted) */
     completed: number
     costPerCompleted: number | null
@@ -329,6 +338,8 @@ export function analyze(
   tasks: AnalyzedTask[],
   filter: AnalyzeFilter = {},
   experiments = 0,
+  /** the factory's spend outside any task (`factory_costs`) in the period */
+  factoryCosts: FactoryCost[] = [],
 ): Analysis {
   const sumOf = <T>(xs: T[], f: (x: T) => number | null | undefined) =>
     xs.reduce((s, x) => s + (f(x) ?? 0), 0)
@@ -361,6 +372,14 @@ export function analyze(
     round: scoped('round'),
     tasks: readTasks,
     perTask: ratio(spend.readings.cost_usd, readTasks),
+  }
+  // spend of no task: in no task's cost and not in the total
+  const rereads = factoryCosts.filter((c) => c.kind === 'reread')
+  const reread = {
+    count: sumOf(rereads, (c) => c.readings),
+    cost_usd: sumOf(rereads, (c) => c.cost_usd),
+    batches: rereads.length,
+    interrupted: rereads.filter((c) => c.finished_at === null).length,
   }
   const completed = tasks.filter((t) => t.item.state === 'COMPLETED')
   const done = tasks.filter(delivered)
@@ -480,6 +499,7 @@ export function analyze(
     spend: {
       ...spend,
       total_usd: total,
+      reread,
       completed: completed.length,
       costPerCompleted: ratio(total, completed.length),
       delivered: done.length,
@@ -540,11 +560,15 @@ export function followedByHuman(events: WorkEvent[], at: string): boolean {
   )
 }
 
-/** The tasks of the filter as the store and the run artifacts have them; nothing is written. */
+/**
+ * The tasks of the filter as the store and the run artifacts have them, and the factory's spend
+ * outside any task started since `filter.since` (of all repositories: a batch is not one
+ * repository's); nothing is written.
+ */
 export async function loadAnalyzedTasks(
   store: Store,
   filter: AnalyzeFilter = {},
-): Promise<{ tasks: AnalyzedTask[]; experiments: number }> {
+): Promise<{ tasks: AnalyzedTask[]; experiments: number; factoryCosts: FactoryCost[] }> {
   const items = new WorkItems(store)
   const marked = items.experiments()
   const since = filter.since ? Date.parse(filter.since) : undefined
@@ -586,7 +610,11 @@ export async function loadAnalyzedTasks(
         }
       }),
   )
-  return { tasks, experiments: inFilter.length - tasks.length }
+  return {
+    tasks,
+    experiments: inFilter.length - tasks.length,
+    factoryCosts: items.costs.list({ since: filter.since }),
+  }
 }
 
 /** a task's review loop from its tables; nothing when it never ran */
@@ -663,6 +691,7 @@ export function renderAnalysis(a: Analysis): string {
     `deep reads  ${String(s.deepReadings.count).padStart(5)}  ${usd(s.deepReadings.cost_usd)}`,
     `preflights  ${String(s.preflights.count).padStart(5)}  ${usd(s.preflights.cost_usd)}`,
     `total              ${usd(s.total_usd)}`,
+    `reread      ${String(s.reread.count).padStart(5)}  ${usd(s.reread.cost_usd)}  tiller task review --reread: ${s.reread.batches} batch${s.reread.batches === 1 ? '' : 'es'}${s.reread.interrupted ? ` (${s.reread.interrupted} interrupted)` : ''}${a.filter.repo ? ', all repositories' : ''}; not in the total, no task's cost, no budget`,
     `delivered ${s.delivered} · first pass ${pct(s.firstPassRate)} of delivered · completed ${s.completed} · cost per completed task ${usd(s.costPerCompleted)} · runs per task ${dec(s.runsPerTask)}`,
     '',
     '## Time (median / p90 / rounds)',

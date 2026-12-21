@@ -180,6 +180,27 @@ export const MIGRATIONS: Migration[] = [
       if (!columns.includes('base')) db.exec('ALTER TABLE work_reviews ADD COLUMN base TEXT')
     },
   },
+  {
+    name: 'model spend of the factory outside any task is kept: `tiller task review --reread` batches (factory_costs)',
+    // schema.sql creates the table on every open, before this step; the step is the version a
+    // database with such spend carries, so a tiller from before it refuses the database instead
+    // of leaving that spend unreported. It checks that the table is there as this build reads it.
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(factory_costs)').all() as { name: string }[]
+      ).map((c) => c.name)
+      for (const column of [
+        'id',
+        'kind',
+        'cost_usd',
+        'readings',
+        'started_at',
+        'finished_at',
+        'artifact',
+      ])
+        if (!columns.includes(column)) throw new Error(`factory_costs has no column ${column}`)
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

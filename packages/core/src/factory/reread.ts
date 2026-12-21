@@ -103,6 +103,25 @@ export function expectedCost(candidates: RereadCandidate[]): { usd: number; unkn
   return { usd: sum + unknown * mean, unknown }
 }
 
+/**
+ * What a `--reread` batch has spent so far, as the factory records it (`factory_costs`, kind
+ * `reread`): recorded after each reading, so a batch that is interrupted still counts. No budget
+ * counts it.
+ */
+export interface RereadSpend {
+  /** the batch's record; absent the first time (the record is made and its id returned) */
+  id?: number
+  cost_usd: number
+  /** readings done */
+  readings: number
+  /** when the batch started (ISO) */
+  started_at: string
+  /** the batch's file (`reread.json`), written when it finishes */
+  artifact: string
+  /** the batch is over (done, or stopped at a cap) */
+  finished?: boolean
+}
+
 /** One reading read again: the new verdict, or why it could not be read. */
 export interface RereadResult {
   candidate: RereadCandidate

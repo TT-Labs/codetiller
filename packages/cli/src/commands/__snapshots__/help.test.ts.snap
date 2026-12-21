@@ -44,8 +44,9 @@ Commands:
   repo                                   repositories the factory works on: onboarding, their
                                          sandbox profile, the baseline check
   task                                   factory tasks: human-queued agent runs
-  analyze [options]                      the factory's own runs as a report: spend, time per phase,
-                                         what started runs, second reader, transcripts (read-only)
+  analyze [options]                      the factory's own runs as a report: spend (and --reread
+                                         spend apart from it), time per phase, what started runs,
+                                         second reader, transcripts (read-only)
   help [command]                         display help for command
 
 $ tiller dataset --help
@@ -653,8 +654,8 @@ Options:
 $ tiller analyze --help
 Usage: tiller analyze [options]
 
-the factory's own runs as a report: spend, time per phase, what started runs, second reader,
-transcripts (read-only)
+the factory's own runs as a report: spend (and --reread spend apart from it), time per phase, what
+started runs, second reader, transcripts (read-only)
 
 Options:
   --since <date>     tasks created on or after this date (e.g. 2026-11-01)
