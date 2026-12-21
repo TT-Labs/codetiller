@@ -10,7 +10,7 @@
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
       "link_mode": "web",
-      "revision": "b240a963ecb32a61b4d36471ce8ff5a9d703316d"
+      "revision": "befa3fee12cfdb56357ac56c717c7c6d3b23c8c0"
     },
     "legend": {
       "entries": {
@@ -181,12 +181,12 @@
       "label": "Enqueue",
       "sublabel": "UI · CLI",
       "tag": "human gate",
-      "explanation": "A human queues the run: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act. The one opt-in exception: with security.queue: auto the factory queues alert tasks itself, within the repository's daily limits; never an issue, never after a failure. Before its first run, a task whose estimated files overlap a running task or an open factory PR waits behind it and then starts from the current head; a person may send it out of order.",
+      "explanation": "A human queues the run: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act. The one opt-in exception: with security.queue: auto the factory queues alert tasks itself, within the repository's daily limits; never an issue, never after a failure. Before its first run, a task whose estimated files overlap a running task or an open factory PR waits behind it and then starts from the current head; a person may send it out of order. factory.queue.overlap: off turns the hold off.",
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 254,
-          "end_line": 292
+          "line": 260,
+          "end_line": 298
         },
         {
           "path": "packages/core/src/factory/model.ts",
@@ -247,8 +247,8 @@
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 402,
-          "end_line": 451,
+          "line": 408,
+          "end_line": 457,
           "label": "split"
         }
       ]
@@ -284,8 +284,8 @@
         },
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 526,
-          "end_line": 536,
+          "line": 539,
+          "end_line": 549,
           "label": "restart mid-run"
         }
       ]
@@ -302,14 +302,14 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 248,
-          "end_line": 254,
+          "line": 257,
+          "end_line": 263,
           "label": "before verification"
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 494,
-          "end_line": 562,
+          "line": 505,
+          "end_line": 573,
           "label": "commit lockfiles"
         },
         {
@@ -332,8 +332,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 262,
-          "end_line": 280
+          "line": 271,
+          "end_line": 289
         },
         {
           "path": "packages/core/src/factory/verify.ts",
@@ -409,8 +409,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 365,
-          "end_line": 394
+          "line": 374,
+          "end_line": 403
         }
       ]
     },

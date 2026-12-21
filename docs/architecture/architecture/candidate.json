@@ -9,7 +9,7 @@
     "repository": {
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
-      "revision": "b240a963ecb32a61b4d36471ce8ff5a9d703316d"
+      "revision": "befa3fee12cfdb56357ac56c717c7c6d3b23c8c0"
     }
   },
   "layout": {
@@ -147,8 +147,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 721,
-          "end_line": 741,
+          "line": 730,
+          "end_line": 750,
           "label": "kick: up to max"
         },
         {
@@ -159,8 +159,8 @@
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 248,
-          "end_line": 262,
+          "line": 257,
+          "end_line": 271,
           "label": "lockfiles, then verify"
         }
       ],
@@ -237,8 +237,8 @@
         },
         {
           "path": "packages/cli/src/env.ts",
-          "line": 344,
-          "end_line": 361,
+          "line": 350,
+          "end_line": 367,
           "label": "App, else token"
         }
       ],

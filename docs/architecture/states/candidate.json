@@ -10,7 +10,7 @@
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
       "link_mode": "web",
-      "revision": "b240a963ecb32a61b4d36471ce8ff5a9d703316d"
+      "revision": "befa3fee12cfdb56357ac56c717c7c6d3b23c8c0"
     }
   },
   "mainPath": [
@@ -37,8 +37,8 @@
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 254,
-          "end_line": 292,
+          "line": 260,
+          "end_line": 298,
           "label": "enqueue"
         },
         {
@@ -54,7 +54,7 @@
       "type": "waiting",
       "label": "QUEUED",
       "sublabel": "waits for worker",
-      "explanation": "The worker picks queued tasks up to its concurrency limit. A split part stays queued until the part before it is merged or cancelled. A task whose model is held back by the model API's rate limit stays queued until the back-off ends. Before its first run, a task whose estimated files overlap a running task or an open factory PR also waits here, unless a person sends it out of order.",
+      "explanation": "The worker picks queued tasks up to its concurrency limit. A split part stays queued until the part before it is merged or cancelled. A task whose model is held back by the model API's rate limit stays queued until the back-off ends. Before its first run, a task whose estimated files overlap a running task or an open factory PR also waits here, unless a person sends it out of order or factory.queue.overlap is off.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
@@ -63,8 +63,8 @@
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 725,
-          "end_line": 741,
+          "line": 734,
+          "end_line": 750,
           "label": "worker pickup"
         }
       ]
@@ -84,8 +84,8 @@
         },
         {
           "path": "packages/core/src/factory/base.ts",
-          "line": 477,
-          "end_line": 481,
+          "line": 492,
+          "end_line": 496,
           "label": "wantsPreflight"
         },
         {
@@ -136,8 +136,8 @@
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 402,
-          "end_line": 451,
+          "line": 408,
+          "end_line": 457,
           "label": "split"
         }
       ],
@@ -157,13 +157,13 @@
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 293,
-          "end_line": 294
+          "line": 302,
+          "end_line": 303
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 365,
-          "end_line": 365
+          "line": 374,
+          "end_line": 374
         }
       ]
     },
@@ -207,8 +207,8 @@
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 596,
-          "end_line": 598,
+          "line": 602,
+          "end_line": 604,
           "label": "human complete"
         }
       ]
@@ -232,8 +232,8 @@
         },
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 526,
-          "end_line": 536,
+          "line": 539,
+          "end_line": 549,
           "label": "restart"
         }
       ]
@@ -246,8 +246,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 600,
-          "end_line": 602
+          "line": 606,
+          "end_line": 608
         },
         {
           "path": "packages/core/src/factory/model.ts",
