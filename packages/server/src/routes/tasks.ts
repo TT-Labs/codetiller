@@ -195,6 +195,11 @@ export const taskRoutes = (ctx: ServerContext) => {
           /** the deep reader's latest reading, of a change to a path of `review.deep`; null = none */
           deepReview: deepReview ? { ...deepReview, proofs: deepProofs } : null,
           reviewCost: factory().items.pulls.reviewCost(id),
+          /**
+           * the review loop (`review.fix: auto`): its rounds with their cost, each finding it weighed
+           * with its outcome (open and refused first), and why it stopped; null = it never ran
+           */
+          reviewLoop: factory().items.loops.summary(id) ?? null,
           /** assessment before the first run: verdict, estimates, proposed split; null = none yet */
           preflight: factory().items.preflight(id) ?? null,
           preflightLimits: factory().preflightLimits ?? null,

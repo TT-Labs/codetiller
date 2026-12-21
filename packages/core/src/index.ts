@@ -125,6 +125,8 @@ export {
   type ReviewVerdict,
   reviewSettings,
 } from './factory/review.js'
+// named by the inferred types of the API routes
+export type { FindingOutcome, LoopStop, RoundState } from './factory/review-loop.js'
 export {
   pendingRepoWarning,
   type RepoSettings,

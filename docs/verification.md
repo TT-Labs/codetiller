@@ -264,25 +264,42 @@ The reader sees only the diff, so it is also told what the factory itself did af
 
 By default the second reader is **advisory**. Its findings are shown on the task and in the pull request and never block anything, because it is an agent reading text an agent wrote. Treat it as a reviewer's first pass, not as a gate.
 
-### A review round before the pull request
+### The review loop before the pull request
 
-With `fix: auto` the reader's findings go back to the agent before anyone sees a pull request. `level` says which:
+With `fix: auto`, the factory runs the review rounds a person would otherwise run by hand, and hands over a change that has been through them. The final review and the merge stay with a person. One round:
 
-| `level` | Starts a round | Sent to the agent |
-| --- | --- | --- |
-| `concerns` (default) | a reading with concerns | the concerns; notes stay with the human |
-| `notes` | a reading with concerns or notes | the concerns and the notes |
+1. **The readers read.** The change passed verification; the second reader reads it, and the [deep reader](#a-deeper-reading-of-guarded-paths) too where `review.deep` matches. Each reads with its own model where `model` or `deep_model` names one.
+2. **The findings that count go to the agent in one message.** With [`counts: evidence`](configuration.md#factoryreview) (the default), a finding counts when it names a failing case (an input and the wrong result, see [Concern or note](#concern-or-note)) or a reader [proved it with a test](#proving-a-finding-with-a-test). Of those, `level` decides as before which go back: the concerns, or at `level: notes` the notes as well (with `counts: evidence`, a note goes back only when proven). Style, naming and ideas start no round: they go to the pull request's section. With `counts: all`, every finding `level` sends counts, as before the loop. The findings are numbered in the message, the second reader's first, then the deep reader's.
+3. **The agent fixes or refuses each one.** The message asks the agent to fix a finding that is right with a test that fails without the fix, and to say so in its summary, one line per finding: `Fixed finding <n>: <test path>`. Where a finding is wrong, or asks for what the task does not, it leaves the code and writes `Refuse finding <n>: <reason>`. A refusal is not overruled: the finding is never sent again in the same words (same reader, same file, same title, ignoring case and spacing). It goes to the person with the agent's reason. For a proven finding, `Refuse test <path>: <reason>` refuses it as well (see [A proven finding in the round](#a-proven-finding-in-the-round)).
+4. **The answer is verified, then read again.** A round whose verification fails ends the loop. Its findings stay open, and the task goes to the person as after any failed verification (`REVIEW`). A passing answer is read as a [round reading](#reading-only-the-rounds-change): the round's change against the findings it was sent to answer. The deep reader reads the whole change again.
 
-1. The change passes verification and the reader reads it.
-2. If the reading starts a round at this level, the task has no pull request yet, and rounds are left, nothing is pushed. The findings the level sends become the agent's next message and a run is queued.
-3. That run is delivered the same way: verification, a new reading of the whole change, and then the draft pull request, with the last reading and the number of rounds in its description.
+What became of each sent finding is decided by data, not by the agent's word alone:
 
-The timeline names each round, what it sent, and that the factory sent it: `second reader: 1 concern and 2 notes ([quality] …; [note] …; [note] …) sent to the agent (round 1 of 1)`.
+| Outcome | When |
+| --- | --- |
+| `refused` | The agent refused it by its number, or refused the test of a proven one. |
+| `fixed` | A proven finding: its test passed when it [ran again](#a-proven-finding-in-the-round) on the answer's head. Any other finding: the reader's reading of that head no longer raises it. The test is the one the agent named in `Fixed finding`, or the reader's proven test. |
+| `open` | The reader still raises it, the proven test still fails, the reader failed, or the answer failed verification. A finding that counts but was not sent because the loop stopped is `open` too, with the reason. |
+| `note` | It did not count: no failing case, no proof. |
 
-When the rounds are used up, the reading has nothing that starts a round at this level, or the reader itself fails, the pull request opens as usual. `max_rounds` holds at both levels, so notes cannot loop. Once a pull request exists, the reader is advisory again: rounds after that are a human's `/tiller` comments, or findings a person sends.
+The loop ends when:
+
+- no finding counts (`no_findings`), or a reader failed and left nothing to send (`reader_failed`);
+- `max_rounds` rounds have run (`max_rounds`, default 2);
+- the task's readings and the runs that answered its rounds have cost `budget_usd` or more (`budget`, default 3 USD). A round is not started past the budget; a round that started may end above it;
+- a round changed nothing: the agent's answer left the branch where it was (`no_change`);
+- a round's answer failed verification (`verification_failed`).
+
+The last two end the loop for the task. A later run (after a person's message) gets no automatic round, and findings can still be [sent by hand](#send-findings-by-hand). After the others, the pull request opens.
+
+The timeline names each round and what it sent: `second reader: 1 concern ([quality] …) sent to the agent (round 1 of 2)`. When a round is answered, it says what became of the findings: `review round 1 answered at 1a2b3c4: 1 fixed, 1 refused, 0 open`. When the loop stops after a round, or before the first round for any reason other than nothing counting, it says why: `review loop stopped after 1 round: the round limit (review.max_rounds) was reached`. Once a pull request exists, the reader is advisory again. Rounds after that are a person's `/tiller` comments, or findings a person sends.
+
+**What the person gets.** The pull request's description has a section, *Review rounds before this pull request*, when a round ran or a finding counted. It gives the rounds run and their cost (the answering run and the readings of its head), the total for readings and round runs, and why the loop stopped. Then each finding that counted, with its outcome: open and refused first, since they are the person's to decide, then fixed (with the round and the test), then the notes that did not start a round. The task page shows the same under **Review rounds**. Rounds, findings and outcomes are stored as data (`work_review_rounds`, `work_review_findings`, `work_review_loops`), so [`tiller analyze`](cli.md#analyze-the-factory) counts them.
 
 > [!NOTE]
-> `fix: auto` sends text an agent wrote back to an agent. The reader is read-only and the fixing agent runs in its sandbox as always; the human still reviews the pull request. Each round costs one reading and one run.
+> `fix: auto` sends text an agent wrote back to an agent. The reader is read-only and the fixing agent runs in its sandbox as always; the human still reviews the pull request. Each round costs a reading (only the round's change, for the second reader) and a run. A wrong finding the agent obeys can make the code worse: that is why only findings with a failing case or a proof count, why each fix comes with a test, and why the agent may refuse. Two readers on the same model with the same brief are not two checks: give the deep reader another model where you have one.
+
+To see what the loop would have raised on tasks of the past, before you turn it on, read their recorded readings again with today's settings (`tiller task review --reread`). Compare the findings the readers raise by themselves with those a person sent after a reading, and their cost. Once it runs, `tiller analyze` shows the human messages after the loop stopped per task: the findings a person still adds at the final review. See [Recommended for the review loop](configuration.md#factoryreview).
 
 #### A proven finding in the round
 
@@ -311,7 +328,9 @@ factory:
     model: claude-opus-5-5   # optional; default: the task's model
     fix: auto                # off (default): advisory · auto: findings go back to the agent
     level: concerns          # concerns (default) · notes: the notes go back as well
-    max_rounds: 1            # review rounds before the pull request opens
+    max_rounds: 2            # default; review rounds before the pull request opens
+    counts: evidence         # default: only findings with a failing case or a proof start a round
+    budget_usd: 3            # default; readings and round runs of one task (tiller.yaml only)
     round_reading: true      # default; false: every reading reads the whole change
     classify: scenario       # default: a finding with a failing case is a concern · weight: as before
 ```
@@ -345,7 +364,7 @@ The timeline records who sent which findings. The message is the person's, as if
 
 ### Reading only the round's change
 
-A full reading reads the whole change again, also after a small fix round. So once the pull request is open, with [`review.round_reading`](configuration.md#factoryreview) on (the default), a run that only answered findings sent to it is read as a **round reading**: the reader gets the diff of that round alone (from the commit it read last to the new head), the task, and the findings that were sent, numbered. For each finding it says whether the round resolved it, and it reports what the round's own diff brought that it would raise. It reads with the prompt `prompts/factory/review-round.md` (with `review.classify: weight`, the one the table in [Concern or note](#concern-or-note) names), which a working directory can override like any other prompt.
+A full reading reads the whole change again, also after a small fix round. So with [`review.round_reading`](configuration.md#factoryreview) on (the default), a run that only answered findings sent to it is read as a **round reading**, once the pull request is open, and before it when the run answers a round of the [review loop](#the-review-loop-before-the-pull-request): the reader gets the diff of that round alone (from the commit it read last to the new head), the task, and the findings that were sent, numbered. For each finding it says whether the round resolved it, and it reports what the round's own diff brought that it would raise. It reads with the prompt `prompts/factory/review-round.md` (with `review.classify: weight`, the one the table in [Concern or note](#concern-or-note) names), which a working directory can override like any other prompt.
 
 The round reading becomes the task's reading, as any other does:
 
@@ -358,7 +377,7 @@ The verdict (`concerns`, `notes`, `ok`) is taken over what stays open, so an unr
 
 Only the second reader reads rounds. The [deep reader](#a-deeper-reading-of-guarded-paths) always reads the whole change, and its reading is not changed by a round. Every other reading of the second reader reads the whole change against the task's base commit:
 
-- every reading before the pull request opens, the readings of [automatic review rounds](#a-review-round-before-the-pull-request) included;
+- every reading before the pull request opens, except the answer to a round of the [review loop](#the-review-loop-before-the-pull-request) (read as a round);
 - a run queued by anything besides sent findings, or by sent findings together with something else: a human message, a `/tiller` comment, a CI failure, an [update from the base branch](pull-requests.md#when-the-base-branch-moves);
 - a retry, and a run after a failed verification;
 - a run after a write run that the model API's [rate limit](operations.md#model-api-rate-limits) cut off. The cut-off run's messages (a `/tiller` comment, say) and a merge of the base branch it left open reach the next run, so that run carries more than the findings;

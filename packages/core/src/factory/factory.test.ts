@@ -5914,8 +5914,13 @@ async function lockfileTask(
     before?: (items: WorkItems, item: WorkItem) => void
     /** more of the forge (with `prs`) */
     forge?: Partial<Forge>
+    /** the agent's summary, per write run (1, 2, …); else the usual one */
+    summary?: (run: number) => string
+    /** the test command reports its test failed in this tree (the head's, the base's) */
+    failsIn?: (tree: string) => boolean
   } = {},
 ) {
+  let writeRuns = 0
   const fx = await preflightFactory('unused')
   const { root, factory } = fx
   for (const name of ['implement.md', 'continue.md']) {
@@ -5991,11 +5996,11 @@ async function lockfileTask(
           '{"dependencies":{"lodash":"4.18.0"}}\n',
         )
         pm.agent?.(workspace(req), fx)
+        writeRuns++
         const result = {
           type: 'result',
           subtype: 'success',
-          result:
-            'Bumped lodash in package.json.\n\nTILLER-COMMIT: Update lodash to 4.18.0\nTILLER: DONE',
+          result: `${pm.summary?.(writeRuns) ?? 'Bumped lodash in package.json.'}\n\nTILLER-COMMIT: Update lodash to 4.18.0\nTILLER: DONE`,
           session_id: 'sess-1',
           total_cost_usd: 0.04,
           num_turns: 5,
@@ -6023,7 +6028,13 @@ async function lockfileTask(
             testResults: [
               {
                 name: '/workspace/a.test.ts',
-                assertionResults: [{ ancestorTitles: [], title: 'works', status: 'passed' }],
+                assertionResults: [
+                  {
+                    ancestorTitles: [],
+                    title: 'works',
+                    status: pm.failsIn?.(workspace(req)) ? 'failed' : 'passed',
+                  },
+                ],
               },
             ],
           }),
@@ -7257,7 +7268,8 @@ it('fix auto at level notes: a reading with only notes goes back to the agent, o
     registry: T22_LODASH,
     write: resolvesTo('4.18.1'),
     passes: true,
-    review: { fix: 'auto', level: 'notes', max_rounds: 1 },
+    // notes have no failing case: only `counts: all` lets them start a round
+    review: { fix: 'auto', level: 'notes', max_rounds: 1, counts: 'all' },
     reader: NOTES_ONLY,
     prs,
   })
@@ -7268,7 +7280,7 @@ it('fix auto at level notes: a reading with only notes goes back to the agent, o
   const message = events.findLast((e) => e.kind === 'message')
   expect(message).toMatchObject({ actor: 'factory' })
   expect(message?.text).toContain('has notes on this change. This is review round 1 of 1')
-  expect(message?.text).toContain('- [note] `package.json` pin it: exactly')
+  expect(message?.text).toContain('1. [note] `package.json` pin it: exactly')
   expect(events.at(-1)).toMatchObject({
     actor: 'factory',
     kind: 'enqueued',
@@ -7277,8 +7289,10 @@ it('fix auto at level notes: a reading with only notes goes back to the agent, o
   })
   // the rounds are used up: the next reading's notes stay with the human, the PR opens
   await factory.execute(item.id)
-  // before the pull request every reading is a full one, the round's too
+  // the answer changed nothing (the agent writes the same file): read in full, the loop stops
   expect(items.pulls.review(item.id)?.scope).toBe('full')
+  expect(items.loops.rounds(item.id)).toMatchObject([{ n: 1, state: 'no_change' }])
+  expect(items.loops.stop(item.id)?.stop).toBe('no_change')
   expect(items.get(item.id)?.state).toBe('PR_OPEN')
   expect(prs).toHaveLength(1)
   expect(prs[0]).toContain('1 review round with the agent before this pull request')
@@ -7296,7 +7310,7 @@ it("a failed deep reading does not keep the second reader's notes from going bac
     write: resolvesTo('4.18.1'),
     passes: true,
     // the change touches package.json; the deep reader answers without a report, twice
-    review: { fix: 'auto', level: 'notes', max_rounds: 1, deep: ['package.json'] },
+    review: { fix: 'auto', level: 'notes', max_rounds: 1, deep: ['package.json'], counts: 'all' },
     reader: NOTES_ONLY,
     prs,
   })
@@ -7309,7 +7323,7 @@ it("a failed deep reading does not keep the second reader's notes from going bac
   expect(prs).toEqual([])
   const message = items.events(item.id).findLast((e) => e.kind === 'message')
   expect(message?.text).toMatch(/^A second reader \(/)
-  expect(message?.text).toContain('- [note] `package.json` pin it: exactly')
+  expect(message?.text).toContain('1. [note] `package.json` pin it: exactly')
   expect(message?.text).not.toContain('deep reader')
 })
 
@@ -7328,6 +7342,204 @@ it('fix auto at level concerns (the default) keeps a reading with only notes for
   expect(items.get(item.id)?.state).toBe('PR_OPEN')
   expect(prs).toHaveLength(1)
 })
+
+/** a concern with a failing case: it counts in the review loop */
+const OFF_BY_ONE = {
+  kind: 'quality',
+  weight: 'change',
+  file: 'package.json',
+  title: 'off by one',
+  detail: 'the range ends one early',
+  scenario: '4.17.21 → allowed',
+}
+const NAMING = { kind: 'quality', weight: 'note', file: '', title: 'naming', detail: 'x' }
+/** a concern the reader gives no failing case: it does not count with `counts: evidence` */
+const NO_CASE = {
+  kind: 'quality',
+  weight: 'change',
+  file: 'a.ts',
+  title: 'feels wrong',
+  detail: '',
+  scenario: null,
+}
+
+/** a reader that answers a full reading with `full` and a round reading with `round` */
+const loopReader = (full: object, round: object) => (prompt: string) =>
+  prompt.includes('You read this change before') ? round : full
+
+/** an agent that changes something in every run: each run's answer is a change */
+const changing = (ws: string) => {
+  const p = join(ws, 'n.txt')
+  writeFileSync(p, String(Number(existsSync(p) ? readFileSync(p, 'utf8') : 0) + 1))
+}
+
+it('the review loop: a finding with a failing case goes back numbered, the answer is read as a round, fixed with its test, and the pull request says so', async () => {
+  const prs: string[] = []
+  const { items, factory, item, prompts } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto' },
+    reader: loopReader(
+      { summary: 's', findings: [OFF_BY_ONE, NAMING, NO_CASE] },
+      { summary: 'r', answers: [{ finding: 1, resolved: true }], findings: [] },
+    ),
+    agent: changing,
+    summary: (n) => (n === 2 ? 'Fixed.\n\nFixed finding 1: `src/range.test.ts`' : 'Bumped.'),
+    prs,
+  })
+  // round 1: only the finding with a failing case went back, numbered; the rest did not count
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  const message = items.events(item.id).findLast((e) => e.kind === 'message')
+  expect(message?.text).toContain('1. [quality] `package.json` off by one')
+  expect(message?.text).toContain('Fixed finding <n>: <test path>')
+  expect(message?.text).not.toContain('naming')
+  expect(message?.text).not.toContain('feels wrong')
+  expect(items.loops.rounds(item.id)).toMatchObject([{ n: 1, state: 'sent', run_id: null }])
+  await factory.execute(item.id)
+  // the answer was read as a round: the round's change against the finding sent
+  expect(items.pulls.review(item.id)?.scope).toBe('round')
+  expect(prompts.at(-1)).toContain('You read this change before')
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  const [round] = items.loops.rounds(item.id)
+  expect(round).toMatchObject({ n: 1, state: 'answered' })
+  expect(round?.run_id).toBe(items.runs(item.id).at(-1)?.id)
+  const byTitle = Object.fromEntries(items.loops.findings(item.id).map((f) => [f.title, f]))
+  expect(byTitle['off by one']).toMatchObject({
+    outcome: 'fixed',
+    test: 'src/range.test.ts',
+    round: 1,
+    counts: true,
+  })
+  // the unsent findings of the first reading stay in the round reading: still not counting
+  expect(byTitle.naming).toMatchObject({ outcome: 'note', counts: false })
+  expect(byTitle['feels wrong']).toMatchObject({ outcome: 'note', counts: false })
+  expect(items.loops.stop(item.id)).toMatchObject({ stop: 'no_findings', rounds: 1 })
+  expect(
+    items
+      .events(item.id)
+      .some(
+        (e) =>
+          e.text ===
+          `review round 1 answered at ${round?.answer_head?.slice(0, 7)}: 1 fixed, 0 refused, 0 open`,
+      ),
+  ).toBe(true)
+  // the pull request: rounds and cost, the finding with its test, the notes apart
+  expect(prs).toHaveLength(1)
+  const body = prs[0] as string
+  expect(body).toContain('## Review rounds before this pull request')
+  expect(body).toMatch(
+    /1 round with the agent · \$\d+\.\d\d for readings and round runs · stopped: no finding with a failing case or a proof left/,
+  )
+  expect(body).toContain(
+    '- **fixed** in round 1 [second reader, quality] `package.json` off by one, test `src/range.test.ts`',
+  )
+  expect(body.indexOf('### Notes that did not start a round')).toBeGreaterThan(
+    body.indexOf('**fixed**'),
+  )
+}, 30_000)
+
+it('the review loop: a refused finding is not sent again in the same words; it reaches the person', async () => {
+  const prs: string[] = []
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto', max_rounds: 3 },
+    reader: loopReader(
+      { summary: 's', findings: [OFF_BY_ONE] },
+      // the round reader still raises it
+      {
+        summary: 'r',
+        answers: [{ finding: 1, resolved: false, detail: 'still ends early' }],
+        findings: [],
+      },
+    ),
+    agent: changing,
+    summary: (n) => (n === 2 ? '- Refuse finding 1: the task asks for this range' : 'Bumped.'),
+    prs,
+  })
+  await factory.execute(item.id)
+  // rounds were left, the reader still raises it: refused, so not sent again; the PR opens
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(items.loops.rounds(item.id)).toHaveLength(1)
+  expect(items.events(item.id).filter((e) => e.kind === 'message')).toHaveLength(1)
+  expect(items.loops.findings(item.id)).toMatchObject([
+    { title: 'off by one', outcome: 'refused', reason: 'the task asks for this range', round: 1 },
+  ])
+  expect(items.loops.stop(item.id)?.stop).toBe('no_findings')
+  expect(prs[0]).toContain(
+    '- **refused** [second reader, quality] `package.json` off by one (failing case: 4.17.21 → allowed): the task asks for this range',
+  )
+}, 30_000)
+
+it('the review loop: a round whose answer fails verification stops the loop; the task goes to the person', async () => {
+  const prs: string[] = []
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    review: { fix: 'auto' },
+    reader: { summary: 's', findings: [OFF_BY_ONE] },
+    agent: changing,
+    // the second run's change breaks the test
+    failsIn: (tree) =>
+      existsSync(join(tree, 'n.txt')) && readFileSync(join(tree, 'n.txt'), 'utf8') === '2',
+    prs,
+  })
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  await factory.execute(item.id)
+  expect(items.lastVerified(item.id)?.verdict).toMatchObject({ status: 'fail' })
+  expect(items.get(item.id)?.state).toBe('REVIEW')
+  expect(prs).toEqual([])
+  expect(items.loops.rounds(item.id)).toMatchObject([{ n: 1, state: 'verification_failed' }])
+  expect(items.loops.findings(item.id)).toMatchObject([
+    { title: 'off by one', outcome: 'open', reason: "the round's change failed verification" },
+  ])
+  expect(items.loops.stop(item.id)?.stop).toBe('verification_failed')
+}, 30_000)
+
+it("the review loop: the task's budget stops it before a round; the finding stays open for the person", async () => {
+  const prs: string[] = []
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    // the reading alone costs $0.01
+    review: { fix: 'auto', budget_usd: 0.01 },
+    reader: { summary: 's', findings: [OFF_BY_ONE] },
+    prs,
+  })
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(items.loops.rounds(item.id)).toEqual([])
+  expect(items.loops.stop(item.id)).toMatchObject({ stop: 'budget', rounds: 0, cost_usd: 0.01 })
+  expect(items.loops.findings(item.id)).toMatchObject([
+    {
+      title: 'off by one',
+      outcome: 'open',
+      reason: "not sent: the task's review budget (review.budget_usd) is spent",
+    },
+  ])
+  expect(prs[0]).toContain('0 rounds with the agent')
+  expect(prs[0]).toContain('- **open** [second reader, quality] `package.json` off by one')
+  expect(
+    items
+      .events(item.id)
+      .some(
+        (e) =>
+          e.text ===
+          "review loop stopped after 0 rounds: the task's review budget (review.budget_usd) is spent",
+      ),
+  ).toBe(true)
+}, 30_000)
 
 const READING: ReviewReport = {
   summary: 's',

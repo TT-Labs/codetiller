@@ -254,7 +254,9 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     enabled: false,
     fix: 'off',
     level: 'concerns',
-    max_rounds: 1,
+    max_rounds: 2,
+    counts: 'evidence',
+    budget_usd: 3,
     deep_prove: true,
     prove: false,
     prove_timeout_s: 300,
@@ -274,6 +276,12 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
   expect(() => reviewSettings({ fix: 'always' })).toThrow()
   expect(() => reviewSettings({ level: 'all' })).toThrow()
   expect(() => reviewSettings({ rounds: 2 })).toThrow()
+  expect(reviewSettings({ counts: 'all', budget_usd: 0.5 })).toMatchObject({
+    counts: 'all',
+    budget_usd: 0.5,
+  })
+  expect(() => reviewSettings({ counts: 'some' })).toThrow()
+  expect(() => reviewSettings({ budget_usd: -1 })).toThrow()
 })
 
 it("a repository's .factory/factory.yaml overrides the factory's review settings, field by field", () => {
@@ -393,18 +401,26 @@ const mixed: ReviewReport = {
 it('the automatic round sends the concerns, or at level notes the notes as well', () => {
   const m = findingsMessage(findingsAt(mixed, 'concerns'), { round: { n: 1, of: 2 } })
   expect(m).toContain('has concerns about this change. This is review round 1 of 2')
-  expect(m).toContain('- [quality] `a.ts:3` wrong name: d')
+  // numbered: the agent answers each by its number
+  expect(m).toContain('1. [quality] `a.ts:3` wrong name: d')
   // a finding about the checks is a concern whatever its weight
-  expect(m).toContain('- [verification] `a.test.ts` asserts nothing')
+  expect(m).toContain('2. [verification] `a.test.ts` asserts nothing')
+  expect(m).toContain('`Fixed finding <n>: <test path>`')
+  expect(m).toContain('`Refuse finding <n>: <reason>`')
+  expect(m).toContain('A refused finding is not sent to you again')
   expect(m).not.toContain('style')
   const all = findingsMessage(findingsAt(mixed, 'notes'), { round: { n: 1, of: 1 } })
-  expect(all).toContain('- [note] style: x')
+  expect(all).toContain('3. [note] style: x')
   // concerns first
   expect(all.indexOf('wrong name')).toBeLessThan(all.indexOf('style'))
   // only notes: the agent is told they are notes
   const notes = findingsMessage(pickFindings(mixed, 'notes'), { round: { n: 1, of: 1 } })
   expect(notes).toContain('has notes on this change')
-  expect(notes).toContain('Where a note is wrong or not worth a change')
+  // a person's send keeps the bullets and the words of before
+  const byHand = findingsMessage(pickFindings(mixed, 'notes'), { person: 'jan' })
+  expect(byHand).toContain('- [note] style: x')
+  expect(byHand).toContain('Where a note is wrong or not worth a change')
+  expect(byHand).not.toContain('Refuse finding')
 })
 
 it('a person picks findings by number, concerns first, or by kind; the message names them', () => {
@@ -513,15 +529,15 @@ it("the message to the agent carries the deep reader's concerns, also without th
   const both = findingsMessage(findingsAt(second, 'concerns'), round, findingsAt(deep, 'concerns'))
   expect(both).toMatch(/^A second reader and a deep reader .* have concerns about this change/)
   expect(both).toContain(
-    '- [quality] `gw.ts` wrong name\n\nThe deep reader:\n\n- [quality] `gw.ts` URL field leaks',
+    '1. [quality] `gw.ts` wrong name\n\nThe deep reader:\n\n2. [quality] `gw.ts` URL field leaks',
   )
   expect(both).not.toContain('maybe')
   const deepOnly = findingsMessage([], round, findingsAt(deep, 'concerns'))
   expect(deepOnly).toMatch(/^A deep reader \(.* has concerns about this change/)
-  expect(deepOnly).toContain('- [quality] `gw.ts` URL field leaks')
+  expect(deepOnly).toContain('1. [quality] `gw.ts` URL field leaks')
   expect(deepOnly).not.toContain('The deep reader:')
   // at level notes, the deep reader's notes go too
-  expect(findingsMessage([], round, findingsAt(deep, 'notes'))).toContain('- [note] `gw.ts` maybe')
+  expect(findingsMessage([], round, findingsAt(deep, 'notes'))).toContain('2. [note] `gw.ts` maybe')
   // the second reader alone: as before
   expect(findingsMessage(findingsAt(second, 'concerns'), round)).toMatch(/^A second reader \(/)
 })
@@ -564,7 +580,7 @@ it("a failed deep reading holds back none of the second reader's findings in the
   // the usual rules: advisory, rounds used up, a pull request open
   for (const [s, at] of [
     [{ ...notes, fix: 'off' as const }, fresh],
-    [notes, { ...fresh, rounds: 1 }],
+    [notes, { ...fresh, rounds: 2 }],
     [notes, { ...fresh, prOpen: true }],
   ] as const)
     expect(roundFindings(s, failedDeep, at)).toEqual({ findings: [], deep: [] })

@@ -24,6 +24,7 @@ import {
 import { Pulls } from './pulls.js'
 import { Repos, Settings } from './registry.js'
 import { FactsRecords } from './registry-facts.js'
+import { ReviewLoops } from './review-loop.js'
 import { type Verdict, VerdictSchema } from './verdict.js'
 
 const SourceSchema = z.enum(LIMITS_SOURCES)
@@ -97,12 +98,15 @@ export class WorkItems {
   readonly alerts: Alerts
   /** the registry facts of a dependency task, the last time they were read */
   readonly registry: FactsRecords
+  /** the review loop of a task: its rounds, the findings it weighed, why it stopped */
+  readonly loops: ReviewLoops
 
   constructor(readonly store: Store) {
     this.db = store.sql
     this.alerts = new Alerts(this.db)
     this.registry = new FactsRecords(this.db)
     this.pulls = new Pulls(this.db)
+    this.loops = new ReviewLoops(this.db)
     this.repos = new Repos(this.db)
     this.settings = new Settings(this.db)
   }

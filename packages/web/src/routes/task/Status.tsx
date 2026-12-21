@@ -415,6 +415,99 @@ function ReaderFindings({
   )
 }
 
+type Loop = NonNullable<TaskDetail['reviewLoop']>
+
+// keyed by string: an outcome or stop added on the server renders as plain text
+const LOOP_OUTCOME: Record<string, { label: string; tone: Tone }> = {
+  open: { label: 'open', tone: 'danger' },
+  refused: { label: 'refused', tone: 'warning' },
+  sent: { label: 'sent, not answered', tone: 'neutral' },
+  fixed: { label: 'fixed', tone: 'success' },
+}
+const LOOP_STOP: Record<string, string> = {
+  no_findings: 'no finding with a failing case or a proof left',
+  max_rounds: 'the round limit was reached',
+  budget: "the task's review budget is spent",
+  no_change: 'the last round changed nothing',
+  verification_failed: "the last round's change failed verification",
+  reader_failed: 'a reader failed',
+}
+
+/**
+ * The review loop before the pull request: rounds and what they cost, why it stopped, each finding
+ * that counted with its outcome (open and refused first, as the server orders them: they are the
+ * person's to decide), then the notes that did not start a round.
+ */
+export function ReviewLoop({ loop }: { loop: Loop }) {
+  const counted = loop.findings.filter((f) => f.outcome !== 'note')
+  const notes = loop.findings.filter((f) => f.outcome === 'note')
+  const n = loop.rounds.length
+  return (
+    <div className="border-line border-t px-4 py-3">
+      <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2">
+        <span className="font-medium text-fg text-xs">Review rounds</span>
+        <span className="text-fg-subtle text-xs tabular-nums">
+          {n === 1 ? '1 round' : `${n} rounds`} with the agent · {usd(loop.cost_usd)} for readings
+          and round runs
+          {loop.stop ? ` · stopped: ${LOOP_STOP[loop.stop.stop] ?? loop.stop.stop}` : ''}
+        </span>
+      </div>
+      {n ? (
+        <ul className="mb-1.5 text-fg-muted text-xs tabular-nums">
+          {loop.rounds.map((r) => (
+            <li key={r.n}>
+              Round {r.n}: {r.head.slice(0, 7)} →{' '}
+              {r.answer_head ? r.answer_head.slice(0, 7) : 'not answered'} (
+              {r.state.replace('_', ' ')}) · run {usd(r.run_cost_usd)} · readings{' '}
+              {usd(r.readings_cost_usd)}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <ul className="space-y-1.5">
+        {counted.map((f) => {
+          const o = LOOP_OUTCOME[f.outcome] ?? { label: f.outcome, tone: 'neutral' as Tone }
+          return (
+            <li key={f.key} className="text-13 leading-relaxed">
+              <Badge tone={o.tone}>{o.label}</Badge>{' '}
+              <span className="font-medium text-fg">{f.title}</span>
+              <span className="ml-1.5 text-fg-subtle text-xs">
+                {f.reader === 'deep' ? 'deep reader' : 'second reader'}
+                {f.file ? ` · ${f.file}${f.line ? `:${f.line}` : ''}` : ''}
+              </span>
+              {f.scenario ? <p className="text-fg-muted">Failing case: {f.scenario}</p> : null}
+              {f.outcome === 'fixed' ? (
+                <p className="text-fg-muted">
+                  Round {f.round}: {f.test ? `test ${f.test}` : 'no test named'}
+                </p>
+              ) : f.reason ? (
+                <p className="text-fg-muted">
+                  {f.outcome === 'refused' ? 'The agent: ' : ''}
+                  {f.reason}
+                </p>
+              ) : null}
+            </li>
+          )
+        })}
+      </ul>
+      {notes.length ? (
+        <>
+          <p className="mt-2 mb-1 text-fg-subtle text-xs">
+            Notes that did not start a round (no failing case, no proof)
+          </p>
+          <ul className="space-y-1">
+            {notes.map((f) => (
+              <li key={f.key} className="text-13 text-fg-muted">
+                <Badge>{f.tag}</Badge> {f.title}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </div>
+  )
+}
+
 /** a reader's latest reading: its verdict, and how many findings ask for a change */
 function Reading({ label, reading }: { label: string; reading: StoredReading }) {
   const findings = reading.report?.findings ?? []
@@ -702,6 +795,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           canSend={QUEUEABLE.includes(data.item.state)}
         />
       ) : null}
+      {data.reviewLoop ? <ReviewLoop loop={data.reviewLoop} /> : null}
       <Findings
         label="Deep reader"
         hint="the change touches a path of review.deep: a read-only agent looked for inputs that get past its guards"
