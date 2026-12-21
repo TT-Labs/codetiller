@@ -34,7 +34,7 @@ factory:
 
   # second reader of every verified change. Off unless enabled here. deep: paths that get one
   # more, adversarial reading (none by default; usually set per repository).
-  review: { enabled: false, fix: off, level: concerns, max_rounds: 1, deep: [], deep_max_diff_chars: 80000 }
+  review: { enabled: false, fix: off, level: concerns, max_rounds: 1, round_reading: true, deep: [], deep_max_diff_chars: 80000 }
 
   # attempts one task may have side by side (`tiller task attempts`); 1 = off
   attempts: { max: 1 }
@@ -140,7 +140,7 @@ Factory [skills](skills.md) every task receives, before the repository's own and
 
 ### factory.review
 
-Turns on the [second reader](verification.md#second-reader): after a change passes verification, a read-only agent reads it against the task and reports what tests cannot say. It costs one more agent call per verified change.
+Turns on the [second reader](verification.md#second-reader): after a change passes verification, a read-only agent reads it against the task and reports what tests cannot say. It costs one more agent call per verified change. With `round_reading` on (the default), once the pull request is open, a run that only answered findings sent to it is read as a [round reading](verification.md#reading-only-the-rounds-change), on that round's diff alone.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -149,11 +149,15 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | `fix` | `off` | `off`: advisory. `auto`: its findings go back to the agent before the pull request opens, as far as `level` says. See [A review round before the pull request](verification.md#a-review-round-before-the-pull-request). |
 | `level` | `concerns` | With `fix: auto`, which findings go back. `concerns`: the concerns only, and only a reading with concerns starts a round. `notes`: the notes as well, and a reading with only notes starts a round too. |
 | `max_rounds` | `1` | With `fix: auto`, how many review rounds may run before the pull request opens, at either level. Findings a person sends from the dashboard or with `tiller task review --send` are not counted and not capped (see [Send findings by hand](verification.md#send-findings-by-hand)). |
+| `round_reading` | `true` | Once the pull request is open, read a run that only answered findings sent to it as a round: that run's diff and the findings sent, each said resolved or not. `false`: every reading of the second reader reads the whole change. The deep reader always reads the whole change. See [Reading only the round's change](verification.md#reading-only-the-rounds-change). |
 | `deep` | none: no deep reading | Globs of paths that guard something. A change that touches one gets one more reading with an adversarial brief, by the deep reader. An entry without `*` or `?` also covers everything below it, and an entry that cannot name a path (empty, `..`, `//`, a backslash, `[ ]`, `{ }`) is an error. See [A deeper reading of guarded paths](verification.md#a-deeper-reading-of-guarded-paths). |
 | `deep_model` | `model`, else the task's model | The model the deep reader reads with, on that model's harness, like `model`. Its entry in [`factory.model_limits`](#factorymodel_limits) sets the deep reader's budget. |
 | `deep_max_diff_chars` | `80000` | How many characters of diff the deep reader's prompt takes, from 1,000 to 1,000,000. The diff of the guarded paths must fit whole: when it is longer, the deep reading is an error and a human reads the change. The rest of the change fills what is left and is cut there. Raise it only for a model whose context holds it. |
 
 A repository overrides any of these in `review:` of its own `.factory/factory.yaml`. Its `deep` replaces the factory's list, it does not add to it.
+
+> [!NOTE]
+> **Recommended for `review.round_reading`: `true`, the default.** It saves the cost of reading the whole change again after a fix round on an open pull request. After a small round, a full reading mostly confirms what it read before, and pays for the whole change each time. A round reading pays for the round's diff and the findings sent. What it may miss: an interaction between the round's change and code the round did not touch, which only a reading of the whole change sees. Findings of the earlier reading that were not sent stay open as they were and are not read again. Set `false` for a repository where every reading must see the whole change. Compare the cost of both with [`tiller analyze`](cli.md#analyze-the-factory). Either way, every reading before the pull request opens is a full one, as is a run that also carried a message, a `/tiller` comment, a CI failure or an update.
 
 > [!NOTE]
 > **Recommended for `review.deep`.** List the code that guards something, where a mistake lets something through rather than breaking a feature: authentication and authorization, the sandbox and what may run in it, a gateway or proxy that decides what leaves or enters, a merge or release decision, and the verification of a change. Keep the list short. Each change that touches it costs one more reading, so a list that covers half the repository reads most changes twice. Set it in the repository's own `.factory/factory.yaml`, where the people who own the code keep it in review. `deep_model` may differ from the second reader's `model`: a stronger model for the adversarial reading of a few guarded paths, while the second reader reads every change on a cheaper one.

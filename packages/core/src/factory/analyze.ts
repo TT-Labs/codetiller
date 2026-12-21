@@ -24,6 +24,8 @@ export interface Reading {
   cost_usd: number | null
   duration_s: number | null
   created_at: string
+  /** `full` or `round` (only a round's change against the findings it answered); omitted = full */
+  scope?: string
 }
 
 /** A write run, with its transcript when one is there and its harness has a parser. */
@@ -118,6 +120,17 @@ export interface Analysis {
   triggers: Record<Trigger, number>
   /** per verdict of the second reader: readings, and how many a human message followed */
   reader: { verdict: string; readings: number; followedByHuman: number; rate: number | null }[]
+  /**
+   * What readings cost, full ones and round ones apart, and per task with a reading: what a
+   * period before round readings (`--since`, or a database copy) is compared with.
+   */
+  readingCost: {
+    full: Spend & { perReading: number | null }
+    round: Spend & { perReading: number | null }
+    /** tasks with at least one reading */
+    tasks: number
+    perTask: number | null
+  }
   transcripts: {
     /** write runs */
     runs: number
@@ -308,6 +321,19 @@ export function analyze(
     spend.readings.cost_usd +
     spend.deepReadings.cost_usd +
     spend.preflights.cost_usd
+  // the second reader's readings (deep readings are always full): full and round ones apart
+  const scoped = (scope: string) => {
+    const of = readings.filter((r) => (r.scope ?? 'full') === scope)
+    const cost_usd = sumOf(of, (r) => r.cost_usd)
+    return { count: of.length, cost_usd, perReading: ratio(cost_usd, of.length) }
+  }
+  const readTasks = tasks.filter((t) => t.readings.some(isSecond)).length
+  const readingCost = {
+    full: scoped('full'),
+    round: scoped('round'),
+    tasks: readTasks,
+    perTask: ratio(spend.readings.cost_usd, readTasks),
+  }
   const completed = tasks.filter((t) => t.item.state === 'COMPLETED')
   const done = tasks.filter(delivered)
   const ran = tasks.filter((t) => t.runs.length > 0)
@@ -431,6 +457,7 @@ export function analyze(
         followedByHuman: v.followed,
         rate: ratio(v.followed, v.readings),
       })),
+    readingCost,
     transcripts: {
       runs: runs.length,
       read: facts.length,
@@ -487,7 +514,7 @@ export async function loadAnalyzedTasks(
             duration_s: preflight.duration_s,
           },
           readings: store.sql.all<Reading>(
-            'SELECT run_id, reader, verdict, cost_usd, duration_s, created_at FROM work_reviews WHERE item_id = ? ORDER BY created_at',
+            'SELECT run_id, reader, verdict, cost_usd, duration_s, created_at, scope FROM work_reviews WHERE item_id = ? ORDER BY created_at',
             item.id,
           ),
         }
@@ -569,6 +596,15 @@ export function renderAnalysis(a: Analysis): string {
             `${r.verdict.padEnd(10)}${String(r.readings).padStart(5)} readings · a human message followed ${r.followedByHuman} (${pct(r.rate)})`,
         )
       : ['no readings']),
+    ...(a.readingCost.full.count + a.readingCost.round.count
+      ? [
+          ...(['full', 'round'] as const).map((k) => {
+            const c = a.readingCost[k]
+            return `${k.padEnd(10)}${String(c.count).padStart(5)} readings · ${usd(c.cost_usd)} · ${usd(c.perReading)} per reading`
+          }),
+          `per task  ${usd(a.readingCost.perTask)} over ${a.readingCost.tasks} tasks with a reading`,
+        ]
+      : []),
     '',
     `## Transcripts (${t.read} of ${t.runs} runs)`,
     `commands     ${COMMAND_KINDS.map((k) => `${k} ${t.commands[k]}`).join(' · ')}`,

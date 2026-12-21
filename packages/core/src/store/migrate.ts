@@ -81,6 +81,18 @@ export const MIGRATIONS: Migration[] = [
         db.exec("ALTER TABLE work_reviews ADD COLUMN reader TEXT NOT NULL DEFAULT 'second'")
     },
   },
+  {
+    name: 'a reading of the second reader keeps its scope and the findings sent from it (work_reviews.scope, .sent)',
+    // readings from before were all full ones; which of their findings went out is not known
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_reviews)').all() as { name: string }[]
+      ).map((c) => c.name)
+      if (!columns.includes('scope'))
+        db.exec("ALTER TABLE work_reviews ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'")
+      if (!columns.includes('sent')) db.exec('ALTER TABLE work_reviews ADD COLUMN sent TEXT')
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

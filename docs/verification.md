@@ -258,7 +258,7 @@ With `fix: auto` the reader's findings go back to the agent before anyone sees a
 
 1. The change passes verification and the reader reads it.
 2. If the reading starts a round at this level, the task has no pull request yet, and rounds are left, nothing is pushed. The findings the level sends become the agent's next message and a run is queued.
-3. That run is delivered the same way: verification, a new reading, and then the draft pull request, with the last reading and the number of rounds in its description.
+3. That run is delivered the same way: verification, a new reading of the whole change, and then the draft pull request, with the last reading and the number of rounds in its description.
 
 The timeline names each round, what it sent, and that the factory sent it: `second reader: 1 concern and 2 notes ([quality] …; [note] …; [note] …) sent to the agent (round 1 of 1)`.
 
@@ -276,6 +276,7 @@ factory:
     fix: auto                # off (default): advisory · auto: findings go back to the agent
     level: concerns          # concerns (default) · notes: the notes go back as well
     max_rounds: 1            # review rounds before the pull request opens
+    round_reading: true      # default; false: every reading reads the whole change
 ```
 
 A repository can override any of these in its own `.factory/factory.yaml`, which wins field by field. It is read from git at the task's base commit, never from the agent's workspace:
@@ -303,7 +304,34 @@ The findings become the agent's next message, from the person who sent them, and
 - when the change was read again after the dashboard or `--findings` showed the reading, so a person never sends findings they have not seen;
 - when the branch moved on after the reading, for example when the agent committed again and verification then failed, so findings it may have worked on already are not sent again.
 
-The timeline records who sent which findings. The message is the person's, as if they had written it (it counts as a human intervention in the [metrics](tasks.md#metrics)), and the line `findings of the second reader sent to the agent by hand: 1 note ([note] …)` follows. Both are under the person's name when the [sign-in proxy](operations.md#sign-in-through-a-proxy) names them. Like a `/tiller` comment, this is not a review round: it is not counted toward `max_rounds` and not capped by it.
+The timeline records who sent which findings. The message is the person's, as if they had written it (it counts as a human intervention in the [metrics](tasks.md#metrics)), and the line `findings of the second reader sent to the agent by hand: 1 note ([note] …)` follows. Both are under the person's name when the [sign-in proxy](operations.md#sign-in-through-a-proxy) names them. Like a `/tiller` comment, this is not a review round: it is not counted toward `max_rounds` and not capped by it. Once the pull request is open, the run that answers the findings is read as a [round reading](#reading-only-the-rounds-change): only its change, against the findings sent.
+
+### Reading only the round's change
+
+A full reading reads the whole change again, also after a small fix round. So once the pull request is open, with [`review.round_reading`](configuration.md#factoryreview) on (the default), a run that only answered findings sent to it is read as a **round reading**: the reader gets the diff of that round alone (from the commit it read last to the new head), the task, and the findings that were sent, numbered. For each finding it says whether the round resolved it, and it reports what the round's own diff brought that it would raise. It reads with the prompt `prompts/factory/review-round.md`, which a working directory can override like any other prompt.
+
+The round reading becomes the task's reading, as any other does:
+
+- A sent finding the reader says is resolved is dropped.
+- A sent finding it says is not resolved, or does not answer about, stays open, with what the reader says is still missing.
+- A finding of the earlier reading that was not sent stays open as it was. The round did not set out to answer it, and it was not read again.
+- What the round's diff brought is added.
+
+The verdict (`concerns`, `notes`, `ok`) is taken over what stays open, so an unresolved concern keeps the task's verdict at `concerns`, on the task page, in the [merge decision](configuration.md#merge-decision) and for a further send. The timeline line starts with `second reader, this round's change since <commit>: resolved …` (or `none of the sent findings resolved`), followed by the findings that stay open.
+
+Only the second reader reads rounds. The [deep reader](#a-deeper-reading-of-guarded-paths) always reads the whole change, and its reading is not changed by a round. Every other reading of the second reader reads the whole change against the task's base commit:
+
+- every reading before the pull request opens, the readings of [automatic review rounds](#a-review-round-before-the-pull-request) included;
+- a run queued by anything besides sent findings, or by sent findings together with something else: a human message, a `/tiller` comment, a CI failure, an [update from the base branch](pull-requests.md#when-the-base-branch-moves);
+- a retry, and a run after a failed verification;
+- a run after a write run that the model API's [rate limit](operations.md#model-api-rate-limits) cut off. The cut-off run's messages (a `/tiller` comment, say) and a merge of the base branch it left open reach the next run, so that run carries more than the findings;
+- a change the factory made without a run (an update from the base branch);
+- a run whose head does not descend from the commit the last reading read, such as after the branch was made again from a new base;
+- every run, with `review.round_reading: false`.
+
+When a person sends findings from the same reading twice before the run that answers them, both sends count: the round reading gets the findings of both.
+
+`tiller analyze` shows what full and round readings cost apart, per reading and per task with a reading (see [Analyze the factory](cli.md#analyze-the-factory)). Use `--since` to compare a period before round readings with one after.
 
 ### A deeper reading of guarded paths
 

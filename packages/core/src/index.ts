@@ -108,6 +108,7 @@ export {
   REVIEW_LEVELS,
   type Reader,
   type ReviewLevel,
+  type ReviewScope,
   type ReviewSettings,
   type ReviewVerdict,
   reviewSettings,

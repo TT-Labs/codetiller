@@ -7,6 +7,7 @@ import {
   deepPathsText,
   diffForPrompt,
   factorySection,
+  findingNumbers,
   findingsAt,
   findingsMessage,
   lockfileWritten,
@@ -14,6 +15,7 @@ import {
   MAX_DIFF_CHARS,
   numberedFindings,
   parseReview,
+  parseRoundAnswer,
   pickFindings,
   REVIEW_DEFAULTS,
   type ReviewReport,
@@ -22,8 +24,10 @@ import {
   reviewSettings,
   reviewVerdict,
   roundFindings,
+  roundReport,
   sendsBack,
   sentFindings,
+  sentFindingsList,
 } from './review.js'
 
 const answer = (report: unknown) => `Read it.\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``
@@ -144,12 +148,14 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     fix: 'off',
     level: 'concerns',
     max_rounds: 1,
+    round_reading: true,
   })
   expect(reviewSettings({ enabled: true, fix: 'auto', model: 'claude-opus-5-5' })).toEqual({
     enabled: true,
     fix: 'auto',
     level: 'concerns',
     max_rounds: 1,
+    round_reading: true,
     model: 'claude-opus-5-5',
   })
   expect(reviewSettings({ fix: 'auto', level: 'notes' }).level).toBe('notes')
@@ -168,6 +174,7 @@ it("a repository's .factory/factory.yaml overrides the factory's review settings
     fix: 'off',
     level: 'concerns',
     max_rounds: 2,
+    round_reading: true,
   })
   expect(resolveReview(factory, 'review: { level: notes }\n')).toEqual({
     ...factory,
@@ -419,4 +426,73 @@ it('review.deep_max_diff_chars: default the prompt limit, bounded', () => {
   expect(() => reviewSettings({ deep_max_diff_chars: 10 })).toThrow()
   expect(() => reviewSettings({ deep_max_diff_chars: 5_000_000 })).toThrow()
   expect(() => reviewSettings({ deep_max_diff_chars: 1.5e4 + 0.5 })).toThrow()
+})
+
+const PREVIOUS: ReviewReport = {
+  summary: 'first',
+  findings: [
+    { kind: 'quality', weight: 'note', file: '', title: 'style', detail: 'x' },
+    { kind: 'quality', weight: 'change', file: 'a.ts', line: 3, title: 'not asked', detail: 'd' },
+    { kind: 'verification', weight: 'change', file: 'a.test.ts', title: 'skipped', detail: '' },
+  ],
+}
+
+it('a round reading: a sent finding resolved goes, one not resolved or not answered stays open, one not sent stays as it was', () => {
+  // concerns first: 1 = not asked, 2 = skipped, 3 = style
+  expect(findingNumbers(PREVIOUS, pickFindings(PREVIOUS, [1, 3]))).toEqual([1, 3])
+  // by value: the same findings of the reading as stored and read back
+  expect(findingNumbers(PREVIOUS, structuredClone(pickFindings(PREVIOUS, [2, 3])))).toEqual([2, 3])
+  const sent = [1, 3]
+  // the round reader's list: numbered in the order they were sent
+  expect(sentFindingsList(PREVIOUS, sent)).toBe(
+    '1. [quality] `a.ts:3` not asked: d\n2. [note] style: x',
+  )
+  const answer = parseRoundAnswer(
+    `Done.\n\n\`\`\`json\n${JSON.stringify({
+      summary: 'Partly.',
+      answers: [
+        { finding: 1, resolved: false, detail: 'only one of two call sites' },
+        { finding: 2, resolved: true },
+      ],
+      findings: [{ kind: 'quality', weight: 'note', file: 'b.ts', title: 'new', detail: '' }],
+    })}\n\`\`\``,
+  )
+  const r = roundReport(PREVIOUS, sent, answer, 'abcdef0123')
+  expect(r.findings.map((f) => f.title)).toEqual(['not asked', 'skipped', 'new'])
+  expect(r.findings[0]?.detail).toBe('d (still open after the round: only one of two call sites)')
+  expect(r.round).toEqual({ from: 'abcdef0123', resolved: [PREVIOUS.findings[0]] })
+  // what stays open decides the verdict: the task keeps its concerns
+  expect(reviewVerdict(r)).toBe('concerns')
+  expect(renderReview(r).split('\n').slice(0, 2)).toEqual([
+    "second reader, this round's change since abcdef0: resolved [note] style",
+    'second reader: 2 concerns, 1 note',
+  ])
+  // an answer that leaves a finding out: it stays open
+  const silent = roundReport(PREVIOUS, [1], parseRoundAnswer(answer_({ summary: 's' })), 'f')
+  expect(silent.findings.map((f) => f.title)).toEqual(['not asked', 'skipped', 'style'])
+  expect(renderReview(silent).split('\n')[0]).toBe(
+    "second reader, this round's change since f: none of the sent findings resolved",
+  )
+  // everything resolved, nothing new: no concerns left
+  const all = roundReport(
+    { summary: '', findings: [PREVIOUS.findings[1] as never] },
+    [1],
+    parseRoundAnswer(answer_({ answers: [{ finding: 1, resolved: true }] })),
+    'f',
+  )
+  expect(reviewVerdict(all)).toBe('ok')
+  // a stored round report reads back with its round
+  expect(parseReview(answer_(r)).round?.resolved).toHaveLength(1)
+  expect(() => parseRoundAnswer('no block')).toThrow('no JSON block')
+})
+
+const answer_ = (report: unknown) => `\`\`\`json\n${JSON.stringify(report)}\n\`\`\``
+
+it('review.round_reading: on by default, set in tiller.yaml or by the repository', () => {
+  expect(REVIEW_DEFAULTS.round_reading).toBe(true)
+  expect(reviewSettings({ round_reading: false }).round_reading).toBe(false)
+  expect(() => reviewSettings({ round_reading: 'no' })).toThrow()
+  expect(resolveReview(REVIEW_DEFAULTS, 'review: { round_reading: false }\n').round_reading).toBe(
+    false,
+  )
 })

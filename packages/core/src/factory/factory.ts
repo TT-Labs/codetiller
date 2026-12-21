@@ -926,8 +926,14 @@ export class Factory {
     const item = this.base.mustGet(id)
     if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
     const head = await this.head(id)
-    const { message, note } = this.delivery.findingsToSend(id, which, { ...opts, head })
-    return this.enqueue(id, message, { person: opts.person, note })
+    const { message, note, reading, sent } = this.delivery.findingsToSend(id, which, {
+      ...opts,
+      head,
+    })
+    const queued = await this.enqueue(id, message, { person: opts.person, note })
+    // what the run that answers them is read against (a round reading, while the PR is open)
+    this.items.pulls.setSent(reading, sent)
+    return queued
   }
 
   onboard(repo: string, opts: Parameters<typeof onboardRepo>[2]) {
