@@ -138,10 +138,10 @@ A report in JUnit XML is what most test runners can write, so a runner the detec
 
 ## A repository's own image
 
-`image` is optional. Without it the repository runs in the sandbox image of the factory, which has Node (npm, pnpm, yarn, bun), Go, Python (venv, pip, uv), common tools and the agents' command line tools: Claude Code, OpenCode 2.2.5 and Codex 0.177.4 (OpenCode and Codex have no adapter that runs yet). The profile `tiller repo add` proposes leaves `image` out, so the repository follows the factory through upgrades. A file that names the factory's own image (`ghcr.io/tt-labs/codetiller-base:<release>` or `codetiller/base:dev`, as proposals of earlier releases did) is treated the same: it runs in the image of the factory's current release. A repository that needs more — a system library, another runtime — can name its own image. Two conditions:
+`image` is optional. Without it the repository runs in the sandbox image of the factory, which has Node (npm, pnpm, yarn, bun), Go, Python (venv, pip, uv), common tools and the agents' command line tools: Claude Code, OpenCode 2.2.5 and Codex 0.177.4 (Codex has no adapter that runs yet). The profile `tiller repo add` proposes leaves `image` out, so the repository follows the factory through upgrades. A file that names the factory's own image (`ghcr.io/tt-labs/codetiller-base:<release>` or `codetiller/base:dev`, as proposals of earlier releases did) is treated the same: it runs in the image of the factory's current release. A repository that needs more — a system library, another runtime — can name its own image. Two conditions:
 
 - The image must already be on the host (or pullable by the cluster on Kubernetes). The factory does not build it.
-- It must contain the command line tool of the agent the task runs (Claude Code; OpenCode once it runs). Derive it from `ghcr.io/tt-labs/codetiller-base`.
+- It must contain the command line tool of the agent the task runs (Claude Code, or OpenCode for the [`opencode` harness](configuration.md#the-opencode-harness)). Derive it from `ghcr.io/tt-labs/codetiller-base`.
 
 `tiller tools` shows which commands agents tried and did not find, which tells you what an image is missing.
 
@@ -149,7 +149,7 @@ A report in JUnit XML is what most test runners can write, so a runner the detec
 
 With a GitHub token that can read issues, the factory imports open issues that carry the repository's label (`tiller` unless you chose another) as tasks, once each. Import never queues a run: the task appears as `IMPORTED` and waits for a human. See [Tasks](tasks.md#from-github-issues).
 
-With `security.sources: [dependabot]` in the repository's [`factory.repos` entry](configuration.md#security), it also imports the repository's open Dependabot alerts, grouped per package, one task each. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+With `security.sources: [dependabot]` in the repository's [`factory.repos` entry](configuration.md#security), it also imports the repository's open Dependabot alerts, grouped per package, one task each. See [From Dependabot alerts](tasks.md#from-dependabot-alerts). With `code-scanning` in `security.sources`, it imports the open code scanning alerts, one task per alert. See [From code scanning alerts](tasks.md#from-code-scanning-alerts). With [`security.queue: auto`](configuration.md#automatic-queueing), the factory queues the tasks from alerts itself, within daily limits; a task from an issue always waits for a human.
 
 ## Limits
 

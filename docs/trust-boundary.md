@@ -24,7 +24,7 @@ It does not have: the model key, the GitHub token, the Docker socket or the clus
 
 The agent's container joins a network with no route out and reaches only the **model gateway**.
 
-The gateway forwards three things to the model API — creating messages, counting tokens, listing models — and adds the API key itself. It refuses everything else:
+The gateway forwards three things to the Anthropic API — creating messages, counting tokens, listing models — and adds the API key itself. It can also forward to a [local model server](#a-local-model-server) and to the [OpenAI Responses API](#the-openai-responses-api), each with rules of its own below. On the Anthropic route it refuses everything else:
 
 - other hosts and `CONNECT` tunnels,
 - other endpoints of the model API (batches, files, admin),
