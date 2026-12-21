@@ -528,8 +528,62 @@ const defined = (o: ReviewOverride) =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as ReviewOverride
 
 /**
+ * The settings the operator decides for one repository: tiller.yaml `factory.review`, with the
+ * repository's entry `factory.repos.<owner/name>.review` over it, field by field.
+ */
+export function operatorReview(factory: ReviewSettings, entry?: ReviewOverride): ReviewSettings {
+  return entry ? { ...factory, ...defined(entry) } : factory
+}
+
+/**
+ * The settings a repository's own file may only lower, never raise, against the operator's
+ * ({@link operatorReview}): for each, whether the repository's value `own` raises the spend over
+ * the operator's settings `op`; null = the key is not narrow-only. A value equal to the operator's raises nothing.
+ */
+export const NARROW_ONLY_REVIEW: {
+  [K in keyof ReviewOverride]-?:
+    | ((own: NonNullable<ReviewOverride[K]>, op: ReviewSettings) => boolean)
+    | null
+} = {
+  enabled: (own, op) => own && !op.enabled,
+  fix: (own, op) => own === 'auto' && op.fix !== 'auto',
+  model: (own, op) => own !== op.model,
+  deep_model: (own, op) => own !== deepModel(op),
+  max_rounds: (own, op) => own > op.max_rounds,
+  level: (own, op) => own === 'notes' && op.level !== 'notes',
+  counts: (own, op) => own === 'all' && op.counts !== 'all',
+  round_reading: (own, op) => !own && op.round_reading,
+  deep_max_diff_chars: (own, op) => own > deepMaxDiff(op),
+  // free for a repository: what guards something is its knowledge; how a reader classifies
+  // costs the same either way
+  deep: null,
+  classify: null,
+  // factory only: rejected before (FACTORY_ONLY_REVIEW)
+  budget_usd: null,
+  deep_prove: null,
+  prove: null,
+  prove_timeout_s: null,
+  prove_after_fix: null,
+}
+
+const shown = (v: unknown) => (v === undefined ? 'unset' : String(v))
+
+/** what the operator's settings say for a key, for the error: a model unset is the task's */
+const operatorValue = (k: keyof ReviewOverride, op: ReviewSettings) =>
+  k === 'deep_model'
+    ? (deepModel(op) ?? "the task's model")
+    : k === 'model'
+      ? (op.model ?? "the task's model")
+      : k === 'deep_max_diff_chars'
+        ? deepMaxDiff(op)
+        : shown(op[k])
+
+/**
  * The settings for one task: the repository's own `.factory/factory.yaml` (at the task's base
- * commit) wins, field by field, over the factory's.
+ * commit) over the operator's (`factory`: tiller.yaml's, with the repository's entry there; see
+ * {@link operatorReview}), field by field. The spend is the operator's: the file may set `deep`
+ * and `classify`, and move every other setting toward less spend only ({@link NARROW_ONLY_REVIEW});
+ * one that raises it, or a factory-only setting, is an error that names it.
  */
 export function resolveReview(factory: ReviewSettings, repoFile?: string): ReviewSettings {
   if (repoFile === undefined) return factory
@@ -549,6 +603,15 @@ export function resolveReview(factory: ReviewSettings, repoFile?: string): Revie
       `.factory/factory.yaml review: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
     )
   }
+  const raised = (Object.keys(NARROW_ONLY_REVIEW) as (keyof ReviewOverride)[]).filter((k) => {
+    const v = own[k]
+    const raises = NARROW_ONLY_REVIEW[k] as ((own: unknown, op: ReviewSettings) => boolean) | null
+    return v !== undefined && raises?.(v, factory) === true
+  })
+  if (raised.length)
+    throw new UserError(
+      `.factory/factory.yaml review: ${raised.map((k) => `${k}: ${shown(own[k])}`).join(', ')} would raise what the factory's tiller.yaml sets for this repository (${raised.map((k) => `${k}: ${operatorValue(k, factory)}`).join(', ')}); a repository may only lower the review's spend, the operator raises it in tiller.yaml (factory.review, or factory.repos.<owner/name>.review)`,
+    )
   return { ...factory, ...defined(own) }
 }
 

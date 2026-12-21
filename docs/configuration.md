@@ -164,7 +164,50 @@ Turns on the [second reader](verification.md#second-reader): after a change pass
 | `prove_timeout_s` | `300` | The most seconds one proof run may take, from 30 to 3,600: a reading's tests, per suite, in a fresh container. A run that takes longer proves nothing. Factory only. |
 | `prove_after_fix` | `true` | A proven finding sent to the agent (by a review round or by hand) goes with its test. The test runs again, unchanged, on every new head the factory delivers after that, in the same conditions as above. A pass counts only when the runner exits 0. A test that passes closes the finding on that head only. A test that does not pass keeps the finding open, whatever the agent's summary says, and holds back the [merge decision](#merge-decision). `false`: the message goes without the test, nothing runs again, and the merge decision does not look at proofs. See [A proven finding in the round](verification.md#a-proven-finding-in-the-round). Factory only. |
 
-A repository overrides any of these in `review:` of its own `.factory/factory.yaml`, except `budget_usd`, `deep_prove`, `prove`, `prove_timeout_s` and `prove_after_fix`. Its `deep` replaces the factory's list, it does not add to it. The proving settings are the factory's alone, because the repository's file is written by the same kind of change the readers read; the budget is the operator's spend. A repository's file that sets one of them is an error that names it, and it stops the second reader for the task like any other invalid `review` setting.
+#### Who decides what
+
+The readings and the rounds are paid with the operator's model key, so the spend is the operator's decision. A repository may narrow it, never widen it. The repository's file is also written by the same kind of change the readers read.
+
+- **The operator** decides, in `tiller.yaml`: `factory.review` for every repository, and [`factory.repos.<owner/name>.review`](#review) for one repository. The operator turns the readers on (`enabled`), turns the review loop on (`fix: auto`), and picks the models (`model`, `deep_model`). The operator's `max_rounds` is the most rounds a repository may have, and `deep_max_diff_chars` the largest deep prompt.
+- **The repository** may set these in `review:` of its own `.factory/factory.yaml`, read at the task's base commit:
+  - `deep`, the paths that guard something, which the repository knows best. Its list replaces the operator's, it does not add to it.
+  - `classify`, which costs the same either way.
+  - Any key below, but only to the operator's value or toward less spend.
+
+| Key | A repository may set | It may not set |
+| --- | --- | --- |
+| `enabled` | `false` | `true`, unless the operator's is `true` |
+| `fix` | `off` | `auto`, unless the operator's is `auto` |
+| `model`, `deep_model` | the operator's model, which changes nothing | any other model. An unset `deep_model` is `model`, else the task's model, so a repository cannot name one |
+| `max_rounds` | the operator's value or lower | more than the operator's |
+| `level` | `concerns` | `notes`, unless the operator's is `notes` |
+| `counts` | `evidence` | `all`, unless the operator's is `all` |
+| `round_reading` | `true` | `false`, unless the operator's is `false` |
+| `deep_max_diff_chars` | the operator's value or lower | more than the operator's |
+
+`budget_usd`, `deep_prove`, `prove`, `prove_timeout_s` and `prove_after_fix` are the operator's alone: a repository's file cannot set them at all.
+
+A repository's file that breaks one of these rules is an error that names each key, its value and the operator's value. For example: `.factory/factory.yaml review: fix: auto would raise what the factory's tiller.yaml sets for this repository (fix: off); …`. It stops the second reader for the task like any other invalid `review` setting. The pull request opens with `second reader failed: …`, and no round runs. The operator's value is `factory.review` with the repository's entry in `factory.repos` over it. A repository file that only narrows works as before.
+
+> [!NOTE]
+> **Recommended: decide spend in `tiller.yaml`, and leave `deep` to the repositories.** Set `factory.review` for the factory as a whole, with `enabled`, `fix`, `max_rounds`, `budget_usd` and, where you have a second model, `model` or `deep_model`. Use [`factory.repos.<owner/name>.review`](#review) for a repository that should read more or less than the rest. Let each repository list its guarded paths in `deep` of its own `.factory/factory.yaml`, where the people who own the code keep the list in review. A repository can switch the readers or the loop off there, or lower `max_rounds`, without asking the operator. A repository that used to turn the reader or `fix: auto` on in its own file needs an entry in `factory.repos` now. Its file then fails until the entry is there:
+>
+> ```yaml
+> # tiller.yaml: the operator
+> factory:
+>   review: { enabled: true, fix: auto, max_rounds: 2, budget_usd: 3 }
+>   repos:
+>     acme/docs:
+>       review: { enabled: false }               # no readings for this repository
+>     acme/payments:
+>       review: { deep_model: claude-opus-5-5, max_rounds: 3 }
+> ```
+>
+> ```yaml
+> # .factory/factory.yaml in acme/payments: the repository
+> review:
+>   deep: [src/auth, src/ledger/settle.ts]
+> ```
 
 A reader's test runs where the repository's own tests run in verification: on a fresh export of the head it read, in a fresh container with no network and no credentials. The dependencies are installed (or found) on that export before the reader's files are added, so nothing the reader writes decides what is installed, and the test run mounts them read-only. Only new test files are added, and only those files run. The factory refuses a path that is:
 
@@ -347,6 +390,18 @@ Onboarding and its baseline check (`tiller repo add`) stay at the default branch
 
 `base` is checked when `tiller.yaml` is read: a value that is not a valid branch name (`a..b`, `next/`, `-x`, `HEAD`, a space) is an error that names the repository. `tiller doctor` checks that the branch exists on GitHub and fails with `FAIL base <owner/name>` when it does not. Without the branch, a new task of the repository cannot be created.
 
+#### review
+
+The [`factory.review`](#factoryreview) settings for this one repository, key by key over `factory.review`. Every key of `factory.review` may be set here, the operator-only ones too. Default: none, so the repository has `factory.review` as it is. These are the operator's values: the repository's own `.factory/factory.yaml` may only narrow them (see [Who decides what](#who-decides-what)). A key or value that `factory.review` would refuse is an error when `tiller.yaml` is read, and the error names the repository.
+
+```yaml
+factory:
+  review: { enabled: true, fix: off }
+  repos:
+    acme/shop:
+      review: { fix: auto, max_rounds: 3 }   # the review loop for this repository only
+```
+
 #### security
 
 How much security work the factory may do on the repository without a human. Everything is off by default: a repository without an entry, or an entry without `security`, behaves as before.
@@ -378,7 +433,7 @@ factory:
 The block is checked when `tiller.yaml` is read: an unknown key, source or value is an error that names the repository, whether the factory knows the repository or not. `tiller repo list` and the dashboard's Settings page show what is switched on for each repository.
 
 > [!WARNING]
-> Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight`, `review` and `git`, nothing here can be overridden from the repository.
+> Only the operator grants autonomy. A repository cannot: `security:` in its own `.factory/factory.yaml` is an error, and its tasks do not run until it is removed. Unlike `preflight` and `git`, and `review` within the operator's bounds, nothing here can be overridden from the repository.
 
 > [!NOTE]
 > `sources: [dependabot]` [imports Dependabot alerts](tasks.md#from-dependabot-alerts), `sources: [code-scanning]` [code scanning alerts](tasks.md#from-code-scanning-alerts), and `queue`, `max_per_day` and `max_cost_usd_per_day` decide whether the factory queues them. With `merge: auto` the factory records on the timeline whether a pull request [may merge without a human](#merge-decision), and turns on GitHub's [auto-merge](#auto-merge) for one that may. It never merges itself.

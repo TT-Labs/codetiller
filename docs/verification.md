@@ -343,7 +343,7 @@ factory:
     classify: scenario       # default: a finding with a failing case is a concern · weight: as before
 ```
 
-A repository can override any of these in its own `.factory/factory.yaml`, which wins field by field, except the settings for [proving a finding with a test](configuration.md#factoryreview) (`deep_prove`, `prove`, `prove_timeout_s`, `prove_after_fix`), which only the factory's `tiller.yaml` sets. It is read from git at the task's base commit, never from the agent's workspace:
+The spend is the operator's. A repository's own `.factory/factory.yaml` may narrow these settings, field by field, but never widen them. It may switch the reader or the loop off, lower `max_rounds`, and set its `deep` paths. It cannot turn the reader or `fix: auto` on, pick a model, or go above the operator's `max_rounds`. The operator sets that per repository in `tiller.yaml` ([Who decides what](configuration.md#who-decides-what)). The settings for [proving a finding with a test](configuration.md#factoryreview) (`deep_prove`, `prove`, `prove_timeout_s`, `prove_after_fix`) and `budget_usd` are the operator's alone. The file is read from git at the task's base commit, never from the agent's workspace:
 
 ```yaml
 # .factory/factory.yaml

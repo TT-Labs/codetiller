@@ -1,6 +1,7 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { UserError } from '../util/errors.js'
+import { type ReviewOverride, ReviewSettingsSchema } from './review.js'
 
 /**
  * tiller.yaml `factory.repos.<owner/name>.security`: how much the factory may do on a repository
@@ -81,6 +82,8 @@ const RepoSettingsSchema = z
         error: (i) => `${JSON.stringify(i.input)} is not a valid branch name`,
       })
       .optional(),
+    /** the review settings the operator sets for this repository, over `factory.review` */
+    review: ReviewSettingsSchema.optional(),
   })
   .strict()
 
@@ -92,6 +95,11 @@ export interface RepoSettings {
    * undefined = the repository's default branch
    */
   base?: string
+  /**
+   * `factory.review` for this repository, field by field (`operatorReview`): the operator's, so
+   * the repository's own file may only lower it; undefined = `factory.review` as it is
+   */
+  review?: ReviewOverride
 }
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
@@ -136,6 +144,7 @@ export function repoSettings(raw: unknown): Record<string, RepoSettings> {
     out[repo] = {
       security: r.data.security ?? SECURITY_OFF,
       ...(r.data.base === undefined ? {} : { base: r.data.base }),
+      ...(r.data.review === undefined ? {} : { review: r.data.review }),
     }
   }
   return out

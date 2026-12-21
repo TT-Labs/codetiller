@@ -15,6 +15,7 @@ import {
   lockfileWrittenText,
   MAX_DIFF_CHARS,
   numberedFindings,
+  operatorReview,
   parseReview,
   parseRoundAnswer,
   pickFindings,
@@ -290,25 +291,89 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
 })
 
 it("a repository's .factory/factory.yaml overrides the factory's review settings, field by field", () => {
-  const factory = { ...auto, model: 'claude-opus-5-5' }
+  const factory = { ...REVIEW_DEFAULTS, ...auto, model: 'claude-opus-5-5' }
   expect(resolveReview(factory, undefined)).toBe(factory)
   expect(resolveReview(factory, 'sandbox: {}\n')).toEqual(factory)
   expect(resolveReview(factory, 'review: { fix: off }\n')).toEqual({ ...factory, fix: 'off' })
-  expect(resolveReview(REVIEW_DEFAULTS, 'review: { enabled: true, max_rounds: 2 }\n')).toEqual({
-    ...REVIEW_DEFAULTS,
-    enabled: true,
-    max_rounds: 2,
-    round_reading: true,
-    classify: 'scenario',
-  })
+  // a value equal to the factory's raises nothing
+  expect(
+    resolveReview(
+      { ...REVIEW_DEFAULTS, enabled: true },
+      'review: { enabled: true, max_rounds: 2 }\n',
+    ),
+  ).toEqual({ ...REVIEW_DEFAULTS, enabled: true, max_rounds: 2 })
   expect(resolveReview(REVIEW_DEFAULTS, 'review: { classify: weight }\n').classify).toBe('weight')
-  expect(resolveReview(factory, 'review: { level: notes }\n')).toEqual({
+  expect(resolveReview({ ...factory, level: 'notes' }, 'review: { level: concerns }\n')).toEqual({
     ...factory,
-    level: 'notes',
+    level: 'concerns',
   })
   expect(() => resolveReview(factory, 'review: { fix: maybe }\n')).toThrow(
     /^\.factory\/factory\.yaml review: /,
   )
+})
+
+it("the review's spend is the operator's: a repository may narrow it, never widen it", () => {
+  const off = REVIEW_DEFAULTS
+  const on = { ...REVIEW_DEFAULTS, enabled: true, fix: 'auto' as const, model: 'claude-sonnet-5-5' }
+  const raises = (factory: typeof off, file: string) => () => resolveReview(factory, file)
+  // turning the reader or the review loop on, picking a model, or more rounds: rejected, named
+  expect(raises(off, 'review: { enabled: true }\n')).toThrow(
+    ".factory/factory.yaml review: enabled: true would raise what the factory's tiller.yaml sets for this repository (enabled: false); a repository may only lower the review's spend, the operator raises it in tiller.yaml (factory.review, or factory.repos.<owner/name>.review)",
+  )
+  expect(raises(on, 'review: { fix: auto }\n')).not.toThrow()
+  expect(raises({ ...on, fix: 'off' }, 'review: { fix: auto }\n')).toThrow(
+    /fix: auto would raise .* \(fix: off\)/,
+  )
+  expect(raises(on, 'review: { deep_model: claude-opus-5-5 }\n')).toThrow(
+    /deep_model: claude-opus-5-5 would raise .* \(deep_model: claude-sonnet-5-5\)/,
+  )
+  expect(raises(off, 'review: { deep_model: claude-opus-5-5 }\n')).toThrow(
+    /\(deep_model: the task's model\)/,
+  )
+  expect(raises(on, 'review: { model: claude-opus-5-5 }\n')).toThrow(/model: claude-opus-5-5/)
+  expect(raises(on, 'review: { max_rounds: 3 }\n')).toThrow(
+    /max_rounds: 3 would raise .* \(max_rounds: 2\)/,
+  )
+  // every other key that raises spend: only toward less
+  expect(raises(on, 'review: { level: notes }\n')).toThrow(/level: notes/)
+  expect(raises(on, 'review: { counts: all }\n')).toThrow(/counts: all/)
+  expect(raises(on, 'review: { round_reading: false }\n')).toThrow(/round_reading: false/)
+  expect(raises(on, 'review: { deep_max_diff_chars: 100000 }\n')).toThrow(
+    /deep_max_diff_chars: 100000 would raise .* \(deep_max_diff_chars: 80000\)/,
+  )
+  // several at once: each named
+  expect(raises(off, 'review: { enabled: true, fix: auto, max_rounds: 9 }\n')).toThrow(
+    /review: enabled: true, fix: auto, max_rounds: 9 would raise .* \(enabled: false, fix: off, max_rounds: 2\)/,
+  )
+  // deep paths are the repository's; turning things off or lowering is accepted
+  expect(resolveReview(on, 'review: { deep: [src/auth/**], enabled: false }\n')).toEqual({
+    ...on,
+    deep: ['src/auth/**'],
+    enabled: false,
+  })
+  expect(
+    resolveReview(
+      { ...on, level: 'notes', counts: 'all', round_reading: false, deep_max_diff_chars: 200_000 },
+      'review: { fix: off, max_rounds: 1, level: concerns, counts: evidence, round_reading: true, deep_max_diff_chars: 50000, model: claude-sonnet-5-5, deep_model: claude-sonnet-5-5 }\n',
+    ),
+  ).toMatchObject({
+    fix: 'off',
+    max_rounds: 1,
+    level: 'concerns',
+    counts: 'evidence',
+    round_reading: true,
+    deep_max_diff_chars: 50_000,
+  })
+  // what the operator sets for the repository in tiller.yaml is the bound the file is held to
+  const forRepo = operatorReview(off, { enabled: true, fix: 'auto', max_rounds: 4 })
+  expect(forRepo).toMatchObject({ enabled: true, fix: 'auto', max_rounds: 4, budget_usd: 3 })
+  expect(operatorReview(off, undefined)).toBe(off)
+  expect(
+    resolveReview(forRepo, 'review: { enabled: true, fix: auto, max_rounds: 3 }\n'),
+  ).toMatchObject({
+    max_rounds: 3,
+  })
+  expect(raises(forRepo, 'review: { max_rounds: 5 }\n')).toThrow(/\(max_rounds: 4\)/)
 })
 
 it("proving is the factory's setting: on for the deep reader, off for the second, never set by a repository", () => {
@@ -337,14 +402,14 @@ it("proving is the factory's setting: on for the deep reader, off for the second
   expect(() =>
     resolveReview(
       REVIEW_DEFAULTS,
-      'review: { enabled: true, deep_prove: false, prove_timeout_s: 60 }\n',
+      'review: { enabled: false, deep_prove: false, prove_timeout_s: 60 }\n',
     ),
   ).toThrow(
     ".factory/factory.yaml review: deep_prove, prove_timeout_s are settings of the factory's tiller.yaml (factory.review) only; a repository cannot set them",
   )
   // what the factory set stays as it is under a repository's other settings
-  expect(resolveReview(set, 'review: { enabled: true }\n')).toMatchObject({
-    enabled: true,
+  expect(resolveReview(set, 'review: { enabled: false }\n')).toMatchObject({
+    enabled: false,
     deep_prove: false,
     prove: true,
     prove_timeout_s: 600,
@@ -662,12 +727,15 @@ it('a round reading: a sent finding resolved goes, one not resolved or not answe
 
 const answer_ = (report: unknown) => `\`\`\`json\n${JSON.stringify(report)}\n\`\`\``
 
-it('review.round_reading: on by default, set in tiller.yaml or by the repository', () => {
+it('review.round_reading: on by default, set in tiller.yaml, turned on by the repository', () => {
   expect(REVIEW_DEFAULTS.round_reading).toBe(true)
   expect(reviewSettings({ round_reading: false }).round_reading).toBe(false)
   expect(() => reviewSettings({ round_reading: 'no' })).toThrow()
-  expect(resolveReview(REVIEW_DEFAULTS, 'review: { round_reading: false }\n').round_reading).toBe(
-    false,
+  const full = { ...REVIEW_DEFAULTS, round_reading: false }
+  expect(resolveReview(full, 'review: { round_reading: true }\n').round_reading).toBe(true)
+  // full readings cost more: only the operator turns round readings off
+  expect(() => resolveReview(REVIEW_DEFAULTS, 'review: { round_reading: false }\n')).toThrow(
+    /round_reading: false would raise/,
   )
 })
 
