@@ -38,7 +38,9 @@ import {
 } from './model.js'
 import type { RunLimitSources } from './model-limits.js'
 import { commitMessage } from './naming.js'
+import { wasHeld } from './overlap.js'
 import {
+  ACCEPTED_RECOMMENDATIONS,
   gate,
   type PreflightLimits,
   parsePreflight,
@@ -129,6 +131,12 @@ export class Runs {
         throw e
       }
       if (go && dailyCap && this.dailyBudgetSpent(id, 'PREFLIGHT')) return
+      // the estimate it just got overlaps with work in flight: back to the queue, behind that
+      // work (the assessment stays: it is not run again when the task's turn comes)
+      if (go && this.base.fileHold(id) && this.items.transition(id, ['PREFLIGHT'], 'QUEUED')) {
+        this.base.fileHold(id, { note: true })
+        return
+      }
       // the human gate: enqueue again (with answers / to run anyway), split, or cancel
       if (!this.items.transition(id, ['PREFLIGHT'], go ? 'RUNNING' : 'WAITING_FOR_HUMAN')) return
       if (!go) return this.base.log(`${id}: preflight → WAITING_FOR_HUMAN`)
@@ -288,6 +296,7 @@ export class Runs {
    * from the tracker (an issue, a Dependabot alert) or from a split starts from where its branch
    * (`FactoryBase.branchOf`: the repository's `base`, else the default branch) is now, not where
    * it was at import: weeks may have passed, and the earlier parts of a split have been merged.
+   * So does any task the queue held back behind work its files overlap with (`overlap.ts`).
    */
   private async workspace(item: WorkItem) {
     const repo = this.base.paths.repo(item.id)
@@ -303,14 +312,19 @@ export class Runs {
       // a task that started where its pull request cannot go would run for nothing
       if (!MOVES_TO_HEAD.includes(item.source) && !this.items.pulls.pr(item.id))
         await this.mayStart(item)
-      // a dependency bump on an old base would update a stale lockfile
-      if (MOVES_TO_HEAD.includes(item.source)) {
+      // a dependency bump on an old base would update a stale lockfile; a task the queue held
+      // back behind overlapping work starts from the base that has that work, else it waited
+      // for nothing
+      const moves = MOVES_TO_HEAD.includes(item.source)
+      const held = !moves && wasHeld(this.items, item.id)
+      if (moves || held) {
         await this.deps.workspaces.fetch(item.repo)
-        const branch = this.base.branchOf(item)
+        // a held task stays on the branch it started on (`mayStart` checked it is one it may)
+        const branch = moves ? this.base.branchOf(item) : await this.startBranch(item)
         const head = await this.base.branchHead(item.repo, branch)
         if (head !== item.base_commit) {
           this.items.setBase(item.id, head)
-          const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
+          const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}${held ? ' (it waited for overlapping work)' : ''}`
           this.items.event(item.id, 'factory', 'state', moved)
           current = this.base.mustGet(item.id)
         }
@@ -320,6 +334,12 @@ export class Runs {
         await repo.init(cache, current.base_commit, current.branch)
     }
     return { ws: this.base.paths.workspaceDir(item.id), repo, item: current }
+  }
+
+  /** The branch a task that has no pull request yet started on (see `FactoryBase.startedOn`). */
+  private async startBranch(item: WorkItem): Promise<string | undefined> {
+    const started = await this.base.startedOn(item)
+    return 'refused' in started ? this.base.branchOf(item) : started.branch
   }
 
   /**
@@ -410,7 +430,9 @@ export class Runs {
     const messages = items.pendingMessageEvents(item.id)
     const issue = issueText(
       item,
-      messages.map((m) => m.text),
+      messages.filter((m) => m.actor !== 'factory').map((m) => m.text),
+      [],
+      messages.filter((m) => m.actor === 'factory').map((m) => m.text),
     )
     const prompt = (await this.base.paths.prompt('preflight.md'))
       // the sizes that actually stop a task: limit plus tolerance
@@ -513,8 +535,11 @@ export class Runs {
     // every attempt counts: the stored run is the one whose report decided
     items.setPreflight(item.id, { verdict, report, limits, run_id: runId, ...spentOver(agents) })
     items.event(item.id, 'factory', 'preflight', text, runId)
+    // the repository's setting answered the questions: the write run hears it as a message
+    if (verdict === 'answered')
+      items.event(item.id, 'factory', 'message', ACCEPTED_RECOMMENDATIONS, runId)
     this.base.log(`${item.id}: preflight ${verdict}`)
-    return verdict === 'pass'
+    return verdict === 'pass' || verdict === 'answered'
   }
 
   /**
@@ -541,6 +566,8 @@ export class Runs {
     const implement = await this.base.paths.prompt('implement.md')
     const pending = items.pendingMessageEvents(item.id)
     const messages = pending.map((m) => m.text)
+    // what the factory adds itself: on a first run under its own heading, not the human's
+    const notes: string[] = []
     const resume = item.session_id ?? undefined
     // The agent's last commit did not pass verification and a human sends it back: it has to
     // know what failed, whatever the human wrote. (An update or a CI failure says so itself.)
@@ -554,28 +581,33 @@ export class Runs {
       verdict.run_id === lastRun?.id &&
       (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
     if (resume && failedLast && !messages.some((m) => m.includes('verification')))
-      messages.unshift(
+      notes.push(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
       )
     // the same session goes on: it has to know why it stopped
     const last = runs.at(-1)
     if (resume && last && cutOff.has(last.id))
-      messages.unshift(
+      notes.unshift(
         "Your last run was cut off by the model API's rate limit before it ended. Go on where it stopped: what is above still applies.",
       )
     // An open merge is concluded by this run's commit, markers and all: the agent hears of it
     // even when the update's own message is no longer pending (a worker restarted mid-run, an
     // update that died before it queued the task).
     const open = (await repo.merging()) ? await repo.conflicts() : []
-    if (open.length) messages.unshift(openMergeMessage(open))
+    if (open.length) notes.unshift(openMergeMessage(open))
     // replacer functions: `$&`, `$'` or `$$` in an issue or a message must stay literal
     const prompt = resume
       ? (await this.base.paths.prompt('continue.md')).replace('{{message}}', () =>
-          messages.join('\n\n---\n\n'),
+          [...notes, ...messages].join('\n\n---\n\n'),
         )
       : implement.replace('{{issue}}', () =>
           [
-            issueText(item, messages, items.preflight(item.id)?.report?.questions),
+            issueText(
+              item,
+              pending.filter((m) => m.actor !== 'factory').map((m) => m.text),
+              items.preflight(item.id)?.report?.questions,
+              [...notes, ...pending.filter((m) => m.actor === 'factory').map((m) => m.text)],
+            ),
             // the repository's known-unstable tests: a failure of one is not the run's to chase
             unstableSection(items.repos.unstable(item.repo)),
           ]

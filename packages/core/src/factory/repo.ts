@@ -27,6 +27,13 @@ export const FACTORY_IDENTITY: GitIdentity = { name: 'tiller', email: 'tiller@lo
 const ident = (who: GitIdentity) => ['-c', `user.name=${who.name}`, '-c', `user.email=${who.email}`]
 const IDENT = ident(FACTORY_IDENTITY)
 
+/** a diff that no attribute or driver of the work tree shapes; `reading` = all files as text */
+const diffFlags = (reading = false) => [
+  reading ? '--text' : '--binary',
+  '--no-textconv',
+  '--no-ext-diff',
+]
+
 /**
  * Trusted host-side git for one work item. The git dir lives in `<holder>/.git`,
  * which is never mounted into a container; the agent-writable workspace is only its work tree.
@@ -225,8 +232,27 @@ export class TaskRepo {
     return this.git(['diff', '--cached', '--binary', 'HEAD'])
   }
 
-  diff(from: string, to: string) {
-    return this.git(['diff', '--binary', from, to])
+  /**
+   * The diff of `from..to`. As a patch (default): binary-safe, for `git apply`. `reading`: for a
+   * reader, every file as text. Either way the work tree's `.gitattributes` (the agent's) and any
+   * diff driver cannot change what is shown: no textconv, no external diff, and with `reading` no
+   * file is a "binary patch" because an attribute (`-diff`, `binary`) says so.
+   */
+  diff(from: string, to: string, opts: { reading?: boolean } = {}) {
+    return this.git(['diff', ...diffFlags(opts.reading), from, to])
+  }
+
+  /**
+   * The diff of `from..to` for a reader (as {@link diff} with `reading`), limited to `paths` (each
+   * taken literally, no pathspec magic of its own), or with `exclude` of everything but them.
+   */
+  diffOf(from: string, to: string, paths: string[], mode: 'only' | 'exclude' = 'only') {
+    const magic = mode === 'exclude' ? ':(exclude,literal)' : ':(literal)'
+    // the magic must apply whatever the environment says about pathspecs
+    return this.git(
+      ['diff', ...diffFlags(true), from, to, '--', ...paths.map((p) => `${magic}${p}`)],
+      { GIT_LITERAL_PATHSPECS: '0' },
+    )
   }
 
   /**

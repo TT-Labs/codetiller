@@ -25,7 +25,7 @@ Commands act on the working directory they run in: its `tiller.db`, `artifacts/`
 | --- | --- |
 | `tiller ui` | Starts the API, the web UI and the worker, and prints the link with the API token. |
 | `tiller daemon` | The worker without the UI: imports labelled issues, follows pull requests, executes the runs humans queued. |
-| `tiller task run` | Executes queued runs in the foreground until the queue is empty. A queued task held back by the model API's rate limit is waited for: the command keeps running until the back-off ends and the task has run. See [Operations](operations.md#model-api-rate-limits). |
+| `tiller task run` | Executes queued runs in the foreground until the queue is empty. A queued task held back by the model API's rate limit is waited for: the command keeps running until the back-off ends and the task has run. See [Operations](operations.md#model-api-rate-limits). A task that waits for other work (the part before it in a split, or [work its files overlap with](tasks.md#tasks-that-touch-the-same-files)) stays queued: the command lists each one with what it waits for. |
 
 Run one of the three at a time on a working directory.
 
@@ -110,17 +110,19 @@ Options of `tiller task enqueue`:
 | --- | --- |
 | `--no-preflight` | Start the first run without the read-only assessment. |
 | `--model <id>` | Run on this model from now on. `default`: back to the default. |
-| `--out-of-order` | A part of a split: start without waiting for the part before it. |
+| `--out-of-order` | Start without waiting: for the part before it in a split, or for running work and open pull requests its files overlap with. Also works on a queued task. See [Tasks that touch the same files](tasks.md#tasks-that-touch-the-same-files). |
+| `--as-one` | The [preflight](tasks.md#preflight) found the task too large: run it as one task, without the proposed split. The timeline records it. |
+| `--accept-recommendations` | Answer each of the preflight's questions with the option it recommends (`Recommended: <option>`). Refused when a question carries no recommendation. For a task the preflight found too large, only together with `--as-one`. A message goes along with it. |
 
 ### Look
 
 | Command | What it does |
 | --- | --- |
 | `tiller task list` | All tasks with their state. |
-| `tiller task show <id>` | The timeline of a task: human messages, agent questions and summaries, runs. The preflight's size limits and each run's limits, with where each came from (`model`, `config`, `project`, …). A run manifest that is there but cannot be read gets a one-line warning. |
+| `tiller task show <id>` | The timeline of a task: human messages, agent questions and summaries, runs. The preflight's size limits and each run's limits, with where each came from (`model`, `config`, `project`, …). What a task that has not run waits for because its files overlap with other work. A run manifest that is there but cannot be read gets a one-line warning. |
 | `tiller task diff <id>` | The change on the task branch against its base, as a patch for `git apply`. |
 | `tiller task manifest <runId>` | What a run was made of: repository commit, skills, model, the agent's command line tool and its version (`agent.harness_version`, as the container reported it), image, prompt. `--check` verifies every input is still there and unchanged; exit 1 on drift. |
-| `tiller task metrics` | Delivery, first pass, human interventions and cost, over all tasks and per repository, config and model. |
+| `tiller task metrics` | Delivery, first pass, human interventions and cost, over all tasks and per repository, config and model. Base merges and conflicts per task, week by week. |
 
 ### Pull requests, verification, CI
 
@@ -130,7 +132,7 @@ Options of `tiller task enqueue`:
 | `tiller task update <id>` | Brings the base branch (the one the pull request targets) into the task. A clean merge is verified and pushed; conflicts are queued for the agent. Before a pull request exists it merges the branch the task started from, and refuses for a task that started on neither the base nor the default branch. |
 | `tiller task verify <id>` | Verifies the task branch again without an agent run, and pushes when it passes. |
 | `tiller task ci <id>` | What the repository's CI says about the task's pull request. `--fix` sends the failing checks and the end of their logs to the agent. |
-| `tiller task review <id>` | Runs the second reader on its own. Nothing is recorded on the task (except with `--send`, which reads nothing and sends the last reading's findings to the agent). When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
+| `tiller task review <id>` | Runs the second reader on its own, or with `--deep` the [deep reader](verification.md#a-deeper-reading-of-guarded-paths). Nothing is recorded on the task (except with `--send`, which reads nothing and sends the last reading's findings to the agent). When the reader's report cannot be read, the change is read once more and the output starts with the reason (`second reader's report could not be read: …`). The cost shown is that of both readings. |
 
 Options of `tiller task verify`:
 
@@ -147,6 +149,7 @@ Options of `tiller task review`:
 | `--head <commit>` | Up to this commit. Default: the head of the task branch. |
 | `--json` | Print the report as JSON. `retried` is `null`, or `{ text, run_id }` when the first report could not be read and the change was read once more (`run_id` is that first reading's run). |
 | `--task-only` | Give the reader the task text without the human messages that came later. |
+| `--deep` | The deep reader in place of the second reader: the adversarial brief, on `review.deep_model` (else `review.model`, else the task's model). It reads the changed paths that the repository's `review.deep` (its `.factory/factory.yaml` at the task's base, over tiller.yaml) matches, or every changed path when none does, and the output starts with which. With `--json`, `deep` holds the globs, the guarded paths and the model. Not with `--findings` or `--send`, which are of the second reader's last reading. |
 | `--findings` | Print the findings of the task's last reading, numbered, concerns first. Reads nothing. |
 | `--send <which>` | Send findings of the task's last reading to the agent and queue a run: `all`, `concerns`, `notes`, or numbers from `--findings` (`1,3`). Needs `--reading`. Refused when the branch moved on after the reading. Recorded on the timeline, not counted as a review round. See [Send findings by hand](verification.md#send-findings-by-hand). |
 | `--reading <run>` | With `--send`: the run id of the reading `--findings` printed. Refused when the change was read again since. |
@@ -168,10 +171,10 @@ Options of `tiller task review`:
 
 | Section | What it shows |
 | --- | --- |
-| Spend | Cost and count of write runs, second reader readings and preflights. Cost per completed task (merged or accepted). Delivered tasks and the first-pass rate, as `tiller task metrics` counts them: of the delivered tasks (a pull request, or the last verification passed), those done by one run without a human message after work started. Runs per task that ran. |
+| Spend | Cost and count of write runs, second reader readings, deep reader readings (on a line of their own) and preflights. Cost per completed task (merged or accepted). Delivered tasks and the first-pass rate, as `tiller task metrics` counts them: of the delivered tasks (a pull request, or the last verification passed), those done by one run without a human message after work started. Runs per task that ran. |
 | Time | Median and 90th percentile per phase of a round: `waiting` (queued to run started, including the preflight), `agent`, `verification`, `second reader`, `delivery` (to the push or pull request). Also created to completed. |
 | What started each run | `first` (the first queueing), `person` (a message, a `/tiller` comment, queued again), `review_round` (the second reader's concerns), `moved_base` (an update from the base branch that conflicts), `ci` (CI failed on the pull request), `auto_queue` (`security.queue: auto`), `retry` (after the model API's rate limit). |
-| Second reader | Readings per verdict, and how often a human message followed a reading before the task's next run. What [full and round readings](verification.md#reading-only-the-rounds-change) cost apart (count, cost, cost per reading), and the cost of readings per task with a reading. |
+| Second reader | The second reader's readings per verdict, and how often a human message followed one before the task's next run. What its [full and round readings](verification.md#reading-only-the-rounds-change) cost apart (count, cost, cost per reading), and the cost of its readings per task with a reading. The deep reader's readings are not counted here. |
 | Transcripts | From each write run's `transcript.jsonl`: shell commands by kind (`edit`, `test`, `install`, `lint`, `build`, `git`, `search`, `read`, `other`), tool calls, tool errors, tool calls before the first edit, and tokens. An edit is an edit tool call or a shell command that changes files: `sed -i`, `perl -i`, a redirect or `tee` into a file (not under `/dev` or `/tmp`), Python or Node code that writes a file, `git apply`, `patch`. A transcript line that cannot be read is skipped; the rest of the transcript counts. |
 
 Tasks marked as experiments are left out, as in `tiller task metrics`.

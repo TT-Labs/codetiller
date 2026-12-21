@@ -213,6 +213,13 @@ CREATE TABLE IF NOT EXISTS work_order (
   total INTEGER NOT NULL
 );
 
+-- A task a human sent out of order: its first run does not wait for the work in flight its
+-- preflight estimate overlaps with (a running task, an open pull request of the factory).
+CREATE TABLE IF NOT EXISTS work_out_of_order (
+  item_id TEXT PRIMARY KEY REFERENCES work_items(id),
+  at TEXT NOT NULL
+);
+
 -- Attempts: tasks that try the same work side by side, a human picks one. `group_id` = the task
 -- they were made from (itself position 1); `position` in the group.
 CREATE TABLE IF NOT EXISTS work_attempts (
@@ -229,10 +236,11 @@ CREATE TABLE IF NOT EXISTS work_experiments (
 
 -- Second reader: a read-only agent reads a change that passed verification, before it is pushed.
 -- One row per reading; `head` = the commit read. Advisory: `verdict` is ok, notes, concerns or
--- error. `scope`: `full` = the whole change against the task's base commit; `round` = only the
--- change of a round that answered findings sent from the reading before it (its `report` then
--- holds what stays open). `sent` = JSON list of the numbers (concerns first, 1-based) of this
--- reading's findings last sent to the agent; NULL = none were.
+-- error. `reader` = `second`, or `deep`: the reading with an adversarial brief of a change that
+-- touches a path of `review.deep`. `scope`: `full` = the whole change against the task's base
+-- commit; `round` = only the change of a round that answered findings sent from the reading
+-- before it (its `report` then holds what stays open). `sent` = JSON list of the numbers
+-- (concerns first, 1-based) of this reading's findings last sent to the agent; NULL = none were.
 CREATE TABLE IF NOT EXISTS work_reviews (
   run_id TEXT PRIMARY KEY,
   item_id TEXT NOT NULL REFERENCES work_items(id),
@@ -243,6 +251,7 @@ CREATE TABLE IF NOT EXISTS work_reviews (
   turns INTEGER,
   duration_s REAL,
   created_at TEXT NOT NULL,
+  reader TEXT NOT NULL DEFAULT 'second',
   scope TEXT NOT NULL DEFAULT 'full',
   sent TEXT
 );

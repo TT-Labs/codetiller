@@ -276,8 +276,16 @@ export const useImportIssues = () => {
 }
 
 export const useEnqueue = (id: string) =>
-  useTaskMutation((v: { message: string; skipPreflight?: boolean }) =>
-    write(api.tasks[':id'].enqueue.$post({ param: { id } }, json(v))),
+  useTaskMutation(
+    (v: {
+      message: string
+      skipPreflight?: boolean
+      outOfOrder?: boolean
+      /** at the preflight's gate: run a task found too large as one, without the split */
+      asOne?: boolean
+      /** at the preflight's gate: answer each question with the option it recommends */
+      acceptRecommendations?: boolean
+    }) => write(api.tasks[':id'].enqueue.$post({ param: { id } }, json(v))),
   )
 
 /**

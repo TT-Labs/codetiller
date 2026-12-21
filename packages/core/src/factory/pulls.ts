@@ -3,6 +3,7 @@ import { type Db, fromJson, toJson } from '../store/db.js'
 import type { CiCheck, CiStatus } from './forge.js'
 import type { WorkItem } from './model.js'
 import {
+  type Reader,
   type ReviewReport,
   ReviewReportSchema,
   type ReviewScope,
@@ -53,6 +54,8 @@ export interface StoredReview {
   item_id: string
   /** the commit that was read */
   head: string
+  /** `second` = the second reader; `deep` = the deep reader of a change to a `review.deep` path */
+  reader: Reader
   verdict: ReviewVerdict
   report: ReviewReport | null
   cost_usd: number | null
@@ -146,13 +149,14 @@ export class Pulls {
     )
   }
 
-  /** The second reader's latest reading of the task's change; undefined = none yet. */
-  review(itemId: string): StoredReview | undefined {
+  /** One reader's latest reading of the task's change; undefined = none yet. */
+  review(itemId: string, reader: Reader = 'second'): StoredReview | undefined {
     const row = this.db.one<
       Omit<StoredReview, 'report' | 'sent'> & { report: string | null; sent: string | null }
     >(
-      'SELECT * FROM work_reviews WHERE item_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+      'SELECT * FROM work_reviews WHERE item_id = ? AND reader = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
       itemId,
+      reader,
     )
     return (
       row && {
@@ -163,13 +167,24 @@ export class Pulls {
     )
   }
 
-  /** `scope` omitted = a full reading */
-  addReview(r: Omit<StoredReview, 'created_at' | 'scope' | 'sent'> & { scope?: ReviewScope }) {
+  /** `reader` omitted = the second reader; `scope` omitted = a full reading */
+  addReview(
+    r: Omit<StoredReview, 'created_at' | 'reader' | 'scope' | 'sent'> & {
+      reader?: Reader
+      scope?: ReviewScope
+    },
+  ) {
     this.db.run(
       `INSERT OR REPLACE INTO work_reviews
-         (run_id, item_id, head, verdict, report, cost_usd, turns, duration_s, created_at, scope)
-       VALUES (@run_id, @item_id, @head, @verdict, @report, @cost_usd, @turns, @duration_s, @created_at, @scope)`,
-      { ...r, scope: r.scope ?? 'full', report: toJson(r.report), created_at: this.db.now() },
+         (run_id, item_id, head, reader, verdict, report, cost_usd, turns, duration_s, created_at, scope)
+       VALUES (@run_id, @item_id, @head, @reader, @verdict, @report, @cost_usd, @turns, @duration_s, @created_at, @scope)`,
+      {
+        reader: 'second',
+        scope: 'full',
+        ...r,
+        report: toJson(r.report),
+        created_at: this.db.now(),
+      },
     )
   }
 
@@ -178,7 +193,7 @@ export class Pulls {
     this.db.run('UPDATE work_reviews SET sent = ? WHERE run_id = ?', toJson(sent), runId)
   }
 
-  /** what every reading of the task cost so far */
+  /** what every reading of the task cost so far, the deep reader's included */
   reviewCost(itemId: string): number {
     return (
       this.db.one<{ usd: number }>(

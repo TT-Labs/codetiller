@@ -302,6 +302,49 @@ it("the second reader's verdicts, and whether a human message followed before th
   ])
 })
 
+it("the deep reader's readings and cost are on their own line, and in no figure of the second reader", () => {
+  const reading = (
+    run_id: string,
+    reader: 'second' | 'deep' | undefined,
+    verdict: string,
+    m: number,
+  ) => ({
+    run_id,
+    ...(reader ? { reader } : {}),
+    verdict,
+    cost_usd: reader === 'deep' ? 0.75 : 0.25,
+    duration_s: 10,
+    created_at: at(m),
+  })
+  const t = task({
+    runs: [{ run: run('a', 0) }],
+    // a row from before readers were named is the second reader's
+    readings: [reading('r1', undefined, 'ok', 10), reading('d1', 'deep', 'concerns', 11)],
+    events: timeline([
+      [0, 'factory', 'run_started', 'run 1', 'a'],
+      [5, 'factory', 'run_finished', 'run 1', 'a'],
+      [6, 'factory', 'verification', 'verification passed'],
+      // the deep reader's word comes after the second reader's; here the second one is missing
+      [12, 'factory', 'review', 'deep reader: 1 concern'],
+      // after both readings, before any further run
+      [20, 'human', 'message', 'look at the gateway'],
+    ]),
+  })
+  const a = analyze([t])
+  expect(a.spend).toMatchObject({
+    readings: { count: 1, cost_usd: 0.25 },
+    deepReadings: { count: 1, cost_usd: 0.75 },
+    total_usd: 1,
+  })
+  // the human message counts after the second reader's reading only, under its verdict
+  expect(a.reader).toEqual([{ verdict: 'ok', readings: 1, followedByHuman: 1, rate: 1 }])
+  // the deep reader's line on the timeline is not the second reader's phase
+  expect(a.time.phases.find((p) => p.phase === 'second reader')?.n).toBe(0)
+  const text = renderAnalysis(a)
+  expect(text).toMatch(/^readings {4}\s+1 {2}\$0\.25$/m)
+  expect(text).toMatch(/^deep reads\s+1 {2}\$0\.75$/m)
+})
+
 it('human messages are those after work started', () => {
   const t = task({
     events: timeline([
@@ -365,6 +408,12 @@ describe('on a database file', () => {
       a.id,
       store.sql.now(),
     )
+    store.sql.run(
+      `INSERT INTO work_reviews (run_id, item_id, head, reader, verdict, cost_usd, created_at)
+       VALUES ('deep-a', ?, 'h', 'deep', 'ok', 0.4, ?)`,
+      a.id,
+      store.sql.now(),
+    )
     items.event(a.id, 'human', 'message', 'please rename it')
     mkdirSync(join(artifacts, 'run-a'), { recursive: true })
     writeFileSync(
@@ -407,7 +456,9 @@ describe('on a database file', () => {
     expect(report.spend).toMatchObject({
       runs: { count: 1, cost_usd: 1.5 },
       readings: { count: 1, cost_usd: 0.25 },
+      deepReadings: { count: 1, cost_usd: 0.4 },
     })
+    expect(tasks[0]?.readings.map((r) => r.reader)).toEqual(['second', 'deep'])
     expect(report.triggers.first).toBe(1)
     expect(report.reader).toEqual([
       { verdict: 'concerns', readings: 1, followedByHuman: 1, rate: 1 },

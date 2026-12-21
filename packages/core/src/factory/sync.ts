@@ -57,6 +57,7 @@ import type { WorkItems } from './items.js'
 import {
   ciForDecision,
   type MergeDecision,
+  type MergeInput,
   mergeDecision,
   mergeDecisionText,
 } from './merge-decision.js'
@@ -687,9 +688,27 @@ export class Sync {
       verdict,
       ci: ciForDecision(live),
       review: review?.head === head ? review.verdict : null,
+      ...(await this.deepFor(item, head)),
       changes: await this.changesOf(item, head).catch(() => null),
       alerts: this.items.alerts.forItem(item.id),
     })
+  }
+
+  /**
+   * The deep reader's part of the merge decision, worked out again from the change at `head`: a
+   * head that touches a path of `review.deep` needs the deep reader's reading of that head; one
+   * that does not, none. When it cannot be told, a human decides (fails closed).
+   */
+  private async deepFor(item: WorkItem, head: string): Promise<Pick<MergeInput, 'deep'>> {
+    let guarded: string[]
+    try {
+      guarded = await this.delivery.deepNeeded(item, head)
+    } catch {
+      return { deep: 'unknown' }
+    }
+    if (!guarded.length) return {}
+    const read = this.items.pulls.review(item.id, 'deep')
+    return { deep: read?.head === head ? read.verdict : null }
   }
 
   /**

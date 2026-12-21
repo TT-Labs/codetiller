@@ -99,12 +99,14 @@ export {
   PreflightLimitsSchema,
   type PreflightVerdict,
   type ResolvedLimits,
+  recommendsAll,
 } from './factory/preflight.js'
 // named by the inferred types of the API routes
 export type { PrSyncState } from './factory/pulls.js'
 export {
   numberedFindings,
   REVIEW_LEVELS,
+  type Reader,
   type ReviewLevel,
   type ReviewScope,
   type ReviewSettings,

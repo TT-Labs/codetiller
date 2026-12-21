@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { type Config, HARNESSES, parseTranscript, UserError } from '@codetiller/core'
+import { type Config, HARNESSES, parseTranscript, recommendsAll, UserError } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
 import { type ApiEnv, failed, isSafeId, type ServerContext } from '../context.js'
 import { RUN_FILES, type RunFile } from './runs.js'
@@ -181,12 +181,23 @@ export const taskRoutes = (ctx: ServerContext) => {
           ci: factory().items.pulls.ci(id) ?? null,
           /** the second reader's latest reading of the change (advisory); null = none */
           review: factory().items.pulls.review(id) ?? null,
+          /** the deep reader's latest reading, of a change to a path of `review.deep`; null = none */
+          deepReview: factory().items.pulls.review(id, 'deep') ?? null,
           reviewCost: factory().items.pulls.reviewCost(id),
           /** assessment before the first run: verdict, estimates, proposed split; null = none yet */
           preflight: factory().items.preflight(id) ?? null,
           preflightLimits: factory().preflightLimits ?? null,
+          /** every question of the preflight carries a recommendation: Accept recommendations */
+          preflightRecommends: recommendsAll(
+            factory().items.preflight(id)?.report?.questions ?? [],
+          ),
           /** a part of a split: its place in the series and the part it waits for; null = not a part */
           order: factory().orderOf(id),
+          /**
+           * what the task waits for by its files before its first run (a running task or an open
+           * pull request its preflight estimate overlaps with), and why; null = nothing
+           */
+          hold: factory().heldBy(id),
           attempts: factory().attemptsOf(id),
           /** run to try the factory itself: left out of the metrics */
           experiment: factory().items.experiments().has(id),
@@ -210,6 +221,8 @@ export const taskRoutes = (ctx: ServerContext) => {
             // absent = keep; null = back to the default
             model: b.model === null ? null : str(b.model, 120) || undefined,
             outOfOrder: b.outOfOrder === true,
+            asOne: b.asOne === true,
+            acceptRecommendations: b.acceptRecommendations === true,
             person: c.get('person'),
           }),
         )

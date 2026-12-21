@@ -2,6 +2,7 @@ import { clsx } from 'clsx'
 import { type ReactNode, useState } from 'react'
 import {
   type TaskDetail,
+  useEnqueue,
   useFixCi,
   useSendReview,
   useSetExperiment,
@@ -51,10 +52,12 @@ function waitingFor(data: TaskDetail): string {
     case 'IMPORTED':
       if (data.order?.waitsFor)
         return `Not started. It builds on ${data.order.waitsFor.id}, the part before it: enqueue it now and it starts when that one is merged.`
+      if (data.hold) return `Not started. Enqueued now, it ${data.hold.text}.`
       return 'Not started. Enqueue a run to start the agent.'
     case 'QUEUED':
       if (data.order?.waitsFor)
         return `Queued. Starts when ${data.order.waitsFor.id}, the part before it, is merged.`
+      if (data.hold) return `Queued. It ${data.hold.text}.`
       return data.canRun
         ? 'Queued: waiting for the worker to pick it up.'
         : 'Queued, but no worker can run it: the model key is missing.'
@@ -65,9 +68,11 @@ function waitingFor(data: TaskDetail): string {
     case 'WAITING_FOR_HUMAN':
       if (runs.length === 0 && preflight)
         return preflight.verdict === 'too_large'
-          ? 'Stopped before the first run: the preflight estimates it is too large for one run. Split it, run it anyway, or cancel.'
+          ? 'Stopped before the first run: the preflight estimates it is too large for one run. Split it, run it as one task, or cancel.'
           : preflight.verdict === 'unclear'
-            ? 'Stopped before the first run: the preflight has questions. Answer them to start.'
+            ? data.preflightRecommends
+              ? 'Stopped before the first run: the preflight has questions, each with a recommendation. Accept the recommendations or answer them to start.'
+              : 'Stopped before the first run: the preflight has questions. Answer them to start.'
             : 'Stopped before the first run: the preflight failed. Run without it, or cancel.'
       return 'The agent asked a question and waits for your answer.'
     case 'PR_OPEN':
@@ -191,10 +196,48 @@ function Named({
 // states from which a run can be queued (core's QUEUEABLE)
 const QUEUEABLE = ['IMPORTED', 'WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']
 
-type Finding = NonNullable<NonNullable<TaskDetail['review']>['report']>['findings'][number]
+type StoredReading = NonNullable<TaskDetail['review']>
+type Finding = NonNullable<StoredReading['report']>['findings'][number]
 
 // a finding about the checks is never a mere note, whatever the reader called it
 const blocks = (f: Finding) => f.weight === 'change' || f.kind === 'verification'
+
+/** a reader's findings, those that ask for a change first; nothing without any */
+function Findings({
+  label,
+  hint,
+  reading,
+}: {
+  label: string
+  hint: string
+  reading: StoredReading | null
+}) {
+  const findings = reading?.report?.findings ?? []
+  if (!findings.length) return null
+  return (
+    <div className="border-line border-t px-4 py-3">
+      <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2">
+        <span className="font-medium text-fg text-xs">{label}</span>
+        <span className="text-fg-subtle text-xs">{hint}</span>
+      </div>
+      <ul className="space-y-1.5">
+        {[...findings.filter(blocks), ...findings.filter((f) => !blocks(f))].map((f) => (
+          <li key={`${f.file}:${f.line ?? ''}:${f.title}`} className="text-13 leading-relaxed">
+            <Badge tone={blocks(f) ? 'warning' : 'neutral'}>{blocks(f) ? f.kind : 'note'}</Badge>{' '}
+            <span className="font-medium text-fg">{f.title}</span>
+            {f.file ? (
+              <span className="ml-1.5 break-all font-mono text-fg-subtle text-xs">
+                {f.file}
+                {f.line ? `:${f.line}` : ''}
+              </span>
+            ) : null}
+            {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 /**
  * The second reader's findings, concerns first, each with a box: the ones ticked go to the agent
@@ -290,6 +333,25 @@ function ReaderFindings({
   )
 }
 
+/** a reader's latest reading: its verdict, and how many findings ask for a change */
+function Reading({ label, reading }: { label: string; reading: StoredReading }) {
+  const findings = reading.report?.findings ?? []
+  const blocking = findings.filter(blocks)
+  const notes = findings.length - blocking.length
+  return (
+    <Fact label={label}>
+      <Badge tone={READER[reading.verdict]?.tone ?? 'neutral'}>
+        {READER[reading.verdict]?.label ?? reading.verdict}
+      </Badge>
+      {findings.length ? (
+        <span className="text-fg-muted tabular-nums">
+          {blocking.length} to change · {notes === 1 ? '1 note' : `${notes} notes`}
+        </span>
+      ) : null}
+    </Fact>
+  )
+}
+
 // a branch exists and no run is in flight
 const UPDATABLE = ['WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']
 
@@ -312,6 +374,9 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
   const verify = useVerifyAgain(data.item.id)
   const experiment = useSetExperiment(data.item.id)
   const fixCi = useFixCi(data.item.id)
+  const startNow = useEnqueue(data.item.id)
+  // queued behind work its files overlap with: a person may send it out of order
+  const held = data.item.state === 'QUEUED' && data.hold?.waits
   const ci = pr ? data.ci : null
   // first line is the verdict in words; the lists under it come from the stored verdict
   const verdictLine = (verification?.text ?? '').split('\n')[0]
@@ -321,6 +386,19 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
     <Card>
       <div className="px-4 pt-4 pb-3">
         <p className="max-w-prose font-medium text-fg leading-relaxed">{waitingFor(data)}</p>
+        {held ? (
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <Button
+              className="h-7 px-2"
+              disabled={startNow.isPending}
+              title="Start without waiting: the task and the work it waits for may then meet as a moved base, or a conflict."
+              onClick={() => startNow.mutate({ message: '', outOfOrder: true })}
+            >
+              {startNow.isPending ? 'Starting…' : 'Start without waiting'}
+            </Button>
+            {startNow.error ? <ErrorBox error={startNow.error} className="w-full" /> : null}
+          </div>
+        ) : null}
       </div>
       <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 border-line border-t px-4 py-3">
         <Fact label="Verification">
@@ -378,21 +456,8 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
             ) : null}
           </Fact>
         ) : null}
-        {reading ? (
-          <Fact label="Second reader">
-            <Badge tone={READER[reading.verdict]?.tone ?? 'neutral'}>
-              {READER[reading.verdict]?.label ?? reading.verdict}
-            </Badge>
-            {findings.length ? (
-              <span className="text-fg-muted tabular-nums">
-                {findings.filter(blocks).length} to change ·{' '}
-                {findings.filter((f) => !blocks(f)).length === 1
-                  ? '1 note'
-                  : `${findings.filter((f) => !blocks(f)).length} notes`}
-              </span>
-            ) : null}
-          </Fact>
-        ) : null}
+        {data.review ? <Reading label="Second reader" reading={data.review} /> : null}
+        {data.deepReview ? <Reading label="Deep reader" reading={data.deepReview} /> : null}
         {preflight ? (
           <Fact label="Preflight">
             <Badge tone={verdictOf(preflight.verdict).tone}>
@@ -554,6 +619,11 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           canSend={QUEUEABLE.includes(data.item.state)}
         />
       ) : null}
+      <Findings
+        label="Deep reader"
+        hint="the change touches a path of review.deep: a read-only agent looked for inputs that get past its guards"
+        reading={data.deepReview}
+      />
       {latest?.text ? (
         <div className="border-line border-t px-4 py-3">
           <div className="mb-1.5 flex items-baseline gap-2">

@@ -347,6 +347,22 @@ describe('tasks', () => {
     items.verified('T-1', 'skipped: no changes on the branch', null)
     expect((await detail()).verification).toMatchObject({ status: 'none', failing: [] })
     expect(one.runs).toEqual([])
+    // the readings: the second reader's and the deep reader's, each its own
+    expect(one).toMatchObject({ review: null, deepReview: null })
+    const row = { head: 'h', report: null, cost_usd: 0.1, turns: 1, duration_s: 1 }
+    items.pulls.addReview({ ...row, run_id: 'rv-1', item_id: 'T-1', verdict: 'ok' })
+    items.pulls.addReview({
+      ...row,
+      run_id: 'rv-2',
+      item_id: 'T-1',
+      reader: 'deep',
+      verdict: 'concerns',
+    })
+    expect(await detail()).toMatchObject({
+      review: { run_id: 'rv-1', reader: 'second', verdict: 'ok' },
+      deepReview: { run_id: 'rv-2', reader: 'deep', verdict: 'concerns' },
+      reviewCost: 0.2,
+    })
   })
 
   it('reports factory status; sync without a forge is a 400', async () => {
@@ -704,5 +720,69 @@ describe('sign-in through a proxy, over HTTP', () => {
     const latin1 = Buffer.concat([Buffer.from('X-Forwarded-User: Jos'), Buffer.from([0xe9])])
     expect((await raw([latin1])).status).toBe(401)
     expect((await raw([user('ad\u202Emin')])).status).toBe(401)
+  })
+})
+
+describe("answers at the preflight's gate", () => {
+  it('detail says whether every question recommends; enqueue takes the answers', async () => {
+    const own = new Store(':memory:', join(root, 'artifacts'))
+    const items = new WorkItems(own)
+    const task = items.create({
+      title: 'Sort it',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    const report = {
+      summary: 's',
+      files: ['a.ts'],
+      concepts: ['x'],
+      dependencies: [],
+      risks: [],
+      questions: ['By date or title? Recommended: by date'],
+      subtasks: [],
+    }
+    items.setPreflight(task.id, {
+      verdict: 'unclear',
+      report,
+      run_id: null,
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    items.transition(task.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+    const factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+    })
+    const ownApi = createApi({ store: own, root, factory })
+    const detail = async () =>
+      (await (await ownApi.request(`/api/tasks/${task.id}`)).json()) as {
+        preflightRecommends: boolean
+      }
+    expect((await detail()).preflightRecommends).toBe(true)
+    const post = (body: unknown) =>
+      ownApi.request(`/api/tasks/${task.id}/enqueue`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', host: 'localhost' },
+      })
+    // the split is not there to decline
+    const asOne = await post({ asOne: true })
+    expect(asOne.status).toBe(400)
+    expect(((await asOne.json()) as { error: string }).error).toMatch(/too large/)
+    const r = await post({ acceptRecommendations: true })
+    expect(r.status).toBe(200)
+    expect(((await r.json()) as { item: { state: string } }).item.state).toBe('QUEUED')
+    expect(items.pendingMessages(task.id)).toEqual([
+      'Each question raised before the run is answered with the option it recommends: implement that.',
+    ])
+    own.close()
   })
 })

@@ -28,6 +28,7 @@ const detail = (over: Record<string, unknown> = {}) =>
     verification: null,
     ci: null,
     review: null,
+    deepReview: null,
     reviewCost: 0,
     preflight: null,
     order: null,
@@ -270,6 +271,100 @@ it('a pull request behind or in conflict names the branch it targets', () => {
   show(detail({ item: open, pr, prState: { sync: 'conflict' }, prTarget: null }))
   expect(screen.getByText('conflicts with the default branch')).toBeTruthy()
   expect(screen.getByText(/The pull request conflicts with the default branch\./)).toBeTruthy()
+})
+
+const stored = (verdict: string, findings: unknown[]) => ({
+  run_id: 'rv',
+  item_id: 'T-1',
+  head: 'abc',
+  verdict,
+  report: { summary: '', findings },
+  cost_usd: 0.1,
+  turns: 3,
+  duration_s: 20,
+  created_at: '2026-12-15T10:00:00Z',
+})
+
+it("shows the deep reader's verdict and findings next to the second reader's", () => {
+  show(
+    detail({
+      review: stored('ok', []),
+      deepReview: stored('concerns', [
+        {
+          kind: 'quality',
+          weight: 'change',
+          file: 'src/gateway.ts',
+          line: 40,
+          title: 'URL field leaks data',
+          detail: 'the query string is not checked',
+        },
+      ]),
+    }),
+  )
+  expect(screen.getAllByText('Second reader').length).toBe(1)
+  expect(screen.getAllByText('Deep reader').length).toBe(2)
+  expect(screen.getByText('no concerns')).toBeTruthy()
+  expect(screen.getByText('concerns')).toBeTruthy()
+  expect(screen.getByText('1 to change · 0 notes')).toBeTruthy()
+  expect(screen.getByText('URL field leaks data')).toBeTruthy()
+  expect(screen.getByText('src/gateway.ts:40')).toBeTruthy()
+  // the deep reader's findings are shown, not sent from here: no boxes
+  expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+})
+
+it('no deep reading, no deep reader', () => {
+  show(detail({ review: stored('ok', []) }))
+  expect(screen.getByText('Second reader')).toBeTruthy()
+  expect(screen.queryByText('Deep reader')).toBeNull()
+})
+
+it('a queued task held back by overlapping files says what it waits for and can start anyway', async () => {
+  show(
+    detail({
+      item: { id: 'T-2', title: 'Add export', state: 'QUEUED', repo: 'o/r' },
+      runs: [],
+      hold: {
+        id: 'T-1',
+        state: 'PR_OPEN',
+        why: 'pr',
+        pr: 7,
+        files: ['src/a.ts'],
+        waits: true,
+        text: 'waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed',
+      },
+    }),
+  )
+  expect(
+    screen.getByText(
+      'Queued. It waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed.',
+    ),
+  ).toBeTruthy()
+  fireEvent.click(screen.getByText('Start without waiting'))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]).toEqual({
+    url: '/api/tasks/T-2/enqueue',
+    body: { message: '', outOfOrder: true },
+  })
+})
+
+it('an overlap with a failed task is named, but the task does not wait for it', () => {
+  show(
+    detail({
+      item: { id: 'T-2', title: 'Add export', state: 'QUEUED', repo: 'o/r' },
+      runs: [],
+      hold: {
+        id: 'T-1',
+        state: 'FAILED',
+        why: 'pr',
+        pr: 7,
+        files: ['src/a.ts'],
+        waits: false,
+        text: 'overlaps with T-1 (FAILED, PR #7 open): both are expected to change src/a.ts. Does not wait for a failed task',
+      },
+    }),
+  )
+  expect(screen.getByText(/^Queued\. It overlaps with T-1 \(FAILED, PR #7 open\)/)).toBeTruthy()
+  expect(screen.queryByText('Start without waiting')).toBeNull()
 })
 
 const reading = (state: string) =>

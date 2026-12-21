@@ -458,10 +458,14 @@ Usage: tiller task enqueue [options] <id> [message...]
 queue a run; the message (answer / feedback) goes to the agent
 
 Options:
-  --no-preflight  start the first run without the read-only assessment
-  --model <id>    run on this model from now on (\`default\` = back to the default)
-  --out-of-order  a part of a split: start without waiting for the part before it
-  -h, --help      display help for command
+  --no-preflight            start the first run without the read-only assessment
+  --model <id>              run on this model from now on (\`default\` = back to the default)
+  --out-of-order            start without waiting: for the part before it in a split, or for running
+                            work and open pull requests its files overlap with (also for a queued
+                            task)
+  --as-one                  preflight found it too large: run it as one task, without the split
+  --accept-recommendations  answer each of the preflight's questions with the option it recommends
+  -h, --help                display help for command
 
 $ tiller task experiment --help
 Usage: tiller task experiment [options] <ids...>
@@ -495,6 +499,9 @@ Options:
   --head <commit>  up to this commit (default: the head of the task branch)
   --json           print the report as JSON
   --task-only      give the reader the task text without the human messages that came later
+  --deep           the deep reader in place of the second: an adversarial reading of the paths the
+                   repository's review.deep lists (all changed paths when none match), on
+                   review.deep_model
   --findings       print the findings of the task's last reading, numbered (concerns first); reads
                    nothing
   --send <which>   send findings of the task's last reading to the agent and queue a run: all,

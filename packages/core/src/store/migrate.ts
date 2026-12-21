@@ -71,6 +71,17 @@ export const MIGRATIONS: Migration[] = [
     },
   },
   {
+    name: 'a reading names its reader, the second or the deep one (work_reviews.reader)',
+    // readings from before were all the second reader's
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_reviews)').all() as { name: string }[]
+      ).map((c) => c.name)
+      if (!columns.includes('reader'))
+        db.exec("ALTER TABLE work_reviews ADD COLUMN reader TEXT NOT NULL DEFAULT 'second'")
+    },
+  },
+  {
     name: 'a reading of the second reader keeps its scope and the findings sent from it (work_reviews.scope, .sent)',
     // readings from before were all full ones; which of their findings went out is not known
     up: (db) => {

@@ -44,35 +44,60 @@ import {
 } from './resolved-check.js'
 import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
 import {
+  combinedVerdict,
+  deepDiffForPrompt,
+  deepMaxDiff,
+  deepModel,
+  deepPaths,
+  deepPathsText,
   diffForPrompt,
   factorySection,
   findingNumbers,
-  findingsAt,
   findingsMessage,
+  guardedPathsJson,
   type LockfileWrite,
   lockfileWritten,
   lockfileWrittenText,
+  MAX_DIFF_CHARS,
   parseReview,
   parseRoundAnswer,
   pickFindings,
   REVIEW_DEFAULTS,
+  type Reader,
   type ReviewLevel,
   type ReviewReport,
   type ReviewSettings,
   type ReviewVerdict,
   readerHarness,
+  readerName,
   renderReview,
   resolveReview,
   reviewVerdict,
   roundFindings,
   roundReport,
-  sendsBack,
   sentFindings,
+  sentFindingsList,
 } from './review.js'
 import { verifySettings } from './unstable.js'
 import { bareVerdict, proof, type Verdict, type Verification, verdictOf } from './verdict.js'
 import { verifyCommit } from './verify.js'
 import { RESOLVED, verificationSummary } from './verify-text.js'
+
+/** how one reading of a change is made: see {@link Delivery.readChange} */
+export interface ReadChangeOptions {
+  messages?: boolean
+  model?: string
+  resolved?: string[]
+  reader?: Reader
+  paths?: string[]
+  /** the deep reader: `review.deep_max_diff_chars` (default `MAX_DIFF_CHARS`) */
+  maxDiff?: number
+  /**
+   * the second reader only: read as a round, `base` being the head the previous reading read,
+   * against the findings (`sent`, numbers in that reading) sent from it
+   */
+  round?: { previous: ReviewReport; sent: number[] }
+}
 
 /** how the timeline marks a review round sent back to the agent (and how rounds are counted) */
 const REVIEW_ROUND = 'second reader'
@@ -188,22 +213,24 @@ export class Delivery {
       .catch((e: Error) => {
         const text = `second reader failed: ${e.message.slice(0, 300)}`
         items.event(item.id, 'factory', 'review', text, run.id)
-        return { text, verdict: 'error' as const, report: null, run_id: null }
+        return { text, verdict: 'error' as const, report: null, deep: null, verdicts: undefined }
       })
     const rounds = this.reviewRounds(item.id)
-    if (
-      read?.report &&
-      sendsBack(settings, read.verdict, {
-        agentRun: Boolean(of.run),
-        prOpen: Boolean(items.pulls.pr(item.id)),
-        rounds,
-      })
-    ) {
+    const { findings, deep } = roundFindings(settings, read, {
+      agentRun: Boolean(of.run),
+      prOpen: Boolean(items.pulls.pr(item.id)),
+      rounds,
+    })
+    if (read && (findings.length || deep.length)) {
       const round = { n: rounds + 1, of: settings.max_rounds }
-      const findings = findingsAt(read.report, settings.level)
-      if (read.run_id) items.pulls.setSent(read.run_id, findingNumbers(read.report, findings))
-      items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }))
-      const sent = `${sentFindings(findings)} sent to the agent (round ${round.n} of ${round.of})`
+      // which of the second reading's findings went back: the run that answers them is read
+      // against them (a round reading, once the pull request is open)
+      const latest = findings.length ? items.pulls.review(item.id) : undefined
+      if (latest?.report)
+        items.pulls.setSent(latest.run_id, findingNumbers(latest.report, findings))
+      // the deep reader's findings go the way the second reader's do, after them
+      items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }, deep))
+      const sent = `${sentFindings([...findings, ...deep])} sent to the agent (round ${round.n} of ${round.of})`
       items.event(item.id, 'factory', 'enqueued', `${REVIEW_ROUND}: ${sent}`, run.id)
       log(`second reader: ${sent}`)
       return { pushed: false, note, status, reading: read.text, requeued: true }
@@ -567,10 +594,13 @@ export class Delivery {
   /**
    * Second reader: a read-only agent reads the verified change against the task and
    * says what tests cannot: code that works on the checks instead of the behaviour, and what a
-   * maintainer would not merge although the tests pass. Returns its word for the timeline and
-   * the PR; undefined when it is off. A head already read is not read again. A run that answered
-   * findings sent to the agent from the last reading, on an open pull request, is read as a round
-   * (see {@link roundOf}); every other reading reads the whole change.
+   * maintainer would not merge although the tests pass. A change that touches a path of
+   * `review.deep` is then read once more by the deep reader, with an adversarial brief: find an
+   * input that makes the guard pass wrongly. Returns their word for the timeline and the PR, and
+   * the weightier verdict of the two; undefined when the reader is off. A head already read is not
+   * read again. A run that answered findings sent to the agent from the last reading, on an open
+   * pull request, is read by the second reader as a round (see {@link roundOf}); every other
+   * reading, and every deep reading, reads the whole change.
    */
   private async secondRead(
     item: WorkItem,
@@ -582,45 +612,136 @@ export class Delivery {
     /** the agent run whose change is read; undefined = a change of the factory's */
     run?: WorkRun,
   ): Promise<
-    | { text: string; verdict: ReviewVerdict; report: ReviewReport | null; run_id: string | null }
+    | {
+        text: string
+        /** the weightier of the two readings: for the PR and the timeline */
+        verdict: ReviewVerdict
+        report: ReviewReport | null
+        deep?: ReviewReport | null
+        /** each reader's own verdict, for the review round; absent = the second reader's is `verdict` */
+        verdicts?: { second: ReviewVerdict; deep: ReviewVerdict }
+      }
     | undefined
   > {
     if (!settings.enabled) return undefined
     const { items } = this.deps
+    const both = (
+      second: { text: string; verdict: ReviewVerdict; report: ReviewReport | null },
+      deep: { text: string; verdict: ReviewVerdict; report: ReviewReport | null },
+    ) => ({
+      text: `${second.text}\n\n${deep.text}`,
+      verdict: combinedVerdict(second.verdict, deep.verdict),
+      report: second.report,
+      deep: deep.report,
+      verdicts: { second: second.verdict, deep: deep.verdict },
+    })
+    // A deep reading that cannot be made is said and recorded as a failed one, whatever the
+    // reason: the guarded paths were not read the way the repository asked. Paths that cannot be
+    // listed count as guarded.
+    const guarded = await this.guarded(item, head, settings).catch(
+      (e: Error) => `deep reader failed: the changed paths could not be read: ${e.message}`,
+    )
     if (!this.deps.env) {
       // switched on but not possible here: said on the timeline and, as the reading, on the PR
       const text = 'second reader skipped: this process has no model credentials to run it'
       items.event(item.id, 'factory', 'review', text)
       log(text)
-      return { text, verdict: 'error', report: null, run_id: null }
+      const second = { text, verdict: 'error' as const, report: null }
+      if (typeof guarded === 'string')
+        return both(second, this.deepFailed(item, head, guarded, log))
+      if (!guarded.length) return second
+      const skipped = 'deep reader skipped: this process has no model credentials to run it'
+      return both(second, this.deepFailed(item, head, skipped, log))
     }
-    const last = items.pulls.review(item.id)
-    if (last?.head === head && last.report)
-      return {
-        text: renderReview(last.report),
-        verdict: last.verdict,
-        report: last.report,
-        run_id: last.run_id,
-      }
     const round = await this.roundOf(item, run, head)
-    const result = await this.readChange(item, round?.from ?? item.base_commit, head, {
+    const second = await this.reading(item, head, log, 'second', {
       model: settings.model,
       resolved,
       ...(round ? { round } : {}),
+    })
+    if (typeof guarded === 'string') return both(second, this.deepFailed(item, head, guarded, log))
+    if (!guarded.length) return second
+    const deep = await this.reading(item, head, log, 'deep', {
+      model: deepModel(settings),
+      resolved,
+      paths: guarded,
+      maxDiff: deepMaxDiff(settings),
+    }).catch((e: Error) => this.deepFailed(item, head, `deep reader failed: ${e.message}`, log))
+    return both(second, deep)
+  }
+
+  /** The changed paths of the task's change up to `head` that `review.deep` lists. */
+  private async guarded(item: WorkItem, head: string, settings: ReviewSettings) {
+    if (!settings.deep?.length) return []
+    return deepPaths(await this.changedPaths(item.id, item.base_commit, head), settings)
+  }
+
+  /**
+   * Whether the merge decision needs a deep reading of `head`: the paths of `review.deep` (the
+   * repository's `.factory/factory.yaml` at the task's base over tiller.yaml) the change touches,
+   * whether or not the reader is switched on. Throws when it cannot tell.
+   */
+  async deepNeeded(item: WorkItem, head: string): Promise<string[]> {
+    return this.guarded(item, head, await this.reviewFor(item))
+  }
+
+  /** a deep reading that could not be made, recorded as a failed reading of `head` */
+  private deepFailed(item: WorkItem, head: string, why: string, log: (m: string) => void) {
+    const text = why.replace(/\s+/g, ' ').slice(0, 400)
+    const run_id = runIdFor(`${item.id}-deep-review`)
+    this.items.pulls.addReview({
+      item_id: item.id,
+      head,
+      reader: 'deep',
+      run_id,
+      verdict: 'error',
+      report: null,
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    this.items.event(item.id, 'factory', 'review', text, run_id)
+    log(text)
+    return { text, verdict: 'error' as const, report: null }
+  }
+
+  /** One reader's reading of `base..head`, recorded on the task; a head already read is reused. */
+  private async reading(
+    item: WorkItem,
+    head: string,
+    log: (m: string) => void,
+    reader: Reader,
+    opts: {
+      model?: string
+      resolved?: string[]
+      paths?: string[]
+      maxDiff?: number
+      /** read as a round: only `from..head`, against the findings sent (see {@link roundOf}) */
+      round?: { from: string; previous: ReviewReport; sent: number[] }
+    },
+  ): Promise<{ text: string; verdict: ReviewVerdict; report: ReviewReport | null }> {
+    const { items } = this.deps
+    const what = reader === 'deep' ? `\n\n${deepPathsText(opts.paths ?? [])}` : ''
+    const last = items.pulls.review(item.id, reader)
+    if (last?.head === head && last.report)
+      return {
+        text: `${renderReview(last.report, reader)}${what}`,
+        verdict: last.verdict,
+        report: last.report,
+      }
+    const result = await this.readChange(item, opts.round?.from ?? item.base_commit, head, {
+      ...opts,
+      reader,
     })
     if (result.retried) {
       items.event(item.id, 'factory', 'review', result.retried.text, result.retried.run_id)
       log(result.retried.text)
     }
-    items.pulls.addReview({ item_id: item.id, head, ...result.stored })
-    items.event(item.id, 'factory', 'review', result.text, result.stored.run_id)
-    log(`second reader${round ? ' (round)' : ''}: ${result.stored.verdict}`)
-    return {
-      text: result.text,
-      verdict: result.stored.verdict,
-      report: result.report,
-      run_id: result.stored.run_id,
-    }
+    const text = `${result.text}${what}`
+    items.pulls.addReview({ item_id: item.id, head, reader, ...result.stored })
+    items.event(item.id, 'factory', 'review', text, result.stored.run_id)
+    log(`${readerName(reader)}${opts.round ? ' (round)' : ''}: ${result.stored.verdict}`)
+    return { text, verdict: result.stored.verdict, report: result.report }
   }
 
   /**
@@ -647,6 +768,31 @@ export class Delivery {
       .catch(() => false)
     if (!ancestor) return undefined
     return { from: previous.head, previous: previous.report, sent: previous.sent }
+  }
+
+  /** the paths `base..head` changes; a renamed file under both its paths */
+  private async changedPaths(id: string, base: string, head: string): Promise<string[]> {
+    const out = await this.base.paths
+      .repo(id)
+      .git(['diff', '--name-only', '--no-renames', '-z', base, head])
+    return out.split('\0').filter(Boolean)
+  }
+
+  /**
+   * What the deep reader would read for `base..head` of a task: the repository's `review.deep`
+   * (its `.factory/factory.yaml` at the task's base over tiller.yaml), the changed paths those
+   * globs match, all changed paths, and the deep reader's model. For `tiller task review --deep`.
+   */
+  async deepScope(item: WorkItem, base: string, head: string) {
+    const settings = await this.reviewFor(item)
+    const changed = await this.changedPaths(item.id, base, head)
+    return {
+      globs: settings.deep ?? [],
+      paths: deepPaths(changed, settings),
+      changed,
+      model: deepModel(settings),
+      maxDiff: deepMaxDiff(settings),
+    }
   }
 
   /**
@@ -775,17 +921,16 @@ export class Delivery {
     /**
      * `messages: false`: the task text alone, without what the human said later (for trying the
      * reader on a past state); `model`: read with this model in place of the task's;
-     * `resolved`: the resolved-version check's result at `head`
+     * `resolved`: the resolved-version check's result at `head`; `reader: 'deep'`: the deep
+     * reader's adversarial brief on `paths`, the guarded paths of the change
      */
-    opts: {
-      messages?: boolean
-      model?: string
-      resolved?: string[]
-      round?: { previous: ReviewReport; sent: number[] }
-    } = {},
+    opts: ReadChangeOptions = {},
   ) {
-    const { round } = opts
-    const template = round ? 'review-round.md' : 'review.md'
+    const reader = opts.reader ?? 'second'
+    const who = readerName(reader)
+    const deep = reader === 'deep'
+    // a round reading is the second reader's only
+    const round = deep ? undefined : opts.round
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const profile = await this.base.profiles.forTask(item)
@@ -803,20 +948,51 @@ export class Delivery {
             .filter((e) => e.kind === 'message' && e.actor === 'human')
             .map((e) => e.text ?? '')
     const issue = issueText(item, said)
-    const diff = await repo.diff(base, head)
+    // as text whatever the agent's .gitattributes say: an attribute must not hide a change
+    const diff = await repo.diff(base, head, { reading: true })
+    // the deep reader reads the guarded paths' diff first and whole: the rest of the change (a
+    // large lockfile) must not push it past the cut. One too large to read whole is not read.
+    const guardedDiff =
+      deep && opts.paths?.length
+        ? deepDiffForPrompt(
+            await repo.diffOf(base, head, opts.paths),
+            await repo.diffOf(base, head, opts.paths, 'exclude'),
+            opts.maxDiff,
+          )
+        : undefined
+    if (guardedDiff && 'tooLarge' in guardedDiff)
+      return {
+        text: `${who} failed: the diff of the guarded paths is ${guardedDiff.tooLarge} characters, more than the ${opts.maxDiff ?? MAX_DIFF_CHARS} a reading takes whole (review.deep_max_diff_chars); a human reads it`,
+        report: null,
+        retried: null,
+        stored: {
+          run_id: runIdFor(`${item.id}-deep-review`),
+          verdict: 'error' as ReviewVerdict,
+          report: null,
+          ...spentOver([]),
+        },
+      }
     const factory = factorySection({
       written: await this.lockfilesWritten(item.id, repo, base, head),
       resolved: opts.resolved,
     })
-    // `{{from}}` (more than once in the template) before the task and the findings are put in
-    const text = (await this.base.paths.prompt(template))
-      .replaceAll('{{from}}', () => base.slice(0, 7))
-      .replace('{{issue}}', () => issue)
-      .replace('{{factory}}', () => factory)
-      .replace('{{findings}}', () => (round ? roundFindings(round.previous, round.sent) : ''))
-      .replace('{{diff}}', () => diffForPrompt(diff))
+    const template = deep ? 'review-deep.md' : round ? 'review-round.md' : 'review.md'
+    const guarded = guardedPathsJson(opts.paths ?? [])
+    // one pass: text put in (a path name, the task, the diff) is never read as a placeholder
+    const values: Record<string, string> = {
+      paths: guarded,
+      issue,
+      factory,
+      diff: guardedDiff?.text ?? diffForPrompt(diff),
+      from: base.slice(0, 7),
+      findings: round ? sentFindingsList(round.previous, round.sent) : '',
+    }
+    const text = (await this.base.paths.prompt(template)).replace(
+      /\{\{(paths|issue|factory|diff|from|findings)\}\}/g,
+      (_, key: string) => values[key] ?? '',
+    )
     const readOnce = async () => {
-      const runId = runIdFor(`${item.id}-review`)
+      const runId = runIdFor(`${item.id}-${deep ? 'deep-' : ''}review`)
       const dir = await items.store.runDir(runId)
       await writeFile(join(dir, 'diff.patch'), diff)
       const tree = await repo.exportTree(head)
@@ -826,7 +1002,7 @@ export class Delivery {
         kind: 'review',
         seq: null,
         head,
-        label: `${item.id} review`,
+        label: `${item.id} ${deep ? 'deep ' : ''}review`,
         config: read,
         limitsFrom: readOnlyLimitsFrom(this.base.limitsFrom(config.model, config)),
         configId: configHash(read, text, ''),
@@ -858,23 +1034,23 @@ export class Delivery {
       runId = run.runId
       if (run.agent.exit !== 'ok') {
         verdict = 'error'
-        word = `second reader failed: agent ${run.agent.exit}`
+        word = `${who} failed: agent ${run.agent.exit}`
         break
       }
       try {
         report = round
           ? roundReport(round.previous, round.sent, parseRoundAnswer(run.agent.finalText), base)
-          : parseReview(run.agent.finalText)
+          : parseReview(run.agent.finalText, reader)
         verdict = reviewVerdict(report)
-        word = renderReview(report)
+        word = renderReview(report, reader)
         break
       } catch (e) {
         verdict = 'error'
         const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
-        word = `second reader failed: ${why}`
+        word = `${who} failed: ${why}`
         if (attempt === 1)
           retried = {
-            text: `second reader's report could not be read: ${why}; reading once more`,
+            text: `${who}'s report could not be read: ${why}; reading once more`,
             run_id: runId,
           }
       }

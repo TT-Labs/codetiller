@@ -63,7 +63,15 @@ function registerTaskBasics(task: Command) {
     .description('queue a run; the message (answer / feedback) goes to the agent')
     .option('--no-preflight', 'start the first run without the read-only assessment')
     .option('--model <id>', 'run on this model from now on (`default` = back to the default)')
-    .option('--out-of-order', 'a part of a split: start without waiting for the part before it')
+    .option(
+      '--out-of-order',
+      'start without waiting: for the part before it in a split, or for running work and open pull requests its files overlap with (also for a queued task)',
+    )
+    .option('--as-one', 'preflight found it too large: run it as one task, without the split')
+    .option(
+      '--accept-recommendations',
+      "answer each of the preflight's questions with the option it recommends",
+    )
     .action(taskEnqueue)
   task
     .command('experiment <ids...>')
@@ -97,6 +105,10 @@ function registerTaskChecks(task: Command) {
     .option(
       '--task-only',
       'give the reader the task text without the human messages that came later',
+    )
+    .option(
+      '--deep',
+      "the deep reader in place of the second: an adversarial reading of the paths the repository's review.deep lists (all changed paths when none match), on review.deep_model",
     )
     .option(
       '--findings',
@@ -250,8 +262,10 @@ function taskShow(id: string) {
       console.log(
         `preflight  ${preflight.verdict}  limits: ${describeSizeLimits(preflight.limits)}`,
       )
+    const hold = factory.heldBy(id)
+    if (hold) console.log(`waits      ${hold.text}`)
     await printRuns(factory, store, id)
-    if (preflight?.limits || factory.items.runs(id).length) console.log('')
+    if (hold || preflight?.limits || factory.items.runs(id).length) console.log('')
     for (const e of factory.items.events(id)) {
       const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}${e.person ? ` (${e.person})` : ''}`
       console.log(e.text ? `${head}\n${e.text.replace(/^/gm, '    ')}` : head)
@@ -282,7 +296,13 @@ function taskDiff(id: string) {
 function taskEnqueue(
   id: string,
   message: string[],
-  opts: { preflight: boolean; model?: string; outOfOrder?: boolean },
+  opts: {
+    preflight: boolean
+    model?: string
+    outOfOrder?: boolean
+    asOne?: boolean
+    acceptRecommendations?: boolean
+  },
 ) {
   return withFactory(async (factory) => {
     const model = opts.model === 'default' ? null : opts.model
@@ -290,9 +310,18 @@ function taskEnqueue(
       skipPreflight: !opts.preflight,
       model,
       outOfOrder: opts.outOfOrder,
+      asOne: opts.asOne,
+      acceptRecommendations: opts.acceptRecommendations,
     })
     const waits = factory.waitsFor(id)
-    console.log(waits ? `${item.state}: starts when ${waits.id} is merged` : item.state)
+    const hold = factory.heldBy(id)
+    console.log(
+      waits
+        ? `${item.state}: starts when ${waits.id} is merged`
+        : hold
+          ? `${item.state}: ${hold.text}`
+          : item.state,
+    )
   })
 }
 
@@ -354,6 +383,7 @@ async function taskReview(
     head?: string
     json?: boolean
     taskOnly?: boolean
+    deep?: boolean
     findings?: boolean
     send?: string
     reading?: string
@@ -362,6 +392,10 @@ async function taskReview(
   await withFactory(async (factory) => {
     const item = factory.items.get(id)
     if (!item) throw new Error(`no task ${id}`)
+    if (opts.deep && (opts.findings || opts.send !== undefined))
+      throw new UserError(
+        "--deep reads the change; --findings and --send are of the second reader's last reading",
+      )
     if (opts.findings) {
       const last = factory.items.pulls.review(id)
       if (!last?.report) return console.log('no reading with a report on this task')
@@ -383,17 +417,43 @@ async function taskReview(
       return
     }
     const head = opts.head ?? (await factory.head(id))
-    const r = await factory.readChange(item, opts.base ?? item.base_commit, head, {
+    const base = opts.base ?? item.base_commit
+    const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
+    const r = await factory.readChange(item, base, head, {
       messages: !opts.taskOnly,
+      ...(scope
+        ? {
+            reader: 'deep' as const,
+            paths: scope.paths,
+            model: scope.model,
+            maxDiff: scope.maxDiff,
+          }
+        : {}),
     })
     const cost = r.stored.cost_usd === null ? '?' : `$${r.stored.cost_usd.toFixed(3)}`
+    const deep = scope && { globs: scope.globs, paths: scope.paths, model: scope.model ?? null }
     if (opts.json)
-      console.log(JSON.stringify({ ...r.stored, text: r.text, retried: r.retried }, null, 2))
+      console.log(
+        JSON.stringify(
+          { ...r.stored, text: r.text, retried: r.retried, ...(deep ? { deep } : {}) },
+          null,
+          2,
+        ),
+      )
     else
       console.log(
-        `${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
+        `${scope ? `${deepScopeLine(scope)}\n\n` : ''}${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
       )
   })
+}
+
+/** what `--deep` read: the guarded paths of the change, or why it read all of them */
+function deepScopeLine(s: { globs: string[]; paths: string[]; changed: string[] }) {
+  if (!s.globs.length)
+    return `deep reading of all ${s.changed.length} changed paths (the repository lists no review.deep)`
+  if (!s.paths.length)
+    return `deep reading of all ${s.changed.length} changed paths (none matches review.deep: ${s.globs.join(', ')})`
+  return `deep reading of ${s.paths.length} of ${s.changed.length} changed paths (review.deep: ${s.globs.join(', ')}): ${s.paths.join(', ')}`
 }
 
 async function taskCi(id: string, opts: { fix?: boolean }) {
@@ -517,6 +577,15 @@ function taskMetrics() {
     console.log(`\nreview        ${JSON.stringify(m.review)}`)
     console.log(`preflight     ${JSON.stringify(m.preflight)}`)
     console.log(`verification  ${JSON.stringify(m.verification)}`)
+    if (m.baseMoves.length) {
+      console.log(
+        `\n${'week of'.padEnd(12)}${'tasks'.padEnd(7)}${'held'.padEnd(6)}${'merges/task'.padEnd(13)}conflicts/task`,
+      )
+      for (const w of m.baseMoves)
+        console.log(
+          `${w.key.padEnd(12)}${String(w.tasks).padEnd(7)}${String(w.held).padEnd(6)}${num(w.mergesPerTask).padEnd(13)}${num(w.conflictsPerTask)}`,
+        )
+    }
   })
 }
 
@@ -533,6 +602,11 @@ async function taskSync() {
 async function taskRun() {
   await withFactory(async (factory) => {
     if (!factory.canRun) throw new Error('ANTHROPIC_API_KEY not set (.env)')
-    await factory.drain()
+    // what the worker could not start: it waits for other work, which a later run picks up
+    const left = await factory.drain()
+    if (left.length) {
+      console.log(`${left.length} task(s) stay queued:`)
+      for (const t of left) console.log(`  ${t.id}: ${t.waits}`)
+    }
   })
 }
