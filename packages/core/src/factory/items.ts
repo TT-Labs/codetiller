@@ -213,6 +213,14 @@ export class WorkItems {
     )
   }
 
+  /** the tasks in `state`, oldest change first */
+  inState(state: WorkState): WorkItem[] {
+    return this.db.all<WorkItem>(
+      'SELECT * FROM work_items WHERE state = ? ORDER BY updated_at',
+      state,
+    )
+  }
+
   queued(): WorkItem[] {
     return this.db.all<WorkItem>(
       `SELECT * FROM work_items WHERE state = 'QUEUED' ORDER BY updated_at`,
@@ -395,6 +403,19 @@ export class WorkItems {
   /** the task no longer waits for the one before it; its place in the series stays */
   clearAfter(itemId: string) {
     this.db.run('UPDATE work_order SET after_id = NULL WHERE item_id = ?', itemId)
+  }
+
+  /** a human sent the task out of order: its first run does not wait for overlapping work */
+  outOfOrder(itemId: string): boolean {
+    return Boolean(this.db.one('SELECT 1 AS x FROM work_out_of_order WHERE item_id = ?', itemId))
+  }
+
+  setOutOfOrder(itemId: string) {
+    this.db.run(
+      'INSERT OR IGNORE INTO work_out_of_order (item_id, at) VALUES (?, ?)',
+      itemId,
+      this.db.now(),
+    )
   }
 
   /** The attempts of the group this task belongs to, in order; empty = not an attempt. */

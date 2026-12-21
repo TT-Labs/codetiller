@@ -191,6 +191,11 @@ export const taskRoutes = (ctx: ServerContext) => {
           ),
           /** a part of a split: its place in the series and the part it waits for; null = not a part */
           order: factory().orderOf(id),
+          /**
+           * what the task waits for by its files before its first run (a running task or an open
+           * pull request its preflight estimate overlaps with), and why; null = nothing
+           */
+          hold: factory().heldBy(id),
           attempts: factory().attemptsOf(id),
           /** run to try the factory itself: left out of the metrics */
           experiment: factory().items.experiments().has(id),

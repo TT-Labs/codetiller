@@ -162,7 +162,35 @@ A run can be queued when the task is `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, 
 | --- | --- |
 | `--no-preflight` | Start the first run without the assessment. |
 | `--model <id>` | Run on this model from now on. `default` goes back to the default. |
-| `--out-of-order` | For a part of a split: start without waiting for the part before it. |
+| `--out-of-order` | Start without waiting: for the part before it in a split, or for work its files [overlap](#tasks-that-touch-the-same-files) with. Also works on a task that is already queued. |
+
+### Tasks that touch the same files
+
+Two tasks that change the same files and run side by side meet again later. One of them is merged first, and the other finds its base branch moved: the factory merges the base into its branch, often with conflicts. A task therefore waits before its first run when its files overlap with work in flight on the same repository:
+
+- a task whose run is under way, or
+- a task of the factory with an open pull request.
+
+The files are the ones the [preflight](#preflight) estimated, for both tasks. A directory or a glob in the estimate stands for every file below it. Brackets that form a whole path segment, as in the dynamic routes of Next.js and SvelteKit (`app/[id]/page.tsx`), are part of the name, and so are parentheses (`app/(marketing)/page.tsx`).
+
+The task is assessed as usual. If the assessment passes and the files overlap, the task goes back to `QUEUED` instead of starting its run. It starts by itself once the other task no longer runs and has no open pull request (merged or closed). It is not assessed a second time. A task queued again later, with the assessment it already has, waits the same way.
+
+A task that was held back starts from the current head of the branch it started on, so it builds on the change it waited for. The timeline says `base moved to the current default branch: 1a2b3c4d → 5e6f7a8b (it waited for overlapping work)`. Without the hold, a task you created by hand keeps the base it was created at.
+
+The task page, `tiller task show` and the timeline say what the task waits for and why, for example:
+
+```text
+waits for T-12 (PR #48 open): both are expected to change src/export.ts. Starts when that pull request is merged or closed
+```
+
+A few rules:
+
+- **No estimate, no wait.** A task queued without the preflight (`--no-preflight`, or with the preflight off), or whose assessment failed, is never held back. It does not hold anyone else back either.
+- **Only the first run waits.** Later runs of a task (answers, review feedback, updates) are not held back.
+- **A failed task holds no one back,** even with its pull request open: nothing moves it on until a human does. The task page still names the overlap, for example `overlaps with T-12 (FAILED, PR #48 open): both are expected to change src/export.ts. Does not wait for a failed task`.
+- **`tiller task run`** ends when nothing else can start. It lists each task that stays queued and what it waits for. A later run of the queue starts it.
+- **Attempts of one task** ([`tiller task attempts`](#attempts-try-a-task-more-than-once)) do not wait for each other.
+- **Out of order.** To start a task anyway, use `tiller task enqueue T-1 --out-of-order` (also on a queued task) or **Start without waiting** on the task page. The timeline records who did it.
 
 ## Preflight
 
@@ -325,7 +353,8 @@ The factory reports, over all tasks and per repository, config and model:
 - a funnel: created, started, stopped by preflight, agent ran, delivered (verified), pull request opened, accepted;
 - the first-pass rate: the share of delivered tasks that needed a single run and no human message;
 - human interventions per task. Only messages from a human count (including second-reader findings a person [sent by hand](verification.md#send-findings-by-hand)), not the factory's own messages to the agent;
-- cost per delivered task and total cost.
+- cost per delivered task and total cost;
+- a moved base, week by week: for the tasks that ran, grouped by the week they were created (starting Monday, UTC), how many the queue [held back](#tasks-that-touch-the-same-files), and the base merges and conflicts per task. A base merge is an [update from the base branch](pull-requests.md#when-the-base-branch-moves). A conflict is an update that left conflicts, or a pull request found conflicting with its base. A conflict found on the pull request and the update that merges the same base head count once, in either order. Compare the weeks before and after tasks were held back.
 
 ### Experiments
 

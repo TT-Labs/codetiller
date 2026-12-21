@@ -280,6 +280,7 @@ export const useEnqueue = (id: string) =>
     (v: {
       message: string
       skipPreflight?: boolean
+      outOfOrder?: boolean
       /** at the preflight's gate: run a task found too large as one, without the split */
       asOne?: boolean
       /** at the preflight's gate: answer each question with the option it recommends */

@@ -29,6 +29,7 @@ it('creates schema in memory', () => {
     'work_items',
     'work_models',
     'work_order',
+    'work_out_of_order',
     'work_pr_state',
     'work_preflights',
     'work_prs',

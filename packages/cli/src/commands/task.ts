@@ -63,7 +63,10 @@ function registerTaskBasics(task: Command) {
     .description('queue a run; the message (answer / feedback) goes to the agent')
     .option('--no-preflight', 'start the first run without the read-only assessment')
     .option('--model <id>', 'run on this model from now on (`default` = back to the default)')
-    .option('--out-of-order', 'a part of a split: start without waiting for the part before it')
+    .option(
+      '--out-of-order',
+      'start without waiting: for the part before it in a split, or for running work and open pull requests its files overlap with (also for a queued task)',
+    )
     .option('--as-one', 'preflight found it too large: run it as one task, without the split')
     .option(
       '--accept-recommendations',
@@ -255,8 +258,10 @@ function taskShow(id: string) {
       console.log(
         `preflight  ${preflight.verdict}  limits: ${describeSizeLimits(preflight.limits)}`,
       )
+    const hold = factory.heldBy(id)
+    if (hold) console.log(`waits      ${hold.text}`)
     await printRuns(factory, store, id)
-    if (preflight?.limits || factory.items.runs(id).length) console.log('')
+    if (hold || preflight?.limits || factory.items.runs(id).length) console.log('')
     for (const e of factory.items.events(id)) {
       const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}${e.person ? ` (${e.person})` : ''}`
       console.log(e.text ? `${head}\n${e.text.replace(/^/gm, '    ')}` : head)
@@ -305,7 +310,14 @@ function taskEnqueue(
       acceptRecommendations: opts.acceptRecommendations,
     })
     const waits = factory.waitsFor(id)
-    console.log(waits ? `${item.state}: starts when ${waits.id} is merged` : item.state)
+    const hold = factory.heldBy(id)
+    console.log(
+      waits
+        ? `${item.state}: starts when ${waits.id} is merged`
+        : hold
+          ? `${item.state}: ${hold.text}`
+          : item.state,
+    )
   })
 }
 
@@ -530,6 +542,15 @@ function taskMetrics() {
     console.log(`\nreview        ${JSON.stringify(m.review)}`)
     console.log(`preflight     ${JSON.stringify(m.preflight)}`)
     console.log(`verification  ${JSON.stringify(m.verification)}`)
+    if (m.baseMoves.length) {
+      console.log(
+        `\n${'week of'.padEnd(12)}${'tasks'.padEnd(7)}${'held'.padEnd(6)}${'merges/task'.padEnd(13)}conflicts/task`,
+      )
+      for (const w of m.baseMoves)
+        console.log(
+          `${w.key.padEnd(12)}${String(w.tasks).padEnd(7)}${String(w.held).padEnd(6)}${num(w.mergesPerTask).padEnd(13)}${num(w.conflictsPerTask)}`,
+        )
+    }
   })
 }
 
@@ -546,6 +567,11 @@ async function taskSync() {
 async function taskRun() {
   await withFactory(async (factory) => {
     if (!factory.canRun) throw new Error('ANTHROPIC_API_KEY not set (.env)')
-    await factory.drain()
+    // what the worker could not start: it waits for other work, which a later run picks up
+    const left = await factory.drain()
+    if (left.length) {
+      console.log(`${left.length} task(s) stay queued:`)
+      for (const t of left) console.log(`  ${t.id}: ${t.waits}`)
+    }
   })
 }

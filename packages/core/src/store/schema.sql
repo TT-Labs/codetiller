@@ -213,6 +213,13 @@ CREATE TABLE IF NOT EXISTS work_order (
   total INTEGER NOT NULL
 );
 
+-- A task a human sent out of order: its first run does not wait for the work in flight its
+-- preflight estimate overlaps with (a running task, an open pull request of the factory).
+CREATE TABLE IF NOT EXISTS work_out_of_order (
+  item_id TEXT PRIMARY KEY REFERENCES work_items(id),
+  at TEXT NOT NULL
+);
+
 -- Attempts: tasks that try the same work side by side, a human picks one. `group_id` = the task
 -- they were made from (itself position 1); `position` in the group.
 CREATE TABLE IF NOT EXISTS work_attempts (

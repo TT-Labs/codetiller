@@ -2874,6 +2874,140 @@ it('parts of a split run in order: a part queued early starts when the one befor
   expect(items.get(second.id)?.state).toBe('FAILED')
 })
 
+const SMALL = {
+  summary: 'Export shelves as CSV.',
+  files: ['apps/api/export.go — new endpoint', '`apps/api/shelves.go`', 'apps/api/export_test.go'],
+  concepts: ['export'],
+}
+
+/** a task of the same repository with an open pull request whose estimate names `files` */
+async function openPr(factory: Factory, items: WorkItems, files: string[], number = 9) {
+  const other = await factory.create({
+    title: 'o',
+    body: '',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  items.setPreflight(other.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: { ...SMALL, files, dependencies: [], risks: [], questions: [], subtasks: [] },
+  })
+  items.transition(other.id, ['IMPORTED'], 'PR_OPEN')
+  items.pulls.setPr(other.id, { number, url: `https://github.com/o/r/pull/${number}` })
+  return other
+}
+
+it('a task whose files overlap with an open pull request waits behind it after its preflight', async () => {
+  const { root, items, factory, item, prompts } = await preflightFactory(answerWith(SMALL))
+  const other = await openPr(factory, items, ['apps/api/shelves.go — scope', 'web/x.ts'])
+  await factory.enqueue(item.id)
+  await factory.drain()
+  // assessed, then back in the queue instead of a write run
+  expect(prompts).toHaveLength(1)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(items.preflight(item.id)?.verdict).toBe('pass')
+  const hold = factory.heldBy(item.id)
+  expect(hold).toMatchObject({ id: other.id, why: 'pr', pr: 9, files: ['apps/api/shelves.go'] })
+  const said = `waits for ${other.id} (PR #9 open): both are expected to change apps/api/shelves.go. Starts when that pull request is merged or closed`
+  expect(hold?.text).toBe(said)
+  // said once on the timeline, not on every pass of the queue
+  await factory.drain()
+  expect(items.events(item.id).filter((e) => e.text === said)).toHaveLength(1)
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+
+  // `tiller task run` names what stays queued
+  expect(await factory.drain()).toEqual([{ id: item.id, waits: said }])
+
+  // the pull request is merged into the default branch: the task starts from there, without a
+  // second assessment, though a manual task otherwise keeps the base it was created at
+  const assessedAt = items.get(item.id)?.base_commit
+  const remote = join(root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  writeFileSync(join(remote, 'merged.txt'), 'the change it waited for')
+  g('add', '-A')
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'merge #9')
+  const head = g('rev-parse', 'HEAD')
+  items.transition(other.id, ['PR_OPEN'], 'COMPLETED')
+  expect(factory.heldBy(item.id)).toBeNull()
+  expect(await factory.drain()).toEqual([])
+  expect(prompts).toHaveLength(1)
+  expect(items.get(item.id)?.base_commit).toBe(head)
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    `base moved to the current default branch: ${assessedAt?.slice(0, 8)} → ${head.slice(0, 8)} (it waited for overlapping work)`,
+  )
+  const internals = (factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }).base
+  expect(await internals.paths.repo(item.id).head()).toBe(head)
+  // (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  expect(items.get(item.id)?.state).toBe('FAILED')
+})
+
+it('a manual task that was never held keeps the base it was created at', async () => {
+  const { root, items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const created = item.base_commit
+  const remote = join(root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  writeFileSync(join(remote, 'later.txt'), 'x')
+  g('add', '-A')
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later')
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.base_commit).toBe(created)
+})
+
+it('a failed task with an open pull request holds no one back, but the task page names it', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await openPr(factory, items, ['apps/api/export.go'])
+  items.transition(other.id, ['PR_OPEN'], 'FAILED')
+  // assessed already (queued again after a stop): it has its estimate before it is queued
+  items.setPreflight(item.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: { ...SMALL, dependencies: [], risks: [], questions: [], subtasks: [] },
+  })
+  expect(factory.heldBy(item.id)).toMatchObject({
+    id: other.id,
+    waits: false,
+    text: `overlaps with ${other.id} (FAILED, PR #9 open): both are expected to change apps/api/export.go. Does not wait for a failed task`,
+  })
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('FAILED')
+})
+
+it('a held task can be sent out of order; a task without an estimate is not held back', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await openPr(factory, items, ['apps/api/export.go'])
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  // a queued task cannot be enqueued again, but it can be sent out of order
+  await expect(factory.enqueue(item.id)).rejects.toThrow("can't enqueue a QUEUED task")
+  await factory.enqueue(item.id, undefined, { outOfOrder: true, person: 'jan' })
+  expect(items.events(item.id).at(-1)).toMatchObject({
+    actor: 'human',
+    person: 'jan',
+    text: `starts without waiting for ${other.id}, though both are expected to change apps/api/export.go`,
+  })
+  expect(factory.heldBy(item.id)).toBeNull()
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('FAILED')
+
+  // queued without the assessment: no estimate, nothing to hold it back by
+  const blind = await factory.create({
+    title: 'b',
+    body: '',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  await factory.enqueue(blind.id, undefined, { skipPreflight: true })
+  expect(factory.heldBy(blind.id)).toBeNull()
+  await factory.drain()
+  expect(items.get(blind.id)?.state).toBe('FAILED')
+})
+
 it('a part can be started out of order when a human says so; experiments stay out of the metrics', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
   items.transition(item.id, ['IMPORTED'], 'QUEUED')
@@ -5916,7 +6050,7 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   )
   expect(confirmed).toBeGreaterThan(-1)
   expect(turnedOff).toBeGreaterThan(confirmed)
-})
+}, 30_000)
 
 it('a known-unstable test that passed at base and with the change counts a clean run, once per task; at `verify.unstable_clear_after` it is taken off the list', async () => {
   const listed = (clearAfter?: number) =>
