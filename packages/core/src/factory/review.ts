@@ -14,6 +14,15 @@ import type { ProofResult } from './proof.js'
  * the agent, a bounded number of times, before a human sees the pull request: it is an agent
  * reading agent-written text, never a gate.
  */
+/**
+ * What a reader writes for a finding without a failing case, other than JSON `null`: nothing, the
+ * word `null` as a string, `none`, `n/a`, `not applicable`, `no failing case`, `no scenario`, a
+ * dash, also quoted, with a full stop, or followed by a reason (`n/a (docs)`, `none: naming`).
+ * `None of the files … → …` is a scenario: the word must stand alone.
+ */
+const NO_SCENARIO =
+  /^[\s"'`]*(?:(?:null|nil|none|n\/?a|not applicable|no(?:t an?| an?)?\s+(?:failing\s+case|scenario|concrete\s+(?:input|case))|-+|—|–)[\s"'`.]*(?:[(:;,—–-].*)?)?$/is
+
 const FindingSchema = z.object({
   /** `verification` = works on the outcome of the checks; `quality` = a maintainer would ask for a change */
   kind: z.enum(['verification', 'quality']).catch('quality'),
@@ -32,6 +41,19 @@ const FindingSchema = z.object({
   test: z.string().min(1).optional().catch(undefined),
   test_name: z.string().min(1).optional().catch(undefined),
   assertion: z.string().trim().min(1).optional().catch(undefined),
+  /**
+   * The failing case: an input and the wrong result it gives (`input → wrong result`); null = the
+   * reader said there is none. Absent = a reading that was not asked for one (`classify: weight`,
+   * the deep reader, a reading from before).
+   */
+  scenario: z
+    .string()
+    .nullable()
+    .optional()
+    .catch(undefined)
+    .transform((v) =>
+      v === undefined ? undefined : v === null || NO_SCENARIO.test(v) ? null : v.trim(),
+    ),
 })
 
 export const ReviewReportSchema = z.object({
@@ -69,15 +91,44 @@ export type Reader = 'second' | 'deep'
 /** how the timeline, the pull request and the agent's message name a reader */
 export const readerName = (reader: Reader) => (reader === 'deep' ? 'deep reader' : 'second reader')
 
-/** The report is the last fenced JSON block of the reader's final message. */
+/**
+ * How the second reader tells a concern from a note (`review.classify`). `scenario`: every
+ * finding carries its failing case (input → wrong result) or says it has none, and one with a
+ * failing case is a concern, whatever weight the reader gave it. `weight`: the reader's `weight`
+ * alone, as before failing cases were asked for.
+ */
+export const CLASSIFY_MODES = ['scenario', 'weight'] as const
+export type Classify = (typeof CLASSIFY_MODES)[number]
+
+/**
+ * The findings classified as `classify` says: with `scenario`, a finding that names a failing case
+ * weighs `change`. With `weight`, the report as the reader gave it.
+ */
+export function classified(r: ReviewReport, classify: Classify): ReviewReport {
+  if (classify === 'weight') return r
+  const up = (f: ReviewFinding): ReviewFinding =>
+    f.scenario && f.weight !== 'change' ? { ...f, weight: 'change' } : f
+  return {
+    ...r,
+    findings: r.findings.map(up),
+    ...(r.round ? { round: { ...r.round, resolved: r.round.resolved.map(up) } } : {}),
+  }
+}
+
+/**
+ * The report is the last fenced JSON block of the reader's final message. `classify`: the second
+ * reader's `review.classify` (default `scenario`); the deep reader's weights stand as given.
+ */
 export function parseReview(
   finalText: string | undefined,
   reader: Reader = 'second',
+  classify: Classify = 'scenario',
 ): ReviewReport {
   const blocks = [...(finalText ?? '').matchAll(FENCE)]
   const raw = blocks.at(-1)?.[1]
   if (!raw) throw new Error(`no JSON block in the ${readerName(reader)}'s answer`)
-  return ReviewReportSchema.parse(JSON.parse(raw))
+  const report = ReviewReportSchema.parse(JSON.parse(raw))
+  return reader === 'second' ? classified(report, classify) : report
 }
 
 // a finding about the checks themselves is never a mere remark, whatever the reader called it
@@ -104,6 +155,10 @@ const WEIGHT: Record<ReviewVerdict, number> = { ok: 0, notes: 1, error: 2, conce
  */
 export const combinedVerdict = (...verdicts: ReviewVerdict[]): ReviewVerdict =>
   verdicts.reduce((a, b) => (WEIGHT[b] > WEIGHT[a] ? b : a), 'ok')
+
+/** a finding's words after its tag and place: title, detail and the failing case it names */
+const wordsOf = (f: ReviewFinding) =>
+  `${f.title}${f.detail ? `: ${f.detail}` : ''}${f.scenario ? ` (failing case: ${f.scenario})` : ''}`
 
 const where = (f: ReviewFinding) => (f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '')
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
@@ -143,7 +198,7 @@ export function renderReview(
     const tag = blocking(f) ? f.kind : 'note'
     const p = proofOf(f)
     const state = proofs ? `, ${p?.state ?? 'claimed'}` : ''
-    const text = `- [${tag}${state}] ${at ? `\`${at}\` ` : ''}${f.title}${f.detail ? `: ${f.detail}` : ''}`
+    const text = `- [${tag}${state}] ${at ? `\`${at}\` ` : ''}${wordsOf(f)}`
     return p ? `${text}\n  ${proofLine(p)}` : text
   }
   return [
@@ -282,6 +337,8 @@ export interface ReviewSettings {
   deep?: string[]
   /** the deep reader's model; none = the second reader's (`model`, else the task's) */
   deep_model?: string
+  /** how the second reader tells a concern from a note: see {@link Classify} */
+  classify: Classify
   /**
    * the most characters of diff the deep reader's prompt takes (default {@link MAX_DIFF_CHARS}):
    * the guarded paths' diff must fit whole, else the deep reading is an error
@@ -324,6 +381,7 @@ export const ReviewSettingsSchema = z
       )
       .optional(),
     deep_model: z.string().min(1).optional(),
+    classify: z.enum(CLASSIFY_MODES).optional(),
     deep_max_diff_chars: z.number().int().min(1_000).max(1_000_000).optional(),
     deep_prove: z.boolean().optional(),
     prove: z.boolean().optional(),
@@ -366,6 +424,7 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   max_rounds: 1,
   round_reading: true,
   ...PROVE_DEFAULTS,
+  classify: 'scenario',
 }
 
 /** `review.deep_max_diff_chars`, or its default */
@@ -476,8 +535,7 @@ export function findingsMessage(
     'round' in from
       ? `${who} ${what} this change. This is review round ${from.round.n} of ${from.round.of}; a human reviews the pull request after it.`
       : `${from.person ?? 'A human'} sends you these findings of a second reader (a separate, read-only session that saw only the task and your diff) about this change.`
-  const line = (f: ReviewFinding) =>
-    `- [${tagOf(f)}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`
+  const line = (f: ReviewFinding) => `- [${tagOf(f)}] ${at(f)}${wordsOf(f)}`
   return [
     head,
     '',
@@ -493,9 +551,7 @@ export function findingsMessage(
 
 /** The findings of a reading, numbered as {@link pickFindings} takes them: `1. [quality] …`. */
 export const numberedFindings = (r: ReviewReport): string[] =>
-  orderedFindings(r).map(
-    (f, i) => `${i + 1}. [${tagOf(f)}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`,
-  )
+  orderedFindings(r).map((f, i) => `${i + 1}. [${tagOf(f)}] ${at(f)}${wordsOf(f)}`)
 
 /**
  * Per finding of a proving reading, numbered as {@link numberedFindings} numbers them: proven or
@@ -667,9 +723,7 @@ export const sentFindingsList = (previous: ReviewReport, sent: number[]): string
   sent
     .flatMap((n, i) => {
       const f = orderedFindings(previous)[n - 1]
-      return f
-        ? [`${i + 1}. [${tagOf(f)}] ${at(f)}${f.title}${f.detail ? `: ${f.detail}` : ''}`]
-        : []
+      return f ? [`${i + 1}. [${tagOf(f)}] ${at(f)}${wordsOf(f)}`] : []
     })
     .join('\n')
 

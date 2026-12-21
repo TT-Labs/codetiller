@@ -232,6 +232,7 @@ function Findings({
               </span>
             ) : null}
             {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
+            {f.scenario ? <p className="text-fg-muted">Failing case: {f.scenario}</p> : null}
           </li>
         ))}
       </ul>
@@ -300,6 +301,7 @@ function ReaderFindings({
                 </span>
               ) : null}
               {f.detail ? <p className="text-fg-muted">{f.detail}</p> : null}
+              {f.scenario ? <p className="text-fg-muted">Failing case: {f.scenario}</p> : null}
             </>
           )
           return (

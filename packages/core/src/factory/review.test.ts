@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import {
+  classified,
   combinedVerdict,
   deepMaxDiff,
   deepModel,
@@ -34,6 +35,108 @@ import {
 } from './review.js'
 
 const answer = (report: unknown) => `Read it.\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``
+
+it('review.classify scenario: a finding that names its failing case is a concern, whatever its weight', () => {
+  const text = answer({
+    summary: 'Adds a lockfile rule.',
+    findings: [
+      {
+        kind: 'quality',
+        weight: 'note',
+        file: 'rules.ts',
+        line: 4,
+        title: 'rule matches every manifest',
+        detail: 'The glob is `**`.',
+        scenario: 'a repository with package.json and go.mod → both are treated as npm',
+      },
+      { kind: 'quality', weight: 'note', file: 'a.ts', title: 'naming', scenario: null },
+      { kind: 'quality', weight: 'note', file: 'b.ts', title: 'docs', scenario: ' none ' },
+      { kind: 'quality', weight: 'note', file: 'c.ts', title: 'follow-up' },
+    ],
+  })
+  const r = parseReview(text)
+  expect(r.findings.map((f) => [f.title, f.weight, f.scenario])).toEqual([
+    [
+      'rule matches every manifest',
+      'change',
+      'a repository with package.json and go.mod → both are treated as npm',
+    ],
+    ['naming', 'note', null],
+    ['docs', 'note', null],
+    ['follow-up', 'note', undefined],
+  ])
+  expect(reviewVerdict(r)).toBe('concerns')
+  // the failing case goes wherever the finding is shown
+  expect(renderReview(r)).toContain(
+    '- [quality] `rules.ts:4` rule matches every manifest: The glob is `**`. (failing case: a repository with package.json and go.mod → both are treated as npm)',
+  )
+  expect(numberedFindings(r)[0]).toContain('(failing case: a repository')
+  expect(findingsMessage(findingsAt(r, 'concerns'), { person: 'jan' })).toContain(
+    '(failing case: a repository',
+  )
+  // weight: the classification of before; the failing case is shown, the weight stands
+  const before = parseReview(text, 'second', 'weight')
+  expect(reviewVerdict(before)).toBe('notes')
+  expect(before.findings[0]?.scenario).toContain('package.json')
+  // the deep reader's weights stand as given
+  expect(reviewVerdict(parseReview(text, 'deep'))).toBe('notes')
+  // a round's report: the new findings and the resolved ones alike; classifying twice changes nothing
+  const round = {
+    ...r,
+    findings: [...before.findings],
+    round: { from: 'abc', resolved: [before.findings[0] as (typeof r.findings)[0]] },
+  }
+  const once = classified(round, 'scenario')
+  expect(once.findings[0]?.weight).toBe('change')
+  expect(once.round?.resolved[0]?.weight).toBe('change')
+  expect(classified(once, 'scenario')).toEqual(once)
+  expect(classified(round, 'weight')).toBe(round)
+})
+
+it('review.classify scenario: what a reader writes for no failing case is none, a note stays a note', () => {
+  const none = [
+    'null',
+    '"null"',
+    'NULL',
+    'None',
+    'none.',
+    'none: naming only',
+    'n/a',
+    'N/A',
+    'n/a (docs)',
+    'na',
+    'not applicable',
+    'Not applicable.',
+    'No failing case',
+    'no failing case: a follow-up',
+    'not a failing case',
+    'no scenario',
+    'No concrete input',
+    '-',
+    '—',
+    '',
+    '   ',
+  ]
+  for (const scenario of none) {
+    const r = parseReview(
+      answer({ findings: [{ kind: 'quality', weight: 'note', title: 'naming', scenario }] }),
+    )
+    expect([scenario, r.findings[0]?.scenario, reviewVerdict(r)]).toEqual([scenario, null, 'notes'])
+  }
+  // the word must stand alone: a case that starts with it is a case
+  for (const scenario of [
+    'None of the lockfiles is parsed → the build passes on a broken lockfile',
+    'null as the port → the server listens on a random port',
+    'N/A rows in the CSV → they are counted as 0',
+    '-1 as the limit → every request is refused',
+    'not applicable to Windows paths: C:\\x → read as relative',
+  ]) {
+    const r = parseReview(
+      answer({ findings: [{ kind: 'quality', weight: 'note', title: 'x', scenario }] }),
+    )
+    expect([scenario, reviewVerdict(r)]).toEqual([scenario, 'concerns'])
+  }
+})
 
 it('reads the findings from the last JSON block and renders them for the human', () => {
   const r = parseReview(
@@ -155,6 +258,7 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     prove: false,
     prove_timeout_s: 300,
     round_reading: true,
+    classify: 'scenario',
   })
   expect(reviewSettings({ enabled: true, fix: 'auto', model: 'claude-opus-5-5' })).toEqual({
     ...REVIEW_DEFAULTS,
@@ -163,6 +267,8 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     model: 'claude-opus-5-5',
   })
   expect(reviewSettings({ fix: 'auto', level: 'notes' }).level).toBe('notes')
+  expect(reviewSettings({ classify: 'weight' }).classify).toBe('weight')
+  expect(() => reviewSettings({ classify: 'strict' })).toThrow()
   expect(() => reviewSettings({ fix: 'always' })).toThrow()
   expect(() => reviewSettings({ level: 'all' })).toThrow()
   expect(() => reviewSettings({ rounds: 2 })).toThrow()
@@ -178,7 +284,9 @@ it("a repository's .factory/factory.yaml overrides the factory's review settings
     enabled: true,
     max_rounds: 2,
     round_reading: true,
+    classify: 'scenario',
   })
+  expect(resolveReview(REVIEW_DEFAULTS, 'review: { classify: weight }\n').classify).toBe('weight')
   expect(resolveReview(factory, 'review: { level: notes }\n')).toEqual({
     ...factory,
     level: 'notes',

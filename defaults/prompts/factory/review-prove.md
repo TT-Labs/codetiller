@@ -33,14 +33,10 @@ you cannot prove with a test stays a claim: give the failing case in words in it
 input, and what happens with it), and leave the three fields out. Do not leave a finding out
 because you could not prove it.
 
+A proven finding has its other fields as the format below asks, and these three on top:
+
 ```json
 {
-  "kind": "quality",
-  "weight": "change",
-  "file": "src/guard.ts",
-  "line": 12,
-  "title": "a short name for the way through",
-  "detail": "the input, the line that lets it through and what it does then",
   "test": "src/guard.proof.test.ts",
   "test_name": "guard > lets a symlinked parent through",
   "assertion": "accepted a path through a symlinked parent"

@@ -1,0 +1,199 @@
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { RereadCandidate, RereadResult } from '@codetiller/core'
+import { expect, it } from 'vitest'
+import { type Rereader, rereadCommand } from './reread.js'
+
+const candidate = (
+  id: string,
+  verdict: 'notes' | 'ok',
+  actedOn: boolean,
+  cost: number | null,
+): RereadCandidate =>
+  ({
+    item: { id: `T-${id}` },
+    reading: {
+      run_id: `R-${id}`,
+      head: `${id}`.padEnd(40, 'a'),
+      verdict,
+      cost_usd: cost,
+      created_at: '2026-12-01T10:00:00.000Z',
+    },
+    actedOn,
+  }) as RereadCandidate
+
+/** a factory whose recorded readings are `candidates` and whose reader answers `now` per run id */
+function fake(candidates: RereadCandidate[], now: Record<string, RereadResult['verdict']>) {
+  const calls: { run: string; classify?: string }[] = []
+  const filters: unknown[] = []
+  const factory: Rereader = {
+    rereadCandidates: (filter) => {
+      filters.push(filter)
+      return { candidates, rounds: 2 }
+    },
+    reread: async (c, classify) => {
+      calls.push({ run: c.reading.run_id, classify })
+      return {
+        candidate: c,
+        verdict: now[c.reading.run_id] ?? 'error',
+        classify: classify ?? 'scenario',
+        run_id: `N-${c.reading.run_id}`,
+        cost_usd: 0.25,
+        text: 'second reader: …',
+      }
+    },
+  }
+  return { factory, calls, filters }
+}
+
+const readings = [
+  candidate('1', 'notes', true, 0.5),
+  candidate('2', 'notes', true, 0.3),
+  candidate('3', 'notes', false, null),
+  candidate('4', 'ok', false, 0.4),
+  candidate('5', 'ok', true, 0.4),
+  candidate('6', 'ok', false, 0.4),
+]
+const answers = {
+  'R-1': 'concerns',
+  'R-2': 'notes',
+  'R-3': 'concerns',
+  'R-4': 'concerns',
+  'R-5': 'concerns',
+  'R-6': 'notes',
+} as const
+
+/** stdout, stderr and the batch's artifacts directory of one call */
+function io(confirm: (q: string) => Promise<boolean> = async () => true) {
+  const out: string[] = []
+  const err: string[] = []
+  const asked: string[] = []
+  const artifacts = mkdtempSync(join(tmpdir(), 'reread-'))
+  return {
+    out,
+    err,
+    asked,
+    artifacts,
+    io: {
+      artifacts,
+      out: (s: string) => out.push(s),
+      err: (s: string) => err.push(s),
+      confirm: async (q: string) => {
+        asked.push(q)
+        return confirm(q)
+      },
+      now: () => new Date('2026-12-21T10:00:00.000Z'),
+    },
+  }
+}
+
+const batchFile = (artifacts: string) =>
+  join(artifacts, 'reread-2026-12-21T10-00-00-000Z', 'reread.json')
+
+it('--reread says the expected cost and the cap first, asks, prints old against new and the total', async () => {
+  const { factory, calls, filters } = fake(readings, answers)
+  const t = io()
+  await rereadCommand(
+    factory,
+    undefined,
+    { since: '2026-12-01', until: '2026-12-08', repo: 'o/r' },
+    t.io,
+  )
+  expect(filters).toEqual([
+    { since: '2026-12-01T00:00:00.000Z', until: '2026-12-08T00:00:00.000Z', repo: 'o/r' },
+  ])
+  // what they cost when recorded, the one without a cost at the mean of the others (0.4); the cap
+  // a quarter more, at least $1
+  expect(t.asked).toEqual([
+    "6 readings of 6 tasks (3 notes, 3 ok) (2 round readings left out), read again with each task's review.classify: expected cost about $2.40 (what they cost when recorded, 1 of them without a recorded cost); stops once it has spent $3.40 (--max-usd, default: the expected cost and a margin); counts toward no budget. Continue?",
+  ])
+  expect(calls.map((c) => c.run)).toEqual(['R-1', 'R-2', 'R-3', 'R-4', 'R-5', 'R-6'])
+  const text = t.out.join('\n')
+  expect(text).toContain('T-1 R-1 at 1aaaaaa: notes → concerns (a human message followed)')
+  expect(text).toContain('T-4 R-4 at 4aaaaaa: ok → concerns (no human message)')
+  expect(text).toContain(
+    '6 readings read again with review.classify: scenario, $1.50; 2 round readings left out',
+  )
+  expect(text).toContain(
+    'notes  3 readings · a human message followed 2 · of those now concerns 1 (50%) · without a human message now concerns 1',
+  )
+  expect(text).toContain(
+    'ok     3 readings · now concerns without a human message (false alarms) 1 (33%) · now concerns after which a human message followed 1 · now notes 1',
+  )
+  expect(t.out.at(-1)).toBe(`spent $1.50 on 6 readings; written to ${batchFile(t.artifacts)}`)
+  const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
+  expect(batch).toMatchObject({ expected_usd: 2.4, max_usd: 3.4, spent_usd: 1.5, not_read: [] })
+  expect(batch.readings).toHaveLength(6)
+})
+
+it('--reread stops once it has spent --max-usd, and says what it did not read', async () => {
+  const { factory, calls } = fake(readings, answers)
+  const t = io()
+  // each reading costs $0.25: the cap is reached after three
+  await rereadCommand(factory, undefined, { since: '2026-12-01', maxUsd: '0.6', yes: true }, t.io)
+  expect(calls.map((c) => c.run)).toEqual(['R-1', 'R-2', 'R-3'])
+  expect(t.asked).toEqual([])
+  expect(t.err[0]).toContain('stops once it has spent $0.60 (--max-usd)')
+  expect(t.out).toContain('stopped at --max-usd $0.60: 3 of 6 readings not read')
+  expect(t.out.at(-1)).toBe(`spent $0.75 on 3 readings; written to ${batchFile(t.artifacts)}`)
+  const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
+  expect(batch).toMatchObject({ max_usd: 0.6, spent_usd: 0.75, not_read: ['R-4', 'R-5', 'R-6'] })
+  for (const bad of ['0', '-1', 'lots', ''])
+    await expect(
+      rereadCommand(factory, undefined, { since: '2026-12-01', maxUsd: bad }, io().io),
+    ).rejects.toThrow(/--max-usd: not an amount above 0/)
+})
+
+it('--reread reads nothing when the answer is no, and nothing without --since', async () => {
+  const { factory, calls } = fake(readings, answers)
+  const t = io(async () => false)
+  await rereadCommand(factory, 'T-1', { since: '2026-12-01', json: true }, t.io)
+  expect(calls).toEqual([])
+  // the question and the message on stderr: stdout stays empty
+  expect(t.asked.length).toBe(1)
+  expect(t.err).toEqual(['nothing read'])
+  expect(t.out).toEqual([])
+  const none = io()
+  await expect(rereadCommand(factory, undefined, {}, none.io)).rejects.toThrow(
+    /--reread needs --since/,
+  )
+  await expect(rereadCommand(factory, undefined, { since: 'soon' }, none.io)).rejects.toThrow(
+    /--since: not a date/,
+  )
+  await expect(
+    rereadCommand(factory, undefined, { since: '2026-12-01', classify: 'strict' }, none.io),
+  ).rejects.toThrow(/--classify must be one of scenario, weight/)
+})
+
+it('--reread --json: stdout carries only the JSON, the rest goes to stderr', async () => {
+  const { factory, calls, filters } = fake([readings[0] as RereadCandidate], answers)
+  const t = io()
+  await rereadCommand(
+    factory,
+    'T-1',
+    { since: '2026-12-01', classify: 'weight', yes: true, json: true },
+    t.io,
+  )
+  expect(filters).toEqual([{ since: '2026-12-01T00:00:00.000Z', id: 'T-1' }])
+  expect(calls).toEqual([{ run: 'R-1', classify: 'weight' }])
+  expect(t.out.length).toBe(1)
+  const json = JSON.parse(t.out[0] as string)
+  expect(json.summary.notes).toEqual({
+    readings: 1,
+    actedOn: 1,
+    actedOnNowConcerns: 1,
+    otherNowConcerns: 0,
+  })
+  expect(json).toMatchObject({ spent_usd: 0.25, artifacts: batchFile(t.artifacts) })
+  expect(json.readings[0]).toMatchObject({
+    task: 'T-1',
+    reading: 'R-1',
+    acted_on: true,
+    old: 'notes',
+    new: 'concerns',
+    classify: 'weight',
+  })
+  expect(t.err[0]).toContain('expected cost about $0.50')
+  expect(t.err.at(-1)).toBe(`spent $0.25 on 1 reading; written to ${batchFile(t.artifacts)}`)
+})

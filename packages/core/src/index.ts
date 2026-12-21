@@ -104,6 +104,16 @@ export {
 // named by the inferred types of the API routes
 export type { PrSyncState } from './factory/pulls.js'
 export {
+  expectedCost,
+  type RereadCandidate,
+  type RereadResult,
+  renderRereadSummary,
+  rereadLine,
+  rereadSummary,
+} from './factory/reread.js'
+export {
+  CLASSIFY_MODES,
+  type Classify,
   numberedFindings,
   proofLines,
   REVIEW_LEVELS,
