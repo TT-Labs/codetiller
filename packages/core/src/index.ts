@@ -84,6 +84,7 @@ export type {
   Via,
   WorkEventKind,
 } from './factory/model.js'
+export { WORK_STATES } from './factory/model.js'
 export {
   type ModelLimitsByModel,
   modelLimitsSetting,

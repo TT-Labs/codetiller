@@ -315,6 +315,8 @@ Options:
   --url <url>          where \`tiller ui\` answers (default: "http://127.0.0.1:4317")
   --token-file <path>  file holding the API token; TILLER_TOKEN wins over it (default:
                        ".cache/ui-token")
+  --skill              print the skill for the agent that uses these tools (SKILL.md) and exit;
+                       needs no factory
   -h, --help           display help for command
 
 $ tiller repo --help

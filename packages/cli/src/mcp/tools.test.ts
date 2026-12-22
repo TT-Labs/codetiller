@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,10 +8,15 @@ import {
   GitWorkspaces,
   type McpSettings,
   Store,
+  WORK_STATES,
   WorkItems,
 } from '@codetiller/core'
 import { createApi } from '@codetiller/server'
+import { Command } from 'commander'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { register as factoryCommands } from '../commands/factory.js'
+import { MCP_SKILL, register as mcp } from '../commands/mcp.js'
+import { register as ops } from '../commands/ops.js'
 import {
   type ApiTarget,
   allowedTools,
@@ -464,5 +470,156 @@ describe('writes', () => {
       text: 'no, keep them',
       via: 'mcp',
     })
+  })
+})
+
+describe('the skill of `tiller mcp --skill`', () => {
+  const skill = readFileSync(MCP_SKILL, 'utf8')
+  /** every `code span` of the skill */
+  const spans = [...skill.matchAll(/`([^`\n]+)`/g)].map((m) => m[1] as string)
+
+  /** every key of a tool result, at any depth, and the string values of its facts */
+  function collect(v: unknown, into: Set<string>, values?: Set<string>) {
+    if (Array.isArray(v)) for (const x of v) collect(x, into, values)
+    else if (v && typeof v === 'object')
+      for (const [k, x] of Object.entries(v)) {
+        into.add(k)
+        collect(x, into, values)
+      }
+    else if (typeof v === 'string' && values) values.add(v)
+  }
+
+  /** a factory answering every path with a body that has every part a tool picks */
+  const rich: ApiTarget = {
+    url: 'http://127.0.0.1:4317',
+    token: TOKEN,
+    fetch: () => {
+      const item = { id: 'T-1', state: 'PR_OPEN', title: 't', body: 'b', repo: 'o/r' }
+      const body = {
+        ok: true,
+        item,
+        items: [item],
+        runs: [{ id: 'r', cost_usd: 1 }],
+        events: [{ at: 'x', kind: 'question', text: 'q' }],
+        verification: { status: 'fail', failing: ['a'], text: 'v' },
+        ci: { state: 'failure', failing: ['c'] },
+        preflight: { verdict: 'unclear', cost_usd: 1, report: 'r' },
+        hold: { id: 'h', files: [], text: 't' },
+        model: { model: 'm' },
+        review: { verdict: 'ok', report: 'r' },
+        deepReview: { verdict: 'ok', report: 'r' },
+        pr: 1,
+        prState: 'open',
+        prTarget: 'main',
+        order: 1,
+        attempts: 1,
+        reviewLoop: 1,
+        text: 'diff',
+        imported: [],
+        closed: [],
+        queued: [],
+        errors: ['e'],
+      }
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
+    },
+  }
+
+  it('names only tools, fields, states and commands that exist', async () => {
+    const names = new Set<string>(['facts', 'untrusted'])
+    const values = new Set<string>()
+    for (const t of TOOLS) {
+      names.add(t.name)
+      for (const k of Object.keys((t.inputSchema.properties ?? {}) as object)) names.add(k)
+    }
+    // what the factory itself answers: the tools' facts and the text kept apart
+    const real = target(WRITE)
+    for (const [name, args] of [
+      ['list_tasks', {}],
+      ['get_task', { id: task }],
+      ['get_diff', { id: task }],
+      ['get_run_file', { id: task, run_id: 'run-1', file: 'prompt' }],
+      ['status', {}],
+      ['metrics', {}],
+    ] as const) {
+      const r = result(await call(real, name, args))
+      collect(r.facts, names, values)
+      collect(r.untrusted, names)
+    }
+    // the parts a task has only later (verification, CI, a pull request), and the writes
+    for (const t of TOOLS.filter((t) => t.name !== 'metrics' && t.name !== 'status')) {
+      const args = { id: 'T-1', run_id: 'r', file: 'prompt', message: 'm', title: 't' }
+      const keys = Object.keys((t.inputSchema.properties ?? {}) as object)
+      const r = await runTool(
+        TOOLS,
+        rich,
+        t.name,
+        Object.fromEntries(
+          Object.entries({ ...args, body: 'b', repo: 'o/r' }).filter(([k]) => keys.includes(k)),
+        ),
+      )
+      collect(result(r).facts, names)
+      collect(result(r).untrusted, names)
+    }
+    // values the skill names that no result above carries: the statuses of a verification
+    for (const v of ['fail', 'error']) values.add(v)
+    // what is not the factory's: the person's git, a placeholder, URLs of a remote
+    const OUTSIDE = [
+      'git remote get-url origin',
+      'origin',
+      'owner/name',
+      'git@github.com:owner/name.git',
+      'https://github.com/owner/name',
+    ]
+    const program = new Command('tiller')
+    for (const register of [mcp, factoryCommands, ops]) register(program)
+    const isCommand = (words: string[]) => {
+      let at: Command | undefined = program
+      for (const w of words) {
+        at = at?.commands.find((c) => c.name() === w)
+        if (!at) return false
+      }
+      return true
+    }
+
+    const unknown = spans.filter((s) => {
+      if (OUTSIDE.includes(s)) return false
+      if (s.startsWith('tiller ')) return !isCommand(s.split(' ').slice(1))
+      if (/^[A-Z][A-Z_]+$/.test(s)) return !(WORK_STATES as readonly string[]).includes(s)
+      return !s.split('.').every((part) => names.has(part) || values.has(part))
+    })
+    expect(unknown).toEqual([])
+    // the parts the skill must name, so the test above has something to check
+    expect(spans).toEqual(
+      expect.arrayContaining(['status', 'repos', 'create_task', 'answer', 'tiller repo add']),
+    )
+  })
+
+  it('says what each state means and what to do', () => {
+    for (const s of WORK_STATES)
+      expect(skill).toMatch(new RegExp(`^\\| \`${s}\` \\|.+\\|.+\\|$`, 'm'))
+  })
+
+  it('is an Agent Skill named codetiller that says when to use it', () => {
+    const fm = /^---\n([\s\S]*?)\n---\n/.exec(skill)?.[1] ?? ''
+    expect(fm).toMatch(/^name: codetiller$/m)
+    expect(fm).toMatch(/^description: .*Use when the user wants work done in a repository/m)
+  })
+
+  it('does not repeat the tool descriptions or the server instructions', () => {
+    // loosely: no run of 8 words of the skill appears in what the server already says
+    const words = (t: string) => t.toLowerCase().match(/[a-z0-9_]+/g) ?? []
+    const said = ` ${[
+      INSTRUCTIONS,
+      ...TOOLS.map((t) => t.description),
+      ...toolsFor(['read', 'write'], 'issue').map((t) => t.description),
+    ]
+      .map((t) => words(t).join(' '))
+      .join(' | ')} `
+    const w = words(skill)
+    const repeated = w
+      .slice(0, -7)
+      .map((_, i) => w.slice(i, i + 8).join(' '))
+      .filter((run) => said.includes(` ${run} `))
+    expect(repeated).toEqual([])
   })
 })
