@@ -1139,6 +1139,16 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
     expect(await (await call(read, 'GET', '/api/session', MCP)).json()).toMatchObject({
       mcp: { tools: ['read'] },
     })
+    // writes without reads: the session still answers, other reads do not
+    const write = apiWith({ enabled: true, tools: ['write'], write_calls_per_day: 50 })
+    expect(await (await call(write, 'GET', '/api/session', MCP)).json()).toMatchObject({
+      mcp: { tools: ['write'] },
+    })
+    expect((await call(write, 'GET', '/api/tasks', MCP)).status).toBe(403)
+    const none = apiWith({ enabled: true, tools: [], write_calls_per_day: 50 })
+    expect(await (await call(none, 'GET', '/api/session', MCP)).json()).toMatchObject({
+      mcp: { tools: [] },
+    })
     const off = await call(apiWith(), 'GET', '/api/session', MCP)
     expect(off.status).toBe(403)
     expect(await error(off)).toMatch(/MCP clients are off on this factory/)

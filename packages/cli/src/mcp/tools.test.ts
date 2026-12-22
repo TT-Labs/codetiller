@@ -152,6 +152,18 @@ describe('which tools the server allows', () => {
   it('the session names them; reads only offers no write tool', async () => {
     expect(await allowedTools(target(READ))).toEqual(['read'])
     expect(await allowedTools(target(WRITE))).toEqual(['read', 'write'])
+    // writes without reads: tiller mcp starts and offers the write tools only
+    const writeOnly = await allowedTools(target({ ...WRITE, tools: ['write'] }))
+    expect(writeOnly).toEqual(['write'])
+    expect(toolsFor(writeOnly).map((t) => t.name)).toEqual([
+      'create_task',
+      'queue_task',
+      'answer',
+      'import_issues',
+      'sync_prs',
+      'cancel_task',
+    ])
+    expect(await allowedTools(target({ ...WRITE, tools: [] }))).toEqual([])
     expect(toolsFor(['read']).map((t) => t.name)).toEqual([
       'list_tasks',
       'get_task',

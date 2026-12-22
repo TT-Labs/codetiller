@@ -656,14 +656,14 @@ server:
 | Key | Default | Recommended | Meaning |
 | --- | --- | --- | --- |
 | `enabled` | `false` | `true` only while you run an MCP client against this factory | Off, every call with the header is refused with `403`, reads included. |
-| `tools` | `[read]` | `[read]` to start; `[read, write]` once you have watched what the client reads | What a client may do. `read`: every `GET`. `write`: create a task, queue a run (`enqueue`), cancel a task, import issues and sync pull requests. A list of `read` and `write`; `[]` refuses everything. |
+| `tools` | `[read]` | `[read]` to start; `[read, write]` once you have watched what the client reads | What a client may do. `read`: every `GET`. `write`: create a task, queue a run (`enqueue`), cancel a task, import issues and sync pull requests. A list of `read` and `write`; `[]` refuses everything but `GET /api/session`, which tells a client what it may do whatever `tools` says. |
 | `write_calls_per_day` | `50` | `20` while you try a client, `50` for one in daily use | How many writes one token may make per UTC day. A positive integer. |
 
 What the factory does with a call that carries the header, in order:
 
 1. Sign-in first, as for every call: without the token the call gets `401`. A client signed in through [`server.auth.proxy`](#serverauthproxy) is refused (`403`): an MCP client signs in with the token.
 2. With `enabled: false` the call is refused (`403`).
-3. A read without `read` in `tools`, or a write without `write`, is refused (`403`).
+3. A read without `read` in `tools`, or a write without `write`, is refused (`403`). `GET /api/session` is answered whatever `tools` says: it tells the client what it may do.
 4. A write other than the five above is refused (`403`), whatever `tools` says. Accepting removed tests or changed check files (`verify`), completing a task, settings, updating a branch, sending findings, splits, attempts, picking an attempt, the experiment flag and the model of a task stay a human's.
 5. A write whose body carries a key the route does not allow through MCP is refused (`403`), naming the key, before the call is counted. Keys the API does not know yet are refused too. So a client that may have read injected text cannot choose the model, the config or the branch of a task, skip the [preflight](tasks.md#preflight) or the overlap wait, or answer the preflight's questions.
    - A new task (`POST /api/tasks`) may carry `title`, `body` and `repo` only. `model`, `ref`, `config` and `dataset` are refused. The task gets the profile and config of its repository: those of `tiller repo add`, else of its entry in [`factory.projects`](#factoryprojects). A repository the factory knows neither way is refused (`400`); that call counts as a write.
