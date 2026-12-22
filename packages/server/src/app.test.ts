@@ -1167,6 +1167,13 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
       expect([method, path, r.status]).toEqual([method, path, 403])
       expect(await error(r)).toMatch(/is a human's: an MCP client may create, enqueue and cancel/)
     }
+    // nor may an enqueue choose the model on the way
+    const withModel = await call(app, 'POST', `/api/tasks/${id}/enqueue`, MCP, {
+      model: 'claude-sonnet-5-5',
+    })
+    expect(withModel.status).toBe(403)
+    expect(await error(withModel)).toMatch(/the model of a task is a human's to choose/)
+    expect(items.model(id)).toBeUndefined()
     expect(items.get(id)?.state).toBe('IMPORTED')
     expect(items.experiments().has(id)).toBe(false)
     expect(own.sql.one('SELECT count(*) AS n FROM mcp_writes')).toEqual({ n: 0 })

@@ -126,8 +126,8 @@ export const signIn = (ctx: Pick<ServerContext, 'token' | 'proxy'>): MiddlewareH
  * Calls of an MCP client, marked `x-tiller-via: mcp` (tiller.yaml `server.mcp`). Without the
  * marker a call passes as before. With it: refused when MCP is off, when signed in through the
  * proxy rather than with the token, for a read without `read` or a write without `write` in
- * `tools`, for a write other than the few an MCP client may make (`mcpWriteAllowed`), and once
- * the token's writes of the UTC day reach `write_calls_per_day`. Every write let through counts,
+ * `tools`, for a write other than the few an MCP client may make (`mcpWriteAllowed`) or an
+ * enqueue that chooses the model, and once the token's writes of the UTC day reach `write_calls_per_day`. Every write let through counts,
  * whatever the factory then answers. The routes learn from `mcp` that the call came this way.
  */
 export const mcpGate = (ctx: Pick<ServerContext, 'store' | 'mcp'>): MiddlewareHandler<ApiEnv> => {
@@ -158,6 +158,13 @@ export const mcpGate = (ctx: Pick<ServerContext, 'store' | 'mcp'>): MiddlewareHa
         return refuse(
           `${c.req.method} ${c.req.path} is a human's: an MCP client may create, enqueue and cancel tasks, import issues and sync pull requests`,
         )
+      // the model of a task is a human's to choose (PUT /:id/model is refused above), on an
+      // enqueue too; the body is read once and kept for the route
+      if (/\/enqueue$/.test(c.req.path)) {
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown> | null
+        if (body && typeof body === 'object' && body.model !== undefined)
+          return refuse("the model of a task is a human's to choose: enqueue without model")
+      }
       // counted per token: a digest, so the table never holds the token
       const token = digest(c.req.header(TOKEN_HEADER) ?? '').toString('hex')
       if (!writes.take(token, settings.write_calls_per_day))

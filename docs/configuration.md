@@ -664,7 +664,7 @@ What the factory does with a call that carries the header, in order:
 1. Sign-in first, as for every call: without the token the call gets `401`. A client signed in through [`server.auth.proxy`](#serverauthproxy) is refused (`403`): an MCP client signs in with the token.
 2. With `enabled: false` the call is refused (`403`).
 3. A read without `read` in `tools`, or a write without `write`, is refused (`403`).
-4. A write other than the five above is refused (`403`), whatever `tools` says. Accepting removed tests or changed check files (`verify`), completing a task, settings, updating a branch, sending findings, splits, attempts, picking an attempt, the experiment flag and the model of a task stay a human's.
+4. A write other than the five above is refused (`403`), whatever `tools` says. Accepting removed tests or changed check files (`verify`), completing a task, settings, updating a branch, sending findings, splits, attempts, picking an attempt, the experiment flag and the model of a task stay a human's. So does choosing the model on a queued run: an `enqueue` with `model` in its body is refused too.
 5. A write after the token's writes of the day reach `write_calls_per_day` is refused with `429` and the reason. Every write the gate lets through counts, also one the factory then answers with an error. The count starts again at 00:00 UTC. The factory keeps it in `tiller.db` per digest of the token, never the token.
 
 A header with another value than `mcp`, or the header twice, is refused with `400`.
