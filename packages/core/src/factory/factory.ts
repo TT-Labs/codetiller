@@ -960,6 +960,11 @@ export class Factory {
     return this.base.projects()
   }
 
+  /** the profile and config of repository `repo`'s tasks when nobody says; undefined = not known */
+  repoDefaults(repo: string) {
+    return this.base.repoDefaults(repo)
+  }
+
   /** every repository the factory knows, with what is switched on for it */
   repositories() {
     return this.base.repositories()

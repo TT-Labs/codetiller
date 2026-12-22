@@ -110,13 +110,17 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () => {
-          const [title, body, repo, dataset, config] = [
-            str(b.title, 300),
-            str(b.body),
-            str(b.repo, 200),
-            str(b.dataset, 80),
-            str(b.config, 80),
-          ]
+          const [title, body, repo] = [str(b.title, 300), str(b.body), str(b.repo, 200)]
+          // through MCP the body names title, body and repo only (`mcpGate`): the profile and the
+          // config are the repository's own, so a client chooses no model and no prompts
+          const defaults = c.get('mcp') && repo ? factory().repoDefaults(repo) : undefined
+          if (c.get('mcp') && repo && !defaults)
+            throw new UserError(
+              `${repo} is not a repository the factory knows (tiller repo add, or factory.projects in tiller.yaml): through MCP a task takes the repository's profile and config`,
+            )
+          const [dataset, config] = defaults
+            ? [defaults.profile, defaults.config]
+            : [str(b.dataset, 80), str(b.config, 80)]
           // no dataset: the sandbox comes from the repository or from its onboarding
           if (!title || body === undefined || !repo || dataset === undefined || !config)
             throw new UserError('title, body, repo and config are required')

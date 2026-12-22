@@ -399,6 +399,18 @@ export class FactoryBase {
   }
 
   /**
+   * What a task of repository `repo` runs with when nobody says: the profile and config of its
+   * onboarded entry (`tiller repo add`), else of its tiller.yaml project; undefined = a repository
+   * the factory does not know. An onboarded entry wins, as in {@link projects}.
+   */
+  repoDefaults(repo: string): Pick<Project, 'profile' | 'config'> | undefined {
+    const onboarded = this.items.repos.list().find((r) => r.repo === repo)
+    if (onboarded) return { profile: '', config: onboarded.config }
+    const listed = (this.deps.projects ?? []).find((p) => p.repo === repo)
+    return listed && { profile: listed.profile, config: listed.config }
+  }
+
+  /**
    * Repositories whose operator switched `source` on (tiller.yaml
    * `factory.repos.<repo>.security.sources`), with what their tasks run with. The issue label has
    * no say: a repository without one still gets its alerts.

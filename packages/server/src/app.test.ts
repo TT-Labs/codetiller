@@ -1199,7 +1199,26 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
     expect(items.events(id).filter((e) => e.kind === 'message' || e.kind === 'enqueued')).toEqual(
       [],
     )
+    // a new task carries title, body and repo only: no model, branch, config or profile
+    const task = { title: 't', body: 'b', repo: 'o/r' }
+    for (const [key, value] of [
+      ['model', 'claude-sonnet-5-5'],
+      ['ref', 'main'],
+      ['config', 'c0'],
+      ['dataset', 'ds'],
+      ['promptTemplate', 'x.md'],
+    ] as const) {
+      const r = await call(app, 'POST', '/api/tasks', MCP, { ...task, [key]: value })
+      expect([key, r.status]).toEqual([key, 403])
+      expect(await error(r)).toBe(
+        `refused for MCP: a new task takes title, body, repo only; "${key}" is a human's to send`,
+      )
+    }
+    const notObject = await call(app, 'POST', '/api/tasks', MCP, ['title'])
+    expect(await error(notObject)).toMatch(/the body of a new task is a JSON object with title/)
+    const before = items.list().length
     expect(items.model(id)).toBeUndefined()
+    expect(items.list().length).toBe(before)
     expect(items.get(id)?.state).toBe('IMPORTED')
     expect(items.experiments().has(id)).toBe(false)
     expect(own.sql.one('SELECT count(*) AS n FROM mcp_writes')).toEqual({ n: 0 })
@@ -1260,5 +1279,46 @@ it('an MCP client signs in with the token: through the proxy its calls are refus
   )
   expect(r.status).toBe(403)
   expect(((await r.json()) as { error: string }).error).toMatch(/signs in with the API token/)
+  own.close()
+})
+
+it("a task created through MCP runs with its repository's profile and config, none the client names", async () => {
+  const own = new Store(':memory:', join(root, 'artifacts'))
+  const factory = new Factory({
+    items: new WorkItems(own),
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces(join(root, '.cache')),
+    root,
+    projects: [{ repo: 'o/known', profile: 'ds', config: 'from-project', label: 'tiller' }],
+  })
+  const app = createApi({
+    store: own,
+    root,
+    factory,
+    mcp: { enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 },
+  })
+  const create = (repo: string) =>
+    app.request('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ title: 't', body: 'b', repo }),
+      headers: { 'content-type': 'application/json', 'x-tiller-via': 'mcp' },
+    })
+  // the repository's own config is the one loaded (here: one that is not there)
+  const known = await create('o/known')
+  expect(known.status).toBe(400)
+  expect(((await known.json()) as { error: string }).error).toMatch(/^config from-project: /)
+  // a repository the factory does not know has no config to take
+  const unknown = await create('o/other')
+  expect(unknown.status).toBe(400)
+  expect(((await unknown.json()) as { error: string }).error).toMatch(
+    /o\/other is not a repository the factory knows.*through MCP a task takes the repository's profile and config/,
+  )
+  // without the header the caller still names config and profile, as before
+  const human = await app.request('/api/tasks', {
+    method: 'POST',
+    body: JSON.stringify({ title: 't', body: 'b', repo: 'o/known', dataset: '', config: 'mine' }),
+    headers: { 'content-type': 'application/json' },
+  })
+  expect(((await human.json()) as { error: string }).error).toMatch(/^config mine: /)
   own.close()
 })

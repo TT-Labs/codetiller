@@ -123,16 +123,24 @@ export const signIn = (ctx: Pick<ServerContext, 'token' | 'proxy'>): MiddlewareH
 }
 
 /**
+ * What the body of a write through MCP may carry, by route; a key not listed, known or not, is
+ * refused. A caller that may have read injected text must not choose the model, the config or
+ * the branch of a task, nor skip its preflight, the overlap wait or the preflight's questions.
+ */
+const MCP_BODY_KEYS: { path: RegExp; what: string; keys: ReadonlySet<string> }[] = [
+  { path: /^\/api\/tasks$/, what: 'a new task', keys: new Set(['title', 'body', 'repo']) },
+  { path: /\/enqueue$/, what: 'an enqueue', keys: new Set(['message']) },
+]
+
+/**
  * Calls of an MCP client, marked `x-tiller-via: mcp` (tiller.yaml `server.mcp`). Without the
  * marker a call passes as before. With it: refused when MCP is off, when signed in through the
  * proxy rather than with the token, for a read without `read` or a write without `write` in
- * `tools`, for a write other than the few an MCP client may make (`mcpWriteAllowed`) or an
- * enqueue whose body carries anything but `message`, and once the token's writes of the UTC day reach `write_calls_per_day`. Every write let through counts,
- * whatever the factory then answers. The routes learn from `mcp` that the call came this way.
+ * `tools`, for a write other than the few an MCP client may make (`mcpWriteAllowed`) or one
+ * whose body carries a key not in `MCP_BODY_KEYS`, and once the token's writes of the UTC day
+ * reach `write_calls_per_day`. Every write let through counts, whatever the factory then answers.
+ * The routes learn from `mcp` that the call came this way.
  */
-/** what the body of an enqueue through MCP may carry */
-const MCP_ENQUEUE_KEYS = new Set(['message'])
-
 export const mcpGate = (ctx: Pick<ServerContext, 'store' | 'mcp'>): MiddlewareHandler<ApiEnv> => {
   const settings = ctx.mcp ?? mcpSettings(undefined)
   const writes = new McpWrites(ctx.store.sql)
@@ -161,17 +169,17 @@ export const mcpGate = (ctx: Pick<ServerContext, 'store' | 'mcp'>): MiddlewareHa
         return refuse(
           `${c.req.method} ${c.req.path} is a human's: an MCP client may create, enqueue and cancel tasks, import issues and sync pull requests`,
         )
-      // an enqueue carries a message and nothing else: a caller that may have read injected text
-      // must not choose the model, skip the preflight, the overlap wait or the questions. Known
-      // keys and ones not known yet alike; the body is read once and kept for the route
-      if (/\/enqueue$/.test(c.req.path)) {
+      // the body is read once and kept for the route
+      const allowed = MCP_BODY_KEYS.find((b) => b.path.test(c.req.path))
+      if (allowed) {
+        const list = [...allowed.keys].join(', ')
         const body: unknown = await c.req.json().catch(() => ({}))
         if (typeof body !== 'object' || body === null || Array.isArray(body))
-          return refuse('the body of an enqueue is a JSON object with message only')
-        const other = Object.keys(body).filter((k) => !MCP_ENQUEUE_KEYS.has(k))
+          return refuse(`the body of ${allowed.what} is a JSON object with ${list} only`)
+        const other = Object.keys(body).filter((k) => !allowed.keys.has(k))
         if (other.length)
           return refuse(
-            `an enqueue takes message only; ${other.map((k) => JSON.stringify(k)).join(', ')} is a human's to send`,
+            `${allowed.what} takes ${list} only; ${other.map((k) => JSON.stringify(k)).join(', ')} is a human's to send`,
           )
       }
       // counted per token: a digest, so the table never holds the token
