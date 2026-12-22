@@ -10,7 +10,7 @@
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
       "link_mode": "web",
-      "revision": "b9081e0535ed0bd13cefe6b637e7d00d1038f702"
+      "revision": "05f784138506713617c8a8227e91a335ebaddf6b"
     },
     "legend": {
       "entries": {
@@ -113,20 +113,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 109,
-          "end_line": 161,
+          "line": 112,
+          "end_line": 164,
           "label": "issues + alerts"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 190,
-          "end_line": 257,
+          "line": 278,
+          "end_line": 345,
           "label": "Dependabot grouping"
         },
         {
           "path": "packages/cli/src/commands/task.ts",
-          "line": 24,
-          "end_line": 24,
+          "line": 26,
+          "end_line": 26,
           "label": "tiller task create"
         }
       ]
@@ -141,8 +141,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 124,
-          "end_line": 138,
+          "line": 157,
+          "end_line": 171,
           "label": "insert as IMPORTED"
         },
         {
@@ -163,13 +163,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 341,
-          "end_line": 377
+          "line": 439,
+          "end_line": 475
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 82,
-          "end_line": 83
+          "line": 83,
+          "end_line": 84
         }
       ]
     },
@@ -185,8 +185,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 265,
-          "end_line": 303
+          "line": 290,
+          "end_line": 328
         },
         {
           "path": "packages/core/src/factory/model.ts",
@@ -208,13 +208,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 97,
-          "end_line": 116
+          "line": 110,
+          "end_line": 129
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 407,
-          "end_line": 544
+          "line": 520,
+          "end_line": 657
         },
         {
           "path": "packages/core/src/factory/preflight.ts",
@@ -230,26 +230,27 @@
       "col": 2,
       "type": "security",
       "label": "Answer or split",
-      "sublabel": "WAITING_FOR_HUMAN",
+      "sublabel": "or approve · WAITING_FOR_HUMAN",
       "tag": "human gate",
-      "explanation": "The preflight stopped the task (too large, questions, or the assessment failed) or the agent asked a question. A human answers (typed, or in one action: run as one task, accept the recommended answers), approves the proposed split (`tiller task split`, the parts become new IMPORTED tasks), or cancels. With preflight.accept_recommendations (tiller.yaml only) questions that all carry a recommendation are answered with it; a task over the size limits still stops.",
+      "explanation": "The preflight stopped the task (too large, questions, or the assessment failed) or the agent asked a question. A human answers (typed, or in one action: run as one task, accept the recommended answers), approves the proposed split (`tiller task split`, the parts become new IMPORTED tasks), or cancels. With preflight.accept_recommendations (tiller.yaml only) questions that all carry a recommendation are answered with it; a task over the size limits still stops. With factory.approach on, a task that touches a repository's approach.paths (or was queued asking for one) first gets a read-only approach run; a person approves its text or replaces it (`tiller task approach`, never through MCP) before the first write run.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 145,
-          "end_line": 147
-        },
-        {
-          "path": "packages/core/src/factory/runs.ts",
-          "line": 902,
-          "end_line": 907,
+          "line": 1236,
+          "end_line": 1241,
           "label": "agent question"
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 432,
-          "end_line": 481,
+          "line": 562,
+          "end_line": 611,
           "label": "split"
+        },
+        {
+          "path": "packages/core/src/factory/runs.ts",
+          "line": 168,
+          "end_line": 184,
+          "label": "approach"
         }
       ]
     },
@@ -264,8 +265,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 659,
-          "end_line": 827
+          "line": 973,
+          "end_line": 1141
         }
       ]
     },
@@ -279,13 +280,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 887,
-          "end_line": 901
+          "line": 1221,
+          "end_line": 1235
         },
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 576,
-          "end_line": 586,
+          "line": 711,
+          "end_line": 721,
           "label": "restart mid-run"
         }
       ]
@@ -302,8 +303,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 314,
-          "end_line": 320,
+          "line": 341,
+          "end_line": 347,
           "label": "before verification"
         },
         {
@@ -332,8 +333,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 328,
-          "end_line": 346
+          "line": 355,
+          "end_line": 373
         },
         {
           "path": "packages/core/src/factory/verify.ts",
@@ -358,8 +359,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 913,
-          "end_line": 915
+          "line": 1247,
+          "end_line": 1249
         },
         {
           "path": "packages/core/src/factory/model.ts",
@@ -409,8 +410,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 442,
-          "end_line": 471
+          "line": 469,
+          "end_line": 498
         }
       ]
     },
@@ -426,13 +427,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 532,
-          "end_line": 561
+          "line": 630,
+          "end_line": 659
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 1337,
-          "end_line": 1354
+          "line": 1442,
+          "end_line": 1459
         },
         {
           "path": "packages/core/src/factory/feedback.ts",
@@ -452,18 +453,18 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 511,
-          "end_line": 523
+          "line": 609,
+          "end_line": 621
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 596,
-          "end_line": 632
+          "line": 694,
+          "end_line": 730
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 1036,
-          "end_line": 1082,
+          "line": 1137,
+          "end_line": 1183,
           "label": "fixCi"
         }
       ]
@@ -480,8 +481,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 473,
-          "end_line": 489
+          "line": 571,
+          "end_line": 587
         }
       ]
     }
@@ -639,6 +640,7 @@
       "title": "Human gates",
       "items": [
         "A human queues every run; opt-in: alert tasks within daily limits",
+        "Opt-in: a human approves the approach before the first write run",
         "A /tiller PR comment is that human act",
         "A human merges; opt-in: GitHub auto-merge for a safe dependency bump"
       ]
