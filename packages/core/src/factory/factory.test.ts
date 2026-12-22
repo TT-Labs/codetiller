@@ -260,9 +260,15 @@ it('intake imports each labelled issue once and never queues it', async () => {
     ['Second', 'IMPORTED', 'github', 'https://github.com/o/r/issues/5'],
   ])
   expect(created[0]?.base_commit).toBe(g(remote, 'rev-parse', 'HEAD').trim())
+  // imported by the factory itself: the timeline carries no mark
+  expect(items.events(created[0]?.id as string)[0]).toMatchObject({ kind: 'created', via: null })
   // second poll: nothing new
   expect((await factory.importIssues()).created).toEqual([])
   expect(items.list()).toHaveLength(2)
+  // asked for through an MCP client: the tasks it creates say so
+  issues.push({ number: 7, title: 'Third', body: 'c', url: 'https://github.com/o/r/issues/7' })
+  const [third] = (await factory.importIssues('mcp')).created
+  expect(items.events(third?.id as string)[0]).toMatchObject({ kind: 'created', via: 'mcp' })
 })
 
 /** an open alert of o/r, as `DependabotAlerts.open` reads it */

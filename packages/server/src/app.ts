@@ -28,8 +28,14 @@ export function createApi(ctx: ServerContext) {
       .use(sameOriginWrites)
       .use(mcpGate(ctx))
       .get('/health', (c) => c.json({ ok: true }))
-      // who the server takes this caller for: the page shows who is signed in
-      .get('/session', (c) => c.json({ person: c.get('person') ?? null, via: c.get('via') }))
+      // who the server takes this caller for: the page shows who is signed in. An MCP client
+      // (the call is marked and the gate let it in) also learns what it may do
+      .get('/session', (c) => {
+        const session = { person: c.get('person') ?? null, via: c.get('via') }
+        if (!c.get('mcp')) return c.json(session)
+        const { tools, write_calls_per_day } = ctx.mcp ?? mcpSettings(undefined)
+        return c.json({ ...session, mcp: { tools, write_calls_per_day } })
+      })
       .route('/tasks', taskRoutes(ctx))
       .route('/benchmarks', benchmarkRoutes(ctx))
       .route('/runs', runRoutes(ctx))
@@ -135,7 +141,8 @@ const MCP_BODY_KEYS: { path: RegExp; what: string; keys: ReadonlySet<string> }[]
 /**
  * Calls of an MCP client, marked `x-tiller-via: mcp` (tiller.yaml `server.mcp`). Without the
  * marker a call passes as before. With it: refused when MCP is off, when signed in through the
- * proxy rather than with the token, for a read without `read` or a write without `write` in
+ * proxy rather than with the token, for a read without `read` (`GET /api/session` excepted: it
+ * tells the client what it may do) or a write without `write` in
  * `tools`, for a write other than the few an MCP client may make (`mcpWriteAllowed`) or one
  * whose body carries a key not in `MCP_BODY_KEYS`, and once the token's writes of the UTC day
  * reach `write_calls_per_day`. Every write let through counts, whatever the factory then answers.
@@ -160,7 +167,8 @@ export const mcpGate = (ctx: Pick<ServerContext, 'store' | 'mcp'>): MiddlewareHa
       return refuse('an MCP client signs in with the API token, not through the proxy')
     const read = c.req.method === 'GET' || c.req.method === 'HEAD'
     if (read) {
-      if (!settings.tools.includes('read'))
+      // the session is how a client learns what it may do: answered whatever `tools` says
+      if (!settings.tools.includes('read') && c.req.path !== '/api/session')
         return refuse('reads are not among the MCP tools (tiller.yaml server.mcp.tools)')
     } else {
       if (!settings.tools.includes('write'))

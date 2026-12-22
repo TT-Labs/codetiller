@@ -155,6 +155,7 @@ export {
   MCP_HEADER,
   MCP_MARK,
   type McpSettings,
+  type McpTool,
   McpWrites,
   mcpSettings,
   mcpWriteAllowed,

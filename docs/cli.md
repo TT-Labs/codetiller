@@ -25,9 +25,10 @@ Commands act on the working directory they run in: its `tiller.db`, `artifacts/`
 | --- | --- |
 | `tiller ui` | Starts the API, the web UI and the worker, and prints the link with the API token. |
 | `tiller daemon` | The worker without the UI: imports labelled issues, follows pull requests, executes the runs humans queued. |
+| `tiller mcp` | An MCP server on stdio for another agent (Claude Code, Claude Desktop): its tools call the API of a running `tiller ui`. See [MCP clients](mcp.md). |
 | `tiller task run` | Executes queued runs in the foreground until the queue is empty. A queued task held back by the model API's rate limit is waited for: the command keeps running until the back-off ends and the task has run. See [Operations](operations.md#model-api-rate-limits). A task that waits for other work (the part before it in a split, or [work its files overlap with](tasks.md#tasks-that-touch-the-same-files)) stays queued: the command lists each one with what it waits for. |
 
-Run one of the three at a time on a working directory.
+Run one of `tiller ui`, `tiller daemon` and `tiller task run` at a time on a working directory. `tiller mcp` runs beside `tiller ui`; the MCP client starts it.
 
 Options of `tiller ui`:
 
@@ -37,6 +38,13 @@ Options of `tiller ui`:
 | `--host <address>` | `127.0.0.1` | The address to listen on. `0.0.0.0` in a container whose port the host publishes. |
 | `--url <url>` | | The address people open the UI at, when it is not this machine: a reverse proxy, a server name. |
 | `--api-only` | | Serve the API only, for developing the web UI. |
+
+Options of `tiller mcp` (it exits with the factory's reason when [`server.mcp`](configuration.md#servermcp) refuses MCP clients):
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--url <url>` | `http://127.0.0.1:4317` | Where `tiller ui` answers. |
+| `--token-file <path>` | `.cache/ui-token` | The file with the API token. The environment variable `TILLER_TOKEN` wins over it. |
 
 ## Installation and checks
 

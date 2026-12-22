@@ -41,6 +41,9 @@ Commands:
                                          starts (no model call); exit 1 on a failed probe
   daemon                                 tillerd without the UI: import labelled issues, execute
                                          runs humans queued
+  mcp [options]                          MCP server on stdio for another agent: its tools call the
+                                         API of a running \`tiller ui\` (tiller.yaml server.mcp
+                                         decides what they may do)
   repo                                   repositories the factory works on: onboarding, their
                                          sandbox profile, the baseline check
   task                                   factory tasks: human-queued agent runs
@@ -301,6 +304,18 @@ tillerd without the UI: import labelled issues, execute runs humans queued
 
 Options:
   -h, --help  display help for command
+
+$ tiller mcp --help
+Usage: tiller mcp [options]
+
+MCP server on stdio for another agent: its tools call the API of a running \`tiller ui\` (tiller.yaml
+server.mcp decides what they may do)
+
+Options:
+  --url <url>          where \`tiller ui\` answers (default: "http://127.0.0.1:4317")
+  --token-file <path>  file holding the API token; TILLER_TOKEN wins over it (default:
+                       ".cache/ui-token")
+  -h, --help           display help for command
 
 $ tiller repo --help
 Usage: tiller repo [options] [command]

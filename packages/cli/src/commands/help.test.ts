@@ -6,6 +6,7 @@ import { register as compare } from './compare.js'
 import { register as dataset } from './dataset.js'
 import { register as factory } from './factory.js'
 import { register as improve } from './improve.js'
+import { register as mcp } from './mcp.js'
 import { register as ops } from './ops.js'
 import { register as skill } from './skill.js'
 
@@ -21,6 +22,7 @@ function program() {
   compare(p)
   improve(p)
   ops(p)
+  mcp(p)
   factory(p)
   analyze(p)
   return p

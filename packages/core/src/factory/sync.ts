@@ -62,7 +62,7 @@ import {
   mergeDecisionText,
 } from './merge-decision.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
-import { CLOSABLE, QUEUEABLE, type WorkItem, type WorkState } from './model.js'
+import { CLOSABLE, QUEUEABLE, type Via, type WorkItem, type WorkState } from './model.js'
 import { commitMessage } from './naming.js'
 import { exists } from './paths.js'
 import type { PrSyncState } from './pulls.js'
@@ -112,16 +112,18 @@ export class Sync {
    * scanning alerts of those with `security.sources: [code-scanning]`. An issue is never
    * queued by importing it: a human does that. A task from alerts is queued by the factory when
    * the repository has `security.queue: auto` and is within its daily limits
-   * ({@link autoQueue}). One failing project doesn't block the others.
+   * ({@link autoQueue}). One failing project doesn't block the others. `via`: `mcp` = an MCP
+   * client asked for it; the tasks it creates say so on their timeline. A call while an import
+   * is under way joins that one, and its tasks carry that one's mark.
    */
-  importIssues(): Promise<Intake> {
-    this.importing ??= this.doImport().finally(() => {
+  importIssues(via?: Via): Promise<Intake> {
+    this.importing ??= this.doImport(via).finally(() => {
       this.importing = undefined
     })
     return this.importing
   }
 
-  private async doImport(): Promise<Intake> {
+  private async doImport(via?: Via): Promise<Intake> {
     const { tracker } = this.deps
     const projects = this.base.projects()
     const dependabot = tracker?.dependabot ? this.base.sourceProjects('dependabot') : []
@@ -147,6 +149,7 @@ export class Sync {
             config: p.config,
             source: 'github',
             external_url: issue.url,
+            via,
           })
           this.base.log(`${item.id}: imported ${p.repo}#${issue.number}`)
           out.created.push(item)
@@ -162,13 +165,13 @@ export class Sync {
         sources.push({
           source: 'dependabot',
           what: 'Dependabot alerts',
-          run: () => this.importAlerts(p, out),
+          run: () => this.importAlerts(p, out, via),
         })
       if (scanning.some((d) => d.repo === p.repo))
         sources.push({
           source: 'code-scanning',
           what: 'Code scanning alerts',
-          run: () => this.importCodeScanning(p, out),
+          run: () => this.importCodeScanning(p, out, via),
         })
       const read = new Set<string>()
       for (const { source, what, run } of sources)
@@ -198,7 +201,11 @@ export class Sync {
    * - Otherwise the new alerts of a package become one task.
    * - A task that has not run yet and whose alerts are all fixed or dismissed is cancelled.
    */
-  private async importAlerts(p: Pick<Project, 'repo' | 'profile' | 'config'>, out: Intake) {
+  private async importAlerts(
+    p: Pick<Project, 'repo' | 'profile' | 'config'>,
+    out: Intake,
+    via?: Via,
+  ) {
     const source = 'dependabot'
     const api = this.deps.tracker?.dependabot
     if (!api) return
@@ -249,6 +256,7 @@ export class Sync {
         config: p.config,
         source,
         external_url: g.alerts[0]?.url ?? undefined,
+        via,
         // with the task or not at all: a task without its alerts would be imported again
         record: (created) => this.items.alerts.add(created.id, p.repo, source, g.alerts),
       })
@@ -273,7 +281,11 @@ export class Sync {
    * An alert in no task, or only in tasks that were cancelled or failed, becomes a task. A task
    * that has not run yet and whose alert is fixed, dismissed or closed is cancelled.
    */
-  private async importCodeScanning(p: Pick<Project, 'repo' | 'profile' | 'config'>, out: Intake) {
+  private async importCodeScanning(
+    p: Pick<Project, 'repo' | 'profile' | 'config'>,
+    out: Intake,
+    via?: Via,
+  ) {
     const source = 'code-scanning'
     const api = this.deps.tracker?.codeScanning
     if (!api) return
@@ -308,6 +320,7 @@ export class Sync {
           config: p.config,
           source,
           external_url: a.url ?? undefined,
+          via,
           // the path is the uploader's word: only a file of the repository at the task's base
           check: async (cache, base) =>
             (await isFile(cache, base, a.path))
