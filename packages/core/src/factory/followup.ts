@@ -9,31 +9,50 @@ import { UserError } from '../util/errors.js'
  */
 export type FollowupMode = 'resume' | 'fresh'
 
+/**
+ * How long the model API keeps the prompt cache of a task run (kind `run`): `5m` = its default;
+ * `1h` = the gateway marks every cache breakpoint of the run's requests as an hour-long one, which
+ * costs 2× input per write in place of 1.25× and pays off only when an answer comes within the hour.
+ */
+export type CacheTtl = '5m' | '1h'
+
 export interface FollowupSettings {
   continue: FollowupMode
+  cache_ttl: CacheTtl
 }
 
-export const FOLLOWUP_DEFAULTS: FollowupSettings = { continue: 'resume' }
+export const FOLLOWUP_DEFAULTS: FollowupSettings = { continue: 'resume', cache_ttl: '5m' }
 
-/** tiller.yaml `factory.followup`: `{ continue: resume | fresh }`; absent = `resume`. */
+const KNOWN = ['continue', 'cache_ttl']
+
+/**
+ * tiller.yaml `factory.followup`: `{ continue: resume | fresh, cache_ttl: 5m | 1h }`; absent =
+ * `resume` and `5m`.
+ */
 export function followupSetting(raw: unknown): FollowupSettings {
   if (raw === undefined || raw === null) return FOLLOWUP_DEFAULTS
   if (typeof raw !== 'object' || Array.isArray(raw))
     throw new UserError(
-      `tiller.yaml factory.followup must be a mapping ({ continue: resume | fresh }), not ${JSON.stringify(raw)}`,
+      `tiller.yaml factory.followup must be a mapping ({ continue: resume | fresh, cache_ttl: 5m | 1h }), not ${JSON.stringify(raw)}`,
     )
-  const { continue: mode, ...rest } = raw as Record<string, unknown>
-  const unknown = Object.keys(rest)
+  const { continue: mode, cache_ttl: ttl } = raw as Record<string, unknown>
+  const unknown = Object.keys(raw).filter((k) => !KNOWN.includes(k))
   if (unknown.length)
     throw new UserError(
-      `tiller.yaml factory.followup: unknown key ${unknown.map((k) => JSON.stringify(k)).join(', ')} (known: continue)`,
+      `tiller.yaml factory.followup: unknown key ${unknown.map((k) => JSON.stringify(k)).join(', ')} (known: ${KNOWN.join(', ')})`,
     )
-  if (mode === undefined || mode === null) return FOLLOWUP_DEFAULTS
-  if (mode !== 'resume' && mode !== 'fresh')
+  if (mode !== undefined && mode !== null && mode !== 'resume' && mode !== 'fresh')
     throw new UserError(
       `tiller.yaml factory.followup.continue must be resume or fresh, not ${JSON.stringify(mode)}`,
     )
-  return { continue: mode }
+  if (ttl !== undefined && ttl !== null && ttl !== '5m' && ttl !== '1h')
+    throw new UserError(
+      `tiller.yaml factory.followup.cache_ttl must be 5m or 1h, not ${JSON.stringify(ttl)}`,
+    )
+  return {
+    continue: (mode as FollowupMode | null | undefined) ?? FOLLOWUP_DEFAULTS.continue,
+    cache_ttl: (ttl as CacheTtl | null | undefined) ?? FOLLOWUP_DEFAULTS.cache_ttl,
+  }
 }
 
 /** The template of each kind of write run's prompt: what the run manifest names. */

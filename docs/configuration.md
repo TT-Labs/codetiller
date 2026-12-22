@@ -63,8 +63,9 @@ factory:
   # a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_days holds no one
   queue: { overlap: hold, overlap_stale_days: 3 }
 
-  # how a follow-up run goes on: resume (the agent's session) | fresh (a new session)
-  followup: { continue: resume }
+  # how a follow-up run goes on: resume (the agent's session) | fresh (a new session);
+  # how long the model API keeps a task run's prompt cache: 5m | 1h
+  followup: { continue: resume, cache_ttl: 5m }
 
   # models a human may choose in the UI or with `tiller task model`, per harness
   models:
@@ -384,12 +385,21 @@ What happens when the repository's CI fails on a task's pull request. `ask`: a h
 
 ### factory.followup
 
-`continue`: how a [follow-up run](tasks.md#how-a-follow-up-round-continues) of a task goes on, the run after an answer, a message, findings, a CI failure, the conflicts of an update or a rate-limit cut-off. `resume` (default): it continues the agent's session of the run before and is told only what was said since, as it always was. `fresh`: it starts a new session whose prompt (`prompts/factory/continue-fresh.md`) carries the task, the branch's diff against its base (cut at 60,000 characters, with a note naming every file it changes), any work the workspace holds that no commit has yet (cut at 20,000 characters, new files by name) and what was said since, with the same notes from the factory. The new session's id is recorded as usual, and the run's manifest names the template (`continue.md` or `continue-fresh.md`). Any other value, or another key under `followup`, is an error when `tiller.yaml` is read.
+`continue`: how a [follow-up run](tasks.md#how-a-follow-up-round-continues) of a task goes on, the run after an answer, a message, findings, a CI failure, the conflicts of an update or a rate-limit cut-off. `resume` (default): it continues the agent's session of the run before and is told only what was said since, as it always was. `fresh`: it starts a new session whose prompt (`prompts/factory/continue-fresh.md`) carries the task, the branch's diff against its base (cut at 60,000 characters, with a note naming every file it changes), any work the workspace holds that no commit has yet (cut at 20,000 characters, new files by name) and what was said since, with the same notes from the factory. The new session's id is recorded as usual, and the run's manifest names the template (`continue.md` or `continue-fresh.md`). Any other value, or another key under `followup` than `continue` and `cache_ttl`, is an error when `tiller.yaml` is read.
 
 Before every follow-up run, in either mode, the factory copies the task's agent state next to it, to `.cache/work/task-<id>.state.before-<run id>` (see [Disk](operations.md#disk)).
 
 > [!NOTE]
 > **Recommended: open.** `resume` remembers why the earlier runs did what they did, but each follow-up re-reads the whole earlier conversation, which costs more with every round and whose cache has usually expired by the time a person answers. `fresh` pays for reading the task and the diff again instead, and knows only what the diff and the messages tell it. Which delivers fixes for less is what the paired comparison of follow-up rounds (#214) measures; until it has run, keep the default.
+
+`cache_ttl`: how long the model API keeps the prompt cache of a task's write runs, its first run and every follow-up. `5m` (default): the model API's own lifetime, five minutes; requests reach it as the agent sent them. `1h`: the [model gateway](trust-boundary.md#the-gateway-edits-one-field) sets `ttl: "1h"` on every `cache_control` breakpoint of type `ephemeral` in the run's `/v1/messages` requests, so a session resumed within the hour reads its conversation from the cache instead of writing it again. Only write runs ask for it: the [preflight](tasks.md#preflight), approach readings and the second reader keep five minutes. A run on a [local model](#factorylocal_models) has no prompt cache and is not changed. Any other value is an error when `tiller.yaml` is read.
+
+The cost: a cache write is billed at 1.25× the input price with five minutes and at 2× with an hour; a cache read is 0.1× either way. An hour-long cache pays off only when the next request of the session, typically the run after a person's answer, comes after five minutes but within the hour: then a read at 0.1× replaces a new write. Answers that come within five minutes would have hit the five-minute cache too, and answers after an hour hit neither, so for those every write costs 0.75× input more for nothing. The gateway counts the spend at these prices (`ephemeral_1h_input_tokens` of each answer), so a run's budget and cost include the difference.
+
+The gateway reports the lifetime it applied when the run closes. A gateway older than this setting ignores it: the run then has the five-minute cache, and the factory logs `factory.followup.cache_ttl is 1h, but the model gateway does not know the setting`. On Kubernetes, update the gateway with the factory (see [Operations](operations.md#upgrades-and-the-database)).
+
+> [!NOTE]
+> **Recommended: open until measured.** Whether `1h` saves money depends on how soon answers come: the share of follow-up runs that start between five minutes and an hour after the run before, times the write-cost difference, against what the cheaper reads save. The comparison of follow-up rounds (#214) computes that from the recorded runs; until it has, keep `5m`.
 
 ### factory.models
 
