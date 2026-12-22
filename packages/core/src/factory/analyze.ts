@@ -123,6 +123,11 @@ export interface Analysis {
      * finished (what they spent up to then is counted).
      */
     reread: Spend & { batches: number; interrupted: number }
+    /**
+     * `tiller task followups --replay` batches started in the period, likewise apart from the
+     * tasks' spend; `count` = rounds replayed (each in two arms, with their readings)
+     */
+    followups: Spend & { batches: number; interrupted: number }
     /** tasks the human took (merged or accepted) */
     completed: number
     costPerCompleted: number | null
@@ -377,13 +382,17 @@ export function analyze(
     perTask: ratio(spend.readings.cost_usd, readTasks),
   }
   // spend of no task: in no task's cost and not in the total
-  const rereads = factoryCosts.filter((c) => c.kind === 'reread')
-  const reread = {
-    count: sumOf(rereads, (c) => c.readings),
-    cost_usd: sumOf(rereads, (c) => c.cost_usd),
-    batches: rereads.length,
-    interrupted: rereads.filter((c) => c.finished_at === null).length,
+  const batches = (kind: FactoryCost['kind']) => {
+    const of = factoryCosts.filter((c) => c.kind === kind)
+    return {
+      count: sumOf(of, (c) => c.readings),
+      cost_usd: sumOf(of, (c) => c.cost_usd),
+      batches: of.length,
+      interrupted: of.filter((c) => c.finished_at === null).length,
+    }
   }
+  const reread = batches('reread')
+  const followups = batches('followups')
   const completed = tasks.filter((t) => t.item.state === 'COMPLETED')
   const done = tasks.filter(delivered)
   const ran = tasks.filter((t) => t.runs.length > 0)
@@ -503,6 +512,7 @@ export function analyze(
       ...spend,
       total_usd: total,
       reread,
+      followups,
       completed: completed.length,
       costPerCompleted: ratio(total, completed.length),
       delivered: done.length,
@@ -677,6 +687,9 @@ const counted = (o: Record<string, number>) =>
 const tokens = (n: number) =>
   n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : String(n)
 
+const batchWords = (b: { batches: number; interrupted: number }) =>
+  `${b.batches} batch${b.batches === 1 ? '' : 'es'}${b.interrupted ? ` (${b.interrupted} interrupted)` : ''}`
+
 /** The report as text for the terminal. */
 export function renderAnalysis(a: Analysis): string {
   const scope = [
@@ -694,7 +707,12 @@ export function renderAnalysis(a: Analysis): string {
     `deep reads  ${String(s.deepReadings.count).padStart(5)}  ${usd(s.deepReadings.cost_usd)}`,
     `preflights  ${String(s.preflights.count).padStart(5)}  ${usd(s.preflights.cost_usd)}`,
     `total              ${usd(s.total_usd)}`,
-    `reread      ${String(s.reread.count).padStart(5)}  ${usd(s.reread.cost_usd)}  tiller task review --reread: ${s.reread.batches} batch${s.reread.batches === 1 ? '' : 'es'}${s.reread.interrupted ? ` (${s.reread.interrupted} interrupted)` : ''}${a.filter.repo ? ', all repositories' : ''}; not in the total, no task's cost, no budget`,
+    `reread      ${String(s.reread.count).padStart(5)}  ${usd(s.reread.cost_usd)}  tiller task review --reread: ${batchWords(s.reread)}${a.filter.repo ? ', all repositories' : ''}; not in the total, no task's cost, no budget`,
+    ...(s.followups.batches
+      ? [
+          `followups   ${String(s.followups.count).padStart(5)}  ${usd(s.followups.cost_usd)}  tiller task followups --replay (rounds): ${batchWords(s.followups)}${a.filter.repo ? ', all repositories' : ''}; not in the total, no task's cost, no budget`,
+        ]
+      : []),
     `delivered ${s.delivered} · first pass ${pct(s.firstPassRate)} of delivered · completed ${s.completed} · cost per completed task ${usd(s.costPerCompleted)} · runs per task ${dec(s.runsPerTask)}`,
     '',
     '## Time (median / p90 / rounds)',

@@ -18,6 +18,7 @@ import {
 import type { Command } from 'commander'
 
 import { withFactory } from '../env.js'
+import { type FollowupsOpts, followupsCommand } from './followup-replay.js'
 import { DEFAULT_MAX_WAIT_MIN, type RereadOpts, rereadCommand } from './reread.js'
 
 /** `tiller task`: factory tasks, the agent runs a human queues on them. */
@@ -232,6 +233,25 @@ function registerTaskFactoryCommands(task: Command) {
     )
     .action(taskImport)
   task
+    .command('followups [id]')
+    .description(
+      "follow-up rounds of a period (runs after a task's first, started by a human's message): how soon the answer came and the run started after the run before (factory.followup.cache_ttl); --replay: each round run again twice from where it started, resumed session against fresh session (factory.followup.continue), verified and read, with paired deltas; records nothing on the tasks, its spend is kept as the factory's (tiller analyze)",
+    )
+    .option('--since <date>', 'rounds whose run started on or after this date (required)')
+    .option('--until <date>', 'and before this date')
+    .option('--repo <name>', 'rounds of tasks of this repository (owner/name)')
+    .option(
+      '--replay',
+      "replay each round in a throwaway workspace, resume and fresh, through the model gateway with its run's config; costs money",
+    )
+    .option('--yes', 'with --replay: start without asking about the expected cost')
+    .option(
+      '--max-usd <n>',
+      'with --replay: no round starts once the batch has spent this much (default: the expected cost and a margin)',
+    )
+    .option('--json', 'print the rounds (or the batch) as JSON')
+    .action(taskFollowups)
+  task
     .command('manifest <runId>')
     .description(
       'what a run was made of (repo commit, skills, model, image, prompt); --check: can it still be rebuilt',
@@ -260,6 +280,12 @@ function registerTaskFactoryCommands(task: Command) {
       return withFactory((factory) => console.log(fn(factory, id).state))
     })
   }
+}
+
+async function taskFollowups(id: string | undefined, opts: FollowupsOpts) {
+  await withFactory((factory) =>
+    followupsCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir }),
+  )
 }
 
 async function taskCreate(opts: {

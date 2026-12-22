@@ -160,6 +160,11 @@ export interface ReadChangeOptions {
    */
   record?: boolean
   /**
+   * the git of the change, when it is not the task's own: a replay's throwaway clone
+   * (`followup-replay.ts`), whose heads the task's git does not have
+   */
+  repo?: TaskRepo
+  /**
    * the reader may back its findings with tests (`review.deep_prove`, `review.prove`): it reads on
    * a writable throwaway export of `head`, with a shell and the dependencies mounted read-only,
    * and the factory runs the test files its findings name (`factory/proof.ts`). A round reading
@@ -1458,6 +1463,68 @@ export class Delivery {
   }
 
   /**
+   * The factory's verification of a replayed follow-up's head (`followup-replay.ts`) in its
+   * throwaway clone `repo`: conflict markers, then the suite on a fresh export as `deliver` runs
+   * it, with the repository's known-unstable tests. Nothing is recorded on the task: no lockfile is
+   * written, no clean run counted, no verdict kept.
+   */
+  async verifyReplay(
+    item: WorkItem,
+    repo: TaskRepo,
+    base: string,
+    head: string,
+    log: (m: string) => void,
+  ): Promise<{ status: 'pass' | 'fail' | 'error'; note: string }> {
+    const unresolved = await repo.markers(head)
+    if (unresolved.length)
+      return {
+        status: 'fail',
+        note: `verification failed: conflict markers remain in ${unresolved.slice(0, 10).join(', ')}`,
+      }
+    try {
+      const profile = await this.base.profiles.forTask(item)
+      const unstable = await this.unstableFor(item)
+      const v = await verifyCommit(
+        {
+          sandbox: this.deps.sandbox,
+          profile,
+          repo,
+          repoName: item.repo,
+          log,
+          ...(unstable ? { unstable } : {}),
+        },
+        base,
+        head,
+      )
+      return { status: v.status, note: verificationSummary(v, item.source) }
+    } catch (e) {
+      return { status: 'error', note: `verification error: ${(e as Error).message.slice(0, 500)}` }
+    }
+  }
+
+  /**
+   * The second reader on a replayed follow-up's head (`followup-replay.ts`): the whole change from
+   * `base`, with the task and what a human said before `saidBefore` (the round's messages with
+   * it), with the task's reader settings. Nothing is recorded on the task.
+   */
+  async readReplay(
+    item: WorkItem,
+    repo: TaskRepo,
+    base: string,
+    head: string,
+    saidBefore: string,
+  ): Promise<{ verdict: ReviewVerdict; cost_usd: number | null; text: string }> {
+    const settings = await this.reviewFor(item)
+    const r = await this.readChange(item, base, head, {
+      saidBefore,
+      model: settings.model,
+      classify: settings.classify,
+      repo,
+    })
+    return { verdict: r.stored.verdict, cost_usd: r.stored.cost_usd, text: r.text }
+  }
+
+  /**
    * The review loop's step at a verified `head` (`review-loop.ts`): which findings go back to the
    * agent as the next round, or why the loop stops. Only with `fix: auto`, for an agent run's
    * change while there is no pull request. A finding counts by `review.counts`; one the agent
@@ -1755,7 +1822,7 @@ export class Delivery {
     // ...on that model's harness: an OpenCode task read by an Anthropic model reads on Claude Code
     const harness = readerHarness(opts.model, config.harness, this.deps.localModels)
     const read = { ...config, harness, limits: { ...config.limits, ...PREFLIGHT_RUN } }
-    const repo = this.base.paths.repo(item.id)
+    const repo = opts.repo ?? this.base.paths.repo(item.id)
     const said =
       opts.messages === false
         ? []

@@ -154,6 +154,32 @@ A chain of promotions, each "not detectably worse" than the one before, can add 
 
 The rule the factory follows for itself: **skills change only through a pull request that carries this evidence.**
 
+## Measure a follow-up setting
+
+A benchmark runs tasks from their start. How a task goes on after a person answers is set by [`factory.followup`](configuration.md#factoryfollowup), and no dataset task has a follow-up. Those settings are measured on the factory's own recorded follow-up rounds instead, before a default changes.
+
+### `continue`: resume or fresh
+
+```bash
+tiller task followups --since 2026-11-01 --replay
+tiller task followups --since 2026-11-01 --replay --repo acme/shop --max-usd 40
+```
+
+Each recorded round, a run after a task's first that a human's message started, is run again twice from the commit it started from: once going on with the task's session as it was before the round (`resume`), once in a fresh session (`fresh`). Both run with the round's config, through the model gateway, and get the factory's verification; a head that passes is read by the second reader against the task and the messages. A fix counts as delivered when verification passed and the reader raised no concern. See [`tiller task followups`](cli.md#follow-up-rounds) for what each arm gets and when a round is skipped.
+
+The comparison is paired by round, as a benchmark comparison is paired by task: per round the difference `fresh − resume` of cost, cache reads, cache writes, turns, duration and delivered, and the mean of those differences with its 95 % bootstrap interval. A difference is marked `*` when its interval excludes zero. Unlike [`tiller compare`](#compare-two-benchmarks) there is no rerun noise to hold it against: each arm runs once per round. Read a `*` on delivered with that in mind, and on few rounds as a hint rather than a result.
+
+Change the default to `fresh` only when it delivers no fewer fixes, no `*` on a loss in delivered, and its cost holds lower. A cost gain bought with fixes that are no longer delivered is not one. Keep the batch's `followups.json` with the change, as the evidence.
+
+> [!NOTE]
+> **A replay costs money**
+>
+> Each round runs two write runs and up to two readings. The command says the expected cost first (twice what the rounds cost when recorded) and asks; without a terminal it needs `--yes`. No round starts once `--max-usd` is spent. The spend is the factory's own, shown by `tiller analyze` on its `followups` line, and in no task's cost. Nothing is recorded on the tasks.
+
+### `cache_ttl`: five minutes or an hour
+
+`cache_ttl` is not replayed: what it changes depends only on how soon the next request of a session comes, and that is recorded. `tiller task followups --since <date>`, without `--replay`, reads it from the recorded rounds and spends nothing: how many answers came, and how many follow-up runs started, within five minutes and within an hour of the end of the run before. For those rounds it puts the extra cost of hour-long cache writes (every cache write at 2× input in place of 1.25×) against what they could save at most: the rounds that started between five minutes and an hour after the run before would read their conversation (0.1× input) where they wrote it again. The one-hour cache pays off only when that saving outweighs the extra.
+
 ## Learn from failures
 
 ```bash

@@ -70,6 +70,19 @@ export { maxConcurrentSetting, repoMapSetting } from './factory/deps.js'
 export { Factory } from './factory/factory.js'
 export { type ProofStatus, proofStatusLines } from './factory/fix-round.js'
 export { type FollowupSettings, followupSetting } from './factory/followup.js'
+export {
+  type CacheTtlEstimate,
+  cacheTiming,
+  expectedReplayCost,
+  type FollowupFilter,
+  type FollowupRound,
+  followupSummary,
+  type RoundResult,
+  renderCacheTiming,
+  renderFollowupSummary,
+  roundCost,
+  roundLine,
+} from './factory/followup-replay.js'
 export { GitHubForge } from './factory/forge.js'
 export {
   GitHubAppAuth,

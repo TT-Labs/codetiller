@@ -29,7 +29,7 @@ export function register(program: Command) {
   program
     .command('analyze')
     .description(
-      "the factory's own runs as a report: spend (and --reread spend apart from it), time per phase, what started runs, second reader, transcripts (read-only)",
+      "the factory's own runs as a report: spend (and the spend of --reread and followups --replay apart from it), time per phase, what started runs, second reader, transcripts (read-only)",
     )
     .option('--since <date>', 'tasks created on or after this date (e.g. 2026-11-01)')
     .option('--repo <name>', 'tasks of this repository (owner/name)')
