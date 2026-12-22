@@ -32,6 +32,10 @@ factory:
   # factory skills every task gets, as name@N. Empty until one has passed the eval gate.
   skills: []
 
+  # a map of the repository (packages, layers, tests, how to run one test file) in the context
+  # file of every write run. An agent config's own `repo_map` wins.
+  repo_map: false
+
   # second reader of every verified change. Off unless enabled here. deep: paths that get one
   # more, adversarial reading (none by default; usually set per repository).
   # deep_prove / prove: may a reader back a finding with a test it wrote (factory only).
@@ -150,6 +154,25 @@ See [Recommended settings](#recommended-settings) for values to start from.
 ### factory.skills
 
 Factory [skills](skills.md) every task receives, before the repository's own and the config's. Each entry is `<name>@<N>` for the file `skills/<name>/v<N>.md` in the working directory.
+
+### factory.repo_map
+
+`true` puts a short map of the repository into the context file (`CLAUDE.md`, `AGENTS.md`) of every write run, after the repository's own text and before the [skills](skills.md). Default: `false`. Recommended: `false` until a [paired comparison](evals.md#compare-two-benchmarks) on your own dataset shows the map pays (see below).
+
+The map is made in plain code, without an agent, from the file list at the task's base commit (`git ls-tree`) and the repository's sandbox profile:
+
+- the top-level directories and the docs an agent reads first (`README`, `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`);
+- the packages (a directory with `package.json`, `go.mod`, `pyproject.toml`, `Cargo.toml` and the like) and their layers (the directories under `src/`, `internal/` and similar). Directories starting with a dot, `node_modules`, `vendor` and build output are left out;
+- where the tests live: their naming (`.test.ts`, `_test.go`, `test_*.py`, or the profile's `test_include`), whether they sit next to the code, the directories that hold most of them;
+- the test command of the toolchain verification uses, the command for one test file, and `build`, `lint` and `checks` of the profile.
+
+It has no file counts, so a file added to a directory that exists does not change it. A map is at most about 700 tokens; a large repository's layer lists are cut first.
+
+Maps are kept per repository in `.cache/repo-maps/<owner>__<name>/<fingerprint>.md`, one file per layout. The fingerprint is a hash of what the map is made of. A run whose layout matches a stored map reads that file; a new package, a new layer directory, a changed test command or profile makes a new map. Deleting the directory is safe: maps are made again on the next run.
+
+Only write runs get the map; the preflight and the readers do not. The manifest of a run with the map has its hash, layout fingerprint and size under `repo_map`, and `context_sha256` is the hash of the whole context file including it. Turned on here, the setting becomes part of the config the run records (`repo_map: true`), so its [config hash](#the-config-hash) differs from a run without the map.
+
+The paired comparison is the shipped `repo-map` config against `default` ([shipped configs](#shipped-configs)). Benchmarks do not read `tiller.yaml`: they use the config's `repo_map`.
 
 ### factory.review
 
@@ -801,6 +824,7 @@ limits: { max_turns: 150, timeout_s: 1800, budget_usd: 5 }
 | `model` | The model, unless the task or the factory default of its harness says otherwise. |
 | `skills` | Factory skills as `name@N`, rendered after the factory's and the repository's. |
 | `prompt_template` | The prompt file. |
+| `repo_map` | `true` or `false`: a [map of the repository](#factoryrepo_map) in the agent's context file. Absent: [`factory.repo_map`](#factoryrepo_map) for factory runs, off for benchmarks. An absent key leaves the config hash as it was. |
 | `limits.max_turns` | The most turns the agent may take in one run. A backstop against a loop, set high: a turn costs nothing by itself. OpenCode has no turn limit, so on `opencode` it is not enforced and `timeout_s` stops the run. |
 | `limits.timeout_s` | The longest a run may take, in seconds. |
 | `limits.budget_usd` | The most a run may spend. Enforced by the model gateway. With `timeout_s` it is the limit that should stop a run. |
@@ -821,6 +845,7 @@ model: claude-opus-5-5
 | --- | --- | --- | --- |
 | `default` | `claude-code` | `claude-sonnet-5-5` | The default of every task. |
 | `opus` | `claude-code` | `claude-opus-5-5` | `default` on a larger model. |
+| `repo-map` | `claude-code` | `claude-sonnet-5-5` | `default` with the [repository map](#factoryrepo_map) (`repo_map: true`). The paired config for `tiller compare` against `default`. |
 | `codex` | `codex` | `gpt-5-codex` | `default` on Codex. Not runnable yet. |
 | `opencode-local` | `opencode` | `qwen3-coder:30b` | `default` on OpenCode with a local model. Limits: 60 turns, 1800 s, $1. Needs the model gateway. |
 

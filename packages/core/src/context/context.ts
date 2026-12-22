@@ -1,6 +1,7 @@
 /**
  * Render skills inline into CLAUDE.md / AGENTS.md.
- * Order: repo's own context file first, then skills in config order. Fail over token budget.
+ * Order: repo's own context file first, then the repository map (when on), then skills in config
+ * order. Fail over token budget (the skills'; the map keeps to its own, `REPO_MAP_TOKEN_BUDGET`).
  */
 // raised from ~1.5–2k: the generated onboarding skill alone is ~1.8k, a learned skill adds ≤500 words
 export const CONTEXT_TOKEN_BUDGET = 3000
@@ -16,7 +17,11 @@ export interface Skill {
 /** Rough estimate: ~4 chars / token. Good enough for a budget guard. */
 export const estimateTokens = (s: string) => Math.ceil(s.length / 4)
 
-export function renderContext(repoContext: string | undefined, skills: Skill[]): string {
+export function renderContext(
+  repoContext: string | undefined,
+  skills: Skill[],
+  repoMap?: string,
+): string {
   const skillText = skills
     .map((s) => `## Skill: ${s.name} (${s.origin ?? `v${s.version}`})\n\n${s.body.trim()}`)
     .join('\n\n')
@@ -24,5 +29,5 @@ export function renderContext(repoContext: string | undefined, skills: Skill[]):
   if (tokens > CONTEXT_TOKEN_BUDGET) {
     throw new Error(`skills exceed context budget: ~${tokens} > ${CONTEXT_TOKEN_BUDGET} tokens`)
   }
-  return `${[repoContext?.trim(), skillText].filter(Boolean).join('\n\n')}\n`
+  return `${[repoContext?.trim(), repoMap?.trim(), skillText].filter(Boolean).join('\n\n')}\n`
 }

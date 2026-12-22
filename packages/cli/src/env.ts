@@ -46,6 +46,7 @@ import {
   type RepoSettings,
   type ReviewSettings,
   readAppKey,
+  repoMapSetting,
   repoSettings,
   reviewSettings,
   ServiceGateway,
@@ -287,6 +288,7 @@ export function loadFactoryConfig(): {
   preflight: PreflightLimits
   modelLimits: ModelLimitsByModel
   skills: string[]
+  repoMap: boolean
   models: ModelsByHarness
   review: ReviewSettings
   naming: NamingSettings
@@ -308,6 +310,7 @@ export function loadFactoryConfig(): {
         preflight?: unknown
         model_limits?: unknown
         skills?: unknown
+        repo_map?: unknown
         models?: unknown
         review?: unknown
         git?: unknown
@@ -327,6 +330,8 @@ export function loadFactoryConfig(): {
     modelLimits: modelLimitsSetting(factory?.model_limits),
     // factory skills every task gets; empty until one has passed the eval gate
     skills: stringList(factory?.skills ?? [], 'factory.skills'),
+    // a map of the repository in the context file of write runs; an agent config's own wins
+    repoMap: repoMapSetting(factory?.repo_map),
     // models a human may choose for a task or as the default, in place of a config's own, per
     // harness; the older flat list is the models of claude-code
     models: modelsByHarness(factory?.models),

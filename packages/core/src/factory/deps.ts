@@ -19,6 +19,16 @@ import type { Project, Tracker } from './tracker.js'
 /** How many tasks run at once unless tiller.yaml `factory.max_concurrent` says otherwise. */
 export const MAX_CONCURRENT = 2
 
+/** tiller.yaml `factory.repo_map`: true or false; absent = off. */
+export function repoMapSetting(raw: unknown): boolean {
+  if (raw === undefined || raw === null) return false
+  if (typeof raw !== 'boolean')
+    throw new UserError(
+      `tiller.yaml factory.repo_map must be true or false, not ${JSON.stringify(raw)}`,
+    )
+  return raw
+}
+
 /** tiller.yaml `factory.max_concurrent`: a positive integer; absent = `MAX_CONCURRENT`. */
 export function maxConcurrentSetting(raw: unknown): number {
   if (raw === undefined || raw === null) return MAX_CONCURRENT
@@ -76,6 +86,12 @@ export interface FactoryDeps {
   modelLimits?: ModelLimitsByModel
   /** factory skills (`name@N`) every task gets, before the repository's and the config's */
   skills?: string[]
+  /**
+   * tiller.yaml `factory.repo_map`: write runs get a map of the repository in their context file
+   * (made from the tree at the base commit, kept per repository and layout). An agent config's
+   * own `repo_map` wins. Default off.
+   */
+  repoMap?: boolean
   /**
    * second reader: a read-only agent reads every change that passed verification. `fix: auto`
    * sends its concerns back to the agent before the PR opens; a repository may override it all.

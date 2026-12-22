@@ -79,8 +79,13 @@ export interface RunManifest {
   }
   prompt: { template: string; sha256: string }
   skills: Pick<ResolvedSkill, 'name' | 'source' | 'ref' | 'sha256' | 'tokens'>[]
-  /** hash of the context file as the agent saw it (repo's own + skills); null = none written */
+  /** hash of the context file as the agent saw it (repo's own + map + skills); null = none written */
   context_sha256: string | null
+  /**
+   * the repository map in that context file (`repo_map` setting): its hash, the layout
+   * fingerprint it was made from, its size. Absent = no map (off, or an older manifest).
+   */
+  repo_map?: { sha256: string; fingerprint: string; tokens: number }
   /** ids of the human messages this run's prompt carried */
   human_messages: number[]
   result?: {

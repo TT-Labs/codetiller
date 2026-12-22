@@ -35,6 +35,13 @@ factory:
   # (.factory/skills/*.md at the task's base commit) and the config's. Empty until a skill has
   # passed the eval gate (`tiller gate`).
   skills: []
+  # a map of the repository in the context file of every write run: packages and their layers,
+  # where tests live, how to run one test file. Made in plain code from the file list at the
+  # base commit and the repository's profile, kept in .cache/repo-maps/ per repository and
+  # layout. An agent config's own `repo_map` wins (the shipped `repo-map` config turns it on).
+  # Default and recommended: false, until `tiller compare` on your dataset shows it pays
+  # (docs/configuration.md#factoryrepo_map).
+  repo_map: false
   # second reader: after a change passes verification a read-only agent reads it against the task
   # and reports what tests cannot say (code that works on the checks, things a maintainer would
   # not merge). Advisory for a person; the factory's own opt-in auto-merge waits on it. Runs on

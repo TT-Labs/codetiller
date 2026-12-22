@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -38,7 +39,7 @@ import {
   type DependabotAlert,
   groupAlerts,
 } from './dependabot.js'
-import { type FactoryDeps, MAX_CONCURRENT, maxConcurrentSetting } from './deps.js'
+import { type FactoryDeps, MAX_CONCURRENT, maxConcurrentSetting, repoMapSetting } from './deps.js'
 import { Factory } from './factory.js'
 import {
   type AutoMergeEvent,
@@ -168,6 +169,14 @@ it('factory.max_concurrent is a positive integer, 2 when absent', () => {
   expect(maxConcurrentSetting(8)).toBe(8)
   for (const bad of [0, -1, 1.5, '2', true, [2], {}])
     expect(() => maxConcurrentSetting(bad)).toThrow(/factory.max_concurrent must be a positive/)
+})
+
+it('factory.repo_map is true or false, off when absent', () => {
+  expect(repoMapSetting(undefined)).toBe(false)
+  expect(repoMapSetting(null)).toBe(false)
+  expect(repoMapSetting(true)).toBe(true)
+  expect(repoMapSetting(false)).toBe(false)
+  for (const bad of ['yes', 1, {}]) expect(() => repoMapSetting(bad)).toThrow(/factory.repo_map/)
 })
 
 it('kick() starts no more runs than maxConcurrent, and the next one when a run ends', async () => {
@@ -9332,4 +9341,62 @@ it('after_pr_budget_usd: a head the second reader already read is not read again
   // the merge decision: the second reader's reading counts, the deep one is missing for the setting
   const sync = (factory as unknown as { sync: { unreadFor(i: WorkItem, h: string): unknown } }).sync
   expect(sync.unreadFor(item, head)).toEqual({ unread: reason })
+})
+
+/** A write run of a fresh task (no preflight) with tiller.yaml `factory.repo_map` as given. */
+async function mappedRun(repoMap: boolean | undefined, configLine = '') {
+  const t = await preflightFactory(DONE, {}, undefined, undefined, { repoMap })
+  const { root, factory, items, item } = t
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(
+    profile,
+    readFileSync(profile, 'utf8')
+      .replace('lockfile: l,', 'lockfile: a.txt,')
+      .replace('test: t,', 'test: "vitest run --outputFile={{out}} {{files}}",'),
+  )
+  if (configLine) appendFileSync(join(root, 'configs', 'c.yaml'), `${configLine}\n`)
+  for (const name of ['implement.md', 'continue.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  const [run] = items.runs(item.id)
+  const dir = join(root, 'artifacts', run?.id as string)
+  return { root, run, dir, manifest: await readManifest(dir) }
+}
+
+it('repo_map: a write run gets the map in its context file, its hash in the manifest; off by default', async () => {
+  const on = await mappedRun(true)
+  const context = readFileSync(join(on.dir, 'context.md'), 'utf8')
+  expect(context).toMatch(/^## Repository map\n/)
+  expect(context).toContain(
+    'Test command (as verification runs it, from the repository root): `vitest run',
+  )
+  expect(on.manifest.context_sha256).toBe(sha256(context))
+  const map = on.manifest.repo_map
+  expect(map).toMatchObject({ sha256: expect.any(String), fingerprint: expect.any(String) })
+  // kept per repository, one file per layout
+  const stored = readFileSync(
+    join(on.root, 'cache', 'repo-maps', 'o__r', `${map?.fingerprint}.md`),
+    'utf8',
+  )
+  expect(sha256(stored)).toBe(map?.sha256)
+  expect(context).toBe(stored)
+  // on from tiller.yaml: the config the run records says so, so its config id is not the plain one's
+  expect(on.manifest.agent.config_id).toBe(on.run?.config_id)
+
+  const off = await mappedRun(undefined)
+  expect(off.manifest.repo_map).toBeUndefined()
+  expect(off.manifest.context_sha256).toBeNull()
+  expect(existsSync(join(off.dir, 'context.md'))).toBe(false)
+  expect(off.run?.config_id).not.toBe(on.run?.config_id)
+
+  // the agent config's own setting wins over tiller.yaml's, either way
+  const configOff = await mappedRun(true, 'repo_map: false')
+  expect(configOff.manifest.repo_map).toBeUndefined()
+  const configOn = await mappedRun(false, 'repo_map: true')
+  expect(configOn.manifest.repo_map?.sha256).toBe(map?.sha256)
+  // the same config either way: on from tiller.yaml or from the config itself
+  expect(configOn.run?.config_id).toBe(on.run?.config_id)
 })
