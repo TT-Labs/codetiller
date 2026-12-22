@@ -14,6 +14,9 @@ issue → preflight → queue → ephemeral container + persistent workspace →
 - "Done" is decided by plain code: the repository's tests and checks, run in a container the agent never
   touched.
 - Every run is eval data, and a change to a skill or a config ships only with a measured comparison.
+- Another agent can drive it: `tiller mcp` lets Claude Code or a supervisor create tasks (as tracker issues),
+  queue them and read results through the same API, under limits of its own. It cannot merge. See
+  [`docs/mcp.md`](docs/mcp.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/architecture/architecture-dark.svg" />

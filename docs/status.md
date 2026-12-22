@@ -38,11 +38,13 @@ codetiller is young. The path from a task to a verified draft pull request is te
 - Per-model limits (`factory.model_limits`): task size, turns, time and budget.
 - Dashboard: tasks, timelines, transcripts, diffs, metrics.
 - `tiller analyze`: the factory's own runs as a report (spend, rounds, what started each run).
+- Another agent as the operator: `tiller mcp` (stdio) with read tools, and write tools (create as tracker issues, queue, answer, cancel) when `server.mcp` allows them, within a daily write limit; plus a skill with the factory's context. See [Drive it from another agent](mcp.md).
 - Benchmarks, paired comparison and the eval gate. See [Evals](evals.md).
 
 ## Not built yet
 
 - Roles: everyone signed in may do what the API token allows.
+- MCP over HTTP, and tokens with a role of their own for an MCP client: `tiller mcp` runs over stdio with the API token.
 - Creating the GitHub App from the CLI, and webhooks (the app is set up by hand, and the factory polls).
 - Other agents on hosted models: Codex is in the sandbox image, but its adapter refuses to run; OpenCode runs local models only.
 - A Helm chart.
