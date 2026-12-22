@@ -366,7 +366,8 @@ export function loadFactoryConfig(): {
     // whether a task whose files overlap with work in flight waits before its first run, and
     // after how many days without activity a task in REVIEW or WAITING_FOR_HUMAN stops holding
     queue: queueSetting(factory?.queue),
-    // how a follow-up run goes on: the agent's session of the run before, or a fresh one
+    // how a follow-up run goes on: the agent's session of the run before, or a fresh one; and
+    // the prompt-cache lifetime the gateway gives write runs (5m unless set to 1h)
     followup: followupSetting(factory?.followup),
     // what the operator grants per repository (security work); all off without an entry
     repos: repoSettings(factory?.repos),

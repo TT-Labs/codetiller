@@ -37,6 +37,8 @@ export interface Launch
   localModels?: LocalModels
   /** how the gateway names this run in its log */
   label: string
+  /** `1h`: the gateway gives the run the hour-long prompt cache (RunGrant.cache_ttl) */
+  cacheTtl?: '1h'
   /** the run's artifacts: `transcript.jsonl` is written as the agent talks, `agent.stderr.log` after */
   dir?: string
   /** model access is open, the agent has not started: the last moment to record what it runs with */
@@ -53,7 +55,19 @@ export interface Launch
 export async function launchAgent(
   l: Launch,
 ): Promise<{ agent: AgentResult; usage: GatewayUsage | undefined }> {
-  const { sandbox, env, gateway, prices, localModels, label, dir, onAccess, cleanup, ...input } = l
+  const {
+    sandbox,
+    env,
+    gateway,
+    prices,
+    localModels,
+    label,
+    cacheTtl,
+    dir,
+    onAccess,
+    cleanup,
+    ...input
+  } = l
   const transcript = dir ? createWriteStream(join(dir, 'transcript.jsonl')) : undefined
   // a transcript that cannot be written (disk full) must not take the process down with it
   let unwritten = false
@@ -70,6 +84,7 @@ export async function launchAgent(
       config: input.config,
       prices,
       localModels,
+      cacheTtl,
     })
     const { agent, usage } = await runAccounted(access, async () => {
       await onAccess?.(access)

@@ -22,7 +22,7 @@ export class Launcher {
   constructor(
     private readonly deps: Pick<
       FactoryDeps,
-      'sandbox' | 'env' | 'gateway' | 'prices' | 'localModels'
+      'sandbox' | 'env' | 'gateway' | 'prices' | 'localModels' | 'followup' | 'log'
     >,
   ) {}
 
@@ -58,6 +58,7 @@ export class Launcher {
     const promptFile = join(r.dir, 'prompt.md')
     await writeFile(promptFile, r.prompt)
     let manifest: RunManifest | undefined
+    const cacheTtl = cacheTtlOf(r.kind, this.deps.followup)
     const { agent, usage } = await launchAgent({
       sandbox: this.deps.sandbox,
       env: this.modelEnv(),
@@ -65,6 +66,7 @@ export class Launcher {
       prices: this.deps.prices,
       localModels: this.deps.localModels,
       label: r.label,
+      cacheTtl,
       dir: r.dir,
       image: r.image,
       workspace: r.workspace,
@@ -81,6 +83,8 @@ export class Launcher {
         await writeManifest(r.dir, manifest)
       },
     })
+    const ignored = cacheTtlIgnored(cacheTtl, usage)
+    if (ignored) this.deps.log?.(`${r.label}: ${ignored}`)
     const inputs = manifest as RunManifest
     const record = (
       result: Pick<NonNullable<RunManifest['result']>, 'signal' | 'commit' | 'verification'>,
@@ -185,6 +189,31 @@ export class Launcher {
  */
 export const writes = (kind: RunManifest['run']['kind']) =>
   kind === 'run' || kind === 'proving-review'
+
+/**
+ * The prompt-cache lifetime a run asks the gateway for: tiller.yaml `factory.followup.cache_ttl:
+ * 1h` gives it to task runs (kind `run`); readings, assessments and the preflight keep the
+ * default, as does every run under `5m`.
+ */
+export const cacheTtlOf = (
+  kind: RunManifest['run']['kind'],
+  followup: FactoryDeps['followup'],
+): '1h' | undefined => (kind === 'run' && followup?.cache_ttl === '1h' ? '1h' : undefined)
+
+/**
+ * Why the hour-long cache a run asked for was not applied, or undefined when it was (or not
+ * asked for, or no gateway report came back). A gateway older than the setting ignores the
+ * grant's `cache_ttl` and says nothing of it in its report.
+ */
+export function cacheTtlIgnored(
+  asked: '1h' | undefined,
+  usage: GatewayUsage | undefined,
+): string | undefined {
+  if (asked !== '1h' || !usage || usage.local || usage.cache_ttl === '1h') return undefined
+  return usage.cache_ttl === undefined
+    ? 'factory.followup.cache_ttl is 1h, but the model gateway does not know the setting (an older gateway image?): the run had the 5-minute cache'
+    : `factory.followup.cache_ttl is 1h, but the model gateway applied ${usage.cache_ttl}`
+}
 
 /** What one agent run of the factory is made of. */
 export interface FactoryRun {

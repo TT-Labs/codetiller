@@ -33,6 +33,10 @@ The gateway forwards three things to the Anthropic API — creating messages, co
 
 What the gateway forwards is the request as it checked it, written out again, not the bytes it received: a field given twice cannot show the gateway one value and the model API another.
 
+### The gateway edits one field
+
+For a run whose grant asks for it, and only on the Anthropic `/v1/messages` call, the gateway changes one thing in the request: it sets `ttl` to `"1h"` in every `cache_control` of type `ephemeral` (the request's own, system blocks, tools, message content blocks and the blocks of a tool result). The factory asks for it for write runs when [`factory.followup.cache_ttl`](configuration.md#factoryfollowup) is `1h`. The edit comes after every check above, so it cannot let through what they refuse, and the request is held to its budget by its length after the edit, which is also the length the model API is sent. A tool's `input_schema` and a tool call's `input` are the agent's data and are not touched. Every other run's request is forwarded as before, byte for byte. The gateway's report of a run states the lifetime it applied, so the factory can tell a gateway that does not know the setting.
+
 The key the agent holds is a random name for its run. The gateway serves no key that is not an open run, so a leaked one is useless once the run ends.
 
 ### A local model server

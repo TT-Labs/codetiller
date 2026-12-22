@@ -305,6 +305,8 @@ A database written by a newer factory is refused by an older one, with a message
 
 How to upgrade each installation: [Docker](install-docker.md#upgrade), [Kubernetes](install-kubernetes.md#upgrade).
 
+On a Docker host the factory replaces the model gateway itself when the gateway's script changes. On Kubernetes the gateway is a Deployment of its own and keeps running the old version until it is updated and restarted (`kubectl -n tiller rollout restart deploy/tiller-gateway`). An older gateway ignores settings it does not know: with [`factory.followup.cache_ttl: 1h`](configuration.md#factoryfollowup) its runs keep the five-minute cache, and the factory logs that the gateway does not know the setting.
+
 ## Stopping and crashes
 
 Stopping the factory (`docker compose stop`, deleting the pod, ctrl-c) ends the sandbox containers it started. A run that was in flight is recorded as failed, and its task can be queued again; nothing is lost but the work of that run.

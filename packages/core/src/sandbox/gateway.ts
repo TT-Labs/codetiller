@@ -37,6 +37,12 @@ export interface RunGrant {
   local?: boolean
   /** after this long the gateway forgets a run nobody closed */
   ttl_s: number
+  /**
+   * `1h`: the gateway marks every `ephemeral` cache_control of the run's /v1/messages bodies
+   * `ttl: '1h'` (tiller.yaml `factory.followup.cache_ttl`, task runs only); absent = the bodies
+   * pass as the agent sent them, the model API's 5-minute default
+   */
+  cache_ttl?: '1h'
 }
 
 /** The gateway's own count of what a run did: from the model API's answers, not from the agent. */
@@ -67,6 +73,12 @@ export interface GatewayUsage {
   retry_after_s?: number
   tokens: { input: number; output: number; cache_read: number; cache_write: number }
   models: Record<string, { requests: number; usd: number }>
+  /**
+   * the cache lifetime the gateway applied to the run's requests: `1h` when it marked them,
+   * `5m` when it left them; absent from a gateway older than the setting, which ignores
+   * {@link RunGrant.cache_ttl}
+   */
+  cache_ttl?: '5m' | '1h'
 }
 
 export interface OpenRun extends Egress {
@@ -89,12 +101,15 @@ export interface ModelGateway {
 /**
  * The grant of a run of `config`: its model, its budget, for as long as it may take. A model
  * of `local` (tiller.yaml `factory.local_models.models`) needs no price: it costs nothing.
+ * `cacheTtl: '1h'` asks the gateway for the hour-long prompt cache; a local run has no cache to
+ * mark and does not ask.
  */
 export function grantFor(
   label: string,
   config: Config,
   prices: Prices = PRICES,
   local?: LocalModels,
+  cacheTtl?: '1h',
 ): RunGrant {
   const base = {
     label,
@@ -110,7 +125,11 @@ export function grantFor(
     throw new Error(
       `no price for model ${config.model}: the gateway cannot budget it (add it under \`prices\` in tiller.yaml, or under factory.local_models.models when a local model server runs it)`,
     )
-  return { ...base, prices: { [config.model]: price } }
+  return {
+    ...base,
+    prices: { [config.model]: price },
+    ...(cacheTtl === '1h' ? { cache_ttl: cacheTtl } : {}),
+  }
 }
 
 export interface DockerGatewayOptions {
@@ -148,12 +167,19 @@ export interface ModelAccess {
 export async function modelAccess(
   credentials: Record<string, string>,
   gateway: ModelGateway | undefined,
-  run: { label: string; config: Config; prices?: Prices; localModels?: LocalModels },
+  run: {
+    label: string
+    config: Config
+    prices?: Prices
+    localModels?: LocalModels
+    /** tiller.yaml `factory.followup.cache_ttl: 1h`, for a task run only (RunGrant.cache_ttl) */
+    cacheTtl?: '1h'
+  },
 ): Promise<ModelAccess> {
   if (!gateway)
     return { env: credentials, via: 'direct', offline: false, close: async () => undefined }
   const { network, env, close } = await gateway.open(
-    grantFor(run.label, run.config, run.prices, run.localModels),
+    grantFor(run.label, run.config, run.prices, run.localModels, run.cacheTtl),
   )
   return { env, network, via: 'gateway', offline: true, close }
 }

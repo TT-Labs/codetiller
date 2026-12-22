@@ -313,6 +313,37 @@ export function forbidden(body) {
   return null
 }
 
+/**
+ * Mark every cache breakpoint of a checked /v1/messages body as an hour-long one: `ttl: '1h'` on
+ * each `cache_control` of type `ephemeral`, at the places the Messages API reads one (the body's
+ * own, system blocks, tools, message content blocks and the blocks of a tool result). Nothing
+ * else of the body changes: a tool's schema or a call's input are the agent's data, not read.
+ * For a run whose grant asked for it (`cache_ttl: '1h'`) only. Returns how many it marked.
+ */
+export function withCacheTtl(body) {
+  let marked = 0
+  const mark = (o) => {
+    const c = o && typeof o === 'object' ? o.cache_control : undefined
+    if (c && typeof c === 'object' && !Array.isArray(c) && c.type === 'ephemeral') {
+      c.ttl = '1h'
+      marked++
+    }
+  }
+  const each = (list, fn) => {
+    if (Array.isArray(list)) for (const item of list) fn(item)
+  }
+  mark(body)
+  each(body.system, mark)
+  each(body.tools, mark)
+  each(body.messages, (message) =>
+    each(message?.content, (block) => {
+      mark(block)
+      if (block?.type === 'tool_result') each(block.content, mark)
+    }),
+  )
+  return marked
+}
+
 const PRICE_FIELDS = ['input', 'output', 'cache_read', 'cache_write_5m', 'cache_write_1h']
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
 
@@ -516,6 +547,12 @@ function runFrom(body, now, localServed = false, openaiServed = false) {
   const openai = body.openai === true
   if (openai && local) fail('a run is local or openai, not both')
   if (openai && !openaiServed) fail(OPENAI_NOT_CONFIGURED)
+  // the prompt-cache lifetime of the run's /v1/messages calls: 5m leaves them as sent
+  const cacheTtl = body.cache_ttl ?? '5m'
+  if (cacheTtl !== '5m' && cacheTtl !== '1h')
+    fail(`cache_ttl must be 5m or 1h, not ${String(JSON.stringify(body.cache_ttl)).slice(0, 40)}`)
+  if (cacheTtl === '1h' && (local || openai))
+    fail('cache_ttl 1h is for runs on the model API (/v1/messages) only')
   const prices = {}
   for (const model of local ? [] : models) {
     const price = body.prices?.[model]
@@ -532,6 +569,7 @@ function runFrom(body, now, localServed = false, openaiServed = false) {
     prices,
     local,
     openai,
+    cache_ttl: cacheTtl,
     max_parallel:
       Number.isInteger(body.max_parallel) && body.max_parallel > 0 ? body.max_parallel : 8,
     // a run nobody closed (factory died) stops being served
@@ -566,6 +604,8 @@ const report = (run) => ({
   ...(run.retry_after_s !== undefined ? { retry_after_s: run.retry_after_s } : {}),
   tokens: run.tokens,
   models: run.by_model,
+  // what it applied: a factory that asked for 1h and reads no 1h here had an older gateway
+  cache_ttl: run.cache_ttl,
 })
 
 /**
@@ -719,7 +759,7 @@ export function createGateway({
         )
         runs.set(run.token, run)
         log(
-          `run opened [${run.label}]: $${run.budget_usd} on ${run.models.join(', ')}${run.local ? ' (local)' : run.openai ? ' (openai)' : ''}`,
+          `run opened [${run.label}]: $${run.budget_usd} on ${run.models.join(', ')}${run.local ? ' (local)' : run.openai ? ' (openai)' : ''}${run.cache_ttl === '1h' ? ' (1h cache)' : ''}`,
         )
         return json(200, { ok: true })
       } catch (e) {
@@ -852,6 +892,9 @@ export function createGateway({
       // the Anthropic route's walk (forbidden) caps the depth itself; these are capped here
       if ((isLocal || isOpenai) && tooDeep(parsed))
         return refuse(res, 400, 'body nested too deep', run)
+      // a run that asked for the hour-long cache: its breakpoints are marked after the checks,
+      // before the body is serialized, so its length and reservation are of what goes upstream
+      if (run.cache_ttl === '1h' && billed && !isLocal && !isOpenai) withCacheTtl(parsed)
       // What goes upstream is what was checked, never the bytes as received: with a key given
       // twice JSON.parse keeps the last, the model API might read the first.
       const received = body.length

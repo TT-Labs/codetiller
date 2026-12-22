@@ -1,8 +1,10 @@
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { accounted } from '../agents/accounted.js'
-import type { GatewayUsage } from './gateway.js'
+import type { Config } from '../config/config.js'
+import { cacheTtlIgnored, cacheTtlOf } from '../factory/launcher.js'
+import { type GatewayUsage, grantFor } from './gateway.js'
 import { type ModelPrice, PRICES } from './prices.js'
 
 // the gateway is a dependency-free script that runs in its own container (images/gateway)
@@ -10,6 +12,7 @@ interface GatewayModule {
   forbidden(body: unknown): string | null
   credential(key: string, beta?: string): Record<string, string>
   cost(usage: unknown, price: ModelPrice): number
+  withCacheTtl(body: unknown): number
   createGateway(o: {
     upstream: string
     key: string
@@ -774,4 +777,205 @@ it('sends an API key as x-api-key and a subscription token as a bearer with its 
   expect(gw.credential('sk-ant-oat01-x', 'oauth-2025-04-20')['anthropic-beta']).toBe(
     'oauth-2025-04-20',
   )
+})
+
+describe('factory.followup.cache_ttl', () => {
+  /** a body with a breakpoint at every place the Messages API reads one, and decoys */
+  const cached = () => ({
+    model: 'claude-sonnet-5-5',
+    max_tokens: 100,
+    cache_control: { type: 'ephemeral' },
+    system: [{ type: 'text', text: 'sys', cache_control: { type: 'ephemeral' } }],
+    tools: [
+      {
+        name: 'Edit',
+        // the agent's own schema: a property named cache_control is data, never marked
+        input_schema: {
+          type: 'object',
+          properties: { cache_control: { type: 'ephemeral' } },
+        },
+        cache_control: { type: 'ephemeral', ttl: '5m' },
+      },
+    ],
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'hi', cache_control: { type: 'ephemeral' } },
+          { type: 'text', text: 'no breakpoint' },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 't1',
+            name: 'Edit',
+            input: { cache_control: { type: 'ephemeral' } },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 't1',
+            content: [{ type: 'text', text: 'ok', cache_control: { type: 'ephemeral' } }],
+            cache_control: { type: 'ephemeral' },
+          },
+        ],
+      },
+      { role: 'user', content: 'plain string content' },
+    ],
+  })
+
+  it('a 1h run has every ephemeral breakpoint marked 1h, its length and report say so', async () => {
+    const token = await openRun({ cache_ttl: '1h' })
+    const sent = cached()
+    const before = seen.length
+    expect((await ask(token, sent)).status).toBe(200)
+    expect(seen.length).toBe(before + 1)
+    const call = seen.at(-1)
+    const got = JSON.parse(call?.body ?? '{}')
+    const want = cached()
+    const hour = { type: 'ephemeral', ttl: '1h' }
+    want.cache_control = hour
+    want.system[0].cache_control = hour
+    want.tools[0].cache_control = hour
+    want.messages[0].content[0] = { ...want.messages[0].content[0], cache_control: hour }
+    const result = want.messages[2].content[0] as {
+      content: { cache_control: unknown }[]
+      cache_control: unknown
+    }
+    result.cache_control = hour
+    result.content[0].cache_control = hour
+    expect(got).toEqual(want)
+    // the agent's data is left as it was
+    expect(got.tools[0].input_schema.properties.cache_control).toEqual({ type: 'ephemeral' })
+    expect(got.messages[1].content[0].input.cache_control).toEqual({ type: 'ephemeral' })
+    expect(Number(call?.headers['content-length'])).toBe(Buffer.byteLength(call?.body ?? ''))
+    expect(Buffer.byteLength(call?.body ?? '')).toBeGreaterThan(JSON.stringify(sent).length)
+    expect((await usageOf(token)).cache_ttl).toBe('1h')
+    expect(gw.withCacheTtl(cached())).toBe(6)
+  })
+
+  it('a default run forwards the body byte for byte as before, and says 5m', async () => {
+    const token = await openRun()
+    const raw = JSON.stringify(cached())
+    expect((await post('/v1/messages', raw, { 'x-api-key': token })).status).toBe(200)
+    expect(seen.at(-1)?.body).toBe(raw)
+    expect((await usageOf(token)).cache_ttl).toBe('5m')
+    // as does a run that names 5m
+    const five = await openRun({ cache_ttl: '5m' })
+    expect((await post('/v1/messages', raw, { 'x-api-key': five })).status).toBe(200)
+    expect(seen.at(-1)?.body).toBe(raw)
+  })
+
+  it('a 1h run is still held to the body checks: nothing refused is marked and sent', async () => {
+    const token = await openRun({ cache_ttl: '1h' })
+    const before = seen.length
+    const res = await ask(token, {
+      ...cached(),
+      tools: [{ type: 'web_search_20250305', name: 'web_search' }],
+    })
+    expect(res.status).toBe(403)
+    expect(seen.length).toBe(before)
+  })
+
+  it('the reservation is of the marked body: a budget it no longer fits is held back', async () => {
+    // a body whose many breakpoints grow it on marking; one request in flight, a second beside it
+    const blocks = Array.from({ length: 400 }, () => ({
+      type: 'text',
+      text: 'x',
+      cache_control: { type: 'ephemeral' },
+    }))
+    const body = { max_tokens: 1, messages: [{ role: 'user', content: blocks }] }
+    const size = JSON.stringify({ model: 'claude-sonnet-5-5', ...body }).length
+    const marked = size + blocks.length * ',"ttl":"1h"'.length
+    // the dearest input price of the table is per token: one byte = one token in the worst case
+    const dearest = Math.max(
+      SONNET.input,
+      SONNET.cache_read,
+      SONNET.cache_write_5m,
+      SONNET.cache_write_1h,
+    )
+    const per = (bytes: number) => (bytes * dearest + 1 * SONNET.output) / 1e6
+    // two unmarked requests fit the budget, two marked ones do not
+    const budget = per(size) + per(marked) + 1e-9
+    expect(per(size) * 2).toBeLessThan(budget)
+    expect(per(marked) * 2).toBeGreaterThan(budget)
+    for (const [grant, second] of [
+      [{}, 200],
+      [{ cache_ttl: '1h' }, 429],
+    ] as const) {
+      const token = await openRun({ budget_usd: budget, ...grant })
+      let release = () => {}
+      const hold = new Promise<void>((r) => {
+        release = r
+      })
+      replies.push({ hold })
+      const first = ask(token, body)
+      await new Promise((r) => setTimeout(r, 20))
+      const beside = await ask(token, body)
+      release()
+      expect([grant, beside.status]).toEqual([grant, second])
+      expect((await first).status).toBe(200)
+    }
+  })
+
+  it('a grant with any other cache_ttl is refused', async () => {
+    for (const cache_ttl of ['30m', '1H', 3600, true, '']) {
+      const res = await admin('POST', '/admin/runs', {
+        token: 'tiller-run-0000000000000000000000ttl',
+        budget_usd: 1,
+        models: ['claude-sonnet-5-5'],
+        prices: { 'claude-sonnet-5-5': SONNET },
+        cache_ttl,
+      })
+      expect([cache_ttl, res.status]).toEqual([cache_ttl, 400])
+      expect(((await res.json()) as { error: string }).error).toMatch(/^cache_ttl must be 5m or 1h/)
+    }
+    expect((await admin('GET', '/admin/runs/tiller-run-0000000000000000000000ttl')).status).toBe(
+      404,
+    )
+  })
+})
+
+describe('the grant of a run asks for the hour-long cache only when it should', () => {
+  const config = {
+    name: 'c',
+    harness: 'claude-code',
+    model: 'claude-sonnet-5-5',
+    skills: [],
+    prompt_template: 'p',
+    limits: { max_turns: 10, timeout_s: 600, budget_usd: 2 },
+  } as Config
+
+  it('grantFor carries cache_ttl for 1h only', () => {
+    expect(grantFor('x', config, PRICES, undefined, '1h').cache_ttl).toBe('1h')
+    expect(grantFor('x', config, PRICES)).not.toHaveProperty('cache_ttl')
+  })
+
+  it('task runs under 1h ask; readings, assessments and the preflight never do', () => {
+    const hour = { continue: 'resume', cache_ttl: '1h' } as const
+    expect(cacheTtlOf('run', hour)).toBe('1h')
+    for (const kind of ['preflight', 'approach', 'review', 'proving-review'] as const)
+      expect(cacheTtlOf(kind, hour)).toBeUndefined()
+    expect(cacheTtlOf('run', { continue: 'resume', cache_ttl: '5m' })).toBeUndefined()
+    expect(cacheTtlOf('run', undefined)).toBeUndefined()
+  })
+
+  it('an older gateway that ignored the setting is told apart', () => {
+    const usage = (cache_ttl?: '5m' | '1h') =>
+      ({ label: 'x', spent_usd: 0, ...(cache_ttl ? { cache_ttl } : {}) }) as GatewayUsage
+    expect(cacheTtlIgnored('1h', usage('1h'))).toBeUndefined()
+    expect(cacheTtlIgnored(undefined, usage())).toBeUndefined()
+    expect(cacheTtlIgnored('1h', undefined)).toBeUndefined()
+    expect(cacheTtlIgnored('1h', usage())).toMatch(
+      /does not know the setting \(an older gateway image\?\)/,
+    )
+    expect(cacheTtlIgnored('1h', usage('5m'))).toMatch(/the model gateway applied 5m/)
+  })
 })

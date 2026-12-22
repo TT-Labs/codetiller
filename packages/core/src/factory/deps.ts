@@ -122,7 +122,9 @@ export interface FactoryDeps {
   /**
    * tiller.yaml `factory.followup`: how a follow-up run goes on. `continue: resume` (default) =
    * the agent's session of the run before; `fresh` = a new session reading the task, the diff so
-   * far and what was said since (`followup.ts`).
+   * far and what was said since (`followup.ts`). `cache_ttl: 1h` = the grant of every write run
+   * (kind `run`) asks the model gateway for the hour-long prompt cache; `5m` (default) = it
+   * does not, and requests reach the model API as the agent sent them.
    */
   followup?: FollowupSettings
   /** how many tasks run at once (tiller.yaml `factory.max_concurrent`); default `MAX_CONCURRENT` */

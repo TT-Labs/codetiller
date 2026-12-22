@@ -25,15 +25,27 @@ const shipped = (name: string) =>
   readFileSync(new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url), 'utf8')
 
 describe('followupSetting', () => {
-  it('defaults to resume', () => {
-    expect(followupSetting(undefined)).toEqual({ continue: 'resume' })
+  it('defaults to resume and the five-minute cache', () => {
+    expect(followupSetting(undefined)).toEqual({ continue: 'resume', cache_ttl: '5m' })
     expect(followupSetting(null)).toBe(FOLLOWUP_DEFAULTS)
-    expect(followupSetting({})).toEqual({ continue: 'resume' })
+    expect(followupSetting({})).toEqual({ continue: 'resume', cache_ttl: '5m' })
   })
 
   it('takes resume or fresh', () => {
-    expect(followupSetting({ continue: 'fresh' })).toEqual({ continue: 'fresh' })
-    expect(followupSetting({ continue: 'resume' })).toEqual({ continue: 'resume' })
+    expect(followupSetting({ continue: 'fresh' })).toEqual({ continue: 'fresh', cache_ttl: '5m' })
+    expect(followupSetting({ continue: 'resume' })).toEqual({ continue: 'resume', cache_ttl: '5m' })
+  })
+
+  it('takes a cache_ttl of 5m or 1h', () => {
+    expect(followupSetting({ cache_ttl: '1h' })).toEqual({ continue: 'resume', cache_ttl: '1h' })
+    expect(followupSetting({ continue: 'fresh', cache_ttl: '5m' })).toEqual({
+      continue: 'fresh',
+      cache_ttl: '5m',
+    })
+    expect(() => followupSetting({ cache_ttl: '30m' })).toThrow(
+      'factory.followup.cache_ttl must be 5m or 1h, not "30m"',
+    )
+    expect(() => followupSetting({ cache_ttl: 3600 })).toThrow('must be 5m or 1h')
   })
 
   it('refuses anything else', () => {
