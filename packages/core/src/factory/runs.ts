@@ -26,6 +26,15 @@ import {
 import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
+import {
+  CUT_OFF_FRESH,
+  CUT_OFF_RESUME,
+  freshPrompt,
+  resumePrompt,
+  snapshotState,
+  TEMPLATES,
+  workSoFar,
+} from './followup.js'
 import { forgeSafe } from './forge-text.js'
 import { notImportedText, scanImports } from './import-scan.js'
 import type { ApproachWritten, Preflight, WorkItems } from './items.js'
@@ -319,8 +328,10 @@ export class Runs {
     }
     this.items.registry.set(id, item.base_commit, 'facts', result)
     this.items.setBody(id, withRegistryFacts(item.body, facts))
-    // a resumed session does not read the task again: the facts reach it as a message
-    if (item.session_id) this.items.event(id, 'factory', 'message', registryFactsSection(facts))
+    // a resumed session does not read the task again: the facts reach it as a message (a fresh
+    // session reads them in the task)
+    if (item.session_id && this.deps.followup?.continue !== 'fresh')
+      this.items.event(id, 'factory', 'message', registryFactsSection(facts))
     return true
   }
 
@@ -773,7 +784,8 @@ Asking once more.`
 
   /**
    * What the next run of a task is told: the issue for a first run, what was said since for a
-   * resumed one.
+   * resumed one, and for a follow-up in a fresh session (`factory.followup.continue: fresh`) the
+   * issue, the diff so far and what was said since (`followup.ts`).
    */
   private async promptFor(item: WorkItem, repo: TaskRepo) {
     const { items } = this.deps
@@ -782,7 +794,10 @@ Asking once more.`
     const messages = pending.map((m) => m.text)
     // what the factory adds itself: on a first run under its own heading, not the human's
     const notes: string[] = []
-    const resume = item.session_id ?? undefined
+    // a follow-up: there is a session to go on from; `fresh` starts a new one all the same
+    const followup = item.session_id != null
+    const fresh = followup && this.deps.followup?.continue === 'fresh'
+    const resume = fresh ? undefined : (item.session_id ?? undefined)
     // The agent's last commit did not pass verification and a human sends it back: it has to
     // know what failed, whatever the human wrote. (An update or a CI failure says so itself.)
     // a run the rate limit cut off said nothing: the one before it is the last
@@ -794,16 +809,15 @@ Asking once more.`
       verdict?.text &&
       verdict.run_id === lastRun?.id &&
       (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
-    if (resume && failedLast && !messages.some((m) => m.includes('verification')))
+    if (followup && failedLast && !messages.some((m) => m.includes('verification')))
       notes.push(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
       )
-    // the same session goes on: it has to know why it stopped
+    // the same session goes on: it has to know why it stopped (a fresh one: that the work may be
+    // unfinished)
     const last = runs.at(-1)
-    if (resume && last && cutOff.has(last.id))
-      notes.unshift(
-        "Your last run was cut off by the model API's rate limit before it ended. Go on where it stopped: what is above still applies.",
-      )
+    if (followup && last && cutOff.has(last.id))
+      notes.unshift(fresh ? CUT_OFF_FRESH : CUT_OFF_RESUME)
     // An open merge is concluded by this run's commit, markers and all: the agent hears of it
     // even when the update's own message is no longer pending (a worker restarted mid-run, an
     // update that died before it queued the task).
@@ -819,27 +833,67 @@ Asking once more.`
             corrected: record.corrected,
           }
         : undefined
-    // replacer functions: `$&`, `$'` or `$$` in an issue or a message must stay literal
-    const prompt = resume
-      ? (await this.base.paths.prompt('continue.md')).replace('{{message}}', () =>
-          [...notes, ...messages].join('\n\n---\n\n'),
-        )
-      : implement.replace('{{issue}}', () =>
-          [
-            issueText(
-              item,
-              pending.filter((m) => m.actor !== 'factory').map((m) => m.text),
-              items.preflight(item.id)?.report?.questions,
-              [...notes, ...pending.filter((m) => m.actor === 'factory').map((m) => m.text)],
-              approach?.text,
-            ),
-            // the repository's known-unstable tests: a failure of one is not the run's to chase
-            unstableSection(items.repos.unstable(item.repo)),
-          ]
-            .filter(Boolean)
-            .join('\n\n'),
-        )
-    return { prompt, implement, pending, resume, approach }
+    // the task as the run that reads the issue gets it
+    const taskText = (humans: string[], fromFactory: string[]) =>
+      [
+        issueText(
+          item,
+          humans,
+          items.preflight(item.id)?.report?.questions,
+          fromFactory,
+          approach?.text,
+        ),
+        // the repository's known-unstable tests: a failure of one is not the run's to chase
+        unstableSection(items.repos.unstable(item.repo)),
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+    if (resume) {
+      const template = TEMPLATES.resume
+      const prompt = resumePrompt(await this.base.paths.prompt(template), notes, messages)
+      return { prompt, implement, pending, resume, approach, template }
+    }
+    if (fresh) {
+      // what a human said before this round: the new session has not heard it
+      const open = new Set(pending.map((m) => m.id))
+      const events = items.events(item.id)
+      const said = events.filter((e) => e.kind === 'message' && !open.has(e.id) && e.text)
+      const earlier = said.filter((e) => e.actor !== 'factory').map((e) => e.text as string)
+      // what the factory said with the task, as the first run read it (the setting's answer to
+      // the preflight's questions); its later messages (CI, findings, conflicts) are in the diff
+      const firstRun = events.find((e) => e.kind === 'run_started')?.id ?? Number.POSITIVE_INFINITY
+      const withTask = said
+        .filter((e) => e.actor === 'factory' && e.id < firstRun)
+        .map((e) => e.text as string)
+      const template = TEMPLATES.fresh
+      const prompt = freshPrompt(await this.base.paths.prompt(template), {
+        task: taskText(earlier, withTask),
+        diff: workSoFar(await repo.branchDiff(item.base_commit), await repo.uncommitted()),
+        notes,
+        messages,
+      })
+      return { prompt, implement, pending, resume, approach, template }
+    }
+    // replacer function: `$&`, `$'` or `$$` in an issue or a message must stay literal
+    const prompt = implement.replace('{{issue}}', () =>
+      taskText(
+        pending.filter((m) => m.actor !== 'factory').map((m) => m.text),
+        [...notes, ...pending.filter((m) => m.actor === 'factory').map((m) => m.text)],
+      ),
+    )
+    return { prompt, implement, pending, resume, approach, template: TEMPLATES.first }
+  }
+
+  /**
+   * Copy the task's agent state before a follow-up run (`followup.ts`). A copy that cannot be made
+   * costs a replay of this round, not the run: it is logged and the run goes on.
+   */
+  private async snapshotState(id: string, stateDir: string, runId: string) {
+    try {
+      await snapshotState(stateDir, runId)
+    } catch (e) {
+      this.base.log(`${id}: no copy of the agent state before ${runId}: ${(e as Error).message}`)
+    }
   }
 
   private async runAgent(queued: WorkItem, dailyCap = false) {
@@ -864,7 +918,10 @@ Asking once more.`
       this.base.log(`${item.id}: ${m}`),
     )
 
-    const { prompt, implement, pending, resume, approach } = await this.promptFor(item, repo)
+    const { prompt, implement, pending, resume, approach, template } = await this.promptFor(
+      item,
+      repo,
+    )
     const limitsFrom = this.base.limitsFrom(config.model, config)
     // the repository map: the config's own setting, else tiller.yaml's. On from tiller.yaml, it
     // goes into the config the run records, so its config id differs from a run without it
@@ -886,6 +943,8 @@ Asking once more.`
     const runId = runIdFor(item.id)
     const dir = await store.runDir(runId)
     const before = await repo.head()
+    // a follow-up round can be replayed from where it started, whichever way it goes on
+    if (items.runs(item.id).length) await this.snapshotState(item.id, stateDir, runId)
     // a PR that exists before the run hears about its outcome; the run that opens it does not
     const openPr = items.pulls.pr(item.id)
     // context pack (skills) as untracked overlay, taken back before committing. Symlink-safe: a
@@ -909,7 +968,7 @@ Asking once more.`
     }
     items.event(item.id, 'factory', 'run_started', `run ${run.seq}`, runId)
     this.base.log(
-      `${item.id}: run ${run.seq} (${config.harness} ${config.model}${resume ? ', resumed' : ''})`,
+      `${item.id}: run ${run.seq} (${config.harness} ${config.model}${resume ? ', resumed' : template === TEMPLATES.fresh ? ', fresh session' : ''})`,
     )
 
     const { agent, usage, record } = await this.base.launcher.launch(item, {
@@ -925,7 +984,7 @@ Asking once more.`
       skills,
       image: profile.image,
       workspace: ws,
-      template: resume ? 'continue.md' : 'implement.md',
+      template,
       prompt,
       context: rendered,
       repoMap,

@@ -276,7 +276,7 @@ spec:
 
 An installation uses two disks, and `doctor` checks both:
 
-- The working directory (`disk`): repositories, task workspaces and transcripts.
+- The working directory (`disk`): repositories, task workspaces, transcripts, and the copies of each task's agent state taken before its follow-up runs (below).
 - Docker's disk (`docker disk`): the factory and sandbox images (about 3 GB per release), the dependency volumes of each repository, and what every sandbox writes outside its workspace, `/tmp` included.
 
 When Docker's disk is full, an agent stops with `No space left on device` and its run fails. The task's timeline shows the last lines the agent wrote to its error output, which is where that message appears. The whole output is in `agent.stderr.log` in the run's artifacts. A run that fails with `agent error` and nothing after it wrote no error output.
@@ -289,6 +289,8 @@ To free space on Docker's disk:
 - Dependency volumes (`docker volume ls`) are caches keyed by lockfile. A volume of an old lockfile is not used again and can be removed. A removed volume that is still needed is installed again on the next run.
 
 If there is nothing left to reclaim, give Docker a larger disk, for example `colima start --disk <GB>` or Docker Desktop → Settings → Resources.
+
+On the working directory's disk: before every [follow-up run](tasks.md#how-a-follow-up-round-continues) of a task the factory copies its agent state (`.cache/work/task-<id>.state`, the agent's sessions) to `.cache/work/task-<id>.state.before-<run id>`, so that round can be replayed from where it started. Each copy is as large as the state was at that point, and the state grows with every round, so a task with many rounds keeps several copies of a growing session store. The copies are kept until the task's work dir is removed; the factory does not remove them itself. To free the space, delete the `.state.before-*` directories of tasks that are done; that only loses the replays of their rounds.
 
 ## Upgrades and the database
 

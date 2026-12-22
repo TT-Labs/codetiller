@@ -41,6 +41,7 @@ import {
 } from './dependabot.js'
 import { type FactoryDeps, MAX_CONCURRENT, maxConcurrentSetting, repoMapSetting } from './deps.js'
 import { Factory } from './factory.js'
+import type { FollowupSettings } from './followup.js'
 import {
   type AutoMergeEvent,
   AutoMergeRefused,
@@ -9891,4 +9892,250 @@ it('a task cancelled while its approach is written ends there; what it spent cou
   expect(approachEvents(run.items, id).at(-1)?.text).toBe('approach ended after cancel')
   expect(run.items.approach(id)).toMatchObject({ agent_text: null, cost_usd: 0.04 })
   expect(run.items.runs(id)).toEqual([])
+})
+
+/**
+ * A write-run task (no preflight) under tiller.yaml `factory.followup` as given: its agent adds a
+ * line to `b.txt`, keeps a session file in the state dir and names session `sess-<n>`. Run once,
+ * then sent back with a message and run again.
+ */
+async function followupRounds(
+  followup?: FollowupSettings,
+  /** the task is assessed first, with these limits, and the assessment answers `assessment` */
+  preflight?: { limits: Partial<PreflightLimits>; assessment: string },
+) {
+  const fx = await preflightFactory(
+    preflight ? [preflight.assessment, DONE] : DONE,
+    preflight?.limits ?? {},
+    undefined,
+    undefined,
+    followup ? { followup } : {},
+  )
+  const { root, factory, item, requests, prompts } = fx
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  for (const name of ['implement.md', 'continue.md', 'continue-fresh.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  const deps = (factory as unknown as { deps: { sandbox: Sandbox } }).deps
+  const inner = deps.sandbox
+  const ws = factory.workspaceDir(item.id)
+  const state = `${ws}.state`
+  let n = 0
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+      // the assessment reads a read-only export: only write runs change the branch
+      const readOnly = req.mounts?.find((m) => m.container === '/workspace')?.readonly
+      if (!promptFile || readOnly) return inner.exec(req)
+      n++
+      appendFileSync(join(ws, 'b.txt'), `round ${n}\n`)
+      writeFileSync(join(state, 'session.jsonl'), `session after round ${n}\n`)
+      const out = await inner.exec(req)
+      const result = { ...JSON.parse(out.stdout), session_id: `sess-${n}` }
+      return { ...out, stdout: JSON.stringify(result) }
+    },
+  }
+  const agents = () =>
+    requests.filter((r) => r.mounts?.some((m) => m.container === '/tiller/prompt.md'))
+  if (preflight) fx.items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  else await factory.enqueue(item.id, 'mind the edge cases', { skipPreflight: true })
+  await factory.execute(item.id)
+  return { ...fx, ws, state, agents, prompts }
+}
+
+const SENT_BACK = 'please also cover $& in b'
+
+it('factory.followup default (resume): the follow-up resumes the session with the prompt of continue.md, as before', async () => {
+  const fx = await followupRounds()
+  const { root, items, item, factory, prompts, agents, state } = fx
+  expect(items.get(item.id)?.session_id).toBe('sess-1')
+  const failed = items.lastVerified(item.id)?.text as string
+  expect(failed).toContain('verification error')
+  await factory.enqueue(item.id, SENT_BACK)
+  await factory.execute(item.id)
+
+  // byte for byte what continue.md made of the note and the message before the setting existed
+  const continueMd = readFileSync(join(root, 'prompts', 'factory', 'continue.md'), 'utf8')
+  expect(prompts.at(-1)).toBe(
+    continueMd.replace(
+      '{{message}}',
+      () =>
+        `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${failed}\n\n---\n\n${SENT_BACK}`,
+    ),
+  )
+  expect(agents().at(-1)?.cmd.join(' ')).toContain('--resume sess-1')
+  const [first, second] = items.runs(item.id)
+  const manifest = await readManifest(join(root, 'artifacts', second?.id as string))
+  expect(manifest.prompt.template).toBe('continue.md')
+  expect(manifest.agent.resumed_session).toBe('sess-1')
+  expect(items.get(item.id)?.session_id).toBe('sess-2')
+  // the agent state as it was before the follow-up, kept next to it; none before the first run
+  expect(readFileSync(join(`${state}.before-${second?.id}`, 'session.jsonl'), 'utf8')).toBe(
+    'session after round 1\n',
+  )
+  expect(existsSync(`${state}.before-${first?.id}`)).toBe(false)
+})
+
+it('factory.followup.continue: fresh: a new session reads the task, the diff so far, the notes and the open messages', async () => {
+  const fx = await followupRounds({ continue: 'fresh' })
+  const { root, items, item, factory, prompts, agents, state } = fx
+  const failed = items.lastVerified(item.id)?.text as string
+  await factory.enqueue(item.id, SENT_BACK)
+  await factory.execute(item.id)
+
+  const prompt = prompts.at(-1) as string
+  const at = (s: string) => {
+    const i = prompt.indexOf(s)
+    expect(i, s).toBeGreaterThanOrEqual(0)
+    return i
+  }
+  // the task as the first run read it, with what the human said then
+  expect(at('# Multi-user shelves\n\nCost is $& per seat ($$).')).toBeGreaterThan(0)
+  expect(at('## Additional instructions from the human\n\nmind the edge cases')).toBeGreaterThan(
+    at('# Multi-user shelves'),
+  )
+  // the branch's diff against its base
+  expect(at('```diff\n')).toBeGreaterThan(at('## The work so far'))
+  expect(at('+round 1')).toBeGreaterThan(at('```diff\n'))
+  // the factory's note and the open message, as continue.md would have them
+  expect(at('## Since the last run')).toBeGreaterThan(at('+round 1'))
+  expect(prompt).toContain(
+    `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${failed}\n\n---\n\n${SENT_BACK}`,
+  )
+  expect(prompt.match(/please also cover/g)).toHaveLength(1)
+  // no session to go on from
+  expect(agents().at(-1)?.cmd.join(' ')).not.toContain('--resume')
+  const second = items.runs(item.id)[1]
+  const manifest = await readManifest(join(root, 'artifacts', second?.id as string))
+  expect(manifest.prompt).toEqual({ template: 'continue-fresh.md', sha256: sha256(prompt) })
+  expect(manifest.agent.resumed_session).toBeNull()
+  // the new session is recorded as usual: on the run and on the task
+  expect(second?.session_id).toBe('sess-2')
+  expect(items.get(item.id)?.session_id).toBe('sess-2')
+  // the state is kept before a fresh follow-up too
+  expect(existsSync(join(`${state}.before-${second?.id}`, 'session.jsonl'))).toBe(true)
+
+  // the round after: what was said in the earlier round is part of the task now, the diff grew
+  await factory.enqueue(item.id, 'one more thing')
+  await factory.execute(item.id)
+  const third = prompts.at(-1) as string
+  expect(third).toContain(
+    `## Additional instructions from the human\n\nmind the edge cases\n\n${SENT_BACK}`,
+  )
+  expect(third).toMatch(/\+round 1\n\+round 2\n/)
+  expect(third).toContain('## Since the last run')
+  expect(third.slice(third.indexOf('## Since the last run'))).toContain('one more thing')
+  expect(agents().at(-1)?.cmd.join(' ')).not.toContain('--resume')
+})
+
+it("factory.followup.continue: fresh: the task keeps what the factory said with it, the setting's answer to the preflight's questions", async () => {
+  const assessment = answerWith({
+    summary: 's',
+    files: ['a.txt'],
+    concepts: ['x'],
+    questions: ['By date or title? Recommended: by date'],
+  })
+  const fx = await followupRounds(
+    { continue: 'fresh' },
+    { limits: { accept_recommendations: true }, assessment },
+  )
+  const { items, item, factory, prompts } = fx
+  expect(items.preflight(item.id)?.verdict).toBe('answered')
+  const answered = `## Questions raised before the run\n\n1. By date or title? Recommended: by date\n\n## From the factory\n\n${ACCEPTED_RECOMMENDATIONS}`
+  expect(prompts.at(-1)).toContain(answered)
+  await factory.enqueue(item.id, SENT_BACK)
+  await factory.execute(item.id)
+  const fresh = prompts.at(-1) as string
+  expect(fresh).toContain('## The work so far')
+  // the task as the first run read it: the questions with the factory's answer to them
+  expect(fresh).toContain(answered)
+  expect(fresh.slice(fresh.indexOf('## Since the last run'))).toContain(SENT_BACK)
+})
+
+it('factory.followup.continue: fresh: the retry of a run cut off during an update is told so in its own words, and sees the work left uncommitted', async () => {
+  const fx = await taskWithPr('Resolved the conflict.\n\nTILLER-COMMIT: Resolve it\nTILLER: DONE')
+  const { root, factory, item, ws, repo, push } = fx
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  for (const name of ['implement.md', 'continue.md', 'continue-fresh.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  const merged = await repo.head()
+
+  const deps = (
+    factory as unknown as {
+      deps: { sandbox: Sandbox; preflight?: unknown; followup?: FollowupSettings }
+    }
+  ).deps
+  deps.preflight = undefined
+  deps.followup = { continue: 'fresh' }
+  const inner = deps.sandbox
+  const sent: { prompt: string; cmd: string }[] = []
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+      if (!promptFile) return inner.exec(req)
+      sent.push({ prompt: readFileSync(promptFile, 'utf8'), cmd: req.cmd.join(' ') })
+      if (sent.length > 1) {
+        writeFileSync(join(ws, 'a.txt'), 'resolved\n')
+        return inner.exec(req)
+      }
+      // the cut-off run gets half way: a resolution begun, a new file, nothing committed
+      writeFileSync(join(ws, 'a.txt'), 'half resolved\n')
+      writeFileSync(join(ws, 'helper.txt'), 'new\n')
+      const result = {
+        type: 'result',
+        subtype: 'success',
+        is_error: true,
+        result: RATE_LIMIT_TEXT,
+        session_id: 'sess-1',
+        total_cost_usd: 0.3,
+      }
+      return {
+        exitCode: 1,
+        timedOut: false,
+        stdout: JSON.stringify(result),
+        stderr: '',
+        duration_s: 3,
+      }
+    },
+  }
+  const limits = (factory as unknown as { base: FactoryBase }).base.rateLimits
+  let now = Date.parse('2026-12-20T02:00:00Z')
+  limits.now = () => now
+  await factory.execute(item.id)
+  expect(await repo.merging()).toBe(true)
+  expect(await repo.head()).toBe(merged)
+
+  now += 301_000
+  await factory.execute(item.id)
+  expect(sent).toHaveLength(2)
+  const retry = sent[1] as { prompt: string; cmd: string }
+  expect(retry.cmd).not.toContain('--resume')
+  // a new session has no conversation above: the cut-off note says where the work is instead
+  expect(retry.prompt).not.toContain('what is above still applies')
+  expect(retry.prompt).toContain(
+    "The last run was cut off by the model API's rate limit before it ended, so its work may be unfinished.",
+  )
+  // the uncommitted work apart from the committed diff: the tracked change and the new file
+  const kept = retry.prompt.slice(retry.prompt.indexOf('### Not committed yet'))
+  expect(retry.prompt.indexOf('### Not committed yet')).toBeGreaterThan(
+    retry.prompt.indexOf('## The work so far'),
+  )
+  expect(retry.prompt.indexOf('### Not committed yet')).toBeLessThan(
+    retry.prompt.indexOf('## Since the last run'),
+  )
+  expect(kept).toContain('+half resolved')
+  expect(kept).toContain('New files, not shown in a diff (1):\n\n- helper.txt')
+  // the merge's conflicts stay unmerged until the retry's commit concludes the merge
+  expect(retry.prompt).toContain('A merge of the base branch into your branch is still open')
+  expect(await repo.merging()).toBe(false)
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('resolved\n')
 })

@@ -105,6 +105,13 @@ factory:
   # (default 3, 0 = never): a task in REVIEW or WAITING_FOR_HUMAN with no activity (a person's
   # action, a run, a push) for that many days stops holding others; also per repository.
   queue: { overlap: hold, overlap_stale_days: 3 }
+  # how a follow-up run of a task (after an answer, a message, findings, a CI failure) goes on.
+  # resume (default) = it continues the agent's session of the run before and hears what was said
+  # since; fresh = a new session reads the task, the branch's diff so far (capped) and what was
+  # said since. Either way the agent state is copied to .cache/work/task-<id>.state.before-<run>
+  # first. Recommended: open until the paired comparison has run; keep the default
+  # (docs/configuration.md#factoryfollowup).
+  followup: { continue: resume }
   # models a human may choose in the UI (default model, or per task) in place of a config's own,
   # per harness: a task offers only the models of its config's harness. A flat list is read as
   # the models of claude-code. codex is not runnable yet (no adapter, no OpenAI route in the
