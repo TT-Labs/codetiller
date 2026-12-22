@@ -45,6 +45,7 @@ Options of `tiller mcp` (it exits with the factory's reason when [`server.mcp`](
 | --- | --- | --- |
 | `--url <url>` | `http://127.0.0.1:4317` | Where `tiller ui` answers. |
 | `--token-file <path>` | `.cache/ui-token` | The file with the API token. The environment variable `TILLER_TOKEN` wins over it. |
+| `--skill` | | Print the skill for the client's agent (`SKILL.md`) and exit, without a factory or a token. See [Install the skill](mcp.md#install-the-skill). |
 
 ## Installation and checks
 

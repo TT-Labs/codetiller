@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { UserError } from '@codetiller/core'
 import type { Command } from 'commander'
+import { DEFAULTS } from '../env.js'
 import { allowedTools, toolsFor } from '../mcp/tools.js'
 
 /** where `tiller mcp` finds the factory unless told: `tiller ui` on this machine */
@@ -23,6 +24,13 @@ export function mcpToken(file: string, env = process.env): string {
   )
 }
 
+/**
+ * The skill for a parent agent that drives the factory over MCP (Agent Skills format), as
+ * `tiller mcp --skill` prints it. Always the shipped one: `tiller mcp` runs in whatever directory
+ * the client starts it in, usually another repository, whose `skills/` is not the factory's.
+ */
+export const MCP_SKILL = resolve(DEFAULTS, 'skills', 'codetiller', 'SKILL.md')
+
 /** `tiller mcp`: an MCP server on stdio whose tools call the factory's API. */
 export function register(program: Command) {
   program
@@ -36,7 +44,15 @@ export function register(program: Command) {
       'file holding the API token; TILLER_TOKEN wins over it',
       '.cache/ui-token',
     )
-    .action(async (opts: { url: string; tokenFile: string }) => {
+    .option(
+      '--skill',
+      'print the skill for the agent that uses these tools (SKILL.md) and exit; needs no factory',
+    )
+    .action(async (opts: { url: string; tokenFile: string; skill?: boolean }) => {
+      if (opts.skill) {
+        process.stdout.write(readFileSync(MCP_SKILL, 'utf8'))
+        return
+      }
       try {
         new URL(opts.url)
       } catch {

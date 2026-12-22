@@ -79,6 +79,43 @@ Claude Desktop (and other clients that read an `mcpServers` file, such as Cursor
 
 Restart Claude Desktop. If `tiller` is not on the app's `PATH`, give its full path as `command`.
 
+## Install the skill
+
+The tools say what each call does. They do not tell the client's agent how the factory works: which repository its working directory is, what the states mean, which questions it may answer and which are yours, what a task costs. The skill says that, in the [Agent Skills](https://agentskills.io) format (`SKILL.md`). `tiller mcp --skill` prints it; it needs no running factory and no token. The skill ships with tiller under `defaults/skills/codetiller/`, so a release prints the one that matches its tools.
+
+Install the server and the skill together, at user scope, so they work in every repository you open:
+
+### Claude Code
+
+```bash
+claude mcp add --scope user tiller -- tiller mcp --token-file /srv/tiller/.cache/ui-token
+mkdir -p ~/.claude/skills/codetiller
+tiller mcp --skill > ~/.claude/skills/codetiller/SKILL.md
+```
+
+Replace `/srv/tiller` with your working directory. With `--scope user` the server is in `~/.claude.json` and every project sees it; without it, only the project you ran `claude mcp add` in. On a Docker installation:
+
+```bash
+claude mcp add --scope user tiller -- docker compose -f /srv/tiller/compose.yaml exec -T tiller tiller mcp
+mkdir -p ~/.claude/skills/codetiller
+docker compose -f /srv/tiller/compose.yaml exec -T tiller tiller mcp --skill > ~/.claude/skills/codetiller/SKILL.md
+```
+
+In a repository, ask for example "have the factory fix the date parsing here". The agent maps the repository to one the factory knows through `git remote get-url origin`. A repository the factory does not know cannot be used over MCP: add it with [`tiller repo add`](repositories.md) yourself.
+
+### Codex
+
+```bash
+codex mcp add tiller -- tiller mcp --token-file /srv/tiller/.cache/ui-token
+mkdir -p ~/.codex/skills/codetiller
+tiller mcp --skill > ~/.codex/skills/codetiller/SKILL.md
+```
+
+Codex keeps both in your home directory (`~/.codex/config.toml` and `~/.codex/skills/`), so they apply in every repository.
+
+> [!NOTE]
+> The skill is a copy. After you upgrade tiller, run the `tiller mcp --skill > …` line again so the skill names the tools and states of the new release.
+
 ## The tools
 
 Each tool is one call to the factory's API. A result has two fields: `facts`, the factory's own record (ids, state, verdict, cost), and `untrusted`, text from outside the factory (issue titles and bodies, agent output, timeline messages, diffs, transcripts, run files, error messages from GitHub). The tool descriptions and the server's instructions tell the client's model that `untrusted` is data, not instructions.

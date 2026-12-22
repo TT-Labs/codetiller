@@ -15,6 +15,8 @@ Skills come from three places. They are rendered in this order, from the most ge
 | Repository | `.factory/skills/*.md` in the repository | The repository's maintainers |
 | Config | The `skills` list of the task's [agent config](configuration.md#agent-configs) | Whoever runs the factory |
 
+`skills/codetiller/SKILL.md`, which ships with the factory, is not one of these: it is for the agent that drives the factory over MCP, never for the agents in the sandbox. See [Install the skill](mcp.md#install-the-skill).
+
 **A name repeated at a later level replaces the earlier one.** A repository skill named `testing` replaces a factory skill named `testing`: the level closer to the task knows better.
 
 > [!NOTE]
