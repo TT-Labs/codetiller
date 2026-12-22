@@ -12,7 +12,16 @@ export interface McpSettings {
   tools: McpTool[]
   /** writes per token and UTC day; the next one is refused */
   write_calls_per_day: number
+  /**
+   * What `create_task` (`POST /api/tasks` through MCP) does: `issue` opens an issue with the
+   * repository's label in its tracker and imports it; `local` makes a task with no issue; `off`
+   * refuses it and the client does not offer the tool.
+   */
+  create_task: McpCreateTask
 }
+
+export const MCP_CREATE_TASK = ['issue', 'local', 'off'] as const
+export type McpCreateTask = (typeof MCP_CREATE_TASK)[number]
 
 export const MCP_TOOLS = ['read', 'write'] as const
 export type McpTool = (typeof MCP_TOOLS)[number]
@@ -25,6 +34,7 @@ export const DEFAULT_MCP: McpSettings = {
   enabled: false,
   tools: ['read'],
   write_calls_per_day: 50,
+  create_task: 'issue',
 }
 
 /**
@@ -45,11 +55,14 @@ export function mcpSettings(raw: unknown): McpSettings {
   if (raw === undefined || raw === null) return { ...DEFAULT_MCP, tools: [...DEFAULT_MCP.tools] }
   const where = 'server.mcp'
   if (typeof raw !== 'object' || Array.isArray(raw))
-    throw new Error(`${where} must be a map with enabled, tools and write_calls_per_day`)
+    throw new Error(
+      `${where} must be a map with enabled, tools, write_calls_per_day and create_task`,
+    )
   const {
     enabled = DEFAULT_MCP.enabled,
     tools = DEFAULT_MCP.tools,
     write_calls_per_day = DEFAULT_MCP.write_calls_per_day,
+    create_task = DEFAULT_MCP.create_task,
     ...rest
   } = raw as Record<string, unknown>
   const unknown = Object.keys(rest)
@@ -66,7 +79,14 @@ export function mcpSettings(raw: unknown): McpSettings {
     write_calls_per_day < 1
   )
     throw new Error(`${where}.write_calls_per_day must be a positive integer, e.g. 50`)
-  return { enabled, tools: [...new Set(tools)], write_calls_per_day }
+  if (!(MCP_CREATE_TASK as readonly unknown[]).includes(create_task))
+    throw new Error(`${where}.create_task must be one of ${MCP_CREATE_TASK.join(', ')}, e.g. issue`)
+  return {
+    enabled,
+    tools: [...new Set(tools)],
+    write_calls_per_day,
+    create_task: create_task as McpCreateTask,
+  }
 }
 
 /** the UTC day of a timestamp, `YYYY-MM-DD` */

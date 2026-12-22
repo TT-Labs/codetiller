@@ -19,6 +19,7 @@ MCP clients are off by default: the factory refuses every call with the marker h
        enabled: true
        tools: [read]              # add write once you have watched what the client reads
        write_calls_per_day: 20
+       create_task: issue         # the default: a new task is an issue in the tracker
    ```
 
 2. Restart `tiller ui`. It prints what MCP clients may do, for example `MCP clients: read`.
@@ -33,6 +34,7 @@ The factory's side, in `tiller.yaml` (see [`server.mcp`](configuration.md#server
 | `server.mcp.enabled` | `false` | `true` only while you use an MCP client | Off, every call of a client is refused. |
 | `server.mcp.tools` | `[read]` | `[read]` to start; `[read, write]` once you trust what the client does | `read`: the read tools. `write`: also the write tools below. |
 | `server.mcp.write_calls_per_day` | `50` | `20` while you try a client, `50` in daily use | Writes per token and UTC day. The next one is refused. |
+| `server.mcp.create_task` | `issue` | `issue`; `local` for repositories without a tracker | What `create_task` does: `issue` opens an issue in the tracker and imports it, `local` makes a task with no issue, `off` does not offer the tool. See [New tasks are issues](#new-tasks-are-issues). |
 
 The client's side, options of `tiller mcp`:
 
@@ -92,18 +94,30 @@ Read tools, with `read` in `server.mcp.tools`:
 | `get_diff` | `GET /api/tasks/:id/diff` | The change of the task's branch, by range. |
 | `get_run_file` | `GET /api/tasks/:id/runs/:runId/files/:file`, or `…/transcript` | A file of a run (`prompt`, `context`, `diff`, `tests`, `stderr`, `verify`, `manifest`) or its transcript, one event per line, by range. |
 | `metrics` | `GET /api/tasks/metrics` | The factory's figures. |
-| `status` | `GET /api/tasks/status` | Whether the factory can run, import and sync, the queue, the last intake and sync. |
+| `status` | `GET /api/tasks/status` | Whether the factory can run, import and sync, the queue, the last intake and sync, and each repository's issue label (`repos`; `null` = no label, nothing to import). |
 
 Write tools, with `write` in `server.mcp.tools` as well. Each counts toward `write_calls_per_day`:
 
 | Tool | Call | What it may do |
 | --- | --- | --- |
-| `create_task` | `POST /api/tasks` | Create a task with a title, a body and a repository the factory knows. The repository's profile and config apply. It is not queued. |
+| `create_task` | `POST /api/tasks` | Create a task with a title, a body and a repository the factory knows: by default as an issue in the repository's tracker (see [below](#new-tasks-are-issues)). The repository's profile and config apply. It is not queued. Not offered with `create_task: off`. |
 | `queue_task` | `POST /api/tasks/:id/enqueue` | Queue the next run, with an optional message to the agent. |
 | `answer` | `POST /api/tasks/:id/enqueue` | Reply to the agent's questions or pass on review feedback: a message, and the run that reads it. |
-| `import_issues` | `POST /api/tasks/import` | Import labelled issues and alerts now. The tasks it creates are marked `via MCP`. |
+| `import_issues` | `POST /api/tasks/import` | Import issues with their repository's label, and alerts, now. A repository without a label has no issues to import; `status` shows which have one. The tasks it creates are marked `via MCP`. |
 | `sync_prs` | `POST /api/tasks/sync` | Read the factory's pull requests now. |
 | `cancel_task` | `POST /api/tasks/:id/cancel` | Cancel a task that is not running. |
+
+`get_task` and `queue_task` tell the client how long the stages take (a preflight a few minutes, a run 5–15 minutes, verification a few minutes more) and not to ask more often than every few minutes, but to stop and report what it queued.
+
+### New tasks are issues
+
+With `server.mcp.create_task: issue` (the default and the recommended value), `create_task` does what a person would: the factory opens an issue in the repository's tracker with the client's title and body, adds the repository's factory label and imports it at once. The task's source is `github` and its `external_url` is the issue, so it can be found, commented on and closed in the tracker like other work. The issue ends with a line saying it was opened through MCP. Only the title, the body and the label reach the tracker.
+
+- A repository without a label (onboarded with `--label none`), or a factory without a GitHub token, is refused with the next step: set a label with `tiller repo add <owner/name> --label tiller`, or set `create_task: local`.
+- `local` makes a task in the factory only, with no issue: for repositories without a tracker.
+- `off` takes the tool away: `GET /api/session` reports `create_task: off`, `tiller mcp` does not offer `create_task`, and `POST /api/tasks` through MCP is refused.
+
+In every mode, a new task counts as one write toward `write_calls_per_day`, is not queued, and its timeline says `via MCP`.
 
 A call the factory refuses comes back as a failed tool call with the factory's reason and the next step, for example to ask you. The tools send no keys the factory refuses from an MCP client: no model, branch, config or profile for a new task, and no `skipPreflight`, `outOfOrder`, `asOne` or `acceptRecommendations` for a run.
 

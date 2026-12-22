@@ -43,17 +43,19 @@ export function register(program: Command) {
         throw new UserError(`--url must be a URL like ${DEFAULT_MCP_URL}`)
       }
       const target = { url: opts.url, token: mcpToken(opts.tokenFile) }
-      const allowed = await allowedTools(target).catch((e: Error) => {
+      const { tools: allowed, createTask } = await allowedTools(target).catch((e: Error) => {
         throw new UserError(`tiller mcp: ${e.message}`)
       })
-      const tools = toolsFor(allowed)
+      const tools = toolsFor(allowed, createTask)
       if (!tools.length)
         throw new UserError(
           'tiller mcp: the factory allows no MCP tools (tiller.yaml server.mcp.tools)',
         )
       // the SDK is loaded only here: no other command needs it
       const { serveStdio } = await import('../mcp/serve.js')
-      process.stderr.write(`tiller mcp: ${opts.url}, tools ${allowed.join(', ')}\n`)
+      process.stderr.write(
+        `tiller mcp: ${opts.url}, tools ${allowed.join(', ')}${allowed.includes('write') ? `, create_task ${createTask}` : ''}\n`,
+      )
       await serveStdio(target, tools)
     })
 }

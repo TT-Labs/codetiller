@@ -271,6 +271,99 @@ it('intake imports each labelled issue once and never queues it', async () => {
   expect(items.events(third?.id as string)[0]).toMatchObject({ kind: 'created', via: 'mcp' })
 })
 
+it('create_task of an MCP client opens an issue with the label and imports it at once, once', async () => {
+  const { root } = intakeRoot()
+  const store = new Store(':memory:', join(root, 'artifacts'))
+  const items = new WorkItems(store)
+  // a fake tracker: what was opened is what intake then lists
+  const opened: { repo: string; title: string; body: string; labels: string[] }[] = []
+  const tracker = {
+    ready: async (repo: string, label: string) =>
+      opened
+        .filter((o) => o.repo === repo && o.labels.includes(label))
+        .map((o, i) => ({
+          number: i + 1,
+          title: o.title,
+          body: o.body,
+          url: `https://github.com/${repo}/issues/${i + 1}`,
+        })),
+    open: async (repo: string, issue: { title: string; body: string; labels: string[] }) => {
+      // only these keys reach the tracker
+      expect(Object.keys(issue).sort()).toEqual(['body', 'labels', 'title'])
+      opened.push({ repo, ...issue })
+      const number = opened.length
+      return { number, ...issue, url: `https://github.com/${repo}/issues/${number}` }
+    },
+  }
+  const deps: FactoryDeps = {
+    items,
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces(join(root, 'cache')),
+    root,
+    tracker,
+    projects: [{ repo: 'o/r', profile: 'p', config: 'c', label: 'ready for ai' }],
+  }
+  const factory = new Factory(deps)
+  // an import asked for at the same time waits for the issue's task: no second task of it
+  const [item, intake] = await Promise.all([
+    factory.openIssue({ title: ' Add a flag ', body: 'so that x', repo: 'o/r', via: 'mcp' }),
+    factory.importIssues(),
+  ])
+  expect(opened).toEqual([
+    {
+      repo: 'o/r',
+      title: 'Add a flag',
+      body: 'so that x\n\n---\n_Opened through MCP (`create_task`) by the codetiller factory._',
+      labels: ['ready for ai'],
+    },
+  ])
+  expect(item).toMatchObject({
+    title: 'Add a flag',
+    state: 'IMPORTED',
+    source: 'github',
+    external_url: 'https://github.com/o/r/issues/1',
+    dataset: 'p',
+    config: 'c',
+  })
+  expect(item.body).toMatch(/Opened through MCP/)
+  expect(intake.created).toEqual([])
+  expect(items.list()).toHaveLength(1)
+  expect(items.events(item.id)[0]).toMatchObject({ kind: 'created', via: 'mcp' })
+  expect((await factory.importIssues()).created).toEqual([])
+
+  // a repository without a label: refused with the next step, nothing opened
+  items.repos.set({ repo: 'o/n', profile: null, config: 'c', label: null, checked: null })
+  await expect(factory.openIssue({ title: 't', body: 'b', repo: 'o/n' })).rejects.toThrow(
+    /o\/n has no issue label.*tiller repo add o\/n --label tiller.*server\.mcp\.create_task: local/,
+  )
+  expect(factory.status().repos).toEqual([
+    { repo: 'o/n', label: null },
+    { repo: 'o/r', label: 'ready for ai' },
+  ])
+  // a tracker that cannot open issues, and none at all
+  for (const t of [{ ready: tracker.ready }, undefined]) {
+    const f = new Factory({
+      ...deps,
+      items: new WorkItems(new Store(':memory:', root)),
+      tracker: t,
+    })
+    await expect(f.openIssue({ title: 't', body: 'b', repo: 'o/r' })).rejects.toThrow(
+      /no tracker that can open issues.*create_task: local/,
+    )
+  }
+  expect(opened).toHaveLength(1)
+})
+
+it('the status names every repository with its issue label, null for none', () => {
+  const { items, factory } = setup()
+  items.repos.set({ repo: 'o/a', profile: null, config: 'c', label: null, checked: null })
+  items.repos.set({ repo: 'o/b', profile: null, config: 'c', label: 'tiller', checked: null })
+  expect(factory.status().repos).toEqual([
+    { repo: 'o/a', label: null },
+    { repo: 'o/b', label: 'tiller' },
+  ])
+})
+
 /** an open alert of o/r, as `DependabotAlerts.open` reads it */
 const alertOf = (number: number, pkg: string): DependabotAlert => ({
   number,

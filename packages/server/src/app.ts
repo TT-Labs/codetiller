@@ -33,8 +33,8 @@ export function createApi(ctx: ServerContext) {
       .get('/session', (c) => {
         const session = { person: c.get('person') ?? null, via: c.get('via') }
         if (!c.get('mcp')) return c.json(session)
-        const { tools, write_calls_per_day } = ctx.mcp ?? mcpSettings(undefined)
-        return c.json({ ...session, mcp: { tools, write_calls_per_day } })
+        const { tools, write_calls_per_day, create_task } = ctx.mcp ?? mcpSettings(undefined)
+        return c.json({ ...session, mcp: { tools, write_calls_per_day, create_task } })
       })
       .route('/tasks', taskRoutes(ctx))
       .route('/benchmarks', benchmarkRoutes(ctx))
@@ -144,7 +144,8 @@ const MCP_BODY_KEYS: { path: RegExp; what: string; keys: ReadonlySet<string> }[]
  * proxy rather than with the token, for a read without `read` (`GET /api/session` excepted: it
  * tells the client what it may do) or a write without `write` in
  * `tools`, for a write other than the few an MCP client may make (`mcpWriteAllowed`) or one
- * whose body carries a key not in `MCP_BODY_KEYS`, and once the token's writes of the UTC day
+ * whose body carries a key not in `MCP_BODY_KEYS`, for a new task with `create_task: off`, and
+ * once the token's writes of the UTC day
  * reach `write_calls_per_day`. Every write let through counts, whatever the factory then answers.
  * The routes learn from `mcp` that the call came this way.
  */
@@ -176,6 +177,10 @@ export const mcpGate = (ctx: Pick<ServerContext, 'store' | 'mcp'>): MiddlewareHa
       if (!mcpWriteAllowed(c.req.method, c.req.path))
         return refuse(
           `${c.req.method} ${c.req.path} is a human's: an MCP client may create, enqueue and cancel tasks, import issues and sync pull requests`,
+        )
+      if (c.req.path === '/api/tasks' && settings.create_task === 'off')
+        return refuse(
+          'creating tasks is off for MCP clients (tiller.yaml server.mcp.create_task: off); a person creates them, or turns it on with issue or local',
         )
       // the body is read once and kept for the route
       const allowed = MCP_BODY_KEYS.find((b) => b.path.test(c.req.path))

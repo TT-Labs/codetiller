@@ -106,8 +106,18 @@ function target(mcp?: McpSettings, token = TOKEN): ApiTarget {
     fetch: (input, init) => Promise.resolve(app.request(String(input), init)),
   }
 }
-const READ: McpSettings = { enabled: true, tools: ['read'], write_calls_per_day: 50 }
-const WRITE: McpSettings = { enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 }
+const READ: McpSettings = {
+  enabled: true,
+  tools: ['read'],
+  write_calls_per_day: 50,
+  create_task: 'issue',
+}
+const WRITE: McpSettings = {
+  enabled: true,
+  tools: ['read', 'write'],
+  write_calls_per_day: 50,
+  create_task: 'issue',
+}
 
 const call = (t: ApiTarget, name: string, args?: Record<string, unknown>) =>
   runTool(TOOLS, t, name, args)
@@ -150,10 +160,10 @@ describe('every call', () => {
 
 describe('which tools the server allows', () => {
   it('the session names them; reads only offers no write tool', async () => {
-    expect(await allowedTools(target(READ))).toEqual(['read'])
-    expect(await allowedTools(target(WRITE))).toEqual(['read', 'write'])
+    expect(await allowedTools(target(READ))).toEqual({ tools: ['read'], createTask: 'issue' })
+    expect((await allowedTools(target(WRITE))).tools).toEqual(['read', 'write'])
     // writes without reads: tiller mcp starts and offers the write tools only
-    const writeOnly = await allowedTools(target({ ...WRITE, tools: ['write'] }))
+    const writeOnly = (await allowedTools(target({ ...WRITE, tools: ['write'] }))).tools
     expect(writeOnly).toEqual(['write'])
     expect(toolsFor(writeOnly).map((t) => t.name)).toEqual([
       'create_task',
@@ -163,7 +173,7 @@ describe('which tools the server allows', () => {
       'sync_prs',
       'cancel_task',
     ])
-    expect(await allowedTools(target({ ...WRITE, tools: [] }))).toEqual([])
+    expect((await allowedTools(target({ ...WRITE, tools: [] }))).tools).toEqual([])
     expect(toolsFor(['read']).map((t) => t.name)).toEqual([
       'list_tasks',
       'get_task',
@@ -173,6 +183,40 @@ describe('which tools the server allows', () => {
       'status',
     ])
     expect(toolsFor(['read', 'write']).map((t) => t.name)).toEqual(TOOLS.map((t) => t.name))
+  })
+
+  it('create_task follows server.mcp.create_task: off hides it, issue and local say what it does', async () => {
+    for (const mode of ['issue', 'local', 'off'] as const)
+      expect((await allowedTools(target({ ...WRITE, create_task: mode }))).createTask).toBe(mode)
+    const names = (mode: 'issue' | 'local' | 'off') =>
+      toolsFor(['read', 'write'], mode).map((t) => t.name)
+    expect(names('off')).not.toContain('create_task')
+    expect(names('off')).toContain('queue_task')
+    expect(names('issue')).toEqual(TOOLS.map((t) => t.name))
+    const described = (mode: 'issue' | 'local') =>
+      toolsFor(['write'], mode).find((t) => t.name === 'create_task')?.description
+    expect(described('issue')).toMatch(/Opens an issue in the repository's tracker.*label/)
+    expect(described('local')).toMatch(/no issue is opened/)
+    // a server from before the setting made tasks without an issue
+    const old: ApiTarget = {
+      url: 'http://127.0.0.1:4317',
+      token: 't',
+      fetch: async () => Response.json({ via: 'token', mcp: { tools: ['read', 'write'] } }),
+    }
+    expect((await allowedTools(old)).createTask).toBe('local')
+  })
+
+  it('get_task and queue_task say how long stages take and not to poll; import_issues needs a label', () => {
+    const tool = (name: string) => TOOLS.find((t) => t.name === name)?.description ?? ''
+    for (const name of ['get_task', 'queue_task'])
+      expect([name, tool(name)]).toEqual([
+        name,
+        expect.stringMatching(
+          /preflight usually takes a few minutes, a run 5–15 minutes, verification a few minutes.*Do not call get_task more often than every few minutes: rather stop/,
+        ),
+      ])
+    expect(tool('import_issues')).toMatch(/only open issues that carry their repository's label/)
+    expect(tool('status')).toMatch(/issue label under `repos`/)
   })
 
   it('off, the session is refused with the reason (tiller mcp exits with it)', async () => {
@@ -219,7 +263,12 @@ describe('a call the HTTP API refuses is a refused tool call', () => {
   })
 
   it('over the daily writes', async () => {
-    const t = target({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 1 })
+    const t = target({
+      enabled: true,
+      tools: ['read', 'write'],
+      write_calls_per_day: 1,
+      create_task: 'issue',
+    })
     store.sql.run('DELETE FROM mcp_writes')
     expect(
       (await call(t, 'answer', { id: asked, message: 'no, keep them' })).isError,

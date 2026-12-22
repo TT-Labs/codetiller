@@ -1,6 +1,13 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { type Config, HARNESSES, parseTranscript, recommendsAll, UserError } from '@codetiller/core'
+import {
+  type Config,
+  HARNESSES,
+  mcpSettings,
+  parseTranscript,
+  recommendsAll,
+  UserError,
+} from '@codetiller/core'
 import { type Context, Hono } from 'hono'
 import { type ApiEnv, failed, isSafeId, type ServerContext } from '../context.js'
 import { RUN_FILES, type RunFile } from './runs.js'
@@ -124,6 +131,16 @@ export const taskRoutes = (ctx: ServerContext) => {
           // no dataset: the sandbox comes from the repository or from its onboarding
           if (!title || body === undefined || !repo || dataset === undefined || !config)
             throw new UserError('title, body, repo and config are required')
+          // tiller.yaml server.mcp.create_task: issue = an issue in the tracker, imported at once
+          // (`off` never gets here: `mcpGate` refuses it)
+          if (c.get('mcp') && (ctx.mcp ?? mcpSettings(undefined)).create_task === 'issue')
+            return factory().openIssue({
+              title,
+              body,
+              repo,
+              person: c.get('person'),
+              via: viaOf(c),
+            })
           return factory().create({
             title,
             body,

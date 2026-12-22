@@ -45,3 +45,37 @@ it('project config defaults the label and validates the repo', () => {
   expect(ProjectSchema.parse({ repo: 'o/r', profile: 'p', config: 'c' }).label).toBe('tiller')
   expect(() => ProjectSchema.parse({ repo: 'nope', profile: 'p', config: 'c' })).toThrow()
 })
+
+it('opens an issue with title, body and labels only', async () => {
+  const sent: { url: string; method?: string; body: unknown }[] = []
+  const fetcher = (async (url: string, init?: RequestInit) => {
+    sent.push({ url, method: init?.method, body: JSON.parse(String(init?.body)) })
+    return new Response(
+      JSON.stringify({
+        number: 12,
+        title: 'T',
+        body: 'B',
+        html_url: 'https://github.com/o/r/issues/12',
+      }),
+      { status: 201 },
+    )
+  }) as typeof fetch
+  const issue = await new GitHubIssues('tok', fetcher).open('o/r', {
+    title: 'T',
+    body: 'B',
+    labels: ['tiller'],
+  })
+  expect(issue).toEqual({
+    number: 12,
+    title: 'T',
+    body: 'B',
+    url: 'https://github.com/o/r/issues/12',
+  })
+  expect(sent).toEqual([
+    {
+      url: 'https://api.github.com/repos/o/r/issues',
+      method: 'POST',
+      body: { title: 'T', body: 'B', labels: ['tiller'] },
+    },
+  ])
+})

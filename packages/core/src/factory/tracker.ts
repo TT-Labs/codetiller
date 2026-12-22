@@ -32,6 +32,14 @@ export interface TrackerIssue {
 export interface Tracker {
   /** open issues marked for the factory */
   ready(repo: string, label: string): Promise<TrackerIssue[]>
+  /**
+   * Opens an issue with `title`, `body` and `labels`: what an MCP client's `create_task` asks for
+   * (tiller.yaml `server.mcp.create_task: issue`). Absent = this tracker cannot open issues.
+   */
+  open?(
+    repo: string,
+    issue: { title: string; body: string; labels: string[] },
+  ): Promise<TrackerIssue>
   /** Dependabot alerts, for repositories with `security.sources: [dependabot]`; absent = none read */
   dependabot?: Pick<DependabotAlerts, 'open' | 'state'> & Partial<Pick<DependabotAlerts, 'alert'>>
   /** code scanning alerts, for repositories with `security.sources: [code-scanning]`; absent = none read */
@@ -67,5 +75,18 @@ export class GitHubIssues implements Tracker {
         .map((i) => ({ number: i.number, title: i.title, body: i.body ?? '', url: i.html_url }))
         .sort((a, b) => a.number - b.number)
     )
+  }
+
+  async open(
+    repo: string,
+    issue: { title: string; body: string; labels: string[] },
+  ): Promise<TrackerIssue> {
+    // these three keys and no other: assignees, milestones and the like stay a person's
+    const i = await this.api.call<GitHubIssue>('POST', `/repos/${repo}/issues`, {
+      title: issue.title,
+      body: issue.body,
+      labels: issue.labels,
+    })
+    return { number: i.number, title: i.title, body: i.body ?? '', url: i.html_url }
   }
 }
