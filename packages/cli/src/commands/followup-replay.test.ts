@@ -41,7 +41,7 @@ interface Seen {
  * Claude Code session file of `sess-1` in the state dir; every test run passes; the second reader
  * answers `ok`. Then the stub records what the replay's containers get.
  */
-async function recordedRounds() {
+async function recordedRounds(opts: { configName?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'followups-e2e-'))
   const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' })
   const remote = join(root, 'remote')
@@ -61,7 +61,7 @@ async function recordedRounds() {
   mkdirSync(join(root, 'configs'))
   writeFileSync(
     join(root, 'configs', 'c.yaml'),
-    'name: c\nharness: claude-code\nmodel: m\nskills: []\nprompt_template: prompts/default.md\nlimits: { max_turns: 60, timeout_s: 1200, budget_usd: 1 }\n',
+    `name: ${opts.configName ?? 'c'}\nharness: claude-code\nmodel: m\nskills: []\nprompt_template: prompts/default.md\nlimits: { max_turns: 60, timeout_s: 1200, budget_usd: 1 }\n`,
   )
   // the real prompts: what the replay sends is what is tested
   cpSync(
@@ -480,4 +480,74 @@ it('refuses what it cannot do: no --since, --yes or --max-usd without --replay, 
   expect(t.err).toEqual([
     "no follow-up rounds started by a human's message in the period (follow-up runs left out: 2 started by the factory alone)",
   ])
+})
+
+it("followups --replay runs with the task's config file, whatever name the config gives itself", async () => {
+  // configs/c.yaml says `name: fast-sonnet`: there is no configs/fast-sonnet.yaml
+  const fx = await recordedRounds({ configName: 'fast-sonnet' })
+  const t = io()
+  await followupsCommand(
+    fx.factory,
+    undefined,
+    { replay: true, since: '2000-01-01', yes: true },
+    t.io,
+  )
+  expect(fx.phase.seen).toHaveLength(2)
+  const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
+  expect(batch.rounds[0].skipped).toBeNull()
+  expect(batch.rounds[0].arms.resume).toMatchObject({ verification: 'pass', delivered: true })
+})
+
+it('followups --replay: a round that cannot be set up is skipped and said; the batch is written and its record closed', async () => {
+  const fx = await recordedRounds()
+  // the config file the run used is gone since
+  rmSync(join(fx.root, 'configs', 'c.yaml'))
+  const t = io()
+  await followupsCommand(
+    fx.factory,
+    undefined,
+    { replay: true, since: '2000-01-01', yes: true },
+    t.io,
+  )
+  expect(fx.phase.seen).toEqual([])
+  expect(t.out[0]).toMatch(/: skipped: the round cannot be set up: .*c\.yaml/)
+  const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
+  expect(batch.summary).toMatchObject({ rounds: 0, skipped: 1 })
+  expect(fx.items.costs.list()).toEqual([
+    expect.objectContaining({ kind: 'followups', finished_at: expect.any(String) }),
+  ])
+})
+
+it('followups --replay: a round whose replay fails unforeseen is skipped and said; the rounds after it run', async () => {
+  const round = (n: number) =>
+    ({
+      item: { id: `T-${n}` },
+      run: { id: `R-${n}`, seq: 2, started_at: '2026-12-01T00:00:00.000Z', cost_usd: 1 },
+      previous: { id: `P-${n}` },
+      messages: [],
+      answer_after_s: 60,
+      start_after_s: 120,
+    }) as unknown as FollowupRound
+  const finished: boolean[] = []
+  const factory: FollowupReplayer = {
+    followupRounds: () => ({
+      rounds: [round(1), round(2)],
+      left: { factory: 0, cut_off: 0, unfinished: 0 },
+    }),
+    followupCacheTtl: async () => ({ rounds: 0, between_5m_1h: 0, extra_usd: 0, saved_max_usd: 0 }),
+    replayFollowup: async (r) => {
+      if (r.run.id === 'R-1') throw new Error('disk full')
+      return { round: r, skipped: 'x', arms: {} }
+    },
+    recordFollowups: (s) => {
+      finished.push(Boolean(s.finished))
+      return 1
+    },
+  }
+  const t = io()
+  await followupsCommand(factory, undefined, { replay: true, since: '2026-12-01', yes: true }, t.io)
+  expect(t.out[0]).toBe('T-1 R-1 (run 2, 0 messages): skipped: could not be replayed: disk full')
+  expect(t.out[1]).toBe('T-2 R-2 (run 2, 0 messages): skipped: x')
+  expect(finished.at(-1)).toBe(true)
+  expect(existsSync(batchFile(t.artifacts))).toBe(true)
 })

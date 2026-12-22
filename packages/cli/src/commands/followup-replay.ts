@@ -178,7 +178,15 @@ export async function followupsCommand(
       stop = `stopped at --max-usd ${usd(cap)}`
       break
     }
-    const r = await factory.replayFollowup(round)
+    // a round that fails in a way the replay did not foresee is said and skipped: the batch goes
+    // on, and what the rounds before it spent is written and recorded
+    const r = await factory.replayFollowup(round).catch(
+      (e: Error): RoundResult => ({
+        round,
+        skipped: `could not be replayed: ${e.message.replace(/\s+/g, ' ').slice(0, 200)}`,
+        arms: {},
+      }),
+    )
     spent += roundCost(r)
     if (!r.skipped) done++
     recordSpend()

@@ -8,7 +8,15 @@ import { runIdFor } from '../util/ids.js'
 import { pairedBootstrapCI, seededRandom } from '../util/stats.js'
 import type { FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
-import { freshPrompt, resumePrompt, stateSnapshotDir, TEMPLATES, workSoFar } from './followup.js'
+import {
+  CUT_OFF_FRESH,
+  CUT_OFF_RESUME,
+  freshPrompt,
+  resumePrompt,
+  stateSnapshotDir,
+  TEMPLATES,
+  workSoFar,
+} from './followup.js'
 import type { WorkItems } from './items.js'
 import { MANIFEST_FILE, type RunManifest, readManifest } from './manifest.js'
 import { issueText } from './messages.js'
@@ -579,13 +587,15 @@ export class FollowupReplay {
     return readManifest(await this.items.store.runDir(runId))
   }
 
-  /** the round's run's config as recorded: its file, with the model, harness and limits it ran on */
+  /**
+   * the round's run's config as recorded: the task's config file (`configs/<item.config>.yaml`, as
+   * its runs load it; the `name:` inside it need not be the file's), with the model, harness and
+   * limits the run recorded
+   */
   private async configOf(round: FollowupRound): Promise<Config> {
     const record = this.items.store.getConfig(round.run.config_id)
     if (!record) return this.base.configFor(round.item)
-    const config = await loadConfig(
-      await this.base.paths.configPath(record.name ?? round.item.config),
-    )
+    const config = await loadConfig(await this.base.paths.configPath(round.item.config))
     return {
       ...config,
       harness: record.harness as Config['harness'],
@@ -595,19 +605,37 @@ export class FollowupReplay {
   }
 
   /**
-   * The factory's notes of the round's prompt, as `Runs.promptFor` adds them: the verification of
-   * the run before did not pass (unless a message speaks of it).
+   * The factory's notes of the round's prompt, as `Runs.promptFor` added them then: the
+   * verification of the last run the rate limit did not cut off did not pass (unless a message
+   * speaks of it), and, when the run just before was cut off, the cut-off note in each arm's
+   * wording. The open merge's note is not: the replay starts from a commit, with no merge open.
    */
-  private notes(round: FollowupRound, events: WorkEvent[]): string[] {
+  private notes(round: FollowupRound, events: WorkEvent[]): Record<FollowupArm, string[]> {
+    const { item, run } = round
+    const cutOff = this.items.cutOffRuns(item.id)
+    const before = this.items.runs(item.id).filter((r) => r.seq < run.seq)
+    const lastRun = before.filter((r) => !cutOff.has(r.id)).at(-1)
+    const startId = startOf(events, run.id)?.id ?? Number.POSITIVE_INFINITY
+    // the last verification before the round's run started, as `lastVerified` saw it then
     const verdict = events.findLast(
-      (e) => e.kind === 'verification' && e.actor === 'factory' && e.run_id === round.previous.id,
+      (e) => e.kind === 'verification' && e.actor === 'factory' && e.id < startId,
     )
     const failed =
-      verdict?.text && (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
-    if (!failed || round.messages.some((m) => m.text.includes('verification'))) return []
-    return [
-      `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
-    ]
+      verdict?.text &&
+      verdict.run_id === lastRun?.id &&
+      (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
+    const notes =
+      failed && !round.messages.some((m) => m.text.includes('verification'))
+        ? [
+            `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
+          ]
+        : []
+    const last = before.at(-1)
+    const wasCut = last !== undefined && cutOff.has(last.id)
+    return {
+      resume: wasCut ? [CUT_OFF_RESUME, ...notes] : notes,
+      fresh: wasCut ? [CUT_OFF_FRESH, ...notes] : notes,
+    }
   }
 
   /** both prompts of the round, as the factory would have sent them then */
@@ -616,7 +644,11 @@ export class FollowupReplay {
     const events = this.items.events(item.id)
     const notes = this.notes(round, events)
     const messages = round.messages.map((m) => m.text)
-    const resume = resumePrompt(await this.base.paths.prompt(TEMPLATES.resume), notes, messages)
+    const resume = resumePrompt(
+      await this.base.paths.prompt(TEMPLATES.resume),
+      notes.resume,
+      messages,
+    )
     // the task as the first run read it, and what a human said before the round
     const open = new Set(round.messages.map((m) => m.id))
     const startId = startOf(events, round.run.id)?.id ?? Number.POSITIVE_INFINITY
@@ -643,7 +675,7 @@ export class FollowupReplay {
     const fresh = freshPrompt(await this.base.paths.prompt(TEMPLATES.fresh), {
       task,
       diff: workSoFar(await repo.branchDiff(base)),
-      notes,
+      notes: notes.fresh,
       messages,
     })
     return { resume, fresh }
@@ -714,12 +746,25 @@ export class FollowupReplay {
           arms: {},
         }
       }
-      const config = await this.configOf(round)
-      const prompts = await this.prompts(round, repos.resume as TaskRepo, base)
-      const context = await readFile(
-        join(await this.items.store.runDir(run.id), 'context.md'),
-        'utf8',
-      ).catch(() => '')
+      // what the arms run with: a round that cannot be set up is skipped, the batch goes on
+      let setup: { config: Config; prompts: Record<FollowupArm, string>; context: string }
+      try {
+        setup = {
+          config: await this.configOf(round),
+          prompts: await this.prompts(round, repos.resume as TaskRepo, base),
+          context: await readFile(
+            join(await this.items.store.runDir(run.id), 'context.md'),
+            'utf8',
+          ).catch(() => ''),
+        }
+      } catch (e) {
+        return {
+          round,
+          skipped: `the round cannot be set up: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 200)}`,
+          arms: {},
+        }
+      }
+      const { config, prompts, context } = setup
       const fresh = join(dir, 'fresh.state')
       await mkdir(fresh)
       const arms: RoundResult['arms'] = {}

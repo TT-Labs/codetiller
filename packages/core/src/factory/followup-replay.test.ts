@@ -4,12 +4,16 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { Config } from '../config/config.js'
 import { Store } from '../store/store.js'
+import type { FactoryBase } from './base.js'
+import type { Delivery } from './delivery.js'
+import { CUT_OFF_FRESH, CUT_OFF_RESUME } from './followup.js'
 import {
   type ArmResult,
   cacheTiming,
   cacheTtlEstimate,
   cutBackSession,
   expectedReplayCost,
+  FollowupReplay,
   type FollowupRound,
   followupRounds,
   followupSummary,
@@ -20,6 +24,8 @@ import {
 import { WorkItems } from './items.js'
 import type { WorkRun } from './model.js'
 import { RATE_LIMITED } from './model.js'
+import type { TaskRepo } from './repo.js'
+import { bareVerdict } from './verdict.js'
 
 /** minute `m` of 2026-12-01 */
 const at = (m: number) => new Date(Date.UTC(2026, 11, 1, 0, m)).toISOString()
@@ -329,4 +335,60 @@ it('cache_ttl 1h on the recorded rounds: every write costs the difference, the r
   expect(e.between_5m_1h).toBe(1)
   expect(e.extra_usd).toBeCloseTo(4 * 1.5)
   expect(e.saved_max_usd).toBeCloseTo(2 * 2.3)
+})
+
+/** the prompts a replay of `round` sends, with the shipped templates and an empty diff */
+async function promptsOf(items: WorkItems, round: FollowupRound) {
+  const base = {
+    items,
+    paths: {
+      prompt: async (name: string) =>
+        readFileSync(
+          new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url),
+          'utf8',
+        ),
+    },
+  } as unknown as FactoryBase
+  const replay = new FollowupReplay(base, {} as Delivery)
+  const repo = { branchDiff: async () => '' } as unknown as TaskRepo
+  return (
+    replay as unknown as {
+      prompts(r: FollowupRound, repo: TaskRepo, base: string): Promise<Record<string, string>>
+    }
+  ).prompts(round, repo, 'base')
+}
+
+it("a retry after a rate-limit cut-off is replayed with the notes its prompt had: the failed verification of the last run not cut off, and the cut-off note in each arm's words", async () => {
+  const { items, task, run, say, clock } = fixture()
+  const a = task()
+  const first = run(a.id, 0, 10)
+  clock.m = 11
+  items.verified(a.id, 'verification failed: 1 test', bareVerdict('fail'), first.id)
+  say(a.id, 12, 'human', 'please fix the test')
+  run(a.id, 20, 21, { cut: true })
+  run(a.id, 30, 40)
+  const [round] = followupRounds(items, { since: at(0) }).rounds as [FollowupRound]
+  expect(round.previous.seq).toBe(2)
+  const failed =
+    "The factory's verification of your last commit did not pass, and nothing was pushed:\n\nverification failed: 1 test"
+  const { resume, fresh } = await promptsOf(items, round)
+  expect(resume).toContain(`${CUT_OFF_RESUME}\n\n---\n\n${failed}\n\n---\n\nplease fix the test`)
+  expect(resume).not.toContain(CUT_OFF_FRESH)
+  expect(fresh).toContain(`${CUT_OFF_FRESH}\n\n---\n\n${failed}\n\n---\n\nplease fix the test`)
+  expect(fresh).not.toContain(CUT_OFF_RESUME)
+})
+
+it('a round after a run that passed gets no notes', async () => {
+  const { items, task, run, say, clock } = fixture()
+  const a = task()
+  const first = run(a.id, 0, 10)
+  clock.m = 11
+  items.verified(a.id, 'verification passed', bareVerdict('pass'), first.id)
+  say(a.id, 12, 'human', 'rename it')
+  run(a.id, 20, 30)
+  const [round] = followupRounds(items, { since: at(0) }).rounds as [FollowupRound]
+  const { resume } = await promptsOf(items, round)
+  expect(resume).not.toContain('did not pass')
+  expect(resume).not.toContain('rate limit')
+  expect(resume).toContain('rename it')
 })
