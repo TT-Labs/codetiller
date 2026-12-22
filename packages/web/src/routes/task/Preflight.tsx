@@ -227,7 +227,8 @@ export function PreflightCard({
   )
 }
 
-function Conversation({ taskId, runId }: { taskId: string; runId: string }) {
+/** a read-only run's conversation (the preflight's, the approach's), loaded when opened */
+export function Conversation({ taskId, runId }: { taskId: string; runId: string }) {
   const { data, error, isLoading } = useTaskRunTranscript(taskId, runId, false)
   return (
     <div className="border-line border-t bg-canvas px-4 py-3">

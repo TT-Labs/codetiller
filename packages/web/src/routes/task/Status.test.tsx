@@ -641,3 +641,42 @@ it('the review loop shows its rounds and cost, open and refused findings first, 
   expect(screen.getByText('Round 1: the agent named no test')).toBeTruthy()
   expect(screen.getByText(/Notes that did not start a round/)).toBeTruthy()
 })
+
+it('PREFLIGHT tells the assessment from the approach; at the gate the approach waits for you', () => {
+  const state = (s: string) => ({ id: 'T-1', title: 'Fix upload', state: s, repo: 'o/r' })
+  const requested = { state: 'requested', cost_usd: null }
+  const cases: [Record<string, unknown>, string][] = [
+    [
+      { item: state('PREFLIGHT'), runs: [], preflightLimits: { max_files: 10 } },
+      'A read-only agent is assessing the task before the first run.',
+    ],
+    [
+      {
+        item: state('PREFLIGHT'),
+        runs: [],
+        preflightLimits: { max_files: 10 },
+        preflight: { verdict: 'pass', cost_usd: 0.02 },
+        approach: requested,
+      },
+      'A read-only agent is writing the approach; the first run waits until you approve it.',
+    ],
+    [
+      { item: state('PREFLIGHT'), runs: [], preflightLimits: null, approach: requested },
+      'A read-only agent is writing the approach; the first run waits until you approve it.',
+    ],
+    [
+      {
+        item: state('WAITING_FOR_HUMAN'),
+        runs: [],
+        preflight: { verdict: 'pass', cost_usd: 0.02 },
+        approach: { state: 'waiting', cost_usd: 0.04 },
+      },
+      'Stopped before the first run: the approach waits for you. Approve it, or correct it; the run follows the approved text.',
+    ],
+  ]
+  for (const [over, text] of cases) {
+    show(detail(over))
+    expect(screen.getByText(text)).toBeTruthy()
+    cleanup()
+  }
+})

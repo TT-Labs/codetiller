@@ -285,7 +285,25 @@ export const useEnqueue = (id: string) =>
       asOne?: boolean
       /** at the preflight's gate: answer each question with the option it recommends */
       acceptRecommendations?: boolean
+      /** before the first run, an agent writes the approach and a person approves it */
+      approach?: boolean
     }) => write(api.tasks[':id'].enqueue.$post({ param: { id } }, json(v))),
+  )
+
+/** the task's approach as the page shows it; null = none asked for or written */
+export type TaskApproach = NonNullable<TaskDetail['approach']>
+
+/**
+ * At the approach's gate: approve the agent's text (`text` absent) or approve a person's own
+ * text instead (`text`). Either queues the task; its first run follows the approved text.
+ */
+export const useSettleApproach = (id: string) =>
+  useTaskMutation((v: { text?: string }) =>
+    write(
+      v.text === undefined
+        ? api.tasks[':id'].approach.approve.$post({ param: { id } }, json({}))
+        : api.tasks[':id'].approach.correct.$post({ param: { id } }, json({ text: v.text })),
+    ),
   )
 
 /**

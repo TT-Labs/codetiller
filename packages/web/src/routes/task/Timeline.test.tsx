@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { TaskDetail } from '../../api'
 import { Timeline } from './Timeline'
 
@@ -54,4 +54,50 @@ it('marks what a person did through an MCP client, and nothing else', () => {
   expect(lines.find((l) => l.includes('created'))).not.toMatch(/MCP/)
   expect(lines.find((l) => l.includes('CANCELLED'))).toMatch(/state by bob · CANCELLED/)
   expect(lines.find((l) => l.includes('CANCELLED'))).not.toMatch(/MCP/)
+})
+
+it('approach entries: the agent text with its run behind a toggle, and who approved or corrected it', async () => {
+  const requests: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request =
+        input instanceof Request ? input : new Request(new URL(String(input), location.href), init)
+      requests.push(new URL(request.url).pathname)
+      return Response.json({ events: [] })
+    }),
+  )
+  try {
+    show(
+      detail([
+        event(1, {
+          kind: 'approach',
+          person: 'bo',
+          text: 'asked for an approach: the first run waits until a person approves it',
+        }),
+        event(2, {
+          kind: 'approach',
+          actor: 'factory',
+          run_id: 'ap-1',
+          text: 'Approach written; the first run waits for a person (asked for when the task was queued).\n\n## Rule\n\nSort by date.',
+        }),
+        event(3, {
+          kind: 'approach',
+          person: 'ana',
+          text: 'approach corrected: the first run follows this text\n\nSort in the view only.',
+        }),
+      ]),
+    )
+    const entries = screen.getAllByText('Approach').map((el) => el.closest('li')?.textContent)
+    expect(entries).toHaveLength(3)
+    expect(entries[0]).toMatch(/asked for.*by bo/)
+    expect(entries[1]).toMatch(/written.*Sort by date\..*Approach conversation/s)
+    expect(entries[2]).toMatch(/corrected.*by ana.*Sort in the view only\./s)
+    // the written approach links to its run, as the preflight's card does
+    expect(screen.getAllByText('Approach conversation')).toHaveLength(1)
+    fireEvent.click(screen.getByText('Approach conversation'))
+    await waitFor(() => expect(requests).toEqual(['/api/tasks/T-1/runs/ap-1/transcript']))
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

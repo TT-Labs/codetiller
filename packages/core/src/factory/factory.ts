@@ -183,6 +183,11 @@ export class Factory {
     return this.deps.preflight?.enabled ? this.deps.preflight : undefined
   }
 
+  /** the factory writes approaches when asked (tiller.yaml `factory.approach.enabled`) */
+  get approachEnabled() {
+    return this.deps.approach?.enabled === true
+  }
+
   /**
    * Options for a "new task" form: datasets with a sandbox profile, configs with the harness each
    * runs (a config that does not load has none), and the models on offer per harness.

@@ -39,6 +39,12 @@ const NO_VERDICT = {
   more: {} as Record<string, number>,
 }
 
+/**
+ * Where a task's approach stands: asked for and not written yet, written and waiting for a person,
+ * the agent's run failed (a person may write it), approved (as written or corrected).
+ */
+type ApproachState = 'requested' | 'waiting' | 'failed' | 'approved'
+
 /** Factory tasks. Mutations only queue/close work; nothing starts without a human. */
 export const taskRoutes = (ctx: ServerContext) => {
   const factory = () => {
@@ -47,14 +53,41 @@ export const taskRoutes = (ctx: ServerContext) => {
   }
   const readRunFile = (runId: string, rel: string) =>
     readFile(join(ctx.store.artifactsDir, runId, rel), 'utf8').catch(() => null)
-  /** run (or the preflight's assessment run) must belong to the task in the URL */
+  /** run (or the preflight's assessment run, or the approach's run) must belong to the task in the URL */
   const ownRun = (id: string, runId: string) => {
     if (!isSafeId(id) || !isSafeId(runId)) return undefined
     const run = factory().items.run(runId)
     if (run) return run.item_id === id ? { id: run.id, config_id: run.config_id } : undefined
-    return factory().items.preflight(id)?.run_id === runId
+    return factory().items.preflight(id)?.run_id === runId ||
+      factory().items.approach(id)?.run_id === runId
       ? { id: runId, config_id: '' }
       : undefined
+  }
+
+  /** the task's approach as the page shows it; `state` says where it stands */
+  const approachOf = (id: string) => {
+    const a = factory().items.approach(id)
+    if (!a) return null
+    const state: ApproachState =
+      a.approved_text !== null
+        ? 'approved'
+        : a.agent_text !== null
+          ? 'waiting'
+          : a.run_id !== null
+            ? 'failed'
+            : 'requested'
+    return {
+      state,
+      requested: a.requested,
+      text: a.agent_text,
+      approved_text: a.approved_text,
+      approved_by: a.approved_by,
+      approved_at: a.approved_at,
+      corrected: a.corrected,
+      run_id: a.run_id,
+      cost_usd: a.cost_usd,
+      written_at: a.written_at,
+    }
   }
 
   return (
@@ -235,6 +268,13 @@ export const taskRoutes = (ctx: ServerContext) => {
           /** assessment before the first run: verdict, estimates, proposed split; null = none yet */
           preflight: factory().items.preflight(id) ?? null,
           preflightLimits: factory().preflightLimits ?? null,
+          /**
+           * the approach before the first run: what the agent wrote, what a person approved (and
+           * who), and where it stands; null = none asked for or written
+           */
+          approach: approachOf(id),
+          /** the factory writes approaches when asked (`factory.approach.enabled`) */
+          approachEnabled: factory().approachEnabled,
           /** every question of the preflight carries a recommendation: Accept recommendations */
           preflightRecommends: recommendsAll(
             factory().items.preflight(id)?.report?.questions ?? [],
@@ -271,10 +311,23 @@ export const taskRoutes = (ctx: ServerContext) => {
             outOfOrder: b.outOfOrder === true,
             asOne: b.asOne === true,
             acceptRecommendations: b.acceptRecommendations === true,
+            approach: b.approach === true,
             person: c.get('person'),
             via: viaOf(c),
           }),
         )
+      })
+      // a person's: never an MCP write (`mcpWriteAllowed` lets neither through)
+      .post('/:id/approach/approve', (c) =>
+        attempt(c, () => factory().approveApproach(c.req.param('id'), c.get('person'))),
+      )
+      .post('/:id/approach/correct', async (c) => {
+        const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+        return attempt(c, () => {
+          const text = str(b.text)
+          if (text === undefined) throw new UserError('text must be the approach, as text')
+          return factory().correctApproach(c.req.param('id'), text, c.get('person'))
+        })
       })
       .put('/:id/experiment', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>

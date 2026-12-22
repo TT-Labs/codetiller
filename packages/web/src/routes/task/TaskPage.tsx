@@ -10,6 +10,7 @@ import { Tabs } from '../../components/ui/Tabs'
 import { sourceLinkLabel } from '../../format'
 import { usePageTitle } from '../../title'
 import { useTabParam } from '../../useTabParam'
+import { ApproachGate } from './Approach'
 import { Composer } from './Composer'
 import { StatusBlock } from './Status'
 import { Timeline } from './Timeline'
@@ -75,6 +76,7 @@ export function TaskPage() {
       />
       <div className="space-y-6">
         <StatusBlock data={data} />
+        <ApproachGate data={data} />
         <Composer data={data} />
         <div className="space-y-4">
           <Tabs<TabId>

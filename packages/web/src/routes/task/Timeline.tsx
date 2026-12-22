@@ -25,6 +25,7 @@ import {
 import { CodeBlock, ErrorBox, Loading } from '../../components/ui/states'
 import { Tabs } from '../../components/ui/Tabs'
 import { duration, stripAnsi, usd, when } from '../../format'
+import { ApproachEntry, approachStep } from './Approach'
 import { PreflightCard, verdictOf } from './Preflight'
 
 type Tone = 'neutral' | 'accent' | 'success' | 'warning'
@@ -147,6 +148,16 @@ function TimelineEvent({
     )
   }
   switch (e.kind) {
+    case 'approach':
+      // the step after the preflight: the agent's text (its run behind a toggle), a person's say
+      return (
+        <Item
+          icon={<FileText className="size-3.5" />}
+          tone={approachStep(e.text)?.tone ?? 'neutral'}
+        >
+          <ApproachEntry e={e} taskId={taskId} time={time} />
+        </Item>
+      )
     case 'message':
       return (
         <Item icon={<User className="size-3.5" />}>
