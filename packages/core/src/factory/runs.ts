@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
@@ -23,6 +23,7 @@ import {
   readOnlyLimitsFrom,
   StartedElsewhereError,
 } from './base.js'
+import { mergeBase, OpenUpdateError } from './base-merge.js'
 import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
@@ -389,8 +390,10 @@ export class Runs {
    * A task that has run already and waited for the part before it (`waitedFor`), now merged: it
    * starts from the base branch that has that part, as a new task would. Nothing of its own yet
    * (no commit, nothing left in the work tree, no pull request): its workspace is made again at
-   * the branch's head. Its own work: the branch is merged into it, as `tiller task update` does;
-   * conflicts stay open for this run's agent (the prompt names them, `openMergeMessage`).
+   * the branch's head. Its own work: the branch is merged into it, as `tiller task update` does
+   * (`mergeBase`); conflicts stay open for this run's agent (the prompt names them,
+   * `openMergeMessage`). With an earlier merge still open it does nothing: the run resolves that
+   * one first, and the catch-up comes at a later run.
    */
   private async catchUp(item: WorkItem, repo: TaskRepo, waited: string): Promise<WorkItem> {
     await this.deps.workspaces.fetch(item.repo)
@@ -421,17 +424,15 @@ export class Runs {
       )
       return this.base.mustGet(item.id)
     }
-    const naming = await this.base.naming(item.repo, item.base_commit)
-    repo.author = await this.base.author()
-    await repo.commitAll(commitMessage(naming, item, 'Keep the work in progress before the update'))
-    await repo.fetch(this.deps.workspaces.repoCache(item.repo), head)
-    const merged = await repo.merge(
-      head,
-      commitMessage(naming, item, branch ? `Merge ${branch}` : 'Merge the default branch'),
-    )
-    // from here the branch is measured against the new base: diff, verification baseline
-    this.items.setBase(item.id, head)
-    await rm(join(repo.holder, 'baseline.json'), { force: true })
+    let merged: Awaited<ReturnType<typeof mergeBase>>
+    try {
+      merged = await mergeBase(this.base, item, repo, head, branch)
+    } catch (e) {
+      // an earlier merge is still open: this run resolves it first, as any run does
+      // (`openMergeMessage`); the catch-up waits for a later run
+      if (e instanceof OpenUpdateError) return item
+      throw e
+    }
     this.items.event(
       item.id,
       'factory',
@@ -1284,12 +1285,18 @@ const currentWords = (branch: string | undefined, head: string, before: string) 
 
 /**
  * The part before it the task waited for, now merged, when the task has not been brought up to
- * the base that has it yet (the timeline says so once it was); undefined = nothing to do. A task
- * sent out of order waited for nothing.
+ * the base that has it yet; undefined = nothing to do. Brought up = a run of it started after the
+ * merge (so a task whose runs all came after the merge, such as one from before the catch-up was
+ * kept with its pull request long open, is never touched), or the timeline says so (a catch-up
+ * whose run did not start). The merge is when the part became COMPLETED, a state nothing leaves:
+ * its `updated_at`. A task sent out of order waited for nothing.
  */
 function waitedFor(items: WorkItems, id: string): string | undefined {
   const before = items.predecessor(id)
-  if (!before || items.get(before)?.state !== 'COMPLETED') return undefined
+  const part = before ? items.get(before) : undefined
+  if (!before || part?.state !== 'COMPLETED') return undefined
+  const last = items.runs(id).at(-1)
+  if (last && last.started_at > part.updated_at) return undefined
   const said = waitedWords(before)
   const done = items
     .events(id)

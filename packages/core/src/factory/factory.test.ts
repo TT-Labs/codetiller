@@ -3439,6 +3439,87 @@ for (const own of [false, true])
     ).toHaveLength(1)
   })
 
+/** A task of a split series that has run once, on the base it was created at: its workspace is there. */
+async function ranOnce() {
+  const fx = await preflightFactory(answerWith(SMALL))
+  const { root, items, factory, item } = fx
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  // (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  await factory.execute(item.id).catch(() => {})
+  items.store.sql.run(
+    `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+     VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+  )
+  items.startRun({ id: 'run-1', item_id: item.id, config_id: 'cfg', session_id: null })
+  const before = await factory.create({
+    title: 'core',
+    body: '',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  items.setOrder(item.id, { after_id: before.id, parent_id: 'T-x', position: 2, total: 2 })
+  const internals = (factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }).base
+  const remote = join(root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  /** the default branch moves: `file` with `text` */
+  const advance = (file: string, text: string) => {
+    writeFileSync(join(remote, file), text)
+    g('add', '-A')
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', file)
+    return g('rev-parse', 'HEAD')
+  }
+  return { ...fx, before, repo: internals.paths.repo(item.id), advance }
+}
+
+it('a task whose runs all came after the part before it was merged is not caught up (an open pull request from before)', async () => {
+  const { items, factory, item, before, repo, advance } = await ranOnce()
+  // T-50: its part before it was merged long ago, before its runs; its pull request is open
+  items.transition(before.id, ['IMPORTED'], 'COMPLETED')
+  items.store.sql.run(
+    "UPDATE work_items SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?",
+    before.id,
+  )
+  writeFileSync(join(factory.workspaceDir(item.id), 'mine.txt'), 'its own work')
+  await repo.commitAll('its own work')
+  const own = await repo.head()
+  items.transition(item.id, ['FAILED'], 'PR_OPEN')
+  items.pulls.setPr(item.id, { number: 50, url: 'https://github.com/o/r/pull/50' })
+  const base = items.get(item.id)?.base_commit
+  advance('later.txt', 'the default branch moved on since')
+
+  // a `/tiller` comment queues a run: no merge of the base branch
+  await factory.enqueue(item.id, 'please rename the flag')
+  await factory.drain()
+  expect(items.get(item.id)?.base_commit).toBe(base)
+  expect(await repo.head()).toBe(own)
+  expect(items.events(item.id).some((e) => e.text?.includes(`(it waited for ${before.id})`))).toBe(
+    false,
+  )
+})
+
+it('a catch-up with an earlier merge still open does nothing: the run resolves that merge first', async () => {
+  const { items, factory, item, before, repo, advance } = await ranOnce()
+  writeFileSync(join(factory.workspaceDir(item.id), 'shared.txt'), 'mine\n')
+  await repo.commitAll('its own work')
+  // an update conflicted; the run that was to resolve it was cut off: the merge is still open
+  const updated = advance('shared.txt', 'theirs\n')
+  const { result } = await factory.update(item.id)
+  expect(result).toBe('conflict')
+  expect(await repo.merging()).toBe(true)
+  // the part before it is merged, and the default branch moves on
+  items.transition(before.id, ['IMPORTED'], 'COMPLETED')
+  advance('core.txt', 'the part before it')
+
+  await factory.drain()
+  expect(items.get(item.id)?.base_commit).toBe(updated)
+  expect(await repo.merging()).toBe(true)
+  expect(await repo.conflicts()).toEqual(['shared.txt'])
+  expect(items.events(item.id).some((e) => e.text?.includes(`(it waited for ${before.id})`))).toBe(
+    false,
+  )
+})
+
 it('a task that waits for the part before it does not hold that part back by their files', async () => {
   // T-133, the last part of a split T-127, is the part before T-128 (which still names T-127)
   const { items, factory, item: part } = await preflightFactory(answerWith(SMALL))

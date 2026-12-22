@@ -291,6 +291,8 @@ A part that waited starts from the current head of its branch, which has the par
 - With nothing of its own yet (no commit, no pull request, nothing left in its workspace), its workspace is made again at that head. The timeline says `base moved to the current default branch: 1a2b3c4d → 5e6f7a8b (it waited for T-133)`.
 - With commits of its own, the factory merges the branch into it first, as [`tiller task update`](cli.md#pull-requests-verification-ci) does. The timeline says `update 1a2b3c4d → 5e6f7a8b (it waited for T-133): merged without conflicts`. If files conflict, the conflict markers stay in them and the agent resolves them in that run.
 
+Only a run that is the first since the merge does this. A task with a run that started after the part before it was merged is left alone, for example a task whose pull request has been open since before. If an earlier update from the base branch is still open (its conflicts not resolved yet), nothing is merged: the run resolves that update first, as any run does.
+
 A part that was cancelled and not replaced (cancelled by hand, or its pull request closed without merging) does not release the task that waits for it. That task stays held, and its state says why and what releases it:
 
 ```text

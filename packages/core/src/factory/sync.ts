@@ -1,5 +1,3 @@
-import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
@@ -33,6 +31,7 @@ import {
   utcDay,
 } from './auto-queue.js'
 import { branchWords, type FactoryBase } from './base.js'
+import { mergeBase, OpenUpdateError } from './base-merge.js'
 import type { FileChange } from './bump-diff.js'
 import { codeScanningTask, wanted } from './code-scanning.js'
 import type { Delivery } from './delivery.js'
@@ -63,7 +62,6 @@ import {
 } from './merge-decision.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
 import { CLOSABLE, QUEUEABLE, type Via, type WorkItem, type WorkState } from './model.js'
-import { commitMessage } from './naming.js'
 import { exists } from './paths.js'
 import type { PrSyncState } from './pulls.js'
 import type { Project } from './tracker.js'
@@ -1259,20 +1257,7 @@ export class Sync {
       throw new UserError(`can't update a ${item.state} task`)
     const from = `${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
     try {
-      // anything left uncommitted in the workspace would make git refuse the merge
-      const naming = await this.base.naming(item.repo, item.base_commit)
-      repo.author = await this.base.author()
-      await repo.commitAll(
-        commitMessage(naming, item, 'Keep the work in progress before the update'),
-      )
-      await repo.fetch(this.deps.workspaces.repoCache(item.repo), head)
-      const merged = await repo.merge(
-        head,
-        commitMessage(naming, item, branch ? `Merge ${branch}` : 'Merge the default branch'),
-      )
-      // from here the branch is measured against the new base: diff, verification baseline, PR state
-      this.items.setBase(id, head)
-      await rm(join(repo.holder, 'baseline.json'), { force: true })
+      const merged = await mergeBase(this.base, item, repo, head, branch)
       if ('conflicts' in merged) {
         const files = merged.conflicts
         this.items.event(
@@ -1479,10 +1464,4 @@ const VERIFIABLE: readonly WorkItem['state'][] = ['REVIEW', 'PR_OPEN', 'FAILED']
 
 /** states from which a task's branch may be updated: it exists and no run is in flight */
 /** An update refused because the merge of an earlier one is still open. */
-export class OpenUpdateError extends UserError {
-  constructor() {
-    super('an update is still open: enqueue the task to finish it')
-  }
-}
-
 const UPDATABLE: readonly WorkItem['state'][] = ['WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']
