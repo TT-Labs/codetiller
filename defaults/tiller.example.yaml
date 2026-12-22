@@ -116,3 +116,9 @@ factory:
   # narrow it (switch readers off, lower max_rounds), never turn them or fix: auto on:
   #   acme/payments: { review: { fix: auto, max_rounds: 3 } }
   repos: {}
+
+# MCP clients: another agent (Claude Code, a supervisor) drives the factory through `tiller mcp`
+# (docs/mcp.md). Off by default. Recommended while trying a client: tools [read], 20 writes a day;
+# add write once you have watched what it does. create_task: issue (default) opens a tracker issue.
+# server:
+#   mcp: { enabled: true, tools: [read], write_calls_per_day: 20, create_task: issue }
