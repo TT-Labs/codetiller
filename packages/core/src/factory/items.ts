@@ -80,6 +80,35 @@ export interface Preflight {
   duration_s: number | null
 }
 
+/** The approach of a task before its first write run (`approach.ts`, `work_approaches`). */
+export interface ApproachRecord {
+  /** queued asking for one */
+  requested: boolean
+  /** what the agent wrote; null = not yet, or its run failed */
+  agent_text: string | null
+  /** what a person approved (the agent's text, or their own); null = not approved */
+  approved_text: string | null
+  /** who approved it, as the authenticating proxy named them; null = not known */
+  approved_by: string | null
+  approved_at: string | null
+  /** the person replaced the agent's text */
+  corrected: boolean
+  /** artifacts dir of the agent's run; null = it has not run */
+  run_id: string | null
+  cost_usd: number | null
+  turns: number | null
+  duration_s: number | null
+  /** when the agent's run ended; null = it has not */
+  written_at: string | null
+  created_at: string
+}
+
+/** What the agent's run of an approach left: its text (null = it failed) and what it spent. */
+export type ApproachWritten = Pick<
+  ApproachRecord,
+  'agent_text' | 'run_id' | 'cost_usd' | 'turns' | 'duration_s'
+>
+
 export interface WorkOrder {
   /** the task that must be merged (or cancelled) before this one starts; null = none */
   after_id: string | null
@@ -564,7 +593,61 @@ export class WorkItems {
     )
   }
 
-  /** Per-item totals for list views: write runs, and what they and the preflight cost. */
+  approach(itemId: string): ApproachRecord | undefined {
+    const row = this.db.one<
+      Omit<ApproachRecord, 'requested' | 'corrected'> & { requested: number; corrected: number }
+    >('SELECT * FROM work_approaches WHERE item_id = ?', itemId)
+    return row && { ...row, requested: row.requested === 1, corrected: row.corrected === 1 }
+  }
+
+  /** The task was queued asking for an approach before its first run. */
+  requestApproach(itemId: string) {
+    this.db.run(
+      `INSERT INTO work_approaches (item_id, requested, created_at) VALUES (?, 1, ?)
+       ON CONFLICT(item_id) DO UPDATE SET requested = 1`,
+      itemId,
+      this.db.now(),
+    )
+  }
+
+  /**
+   * The agent's run of the approach ended: its text, or null when it failed (or was cancelled,
+   * or cut off). What it spent adds to what earlier runs of it spent (one the rate limit cut off).
+   */
+  setApproachWritten(itemId: string, w: ApproachWritten) {
+    const add = (col: string) =>
+      `CASE WHEN excluded.${col} IS NULL AND work_approaches.${col} IS NULL THEN NULL
+         ELSE COALESCE(work_approaches.${col}, 0) + COALESCE(excluded.${col}, 0) END`
+    this.db.run(
+      `INSERT INTO work_approaches
+         (item_id, agent_text, run_id, cost_usd, turns, duration_s, written_at, created_at)
+       VALUES (@item_id, @agent_text, @run_id, @cost_usd, @turns, @duration_s, @at, @at)
+       ON CONFLICT(item_id) DO UPDATE SET agent_text = excluded.agent_text,
+         run_id = excluded.run_id, cost_usd = ${add('cost_usd')}, turns = ${add('turns')},
+         duration_s = ${add('duration_s')}, written_at = excluded.written_at`,
+      { ...w, item_id: itemId, at: this.db.now() },
+    )
+  }
+
+  /**
+   * A person approved the approach: `text` is the agent's (`corrected` false) or their own. True
+   * = recorded; false = there was one approved already.
+   */
+  approveApproach(itemId: string, text: string, corrected: boolean, person?: string): boolean {
+    return (
+      this.db.run(
+        `UPDATE work_approaches SET approved_text = ?, approved_by = ?, approved_at = ?,
+           corrected = ? WHERE item_id = ? AND approved_text IS NULL`,
+        text,
+        person ?? null,
+        this.db.now(),
+        corrected ? 1 : 0,
+        itemId,
+      ) === 1
+    )
+  }
+
+  /** Per-item totals for list views: write runs, and what they, the preflight and the approach cost. */
   totals(): Map<string, { runs: number; cost_usd: number }> {
     const rows = this.db.all<{ item_id: string; runs: number; cost_usd: number }>(
       `SELECT item_id, SUM(runs) AS runs, SUM(cost_usd) AS cost_usd FROM (
@@ -572,6 +655,8 @@ export class WorkItems {
          FROM work_runs GROUP BY item_id
          UNION ALL
          SELECT item_id, 0 AS runs, COALESCE(cost_usd, 0) AS cost_usd FROM work_preflights
+         UNION ALL
+         SELECT item_id, 0 AS runs, COALESCE(cost_usd, 0) AS cost_usd FROM work_approaches
          UNION ALL
          SELECT item_id, 0 AS runs, COALESCE(cost_usd, 0) AS cost_usd FROM work_reviews
        ) GROUP BY item_id`,

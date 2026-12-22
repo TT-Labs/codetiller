@@ -21,6 +21,13 @@ factory:
   # the task goes on; a task over the size limits stops whatever it says. Only here or in a
   # project entry: a repository's .factory/factory.yaml may not set it.
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
+  # approach: before the first run of a task that wants one, a read-only agent writes how it will
+  # do it (the rule, what it leaves out, how it is tested) and the task waits in WAITING_FOR_HUMAN
+  # until a person approves it (`tiller task approach <id> --approve`) or replaces it (`--correct`).
+  # A task wants one when queued asking for it, or when its preflight estimate touches its
+  # repository's `approach.paths` (in `repos` below); with paths listed and no estimate, always.
+  # Default: false. Recommended: true (docs/configuration.md#factoryapproach).
+  # approach: { enabled: true }
   # limits per model, for whichever model a run actually runs on (the task's own choice, the
   # default, or its config's). Task size (max_files, max_concepts) goes between the project entry
   # and `preflight` above: repository > project > model > preflight. Run limits (max_turns,
@@ -127,6 +134,10 @@ factory:
   # `review` here is factory.review for that repository only; the repository's own file may only
   # narrow it (switch readers off, lower max_rounds), never turn them or fix: auto on:
   #   acme/payments: { review: { fix: auto, max_rounds: 3 } }
+  # `approach.paths` (globs, default none): tasks whose preflight estimate changes a matching file
+  # wait for an approved approach while factory.approach is enabled. Recommended: the paths where a
+  # wrong approach is expensive to undo (auth, billing, migrations).
+  #   acme/payments: { approach: { paths: [src/auth/**, db/migrations/] } }
   repos: {}
 
 # MCP clients: another agent (Claude Code, a supervisor) drives the factory through `tiller mcp`

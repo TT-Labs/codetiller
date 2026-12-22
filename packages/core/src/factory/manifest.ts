@@ -15,11 +15,11 @@ export interface RunManifest {
   run: {
     id: string
     /**
-     * `run` writes the task's change; `preflight` and `review` read a read-only tree;
+     * `run` writes the task's change; `preflight`, `approach` and `review` read a read-only tree;
      * `proving-review` is a reading that may write and run tests in a throwaway export (see
      * `sandbox.workspace`)
      */
-    kind: 'run' | 'preflight' | 'review' | 'proving-review'
+    kind: 'run' | 'preflight' | 'approach' | 'review' | 'proving-review'
     seq: number | null
     started_at: string
   }
@@ -88,6 +88,12 @@ export interface RunManifest {
   repo_map?: { sha256: string; fingerprint: string; tokens: number }
   /** ids of the human messages this run's prompt carried */
   human_messages: number[]
+  /**
+   * the approved approach the prompt carried (first write run of a task that waited for one):
+   * the hash of its text, who approved it (null = not known: the CLI, a token), and whether that
+   * person replaced the agent's text. Absent = none.
+   */
+  approach?: { sha256: string; approved_by: string | null; corrected: boolean }
   result?: {
     exit: string
     signal: string | null

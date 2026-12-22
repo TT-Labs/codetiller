@@ -5,13 +5,14 @@ import { type Config, configHash } from '../config/config.js'
 import { renderContext } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
 import { repoMapFor } from '../context/repo-map.js'
-import { REPO_SKILLS_DIR, resolveSkills } from '../context/resolve.js'
+import { REPO_SKILLS_DIR, type ResolvedSkill, resolveSkills } from '../context/resolve.js'
 import { contextFileFor } from '../context/skills.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { GatewayUsage } from '../sandbox/gateway.js'
 import { missingCommands } from '../transcript/missing.js'
 import { runIdFor } from '../util/ids.js'
 import { diffStats } from '../workspace/git.js'
+import { approachNext, parseApproach, renderApproach } from './approach.js'
 import { NOT_AUTO_QUEUED, securitySetting } from './auto-queue.js'
 import {
   branchWords,
@@ -27,8 +28,9 @@ import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from '.
 import type { FactoryDeps } from './deps.js'
 import { forgeSafe } from './forge-text.js'
 import { notImportedText, scanImports } from './import-scan.js'
-import type { Preflight, WorkItems } from './items.js'
+import type { ApproachWritten, Preflight, WorkItems } from './items.js'
 import { spentOver } from './launcher.js'
+import type { RunManifest } from './manifest.js'
 import { checks, issueText, openMergeMessage } from './messages.js'
 import {
   type AgentSignal,
@@ -121,6 +123,8 @@ export class Runs {
     await this.delivery
       .autoMergeOff(this.base.mustGet(id), undefined, RUN_STARTS)
       .catch((e: Error) => this.base.log(`${id}: auto-merge not turned off: ${e.message}`))
+    /** where the task stands as the write run is about to start */
+    let from: 'QUEUED' | 'PREFLIGHT' = 'QUEUED'
     if (limits && this.base.wantsPreflight(id)) {
       if (!this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
       let go: boolean | 'cut_off'
@@ -144,9 +148,32 @@ export class Runs {
         return
       }
       // the human gate: enqueue again (with answers / to run anyway), split, or cancel
-      if (!this.items.transition(id, ['PREFLIGHT'], go ? 'RUNNING' : 'WAITING_FOR_HUMAN')) return
-      if (!go) return this.base.log(`${id}: preflight → WAITING_FOR_HUMAN`)
-    } else if (!this.items.transition(id, ['QUEUED'], 'RUNNING')) return
+      if (!go) {
+        if (this.items.transition(id, ['PREFLIGHT'], 'WAITING_FOR_HUMAN'))
+          this.base.log(`${id}: preflight → WAITING_FOR_HUMAN`)
+        return
+      }
+      from = 'PREFLIGHT'
+    }
+    // the approach: written read-only while the task shows PREFLIGHT, then a person approves or
+    // replaces it (`Factory.approveApproach`, `correctApproach`); the write run waits for that
+    if (this.base.wantsApproach(id)) {
+      if (from === 'QUEUED' && !this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
+      let out: Awaited<ReturnType<Runs['approach']>>
+      try {
+        out = await this.approach(this.base.mustGet(id), dailyCap)
+      } catch (e) {
+        if (this.cancelled(id)) return void this.endedAfterCancel(id, undefined, 'approach')
+        if (fail(e)) return
+        throw e
+      }
+      // cut off by the rate limit: back in the queue (or FAILED); cancelled: stays so
+      if (out === 'cut_off' || out === 'cancelled') return
+      if (this.items.transition(id, ['PREFLIGHT'], 'WAITING_FOR_HUMAN'))
+        this.base.log(`${id}: approach ${out} → WAITING_FOR_HUMAN`)
+      return
+    }
+    if (!this.items.transition(id, [from], 'RUNNING')) return
     try {
       await this.runAgent(this.base.mustGet(id), dailyCap)
     } catch (e) {
@@ -450,38 +477,18 @@ export class Runs {
 
     const assess = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
     const assessFrom = readOnlyLimitsFrom(this.base.limitsFrom(config.model, config))
-    const assessOnce = async () => {
-      const runId = runIdFor(`${item.id}-preflight`)
-      const dir = await items.store.runDir(runId)
-      const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
-      const { agent, usage, record } = await this.base.launcher.launch(item, {
-        id: runId,
-        dir,
+    const assessOnce = () =>
+      this.readOnlyOnce(item, {
         kind: 'preflight',
-        seq: null,
-        head: await repo.head(),
-        label: `${item.id} preflight`,
         config: assess,
         limitsFrom: assessFrom,
-        configId: configHash(assess, prompt, skills.length ? renderContext(undefined, skills) : ''),
+        prompt,
         skills,
         image: profile.image,
-        workspace: ws,
-        template: 'preflight.md',
-        prompt,
-        context: overlay.rendered,
-        resumed: null,
+        ws,
+        repo,
         messages: messages.map((m) => m.id),
-        cleanup: overlay.restore,
       })
-      this.noteGateway(item.id, runId, usage)
-      return {
-        runId,
-        agent,
-        usage,
-        record: () => record({ signal: null, commit: null, verification: null }),
-      }
-    }
     let verdict: Preflight['verdict'] = 'error'
     let text = ''
     let report: Preflight['report'] = null
@@ -590,11 +597,178 @@ export class Runs {
     return this.base.mustGet(id).state === 'CANCELLED'
   }
 
-  /** The preflight of a cancelled task ends: its answer is dropped, an event says so. False. */
-  private endedAfterCancel(id: string, runId?: string): false {
-    this.items.event(id, 'factory', 'preflight', 'preflight ended after cancel', runId)
-    this.base.log(`${id}: preflight ended after cancel`)
+  /**
+   * The preflight (or the approach) of a cancelled task ends: its answer is dropped, an event says
+   * so. False.
+   */
+  private endedAfterCancel(
+    id: string,
+    runId?: string,
+    kind: 'preflight' | 'approach' = 'preflight',
+  ): false {
+    this.items.event(id, 'factory', kind, `${kind} ended after cancel`, runId)
+    this.base.log(`${id}: ${kind} ended after cancel`)
     return false
+  }
+
+  /**
+   * One read-only agent run before the first write run (the preflight, the approach): the tree as
+   * it is, the limits of `PREFLIGHT_RUN` (in `r.config`), the skills in the context file.
+   * `record` completes its manifest.
+   */
+  private async readOnlyOnce(
+    item: WorkItem,
+    r: {
+      kind: Extract<RunManifest['run']['kind'], 'preflight' | 'approach'>
+      config: Config
+      limitsFrom: RunLimitSources
+      prompt: string
+      skills: ResolvedSkill[]
+      image: string
+      ws: string
+      repo: TaskRepo
+      messages: number[]
+    },
+  ) {
+    const runId = runIdFor(`${item.id}-${r.kind}`)
+    const dir = await this.items.store.runDir(runId)
+    const overlay = await overlayContext(r.ws, contextFileFor(r.config.harness), r.skills)
+    const context = r.skills.length ? renderContext(undefined, r.skills) : ''
+    const { agent, usage, record } = await this.base.launcher.launch(item, {
+      id: runId,
+      dir,
+      kind: r.kind,
+      seq: null,
+      head: await r.repo.head(),
+      label: `${item.id} ${r.kind}`,
+      config: r.config,
+      limitsFrom: r.limitsFrom,
+      configId: configHash(r.config, r.prompt, context),
+      skills: r.skills,
+      image: r.image,
+      workspace: r.ws,
+      template: `${r.kind}.md`,
+      prompt: r.prompt,
+      context: overlay.rendered,
+      resumed: null,
+      messages: r.messages,
+      cleanup: overlay.restore,
+    })
+    this.noteGateway(item.id, runId, usage)
+    return {
+      runId,
+      agent,
+      usage,
+      record: () => record({ signal: null, commit: null, verification: null }),
+    }
+  }
+
+  /**
+   * The approach (`approach.ts`): a read-only agent writes how the task will be done (the rule,
+   * what it leaves out, how it is tested), run like the preflight (`PREFLIGHT_RUN` limits, a
+   * manifest of kind `approach`). Its text, or why there is none, goes on the timeline; the
+   * caller moves the task to WAITING_FOR_HUMAN. An answer that does not read is asked for once
+   * more. `cut_off`: the model API's rate limit cut it off and the task is back in the queue.
+   */
+  private async approach(
+    queued: WorkItem,
+    dailyCap = false,
+  ): Promise<'written' | 'failed' | 'cut_off' | 'cancelled'> {
+    this.base.launcher.modelEnv()
+    const { items } = this.deps
+    const id = queued.id
+    const decision = this.base.approachDecision(id)
+    const profile = await this.base.profiles.forTask(queued)
+    const config = await this.base.configFor(queued, undefined, { dailyCap })
+    const { ws, repo, item } = await this.workspace(queued)
+    if (this.cancelled(id)) {
+      this.endedAfterCancel(id, undefined, 'approach')
+      return 'cancelled'
+    }
+    const skills = await this.skillsFor(item, config, repo)
+    const messages = items.pendingMessageEvents(id)
+    const issue = issueText(
+      item,
+      messages.filter((m) => m.actor !== 'factory').map((m) => m.text),
+      items.preflight(id)?.report?.questions,
+      messages.filter((m) => m.actor === 'factory').map((m) => m.text),
+    )
+    const prompt = (await this.base.paths.prompt('approach.md')).replace('{{issue}}', () => issue)
+    this.base.log(`${id}: approach (${config.harness} ${config.model}; ${decision.why})`)
+    const run = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
+    const limitsFrom = readOnlyLimitsFrom(this.base.limitsFrom(config.model, config))
+    const agents: AgentResult[] = []
+    let runId = ''
+    let text: string | null = null
+    let failed = ''
+    let limited: { retryAfterS?: number } | undefined
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (attempt > 1 && this.cancelled(id)) break
+      const once = await this.readOnlyOnce(item, {
+        kind: 'approach',
+        config: run,
+        limitsFrom,
+        prompt,
+        skills,
+        image: profile.image,
+        ws,
+        repo,
+        messages: messages.map((m) => m.id),
+      })
+      agents.push(once.agent)
+      runId = once.runId
+      await once.record()
+      if (this.cancelled(id)) break
+      limited = rateLimited(once.agent, once.usage, this.base.rateLimits.now())
+      if (limited) break
+      if (once.agent.exit !== 'ok') {
+        failed = agentFailure(once.agent, run.limits, { from: limitsFrom, model: config.model })
+        break
+      }
+      try {
+        text = renderApproach(parseApproach(once.agent.finalText))
+        break
+      } catch (e) {
+        failed = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
+        if (attempt === 1) {
+          const again = `Approach could not be read: ${failed}
+
+Asking once more.`
+          items.event(id, 'factory', 'approach', again, runId)
+        }
+      }
+    }
+    // what every attempt spent counts, whatever came of it
+    const written: ApproachWritten = { agent_text: text, run_id: runId, ...spentOver(agents) }
+    items.setApproachWritten(id, written)
+    if (this.cancelled(id)) {
+      this.endedAfterCancel(id, runId, 'approach')
+      return 'cancelled'
+    }
+    if (limited) {
+      const n = preflightCutOffStreak(items.events(id))
+      this.cutOff(id, runId, config.model, n, 'PREFLIGHT', limited.retryAfterS)
+      this.base.log(`${id}: approach cut off by the rate limit → ${this.base.mustGet(id).state}`)
+      return 'cut_off'
+    }
+    if (text === null) {
+      items.event(
+        id,
+        'factory',
+        'approach',
+        `Approach failed: ${failed}\n\nNext: enqueue again to have it written again, write it yourself (\`tiller task approach ${id} --correct <text>\`), or cancel.`,
+        runId,
+      )
+      return 'failed'
+    }
+    items.event(
+      id,
+      'factory',
+      'approach',
+      `Approach written; the first run waits for a person (${decision.why}).\n\n${text}\n\nNext: ${approachNext(id)}.`,
+      runId,
+    )
+    return 'written'
   }
 
   /**
@@ -635,6 +809,16 @@ export class Runs {
     // update that died before it queued the task).
     const open = (await repo.merging()) ? await repo.conflicts() : []
     if (open.length) notes.unshift(openMergeMessage(open))
+    // the approach a person approved: the run that reads the issue reads it too
+    const record = resume ? undefined : items.approach(item.id)
+    const approach =
+      record?.approved_text != null
+        ? {
+            text: record.approved_text,
+            approved_by: record.approved_by,
+            corrected: record.corrected,
+          }
+        : undefined
     // replacer functions: `$&`, `$'` or `$$` in an issue or a message must stay literal
     const prompt = resume
       ? (await this.base.paths.prompt('continue.md')).replace('{{message}}', () =>
@@ -647,6 +831,7 @@ export class Runs {
               pending.filter((m) => m.actor !== 'factory').map((m) => m.text),
               items.preflight(item.id)?.report?.questions,
               [...notes, ...pending.filter((m) => m.actor === 'factory').map((m) => m.text)],
+              approach?.text,
             ),
             // the repository's known-unstable tests: a failure of one is not the run's to chase
             unstableSection(items.repos.unstable(item.repo)),
@@ -654,7 +839,7 @@ export class Runs {
             .filter(Boolean)
             .join('\n\n'),
         )
-    return { prompt, implement, pending, resume }
+    return { prompt, implement, pending, resume, approach }
   }
 
   private async runAgent(queued: WorkItem, dailyCap = false) {
@@ -679,7 +864,7 @@ export class Runs {
       this.base.log(`${item.id}: ${m}`),
     )
 
-    const { prompt, implement, pending, resume } = await this.promptFor(item, repo)
+    const { prompt, implement, pending, resume, approach } = await this.promptFor(item, repo)
     const limitsFrom = this.base.limitsFrom(config.model, config)
     // the repository map: the config's own setting, else tiller.yaml's. On from tiller.yaml, it
     // goes into the config the run records, so its config id differs from a run without it
@@ -746,6 +931,7 @@ export class Runs {
       repoMap,
       resumed: resume ?? null,
       messages: pending.map((m) => m.id),
+      approach,
       volumes: nm.volumes,
       tmpfs: nm.scratch,
       stateDir,

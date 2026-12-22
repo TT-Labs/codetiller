@@ -97,6 +97,7 @@ export type WorkEventKind =
   | 'question' // agent → human
   | 'summary' // agent's done summary
   | 'preflight' // assessment before the first run: estimates, verdict, proposed split
+  | 'approach' // how the task will be done, before its first run: written, approved, corrected
   | 'registry' // registry facts of a dependency task: current version, target, allowed ones
   | 'verification' // factory's test verdict on the agent's commit
   | 'review' // second reader: what a read-only agent found in the verified change (advisory)

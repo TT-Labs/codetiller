@@ -183,6 +183,29 @@ CREATE TABLE IF NOT EXISTS work_preflights (
   created_at TEXT NOT NULL
 );
 
+-- The approach of a task before its first write run (`factory/approach.ts`): how it will be done,
+-- written by a read-only agent, and the text a person approved. `requested` = 1: queued asking
+-- for one (`tiller task enqueue --approach`). `agent_text`: what the agent wrote (NULL = not yet,
+-- or its run failed). `approved_text`: what a person approved, the agent's or their own
+-- (`corrected` = 1); NULL = not approved, and the first write run does not start. `approved_by`:
+-- who, as the authenticating proxy named them; NULL = not known (CLI, token). `run_id`, cost,
+-- turns and duration: the agent's run (of all its attempts); `written_at`: when it ended.
+CREATE TABLE IF NOT EXISTS work_approaches (
+  item_id TEXT PRIMARY KEY REFERENCES work_items(id),
+  requested INTEGER NOT NULL DEFAULT 0,
+  agent_text TEXT,
+  approved_text TEXT,
+  approved_by TEXT,
+  approved_at TEXT,
+  corrected INTEGER NOT NULL DEFAULT 0,
+  run_id TEXT,
+  cost_usd REAL,
+  turns INTEGER,
+  duration_s REAL,
+  written_at TEXT,
+  created_at TEXT NOT NULL
+);
+
 -- How a task's open PR stands against the branch it targets, as seen at the last sync:
 -- `current`, `behind` (that branch moved on) or `conflict` (it no longer merges).
 CREATE TABLE IF NOT EXISTS work_pr_state (

@@ -247,3 +247,22 @@ it('a repository may set its own queue.overlap; absent = the factory setting', (
     /factory\.repos\.o\/r: queue: unknown key overlpa/,
   )
 })
+
+it('approach.paths: globs per repository whose change wants an approach; a bad glob or key names the repository', () => {
+  expect(
+    repoSettings({ 'o/r': { approach: { paths: ['src/auth/**', 'db/schema.sql'] } } }),
+  ).toEqual({
+    'o/r': { security: SECURITY_OFF, approach: { paths: ['src/auth/**', 'db/schema.sql'] } },
+  })
+  // none set: no `approach` key at all
+  expect(repoSettings({ 'o/r': { base: 'next' } })['o/r']).not.toHaveProperty('approach')
+  expect(() => repoSettings({ 'o/r': { approach: { paths: ['src/../x'] } } })).toThrow(
+    'tiller.yaml factory.repos.o/r: approach.paths.0: "src/../x" has a . or .. segment',
+  )
+  expect(() => repoSettings({ 'o/r': { approach: { paths: 'src/**' } } })).toThrow(
+    /factory\.repos\.o\/r: approach\.paths/,
+  )
+  expect(() => repoSettings({ 'o/r': { approach: { paths: [], on: true } } })).toThrow(
+    'tiller.yaml factory.repos.o/r: approach: unknown key on',
+  )
+})

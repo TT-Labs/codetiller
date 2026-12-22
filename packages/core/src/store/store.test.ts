@@ -30,6 +30,7 @@ it('creates schema in memory', () => {
     'settings',
     'tasks',
     'work_alerts',
+    'work_approaches',
     'work_attempts',
     'work_ci',
     'work_events',
