@@ -4,6 +4,7 @@ import { launchAgent } from '../agents/launch.js'
 import { type Config, configHash } from '../config/config.js'
 import { renderContext, type Skill } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
+import { repoMapFor } from '../context/repo-map.js'
 import { contextFileFor } from '../context/skills.js'
 import { TaskRepo } from '../factory/repo.js'
 import type { RepoProfile } from '../profile/profile.js'
@@ -82,10 +83,30 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
   const nm = await ensureDeps(sandbox, profile, ws, task.repo, log)
   // context pack: untracked file written after the base commit, removed before diffing
   const contextFile = contextFileFor(config.harness)
-  // render order: repo's own context file first, then skills
-  const overlay = await overlayContext(ws, contextFile, skills)
+  // the repository map: only on a config that asks for it (benchmarks never read tiller.yaml)
+  const repoMap = config.repo_map
+    ? await repoMapFor({
+        cacheDir: workspaces.cacheDir,
+        repo: task.repo,
+        paths: await repo.paths(task.base_commit),
+        profile,
+      })
+    : undefined
+  // render order: repo's own context file first, then the map, then skills
+  const overlay = await overlayContext(ws, contextFile, skills, repoMap?.text)
   if (overlay.rendered) {
     await writeFile(join(dir, 'context.md'), overlay.rendered)
+  }
+  if (repoMap) {
+    // a benchmark run has no manifest: what the map was is kept next to its context file
+    const { sha256, fingerprint, tokens } = repoMap
+    await writeFile(
+      join(dir, 'repo-map.json'),
+      `${JSON.stringify({ sha256, fingerprint, tokens })}\n`,
+    )
+    log(
+      `repo map: ${repoMap.fingerprint} (~${repoMap.tokens} tokens, sha256 ${sha256.slice(0, 12)})`,
+    )
   }
   log(`agent: ${config.harness} ${config.model} (workspace ${ws})`)
   // cost and a budget stop come from the gateway's count, not from the agent's own report

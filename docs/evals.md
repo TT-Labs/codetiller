@@ -101,6 +101,16 @@ tiller compare default shop-onboarding --split holdout
 
 The arguments are benchmark names (the latest with that name) or ids. The comparison is paired per task: the same task under both configs.
 
+For example, whether the [repository map](configuration.md#factoryrepo_map) pays: run the same dataset under `default` and under the shipped `repo-map` config, which differs only by `repo_map: true`, and compare turns, cost and solved tasks:
+
+```bash
+tiller benchmark --dataset shop --config default --repeats 3 --name shop-plain
+tiller benchmark --dataset shop --config repo-map --repeats 3 --name shop-map
+tiller compare shop-plain shop-map
+```
+
+A benchmark run with the map keeps the context file it read (`context.md`) and the map's hash and layout fingerprint (`repo-map.json`) in its run directory.
+
 A delta is marked as real (`*`) only when both hold:
 
 - **It holds across tasks.** The bootstrap confidence interval of the per-task differences excludes zero.

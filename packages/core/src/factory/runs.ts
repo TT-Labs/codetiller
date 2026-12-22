@@ -4,6 +4,7 @@ import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/
 import { type Config, configHash } from '../config/config.js'
 import { renderContext } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
+import { repoMapFor } from '../context/repo-map.js'
 import { REPO_SKILLS_DIR, resolveSkills } from '../context/resolve.js'
 import { contextFileFor } from '../context/skills.js'
 import { ensureDeps } from '../sandbox/deps.js'
@@ -679,11 +680,24 @@ export class Runs {
     )
 
     const { prompt, implement, pending, resume } = await this.promptFor(item, repo)
-    const context = skills.length ? renderContext(undefined, skills) : ''
-    const configId = configHash(config, implement, context)
-    store.upsertConfig(configId, config, implement)
-
     const limitsFrom = this.base.limitsFrom(config.model, config)
+    // the repository map: the config's own setting, else tiller.yaml's. On from tiller.yaml, it
+    // goes into the config the run records, so its config id differs from a run without it
+    const mapOn = config.repo_map ?? this.deps.repoMap ?? false
+    const runConfig: Config =
+      mapOn && config.repo_map === undefined ? { ...config, repo_map: true } : config
+    const repoMap = mapOn
+      ? await repoMapFor({
+          cacheDir: this.deps.workspaces.cacheDir,
+          repo: item.repo,
+          paths: await repo.paths(item.base_commit),
+          profile,
+        })
+      : undefined
+    const context = skills.length ? renderContext(undefined, skills) : ''
+    const configId = configHash(runConfig, implement, context)
+    store.upsertConfig(configId, runConfig, implement)
+
     const runId = runIdFor(item.id)
     const dir = await store.runDir(runId)
     const before = await repo.head()
@@ -693,7 +707,7 @@ export class Runs {
     // `CLAUDE.md -> AGENTS.md` link is kept, an agent-planted one is never followed. Written
     // before the run is recorded: a run that could not be set up leaves no run behind, and the
     // messages it would have carried stay pending
-    const overlay = await overlayContext(ws, contextFileFor(config.harness), skills)
+    const overlay = await overlayContext(ws, contextFileFor(config.harness), skills, repoMap?.text)
     const rendered = overlay.rendered
     let run: WorkRun
     try {
@@ -720,7 +734,7 @@ export class Runs {
       seq: run.seq,
       head: before,
       label: `${item.id} run ${run.seq}`,
-      config,
+      config: runConfig,
       limitsFrom,
       configId,
       skills,
@@ -729,6 +743,7 @@ export class Runs {
       template: resume ? 'continue.md' : 'implement.md',
       prompt,
       context: rendered,
+      repoMap,
       resumed: resume ?? null,
       messages: pending.map((m) => m.id),
       volumes: nm.volumes,

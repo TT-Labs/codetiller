@@ -1,0 +1,6 @@
+# The default config with a map of the repository in the agent's context file (packages, layers,
+# where tests live, how to run one test file), made from the file tree at the base commit. The
+# paired config for `tiller compare` against `default`: same model, prompt and limits, only the map.
+name: repo-map
+extends: default
+repo_map: true

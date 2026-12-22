@@ -22,6 +22,18 @@ it('no skills: nothing is written', async () => {
   expect(existsSync(join(ws, 'CLAUDE.md'))).toBe(false)
 })
 
+it("a repository map alone is written after the repo's own text, before skills; restored after", async () => {
+  const ws = dir()
+  writeFileSync(join(ws, 'AGENTS.md'), 'OWN\n')
+  const alone = await overlayContext(ws, 'AGENTS.md', [], '## Repository map\n\nMAP\n')
+  expect(alone.rendered).toBe('OWN\n\n## Repository map\n\nMAP\n')
+  await alone.restore()
+  expect(readFileSync(join(ws, 'AGENTS.md'), 'utf8')).toBe('OWN\n')
+  const both = await overlayContext(ws, 'AGENTS.md', skill, '## Repository map\n\nMAP\n')
+  expect(both.rendered).toBe('OWN\n\n## Repository map\n\nMAP\n\n## Skill: s (v1)\n\nSKILL BODY\n')
+  await both.restore()
+})
+
 it('missing file: created for the run, removed after', async () => {
   const ws = dir()
   const o = await overlayContext(ws, 'CLAUDE.md', skill)

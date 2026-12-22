@@ -76,7 +76,7 @@ An **agent config** names the agent, the model, the skills, the prompt and the l
 
 ## Manifest
 
-Every run and every preflight writes a `manifest.json`: the repository commits, the factory's version (the one `tiller --version` prints) and commit, the config hash, the model, the limits and where each came from, the image id, the hash of the prompt, each skill with its source and content hash, the human messages the run carried, and the result. `tiller task manifest <runId> --check` tells you whether a run could still be rebuilt from the same inputs.
+Every run and every preflight writes a `manifest.json`: the repository commits, the factory's version (the one `tiller --version` prints) and commit, the config hash, the model, the limits and where each came from, the image id, the hash of the prompt, each skill with its source and content hash, the hash of the context file and of the [repository map](configuration.md#factoryrepo_map) in it, the human messages the run carried, and the result. `tiller task manifest <runId> --check` tells you whether a run could still be rebuilt from the same inputs.
 
 ## Worker
 

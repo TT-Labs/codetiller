@@ -3,14 +3,15 @@ import { join, sep } from 'node:path'
 import { renderContext, type Skill } from './context.js'
 
 export interface ContextOverlay {
-  /** what the agent sees in its context file ('' = no skills, nothing written) */
+  /** what the agent sees in its context file ('' = no skills and no map, nothing written) */
   rendered: string
   /** put the workspace back exactly as it was before the overlay */
   restore(): Promise<void>
 }
 
 /**
- * Put the skills into the harness context file for one agent run, repo's own content first.
+ * Put the skills (and the repository map, when given) into the harness context file for one agent
+ * run, repo's own content first.
  *
  * The file is often a symlink (`CLAUDE.md -> AGENTS.md`). Writing through it would edit the target,
  * which then shows up in the agent's diff, and a link pointing outside the workspace would make the
@@ -22,8 +23,9 @@ export async function overlayContext(
   ws: string,
   contextFile: string,
   skills: Skill[],
+  repoMap?: string,
 ): Promise<ContextOverlay> {
-  if (!skills.length) return { rendered: '', restore: async () => {} }
+  if (!skills.length && !repoMap) return { rendered: '', restore: async () => {} }
   const path = join(ws, contextFile)
   const stat = await lstat(path).catch(() => null)
   let own: string | null = null
@@ -37,7 +39,7 @@ export async function overlayContext(
   } else if (stat?.isFile()) {
     own = await readFile(path, 'utf8')
   }
-  const rendered = renderContext(own ?? undefined, skills)
+  const rendered = renderContext(own ?? undefined, skills, repoMap)
   await writeFile(path, rendered)
   return {
     rendered,
