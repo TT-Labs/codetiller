@@ -28,8 +28,14 @@ export function createApi(ctx: ServerContext) {
       .use(sameOriginWrites)
       .use(mcpGate(ctx))
       .get('/health', (c) => c.json({ ok: true }))
-      // who the server takes this caller for: the page shows who is signed in
-      .get('/session', (c) => c.json({ person: c.get('person') ?? null, via: c.get('via') }))
+      // who the server takes this caller for: the page shows who is signed in. An MCP client
+      // (the call is marked and the gate let it in) also learns what it may do
+      .get('/session', (c) => {
+        const session = { person: c.get('person') ?? null, via: c.get('via') }
+        if (!c.get('mcp')) return c.json(session)
+        const { tools, write_calls_per_day } = ctx.mcp ?? mcpSettings(undefined)
+        return c.json({ ...session, mcp: { tools, write_calls_per_day } })
+      })
       .route('/tasks', taskRoutes(ctx))
       .route('/benchmarks', benchmarkRoutes(ctx))
       .route('/runs', runRoutes(ctx))

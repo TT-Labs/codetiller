@@ -1128,6 +1128,22 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
     expect(r.status).toBe(401)
   })
 
+  it('the session tells an MCP client what it may do; off, it is refused with the reason', async () => {
+    const both = apiWith({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 7 })
+    expect(await (await call(both, 'GET', '/api/session', MCP)).json()).toEqual({
+      person: null,
+      via: 'token',
+      mcp: { tools: ['read', 'write'], write_calls_per_day: 7 },
+    })
+    const read = apiWith({ enabled: true, tools: ['read'], write_calls_per_day: 50 })
+    expect(await (await call(read, 'GET', '/api/session', MCP)).json()).toMatchObject({
+      mcp: { tools: ['read'] },
+    })
+    const off = await call(apiWith(), 'GET', '/api/session', MCP)
+    expect(off.status).toBe(403)
+    expect(await error(off)).toMatch(/MCP clients are off on this factory/)
+  })
+
   it('with tools [read] reads go through and every write is refused', async () => {
     const app = apiWith({ enabled: true, tools: ['read'], write_calls_per_day: 50 })
     expect((await call(app, 'GET', '/api/tasks', MCP)).status).toBe(200)
@@ -1260,6 +1276,22 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
     )
     expect(rows).toEqual([{ token: expect.stringMatching(/^[0-9a-f]{64}$/), count: 2 }])
     expect(rows[0]?.token).not.toContain(TOKEN)
+  })
+
+  it('an import through MCP marks the tasks it creates', async () => {
+    // after the daily-limit test: a fresh day's count
+    own.sql.run('DELETE FROM mcp_writes')
+    const app = apiWith({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 })
+    const spy = vi
+      .spyOn(factory, 'importIssues')
+      .mockResolvedValue({ created: [], closed: [], queued: [], errors: [] })
+    try {
+      expect((await call(app, 'POST', '/api/tasks/import', MCP)).status).toBe(200)
+      expect((await call(app, 'POST', '/api/tasks/import')).status).toBe(200)
+      expect(spy.mock.calls).toEqual([['mcp'], [undefined]])
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 

@@ -643,7 +643,7 @@ A broken `server.auth.proxy` is an error when `tiller ui`, `tiller doctor` or `t
 
 ### server.mcp
 
-What an MCP client may do with the factory's API: another agent that reads tasks and queues work. Such a client calls the API with the [token](operations.md#the-ui-link-and-its-token) and marks every call with the header `x-tiller-via: mcp`. These settings apply to marked calls only. A call without the header (the dashboard, the CLI, your own scripts) behaves as it does without this section.
+What an MCP client may do with the factory's API: another agent that reads tasks and queues work. Such a client calls the API with the [token](operations.md#the-ui-link-and-its-token) and marks every call with the header `x-tiller-via: mcp`. These settings apply to marked calls only. A call without the header (the dashboard, the CLI, your own scripts) behaves as it does without this section. [`tiller mcp`](mcp.md) is such a client.
 
 ```yaml
 server:

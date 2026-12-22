@@ -981,8 +981,9 @@ export class Factory {
     )
   }
 
-  importIssues() {
-    return this.sync.importIssues()
+  /** `via`: `mcp` = an MCP client asked; the tasks it creates say so on their timeline */
+  importIssues(via?: Via) {
+    return this.sync.importIssues(via)
   }
 
   syncPrs() {
