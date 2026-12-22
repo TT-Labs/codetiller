@@ -206,7 +206,7 @@
    "id": "t-stop",
    "from": "preflight",
    "to": "waiting",
-   "label": "stop",
+   "label": "stop / approach",
    "points": [
     [
      585,

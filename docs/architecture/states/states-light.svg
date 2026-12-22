@@ -375,7 +375,7 @@ svg[data-theme="light"] { --bg: #f4f5f7; --grid: #e9edf2; --canvas-dot: #e2e7ec;
         </g>
         <g data-graph-role="automatic-crossover" style="--step:6">
           <path data-graph-role="automatic-crossover-underlay" d="M 585 182 L 585 222 Q 585 234 597 234 L 702.1 234 Q 714.1 234 714.1 246 L 714.1 346" fill="none" stroke="#ffffff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="preflight" data-edge-to="waiting" data-edge-label="stop" data-edge-key="6" data-edge-id="t-stop" data-composition-points="585,182;585,234;714.1,234;714.1,346" data-composition-crossover="halo" data-composition-independent="true" d="M 585 182 L 585 222 Q 585 234 597 234 L 702.1 234 Q 714.1 234 714.1 246 L 714.1 346" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.2" marker-end="url(#arrowhead)"/>
+          <path data-edge-from="preflight" data-edge-to="waiting" data-edge-label="stop / approach" data-edge-key="6" data-edge-id="t-stop" data-composition-points="585,182;585,234;714.1,234;714.1,346" data-composition-crossover="halo" data-composition-independent="true" d="M 585 182 L 585 222 Q 585 234 597 234 L 702.1 234 Q 714.1 234 714.1 246 L 714.1 346" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.2" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:7">
           <path data-graph-role="automatic-crossover-underlay" d="M 861 192 L 861 204 Q 861 216 873 216 L 940.1 216 Q 952.1 216 952.1 228 L 952.1 346" fill="none" stroke="#ffffff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -470,15 +470,15 @@ svg[data-theme="light"] { --bg: #f4f5f7; --grid: #e9edf2; --canvas-dot: #e2e7ec;
           <text data-detail="context" x="797" y="163" class="t-muted" font-size="9" text-anchor="middle">run, verify, push</text>
         </g>
 
-        <g id="node-waiting" data-node-id="waiting" data-node-label="WAITING_FOR_HUMAN" tabindex="0" role="button" aria-label="Focus WAITING_FOR_HUMAN, question / stop, Lifecycle state" aria-pressed="false" data-node-kind="waiting" data-node-sublabel="question / stop" data-node-context="Lifecycle state">
-          <title>WAITING_FOR_HUMAN · question / stop · Lifecycle state</title>
+        <g id="node-waiting" data-node-id="waiting" data-node-label="WAITING_FOR_HUMAN" tabindex="0" role="button" aria-label="Focus WAITING_FOR_HUMAN, question / stop / approach, Lifecycle state" aria-pressed="false" data-node-kind="waiting" data-node-sublabel="question / stop / approach" data-node-context="Lifecycle state">
+          <title>WAITING_FOR_HUMAN · question / stop / approach · Lifecycle state</title>
           <rect x="620.1458333333334" y="346" width="188" height="64" rx="8" class="c-mask"/>
           <rect x="620.1458333333334" y="346" width="188" height="64" rx="8" class="c-cloud" data-animate="node" style="--step:7" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="waiting" class="semantic-sigil s-cloud" transform="translate(626.1458333333334 352) scale(0.6875)">
             <path d="M4 2.5h8M4 13.5h8M5 3c0 2.8 2 3.2 3 5-1 1.8-3 2.2-3 5M11 3c0 2.8-2 3.2-3 5 1 1.8 3 2.2 3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="704.9458333333333" y="373" class="t-primary" font-size="12" font-weight="600" text-anchor="middle">WAITING_FOR_HUMAN</text>
-          <text data-detail="context" x="714.1458333333334" y="391" class="t-muted" font-size="9" text-anchor="middle">question / stop</text>
+          <text data-detail="context" x="714.1458333333334" y="391" class="t-muted" font-size="9" text-anchor="middle">question / stop / approach</text>
         </g>
 
         <g id="node-review" data-node-id="review" data-node-label="REVIEW" tabindex="0" role="button" aria-label="Focus REVIEW, nothing pushed, Lifecycle state" aria-pressed="false" data-node-kind="waiting" data-node-sublabel="nothing pushed" data-node-context="Lifecycle state">
@@ -566,9 +566,9 @@ svg[data-theme="light"] { --bg: #f4f5f7; --grid: #e9edf2; --canvas-dot: #e2e7ec;
           <rect x="548.5" y="80" width="66" height="16" rx="4" class="c-mask"/>
           <text x="581.5" y="91.5" class="t-muted" font-size="10" text-anchor="middle">later run</text>
         </g>
-        <g data-detail="context" data-edge-from="preflight" data-edge-to="waiting" data-edge-label="stop" data-edge-key="6" data-edge-id="t-stop">
-          <rect x="543" y="190" width="36" height="16" rx="4" class="c-mask"/>
-          <text x="561" y="201.5" class="t-muted" font-size="10" text-anchor="middle">stop</text>
+        <g data-detail="context" data-edge-from="preflight" data-edge-to="waiting" data-edge-label="stop / approach" data-edge-key="6" data-edge-id="t-stop">
+          <rect x="477" y="190" width="102" height="16" rx="4" class="c-mask"/>
+          <text x="528" y="201.5" class="t-muted" font-size="10" text-anchor="middle">stop / approach</text>
         </g>
         <g data-detail="context" data-edge-from="preflight" data-edge-to="failed" data-edge-label="error" data-edge-key="7" data-edge-id="t-pfail">
           <rect x="958.1" y="273" width="42" height="16" rx="4" class="c-mask"/>

@@ -10,7 +10,7 @@
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
       "link_mode": "web",
-      "revision": "b9081e0535ed0bd13cefe6b637e7d00d1038f702"
+      "revision": "05f784138506713617c8a8227e91a335ebaddf6b"
     }
   },
   "mainPath": [
@@ -31,20 +31,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 124,
-          "end_line": 138,
+          "line": 157,
+          "end_line": 171,
           "label": "created IMPORTED"
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 265,
-          "end_line": 303,
+          "line": 290,
+          "end_line": 328,
           "label": "enqueue"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 341,
-          "end_line": 377,
+          "line": 439,
+          "end_line": 475,
           "label": "Dependabot auto-cancel"
         }
       ]
@@ -58,13 +58,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 97,
-          "end_line": 116
+          "line": 110,
+          "end_line": 129
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 763,
-          "end_line": 779,
+          "line": 916,
+          "end_line": 932,
           "label": "worker pickup"
         }
       ]
@@ -75,17 +75,17 @@
       "label": "PREFLIGHT",
       "sublabel": "read-only check",
       "tag": "first run only",
-      "explanation": "Before the first run only, when preflight is on. The factory's gate compares the estimate with the size limits; too large, open questions or a failed assessment stop at WAITING_FOR_HUMAN.",
+      "explanation": "Before the first run only, when preflight is on. The factory's gate compares the estimate with the size limits; too large, open questions or a failed assessment stop at WAITING_FOR_HUMAN. With factory.approach on, a task that wants an approach gets a read-only approach run here too, then waits at WAITING_FOR_HUMAN for a person to approve it.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 123,
-          "end_line": 135
+          "line": 138,
+          "end_line": 150
         },
         {
           "path": "packages/core/src/factory/base.ts",
-          "line": 508,
-          "end_line": 512,
+          "line": 558,
+          "end_line": 562,
           "label": "wantsPreflight"
         },
         {
@@ -105,20 +105,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 864,
-          "end_line": 928,
+          "line": 1198,
+          "end_line": 1262,
           "label": "settle"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 1119,
-          "end_line": 1198,
+          "line": 1228,
+          "end_line": 1307,
           "label": "update"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 1261,
-          "end_line": 1325,
+          "line": 1366,
+          "end_line": 1430,
           "label": "verify again"
         }
       ]
@@ -127,21 +127,27 @@
       "id": "waiting",
       "type": "waiting",
       "label": "WAITING_FOR_HUMAN",
-      "sublabel": "question / stop",
+      "sublabel": "question / stop / approach",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 902,
-          "end_line": 907
+          "line": 1236,
+          "end_line": 1241
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 432,
-          "end_line": 481,
+          "line": 562,
+          "end_line": 611,
           "label": "split"
+        },
+        {
+          "path": "packages/core/src/factory/runs.ts",
+          "line": 168,
+          "end_line": 184,
+          "label": "approach"
         }
       ],
-      "explanation": "undefined A human answers in one action where the preflight offers it: run as one task, or accept the recommended answers."
+      "explanation": "The preflight stopped the task, the agent asked a question, or an approach waits for approval. A human answers in one action where the preflight offers it (run as one task, or accept the recommended answers), approves or replaces the approach (`tiller task approach`), splits or cancels."
     },
     {
       "id": "review",
@@ -157,13 +163,13 @@
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 359,
-          "end_line": 360
+          "line": 386,
+          "end_line": 387
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 442,
-          "end_line": 442
+          "line": 469,
+          "end_line": 469
         }
       ]
     },
@@ -176,20 +182,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 473,
-          "end_line": 489,
+          "line": 571,
+          "end_line": 587,
           "label": "merged / closed"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 1337,
-          "end_line": 1354,
+          "line": 1442,
+          "end_line": 1459,
           "label": "/tiller comment"
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 1079,
-          "end_line": 1085,
+          "line": 1180,
+          "end_line": 1186,
           "label": "CI fix"
         }
       ]
@@ -202,13 +208,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 478,
-          "end_line": 482
+          "line": 576,
+          "end_line": 580
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 626,
-          "end_line": 628,
+          "line": 766,
+          "end_line": 768,
           "label": "human complete"
         }
       ]
@@ -222,18 +228,18 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 97,
-          "end_line": 102
+          "line": 110,
+          "end_line": 115
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 887,
-          "end_line": 901
+          "line": 1221,
+          "end_line": 1235
         },
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 576,
-          "end_line": 586,
+          "line": 711,
+          "end_line": 721,
           "label": "restart"
         }
       ]
@@ -246,8 +252,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 630,
-          "end_line": 632
+          "line": 771,
+          "end_line": 773
         },
         {
           "path": "packages/core/src/factory/model.ts",
@@ -257,8 +263,8 @@
         },
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 82,
-          "end_line": 83,
+          "line": 83,
+          "end_line": 84,
           "label": "not yet run"
         }
       ]
@@ -308,7 +314,7 @@
       "id": "t-stop",
       "from": "preflight",
       "to": "waiting",
-      "label": "stop"
+      "label": "stop / approach"
     },
     {
       "id": "t-pfail",
@@ -396,7 +402,7 @@
       "items": [
         "Enqueue, answer, retry, /tiller: human (opt-in: alert tasks auto-queued)",
         "A human merges (opt-in: GitHub auto-merge); open states can be cancelled",
-        "Stop = too large, questions or failed preflight"
+        "Stop = too large, questions, failed preflight or an approach to approve"
       ]
     },
     {

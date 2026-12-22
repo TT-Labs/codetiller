@@ -16,6 +16,9 @@ codetiller is young. The path from a task to a verified draft pull request is te
 - Several attempts at one task side by side, on different models; a human picks one.
 - A queue that holds a task whose files overlap work in flight, and preflight questions answered in one action.
 - A model API rate limit holds runs back and queues them again, up to five times, instead of failing the task at once.
+- An approach a person approves before the first run, for the paths of a repository where a wrong approach is expensive to undo (opt-in: [`factory.approach`](configuration.md#factoryapproach)).
+- Follow-up rounds that resume the agent's session or start a fresh one ([`factory.followup`](configuration.md#factoryfollowup)), and `tiller task followups --replay` to compare the two on rounds you recorded.
+- A short map of the repository in the agent's context file (opt-in: [`factory.repo_map`](configuration.md#factoryrepo_map)).
 
 **Security work**
 
