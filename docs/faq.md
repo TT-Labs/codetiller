@@ -42,7 +42,7 @@ No. It opens draft pull requests, and queuing a run and merging are human action
 
 ## How do I give the agent feedback?
 
-Comment on the task's pull request with a line that starts with `/tiller`, followed by the instructions. The same agent session continues with your message. Only comments from the repository's owner, members of its organization and collaborators reach the agent. See [Pull requests](pull-requests.md).
+Comment on the task's pull request with a line that starts with `/tiller`, followed by the instructions. The same agent session continues with your message. Only comments from people who may push to the repository reach the agent. See [Pull requests](pull-requests.md).
 
 ## What does a run cost?
 

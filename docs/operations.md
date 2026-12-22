@@ -337,7 +337,7 @@ The second reader and the deep reader are not retried. A reading cut off by the 
 
 ## One worker at a time
 
-Runs are executed by one worker process: `tiller ui`, `tiller daemon` (the worker, issue intake and pull request sync without the UI) or `tiller task run` (the queue, in the foreground, until it is empty). Do not start two of them on one working directory. The worker runs at most [`factory.max_concurrent`](configuration.md#factorymax_concurrent) tasks at once, 2 by default; the others wait in the queue.
+Runs are executed by one worker process: `tiller ui`, `tiller daemon` (the worker, issue intake and pull request sync without the UI) or `tiller task run` (the queue, in the foreground, until it is empty). A second one on the same working directory is refused: the worker holds `.cache/worker.lock` while it works, and a starting worker that finds a live holder stops with its process id, before it fails a task or removes a container. A file left by a killed worker is taken over. The worker runs at most [`factory.max_concurrent`](configuration.md#factorymax_concurrent) tasks at once, 2 by default; the others wait in the queue.
 
 ## What to back up
 

@@ -44,6 +44,7 @@ import {
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
 import { Sync } from './sync.js'
+import { WorkerLock } from './worker-lock.js'
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,80}$/
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
@@ -64,6 +65,7 @@ export class Factory {
   private intakeTimer: NodeJS.Timeout | undefined
   /** only a started worker (ui server, `tiller task run`) executes; other processes just queue */
   private working = false
+  private workerLock: WorkerLock | undefined
   readonly items: WorkItems
   private readonly base: FactoryBase
   private readonly runs: Runs
@@ -876,6 +878,7 @@ export class Factory {
    * processes), poll the tracker for newly labelled issues and the forge for PR feedback.
    */
   start(pollMs = 2000, intakeMs = 60_000) {
+    this.claimWorker()
     for (const id of this.items.recoverInterrupted())
       this.base.log(`${id}: interrupted run → FAILED`)
     this.working = true
@@ -896,6 +899,18 @@ export class Factory {
     this.working = false
     clearInterval(this.timer)
     clearInterval(this.intakeTimer)
+    this.workerLock?.release()
+  }
+
+  /**
+   * Become the worker of this working directory, or throw when another process is: a worker that
+   * starts fails every RUNNING task and removes the sandbox containers, which next to a live worker
+   * are that worker's runs. `start` and `drain` call it; a caller that cleans up before them (the
+   * CLI removes left-over containers) calls it first.
+   */
+  claimWorker() {
+    this.workerLock ??= new WorkerLock(join(this.base.deps.workspaces.cacheDir, 'worker.lock'))
+    this.workerLock.claim()
   }
 
   /**
@@ -953,16 +968,22 @@ export class Factory {
    * returned, each with what it waits for, and start in a later run of the queue.
    */
   async drain(pollMs = 500): Promise<{ id: string; waits: string }[]> {
-    for (const id of this.items.recoverInterrupted())
-      this.base.log(`${id}: interrupted run → FAILED`)
-    this.working = true
-    this.kick()
-    while (this.base.active.size > 0 || this.heldQueued()) {
-      await new Promise((r) => setTimeout(r, pollMs))
+    this.claimWorker()
+    try {
+      for (const id of this.items.recoverInterrupted())
+        this.base.log(`${id}: interrupted run → FAILED`)
+      this.working = true
       this.kick()
+      while (this.base.active.size > 0 || this.heldQueued()) {
+        await new Promise((r) => setTimeout(r, pollMs))
+        this.kick()
+      }
+      this.working = false
+      return this.stillQueued()
+    } finally {
+      this.working = false
+      this.workerLock?.release()
     }
-    this.working = false
-    return this.stillQueued()
   }
 
   /** The queued tasks and what each one waits for, in words. */

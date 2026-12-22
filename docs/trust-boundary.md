@@ -139,7 +139,7 @@ The run manifest records such a reading as `run.kind: proving-review`, with `san
 - **The host never runs git inside a directory the agent wrote.** A repository's git configuration and hooks can execute commands; the factory commits the agent's work from a git directory the agent cannot reach.
 - **The GitHub token stays with the factory.** Git talks to GitHub with a header that is sent to `github.com` only.
 - **Instructions come from git, not from the workspace.** Repository skills and `.factory/factory.yaml` are read at the commit the task started from. An agent cannot edit the sandbox it runs in or the instructions it was given.
-- **Only maintainers reach the agent.** A `/tiller` comment queues a run only when its author is the repository's owner, an organization member or a collaborator.
+- **Only maintainers reach the agent.** A `/tiller` comment queues a run only when its author may push to the repository: the owner, or a permission of write, maintain or admin, asked of GitHub for each author.
 
 ## Text the agent writes
 

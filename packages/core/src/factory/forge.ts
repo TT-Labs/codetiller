@@ -1,4 +1,4 @@
-import { COMMAND, MAINTAINER_ASSOCIATIONS } from './feedback.js'
+import { COMMAND, OWNER_ASSOCIATION } from './feedback.js'
 import { GitHubApi, GraphQLError } from './github.js'
 import type { GitHubAuth } from './github-auth.js'
 import type { GitIdentity } from './repo.js'
@@ -718,7 +718,7 @@ export class GitHubForge implements Forge {
     // only commands are worth a call: who wrote any other comment does not matter
     const ask = new Set(
       all
-        .filter((c) => !MAINTAINER_ASSOCIATIONS.has(c.association) && COMMAND.test(c.body))
+        .filter((c) => c.association !== OWNER_ASSOCIATION && COMMAND.test(c.body))
         .map((c) => c.author)
         .filter(Boolean),
     )

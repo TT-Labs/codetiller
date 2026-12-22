@@ -481,6 +481,8 @@ export async function datasetTasks(dir: string): Promise<Task[]> {
  * on spending, or writing into a workspace, with nobody waiting for it.
  */
 export async function runWorker(factory: Factory, sandbox: WorkerSandbox) {
+  // before anything is removed: the containers of a live worker are its runs, not left-overs
+  factory.claimWorker()
   const left = await sandbox.reap()
   if (left) console.log(`removed ${left} container(s) a previous run of the factory left behind`)
   factory.start()

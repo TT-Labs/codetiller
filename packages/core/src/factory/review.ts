@@ -6,6 +6,7 @@ import { UserError } from '../util/errors.js'
 import { globProblem, matchGlobs } from '../util/glob.js'
 import { factoryOnlyError } from './preflight.js'
 import type { ProofResult } from './proof.js'
+import { reportObject } from './report-json.js'
 
 /**
  * The second reader. After a change passed verification, a read-only agent reads it
@@ -143,7 +144,9 @@ export function parseReview(
   const blocks = [...(finalText ?? '').matchAll(FENCE)]
   const raw = blocks.at(-1)?.[1]
   if (!raw) throw new Error(`no JSON block in the ${readerName(reader)}'s answer`)
-  const report = withoutIds(ReviewReportSchema.parse(JSON.parse(raw)))
+  const report = withoutIds(
+    ReviewReportSchema.parse(reportObject(raw, ['findings'], `the ${readerName(reader)}'s report`)),
+  )
   // the deep reader's prompt always asks for a failing case: one it names is a concern (#209)
   return classified(report, reader === 'second' ? classify : 'scenario')
 }
@@ -1058,6 +1061,7 @@ export type RoundAnswer = z.infer<typeof RoundAnswerSchema>
 export function parseRoundAnswer(finalText: string | undefined): RoundAnswer {
   const raw = [...(finalText ?? '').matchAll(FENCE)].at(-1)?.[1]
   if (!raw) throw new Error("no JSON block in the second reader's answer")
+  // no strictness here: an answer that names nothing resolves nothing, and every sent finding stays open
   const answer = RoundAnswerSchema.parse(JSON.parse(raw))
   return { ...answer, findings: withoutIds({ summary: '', findings: answer.findings }).findings }
 }

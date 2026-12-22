@@ -823,13 +823,41 @@ it('a base run whose report disagrees with its exit code is could_not_run, with 
   expect(v.log).toContain('=== suite main')
 })
 
-it('a renamed file keeps being one for the check files; only the test mapping lists both paths', async () => {
+it('a renamed check file is listed under both its paths: renamed away is removed', async () => {
   const { base, repo, deps, change } = await verifyFixture()
   rmSync(join(repo.workTree, 'conf', 'vitest.config.ts'))
   writeFileSync(join(repo.workTree, 'conf', 'vitest.config.mts'), 'export default {}\n')
   const head = await change({})
   const v = await verifyCommit(deps, base, head)
-  expect(v.sensitive).toEqual(['conf/vitest.config.mts'])
+  expect(v.sensitive).toEqual(['conf/vitest.config.mts', 'conf/vitest.config.ts'])
+})
+
+it('a check file renamed to a name that decides nothing is still a changed check file', async () => {
+  const { base, repo, deps, change } = await verifyFixture()
+  const config = readFileSync(join(repo.workTree, 'conf', 'vitest.config.ts'), 'utf8')
+  rmSync(join(repo.workTree, 'conf', 'vitest.config.ts'))
+  // the same content: git would report one renamed file, under its new name only
+  writeFileSync(join(repo.workTree, 'conf', 'notes.txt'), config)
+  const head = await change({})
+  const v = await verifyCommit(deps, base, head)
+  expect(v.sensitive).toEqual(['conf/vitest.config.ts'])
+})
+
+it('restoring the scripts of a package.json never reads or writes through a link', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const outside = mkdtempSync(join(tmpdir(), 'tiller-outside-'))
+  const victim = join(outside, 'package.json')
+  const before = `${JSON.stringify({ name: 'victim', scripts: { test: 'keep me' } })}\n`
+  writeFileSync(victim, before)
+  // a new package.json that is a link: its text is no JSON, so it counts as changed scripts
+  mkdirSync(join(deps.repo.workTree, 'x'))
+  symlinkSync(victim, join(deps.repo.workTree, 'x', 'package.json'))
+  const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\n' })
+  const v = await verifyCommit(deps, base, head)
+  expect(readFileSync(victim, 'utf8')).toBe(before)
+  expect(v.sensitive).toContain('x/package.json (scripts)')
+  expect(v).toMatchObject({ status: 'fail', baseChecks: { status: 'error' } })
+  expect(v.log).toContain('x/package.json is a link')
 })
 
 it('ids are relative to the directory of the toolchain, changed paths to the repository root', async () => {

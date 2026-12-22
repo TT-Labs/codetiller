@@ -1,4 +1,4 @@
-import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 import type { Parser, RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
@@ -84,6 +84,9 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
     if (!(await inside(tree, target))) throw new Error(`${path} leads outside the tree`)
     const before = await show(path)
     if (scripts) {
+      // the file is read and written in place: a link here would be followed out of the tree
+      if ((await lstat(target).catch(() => null))?.isSymbolicLink())
+        throw new Error(`${path} is a link`)
       const now = await readFile(target, 'utf8').catch(() => null)
       if (now === null) continue
       const pkg = JSON.parse(now) as { scripts?: unknown }
@@ -393,7 +396,8 @@ const scriptsOf = (json: string | null) => {
 
 /** What the change touches of the things that check it (read from trusted git, never the workspace). */
 async function sensitiveChanges(deps: VerifyDeps, base: string, commit: string) {
-  const changed = await changedFiles(deps, base, commit)
+  // without rename detection: a check file renamed away is a check file removed
+  const changed = await changedFiles(deps, base, commit, false)
   const show = (rev: string, path: string) =>
     deps.repo.git(['show', `${rev}:${path}`]).catch(() => null)
   const scripts: string[] = []
