@@ -7521,6 +7521,47 @@ it('resolved-version check: the target passes, and is said so', async () => {
   expect(prs[0]).toContain('- resolved lodash 4.18.1: allowed (target)')
 })
 
+it("resolved-version check: a head that does not contain the task's base commit is measured from where it left the base branch", async () => {
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    prs: [],
+  })
+  const steps = items.lastVerified(item.id)?.verdict?.steps
+  expect(steps?.some((s) => s.to === '4.18.1')).toBe(true)
+  // the base branch made the same bump itself, and the task's base commit moved there; the
+  // branch head is still the one from before (it does not contain the new base commit)
+  const repo = (
+    factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths.repo(item.id)
+  const head = await repo.head()
+  const moved = (
+    await repo.git([
+      '-c',
+      'user.name=t',
+      '-c',
+      'user.email=t@t',
+      'commit-tree',
+      `${head}^{tree}`,
+      '-p',
+      item.base_commit,
+      '-m',
+      'main: lodash 4.18.1',
+    ])
+  ).trim()
+  ;(items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db.run(
+    'UPDATE work_items SET base_commit = ? WHERE id = ?',
+    moved,
+    item.id,
+  )
+  await (await factory.verifyAgain(item.id)).done
+  // still the change's own bump, read from the merge-base, not "nothing moved" from the new base
+  expect(items.lastVerified(item.id)?.verdict?.steps).toEqual(steps)
+})
+
 it('the second reader is told which files the factory wrote and what the resolved-version check said', async () => {
   const { items, factory, item, prompts } = await lockfileTask({
     files: { 'pnpm-lock.yaml': T22_LOCK },

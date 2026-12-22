@@ -341,7 +341,7 @@ export class Delivery {
     }
     head = locked.head
     // a dependency task: the version the lockfile resolves the package to must be allowed
-    const resolved = await this.resolvedCheck(item, head, log)
+    const resolved = await this.resolvedCheck(item, from.base, head, log)
     if (resolved?.status === 'fail') {
       const note = resolved.message ?? 'verification failed: resolved version not allowed'
       items.verified(item.id, note, bareVerdict('fail', item.source), run.id)
@@ -670,11 +670,14 @@ export class Delivery {
    * ranges and (npm) the registry facts read at the task's current base. Alerts of an ecosystem
    * or a file the check does not read are skipped. An alert whose
    * range is missing or unreadable is asked of GitHub again first; facts read at another base
-   * are read again. Undefined = not such a task. A lockfile or range that cannot be read fails
-   * the check (`resolved-check.ts`); a crash of the check itself is a failure too, never a pass.
+   * are read again. The versions the change moved from are read at `base`, where `head` left
+   * the base branch ({@link FactoryBase.diffBase}), as the rest of verification measures it.
+   * Undefined = not such a task. A lockfile or range that cannot be read fails the check
+   * (`resolved-check.ts`); a crash of the check itself is a failure too, never a pass.
    */
   private async resolvedCheck(
     item: WorkItem,
+    base: string,
     head: string,
     log: (m: string) => void,
   ): Promise<ResolvedCheck | undefined> {
@@ -701,7 +704,8 @@ export class Delivery {
       }
       const eco = covered.ecosystem
       const headReading = await readResolvedOf(eco, at(head), manifests, name)
-      const baseReading = await readResolvedOf(eco, at(item.base_commit), manifests, name)
+      // the base as verification measures the change: where `head` left the base branch
+      const baseReading = await readResolvedOf(eco, at(base), manifests, name)
       check = checkResolved({ alerts, facts, head: headReading, base: baseReading.found })
       // what the merge decision holds the lockfile changes against
       if (check.status !== 'skipped')
