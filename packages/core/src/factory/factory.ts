@@ -10,6 +10,7 @@ import { FactoryBase, NO_PREFLIGHT, originRef } from './base.js'
 import { Delivery, provenRules, type ReadChangeOptions } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
 import { type ProofStatus, proofStatus } from './fix-round.js'
+import { type FollowupFilter, FollowupReplay, type FollowupRound } from './followup-replay.js'
 import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
@@ -68,12 +69,14 @@ export class Factory {
   private readonly runs: Runs
   private readonly sync: Sync
   private readonly delivery: Delivery
+  private readonly followups: FollowupReplay
 
   constructor(private readonly deps: FactoryDeps) {
     this.items = deps.items
     this.base = new FactoryBase(deps, () => this.kick())
     this.delivery = new Delivery(this.base)
     this.runs = new Runs(this.base, this.delivery)
+    this.followups = new FollowupReplay(this.base, this.delivery)
     this.sync = new Sync(this.base, this.delivery, (input) => this.create(input))
   }
 
@@ -1163,6 +1166,31 @@ export class Factory {
    */
   recordReread(spend: RereadSpend): number {
     const id = spend.id ?? this.items.costs.start('reread', spend.artifact, spend.started_at)
+    this.items.costs.update(id, spend)
+    return id
+  }
+
+  /** the recorded follow-up rounds of a period (`tiller task followups`) */
+  followupRounds(filter: FollowupFilter) {
+    return this.followups.rounds(filter)
+  }
+
+  /** what `factory.followup.cache_ttl: 1h` would have changed on the rounds, from their manifests */
+  followupCacheTtl(rounds: FollowupRound[]) {
+    return this.followups.cacheTtl(rounds)
+  }
+
+  /** one recorded round replayed in both arms; nothing is recorded on the task */
+  replayFollowup(round: FollowupRound) {
+    return this.followups.replay(round)
+  }
+
+  /**
+   * What a `followups --replay` batch has spent so far (`factory_costs`, kind `followups`), as
+   * {@link recordReread} does for `--reread`.
+   */
+  recordFollowups(spend: RereadSpend): number {
+    const id = spend.id ?? this.items.costs.start('followups', spend.artifact, spend.started_at)
     this.items.costs.update(id, spend)
     return id
   }

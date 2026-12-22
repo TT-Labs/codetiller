@@ -555,11 +555,13 @@ CREATE TABLE IF NOT EXISTS work_registry_facts (
 );
 
 -- Model spend of the factory that belongs to no task, one row per batch (`factory/factory-costs.ts`).
--- `kind` = `reread` (`tiller task review --reread`: recorded readings read again, nothing recorded
--- on the tasks). `cost_usd` and `readings` (the readings done) grow after each reading, so a batch
--- that is interrupted keeps what it spent; `finished_at` NULL = it never finished. `artifact` = the
--- batch's file (`<artifacts>/reread-<time>/reread.json`, written when it finishes). Shown by
--- `tiller analyze` apart from the tasks' spend; no budget reads this table.
+-- `kind` = `reread` (`tiller task review --reread`: recorded readings read again) or `followups`
+-- (`tiller task followups --replay`: recorded follow-up rounds replayed in pairs); neither records
+-- anything on the tasks. `cost_usd` and `readings` (the readings done; of `followups`, the rounds)
+-- grow after each one, so a batch that is interrupted keeps what it spent; `finished_at` NULL = it
+-- never finished. `artifact` = the batch's file (`<artifacts>/reread-<time>/reread.json`,
+-- `<artifacts>/followups-<time>/followups.json`, written when it finishes). Shown by `tiller
+-- analyze` apart from the tasks' spend; no budget reads this table.
 CREATE TABLE IF NOT EXISTS factory_costs (
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL,

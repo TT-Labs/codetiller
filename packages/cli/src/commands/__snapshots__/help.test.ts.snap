@@ -47,9 +47,10 @@ Commands:
   repo                                   repositories the factory works on: onboarding, their
                                          sandbox profile, the baseline check
   task                                   factory tasks: human-queued agent runs
-  analyze [options]                      the factory's own runs as a report: spend (and --reread
-                                         spend apart from it), time per phase, what started runs,
-                                         second reader, transcripts (read-only)
+  analyze [options]                      the factory's own runs as a report: spend (and the spend of
+                                         --reread and followups --replay apart from it), time per
+                                         phase, what started runs, second reader, transcripts
+                                         (read-only)
   help [command]                         display help for command
 
 $ tiller dataset --help
@@ -420,6 +421,14 @@ Commands:
                                        cancelled and their pull requests closed
   import                               import labelled issues, Dependabot and code scanning alerts
                                        (security.sources) now (IMPORTED, not queued)
+  followups [options] [id]             follow-up rounds of a period (runs after a task's first,
+                                       started by a human's message): how soon the answer came and
+                                       the run started after the run before
+                                       (factory.followup.cache_ttl); --replay: each round run again
+                                       twice from where it started, resumed session against fresh
+                                       session (factory.followup.continue), verified and read, with
+                                       paired deltas; records nothing on the tasks, its spend is
+                                       kept as the factory's (tiller analyze)
   manifest [options] <runId>           what a run was made of (repo commit, skills, model, image,
                                        prompt); --check: can it still be rebuilt
   metrics                              delivery, first pass, human interventions and cost over all
@@ -641,6 +650,27 @@ queued)
 Options:
   -h, --help  display help for command
 
+$ tiller task followups --help
+Usage: tiller task followups [options] [id]
+
+follow-up rounds of a period (runs after a task's first, started by a human's message): how soon the
+answer came and the run started after the run before (factory.followup.cache_ttl); --replay: each
+round run again twice from where it started, resumed session against fresh session
+(factory.followup.continue), verified and read, with paired deltas; records nothing on the tasks,
+its spend is kept as the factory's (tiller analyze)
+
+Options:
+  --since <date>  rounds whose run started on or after this date (required)
+  --until <date>  and before this date
+  --repo <name>   rounds of tasks of this repository (owner/name)
+  --replay        replay each round in a throwaway workspace, resume and fresh, through the model
+                  gateway with its run's config; costs money
+  --yes           with --replay: start without asking about the expected cost
+  --max-usd <n>   with --replay: no round starts once the batch has spent this much (default: the
+                  expected cost and a margin)
+  --json          print the rounds (or the batch) as JSON
+  -h, --help      display help for command
+
 $ tiller task manifest --help
 Usage: tiller task manifest [options] <runId>
 
@@ -689,8 +719,8 @@ Options:
 $ tiller analyze --help
 Usage: tiller analyze [options]
 
-the factory's own runs as a report: spend (and --reread spend apart from it), time per phase, what
-started runs, second reader, transcripts (read-only)
+the factory's own runs as a report: spend (and the spend of --reread and followups --replay apart
+from it), time per phase, what started runs, second reader, transcripts (read-only)
 
 Options:
   --since <date>     tasks created on or after this date (e.g. 2026-11-01)

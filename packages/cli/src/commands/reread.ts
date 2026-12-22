@@ -40,7 +40,7 @@ export interface Rereader {
 }
 
 /** a date option as an instant (ISO) */
-function instant(flag: string, v: string): string {
+export function instant(flag: string, v: string): string {
   const t = Date.parse(v)
   if (Number.isNaN(t)) throw new UserError(`${flag}: not a date: ${v}`)
   return new Date(t).toISOString()

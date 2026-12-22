@@ -368,7 +368,7 @@ A task whose earlier runs left no session to go on from (each failed before the 
 
 In both modes the factory adds the same notes: that verification of the last commit did not pass, that the last run was cut off by the rate limit, or that a merge of the base branch is still open. The cut-off note is worded for the mode: a resumed session is told to go on where it stopped, a fresh one that the work may be unfinished and where to find it. The run's manifest names the prompt template it used (`continue.md` or `continue-fresh.md`, `implement.md` for a first run), and the log line of a run says `resumed` or `fresh session`.
 
-Before every follow-up run, in both modes, the factory copies the task's agent state (its sessions) to `.cache/work/task-<id>.state.before-<run id>`, so a round can be replayed from where it started. See [Disk](operations.md#disk) for what that costs.
+Before every follow-up run, in both modes, the factory copies the task's agent state (its sessions) to `.cache/work/task-<id>.state.before-<run id>`, so a round can be replayed from where it started: [`tiller task followups --replay`](cli.md#follow-up-rounds) runs recorded rounds both ways to measure which setting delivers fixes for less. See [Disk](operations.md#disk) for what the copies cost.
 
 ## Look at a task
 
