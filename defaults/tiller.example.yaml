@@ -109,13 +109,13 @@ factory:
   # resume (default) = it continues the agent's session of the run before and hears what was said
   # since; fresh = a new session reads the task, the branch's diff so far (capped) and what was
   # said since. Either way the agent state is copied to .cache/work/task-<id>.state.before-<run>
-  # first. Recommended: open until the paired comparison has run; keep the default
-  # (docs/configuration.md#factoryfollowup).
+  # first. Recommended: fresh (cheaper per round in our replay, same delivered; replay your own
+  # rounds with `tiller task followups --replay` first; docs/configuration.md#factoryfollowup).
   # cache_ttl: how long the model API keeps a task run's prompt cache. 5m (default) = requests go
   # as the agent sent them; 1h = the model gateway marks every cache breakpoint of a write run
   # (not the preflight or readings) as an hour-long one. A cache write then costs 2x input in
   # place of 1.25x: worth it only when answers come after 5 minutes but within the hour.
-  # Recommended: open until measured; keep the default.
+  # Recommended: 5m (measure with `tiller task followups`).
   followup: { continue: resume, cache_ttl: 5m }
   # models a human may choose in the UI (default model, or per task) in place of a config's own,
   # per harness: a task offers only the models of its config's harness. A flat list is read as
