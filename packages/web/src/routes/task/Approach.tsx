@@ -20,7 +20,9 @@ export function ApproachGate({ data }: { data: TaskDetail }) {
   const settle = useSettleApproach(item.id)
   const written = approach?.text ?? ''
   const [correcting, setCorrecting] = useState(false)
-  const [text, setText] = useState(written)
+  // seeded when Correct it is clicked, from the text then: the page may have been open while the
+  // approach was written (or written again after a failure)
+  const [text, setText] = useState('')
   const labelId = useId()
   const atGate =
     item.state === 'WAITING_FOR_HUMAN' &&
@@ -91,7 +93,7 @@ export function ApproachGate({ data }: { data: TaskDetail }) {
                 disabled={settle.isPending}
                 onClick={() => {
                   setCorrecting(false)
-                  setText(written)
+                  setText('')
                 }}
               >
                 Discard correction
@@ -105,7 +107,13 @@ export function ApproachGate({ data }: { data: TaskDetail }) {
           <Button variant="primary" disabled={settle.isPending} onClick={() => settle.mutate({})}>
             Approve
           </Button>
-          <Button disabled={settle.isPending} onClick={() => setCorrecting(true)}>
+          <Button
+            disabled={settle.isPending}
+            onClick={() => {
+              setText(written)
+              setCorrecting(true)
+            }}
+          >
             Correct it
           </Button>
         </div>
@@ -134,14 +142,24 @@ export const approachStep = (text: string | null) =>
   STEP.find((s) => (text ?? '').startsWith(s.start))
 
 /**
+ * The factory's entry without its closing `Next: …` paragraph: it names the `tiller task approach`
+ * commands, and on the page the approach card's buttons do that. Only that closing paragraph is
+ * dropped; a `Next:` of the agent's own text stays.
+ */
+export const withoutCliNext = (text: string) => {
+  const at = text.lastIndexOf('\n\nNext: ')
+  return at >= 0 && text.slice(at).includes('tiller task approach') ? text.slice(0, at) : text
+}
+
+/**
  * An `approach` entry on the timeline. The factory's (the agent's run): its text, and the run's
  * conversation behind a toggle, as the preflight's card has it. A person's (asked for, approved,
  * corrected with their text): who, and what.
  */
 export function ApproachEntry({ e, taskId, time }: { e: TaskEvent; taskId: string; time: string }) {
   const [showRun, setShowRun] = useState(false)
-  const text = e.text ?? ''
-  const step = approachStep(text)
+  const step = approachStep(e.text)
+  const text = e.actor === 'factory' ? withoutCliNext(e.text ?? '') : (e.text ?? '')
   const who =
     e.actor === 'factory' ? null : `${e.person ?? 'you'}${e.via === 'mcp' ? ' via MCP' : ''}`
   return (

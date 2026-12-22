@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { TaskDetail } from '../../api'
+import { withoutCliNext } from './Approach'
 import { Timeline } from './Timeline'
 
 afterEach(cleanup)
@@ -79,7 +80,7 @@ it('approach entries: the agent text with its run behind a toggle, and who appro
           kind: 'approach',
           actor: 'factory',
           run_id: 'ap-1',
-          text: 'Approach written; the first run waits for a person (asked for when the task was queued).\n\n## Rule\n\nSort by date.',
+          text: 'Approach written; the first run waits for a person (asked for when the task was queued).\n\n## Rule\n\nSort by date.\n\nNext: approve it (`tiller task approach T-1 --approve`) or replace it (`tiller task approach T-1 --correct <file|->`).',
         }),
         event(3, {
           kind: 'approach',
@@ -93,6 +94,8 @@ it('approach entries: the agent text with its run behind a toggle, and who appro
     expect(entries[0]).toMatch(/asked for.*by bo/)
     expect(entries[1]).toMatch(/written.*Sort by date\..*Approach conversation/s)
     expect(entries[2]).toMatch(/corrected.*by ana.*Sort in the view only\./s)
+    // the CLI's next step is the card's buttons on the page
+    expect(entries[1]).not.toMatch(/Next:|tiller task approach/)
     // the written approach links to its run, as the preflight's card does
     expect(screen.getAllByText('Approach conversation')).toHaveLength(1)
     fireEvent.click(screen.getByText('Approach conversation'))
@@ -100,4 +103,17 @@ it('approach entries: the agent text with its run behind a toggle, and who appro
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it("an approach entry keeps a Next: of the agent's own text; only the factory's CLI tail goes", () => {
+  const own = '## Rule\n\nSort.\n\nNext: the view.'
+  expect(withoutCliNext(own)).toBe(own)
+  expect(
+    withoutCliNext(`${own}\n\nNext: approve it (\`tiller task approach T-1 --approve\`).`),
+  ).toBe(own)
+  expect(
+    withoutCliNext(
+      'Approach failed: timeout\n\nNext: enqueue again to have it written again, write it yourself (`tiller task approach T-1 --correct <file|->`), or cancel.',
+    ),
+  ).toBe('Approach failed: timeout')
 })

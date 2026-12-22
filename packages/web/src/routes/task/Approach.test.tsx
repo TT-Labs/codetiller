@@ -50,9 +50,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-const show = (data: TaskDetail) =>
+const client = () => new QueryClient()
+const show = (data: TaskDetail, qc = client()) =>
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={qc}>
       <ApproachGate data={data} />
     </QueryClientProvider>,
   )
@@ -101,4 +102,40 @@ it('nothing to show when no approach waits', () => {
     expect(container.textContent).toBe('')
     cleanup()
   }
+})
+
+it('a page open while the approach was written: Correct it starts from the text written since', () => {
+  const qc = client()
+  const writing = atGate(
+    { state: 'requested', text: null, run_id: null, cost_usd: null },
+    { item: { id: 'T-1', title: 'Sort it', state: 'PREFLIGHT', repo: 'o/r' } },
+  )
+  const { container, rerender } = show(writing, qc)
+  expect(container.textContent).toBe('')
+  rerender(
+    <QueryClientProvider client={qc}>
+      <ApproachGate data={atGate()} />
+    </QueryClientProvider>,
+  )
+  fireEvent.click(screen.getByText('Correct it'))
+  expect((screen.getByLabelText('Corrected approach') as HTMLTextAreaElement).value).toBe(WRITTEN)
+})
+
+it('written again after a failure, with the page open: Correct it starts from the new text', () => {
+  const qc = client()
+  const { rerender } = show(atGate({ state: 'failed', text: null }), qc)
+  expect((screen.getByLabelText('Your approach') as HTMLTextAreaElement).value).toBe('')
+  const again = WRITTEN.replace('Sort by date.', 'Sort by date, newest first.')
+  rerender(
+    <QueryClientProvider client={qc}>
+      <ApproachGate data={atGate({ text: again })} />
+    </QueryClientProvider>,
+  )
+  fireEvent.click(screen.getByText('Correct it'))
+  expect((screen.getByLabelText('Corrected approach') as HTMLTextAreaElement).value).toBe(again)
+  // discarded and opened again: the text as it is then, not the earlier edit
+  fireEvent.change(screen.getByLabelText('Corrected approach'), { target: { value: 'mine' } })
+  fireEvent.click(screen.getByText('Discard correction'))
+  fireEvent.click(screen.getByText('Correct it'))
+  expect((screen.getByLabelText('Corrected approach') as HTMLTextAreaElement).value).toBe(again)
 })
