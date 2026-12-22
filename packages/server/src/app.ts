@@ -127,9 +127,12 @@ export const signIn = (ctx: Pick<ServerContext, 'token' | 'proxy'>): MiddlewareH
  * marker a call passes as before. With it: refused when MCP is off, when signed in through the
  * proxy rather than with the token, for a read without `read` or a write without `write` in
  * `tools`, for a write other than the few an MCP client may make (`mcpWriteAllowed`) or an
- * enqueue that chooses the model, and once the token's writes of the UTC day reach `write_calls_per_day`. Every write let through counts,
+ * enqueue whose body carries anything but `message`, and once the token's writes of the UTC day reach `write_calls_per_day`. Every write let through counts,
  * whatever the factory then answers. The routes learn from `mcp` that the call came this way.
  */
+/** what the body of an enqueue through MCP may carry */
+const MCP_ENQUEUE_KEYS = new Set(['message'])
+
 export const mcpGate = (ctx: Pick<ServerContext, 'store' | 'mcp'>): MiddlewareHandler<ApiEnv> => {
   const settings = ctx.mcp ?? mcpSettings(undefined)
   const writes = new McpWrites(ctx.store.sql)
@@ -158,12 +161,18 @@ export const mcpGate = (ctx: Pick<ServerContext, 'store' | 'mcp'>): MiddlewareHa
         return refuse(
           `${c.req.method} ${c.req.path} is a human's: an MCP client may create, enqueue and cancel tasks, import issues and sync pull requests`,
         )
-      // the model of a task is a human's to choose (PUT /:id/model is refused above), on an
-      // enqueue too; the body is read once and kept for the route
+      // an enqueue carries a message and nothing else: a caller that may have read injected text
+      // must not choose the model, skip the preflight, the overlap wait or the questions. Known
+      // keys and ones not known yet alike; the body is read once and kept for the route
       if (/\/enqueue$/.test(c.req.path)) {
-        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown> | null
-        if (body && typeof body === 'object' && body.model !== undefined)
-          return refuse("the model of a task is a human's to choose: enqueue without model")
+        const body: unknown = await c.req.json().catch(() => ({}))
+        if (typeof body !== 'object' || body === null || Array.isArray(body))
+          return refuse('the body of an enqueue is a JSON object with message only')
+        const other = Object.keys(body).filter((k) => !MCP_ENQUEUE_KEYS.has(k))
+        if (other.length)
+          return refuse(
+            `an enqueue takes message only; ${other.map((k) => JSON.stringify(k)).join(', ')} is a human's to send`,
+          )
       }
       // counted per token: a digest, so the table never holds the token
       const token = digest(c.req.header(TOKEN_HEADER) ?? '').toString('hex')

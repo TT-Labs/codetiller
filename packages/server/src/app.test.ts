@@ -1167,12 +1167,38 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
       expect([method, path, r.status]).toEqual([method, path, 403])
       expect(await error(r)).toMatch(/is a human's: an MCP client may create, enqueue and cancel/)
     }
-    // nor may an enqueue choose the model on the way
-    const withModel = await call(app, 'POST', `/api/tasks/${id}/enqueue`, MCP, {
-      model: 'claude-sonnet-5-5',
+    // an enqueue carries a message only: every other key, known or not, is refused and named
+    for (const [key, value] of [
+      ['model', 'claude-sonnet-5-5'],
+      ['model', null],
+      ['skipPreflight', true],
+      ['outOfOrder', true],
+      ['asOne', true],
+      ['acceptRecommendations', true],
+      ['skipEverything', true],
+    ] as const) {
+      const r = await call(app, 'POST', `/api/tasks/${id}/enqueue`, MCP, {
+        message: 'go',
+        [key]: value,
+      })
+      expect([key, r.status]).toEqual([key, 403])
+      expect(await error(r)).toBe(
+        `refused for MCP: an enqueue takes message only; "${key}" is a human's to send`,
+      )
+    }
+    const both = await call(app, 'POST', `/api/tasks/${id}/enqueue`, MCP, {
+      outOfOrder: true,
+      skipPreflight: false,
     })
-    expect(withModel.status).toBe(403)
-    expect(await error(withModel)).toMatch(/the model of a task is a human's to choose/)
+    expect(await error(both)).toMatch(/"outOfOrder", "skipPreflight" is a human's to send/)
+    for (const body of [['message'], 'go']) {
+      const r = await call(app, 'POST', `/api/tasks/${id}/enqueue`, MCP, body)
+      expect(r.status).toBe(403)
+      expect(await error(r)).toMatch(/a JSON object with message only/)
+    }
+    expect(items.events(id).filter((e) => e.kind === 'message' || e.kind === 'enqueued')).toEqual(
+      [],
+    )
     expect(items.model(id)).toBeUndefined()
     expect(items.get(id)?.state).toBe('IMPORTED')
     expect(items.experiments().has(id)).toBe(false)
