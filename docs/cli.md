@@ -231,7 +231,7 @@ Options of `tiller task followups`:
 `tiller analyze` does not migrate. On a database from an older tiller it stops with:
 
 ```text
-/srv/tiller/tiller.db has schema version 11, this tiller reads 18: to leave it as it is, upgrade a copy: copy tiller.db with its tiller.db-wal and tiller.db-shm files (where there are) into a new directory, run `tiller task list` in that directory (it upgrades the copy), then run `tiller analyze --db <that directory>/tiller.db`
+/srv/tiller/tiller.db has schema version 11, this tiller reads 19: to leave it as it is, upgrade a copy: copy tiller.db with its tiller.db-wal and tiller.db-shm files (where there are) into a new directory, run `tiller task list` in that directory (it upgrades the copy), then run `tiller analyze --db <that directory>/tiller.db`
 ```
 
 Every other command opens `tiller.db` of the directory it runs in and upgrades it, so upgrade a copy in a directory of its own. The directory needs nothing else, no `tiller.yaml`:
