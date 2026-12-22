@@ -213,6 +213,17 @@ export const MIGRATIONS: Migration[] = [
       ).run(new Date().toISOString())
     },
   },
+  {
+    name: 'timeline entries say when they came through an MCP client (work_events.via; mcp_writes)',
+    // entries from before keep NULL: there were no MCP clients. schema.sql creates mcp_writes on
+    // every open; a tiller from before ignores the table, so only the column needs this step.
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_events)').all() as { name: string }[]
+      ).map((c) => c.name)
+      if (!columns.includes('via')) db.exec('ALTER TABLE work_events ADD COLUMN via TEXT')
+    },
+  },
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

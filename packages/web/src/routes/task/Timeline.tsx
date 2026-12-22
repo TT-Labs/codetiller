@@ -85,6 +85,9 @@ function Linked({ text }: { text: string }) {
   })
 }
 
+/** a human's entry that came through an MCP client (tiller.yaml `server.mcp`) */
+export const viaMcp = (e: Pick<TaskEvent, 'via'>) => e.via === 'mcp'
+
 export function Timeline({ data }: { data: TaskDetail }) {
   const runs = new Map(data.runs.map((r) => [r.id, r]))
   return (
@@ -148,9 +151,14 @@ function TimelineEvent({
       return (
         <Item icon={<User className="size-3.5" />}>
           {/* the factory's own message to the agent (review findings, CI logs, conflicts); else
-              the person the sign-in proxy named, without one this dashboard's user */}
+              the person the sign-in proxy named, without one this dashboard's user; marked when
+              it came through an MCP client */}
           <Bubble
-            who={e.actor === 'factory' ? 'factory' : (e.person ?? 'you')}
+            who={
+              e.actor === 'factory'
+                ? 'factory'
+                : `${e.person ?? 'you'}${viaMcp(e) ? ' via MCP' : ''}`
+            }
             time={time}
             className="bg-subtle"
           >
@@ -207,6 +215,7 @@ function TimelineEvent({
           <span className="min-w-0 whitespace-pre-wrap break-words">
             <span className="font-medium text-fg-muted">{e.kind}</span>
             {e.person ? ` by ${e.person}` : null}
+            {viaMcp(e) ? ' via MCP' : null}
             {e.text ? (
               <>
                 {' · '}

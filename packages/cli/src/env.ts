@@ -21,10 +21,12 @@ import {
   type LocalModels,
   loadTask,
   localModelsSetting,
+  type McpSettings,
   type ModelGateway,
   type ModelLimitsByModel,
   type ModelsByHarness,
   maxConcurrentSetting,
+  mcpSettings,
   modelLimitsSetting,
   modelsByHarness,
   type NamingSettings,
@@ -173,15 +175,20 @@ export function uiToken(): string {
   return token
 }
 
-/** tiller.yaml `server`: how people sign in to the dashboard besides the token. */
-export function loadServerConfig(): { proxy?: ProxyAuth } {
+/**
+ * tiller.yaml `server`: how people sign in to the dashboard besides the token, and what an MCP
+ * client may do (`server.mcp`). A broken value of either is an error here.
+ */
+export function loadServerConfig(): { proxy?: ProxyAuth; mcp: McpSettings } {
   let raw = ''
   try {
     raw = readFileSync(resolve('tiller.yaml'), 'utf8')
   } catch {}
-  const server = (parse(raw) as { server?: { auth?: { proxy?: unknown } } } | null)?.server
+  const server = (parse(raw) as { server?: { auth?: { proxy?: unknown }; mcp?: unknown } } | null)
+    ?.server
   const proxy = proxyAuthSetting(server?.auth?.proxy)
-  return proxy ? { proxy } : {}
+  const mcp = mcpSettings(server?.mcp)
+  return proxy ? { proxy, mcp } : { mcp }
 }
 
 /**

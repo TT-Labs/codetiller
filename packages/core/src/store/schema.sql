@@ -132,7 +132,10 @@ CREATE TABLE IF NOT EXISTS work_events (
   -- the second reader's findings) or `deep_findings_by_hand` (the deep reader's); on a `review`
   -- entry, `reading_skipped`: a setting left a head unread (see work_reading_skips.event_id);
   -- NULL = none of these
-  cause TEXT
+  cause TEXT,
+  -- how a human's entry came: `mcp` = through an MCP client (an API call marked `x-tiller-via:
+  -- mcp`, tiller.yaml `server.mcp`); NULL = otherwise (the dashboard, the CLI, an entry from before)
+  via TEXT
 );
 
 -- One draft PR per work item; later runs push to the same branch.
@@ -547,4 +550,14 @@ CREATE TABLE IF NOT EXISTS factory_costs (
 CREATE TABLE IF NOT EXISTS factory_marks (
   key TEXT PRIMARY KEY,
   at TEXT NOT NULL
+);
+
+-- Writes of MCP clients (API calls marked `x-tiller-via: mcp`) per API token and UTC day, for
+-- tiller.yaml `server.mcp.write_calls_per_day`. `token` = the SHA-256 of the token in hex, never
+-- the token; `day` = `YYYY-MM-DD` in UTC. A write over the limit is refused and not counted.
+CREATE TABLE IF NOT EXISTS mcp_writes (
+  token TEXT NOT NULL,
+  day TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (token, day)
 );

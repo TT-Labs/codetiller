@@ -1031,3 +1031,294 @@ describe("answers at the preflight's gate", () => {
     own.close()
   })
 })
+
+describe('calls of an MCP client (x-tiller-via: mcp)', () => {
+  const TOKEN = 'secret-token'
+  let own: Store
+  let items: WorkItems
+  let factory: Factory
+  const ids: string[] = []
+
+  beforeAll(() => {
+    own = new Store(':memory:', join(root, 'artifacts'))
+    items = new WorkItems(own)
+    for (const title of ['One', 'Two', 'Three', 'Four'])
+      ids.push(
+        items.create({
+          title,
+          body: 'b',
+          repo: 'o/r',
+          dataset: 'ds',
+          config: 'c0',
+          base_commit: 'abc',
+          source: 'manual',
+          external_url: null,
+        }).id,
+      )
+    factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+      models: { 'claude-code': ['claude-sonnet-5-5'], codex: [] },
+    })
+  })
+  afterAll(() => own.close())
+
+  const apiWith = (mcp?: Parameters<typeof createApi>[0]['mcp']) =>
+    createApi({ store: own, root, factory, token: TOKEN, hosts: ['localhost'], mcp })
+  const MCP = { 'x-tiller-via': 'mcp' }
+  const call = (
+    app: ReturnType<typeof createApi>,
+    method: string,
+    path: string,
+    headers: Record<string, string> = {},
+    body?: unknown,
+  ) =>
+    app.request(path, {
+      method,
+      ...(method === 'GET' ? {} : { body: JSON.stringify(body ?? {}) }),
+      headers: {
+        host: 'localhost',
+        'x-tiller-token': TOKEN,
+        ...(method === 'GET' ? {} : { 'content-type': 'application/json' }),
+        ...headers,
+      },
+    })
+  const error = async (r: Response) => ((await r.json()) as { error: string }).error
+
+  it('without the header nothing changes, whatever server.mcp says', async () => {
+    for (const app of [
+      apiWith(),
+      apiWith({ enabled: false, tools: ['read'], write_calls_per_day: 50 }),
+      apiWith({ enabled: true, tools: ['read'], write_calls_per_day: 1 }),
+    ]) {
+      expect((await call(app, 'GET', '/api/tasks')).status).toBe(200)
+      // a write MCP may never make, and settings, go through for the dashboard and the CLI
+      const put = await call(app, 'PUT', '/api/tasks/settings', {}, { default_model: null })
+      expect(put.status).toBe(200)
+      const exp = await call(app, 'PUT', `/api/tasks/${ids[3]}/experiment`, {}, { on: false })
+      expect(exp.status).toBe(200)
+    }
+    // the session does not take the dashboard for a client
+    const s = await call(apiWith(), 'GET', '/api/session')
+    expect(await s.json()).toEqual({ person: null, via: 'token' })
+    expect(items.events(ids[3] as string).every((e) => e.via === null)).toBe(true)
+  })
+
+  it('with enabled: false (the default) every call with the header is refused, reads too', async () => {
+    for (const app of [
+      apiWith(),
+      apiWith({ enabled: false, tools: ['read', 'write'], write_calls_per_day: 50 }),
+    ])
+      for (const [method, path] of [
+        ['GET', '/api/health'],
+        ['GET', '/api/tasks'],
+        ['GET', `/api/tasks/${ids[0]}`],
+        ['POST', `/api/tasks/${ids[0]}/enqueue`],
+        ['POST', '/api/tasks/sync'],
+      ] as const) {
+        const r = await call(app, method, path, MCP)
+        expect([method, path, r.status]).toEqual([method, path, 403])
+        expect(await error(r)).toMatch(/MCP clients are off on this factory.*server\.mcp\.enabled/)
+      }
+    expect(items.get(ids[0] as string)?.state).toBe('IMPORTED')
+    // still signed in first: no token, no answer about MCP
+    const r = await apiWith().request('/api/health', { headers: { host: 'localhost', ...MCP } })
+    expect(r.status).toBe(401)
+  })
+
+  it('with tools [read] reads go through and every write is refused', async () => {
+    const app = apiWith({ enabled: true, tools: ['read'], write_calls_per_day: 50 })
+    expect((await call(app, 'GET', '/api/tasks', MCP)).status).toBe(200)
+    expect((await call(app, 'GET', `/api/tasks/${ids[0]}`, MCP)).status).toBe(200)
+    for (const path of [
+      `/api/tasks/${ids[0]}/enqueue`,
+      `/api/tasks/${ids[0]}/cancel`,
+      '/api/tasks',
+    ]) {
+      const r = await call(app, 'POST', path, MCP)
+      expect([path, r.status]).toEqual([path, 403])
+      expect(await error(r)).toMatch(/writes are not among the MCP tools.*server\.mcp\.tools/)
+    }
+    expect(items.get(ids[0] as string)?.state).toBe('IMPORTED')
+    // a header of another value is not taken for the marker, nor ignored
+    const odd = await call(app, 'GET', '/api/tasks', { 'x-tiller-via': 'dashboard' })
+    expect(odd.status).toBe(400)
+    expect(await error(odd)).toMatch(/x-tiller-via must be mcp/)
+  })
+
+  it("a write that is a human's is refused for MCP, and not counted", async () => {
+    const app = apiWith({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 })
+    const id = ids[1] as string
+    for (const [method, path, body] of [
+      ['POST', `/api/tasks/${id}/verify`, { acceptRemoved: true, acceptChecks: true }],
+      ['POST', `/api/tasks/${id}/complete`, {}],
+      ['PUT', '/api/tasks/settings', { default_model: null }],
+      ['POST', `/api/tasks/${id}/update`, {}],
+      ['POST', `/api/tasks/${id}/review/send`, { findings: 'all', reading: 'r' }],
+      ['POST', `/api/tasks/${id}/split`, {}],
+      ['POST', `/api/tasks/${id}/attempts`, { count: 2 }],
+      ['POST', `/api/tasks/${id}/pick`, {}],
+      ['PUT', `/api/tasks/${id}/experiment`, { on: true }],
+      ['PUT', `/api/tasks/${id}/model`, { model: null }],
+    ] as const) {
+      const r = await call(app, method, path, MCP, body)
+      expect([method, path, r.status]).toEqual([method, path, 403])
+      expect(await error(r)).toMatch(/is a human's: an MCP client may create, enqueue and cancel/)
+    }
+    // an enqueue carries a message only: every other key, known or not, is refused and named
+    for (const [key, value] of [
+      ['model', 'claude-sonnet-5-5'],
+      ['model', null],
+      ['skipPreflight', true],
+      ['outOfOrder', true],
+      ['asOne', true],
+      ['acceptRecommendations', true],
+      ['skipEverything', true],
+    ] as const) {
+      const r = await call(app, 'POST', `/api/tasks/${id}/enqueue`, MCP, {
+        message: 'go',
+        [key]: value,
+      })
+      expect([key, r.status]).toEqual([key, 403])
+      expect(await error(r)).toBe(
+        `refused for MCP: an enqueue takes message only; "${key}" is a human's to send`,
+      )
+    }
+    const both = await call(app, 'POST', `/api/tasks/${id}/enqueue`, MCP, {
+      outOfOrder: true,
+      skipPreflight: false,
+    })
+    expect(await error(both)).toMatch(/"outOfOrder", "skipPreflight" is a human's to send/)
+    for (const body of [['message'], 'go']) {
+      const r = await call(app, 'POST', `/api/tasks/${id}/enqueue`, MCP, body)
+      expect(r.status).toBe(403)
+      expect(await error(r)).toMatch(/a JSON object with message only/)
+    }
+    expect(items.events(id).filter((e) => e.kind === 'message' || e.kind === 'enqueued')).toEqual(
+      [],
+    )
+    // a new task carries title, body and repo only: no model, branch, config or profile
+    const task = { title: 't', body: 'b', repo: 'o/r' }
+    for (const [key, value] of [
+      ['model', 'claude-sonnet-5-5'],
+      ['ref', 'main'],
+      ['config', 'c0'],
+      ['dataset', 'ds'],
+      ['promptTemplate', 'x.md'],
+    ] as const) {
+      const r = await call(app, 'POST', '/api/tasks', MCP, { ...task, [key]: value })
+      expect([key, r.status]).toEqual([key, 403])
+      expect(await error(r)).toBe(
+        `refused for MCP: a new task takes title, body, repo only; "${key}" is a human's to send`,
+      )
+    }
+    const notObject = await call(app, 'POST', '/api/tasks', MCP, ['title'])
+    expect(await error(notObject)).toMatch(/the body of a new task is a JSON object with title/)
+    const before = items.list().length
+    expect(items.model(id)).toBeUndefined()
+    expect(items.list().length).toBe(before)
+    expect(items.get(id)?.state).toBe('IMPORTED')
+    expect(items.experiments().has(id)).toBe(false)
+    expect(own.sql.one('SELECT count(*) AS n FROM mcp_writes')).toEqual({ n: 0 })
+  })
+
+  it('an enqueue through MCP is marked on the timeline; over the daily limit a write is refused with the reason', async () => {
+    const app = apiWith({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 2 })
+    const [a, b] = [ids[1] as string, ids[2] as string]
+    const queued = await call(app, 'POST', `/api/tasks/${a}/enqueue`, MCP, { message: 'go on' })
+    expect(queued.status).toBe(200)
+    const events = items.events(a)
+    expect(events.find((e) => e.kind === 'message')).toMatchObject({ text: 'go on', via: 'mcp' })
+    expect(events.find((e) => e.kind === 'enqueued')).toMatchObject({ actor: 'human', via: 'mcp' })
+    // the timeline the page reads carries the mark
+    const detail = (await (await call(app, 'GET', `/api/tasks/${a}`, MCP)).json()) as {
+      events: { kind: string; via: string | null }[]
+    }
+    expect(detail.events.find((e) => e.kind === 'enqueued')?.via).toBe('mcp')
+    expect(detail.events.find((e) => e.kind === 'created')?.via).toBeNull()
+
+    const cancelled = await call(app, 'POST', `/api/tasks/${a}/cancel`, MCP)
+    expect(cancelled.status).toBe(200)
+    expect(items.events(a).at(-1)).toMatchObject({ text: 'CANCELLED', via: 'mcp' })
+
+    // the third write of the day is refused, saying why, and changes nothing
+    const over = await call(app, 'POST', `/api/tasks/${b}/enqueue`, MCP, {})
+    expect(over.status).toBe(429)
+    expect(await error(over)).toMatch(
+      /the 2 writes a day of this token \(tiller\.yaml server\.mcp\.write_calls_per_day\) are used up; more after 00:00 UTC/,
+    )
+    expect(items.get(b)?.state).toBe('IMPORTED')
+    // reads go on, and so does the dashboard without the header, unmarked
+    expect((await call(app, 'GET', `/api/tasks/${b}`, MCP)).status).toBe(200)
+    expect((await call(app, 'POST', `/api/tasks/${b}/enqueue`, {}, {})).status).toBe(200)
+    expect(items.events(b).find((e) => e.kind === 'enqueued')?.via).toBeNull()
+    // counted per token: a digest, never the token
+    const rows = own.sql.all<{ token: string; count: number }>(
+      'SELECT token, count FROM mcp_writes',
+    )
+    expect(rows).toEqual([{ token: expect.stringMatching(/^[0-9a-f]{64}$/), count: 2 }])
+    expect(rows[0]?.token).not.toContain(TOKEN)
+  })
+})
+
+it('an MCP client signs in with the token: through the proxy its calls are refused', async () => {
+  const own = new Store(':memory:', join(root, 'artifacts'))
+  const app = createApi({
+    store: own,
+    root,
+    token: 'secret-token',
+    proxy: { header: 'X-Forwarded-User', trusted: ['10.0.0.0/8'] },
+    mcp: { enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 },
+  })
+  const r = await app.request(
+    '/api/health',
+    { headers: { 'x-forwarded-user': 'alice', 'x-tiller-via': 'mcp' } },
+    { incoming: { socket: { remoteAddress: '10.0.0.5' } } },
+  )
+  expect(r.status).toBe(403)
+  expect(((await r.json()) as { error: string }).error).toMatch(/signs in with the API token/)
+  own.close()
+})
+
+it("a task created through MCP runs with its repository's profile and config, none the client names", async () => {
+  const own = new Store(':memory:', join(root, 'artifacts'))
+  const factory = new Factory({
+    items: new WorkItems(own),
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces(join(root, '.cache')),
+    root,
+    projects: [{ repo: 'o/known', profile: 'ds', config: 'from-project', label: 'tiller' }],
+  })
+  const app = createApi({
+    store: own,
+    root,
+    factory,
+    mcp: { enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 },
+  })
+  const create = (repo: string) =>
+    app.request('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ title: 't', body: 'b', repo }),
+      headers: { 'content-type': 'application/json', 'x-tiller-via': 'mcp' },
+    })
+  // the repository's own config is the one loaded (here: one that is not there)
+  const known = await create('o/known')
+  expect(known.status).toBe(400)
+  expect(((await known.json()) as { error: string }).error).toMatch(/^config from-project: /)
+  // a repository the factory does not know has no config to take
+  const unknown = await create('o/other')
+  expect(unknown.status).toBe(400)
+  expect(((await unknown.json()) as { error: string }).error).toMatch(
+    /o\/other is not a repository the factory knows.*through MCP a task takes the repository's profile and config/,
+  )
+  // without the header the caller still names config and profile, as before
+  const human = await app.request('/api/tasks', {
+    method: 'POST',
+    body: JSON.stringify({ title: 't', body: 'b', repo: 'o/known', dataset: '', config: 'mine' }),
+    headers: { 'content-type': 'application/json' },
+  })
+  expect(((await human.json()) as { error: string }).error).toMatch(/^config mine: /)
+  own.close()
+})

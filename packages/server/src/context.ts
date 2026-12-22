@@ -3,6 +3,7 @@ import {
   type Factory,
   loadSplit,
   loadTask,
+  type McpSettings,
   type ProxyAuth,
   type Store,
   type Task,
@@ -30,15 +31,23 @@ export interface ServerContext {
   proxy?: ProxyAuth
   /** `Host` values the server answers to (`127.0.0.1:<port>`, `localhost:<port>`); absent = any */
   hosts?: string[]
+  /**
+   * What a call marked `x-tiller-via: mcp` (an MCP client) may do (tiller.yaml `server.mcp`).
+   * Absent = the defaults: off, every such call is refused. Calls without the marker are not
+   * affected.
+   */
+  mcp?: McpSettings
 }
 
-/** What the sign-in middleware (`signIn`) leaves for the routes. */
+/** What the sign-in middleware (`signIn`) and the MCP gate (`mcpGate`) leave for the routes. */
 export type ApiEnv = {
   Variables: {
     /** the person the proxy named; undefined = not known (the token, no sign-in) */
     person: string | undefined
     /** how the caller got in: proxy header, API token, or no sign-in configured */
     via: 'proxy' | 'token' | 'open'
+    /** the call came through an MCP client (header `x-tiller-via: mcp`) and the gate let it in */
+    mcp: boolean
   }
 }
 

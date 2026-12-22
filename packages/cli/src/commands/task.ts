@@ -298,7 +298,7 @@ function taskShow(id: string) {
     await printRuns(factory, store, id)
     if (hold || preflight?.limits || factory.items.runs(id).length) console.log('')
     for (const e of factory.items.events(id)) {
-      const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}${e.person ? ` (${e.person})` : ''}`
+      const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}${e.person ? ` (${e.person})` : ''}${e.via === 'mcp' ? ' via MCP' : ''}`
       console.log(e.text ? `${head}\n${e.text.replace(/^/gm, '    ')}` : head)
     }
   })

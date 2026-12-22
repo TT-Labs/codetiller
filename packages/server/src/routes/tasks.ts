@@ -16,6 +16,9 @@ async function attempt<T>(c: Context<ApiEnv>, fn: () => T | Promise<T>) {
   }
 }
 
+/** how the call came, for the timeline: `mcp` when through an MCP client (see `mcpGate`) */
+const viaOf = (c: Context<ApiEnv>) => (c.get('mcp') ? ('mcp' as const) : undefined)
+
 /** an entry of the factory that concluded nothing (no changes to verify) */
 const NO_VERDICT = {
   status: 'none' as const,
@@ -107,13 +110,17 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () => {
-          const [title, body, repo, dataset, config] = [
-            str(b.title, 300),
-            str(b.body),
-            str(b.repo, 200),
-            str(b.dataset, 80),
-            str(b.config, 80),
-          ]
+          const [title, body, repo] = [str(b.title, 300), str(b.body), str(b.repo, 200)]
+          // through MCP the body names title, body and repo only (`mcpGate`): the profile and the
+          // config are the repository's own, so a client chooses no model and no prompts
+          const defaults = c.get('mcp') && repo ? factory().repoDefaults(repo) : undefined
+          if (c.get('mcp') && repo && !defaults)
+            throw new UserError(
+              `${repo} is not a repository the factory knows (tiller repo add, or factory.projects in tiller.yaml): through MCP a task takes the repository's profile and config`,
+            )
+          const [dataset, config] = defaults
+            ? [defaults.profile, defaults.config]
+            : [str(b.dataset, 80), str(b.config, 80)]
           // no dataset: the sandbox comes from the repository or from its onboarding
           if (!title || body === undefined || !repo || dataset === undefined || !config)
             throw new UserError('title, body, repo and config are required')
@@ -126,6 +133,7 @@ export const taskRoutes = (ctx: ServerContext) => {
             ref: str(b.ref, 200) || undefined,
             model: str(b.model, 120) || undefined,
             person: c.get('person'),
+            via: viaOf(c),
           })
         })
       })
@@ -247,6 +255,7 @@ export const taskRoutes = (ctx: ServerContext) => {
             asOne: b.asOne === true,
             acceptRecommendations: b.acceptRecommendations === true,
             person: c.get('person'),
+            via: viaOf(c),
           }),
         )
       })
@@ -361,7 +370,7 @@ export const taskRoutes = (ctx: ServerContext) => {
         attempt(c, () => factory().complete(c.req.param('id'), c.get('person'))),
       )
       .post('/:id/cancel', (c) =>
-        attempt(c, () => factory().cancel(c.req.param('id'), c.get('person'))),
+        attempt(c, () => factory().cancel(c.req.param('id'), c.get('person'), viaOf(c))),
       )
       .get('/:id/runs/:runId/transcript', async (c) => {
         const run = ownRun(c.req.param('id'), c.req.param('runId'))

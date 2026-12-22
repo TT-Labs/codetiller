@@ -117,7 +117,12 @@ export interface WorkEvent {
   person: string | null
   /** what an `enqueued` entry sent the agent (or why a head went unread), as data; null = none of {@link EVENT_CAUSES} */
   cause: EventCause | null
+  /** how a human's entry came: `mcp` = through an MCP client (`server.mcp`); null = otherwise */
+  via: Via | null
 }
+
+/** how a human's action came, when not through the dashboard or the CLI: an MCP client */
+export type Via = 'mcp'
 
 /**
  * What an `enqueued` entry sent the agent, kept with it so nothing reads its text to tell:
