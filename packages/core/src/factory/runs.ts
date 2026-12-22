@@ -756,7 +756,7 @@ Asking once more.`
         id,
         'factory',
         'approach',
-        `Approach failed: ${failed}\n\nNext: enqueue again to have it written again, write it yourself (\`tiller task approach ${id} --correct <text>\`), or cancel.`,
+        `Approach failed: ${failed}\n\nNext: enqueue again to have it written again, write it yourself (\`tiller task approach ${id} --correct <file|->\`), or cancel.`,
         runId,
       )
       return 'failed'

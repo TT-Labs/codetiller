@@ -96,6 +96,7 @@ See [Add a repository](repositories.md).
 | `tiller task import` | Imports labelled issues, and the Dependabot and code scanning alerts of repositories with `dependabot` or `code-scanning` in [`security.sources`](configuration.md#security), now. Imported tasks are not queued, except tasks from alerts of a repository with [`security.queue: auto`](configuration.md#automatic-queueing), within its daily limits. A task made from alerts that are all fixed or dismissed, and that has not run, is cancelled. |
 | `tiller task enqueue <id> [message...]` | Queues a run. The message — an answer, feedback — goes to the agent. |
 | `tiller task split <id>` | Approves the split the preflight proposed: its parts become tasks, the original is cancelled. |
+| `tiller task approach <id>` | Prints the task's [approach](tasks.md#approach) and where it stands. With `--approve`, approves the agent's text; with `--correct <file\|->`, replaces it with the text of a file (`-`: standard input) and approves that. Either queues the task. Refused when no approach waits for a person. |
 | `tiller task complete <id>` | Marks a task completed. |
 | `tiller task cancel <id>` | Cancels a task. |
 
@@ -122,6 +123,9 @@ Options of `tiller task enqueue`:
 | `--out-of-order` | Start without waiting: for the part before it in a split, or for work in flight its files overlap with (running, with an open pull request, or run and not done). Also works on a queued task. See [Tasks that touch the same files](tasks.md#tasks-that-touch-the-same-files). |
 | `--as-one` | The [preflight](tasks.md#preflight) found the task too large: run it as one task, without the proposed split. The timeline records it. |
 | `--accept-recommendations` | Answer each of the preflight's questions with the option it recommends (`Recommended: <option>`). Refused when a question carries no recommendation. For a task the preflight found too large, only together with `--as-one`. A message goes along with it. |
+| `--approach` | Before the first run, an agent writes the task's [approach](tasks.md#approach), and the run waits until a person approves it with `tiller task approach`. Refused when [`factory.approach.enabled`](configuration.md#factoryapproach) is off or the task has run already. |
+
+While an approach waits for a person, `tiller task enqueue` is refused, with or without `--no-preflight`; the message names `tiller task approach <id> --approve` and `--correct`.
 
 ### Look
 

@@ -127,7 +127,7 @@ A task that wants none runs as before: no approach run, no timeline entry.
 
 The approach runs after the preflight has passed, the same way: read-only, with the preflight's fixed limits of 30 turns and 600 s, on the task's model, with the template `prompts/factory/approach.md`. Its run's manifest has the kind `approach`. While it runs the task shows `PREFLIGHT`; afterwards it is `WAITING_FOR_HUMAN`, and the timeline shows the approach and what to do next. Cancel, the model API's rate limit and the daily cost limit of [`security.max_cost_usd_per_day`](#security) act on it as on the preflight. Its cost counts toward the task's cost.
 
-At that gate only a person moves the task on: `tiller task approach <id> --approve` takes the agent's text, `tiller task approach <id> --correct <text>` replaces it. Either queues the task. A plain `tiller task enqueue`, with or without `--no-preflight`, is refused and names those two commands. If the agent's run failed, there is nothing to approve: enqueue again to have the approach written again, or write it yourself with `--correct`.
+At that gate only a person moves the task on: `tiller task approach <id> --approve` takes the agent's text, `tiller task approach <id> --correct <file|->` replaces it with the text of a file, or of standard input for `-`. Either queues the task. A plain `tiller task enqueue`, with or without `--no-preflight`, is refused and names those two commands. If the agent's run failed, there is nothing to approve: enqueue again to have the approach written again, or write it yourself with `--correct`.
 
 > [!WARNING]
 > Approving or replacing an approach is a person's decision. It is not offered through [MCP](#servermcp), whatever `server.mcp.tools` allows.
