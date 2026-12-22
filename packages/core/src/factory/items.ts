@@ -110,7 +110,10 @@ export type ApproachWritten = Pick<
 >
 
 export interface WorkOrder {
-  /** the task that must be merged (or cancelled) before this one starts; null = none */
+  /**
+   * the task that must be merged before this one starts; null = none. A cancelled one holds it
+   * until a person sends it out of order or that task is replaced (split: its last part).
+   */
   after_id: string | null
   /** the task that was split */
   parent_id: string
@@ -489,9 +492,50 @@ export class WorkItems {
     )
   }
 
+  /**
+   * The task `itemId` waits for (`after_id`), whatever its state; undefined = none. A cancelled
+   * one that was split stands for the last part of that split (again, if that part was split
+   * too): a split from before splits moved the tasks waiting for the original along.
+   */
+  predecessor(itemId: string): string | undefined {
+    let id = this.order(itemId)?.after_id ?? undefined
+    const seen = new Set<string>()
+    while (id && !seen.has(id) && this.get(id)?.state === 'CANCELLED') {
+      seen.add(id)
+      const last = this.lastPart(id)
+      if (!last) break
+      id = last
+    }
+    return id
+  }
+
+  /** The last part of the split of `parentId`; undefined = it was not split. */
+  lastPart(parentId: string): string | undefined {
+    return this.db.one<{ item_id: string }>(
+      'SELECT item_id FROM work_order WHERE parent_id = ? AND position = total',
+      parentId,
+    )?.item_id
+  }
+
   /** the task no longer waits for the one before it; its place in the series stays */
   clearAfter(itemId: string) {
     this.db.run('UPDATE work_order SET after_id = NULL WHERE item_id = ?', itemId)
+  }
+
+  /**
+   * The tasks that waited for `from` wait for `to` from now on (`from` was replaced: split, or
+   * another attempt of it picked). Returns their ids.
+   */
+  moveWaits(from: string, to: string): string[] {
+    const ids = this.db
+      .all<{ item_id: string }>(
+        'SELECT item_id FROM work_order WHERE after_id = ? ORDER BY item_id',
+        from,
+      )
+      .map((r) => r.item_id)
+    for (const id of ids)
+      this.db.run('UPDATE work_order SET after_id = ? WHERE item_id = ?', to, id)
+    return ids
   }
 
   /** a human sent the task out of order: its first run does not wait for overlapping work */

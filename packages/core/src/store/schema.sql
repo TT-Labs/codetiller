@@ -238,7 +238,10 @@ CREATE TABLE IF NOT EXISTS work_models (
 );
 
 -- A task that waits for another: a part of a split starts only when the part before it is
--- merged (or cancelled). `parent_id` = the task that was split; `position` of `total` parts.
+-- merged. A cancelled one holds it until a person sends it out of order or that part is replaced:
+-- split again (`after_id` moves to its last part) or another attempt of it picked (to that one).
+-- The first part of a split waits for what the task that was split waited for. `parent_id` = the
+-- task that was split; `position` of `total` parts.
 CREATE TABLE IF NOT EXISTS work_order (
   item_id TEXT PRIMARY KEY REFERENCES work_items(id),
   after_id TEXT REFERENCES work_items(id),

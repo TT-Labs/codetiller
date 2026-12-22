@@ -162,7 +162,7 @@ A run can be queued when the task is `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, 
 | --- | --- |
 | `--no-preflight` | Start the first run without the assessment. |
 | `--model <id>` | Run on this model from now on. `default` goes back to the default. |
-| `--out-of-order` | Start without waiting: for the part before it in a split, or for work its files [overlap](#tasks-that-touch-the-same-files) with. Also works on a task that is already queued. |
+| `--out-of-order` | Start without waiting: for the part before it in a split (also one that was [cancelled and not replaced](#splits)), or for work its files [overlap](#tasks-that-touch-the-same-files) with. Also works on a task that is already queued. |
 | `--approach` | Before the first run, have the [approach](#approach) written and wait for a person to approve it. |
 
 ### Tasks that touch the same files
@@ -205,6 +205,7 @@ A few rules:
 - **A stale task holds no one back.** A task in `REVIEW` or `WAITING_FOR_HUMAN`, with or without an open pull request, with no activity for [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) days (default 3; `0` = never) no longer holds. Activity is what moves the work: a person's action on the task (a message, an enqueue, sending findings, a pull request comment, a change of state), a run starting or finishing, a push to its branch. The factory's own timeline entries do not count: CI results, conflicts and base moves the pull request sync records on an idle task leave it stale. A running task, and a task in `PR_OPEN` or queued for its next round, never go stale. A task held back by it starts on the next pass of the queue; any activity on the stale task makes it hold again for tasks that have not started yet. The task page and `tiller task show` still name the overlap, for example `overlaps with T-12 (WAITING_FOR_HUMAN, no activity for 4 days): both are expected to change src/export.ts. Does not wait for a task without activity for 3 days`.
 - **`tiller task run`** ends when nothing else can start. It lists each task that stays queued and what it waits for. A later run of the queue starts it.
 - **Attempts of one task** ([`tiller task attempts`](#attempts-try-a-task-more-than-once)) do not wait for each other.
+- **A task does not wait for work that waits for it.** A part of a [split](#splits) waits for the part before it to be merged. A task that builds on this one, because it waits for it directly, through a split of it, or further down the series, never holds it back by their files. Otherwise each would wait for the other.
 - **Turned off.** With `queue.overlap: off` no task waits for overlapping work and the task page names no overlap. See [`factory.queue`](configuration.md#factoryqueue).
 - **Out of order.** To start a task anyway, use `tiller task enqueue T-1 --out-of-order` (also on a queued task) or **Start without waiting** on the task page. The timeline records who did it.
 
@@ -276,7 +277,35 @@ The keys of `preflight:` in the repository file and in a project entry are `enab
 
 `tiller task split T-1` turns the parts the preflight proposed into tasks of their own and cancels the original.
 
-Parts run in order. Each part waits for the one before it to be merged or cancelled, because it builds on that work. A part you queue early stays queued and starts by itself when its turn comes. `enqueue --out-of-order` starts one without waiting.
+Parts run in order. Each part waits for the one before it to be merged, because it builds on that work. A part you queue early stays queued and starts by itself when its turn comes. `enqueue --out-of-order` starts one without waiting. `tiller task show` and the task page name the part a task waits for.
+
+When the part a task waits for is replaced, the task waits for what replaced it:
+
+- **The part is split again.** Its own preflight can propose a split too. Once that split is approved, the task waits for the last of the new parts, because together they are the part it builds on. For example, T-124 is split into T-127 and T-128, and T-128 waits for T-127. If T-127 is then split into T-132 and T-133, T-128 waits for T-133. The task's timeline records the change.
+- **Another attempt is picked.** If the part was tried as [several attempts](#attempts-try-a-task-more-than-once) and one of them is picked, the task waits for the picked attempt.
+
+A task that waits for another task and is itself split passes that wait on to its first part. If T-128 above is split, its first part waits for T-133.
+
+A part that waited starts from the current head of its branch, which has the part before it merged. The first run after that merge brings the task there once, even when the task ran before, for example on an earlier base:
+
+- With nothing of its own yet (no commit, no pull request, nothing left in its workspace), its workspace is made again at that head. The timeline says `base moved to the current default branch: 1a2b3c4d → 5e6f7a8b (it waited for T-133)`. If the task is already at that head, nothing moves and the timeline says `starts from the current default branch at 5e6f7a8b (it waited for T-133)`.
+- With commits of its own, the factory merges the branch into it first, as [`tiller task update`](cli.md#pull-requests-verification-ci) does. The timeline says `update 1a2b3c4d → 5e6f7a8b (it waited for T-133): merged without conflicts`. If files conflict, the conflict markers stay in them and the agent resolves them in that run.
+
+Only a run that is the first since the merge does this. A task with a run that started after the part before it was merged is left alone, for example a task whose pull request has been open since before. If an earlier update from the base branch is still open (its conflicts not resolved yet), nothing is merged and the catch-up is not tried again. The run resolves the open update, as any run does, and the timeline says:
+
+```text
+base not brought up to date (it waited for T-133): an earlier update is still open; after it is resolved run tiller task update
+```
+
+Once that update is resolved, bring the task up to date with `tiller task update T-128`.
+
+A part that was cancelled and not replaced (cancelled by hand, or its pull request closed without merging) does not release the task that waits for it. That task stays held, and its state says why and what releases it:
+
+```text
+held: T-127, the part before it, was cancelled and not replaced. It starts when a person queues it with --out-of-order, or when T-127 is replaced (split, or another attempt of it picked)
+```
+
+To start it anyway, use `tiller task enqueue T-128 --out-of-order` (this also works on a queued task) or **Start without waiting** on the task page.
 
 ## Approach
 

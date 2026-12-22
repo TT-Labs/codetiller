@@ -54,16 +54,24 @@ const writingApproach = (data: TaskDetail) =>
   // written again after a failed one: still `failed` until the new text is in
   (data.approach?.state === 'requested' || data.approach?.state === 'failed')
 
+/** Why a part is held when the part before it was cancelled and not replaced, and what releases it. */
+const cancelledBefore = (id: string) =>
+  `${id}, the part before it, was cancelled and not replaced: it starts when a person starts it without waiting, or when ${id} is replaced (split, or another attempt of it picked).`
+
 /** What the task is waiting for, in one sentence: the question every visit starts with. */
 function waitingFor(data: TaskDetail): string {
   const { item, pr, preflight, verification, runs } = data
   switch (item.state) {
     case 'IMPORTED':
+      if (data.order?.waitsFor?.state === 'CANCELLED')
+        return `Not started. ${cancelledBefore(data.order.waitsFor.id)}`
       if (data.order?.waitsFor)
         return `Not started. It builds on ${data.order.waitsFor.id}, the part before it: enqueue it now and it starts when that one is merged.`
       if (data.hold) return `Not started. Enqueued now, it ${data.hold.text}.`
       return 'Not started. Enqueue a run to start the agent.'
     case 'QUEUED':
+      if (data.order?.waitsFor?.state === 'CANCELLED')
+        return `Queued, held. ${cancelledBefore(data.order.waitsFor.id)}`
       if (data.order?.waitsFor)
         return `Queued. Starts when ${data.order.waitsFor.id}, the part before it, is merged.`
       if (data.hold) return `Queued. It ${data.hold.text}.`
@@ -599,8 +607,12 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
   const experiment = useSetExperiment(data.item.id)
   const fixCi = useFixCi(data.item.id)
   const startNow = useEnqueue(data.item.id)
-  // queued behind work its files overlap with: a person may send it out of order
-  const held = data.item.state === 'QUEUED' && data.hold?.waits
+  // queued behind work its files overlap with, or (queued or not yet) behind a cancelled part
+  // before it: a person may send it out of order
+  const held =
+    (data.item.state === 'QUEUED' && data.hold?.waits) ||
+    (['IMPORTED', 'QUEUED'].includes(data.item.state) &&
+      data.order?.waitsFor?.state === 'CANCELLED')
   const ci = pr ? data.ci : null
   // first line is the verdict in words; the lists under it come from the stored verdict
   const verdictLine = (verification?.text ?? '').split('\n')[0]

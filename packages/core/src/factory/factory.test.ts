@@ -3142,6 +3142,128 @@ it('parts of a split run in order: a part queued early starts when the one befor
   expect(items.get(second.id)?.state).toBe('FAILED')
 })
 
+it('a part split again: the task that waited for it waits for its last part; a waiting task split passes its wait to its first part', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(BIG))
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  const [core, dashboard] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+  await factory.enqueue(dashboard.id)
+
+  // the first part's own preflight finds it too large too, and its split is approved
+  await factory.enqueue(core.id)
+  await factory.execute(core.id)
+  expect(items.get(core.id)?.state).toBe('WAITING_FOR_HUMAN')
+  const [c1, c2] = (await factory.split(core.id, 'jan')) as [WorkItem, WorkItem]
+  expect(items.get(core.id)?.state).toBe('CANCELLED')
+  // the cancelled part does not release the task that waited for it: its last part now holds it
+  expect(factory.waitsFor(dashboard.id)?.id).toBe(c2.id)
+  expect(factory.orderOf(dashboard.id)).toMatchObject({
+    position: 2,
+    after: c2.id,
+    waitsFor: {
+      id: c2.id,
+      state: 'IMPORTED',
+      text: `starts when ${c2.id} (the part before it) is merged`,
+    },
+  })
+  expect(items.events(dashboard.id).at(-1)).toMatchObject({
+    kind: 'state',
+    text: `${core.id} was split: waits for ${c2.id}, its last part`,
+    person: 'jan',
+  })
+  expect(factory.orderOf(c1.id)).toMatchObject({ parent: core.id, after: null, waitsFor: null })
+  expect(factory.orderOf(c2.id)).toMatchObject({ parent: core.id, after: c1.id })
+  await factory.drain()
+  expect(items.get(dashboard.id)?.state).toBe('QUEUED')
+  expect(factory.stillQueued()).toContainEqual({
+    id: dashboard.id,
+    waits: `starts when ${c2.id} (the part before it) is merged`,
+  })
+
+  // the waiting task is split in turn (its preflight, run here by hand, finds it too large): its
+  // first part keeps waiting for what it waited for
+  await factory.execute(dashboard.id)
+  const [d1, d2] = (await factory.split(dashboard.id)) as [WorkItem, WorkItem]
+  expect(factory.orderOf(d1.id)).toMatchObject({ after: c2.id, waitsFor: { id: c2.id } })
+  expect(factory.orderOf(d2.id)).toMatchObject({ after: d1.id, waitsFor: { id: d1.id } })
+
+  // the last part merged: the chain moves on
+  items.transition(c2.id, ['IMPORTED'], 'COMPLETED')
+  expect(factory.waitsFor(d1.id)).toBeUndefined()
+})
+
+it('a part split before its waiting tasks were moved along: they wait for its last part', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(BIG))
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  const [core, dashboard] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+  await factory.enqueue(core.id)
+  await factory.execute(core.id)
+  const [, c2] = (await factory.split(core.id)) as [WorkItem, WorkItem]
+  // as a database from before splits moved the wait: still pointing at the cancelled part
+  items.setOrder(dashboard.id, { after_id: core.id, parent_id: item.id, position: 2, total: 2 })
+  expect(factory.orderOf(dashboard.id)).toMatchObject({
+    after: core.id,
+    waitsFor: {
+      id: c2.id,
+      state: 'IMPORTED',
+      text: `starts when ${c2.id} (the part before it) is merged`,
+    },
+  })
+  items.transition(c2.id, ['IMPORTED'], 'COMPLETED')
+  expect(factory.waitsFor(dashboard.id)).toBeUndefined()
+})
+
+it('a cancelled part before it, not replaced, holds a task and says what releases it', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(BIG))
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+  await factory.enqueue(second.id, undefined, { skipPreflight: true })
+  factory.cancel(first.id)
+
+  const why = `held: ${first.id}, the part before it, was cancelled and not replaced. It starts when a person queues it with --out-of-order, or when ${first.id} is replaced (split, or another attempt of it picked)`
+  expect(factory.waitsFor(second.id)?.id).toBe(first.id)
+  expect(factory.orderOf(second.id)).toMatchObject({
+    after: first.id,
+    waitsFor: { id: first.id, state: 'CANCELLED', text: why },
+  })
+  await factory.drain()
+  expect(items.get(second.id)?.state).toBe('QUEUED')
+  expect(factory.stillQueued()).toEqual([{ id: second.id, waits: why }])
+
+  // a person sends it out of order: it starts
+  await factory.enqueue(second.id, undefined, { outOfOrder: true, person: 'jan' })
+  expect(items.events(second.id).map((e) => e.text)).toContain(
+    `starts without waiting for ${first.id}`,
+  )
+  expect(factory.waitsFor(second.id)).toBeUndefined()
+  await factory.drain()
+  expect(items.get(second.id)?.state).toBe('FAILED')
+})
+
+it('a part replaced by another attempt of it: the task that waited for it waits for the picked one', async () => {
+  const { items, factory, item } = await preflightFactory(
+    answerWith(BIG),
+    {},
+    undefined,
+    undefined,
+    {
+      attempts: { max: 2 },
+    },
+  )
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+  const [, other] = await factory.attempts(first.id, { count: 2 })
+  await factory.pick((other as WorkItem).id)
+  expect(items.get(first.id)?.state).toBe('CANCELLED')
+  expect(factory.orderOf(second.id)).toMatchObject({
+    after: other?.id,
+    waitsFor: { id: other?.id, state: 'IMPORTED' },
+  })
+})
+
 const SMALL = {
   summary: 'Export shelves as CSV.',
   files: ['apps/api/export.go — new endpoint', '`apps/api/shelves.go`', 'apps/api/export_test.go'],
@@ -3251,6 +3373,224 @@ it('a task that has run and waits for a person holds an overlapping one back', a
   })
   items.transition(other.id, ['WAITING_FOR_HUMAN'], 'CANCELLED')
   expect(factory.heldBy(item.id)).toBeNull()
+})
+
+for (const own of [false, true])
+  it(`a task that waited for the part before it starts from the base that has it merged, though it ran before (${own ? 'with' : 'without'} commits of its own)`, async () => {
+    const { root, items, factory, item } = await preflightFactory(answerWith(SMALL))
+    const before = await factory.create({
+      title: 'core',
+      body: '',
+      repo: 'o/r',
+      dataset: 'p',
+      config: 'c',
+    })
+    items.setOrder(item.id, { after_id: before.id, parent_id: 'T-x', position: 2, total: 2 })
+    // it ran once on the base it was created at (as T-128 did when T-127 was split away)
+    items.transition(item.id, ['IMPORTED'], 'QUEUED')
+    await factory.execute(item.id).catch(() => {})
+    items.store.sql.run(
+      `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+       VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+    )
+    items.startRun({ id: 'run-1', item_id: item.id, config_id: 'cfg', session_id: null })
+    const internals = (factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } })
+      .base
+    const repo = internals.paths.repo(item.id)
+    const createdAt = items.get(item.id)?.base_commit as string
+    expect(await repo.head()).toBe(createdAt)
+    if (own) {
+      writeFileSync(join(factory.workspaceDir(item.id), 'mine.txt'), 'its own work')
+      await repo.commitAll('its own work')
+    }
+
+    // the part before it is merged into the default branch
+    const remote = join(root, 'remote')
+    const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+    writeFileSync(join(remote, 'core.txt'), 'the part before it')
+    g('add', '-A')
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'merge the part before it')
+    const head = g('rev-parse', 'HEAD')
+    items.transition(before.id, ['IMPORTED'], 'COMPLETED')
+
+    items.transition(item.id, ['FAILED'], 'QUEUED')
+    await factory.drain()
+    // (this fixture's repo has no lockfile: a write run stops at the dependency step)
+    expect(items.get(item.id)?.state).toBe('FAILED')
+    expect(items.get(item.id)?.base_commit).toBe(head)
+    const from = `${createdAt.slice(0, 8)} → ${head.slice(0, 8)}`
+    const said = own
+      ? `update ${from} (it waited for ${before.id}): merged without conflicts`
+      : `base moved to the current default branch: ${from} (it waited for ${before.id})`
+    expect(items.events(item.id).map((e) => e.text)).toContain(said)
+    const parents = (await repo.git(['rev-list', '--parents', '-n', '1', 'HEAD'])).trim().split(' ')
+    if (own) expect(parents.slice(1)).toContain(head)
+    else expect(await repo.head()).toBe(head)
+
+    // once: the default branch moves on, the next run keeps its base
+    writeFileSync(join(remote, 'later.txt'), 'later')
+    g('add', '-A')
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later')
+    items.transition(item.id, ['FAILED'], 'QUEUED')
+    await factory.drain()
+    expect(items.get(item.id)?.base_commit).toBe(head)
+    expect(
+      items.events(item.id).filter((e) => e.text?.includes(`(it waited for ${before.id})`)),
+    ).toHaveLength(1)
+  })
+
+/** A task of a split series that has run once, on the base it was created at: its workspace is there. */
+async function ranOnce() {
+  const fx = await preflightFactory(answerWith(SMALL))
+  const { root, items, factory, item } = fx
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  // (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  await factory.execute(item.id).catch(() => {})
+  items.store.sql.run(
+    `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+     VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+  )
+  items.startRun({ id: 'run-1', item_id: item.id, config_id: 'cfg', session_id: null })
+  const before = await factory.create({
+    title: 'core',
+    body: '',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+  })
+  items.setOrder(item.id, { after_id: before.id, parent_id: 'T-x', position: 2, total: 2 })
+  const internals = (factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }).base
+  const remote = join(root, 'remote')
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+  /** the default branch moves: `file` with `text` */
+  const advance = (file: string, text: string) => {
+    writeFileSync(join(remote, file), text)
+    g('add', '-A')
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', file)
+    return g('rev-parse', 'HEAD')
+  }
+  return { ...fx, before, repo: internals.paths.repo(item.id), advance }
+}
+
+it('a task whose runs all came after the part before it was merged is not caught up (an open pull request from before)', async () => {
+  const { items, factory, item, before, repo, advance } = await ranOnce()
+  // T-50: its part before it was merged long ago, before its runs; its pull request is open
+  items.transition(before.id, ['IMPORTED'], 'COMPLETED')
+  items.store.sql.run(
+    "UPDATE work_items SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?",
+    before.id,
+  )
+  writeFileSync(join(factory.workspaceDir(item.id), 'mine.txt'), 'its own work')
+  await repo.commitAll('its own work')
+  const own = await repo.head()
+  items.transition(item.id, ['FAILED'], 'PR_OPEN')
+  items.pulls.setPr(item.id, { number: 50, url: 'https://github.com/o/r/pull/50' })
+  const base = items.get(item.id)?.base_commit
+  advance('later.txt', 'the default branch moved on since')
+
+  // a `/tiller` comment queues a run: no merge of the base branch
+  await factory.enqueue(item.id, 'please rename the flag')
+  await factory.drain()
+  expect(items.get(item.id)?.base_commit).toBe(base)
+  expect(await repo.head()).toBe(own)
+  expect(items.events(item.id).some((e) => e.text?.includes(`(it waited for ${before.id})`))).toBe(
+    false,
+  )
+})
+
+it('a catch-up with an earlier merge still open merges nothing, says so once and is not tried again', async () => {
+  const { items, factory, item, before, repo, advance } = await ranOnce()
+  writeFileSync(join(factory.workspaceDir(item.id), 'shared.txt'), 'mine\n')
+  await repo.commitAll('its own work')
+  // an update conflicted; the run that was to resolve it was cut off: the merge is still open
+  const updated = advance('shared.txt', 'theirs\n')
+  const { result } = await factory.update(item.id)
+  expect(result).toBe('conflict')
+  expect(await repo.merging()).toBe(true)
+  // the part before it is merged, and the default branch moves on
+  items.transition(before.id, ['IMPORTED'], 'COMPLETED')
+  advance('core.txt', 'the part before it')
+
+  await factory.drain()
+  expect(items.get(item.id)?.base_commit).toBe(updated)
+  expect(await repo.merging()).toBe(true)
+  expect(await repo.conflicts()).toEqual(['shared.txt'])
+  const skipped = `base not brought up to date (it waited for ${before.id}): an earlier update is still open; after it is resolved run tiller task update`
+  const said = () =>
+    items.events(item.id).filter((e) => e.text?.includes(`(it waited for ${before.id})`))
+  expect(said().map((e) => e.text)).toEqual([skipped])
+
+  // not tried again: the open merge is resolved and the next run starts, still no catch-up
+  writeFileSync(join(factory.workspaceDir(item.id), 'shared.txt'), 'mine and theirs\n')
+  await repo.commitAll('resolve the update')
+  expect(await repo.merging()).toBe(false)
+  const resolved = await repo.head()
+  items.transition(item.id, ['FAILED'], 'QUEUED')
+  await factory.drain()
+  expect(items.get(item.id)?.base_commit).toBe(updated)
+  expect(await repo.head()).toBe(resolved)
+  expect(said()).toHaveLength(1)
+})
+
+it('a task that waits for the part before it does not hold that part back by their files', async () => {
+  // T-133, the last part of a split T-127, is the part before T-128 (which still names T-127)
+  const { items, factory, item: part } = await preflightFactory(answerWith(SMALL))
+  const task = (title: string) =>
+    factory.create({ title, body: '', repo: 'o/r', dataset: 'p', config: 'c' })
+  const split = await task('core')
+  const first = await task('core 1')
+  const dependent = await task('dashboard')
+  items.transition(split.id, ['IMPORTED'], 'CANCELLED')
+  items.setOrder(first.id, { after_id: null, parent_id: split.id, position: 1, total: 2 })
+  items.setOrder(part.id, { after_id: first.id, parent_id: split.id, position: 2, total: 2 })
+  items.transition(first.id, ['IMPORTED'], 'COMPLETED')
+  items.setOrder(dependent.id, { after_id: split.id, parent_id: 'T-x', position: 2, total: 2 })
+  // the dependent has run, asked a question, and shares a file with the part
+  items.setPreflight(dependent.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: {
+      ...SMALL,
+      files: ['apps/api/shelves.go'],
+      dependencies: [],
+      risks: [],
+      questions: [],
+      subtasks: [],
+    },
+  })
+  items.transition(dependent.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  items.store.sql.run(
+    `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+     VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+  )
+  items.startRun({ id: 'run-d', item_id: dependent.id, config_id: 'cfg', session_id: null })
+
+  await factory.enqueue(part.id)
+  expect(await factory.drain()).toEqual([])
+  expect(items.preflight(part.id)?.verdict).toBe('pass')
+  expect(factory.heldBy(part.id)).toBeNull()
+  expect(items.events(part.id).some((e) => e.text?.startsWith('waits for'))).toBe(false)
+  // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  expect(items.get(part.id)?.state).toBe('FAILED')
+
+  // directly, or further down the series: the same
+  items.setOrder(dependent.id, { after_id: part.id, parent_id: split.id, position: 3, total: 3 })
+  items.transition(part.id, ['FAILED'], 'QUEUED')
+  expect(factory.heldBy(part.id)).toBeNull()
+  const later = await task('later')
+  items.setOrder(later.id, { after_id: dependent.id, parent_id: split.id, position: 4, total: 4 })
+  items.setOrder(dependent.id, { after_id: part.id, parent_id: split.id, position: 3, total: 4 })
+  items.setPreflight(later.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: items.preflight(dependent.id)?.report ?? null,
+  })
+  items.transition(later.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  items.startRun({ id: 'run-l', item_id: later.id, config_id: 'cfg', session_id: null })
+  expect(factory.heldBy(part.id)).toBeNull()
+  // work that does not build on it still holds it
+  items.setOrder(later.id, { after_id: null, parent_id: split.id, position: 4, total: 4 })
+  expect(factory.heldBy(part.id)).toMatchObject({ id: later.id, waits: true })
 })
 
 for (const [name, extra] of [

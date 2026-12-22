@@ -23,6 +23,7 @@ import {
   readOnlyLimitsFrom,
   StartedElsewhereError,
 } from './base.js'
+import { mergeBase, OpenUpdateError } from './base-merge.js'
 import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
@@ -341,11 +342,14 @@ export class Runs {
    * (`FactoryBase.branchOf`: the repository's `base`, else the default branch) is now, not where
    * it was at import: weeks may have passed, and the earlier parts of a split have been merged.
    * So does any task the queue held back behind work its files overlap with (`overlap.ts`).
+   * A task that waited for the part before it is brought up to the base that has that part merged
+   * once, at its first run after the merge, even when it ran before (`catchUp`).
    */
   private async workspace(item: WorkItem) {
     const repo = this.base.paths.repo(item.id)
     let current = item
     const made = await repo.exists()
+    const waited = waitedFor(this.items, item.id)
     // A workspace only the read-only assessment has seen holds nothing of the agent's: when the
     // run starts later (a part of a split waited for the one before it), it starts from the
     // task's branch as it is then.
@@ -361,23 +365,93 @@ export class Runs {
       // for nothing
       const moves = MOVES_TO_HEAD.includes(item.source)
       const held = !moves && wasHeld(this.items, item.id)
-      if (moves || held) {
+      if (moves || held || waited) {
         await this.deps.workspaces.fetch(item.repo)
         // a held task stays on the branch it started on (`mayStart` checked it is one it may)
         const branch = moves ? this.base.branchOf(item) : await this.startBranch(item)
         const head = await this.base.branchHead(item.repo, branch)
+        const why = waited ? waitedWords(waited) : held ? ' (it waited for overlapping work)' : ''
         if (head !== item.base_commit) {
           this.items.setBase(item.id, head)
-          const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}${held ? ' (it waited for overlapping work)' : ''}`
+          const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}${why}`
           this.items.event(item.id, 'factory', 'state', moved)
           current = this.base.mustGet(item.id)
-        }
+        } else if (waited)
+          this.items.event(item.id, 'factory', 'state', currentWords(branch, head, waited))
       }
       if (made && current.base_commit !== item.base_commit) await repo.dispose()
       if (!made || current.base_commit !== item.base_commit)
         await repo.init(cache, current.base_commit, current.branch)
-    }
+    } else if (waited) current = await this.catchUp(item, repo, waited)
     return { ws: this.base.paths.workspaceDir(item.id), repo, item: current }
+  }
+
+  /**
+   * A task that has run already and waited for the part before it (`waitedFor`), now merged: it
+   * starts from the base branch that has that part, as a new task would. Nothing of its own yet
+   * (no commit, nothing left in the work tree, no pull request): its workspace is made again at
+   * the branch's head. Its own work: the branch is merged into it, as `tiller task update` does
+   * (`mergeBase`); conflicts stay open for this run's agent (the prompt names them,
+   * `openMergeMessage`). With an earlier merge still open nothing is merged and the catch-up is
+   * not tried again: the timeline says `base not brought up to date (it waited for T-x): an
+   * earlier update is still open; after it is resolved run tiller task update`, and the run
+   * resolves the open merge as any run does.
+   */
+  private async catchUp(item: WorkItem, repo: TaskRepo, waited: string): Promise<WorkItem> {
+    await this.deps.workspaces.fetch(item.repo)
+    const pr = this.items.pulls.pr(item.id)
+    const branch = pr ? this.base.branchOf(item) : await this.startBranch(item)
+    const head = await this.base.branchHead(item.repo, branch)
+    if (head === item.base_commit) {
+      this.items.event(item.id, 'factory', 'state', currentWords(branch, head, waited))
+      return item
+    }
+    const from = `${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
+    const left = await repo.uncommitted()
+    const own =
+      Boolean(pr) ||
+      (await repo.head()) !== item.base_commit ||
+      left.diff.trim() !== '' ||
+      left.untracked.length > 0
+    if (!own) {
+      const cache = await this.deps.workspaces.ensureRepo(item.repo, [head])
+      await repo.dispose()
+      this.items.setBase(item.id, head)
+      await repo.init(cache, head, item.branch)
+      this.items.event(
+        item.id,
+        'factory',
+        'state',
+        `base moved to the current ${branchWords(branch).slice('the '.length)}: ${from}${waitedWords(waited)}`,
+      )
+      return this.base.mustGet(item.id)
+    }
+    let merged: Awaited<ReturnType<typeof mergeBase>>
+    try {
+      merged = await mergeBase(this.base, item, repo, head, branch)
+    } catch (e) {
+      // an earlier merge is still open: this run resolves it, as any run does (`openMergeMessage`).
+      // The catch-up is not tried again; a person updates the task once that merge is resolved
+      if (!(e instanceof OpenUpdateError)) throw e
+      this.items.event(
+        item.id,
+        'factory',
+        'state',
+        `base not brought up to date${waitedWords(waited)}: an earlier update is still open; after it is resolved run tiller task update`,
+      )
+      return item
+    }
+    this.items.event(
+      item.id,
+      'factory',
+      'state',
+      `update ${from}${waitedWords(waited)}: ${
+        'conflicts' in merged
+          ? `${merged.conflicts.length} file(s) conflict; the agent resolves them in this run`
+          : 'merged without conflicts'
+      }`,
+    )
+    return this.base.mustGet(item.id)
   }
 
   /** The branch a task that has no pull request yet started on (see `FactoryBase.startedOn`). */
@@ -1209,4 +1283,32 @@ Asking once more.`
       runId,
     )
   }
+}
+
+/** how the timeline says a task was brought up to the base after waiting for `before` */
+const waitedWords = (before: string) => ` (it waited for ${before})`
+
+const currentWords = (branch: string | undefined, head: string, before: string) =>
+  `starts from the current ${branchWords(branch).slice('the '.length)} at ${head.slice(0, 8)}${waitedWords(before)}`
+
+/**
+ * The part before it the task waited for, now merged, when the task has not been brought up to
+ * the base that has it yet; undefined = nothing to do. Brought up = a run of it started after the
+ * merge (so a task whose runs all came after the merge, such as one from before the catch-up was
+ * kept with its pull request long open, is never touched), or the timeline has an entry naming
+ * `(it waited for T-x)`: the catch-up was done (its run may not have started), or it was skipped
+ * because an earlier update was still open. Either way it is not tried again. The merge is when the part became COMPLETED, a state nothing leaves:
+ * its `updated_at`. A task sent out of order waited for nothing.
+ */
+function waitedFor(items: WorkItems, id: string): string | undefined {
+  const before = items.predecessor(id)
+  const part = before ? items.get(before) : undefined
+  if (!before || part?.state !== 'COMPLETED') return undefined
+  const last = items.runs(id).at(-1)
+  if (last && last.started_at > part.updated_at) return undefined
+  const said = waitedWords(before)
+  const done = items
+    .events(id)
+    .some((e) => e.actor === 'factory' && e.kind === 'state' && (e.text ?? '').includes(said))
+  return done ? undefined : before
 }

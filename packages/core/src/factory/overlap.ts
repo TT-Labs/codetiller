@@ -261,6 +261,9 @@ function overlaps(
   const out: FileHold[] = []
   for (const f of flight) {
     if (f.item.id === id || f.item.repo !== item.repo || group.has(f.item.id)) continue
+    // a task that builds on this one (waits for it, directly or further down its series) holding
+    // it back would leave each waiting for the other
+    if (buildsOn(items, f.item.id, id)) continue
     const files = sharedPaths(mine, f.paths)
     if (!files.length) continue
     const stale = staleness(f, staleDays, now)
@@ -274,6 +277,19 @@ function overlaps(
     })
   }
   return out
+}
+
+/**
+ * Whether `id` waits for `before`, by the part before it (`WorkItems.predecessor`, through
+ * splits) or further down that series: the part before the part before it, and so on.
+ */
+function buildsOn(items: WorkItems, id: string, before: string): boolean {
+  const seen = new Set<string>([id])
+  for (let at = items.predecessor(id); at && !seen.has(at); at = items.predecessor(at)) {
+    if (at === before) return true
+    seen.add(at)
+  }
+  return false
 }
 
 /**
