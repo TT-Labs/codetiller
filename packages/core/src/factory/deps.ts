@@ -5,6 +5,7 @@ import type { Sandbox } from '../sandbox/sandbox.js'
 import { UserError } from '../util/errors.js'
 import type { GitWorkspaces } from '../workspace/git.js'
 import type { ApproachSettings } from './approach.js'
+import type { FollowupSettings } from './followup.js'
 import type { Forge } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { Via, WorkItem } from './model.js'
@@ -118,6 +119,12 @@ export interface FactoryDeps {
    * 0 = never stale. `factory.repos.<repo>.queue` overrides both per repository.
    */
   queue?: { overlap: OverlapMode; overlap_stale_days?: number }
+  /**
+   * tiller.yaml `factory.followup`: how a follow-up run goes on. `continue: resume` (default) =
+   * the agent's session of the run before; `fresh` = a new session reading the task, the diff so
+   * far and what was said since (`followup.ts`).
+   */
+  followup?: FollowupSettings
   /** how many tasks run at once (tiller.yaml `factory.max_concurrent`); default `MAX_CONCURRENT` */
   maxConcurrent?: number
   /** `max` attempts one task may have side by side (`tiller task attempts`); 1 = off */

@@ -63,6 +63,9 @@ factory:
   # a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_days holds no one
   queue: { overlap: hold, overlap_stale_days: 3 }
 
+  # how a follow-up run goes on: resume (the agent's session) | fresh (a new session)
+  followup: { continue: resume }
+
   # models a human may choose in the UI or with `tiller task model`, per harness
   models:
     claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
@@ -378,6 +381,15 @@ What happens when the repository's CI fails on a task's pull request. `ask`: a h
 
 > [!NOTE]
 > **Recommended: `hold`, the default.** Two tasks that change the same files side by side meet again as a merge into the later one's branch, often with conflicts, which costs a fix run or a person. Holding the later one costs only waiting time, and only where the preflight's estimates overlap. The price: a pull request nobody reviews (`PR_OPEN`) holds every overlapping task for as long, and a task waiting for a person (`REVIEW`, `WAITING_FOR_HUMAN`) does so for up to `overlap_stale_days` without activity. Answer or cancel such tasks, or start one task with `tiller task enqueue --out-of-order`. Set `off` for a repository whose tasks rarely touch the same files, or whose open pull requests often sit for days while other work must go on: tasks then run side by side as before the hold existed, and the factory merges the moved base when a pull request falls behind. The hold needs the [preflight](#factorypreflight): without an estimate no task waits.
+
+### factory.followup
+
+`continue`: how a [follow-up run](tasks.md#how-a-follow-up-round-continues) of a task goes on, the run after an answer, a message, findings, a CI failure, the conflicts of an update or a rate-limit cut-off. `resume` (default): it continues the agent's session of the run before and is told only what was said since, as it always was. `fresh`: it starts a new session whose prompt (`prompts/factory/continue-fresh.md`) carries the task, the branch's diff against its base (cut at 60,000 characters, with a note naming every file it changes) and what was said since, with the same notes from the factory. The new session's id is recorded as usual, and the run's manifest names the template (`continue.md` or `continue-fresh.md`). Any other value, or another key under `followup`, is an error when `tiller.yaml` is read.
+
+Before every follow-up run, in either mode, the factory copies the task's agent state next to it, to `.cache/work/task-<id>.state.before-<run id>` (see [Disk](operations.md#disk)).
+
+> [!NOTE]
+> **Recommended: open.** `resume` remembers why the earlier runs did what they did, but each follow-up re-reads the whole earlier conversation, which costs more with every round and whose cache has usually expired by the time a person answers. `fresh` pays for reading the task and the diff again instead, and knows only what the diff and the messages tell it. Which delivers fixes for less is what the paired comparison of follow-up rounds (#214) measures; until it has run, keep the default.
 
 ### factory.models
 

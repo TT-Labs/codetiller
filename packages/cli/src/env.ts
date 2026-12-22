@@ -11,6 +11,8 @@ import {
   DockerRegistryProxy,
   DockerSandbox,
   Factory,
+  type FollowupSettings,
+  followupSetting,
   GitHubAppAuth,
   GitHubAppSetupError,
   type GitHubAuth,
@@ -300,6 +302,7 @@ export function loadFactoryConfig(): {
   ci: { fix: 'ask' | 'auto' | 'off'; max_attempts: number }
   maxConcurrent: number
   queue: QueueSetting
+  followup: FollowupSettings
   repos: Record<string, RepoSettings>
   localModels: LocalModels | undefined
 } {
@@ -323,6 +326,7 @@ export function loadFactoryConfig(): {
         ci?: { fix?: unknown; max_attempts?: unknown }
         max_concurrent?: unknown
         queue?: unknown
+        followup?: unknown
         repos?: unknown
         local_models?: unknown
       }
@@ -362,6 +366,8 @@ export function loadFactoryConfig(): {
     // whether a task whose files overlap with work in flight waits before its first run, and
     // after how many days without activity a task in REVIEW or WAITING_FOR_HUMAN stops holding
     queue: queueSetting(factory?.queue),
+    // how a follow-up run goes on: the agent's session of the run before, or a fresh one
+    followup: followupSetting(factory?.followup),
     // what the operator grants per repository (security work); all off without an entry
     repos: repoSettings(factory?.repos),
     // a local model server and the models it runs: those need no price and cost nothing

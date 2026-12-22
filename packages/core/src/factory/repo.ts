@@ -243,6 +243,15 @@ export class TaskRepo {
   }
 
   /**
+   * The branch's own change against `base`, from where the two meet (`base...HEAD`): with a
+   * merge of a moved base still open, what the base brought is not part of it. For a prompt: no
+   * binary patches, and as with {@link diff} no textconv or external diff driver.
+   */
+  branchDiff(base: string) {
+    return this.git(['diff', '--no-textconv', '--no-ext-diff', `${base}...HEAD`])
+  }
+
+  /**
    * The diff of `from..to` for a reader (as {@link diff} with `reading`), limited to `paths` (each
    * taken literally, no pathspec magic of its own), or with `exclude` of everything but them.
    */
