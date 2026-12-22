@@ -276,7 +276,7 @@ spec:
 
 An installation uses two disks, and `doctor` checks both:
 
-- The working directory (`disk`): repositories, task workspaces and transcripts., and the copies of each task's agent state taken before its follow-up runs (below).
+- The working directory (`disk`): repositories, task workspaces, transcripts, and the copies of each task's agent state taken before its follow-up runs (below).
 - Docker's disk (`docker disk`): the factory and sandbox images (about 3 GB per release), the dependency volumes of each repository, and what every sandbox writes outside its workspace, `/tmp` included.
 
 When Docker's disk is full, an agent stops with `No space left on device` and its run fails. The task's timeline shows the last lines the agent wrote to its error output, which is where that message appears. The whole output is in `agent.stderr.log` in the run's artifacts. A run that fails with `agent error` and nothing after it wrote no error output.

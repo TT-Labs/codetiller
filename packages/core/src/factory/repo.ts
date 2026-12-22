@@ -252,6 +252,17 @@ export class TaskRepo {
   }
 
   /**
+   * What the work tree holds that HEAD does not, without staging anything (staging would mark the
+   * conflicts of an open merge resolved): the diff of tracked files against HEAD, as
+   * {@link branchDiff} shows it, and the new files the repository does not ignore.
+   */
+  async uncommitted(): Promise<{ diff: string; untracked: string[] }> {
+    const diff = await this.git(['diff', '--no-textconv', '--no-ext-diff', 'HEAD'])
+    const others = await this.git(['ls-files', '-z', '--others', '--exclude-standard'])
+    return { diff, untracked: others.split('\0').filter(Boolean) }
+  }
+
+  /**
    * The diff of `from..to` for a reader (as {@link diff} with `reading`), limited to `paths` (each
    * taken literally, no pathspec magic of its own), or with `exclude` of everything but them.
    */

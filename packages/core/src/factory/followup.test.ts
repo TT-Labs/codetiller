@@ -18,6 +18,7 @@ import {
   resumePrompt,
   snapshotState,
   stateSnapshotDir,
+  workSoFar,
 } from './followup.js'
 
 const shipped = (name: string) =>
@@ -139,5 +140,40 @@ describe('snapshotState', () => {
     // the state goes on; the copy stays as it was
     writeFileSync(join(state, 'projects', 's.jsonl'), 'turn 1\nturn 2\n')
     expect(readFileSync(join(to, 'projects', 's.jsonl'), 'utf8')).toBe('turn 1\n')
+  })
+})
+
+describe('workSoFar', () => {
+  const committed = 'diff --git a/a.ts b/a.ts\n+done\n'
+
+  it('is the committed diff alone when the workspace holds nothing else', () => {
+    expect(workSoFar(committed)).toBe(cappedDiff(committed))
+    expect(workSoFar(committed, { diff: '', untracked: [] })).toBe(cappedDiff(committed))
+  })
+
+  it('shows uncommitted changes apart, capped, and names new files', () => {
+    const open = `diff --git a/b.ts b/b.ts\n${'+half\n'.repeat(100)}`
+    const out = workSoFar(
+      committed,
+      { diff: open, untracked: ['n.ts', 'd/m.ts'] },
+      {
+        committed: 1000,
+        uncommitted: 120,
+      },
+    )
+    expect(out.startsWith(cappedDiff(committed))).toBe(true)
+    const rest = out.slice(out.indexOf('### Not committed yet'))
+    expect(rest).toContain('that are in no commit yet')
+    expect(rest).toContain(`The diff is cut here: it shows`)
+    expect(rest).toContain('these 1 file(s):\n\n- b.ts')
+    expect(rest).toContain('New files, not shown in a diff (2):\n\n- n.ts\n- d/m.ts')
+  })
+
+  it('lists new files alone when nothing tracked changed', () => {
+    const out = workSoFar('', { diff: '', untracked: ['n.ts'] })
+    expect(out).toContain('The branch has no change against its base yet.')
+    expect(out).toContain('### Not committed yet')
+    expect(out).not.toContain('```diff\n```')
+    expect(out).toContain('- n.ts')
   })
 })

@@ -26,7 +26,15 @@ import {
 import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
-import { cappedDiff, freshPrompt, resumePrompt, snapshotState, TEMPLATES } from './followup.js'
+import {
+  CUT_OFF_FRESH,
+  CUT_OFF_RESUME,
+  freshPrompt,
+  resumePrompt,
+  snapshotState,
+  TEMPLATES,
+  workSoFar,
+} from './followup.js'
 import { forgeSafe } from './forge-text.js'
 import { notImportedText, scanImports } from './import-scan.js'
 import type { ApproachWritten, Preflight, WorkItems } from './items.js'
@@ -805,12 +813,11 @@ Asking once more.`
       notes.push(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
       )
-    // the same session goes on: it has to know why it stopped (a fresh one: what the diff is)
+    // the same session goes on: it has to know why it stopped (a fresh one: that the work may be
+    // unfinished)
     const last = runs.at(-1)
     if (followup && last && cutOff.has(last.id))
-      notes.unshift(
-        "Your last run was cut off by the model API's rate limit before it ended. Go on where it stopped: what is above still applies.",
-      )
+      notes.unshift(fresh ? CUT_OFF_FRESH : CUT_OFF_RESUME)
     // An open merge is concluded by this run's commit, markers and all: the agent hears of it
     // even when the update's own message is no longer pending (a worker restarted mid-run, an
     // update that died before it queued the task).
@@ -861,7 +868,7 @@ Asking once more.`
       const template = TEMPLATES.fresh
       const prompt = freshPrompt(await this.base.paths.prompt(template), {
         task: taskText(earlier, withTask),
-        diff: cappedDiff(await repo.branchDiff(item.base_commit)),
+        diff: workSoFar(await repo.branchDiff(item.base_commit), await repo.uncommitted()),
         notes,
         messages,
       })

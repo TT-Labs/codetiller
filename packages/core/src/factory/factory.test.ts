@@ -10054,3 +10054,88 @@ it("factory.followup.continue: fresh: the task keeps what the factory said with 
   expect(fresh).toContain(answered)
   expect(fresh.slice(fresh.indexOf('## Since the last run'))).toContain(SENT_BACK)
 })
+
+it('factory.followup.continue: fresh: the retry of a run cut off during an update is told so in its own words, and sees the work left uncommitted', async () => {
+  const fx = await taskWithPr('Resolved the conflict.\n\nTILLER-COMMIT: Resolve it\nTILLER: DONE')
+  const { root, factory, item, ws, repo, push } = fx
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  for (const name of ['implement.md', 'continue.md', 'continue-fresh.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  const merged = await repo.head()
+
+  const deps = (
+    factory as unknown as {
+      deps: { sandbox: Sandbox; preflight?: unknown; followup?: FollowupSettings }
+    }
+  ).deps
+  deps.preflight = undefined
+  deps.followup = { continue: 'fresh' }
+  const inner = deps.sandbox
+  const sent: { prompt: string; cmd: string }[] = []
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
+      if (!promptFile) return inner.exec(req)
+      sent.push({ prompt: readFileSync(promptFile, 'utf8'), cmd: req.cmd.join(' ') })
+      if (sent.length > 1) {
+        writeFileSync(join(ws, 'a.txt'), 'resolved\n')
+        return inner.exec(req)
+      }
+      // the cut-off run gets half way: a resolution begun, a new file, nothing committed
+      writeFileSync(join(ws, 'a.txt'), 'half resolved\n')
+      writeFileSync(join(ws, 'helper.txt'), 'new\n')
+      const result = {
+        type: 'result',
+        subtype: 'success',
+        is_error: true,
+        result: RATE_LIMIT_TEXT,
+        session_id: 'sess-1',
+        total_cost_usd: 0.3,
+      }
+      return {
+        exitCode: 1,
+        timedOut: false,
+        stdout: JSON.stringify(result),
+        stderr: '',
+        duration_s: 3,
+      }
+    },
+  }
+  const limits = (factory as unknown as { base: FactoryBase }).base.rateLimits
+  let now = Date.parse('2026-12-20T02:00:00Z')
+  limits.now = () => now
+  await factory.execute(item.id)
+  expect(await repo.merging()).toBe(true)
+  expect(await repo.head()).toBe(merged)
+
+  now += 301_000
+  await factory.execute(item.id)
+  expect(sent).toHaveLength(2)
+  const retry = sent[1] as { prompt: string; cmd: string }
+  expect(retry.cmd).not.toContain('--resume')
+  // a new session has no conversation above: the cut-off note says where the work is instead
+  expect(retry.prompt).not.toContain('what is above still applies')
+  expect(retry.prompt).toContain(
+    "The last run was cut off by the model API's rate limit before it ended, so its work may be unfinished.",
+  )
+  // the uncommitted work apart from the committed diff: the tracked change and the new file
+  const kept = retry.prompt.slice(retry.prompt.indexOf('### Not committed yet'))
+  expect(retry.prompt.indexOf('### Not committed yet')).toBeGreaterThan(
+    retry.prompt.indexOf('## The work so far'),
+  )
+  expect(retry.prompt.indexOf('### Not committed yet')).toBeLessThan(
+    retry.prompt.indexOf('## Since the last run'),
+  )
+  expect(kept).toContain('+half resolved')
+  expect(kept).toContain('New files, not shown in a diff (1):\n\n- helper.txt')
+  // the merge's conflicts stay unmerged until the retry's commit concludes the merge
+  expect(retry.prompt).toContain('A merge of the base branch into your branch is still open')
+  expect(await repo.merging()).toBe(false)
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('resolved\n')
+})

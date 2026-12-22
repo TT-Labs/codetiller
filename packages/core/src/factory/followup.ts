@@ -46,6 +46,17 @@ export const TEMPLATES = {
 /** How much of the diff so far a fresh follow-up's prompt carries, in characters. */
 export const DIFF_CAP = 60_000
 
+/** How much of the uncommitted changes a fresh follow-up's prompt carries, in characters. */
+export const UNCOMMITTED_CAP = 20_000
+
+/** The rate-limit note of a resumed session: it goes on with the conversation above. */
+export const CUT_OFF_RESUME =
+  "Your last run was cut off by the model API's rate limit before it ended. Go on where it stopped: what is above still applies."
+
+/** The same note for a fresh session, which has no conversation above to go on with. */
+export const CUT_OFF_FRESH =
+  'The last run was cut off by the model API\'s rate limit before it ended, so its work may be unfinished. What it did is in the diff under "The work so far" and in the files in /workspace: check where it stands and finish it.'
+
 /** what separates the messages of a follow-up's prompt (as `continue.md` always had it) */
 const SEPARATOR = '\n\n---\n\n'
 
@@ -82,6 +93,32 @@ export function cappedDiff(patch: string, cap = DIFF_CAP): string {
     `The diff is cut here: it shows ${shown.length} of its ${patch.length} characters. The whole change is in the files in /workspace. It changes these ${files.length} file(s):`,
     files.map((f) => `- ${f}`).join('\n'),
   ].join('\n\n')
+}
+
+/**
+ * The work so far as the fresh prompt shows it: the branch's committed diff against its base,
+ * then, when the workspace holds changes no commit has (a run cut off during an update from the
+ * base branch leaves them so), those apart, capped as well, and the new files by name.
+ */
+export function workSoFar(
+  committed: string,
+  uncommitted: { diff: string; untracked: string[] } = { diff: '', untracked: [] },
+  caps = { committed: DIFF_CAP, uncommitted: UNCOMMITTED_CAP },
+): string {
+  const parts = [cappedDiff(committed, caps.committed)]
+  const { diff, untracked } = uncommitted
+  if (!diff.trim() && !untracked.length) return parts[0] as string
+  parts.push(
+    '### Not committed yet',
+    'The workspace also holds changes that are in no commit yet: the last run ended before the factory committed them. They are part of the work so far.',
+  )
+  if (diff.trim()) parts.push(cappedDiff(diff, caps.uncommitted))
+  if (untracked.length)
+    parts.push(
+      `New files, not shown in a diff (${untracked.length}):`,
+      untracked.map((f) => `- ${f}`).join('\n'),
+    )
+  return parts.join('\n\n')
 }
 
 /**
