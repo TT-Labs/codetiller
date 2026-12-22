@@ -899,6 +899,13 @@ export class Factory {
     this.working = false
     clearInterval(this.timer)
     clearInterval(this.intakeTimer)
+  }
+
+  /**
+   * Stop being the worker of this working directory. Last, once nothing runs any more
+   * (`idle`): a worker that starts fails what it takes for left behind.
+   */
+  releaseWorker() {
     this.workerLock?.release()
   }
 

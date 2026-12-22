@@ -256,7 +256,7 @@ export function parsePreflight(finalText: string | undefined): PreflightReport {
   const raw = blocks.at(-1)?.[1]
   if (!raw) throw new Error('no JSON block in the preflight answer')
   return PreflightReportSchema.parse(
-    reportObject(raw, ['files', 'concepts', 'questions', 'subtasks'], 'the preflight report'),
+    reportObject(raw, ['files', 'concepts'], 'the preflight report'),
   )
 }
 

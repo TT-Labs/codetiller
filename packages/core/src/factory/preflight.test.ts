@@ -24,9 +24,9 @@ const report = (over: Partial<PreflightReport> = {}): PreflightReport =>
     ...over,
   })
 
-it('reads the last fenced JSON block and fills missing lists', () => {
+it('reads the last fenced JSON block and fills the lists the gate does not count', () => {
   const text =
-    'Example:\n```json\n{"summary": "example"}\n```\nMy assessment:\n```json\n{"summary": "Real", "files": ["a.go", "a_test.go"]}\n```\n'
+    'Example:\n```json\n{"summary": "example"}\n```\nMy assessment:\n```json\n{"summary": "Real", "files": ["a.go", "a_test.go"], "concepts": []}\n```\n'
   expect(parsePreflight(text)).toEqual({
     summary: 'Real',
     files: ['a.go', 'a_test.go'],
@@ -45,6 +45,7 @@ it('reads the last fenced JSON block and fills missing lists', () => {
 it('accepts list entries the agent structured on its own', () => {
   const r = parsePreflight(
     `\`\`\`json\n${JSON.stringify({
+      concepts: [],
       files: ['a.go', { path: 'b.go', reason: 'new handler' }],
       questions: [
         { question: 'Sessions or tokens?', options: ['cookie session', 'JWT'] },
@@ -137,6 +138,8 @@ it('a question that only mentions the word carries no recommendation', () => {
 it('keeps the recommendation of a question the agent structured on its own', () => {
   const r = parsePreflight(
     `\`\`\`json\n${JSON.stringify({
+      files: [],
+      concepts: [],
       questions: [
         { question: 'Sessions or tokens?', options: ['session', 'JWT'], recommendation: 'session' },
       ],
@@ -147,6 +150,8 @@ it('keeps the recommendation of a question the agent structured on its own', () 
   // the recommendation trails whatever order the keys came in; an empty one is none
   const first = parsePreflight(
     `\`\`\`json\n${JSON.stringify({
+      files: [],
+      concepts: [],
       questions: [
         { recommended: 'JWT', question: 'Sessions or tokens?' },
         { question: 'Keep it?', recommendation: '' },

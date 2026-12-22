@@ -8,7 +8,7 @@ const fenced = (json: string) => `Done.\n\n\`\`\`json\n${json}\n\`\`\`\n`
 it("an object with one of the report's lists is the report; anything else is not", () => {
   expect(reportObject('{"findings":[]}', ['findings'], 'r')).toEqual({ findings: [] })
   expect(() => reportObject('{}', ['findings'], 'the report')).toThrow(
-    'the report has none of its lists (findings)',
+    'the report has no list "findings"',
   )
   expect(() => reportObject('{"findings":"none"}', ['findings'], 'r')).toThrow()
   expect(() => reportObject('{"Findings":[]}', ['findings'], 'r')).toThrow()
@@ -30,5 +30,8 @@ it('an empty or foreign last block is no reading: it never reads as "nothing fou
 it('an empty preflight report does not pass the gate by saying nothing', () => {
   expect(() => parsePreflight(fenced('{}'))).toThrow()
   expect(() => parsePreflight(fenced('{"summary":"small"}'))).toThrow()
-  expect(parsePreflight(fenced('{"files":["a.ts"]}')).files).toEqual(['a.ts'])
+  // the gate counts files and concepts: an answer without them has not assessed anything
+  expect(() => parsePreflight(fenced('{"questions":[]}'))).toThrow()
+  expect(() => parsePreflight(fenced('{"files":["a.ts"]}'))).toThrow('no list "concepts"')
+  expect(parsePreflight(fenced('{"files":["a.ts"],"concepts":[]}')).files).toEqual(['a.ts'])
 })

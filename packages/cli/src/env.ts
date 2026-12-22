@@ -492,6 +492,8 @@ export async function runWorker(factory: Factory, sandbox: WorkerSandbox) {
     if (ended) console.log(`stopped ${ended} running container(s)`)
     // each interrupted run writes down how it ended before the database closes
     await factory.idle()
+    // last: the next worker may start only when this one has written everything down
+    factory.releaseWorker()
   }
 }
 
