@@ -279,6 +279,43 @@ export class FactoryBase {
     return names.length ? names.join(', ') : item.base_commit.slice(0, 8)
   }
 
+  /**
+   * The commit the task's change up to `head` is measured from, wherever the factory diffs it:
+   * the readings, verification (and its baseline), the lockfile step, the merge decision's
+   * `changes` and `tiller task diff`. It is where `head` left the task's base branch: the
+   * merge-base of the task's base commit and `head`, in the task's repository. That is the base
+   * commit itself while `head` contains it; after an update (`tiller task update`,
+   * `/tiller update`) moved the base commit to a later commit of the base branch, a head from
+   * before the update does not contain it, and `base_commit..head` would show the base branch's
+   * later changes as undone by the change. `why` = there is none: the base commit is not in the
+   * task's repository, or the two share no history. Throws when `head` cannot be read.
+   */
+  async diffBase(item: WorkItem, head: string): Promise<{ base: string } | { why: string }> {
+    const repo = this.paths.repo(item.id)
+    await repo.git(['cat-file', '-e', `${head}^{commit}`])
+    const at = item.base_commit.slice(0, 8)
+    const present = await repo.git(['cat-file', '-e', `${item.base_commit}^{commit}`]).then(
+      () => true,
+      () => false,
+    )
+    if (!present) return { why: `the task's base commit ${at} is not in the task's repository` }
+    const base = await repo
+      .git(['merge-base', item.base_commit, head])
+      .then((out) => out.trim())
+      .catch(() => '')
+    return base
+      ? { base }
+      : { why: `${head.slice(0, 7)} shares no history with the task's base commit ${at}` }
+  }
+
+  /** {@link diffBase}, or a `UserError` that says why there is none (`what`: of what, in words) */
+  async mustDiffBase(item: WorkItem, head: string, what: string): Promise<string> {
+    const r = await this.diffBase(item, head)
+    if ('why' in r)
+      throw new UserError(`the base of ${what} of ${head.slice(0, 7)} cannot be told: ${r.why}`)
+    return r.base
+  }
+
   /** The commit `branch` (undefined = the default branch) is at in the repo cache, as last fetched. */
   async branchHead(repo: string, branch: string | undefined): Promise<string> {
     const cache = this.deps.workspaces.repoCache(repo)

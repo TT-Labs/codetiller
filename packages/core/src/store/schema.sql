@@ -129,9 +129,11 @@ CREATE TABLE IF NOT EXISTS work_events (
   person TEXT,
   -- what an `enqueued` entry sent the agent, as data rather than its text: `review_round` (the
   -- factory's review round, see work_review_rounds.event_id), `findings_by_hand` (a person sent
-  -- the second reader's findings) or `deep_findings_by_hand` (the deep reader's); on a `review`
-  -- entry, `reading_skipped`: a setting left a head unread (see work_reading_skips.event_id);
-  -- NULL = none of these
+  -- the second reader's findings), `deep_findings_by_hand` (the deep reader's), `ci_failed` (the
+  -- failing CI checks of the pull request) or `base_update` (an update from the base branch that
+  -- conflicted or whose tests failed); on a `review` entry, `reading_skipped`: a setting left a
+  -- head unread (see work_reading_skips.event_id); NULL = none of these (or an entry from before
+  -- `ci_failed` and `base_update` were kept)
   cause TEXT,
   -- how a human's entry came: `mcp` = through an MCP client (an API call marked `x-tiller-via:
   -- mcp`, tiller.yaml `server.mcp`); NULL = otherwise (the dashboard, the CLI, an entry from before)

@@ -467,7 +467,9 @@ export async function verifyCommit(
   const stale =
     !baseline ||
     Array.isArray(baseline) ||
-    (deps.profile.checks.length > 0 && baseline.failingChecks === undefined)
+    (deps.profile.checks.length > 0 && baseline.failingChecks === undefined) ||
+    // (and one of another base commit: the change's base moved)
+    (baseline.at !== undefined && baseline.at !== base)
   if (!baseline || stale) {
     deps.log?.('verify: baseline suite at base commit (once per task)')
     const b = await suite(deps, base)
@@ -490,6 +492,7 @@ export async function verifyCommit(
         failing: s.cases.filter((c) => !c.passed).map((c) => c.id),
         passing: s.cases.filter((c) => c.passed).map((c) => c.id),
       })),
+      at: base,
     }
     await writeFile(cache, JSON.stringify(baseline))
   }

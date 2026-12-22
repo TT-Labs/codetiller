@@ -747,12 +747,16 @@ export class Factory {
     return item
   }
 
-  /** Whole change so far: base commit → branch head. */
+  /**
+   * Whole change so far: from where the branch head left the base branch
+   * (`FactoryBase.diffBase`, as the readings and verification diff) to the branch head.
+   */
   async diff(id: string): Promise<string> {
     const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
     if (!(await repo.exists())) return ''
-    return repo.diff(item.base_commit, 'HEAD')
+    const head = await repo.head()
+    return repo.diff(await this.base.mustDiffBase(item, head, 'the change'), head)
   }
 
   /**

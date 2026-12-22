@@ -2759,6 +2759,11 @@ it('update: a conflict is handed to the agent with the files named; the base mov
   expect(message).toContain(`merged it (${main.slice(0, 8)}) into your branch`)
   expect(message).toContain('- a.txt')
   expect(message).toContain('do not use git')
+  // the entry that queued the run says why as data, for `tiller analyze`
+  expect(items.events(item.id).findLast((e) => e.kind === 'enqueued')).toMatchObject({
+    actor: 'human',
+    cause: 'base_update',
+  })
   // a second update while it is queued is refused
   await expect(factory.update(item.id)).resolves.toMatchObject({ result: 'current' })
 })
@@ -3776,6 +3781,43 @@ it("a task updated after a reading: task review and --reread of that reading rea
   const missing = await factory.reread({ ...old, item: gone })
   expect(missing).toMatchObject({ verdict: 'skipped' })
   expect(missing.text).toContain("the task's base commit eeeeeeee is not in the task's repository")
+})
+
+it("a head that does not contain the task's base commit: task diff, the merge decision's changes and verification measure it from where it left the base branch", async () => {
+  const { items, factory, item, repo, push } = await taskWithPr()
+  const read = await repo.head()
+  push('other.txt', 'added on main\n')
+  await (await factory.update(item.id)).done
+  const updated = items.get(item.id) as WorkItem
+  expect(updated.base_commit).not.toBe(item.base_commit)
+  // the branch is back at a head from before the update (a reset, a force push)
+  await repo.git(['reset', '-q', '--hard', read])
+  // `tiller task diff`: the change alone, not other.txt as if it removed it
+  const diff = await factory.diff(item.id)
+  expect(diff).toContain('+task version')
+  expect(diff).not.toContain('other.txt')
+  // the merge decision's changes
+  const sync = (factory as unknown as { sync: { changesOf(i: WorkItem, h: string) } }).sync
+  const changes = (await sync.changesOf(updated, read)) as { path: string }[]
+  expect(changes.map((c) => c.path)).toEqual(['a.txt'])
+  // verification measures it too: it gets past the base (this fixture has no lockfile)
+  await (await factory.verifyAgain(item.id)).done
+  const said = () => items.events(item.id).map((e) => e.text ?? '')
+  expect(said().at(-1)).toMatch(/^verification error: no known lockfile/)
+  // a head that shares no history with the base commit: no base, verification errs
+  const tree = (await repo.git(['rev-parse', `${read}^{tree}`])).trim()
+  const orphan = (
+    await repo.git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', tree, '-m', 'x'])
+  ).trim()
+  await repo.git(['reset', '-q', '--hard', orphan])
+  await expect(factory.diff(item.id)).rejects.toThrow(
+    `the base of the change of ${orphan.slice(0, 7)} cannot be told: ${orphan.slice(0, 7)} shares no history`,
+  )
+  await expect(sync.changesOf(updated, orphan)).rejects.toThrow('shares no history')
+  await (await factory.verifyAgain(item.id)).done
+  expect(said().at(-1)).toBe(
+    `verification error: the base of the change cannot be told: ${orphan.slice(0, 7)} shares no history with the task's base commit ${updated.base_commit.slice(0, 8)}`,
+  )
 })
 
 it("a task updated after its change was made: the deep rule checks the change's own paths, not the base branch's later ones", async () => {
@@ -6555,7 +6597,11 @@ it('/tiller ci on the pull request sends the failing checks to the agent', async
   forge.comments = async () => [prComment(31, '/tiller ci\n\n— Claude on behalf of Jan Smrčka')]
   expect((await factory.syncPrs()).queued).toEqual([item.id])
   expect(items.pendingMessages(item.id)[0]).toContain('CI failed on the pull request')
-  expect(items.events(item.id).at(-1)).toMatchObject({ actor: 'human', kind: 'enqueued' })
+  expect(items.events(item.id).at(-1)).toMatchObject({
+    actor: 'human',
+    kind: 'enqueued',
+    cause: 'ci_failed',
+  })
 })
 
 it('a token that may not read CI does not stop the sync: comments on the PR are still taken', async () => {
@@ -7473,6 +7519,47 @@ it('resolved-version check: the target passes, and is said so', async () => {
   expect(verdict?.verdict?.status).toBe('pass')
   expect(verdict?.text).toContain('- resolved lodash 4.18.1: allowed (target)')
   expect(prs[0]).toContain('- resolved lodash 4.18.1: allowed (target)')
+})
+
+it("resolved-version check: a head that does not contain the task's base commit is measured from where it left the base branch", async () => {
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    prs: [],
+  })
+  const steps = items.lastVerified(item.id)?.verdict?.steps
+  expect(steps?.some((s) => s.to === '4.18.1')).toBe(true)
+  // the base branch made the same bump itself, and the task's base commit moved there; the
+  // branch head is still the one from before (it does not contain the new base commit)
+  const repo = (
+    factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths.repo(item.id)
+  const head = await repo.head()
+  const moved = (
+    await repo.git([
+      '-c',
+      'user.name=t',
+      '-c',
+      'user.email=t@t',
+      'commit-tree',
+      `${head}^{tree}`,
+      '-p',
+      item.base_commit,
+      '-m',
+      'main: lodash 4.18.1',
+    ])
+  ).trim()
+  ;(items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db.run(
+    'UPDATE work_items SET base_commit = ? WHERE id = ?',
+    moved,
+    item.id,
+  )
+  await (await factory.verifyAgain(item.id)).done
+  // still the change's own bump, read from the merge-base, not "nothing moved" from the new base
+  expect(items.lastVerified(item.id)?.verdict?.steps).toEqual(steps)
 })
 
 it('the second reader is told which files the factory wrote and what the resolved-version check said', async () => {
@@ -9111,6 +9198,33 @@ it('on an open pull request, a run that answers findings sent by hand is read as
   expect(fullPrompt.slice(fullPrompt.indexOf('```diff'))).toContain('lodash')
 })
 
+it('a base update left unread between the findings sent and the run that answers them: the answer is read in full, not as a round that carries the merge', async () => {
+  const { items, factory, item, prompts, update } = await readOnOpenPr(
+    { skip_base_update_readings: true },
+    {
+      reader: {
+        summary: 'Full.',
+        findings: [{ kind: 'quality', weight: 'change', file: 'a.txt', title: 'x', detail: '' }],
+      },
+    },
+  )
+  const first = items.pulls.review(item.id)
+  await factory.sendReview(item.id, 'all', { reading: first?.run_id as string })
+  // the base branch moves before the run starts; the clean update is not read (the task is
+  // taken out of the queue for it here: the order is what matters, not how it came about)
+  expect(items.transition(item.id, ['QUEUED'], 'PR_OPEN')).toBe(true)
+  await update('merged.txt')
+  expect(items.pulls.review(item.id)?.run_id).toBe(first?.run_id)
+  expect(items.transition(item.id, ['PR_OPEN'], 'QUEUED')).toBe(true)
+  await factory.execute(item.id)
+  const read = items.pulls.review(item.id)
+  expect(read?.run_id).not.toBe(first?.run_id)
+  expect(read?.scope).toBe('full')
+  const prompt = prompts.findLast((p) => p.includes('You are the second reader')) as string
+  expect(prompt).toContain('diff against the commit the task started from')
+  expect(prompt.slice(prompt.indexOf('```diff'))).not.toContain('merged.txt')
+})
+
 it('review.round_reading: false reads the run that answered sent findings in full, too', async () => {
   let fixes = 0
   const { items, factory, item, prompts } = await lockfileTask({
@@ -9134,12 +9248,16 @@ it('review.round_reading: false reads the run that answered sent findings in ful
 })
 
 /** a lockfile task whose pull request is open, with the default branch to update from */
-async function readOnOpenPr(review: Partial<ReviewSettings>) {
+async function readOnOpenPr(
+  review: Partial<ReviewSettings>,
+  more: Pick<Parameters<typeof lockfileTask>[0] & object, 'reader' | 'deepReader'> = {},
+) {
   const comments: string[] = []
   const fx = await lockfileTask({
     passes: true,
     review,
     reader: { summary: 'Fine.', findings: [] },
+    ...more,
     prs: [],
     forge: {
       comment: async (_repo, _n, body) => {
@@ -9226,6 +9344,93 @@ it('review.after_pr_budget_usd: once the readings since the pull request opened 
   expect(decision[0]).toBe('merge decision: a human merges, the pull request stays a draft')
   expect(decision).toContain(`- review: the second reader did not read the head: ${reason}`)
   expect(decision.some((l) => l.includes('has not read the head'))).toBe(false)
+})
+
+it('review.after_pr_unknown_cost_usd: a reading that ran without a recorded cost counts it toward the cap; one that never ran counts nothing', async () => {
+  const { items, item, update, readings, lastReview } = await readOnOpenPr({
+    after_pr_budget_usd: 1,
+    after_pr_unknown_cost_usd: 1,
+  })
+  const db = (items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db
+  const reading = (id: string, turns: number | null, duration: number) =>
+    db.run(
+      "INSERT INTO work_reviews (run_id, item_id, head, verdict, report, cost_usd, turns, duration_s, created_at) VALUES (?, ?, 'h', 'ok', NULL, NULL, ?, ?, ?)",
+      id,
+      item.id,
+      turns,
+      duration,
+      new Date().toISOString(),
+    )
+  // a deep reading recorded as failed before it ran: no turns, no time
+  reading('rv-never', null, 0)
+  expect(items.pulls.readingCostSincePr(item.id, 1)).toBe(0)
+  // a reading that ran on a harness that reports no cost
+  reading('rv-ran', 4, 30)
+  expect(items.pulls.readingCostSincePr(item.id)).toBe(0)
+  expect(items.pulls.readingCostSincePr(item.id, 1)).toBe(1)
+  // the pull request's row written again does not start the sum over
+  items.pulls.setPr(item.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
+  expect(items.pulls.pr(item.id)?.number).toBe(8)
+  expect(items.pulls.readingCostSincePr(item.id, 1)).toBe(1)
+  // the cap counts it: the next update is not read
+  const before = readings()
+  await update('one.txt')
+  expect(readings()).toBe(before)
+  expect(lastReview()?.text).toBe(
+    'second reader skipped: review.after_pr_budget_usd ($1.00) is spent for this task ($1.00 of readings since the pull request opened)',
+  )
+})
+
+it('review.after_pr_cap_per_reading: the deep reading of a head is not made once the second reading reached the cap; without it, it is', async () => {
+  const deepReadings = (prompts: string[]) =>
+    prompts.filter((p) => p.startsWith('You are the deep reader')).length
+  const review = { deep: ['package.json'], after_pr_budget_usd: 0.01 }
+  const deepReader = { summary: 'd', findings: [] }
+  // once per head (the default): the head below the cap gets both readings
+  const once = await readOnOpenPr(review, { deepReader })
+  const deepBefore = deepReadings(once.prompts)
+  await once.update('one.txt')
+  expect(once.readings()).toBe(2)
+  expect(deepReadings(once.prompts)).toBe(deepBefore + 1)
+
+  const each = await readOnOpenPr({ ...review, after_pr_cap_per_reading: true }, { deepReader })
+  await each.update('one.txt')
+  expect(each.readings()).toBe(2)
+  expect(deepReadings(each.prompts)).toBe(deepBefore)
+  const head = await each.repo.head()
+  const reason =
+    'review.after_pr_budget_usd ($0.01) is spent for this task ($0.01 of readings since the pull request opened)'
+  expect(each.lastReview()).toMatchObject({
+    text: `deep reader skipped: ${reason}`,
+    cause: 'reading_skipped',
+  })
+  // the merge decision reads it as any skip: the deep reading of the head is missing, and why
+  expect(each.items.pulls.readingSkip(each.item.id, head)).toMatchObject({
+    head,
+    readers: 'deep',
+    reason,
+  })
+})
+
+it('review.after_pr_cap_per_reading: a report that does not parse is not read once more once the cap is reached', async () => {
+  let tries = 0
+  const { items, item, update, readings } = await readOnOpenPr(
+    { after_pr_budget_usd: 0.01, after_pr_cap_per_reading: true },
+    {
+      // the reading before the pull request parses; the update's does not
+      reader: () => (tries++ ? { findings: 'x' } : { summary: 'Fine.', findings: [] }),
+    },
+  )
+  await update('one.txt')
+  // one try of the update, not two
+  expect(readings()).toBe(2)
+  expect(items.pulls.review(item.id)).toMatchObject({ verdict: 'error', report: null })
+  const said = items.events(item.id).map((e) => e.text ?? '')
+  expect(
+    said.some((t) =>
+      t.includes('not read once more: review.after_pr_budget_usd ($0.01) is spent for this task'),
+    ),
+  ).toBe(true)
 })
 
 it('review.after_pr_budget_usd after an upgrade: readings from before it do not count, readings after it do', async () => {

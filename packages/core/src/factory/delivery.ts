@@ -62,6 +62,8 @@ import {
 } from './resolved-check.js'
 import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
 import {
+  afterPrCapPerReading,
+  afterPrUnknownCost,
   type Classify,
   classified,
   combinedVerdict,
@@ -170,6 +172,14 @@ export interface ReadChangeOptions {
    * once more: when it is, the reading is not tried again. Absent = no cap.
    */
   budgetSpent?: (extra: number) => boolean
+  /**
+   * `review.after_pr_cap_per_reading`: why `review.after_pr_budget_usd` is spent once `extra` more
+   * (USD, what this reading has cost so far; null = a try without a recorded cost, which counts
+   * `review.after_pr_unknown_cost_usd`) is counted; undefined = it is not. Asked before a report
+   * that does not parse is read once more: when it is spent, the reading is not tried again.
+   * Absent = no such check.
+   */
+  afterPrCap?: (extra: number | null) => string | undefined
 }
 
 /** What a proving reading's tests showed, and the files they were (as taken from its export). */
@@ -304,6 +314,18 @@ export class Delivery {
       items.verified(item.id, note, null, run.id)
       return { pushed: false, note, status: 'none' }
     }
+    // what the change is measured from: where `head` left the base branch, as the readings diff
+    const from = await this.base.diffBase(item, head).catch((e: Error) => ({ why: e.message }))
+    if ('why' in from) {
+      const note = `verification error: the base of the change cannot be told: ${from.why.trim().slice(0, 300)}`
+      items.verified(item.id, note, bareVerdict('error', item.source), run.id)
+      return { pushed: false, note, status: 'error' }
+    }
+    if (from.base === head) {
+      const note = 'skipped: no changes on the branch'
+      items.verified(item.id, note, null, run.id)
+      return { pushed: false, note, status: 'none' }
+    }
     // a merge committed with its conflict markers is not something to run tests on, let alone push
     const unresolved = await repo.markers(head)
     if (unresolved.length) {
@@ -312,14 +334,14 @@ export class Delivery {
       return { pushed: false, note, status: 'fail' }
     }
     // a manifest the change edited: the factory writes the lockfile, the agent cannot (no network)
-    const locked = await this.lockfiles(item, of, head, log)
+    const locked = await this.lockfiles(item, of, from.base, head, log)
     if ('fail' in locked) {
       items.verified(item.id, locked.fail, bareVerdict('fail', item.source), run.id)
       return { pushed: false, note: locked.fail, status: 'fail' }
     }
     head = locked.head
     // a dependency task: the version the lockfile resolves the package to must be allowed
-    const resolved = await this.resolvedCheck(item, head, log)
+    const resolved = await this.resolvedCheck(item, from.base, head, log)
     if (resolved?.status === 'fail') {
       const note = resolved.message ?? 'verification failed: resolved version not allowed'
       items.verified(item.id, note, bareVerdict('fail', item.source), run.id)
@@ -332,7 +354,7 @@ export class Delivery {
       const unstable = await this.unstableFor(item)
       v = await verifyCommit(
         { sandbox, profile, repo, repoName: item.repo, log, ...(unstable ? { unstable } : {}) },
-        item.base_commit,
+        from.base,
         head,
       )
       clearAfter = unstable?.clearAfter
@@ -575,14 +597,16 @@ export class Delivery {
   }
 
   /**
-   * The lockfile step: run the repository's package manager on the manifests the change touched,
-   * through the registry proxy, and commit the lockfile it wrote onto the task branch. Returns
-   * the head to verify, or why the step failed (a verification failure: the agent fixes the
-   * manifest, the package manager's error in hand).
+   * The lockfile step: run the repository's package manager on the manifests the change touched
+   * (`base..head`, `base` from {@link FactoryBase.diffBase}), through the registry proxy, and
+   * commit the lockfile it wrote onto the task branch. Returns the head to verify, or why the
+   * step failed (a verification failure: the agent fixes the manifest, the package manager's
+   * error in hand).
    */
   private async lockfiles(
     item: WorkItem,
     of: { run?: WorkRun },
+    base: string,
     head: string,
     log: (m: string) => void,
   ): Promise<{ head: string } | { fail: string }> {
@@ -590,11 +614,7 @@ export class Delivery {
     let r: LockfileResult
     try {
       const profile = await this.base.profiles.forTask(item)
-      r = await updateLockfiles(
-        { sandbox: this.deps.sandbox, profile, repo, log },
-        item.base_commit,
-        head,
-      )
+      r = await updateLockfiles({ sandbox: this.deps.sandbox, profile, repo, log }, base, head)
     } catch (e) {
       r = { status: 'fail', note: `lockfile step failed: ${(e as Error).message.slice(0, 500)}` }
     }
@@ -650,11 +670,14 @@ export class Delivery {
    * ranges and (npm) the registry facts read at the task's current base. Alerts of an ecosystem
    * or a file the check does not read are skipped. An alert whose
    * range is missing or unreadable is asked of GitHub again first; facts read at another base
-   * are read again. Undefined = not such a task. A lockfile or range that cannot be read fails
-   * the check (`resolved-check.ts`); a crash of the check itself is a failure too, never a pass.
+   * are read again. The versions the change moved from are read at `base`, where `head` left
+   * the base branch ({@link FactoryBase.diffBase}), as the rest of verification measures it.
+   * Undefined = not such a task. A lockfile or range that cannot be read fails the check
+   * (`resolved-check.ts`); a crash of the check itself is a failure too, never a pass.
    */
   private async resolvedCheck(
     item: WorkItem,
+    base: string,
     head: string,
     log: (m: string) => void,
   ): Promise<ResolvedCheck | undefined> {
@@ -681,7 +704,8 @@ export class Delivery {
       }
       const eco = covered.ecosystem
       const headReading = await readResolvedOf(eco, at(head), manifests, name)
-      const baseReading = await readResolvedOf(eco, at(item.base_commit), manifests, name)
+      // the base as verification measures the change: where `head` left the base branch
+      const baseReading = await readResolvedOf(eco, at(base), manifests, name)
       check = checkResolved({ alerts, facts, head: headReading, base: baseReading.found })
       // what the merge decision holds the lockfile changes against
       if (check.status !== 'skipped')
@@ -888,6 +912,7 @@ export class Delivery {
     }
     const round = settings.round_reading ? await this.roundOf(item, run, head) : undefined
     const budgetSpent = this.budgetCheck(item, settings, run)
+    const afterPrCap = this.afterPrCap(item, settings)
     const second = await this.reading(item, head, log, 'second', {
       model: settings.model,
       classify: settings.classify,
@@ -895,13 +920,21 @@ export class Delivery {
       prove: proves(settings, 'second'),
       ...(round ? { round } : {}),
       ...(budgetSpent ? { budgetSpent } : {}),
+      ...(afterPrCap ? { afterPrCap } : {}),
     })
     const budget = second.budget ? { budget: true } : {}
     if (typeof guarded === 'string')
       return { ...both(second, this.deepFailed(item, head, guarded, log)), ...budget }
     if (!guarded.length) return second
-    if (skip) {
-      const text = this.skipped(item, head, skip, 'deep reader', log)
+    // `review.after_pr_cap_per_reading`: the second reading may have reached the cap; a deep
+    // reading of the head made before is reused and costs nothing
+    const deepRead = this.items.pulls.review(item.id, 'deep')
+    const deepReused = deepRead?.head === head && deepRead.report !== null
+    const capReached = skip || deepReused ? undefined : afterPrCap?.(0)
+    const capped =
+      skip ?? (capReached ? { readers: 'deep' as const, reason: capReached } : undefined)
+    if (capped) {
+      const text = this.skipped(item, head, capped, 'deep reader', log)
       return both(second, { text, verdict: 'error', report: null })
     }
     // the budget spent (the second reading's cost recorded): no deep reading. Nothing is
@@ -920,6 +953,7 @@ export class Delivery {
       maxDiff: deepMaxDiff(settings),
       prove: proves(settings, 'deep'),
       ...(budgetSpent ? { budgetSpent } : {}),
+      ...(afterPrCap ? { afterPrCap } : {}),
     }).catch((e: Error) => this.deepFailed(item, head, `deep reader failed: ${e.message}`, log))
     const spent = second.budget || ('budget' in deep && deep.budget)
     return { ...both(second, deep), ...(spent ? { budget: true } : {}) }
@@ -951,9 +985,29 @@ export class Delivery {
     if (secondRead && (!deepNeeded || readAt('deep'))) return undefined
     const reason = afterPrSkip(settings, {
       baseUpdate: Boolean(baseUpdate),
-      spent: () => pulls.readingCostSincePr(item.id),
+      spent: () => pulls.readingCostSincePr(item.id, afterPrUnknownCost(settings)),
     })
     return reason ? { readers: secondRead ? 'deep' : 'both', reason } : undefined
+  }
+
+  /**
+   * `review.after_pr_cap_per_reading`: the cap checked again before one more reading of a head
+   * the pull request is open for (the deep reading after the second reader's, a second try of a
+   * report that did not parse). `extra` = what the reading under way has cost so far; null = it
+   * ran without a recorded cost (`review.after_pr_unknown_cost_usd`). Gives why the cap is
+   * reached, or undefined. undefined in place of the check: the setting off, or no pull request.
+   */
+  private afterPrCap(
+    item: WorkItem,
+    settings: ReviewSettings,
+  ): ((extra: number | null) => string | undefined) | undefined {
+    if (!afterPrCapPerReading(settings) || !this.items.pulls.pr(item.id)) return undefined
+    const unknown = afterPrUnknownCost(settings)
+    return (extra) =>
+      afterPrSkip(settings, {
+        baseUpdate: false,
+        spent: () => this.items.pulls.readingCostSincePr(item.id, unknown) + (extra ?? unknown),
+      })
   }
 
   /**
@@ -1069,6 +1123,8 @@ export class Delivery {
       round?: { from: string; previous: ReviewReport; sent: number[] }
       /** the review loop's budget: see {@link ReadChangeOptions.budgetSpent} */
       budgetSpent?: (extra: number) => boolean
+      /** `review.after_pr_cap_per_reading`: see {@link ReadChangeOptions.afterPrCap} */
+      afterPrCap?: (extra: number | null) => string | undefined
     },
   ): Promise<{
     text: string
@@ -1138,7 +1194,8 @@ export class Delivery {
    * else (no human message, PR comment, CI failure, base update, retry or run the rate limit cut
    * off in between: {@link answersSentFindings}), and only
    * when the last reading recorded what was sent, read a commit before this head and is its
-   * ancestor. undefined = read in full.
+   * ancestor, and no head since it was left unread by a setting (`work_reading_skips`). undefined
+   * = read in full.
    */
   private async roundOf(
     item: WorkItem,
@@ -1150,6 +1207,11 @@ export class Delivery {
     if (!this.items.pulls.pr(item.id) && !this.items.loops.open(item.id)) return undefined
     const previous = this.items.pulls.review(item.id)
     if (!previous?.report || !previous.sent?.length || previous.head === head) return undefined
+    // a head a setting left unread since that reading (a clean base update under
+    // `review.skip_base_update_readings`): `previous.head..head` would carry what it merged in
+    // as if the round changed it, so the head is read in full
+    if (this.items.pulls.unreadSince(item.id, previous.created_at, previous.head).length)
+      return undefined
     const cutOff = this.items.cutOffRuns(item.id)
     if (!answersSentFindings(this.items.events(item.id), run.id, cutOff)) return undefined
     const repo = this.base.paths.repo(item.id)
@@ -1332,39 +1394,14 @@ export class Delivery {
     return provenRules(await this.reviewFor(item).catch(() => factory))
   }
 
-  /**
-   * The commit a reading of `head` diffs against: where `head` left the task's base branch, the
-   * merge-base of the task's base commit and `head`. That is the base commit itself while `head`
-   * contains it; after an update (`tiller task update`, `/tiller update`) moved the base commit to
-   * a later commit of the base branch, a head from before the update did not contain it, and
-   * `base_commit..head` would show the base branch's later changes as undone by the change.
-   * `why` = there is none: the base commit is not in the task's repository, or the two share no
-   * history. Throws when `head` cannot be read.
-   */
-  async readingBase(item: WorkItem, head: string): Promise<{ base: string } | { why: string }> {
-    const repo = this.base.paths.repo(item.id)
-    await repo.git(['cat-file', '-e', `${head}^{commit}`])
-    const at = item.base_commit.slice(0, 8)
-    const present = await repo.git(['cat-file', '-e', `${item.base_commit}^{commit}`]).then(
-      () => true,
-      () => false,
-    )
-    if (!present) return { why: `the task's base commit ${at} is not in the task's repository` }
-    const base = await repo
-      .git(['merge-base', item.base_commit, head])
-      .then((out) => out.trim())
-      .catch(() => '')
-    return base
-      ? { base }
-      : { why: `${head.slice(0, 7)} shares no history with the task's base commit ${at}` }
+  /** the commit a reading of `head` diffs against: {@link FactoryBase.diffBase} */
+  readingBase(item: WorkItem, head: string): Promise<{ base: string } | { why: string }> {
+    return this.base.diffBase(item, head)
   }
 
   /** {@link readingBase}, or why there is none */
   async mustReadingBase(item: WorkItem, head: string): Promise<string> {
-    const r = await this.readingBase(item, head)
-    if ('why' in r)
-      throw new UserError(`the base of a reading of ${head.slice(0, 7)} cannot be told: ${r.why}`)
-    return r.base
+    return this.base.mustDiffBase(item, head, 'a reading')
   }
 
   /**
@@ -1889,6 +1926,12 @@ export class Delivery {
             // the budget is spent: not read once more, and the reading stays failed
             budget = true
             word = `${who} failed: ${why}; not read once more: ${stopText('budget')}`
+            break
+          }
+          // `review.after_pr_cap_per_reading`: the cap after the pull request opened, likewise
+          const capped = attempt === 1 ? opts.afterPrCap?.(spentOver(agents).cost_usd) : undefined
+          if (capped) {
+            word = `${who} failed: ${why}; not read once more: ${capped}`
             break
           }
           if (attempt === 1)

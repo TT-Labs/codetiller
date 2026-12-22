@@ -143,6 +143,12 @@ export interface Baseline {
    * in a cache from before it was kept: no clean runs are counted from it.
    */
   suites?: { name: string; failing: string[]; passing: string[] }[]
+  /**
+   * The commit the baseline ran at. A cache of another commit (the change's base moved: an
+   * update, or a head that left the base branch elsewhere) is computed again. Absent in a cache
+   * from before it was kept: taken as the commit asked for.
+   */
+  at?: string
 }
 
 /** the file (vitest) or package (go test) a test id belongs to */

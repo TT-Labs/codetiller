@@ -267,6 +267,8 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     counts: 'evidence',
     budget_usd: 3,
     after_pr_budget_usd: 2,
+    after_pr_unknown_cost_usd: 0,
+    after_pr_cap_per_reading: false,
     skip_base_update_readings: false,
     deep_prove: true,
     prove: false,
@@ -300,6 +302,10 @@ it('review settings: off and advisory by default; tiller.yaml sets them, unknown
     reviewSettings({ after_pr_budget_usd: 0.5, skip_base_update_readings: true }),
   ).toMatchObject({ after_pr_budget_usd: 0.5, skip_base_update_readings: true })
   expect(() => reviewSettings({ after_pr_budget_usd: -1 })).toThrow()
+  expect(
+    reviewSettings({ after_pr_unknown_cost_usd: 1, after_pr_cap_per_reading: true }),
+  ).toMatchObject({ after_pr_unknown_cost_usd: 1, after_pr_cap_per_reading: true })
+  expect(() => reviewSettings({ after_pr_unknown_cost_usd: -1 })).toThrow()
   expect(() => reviewSettings({ skip_base_update_readings: 'yes' })).toThrow()
 })
 
@@ -359,6 +365,24 @@ it("the review's spend is the operator's: a repository may narrow it, never wide
     /after_pr_budget_usd: 5 would raise .* \(after_pr_budget_usd: 2\)/,
   )
   expect(resolveReview(on, 'review: { after_pr_budget_usd: 0.5 }\n').after_pr_budget_usd).toBe(0.5)
+  // what a reading without a recorded cost counts: raised, never lowered
+  const counted = { ...on, after_pr_unknown_cost_usd: 1 }
+  expect(raises(counted, 'review: { after_pr_unknown_cost_usd: 0 }\n')).toThrow(
+    /after_pr_unknown_cost_usd: 0 would raise .* \(after_pr_unknown_cost_usd: 1\)/,
+  )
+  expect(
+    resolveReview(counted, 'review: { after_pr_unknown_cost_usd: 2 }\n').after_pr_unknown_cost_usd,
+  ).toBe(2)
+  // the cap per reading: switched on, never off against the operator
+  expect(
+    resolveReview(on, 'review: { after_pr_cap_per_reading: true }\n').after_pr_cap_per_reading,
+  ).toBe(true)
+  expect(
+    raises(
+      { ...on, after_pr_cap_per_reading: true },
+      'review: { after_pr_cap_per_reading: false }\n',
+    ),
+  ).toThrow(/after_pr_cap_per_reading: false would raise .* \(after_pr_cap_per_reading: true\)/)
   // skipping the readings of base updates: switched on, never off against the operator
   expect(resolveReview(on, 'review: { skip_base_update_readings: true }\n')).toMatchObject({
     skip_base_update_readings: true,
