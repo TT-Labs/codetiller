@@ -16,6 +16,9 @@ async function attempt<T>(c: Context<ApiEnv>, fn: () => T | Promise<T>) {
   }
 }
 
+/** how the call came, for the timeline: `mcp` when through an MCP client (see `mcpGate`) */
+const viaOf = (c: Context<ApiEnv>) => (c.get('mcp') ? ('mcp' as const) : undefined)
+
 /** an entry of the factory that concluded nothing (no changes to verify) */
 const NO_VERDICT = {
   status: 'none' as const,
@@ -126,6 +129,7 @@ export const taskRoutes = (ctx: ServerContext) => {
             ref: str(b.ref, 200) || undefined,
             model: str(b.model, 120) || undefined,
             person: c.get('person'),
+            via: viaOf(c),
           })
         })
       })
@@ -247,6 +251,7 @@ export const taskRoutes = (ctx: ServerContext) => {
             asOne: b.asOne === true,
             acceptRecommendations: b.acceptRecommendations === true,
             person: c.get('person'),
+            via: viaOf(c),
           }),
         )
       })
@@ -361,7 +366,7 @@ export const taskRoutes = (ctx: ServerContext) => {
         attempt(c, () => factory().complete(c.req.param('id'), c.get('person'))),
       )
       .post('/:id/cancel', (c) =>
-        attempt(c, () => factory().cancel(c.req.param('id'), c.get('person'))),
+        attempt(c, () => factory().cancel(c.req.param('id'), c.get('person'), viaOf(c))),
       )
       .get('/:id/runs/:runId/transcript', async (c) => {
         const run = ownRun(c.req.param('id'), c.req.param('runId'))

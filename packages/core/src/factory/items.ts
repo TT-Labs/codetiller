@@ -10,6 +10,7 @@ import {
   type Actor,
   type EventCause,
   RATE_LIMITED,
+  type Via,
   type WorkEvent,
   type WorkEventKind,
   type WorkItem,
@@ -126,6 +127,8 @@ export class WorkItems {
     branch: (id: string) => string = (id) => `tiller/${id.toLowerCase()}`,
     /** who created it, when the proxy said (see {@link event}) */
     person?: string,
+    /** how, when through an MCP client (see {@link event}) */
+    via?: Via,
   ): WorkItem {
     const id = this.nextId()
     this.db.run(
@@ -135,7 +138,7 @@ export class WorkItems {
          NULL, @source, @external_url, @at, @at)`,
       { ...item, id, branch: branch(id), at: this.db.now() },
     )
-    this.event(id, 'human', 'created', null, undefined, person)
+    this.event(id, 'human', 'created', null, undefined, person, undefined, via)
     return this.must(id)
   }
 
@@ -256,7 +259,8 @@ export class WorkItems {
   /**
    * One entry of the task's timeline. `person`: which human, as the authenticating proxy in front
    * of the dashboard named them (`server.auth.proxy`); absent = not known (token, CLI).
-   * `cause`: what an `enqueued` entry sent the agent ({@link EventCause}). Returns the entry's id.
+   * `cause`: what an `enqueued` entry sent the agent ({@link EventCause}). `via`: `mcp` = the
+   * human acted through an MCP client (an API call marked so, `server.mcp`). Returns the entry's id.
    */
   event(
     itemId: string,
@@ -266,9 +270,10 @@ export class WorkItems {
     runId?: string,
     person?: string,
     cause?: EventCause,
+    via?: Via,
   ): number {
     this.db.run(
-      'INSERT INTO work_events (item_id, at, actor, kind, text, run_id, person, cause) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO work_events (item_id, at, actor, kind, text, run_id, person, cause, via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       itemId,
       this.db.now(),
       actor,
@@ -277,6 +282,7 @@ export class WorkItems {
       runId ?? null,
       actor === 'human' ? (person ?? null) : null,
       cause ?? null,
+      actor === 'human' ? (via ?? null) : null,
     )
     return this.db.one<{ id: number }>('SELECT last_insert_rowid() AS id')?.id ?? 0
   }

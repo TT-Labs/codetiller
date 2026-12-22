@@ -6,7 +6,7 @@ import { UserError } from '../util/errors.js'
 import type { GitWorkspaces } from '../workspace/git.js'
 import type { Forge } from './forge.js'
 import type { WorkItems } from './items.js'
-import type { WorkItem } from './model.js'
+import type { Via, WorkItem } from './model.js'
 import type { ModelLimitsByModel } from './model-limits.js'
 import type { ModelsByHarness } from './models.js'
 import type { NamingSettings } from './naming.js'
@@ -136,6 +136,8 @@ export interface CreateWorkItem {
   model?: string
   /** who created it, as the authenticating proxy named them; absent = not known */
   person?: string
+  /** `mcp` = created through an MCP client (`server.mcp`); its timeline entry says so */
+  via?: Via
   /**
    * written in the same transaction as the task (where it came from, e.g. its Dependabot
    * alerts): when it throws, there is no task either

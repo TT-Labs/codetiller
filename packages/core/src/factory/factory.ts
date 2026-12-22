@@ -12,7 +12,14 @@ import { type ProofStatus, proofStatus } from './fix-round.js'
 import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
-import { CANCELLABLE, CLOSABLE, type EventCause, QUEUEABLE, type WorkItem } from './model.js'
+import {
+  CANCELLABLE,
+  CLOSABLE,
+  type EventCause,
+  QUEUEABLE,
+  type Via,
+  type WorkItem,
+} from './model.js'
 import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { describeHold, type FileHold, type InFlight, idleOverlap } from './overlap.js'
@@ -255,6 +262,7 @@ export class Factory {
         },
         (id) => branchName(naming, { id, title, repo: input.repo, external_url }),
         input.person,
+        input.via,
       )
       if (input.model) this.items.setModel(item.id, input.model)
       input.record?.(item)
@@ -290,9 +298,11 @@ export class Factory {
       note?: string
       /** what that line sent the agent, as data (findings a person sent) */
       cause?: EventCause
+      /** `mcp`: the person acted through an MCP client; its entries say so */
+      via?: Via
     } = {},
   ) {
-    const { person } = opts
+    const { person, via } = opts
     const item = this.base.mustGet(id)
     // queued and held back: sending it out of order is the one thing left to do with it
     const held = item.state === 'QUEUED' && opts.outOfOrder
@@ -319,6 +329,8 @@ export class Factory {
         `starts without waiting for ${before}`,
         undefined,
         person,
+        undefined,
+        via,
       )
     }
     if (opts.outOfOrder && this.items.runs(id).length === 0 && !this.items.outOfOrder(id)) {
@@ -333,6 +345,8 @@ export class Factory {
           : 'sent out of order: does not wait for work its files overlap with',
         undefined,
         person,
+        undefined,
+        via,
       )
     }
     const text = message?.trim()
@@ -354,13 +368,24 @@ export class Factory {
             'run as one task: the proposed split is not taken',
             undefined,
             person,
+            undefined,
+            via,
           )
         if (opts.acceptRecommendations)
-          this.items.event(id, 'human', 'message', ACCEPTED_RECOMMENDATIONS, undefined, person)
-        if (text) this.items.event(id, 'human', 'message', text, undefined, person)
+          this.items.event(
+            id,
+            'human',
+            'message',
+            ACCEPTED_RECOMMENDATIONS,
+            undefined,
+            person,
+            undefined,
+            via,
+          )
+        if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
       })()
     } else {
-      if (text) this.items.event(id, 'human', 'message', text, undefined, person)
+      if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
       if (held) {
         this.kick()
         return this.base.mustGet(id)
@@ -383,6 +408,8 @@ export class Factory {
         'skipped: run without the assessment',
         undefined,
         person,
+        undefined,
+        via,
       )
     }
     const waits = this.waitsFor(id)
@@ -396,6 +423,7 @@ export class Factory {
       undefined,
       person,
       opts.cause,
+      via,
     )
     this.kick()
     return this.base.mustGet(id)
@@ -627,11 +655,12 @@ export class Factory {
     return this.close(id, 'COMPLETED', person)
   }
 
-  cancel(id: string, person?: string) {
-    return this.close(id, 'CANCELLED', person)
+  /** `via`: `mcp` = the person cancelled through an MCP client; the timeline says so */
+  cancel(id: string, person?: string, via?: Via) {
+    return this.close(id, 'CANCELLED', person, via)
   }
 
-  private close(id: string, to: 'COMPLETED' | 'CANCELLED', person?: string) {
+  private close(id: string, to: 'COMPLETED' | 'CANCELLED', person?: string, via?: Via) {
     if (!this.items.transition(id, to === 'CANCELLED' ? CANCELLABLE : CLOSABLE, to)) {
       const state = this.base.mustGet(id).state
       if (state === 'RUNNING')
@@ -640,7 +669,7 @@ export class Factory {
         )
       throw new UserError(`can't move ${state} task to ${to}`)
     }
-    this.items.event(id, 'human', 'state', to, undefined, person)
+    this.items.event(id, 'human', 'state', to, undefined, person, undefined, via)
     // a part queued behind this one may start now
     this.kick()
     return this.base.mustGet(id)

@@ -1,5 +1,13 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { identityOf, trustedPeer } from '@codetiller/core'
+import {
+  identityOf,
+  MCP_HEADER,
+  MCP_MARK,
+  McpWrites,
+  mcpSettings,
+  mcpWriteAllowed,
+  trustedPeer,
+} from '@codetiller/core'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import type { ApiEnv, ServerContext } from './context.js'
 import { benchmarkRoutes } from './routes/benchmarks.js'
@@ -18,6 +26,7 @@ export function createApi(ctx: ServerContext) {
       .use(knownHost(ctx.hosts))
       .use(signIn(ctx))
       .use(sameOriginWrites)
+      .use(mcpGate(ctx))
       .get('/health', (c) => c.json({ ok: true }))
       // who the server takes this caller for: the page shows who is signed in
       .get('/session', (c) => c.json({ person: c.get('person') ?? null, via: c.get('via') }))
@@ -110,6 +119,55 @@ export const signIn = (ctx: Pick<ServerContext, 'token' | 'proxy'>): MiddlewareH
       ? 'unauthorized: sign in through the proxy in front of the factory (or send the API token)'
       : 'unauthorized: open the link `tiller ui` printed'
     return c.json({ ok: false, error }, 401)
+  }
+}
+
+/**
+ * Calls of an MCP client, marked `x-tiller-via: mcp` (tiller.yaml `server.mcp`). Without the
+ * marker a call passes as before. With it: refused when MCP is off, when signed in through the
+ * proxy rather than with the token, for a read without `read` or a write without `write` in
+ * `tools`, for a write other than the few an MCP client may make (`mcpWriteAllowed`), and once
+ * the token's writes of the UTC day reach `write_calls_per_day`. Every write let through counts,
+ * whatever the factory then answers. The routes learn from `mcp` that the call came this way.
+ */
+export const mcpGate = (ctx: Pick<ServerContext, 'store' | 'mcp'>): MiddlewareHandler<ApiEnv> => {
+  const settings = ctx.mcp ?? mcpSettings(undefined)
+  const writes = new McpWrites(ctx.store.sql)
+  return async (c, next) => {
+    const marks = headerValues(c, MCP_HEADER)
+    if (marks.length === 0) {
+      c.set('mcp', false)
+      return next()
+    }
+    if (marks.length > 1 || marks[0]?.trim().toLowerCase() !== MCP_MARK)
+      return c.json({ ok: false, error: `${MCP_HEADER} must be ${MCP_MARK}, once` }, 400)
+    const refuse = (why: string, status: 403 | 429 = 403) =>
+      c.json({ ok: false, error: `refused for MCP: ${why}` }, status)
+    if (!settings.enabled)
+      return refuse('MCP clients are off on this factory (tiller.yaml server.mcp.enabled)')
+    if (c.get('via') === 'proxy')
+      return refuse('an MCP client signs in with the API token, not through the proxy')
+    const read = c.req.method === 'GET' || c.req.method === 'HEAD'
+    if (read) {
+      if (!settings.tools.includes('read'))
+        return refuse('reads are not among the MCP tools (tiller.yaml server.mcp.tools)')
+    } else {
+      if (!settings.tools.includes('write'))
+        return refuse('writes are not among the MCP tools (tiller.yaml server.mcp.tools)')
+      if (!mcpWriteAllowed(c.req.method, c.req.path))
+        return refuse(
+          `${c.req.method} ${c.req.path} is a human's: an MCP client may create, enqueue and cancel tasks, import issues and sync pull requests`,
+        )
+      // counted per token: a digest, so the table never holds the token
+      const token = digest(c.req.header(TOKEN_HEADER) ?? '').toString('hex')
+      if (!writes.take(token, settings.write_calls_per_day))
+        return refuse(
+          `the ${settings.write_calls_per_day} writes a day of this token (tiller.yaml server.mcp.write_calls_per_day) are used up; more after 00:00 UTC`,
+          429,
+        )
+    }
+    c.set('mcp', true)
+    return next()
   }
 }
 

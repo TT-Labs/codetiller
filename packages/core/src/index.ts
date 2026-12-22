@@ -81,6 +81,7 @@ export { manifestLimitsLine } from './factory/manifest.js'
 export type {
   Actor,
   AgentSignal,
+  Via,
   WorkEventKind,
 } from './factory/model.js'
 export {
@@ -150,6 +151,14 @@ export {
   olderImages,
   renderDoctor,
 } from './ops/doctor.js'
+export {
+  MCP_HEADER,
+  MCP_MARK,
+  type McpSettings,
+  McpWrites,
+  mcpSettings,
+  mcpWriteAllowed,
+} from './ops/mcp-settings.js'
 export {
   identityOf,
   type ProxyAuth,

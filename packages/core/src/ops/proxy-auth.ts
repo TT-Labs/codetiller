@@ -16,7 +16,14 @@ export interface ProxyAuth {
 export const DEFAULT_PROXY_HEADER = 'X-Forwarded-User'
 
 /** headers the factory reads for itself: naming one of them as the identity would mix the two */
-const RESERVED = new Set(['host', 'origin', 'content-type', 'cookie', 'x-tiller-token'])
+const RESERVED = new Set([
+  'host',
+  'origin',
+  'content-type',
+  'cookie',
+  'x-tiller-token',
+  'x-tiller-via',
+])
 
 /**
  * An IPv4 address written as IPv4-mapped IPv6 (`::ffff:10.0.0.1`, `::ffff:a00:1`), as a

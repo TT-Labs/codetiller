@@ -30,6 +30,9 @@ it('a setting that could sign strangers in is refused, not guessed at', () => {
   expect(() => proxyAuthSetting({ header: 'x-tiller-token', trusted: ['::1'] })).toThrow(
     /read by the factory itself/,
   )
+  expect(() => proxyAuthSetting({ header: 'X-Tiller-Via', trusted: ['::1'] })).toThrow(
+    /read by the factory itself/,
+  )
   expect(() => proxyAuthSetting({ header: 'X User', trusted: ['::1'] })).toThrow(/header name/)
   expect(() => proxyAuthSetting({ trusted: ['::1'], groups: 'X-Groups' })).toThrow(/unknown key/)
   expect(() => proxyAuthSetting('X-Forwarded-User')).toThrow(/must be a map/)

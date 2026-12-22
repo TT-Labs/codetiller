@@ -20,6 +20,7 @@ it('creates schema in memory', () => {
     'factory_costs',
     'factory_marks',
     'failure_labels',
+    'mcp_writes',
     'repo_unstable_clean',
     'repo_unstable_tests',
     'repos',

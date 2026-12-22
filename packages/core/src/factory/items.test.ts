@@ -422,3 +422,33 @@ it('a new finding of a round never takes the id of one the round resolved: each 
   expect(bare.round?.resolved[0]?.id).toBe(old)
   expect(bare.findings[0]?.id).not.toBe(old)
 })
+
+it('an entry says it came through an MCP client; the factory never does, the rest say nothing', () => {
+  const { items, id } = setup()
+  const made = items.create(
+    {
+      title: 'by mcp',
+      body: '',
+      repo: 'o/r',
+      dataset: '',
+      config: 'default',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    },
+    undefined,
+    undefined,
+    'mcp',
+  )
+  expect(items.events(made.id)).toMatchObject([{ kind: 'created', via: 'mcp', person: null }])
+  items.event(id, 'human', 'enqueued', null, undefined, 'alice', undefined, 'mcp')
+  items.event(id, 'human', 'message', 'hi')
+  // only a human acts through a client
+  items.event(id, 'factory', 'state', 'x', undefined, undefined, undefined, 'mcp')
+  expect(items.events(id).map((e) => [e.kind, e.person, e.via])).toEqual([
+    ['created', null, null],
+    ['enqueued', 'alice', 'mcp'],
+    ['message', null, null],
+    ['state', null, null],
+  ])
+})

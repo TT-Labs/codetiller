@@ -71,8 +71,8 @@ export function register(program: Command) {
     )
     .option('--api-only', 'serve the API only (web dev: pnpm --filter @codetiller/web dev)')
     .action(async (opts: { port: string; host: string; url?: string; apiOnly?: boolean }) => {
-      // a broken server.auth.proxy stops here, before anything listens
-      const { proxy } = loadServerConfig()
+      // a broken server.auth.proxy or server.mcp stops here, before anything listens
+      const { proxy, mcp } = loadServerConfig()
       const { store, factory, sandbox } = openFactory(console.log, { worker: true })
       const webDir = opts.apiOnly ? undefined : resolve(ROOT, 'packages', 'web', 'dist')
       // worker executes only runs a human queued (no automatic spawn)
@@ -87,13 +87,17 @@ export function register(program: Command) {
         ...(site ? [site.host] : []),
       ]
       const server = startServer(
-        { store, root: resolve('.'), factory, token, hosts, proxy },
+        { store, root: resolve('.'), factory, token, hosts, proxy, mcp },
         { port: Number(opts.port), host: opts.host, webDir },
       )
       // for `tiller doctor`: is the port reachable around the proxy
       writeUiListen(opts.host)
       if (proxy)
         console.log(`sign-in: ${proxy.header} from ${proxy.trusted.join(', ')}, or the token`)
+      if (mcp.enabled)
+        console.log(
+          `MCP clients: ${mcp.tools.join(', ')}${mcp.tools.includes('write') ? `, ${mcp.write_calls_per_day} writes a day per token` : ''}`,
+        )
       // the link carries the token once; the page keeps it and drops it from the address
       const base = site ? site.origin : `http://127.0.0.1:${opts.apiOnly ? '5173' : opts.port}`
       const url = `${base}/?token=${token}`

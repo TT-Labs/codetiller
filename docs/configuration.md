@@ -87,6 +87,8 @@ prices: {}
 # server:
 #   auth:
 #     proxy: { header: X-Forwarded-User, trusted: [127.0.0.1] }
+#   # calls of an MCP client (another agent driving the factory). Default: off.
+#   mcp: { enabled: false, tools: [read], write_calls_per_day: 50 }
 ```
 
 ### factory.max_concurrent
@@ -613,7 +615,7 @@ server:
 
 | Key | Meaning |
 | --- | --- |
-| `header` | The request header that names the person, for example their login or e-mail address. Default `X-Forwarded-User`; `X-Forwarded-Email` is common too. It cannot be one the factory reads for itself (`Host`, `Origin`, `Cookie`, `Content-Type`, `X-Tiller-Token`). |
+| `header` | The request header that names the person, for example their login or e-mail address. Default `X-Forwarded-User`; `X-Forwarded-Email` is common too. It cannot be one the factory reads for itself (`Host`, `Origin`, `Cookie`, `Content-Type`, `X-Tiller-Token`, `X-Tiller-Via`). |
 | `trusted` | Required. The addresses of the proxy, as IP addresses or CIDR ranges (`10.0.0.5`, `fd00::/8`). Only a connection from one of these may name a person. List the proxy's own address where you can: every host in a range can name itself anyone if it reaches the factory's port. A range that covers every address (`0.0.0.0/0`, `::/0`) is an error. IPv4 written as IPv6 (`::ffff:10.0.0.5`) is the IPv4 address. |
 
 What the factory does with a request:
@@ -638,6 +640,41 @@ A broken `server.auth.proxy` is an error when `tiller ui`, `tiller doctor` or `t
 
 > [!WARNING]
 > The factory believes the header from every `trusted` address. So the factory's port must be reachable through the proxy only, and the proxy must replace a header of the same name that the browser sends. `tiller doctor` warns when other hosts can reach the port from a trusted address, and `tiller audit` tries the header from the factory's host. See [Sign-in through a proxy](operations.md#sign-in-through-a-proxy) for a worked example.
+
+### server.mcp
+
+What an MCP client may do with the factory's API: another agent that reads tasks and queues work. Such a client calls the API with the [token](operations.md#the-ui-link-and-its-token) and marks every call with the header `x-tiller-via: mcp`. These settings apply to marked calls only. A call without the header (the dashboard, the CLI, your own scripts) behaves as it does without this section.
+
+```yaml
+server:
+  mcp:
+    enabled: true              # default false: every marked call is refused
+    tools: [read, write]       # default [read]
+    write_calls_per_day: 50    # default 50, per token and UTC day
+```
+
+| Key | Default | Recommended | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | `false` | `true` only while you run an MCP client against this factory | Off, every call with the header is refused with `403`, reads included. |
+| `tools` | `[read]` | `[read]` to start; `[read, write]` once you have watched what the client reads | What a client may do. `read`: every `GET`. `write`: create a task, queue a run (`enqueue`), cancel a task, import issues and sync pull requests. A list of `read` and `write`; `[]` refuses everything. |
+| `write_calls_per_day` | `50` | `20` while you try a client, `50` for one in daily use | How many writes one token may make per UTC day. A positive integer. |
+
+What the factory does with a call that carries the header, in order:
+
+1. Sign-in first, as for every call: without the token the call gets `401`. A client signed in through [`server.auth.proxy`](#serverauthproxy) is refused (`403`): an MCP client signs in with the token.
+2. With `enabled: false` the call is refused (`403`).
+3. A read without `read` in `tools`, or a write without `write`, is refused (`403`).
+4. A write other than the five above is refused (`403`), whatever `tools` says. Accepting removed tests or changed check files (`verify`), completing a task, settings, updating a branch, sending findings, splits, attempts, picking an attempt, the experiment flag and the model of a task stay a human's.
+5. A write after the token's writes of the day reach `write_calls_per_day` is refused with `429` and the reason. Every write the gate lets through counts, also one the factory then answers with an error. The count starts again at 00:00 UTC. The factory keeps it in `tiller.db` per digest of the token, never the token.
+
+A header with another value than `mcp`, or the header twice, is refused with `400`.
+
+The timeline marks what came through an MCP client: a task it created, its messages, queued runs and cancellations say `via MCP`, on the dashboard and in `tiller task show`.
+
+A broken `server.mcp` (an unknown key, a tool other than `read` and `write`, a limit that is not a positive integer) is an error when `tiller ui`, `tiller doctor` or `tiller audit` reads `tiller.yaml`.
+
+> [!WARNING]
+> The marker header is not a sign-in. The token signs a client in, and it allows everything without the header. Give an MCP client the token only where you would let the client's agent use the dashboard.
 
 ## Environment variables
 
