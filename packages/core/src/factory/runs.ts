@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
@@ -341,11 +341,14 @@ export class Runs {
    * (`FactoryBase.branchOf`: the repository's `base`, else the default branch) is now, not where
    * it was at import: weeks may have passed, and the earlier parts of a split have been merged.
    * So does any task the queue held back behind work its files overlap with (`overlap.ts`).
+   * A task that waited for the part before it is brought up to the base that has that part merged
+   * once, at its first run after the merge, even when it ran before (`catchUp`).
    */
   private async workspace(item: WorkItem) {
     const repo = this.base.paths.repo(item.id)
     let current = item
     const made = await repo.exists()
+    const waited = waitedFor(this.items, item.id)
     // A workspace only the read-only assessment has seen holds nothing of the agent's: when the
     // run starts later (a part of a split waited for the one before it), it starts from the
     // task's branch as it is then.
@@ -361,23 +364,85 @@ export class Runs {
       // for nothing
       const moves = MOVES_TO_HEAD.includes(item.source)
       const held = !moves && wasHeld(this.items, item.id)
-      if (moves || held) {
+      if (moves || held || waited) {
         await this.deps.workspaces.fetch(item.repo)
         // a held task stays on the branch it started on (`mayStart` checked it is one it may)
         const branch = moves ? this.base.branchOf(item) : await this.startBranch(item)
         const head = await this.base.branchHead(item.repo, branch)
+        const why = waited ? waitedWords(waited) : held ? ' (it waited for overlapping work)' : ''
         if (head !== item.base_commit) {
           this.items.setBase(item.id, head)
-          const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}${held ? ' (it waited for overlapping work)' : ''}`
+          const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}${why}`
           this.items.event(item.id, 'factory', 'state', moved)
           current = this.base.mustGet(item.id)
-        }
+        } else if (waited)
+          this.items.event(item.id, 'factory', 'state', currentWords(branch, head, waited))
       }
       if (made && current.base_commit !== item.base_commit) await repo.dispose()
       if (!made || current.base_commit !== item.base_commit)
         await repo.init(cache, current.base_commit, current.branch)
-    }
+    } else if (waited) current = await this.catchUp(item, repo, waited)
     return { ws: this.base.paths.workspaceDir(item.id), repo, item: current }
+  }
+
+  /**
+   * A task that has run already and waited for the part before it (`waitedFor`), now merged: it
+   * starts from the base branch that has that part, as a new task would. Nothing of its own yet
+   * (no commit, nothing left in the work tree, no pull request): its workspace is made again at
+   * the branch's head. Its own work: the branch is merged into it, as `tiller task update` does;
+   * conflicts stay open for this run's agent (the prompt names them, `openMergeMessage`).
+   */
+  private async catchUp(item: WorkItem, repo: TaskRepo, waited: string): Promise<WorkItem> {
+    await this.deps.workspaces.fetch(item.repo)
+    const pr = this.items.pulls.pr(item.id)
+    const branch = pr ? this.base.branchOf(item) : await this.startBranch(item)
+    const head = await this.base.branchHead(item.repo, branch)
+    if (head === item.base_commit) {
+      this.items.event(item.id, 'factory', 'state', currentWords(branch, head, waited))
+      return item
+    }
+    const from = `${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
+    const left = await repo.uncommitted()
+    const own =
+      Boolean(pr) ||
+      (await repo.head()) !== item.base_commit ||
+      left.diff.trim() !== '' ||
+      left.untracked.length > 0
+    if (!own) {
+      const cache = await this.deps.workspaces.ensureRepo(item.repo, [head])
+      await repo.dispose()
+      this.items.setBase(item.id, head)
+      await repo.init(cache, head, item.branch)
+      this.items.event(
+        item.id,
+        'factory',
+        'state',
+        `base moved to the current ${branchWords(branch).slice('the '.length)}: ${from}${waitedWords(waited)}`,
+      )
+      return this.base.mustGet(item.id)
+    }
+    const naming = await this.base.naming(item.repo, item.base_commit)
+    repo.author = await this.base.author()
+    await repo.commitAll(commitMessage(naming, item, 'Keep the work in progress before the update'))
+    await repo.fetch(this.deps.workspaces.repoCache(item.repo), head)
+    const merged = await repo.merge(
+      head,
+      commitMessage(naming, item, branch ? `Merge ${branch}` : 'Merge the default branch'),
+    )
+    // from here the branch is measured against the new base: diff, verification baseline
+    this.items.setBase(item.id, head)
+    await rm(join(repo.holder, 'baseline.json'), { force: true })
+    this.items.event(
+      item.id,
+      'factory',
+      'state',
+      `update ${from}${waitedWords(waited)}: ${
+        'conflicts' in merged
+          ? `${merged.conflicts.length} file(s) conflict; the agent resolves them in this run`
+          : 'merged without conflicts'
+      }`,
+    )
+    return this.base.mustGet(item.id)
   }
 
   /** The branch a task that has no pull request yet started on (see `FactoryBase.startedOn`). */
@@ -1209,4 +1274,25 @@ Asking once more.`
       runId,
     )
   }
+}
+
+/** how the timeline says a task was brought up to the base after waiting for `before` */
+const waitedWords = (before: string) => ` (it waited for ${before})`
+
+const currentWords = (branch: string | undefined, head: string, before: string) =>
+  `starts from the current ${branchWords(branch).slice('the '.length)} at ${head.slice(0, 8)}${waitedWords(before)}`
+
+/**
+ * The part before it the task waited for, now merged, when the task has not been brought up to
+ * the base that has it yet (the timeline says so once it was); undefined = nothing to do. A task
+ * sent out of order waited for nothing.
+ */
+function waitedFor(items: WorkItems, id: string): string | undefined {
+  const before = items.predecessor(id)
+  if (!before || items.get(before)?.state !== 'COMPLETED') return undefined
+  const said = waitedWords(before)
+  const done = items
+    .events(id)
+    .some((e) => e.actor === 'factory' && e.kind === 'state' && (e.text ?? '').includes(said))
+  return done ? undefined : before
 }

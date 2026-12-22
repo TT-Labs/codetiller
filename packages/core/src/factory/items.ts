@@ -492,6 +492,23 @@ export class WorkItems {
     )
   }
 
+  /**
+   * The task `itemId` waits for (`after_id`), whatever its state; undefined = none. A cancelled
+   * one that was split stands for the last part of that split (again, if that part was split
+   * too): a split from before splits moved the tasks waiting for the original along.
+   */
+  predecessor(itemId: string): string | undefined {
+    let id = this.order(itemId)?.after_id ?? undefined
+    const seen = new Set<string>()
+    while (id && !seen.has(id) && this.get(id)?.state === 'CANCELLED') {
+      seen.add(id)
+      const last = this.lastPart(id)
+      if (!last) break
+      id = last
+    }
+    return id
+  }
+
   /** The last part of the split of `parentId`; undefined = it was not split. */
   lastPart(parentId: string): string | undefined {
     return this.db.one<{ item_id: string }>(

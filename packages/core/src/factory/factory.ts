@@ -791,18 +791,9 @@ export class Factory {
    * Only the start waits; once a task has run, its follow-up runs are its own.
    */
   waitsFor(id: string): WorkItem | undefined {
-    const after = this.items.order(id)?.after_id
-    if (!after || this.items.runs(id).length > 0) return undefined
-    let before = this.items.get(after)
-    // a part split before its waiting tasks were moved along (a split from before they were):
-    // the last part of that split, as a split now records it
-    const seen = new Set<string>()
-    while (before?.state === 'CANCELLED' && !seen.has(before.id)) {
-      seen.add(before.id)
-      const last = this.items.lastPart(before.id)
-      if (!last) break
-      before = this.items.get(last)
-    }
+    if (this.items.runs(id).length > 0) return undefined
+    const after = this.items.predecessor(id)
+    const before = after ? this.items.get(after) : undefined
     return before && before.state !== 'COMPLETED' ? before : undefined
   }
 

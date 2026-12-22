@@ -607,11 +607,12 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
   const experiment = useSetExperiment(data.item.id)
   const fixCi = useFixCi(data.item.id)
   const startNow = useEnqueue(data.item.id)
-  // queued behind work its files overlap with, or behind a cancelled part before it: a person
-  // may send it out of order
+  // queued behind work its files overlap with, or (queued or not yet) behind a cancelled part
+  // before it: a person may send it out of order
   const held =
-    data.item.state === 'QUEUED' &&
-    (data.hold?.waits || data.order?.waitsFor?.state === 'CANCELLED')
+    (data.item.state === 'QUEUED' && data.hold?.waits) ||
+    (['IMPORTED', 'QUEUED'].includes(data.item.state) &&
+      data.order?.waitsFor?.state === 'CANCELLED')
   const ci = pr ? data.ci : null
   // first line is the verdict in words; the lists under it come from the stored verdict
   const verdictLine = (verification?.text ?? '').split('\n')[0]

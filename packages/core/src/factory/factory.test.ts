@@ -3375,6 +3375,131 @@ it('a task that has run and waits for a person holds an overlapping one back', a
   expect(factory.heldBy(item.id)).toBeNull()
 })
 
+for (const own of [false, true])
+  it(`a task that waited for the part before it starts from the base that has it merged, though it ran before (${own ? 'with' : 'without'} commits of its own)`, async () => {
+    const { root, items, factory, item } = await preflightFactory(answerWith(SMALL))
+    const before = await factory.create({
+      title: 'core',
+      body: '',
+      repo: 'o/r',
+      dataset: 'p',
+      config: 'c',
+    })
+    items.setOrder(item.id, { after_id: before.id, parent_id: 'T-x', position: 2, total: 2 })
+    // it ran once on the base it was created at (as T-128 did when T-127 was split away)
+    items.transition(item.id, ['IMPORTED'], 'QUEUED')
+    await factory.execute(item.id).catch(() => {})
+    items.store.sql.run(
+      `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+       VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+    )
+    items.startRun({ id: 'run-1', item_id: item.id, config_id: 'cfg', session_id: null })
+    const internals = (factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } })
+      .base
+    const repo = internals.paths.repo(item.id)
+    const createdAt = items.get(item.id)?.base_commit as string
+    expect(await repo.head()).toBe(createdAt)
+    if (own) {
+      writeFileSync(join(factory.workspaceDir(item.id), 'mine.txt'), 'its own work')
+      await repo.commitAll('its own work')
+    }
+
+    // the part before it is merged into the default branch
+    const remote = join(root, 'remote')
+    const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
+    writeFileSync(join(remote, 'core.txt'), 'the part before it')
+    g('add', '-A')
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'merge the part before it')
+    const head = g('rev-parse', 'HEAD')
+    items.transition(before.id, ['IMPORTED'], 'COMPLETED')
+
+    items.transition(item.id, ['FAILED'], 'QUEUED')
+    await factory.drain()
+    // (this fixture's repo has no lockfile: a write run stops at the dependency step)
+    expect(items.get(item.id)?.state).toBe('FAILED')
+    expect(items.get(item.id)?.base_commit).toBe(head)
+    const from = `${createdAt.slice(0, 8)} → ${head.slice(0, 8)}`
+    const said = own
+      ? `update ${from} (it waited for ${before.id}): merged without conflicts`
+      : `base moved to the current default branch: ${from} (it waited for ${before.id})`
+    expect(items.events(item.id).map((e) => e.text)).toContain(said)
+    const parents = (await repo.git(['rev-list', '--parents', '-n', '1', 'HEAD'])).trim().split(' ')
+    if (own) expect(parents.slice(1)).toContain(head)
+    else expect(await repo.head()).toBe(head)
+
+    // once: the default branch moves on, the next run keeps its base
+    writeFileSync(join(remote, 'later.txt'), 'later')
+    g('add', '-A')
+    g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later')
+    items.transition(item.id, ['FAILED'], 'QUEUED')
+    await factory.drain()
+    expect(items.get(item.id)?.base_commit).toBe(head)
+    expect(
+      items.events(item.id).filter((e) => e.text?.includes(`(it waited for ${before.id})`)),
+    ).toHaveLength(1)
+  })
+
+it('a task that waits for the part before it does not hold that part back by their files', async () => {
+  // T-133, the last part of a split T-127, is the part before T-128 (which still names T-127)
+  const { items, factory, item: part } = await preflightFactory(answerWith(SMALL))
+  const task = (title: string) =>
+    factory.create({ title, body: '', repo: 'o/r', dataset: 'p', config: 'c' })
+  const split = await task('core')
+  const first = await task('core 1')
+  const dependent = await task('dashboard')
+  items.transition(split.id, ['IMPORTED'], 'CANCELLED')
+  items.setOrder(first.id, { after_id: null, parent_id: split.id, position: 1, total: 2 })
+  items.setOrder(part.id, { after_id: first.id, parent_id: split.id, position: 2, total: 2 })
+  items.transition(first.id, ['IMPORTED'], 'COMPLETED')
+  items.setOrder(dependent.id, { after_id: split.id, parent_id: 'T-x', position: 2, total: 2 })
+  // the dependent has run, asked a question, and shares a file with the part
+  items.setPreflight(dependent.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: {
+      ...SMALL,
+      files: ['apps/api/shelves.go'],
+      dependencies: [],
+      risks: [],
+      questions: [],
+      subtasks: [],
+    },
+  })
+  items.transition(dependent.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  items.store.sql.run(
+    `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+     VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+  )
+  items.startRun({ id: 'run-d', item_id: dependent.id, config_id: 'cfg', session_id: null })
+
+  await factory.enqueue(part.id)
+  expect(await factory.drain()).toEqual([])
+  expect(items.preflight(part.id)?.verdict).toBe('pass')
+  expect(factory.heldBy(part.id)).toBeNull()
+  expect(items.events(part.id).some((e) => e.text?.startsWith('waits for'))).toBe(false)
+  // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  expect(items.get(part.id)?.state).toBe('FAILED')
+
+  // directly, or further down the series: the same
+  items.setOrder(dependent.id, { after_id: part.id, parent_id: split.id, position: 3, total: 3 })
+  items.transition(part.id, ['FAILED'], 'QUEUED')
+  expect(factory.heldBy(part.id)).toBeNull()
+  const later = await task('later')
+  items.setOrder(later.id, { after_id: dependent.id, parent_id: split.id, position: 4, total: 4 })
+  items.setOrder(dependent.id, { after_id: part.id, parent_id: split.id, position: 3, total: 4 })
+  items.setPreflight(later.id, {
+    ...NO_PREFLIGHT,
+    verdict: 'pass',
+    report: items.preflight(dependent.id)?.report ?? null,
+  })
+  items.transition(later.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  items.startRun({ id: 'run-l', item_id: later.id, config_id: 'cfg', session_id: null })
+  expect(factory.heldBy(part.id)).toBeNull()
+  // work that does not build on it still holds it
+  items.setOrder(later.id, { after_id: null, parent_id: split.id, position: 4, total: 4 })
+  expect(factory.heldBy(part.id)).toMatchObject({ id: later.id, waits: true })
+})
+
 for (const [name, extra] of [
   ['factory.queue.overlap: off', { queue: { overlap: 'off' } }],
   [

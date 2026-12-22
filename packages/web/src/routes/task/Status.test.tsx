@@ -374,6 +374,29 @@ it('a queued part whose part before it was cancelled says why it is held and can
   })
 })
 
+it('a part not queued yet whose part before it was cancelled can start without waiting too', async () => {
+  show(
+    detail({
+      item: { id: 'T-128', title: 'Dashboard', state: 'IMPORTED', repo: 'o/r' },
+      runs: [],
+      order: {
+        parent: 'T-124',
+        position: 2,
+        total: 2,
+        after: 'T-127',
+        waitsFor: { id: 'T-127', state: 'CANCELLED', text: 'held' },
+      },
+    }),
+  )
+  expect(screen.getByText(/^Not started\. T-127, the part before it, was cancelled/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Start without waiting'))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]).toEqual({
+    url: '/api/tasks/T-128/enqueue',
+    body: { message: '', outOfOrder: true },
+  })
+})
+
 it('an overlap with a failed task is named, but the task does not wait for it', () => {
   show(
     detail({
