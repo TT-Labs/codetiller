@@ -97,6 +97,7 @@ Replace `/srv/tiller` with your working directory. With `--scope user` the serve
 
 ```bash
 claude mcp add --scope user tiller -- docker compose -f /srv/tiller/compose.yaml exec -T tiller tiller mcp
+mkdir -p ~/.claude/skills/codetiller
 docker compose -f /srv/tiller/compose.yaml exec -T tiller tiller mcp --skill > ~/.claude/skills/codetiller/SKILL.md
 ```
 
