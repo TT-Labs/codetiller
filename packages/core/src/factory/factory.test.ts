@@ -3192,6 +3192,28 @@ it('a part split again: the task that waited for it waits for its last part; a w
   expect(factory.waitsFor(d1.id)).toBeUndefined()
 })
 
+it('a part split before its waiting tasks were moved along: they wait for its last part', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(BIG))
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  const [core, dashboard] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+  await factory.enqueue(core.id)
+  await factory.execute(core.id)
+  const [, c2] = (await factory.split(core.id)) as [WorkItem, WorkItem]
+  // as a database from before splits moved the wait: still pointing at the cancelled part
+  items.setOrder(dashboard.id, { after_id: core.id, parent_id: item.id, position: 2, total: 2 })
+  expect(factory.orderOf(dashboard.id)).toMatchObject({
+    after: core.id,
+    waitsFor: {
+      id: c2.id,
+      state: 'IMPORTED',
+      text: `starts when ${c2.id} (the part before it) is merged`,
+    },
+  })
+  items.transition(c2.id, ['IMPORTED'], 'COMPLETED')
+  expect(factory.waitsFor(dashboard.id)).toBeUndefined()
+})
+
 it('a cancelled part before it, not replaced, holds a task and says what releases it', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
   items.transition(item.id, ['IMPORTED'], 'QUEUED')

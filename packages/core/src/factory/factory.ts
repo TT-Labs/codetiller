@@ -793,7 +793,16 @@ export class Factory {
   waitsFor(id: string): WorkItem | undefined {
     const after = this.items.order(id)?.after_id
     if (!after || this.items.runs(id).length > 0) return undefined
-    const before = this.items.get(after)
+    let before = this.items.get(after)
+    // a part split before its waiting tasks were moved along (a split from before they were):
+    // the last part of that split, as a split now records it
+    const seen = new Set<string>()
+    while (before?.state === 'CANCELLED' && !seen.has(before.id)) {
+      seen.add(before.id)
+      const last = this.items.lastPart(before.id)
+      if (!last) break
+      before = this.items.get(last)
+    }
     return before && before.state !== 'COMPLETED' ? before : undefined
   }
 

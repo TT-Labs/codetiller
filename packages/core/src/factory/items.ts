@@ -492,6 +492,14 @@ export class WorkItems {
     )
   }
 
+  /** The last part of the split of `parentId`; undefined = it was not split. */
+  lastPart(parentId: string): string | undefined {
+    return this.db.one<{ item_id: string }>(
+      'SELECT item_id FROM work_order WHERE parent_id = ? AND position = total',
+      parentId,
+    )?.item_id
+  }
+
   /** the task no longer waits for the one before it; its place in the series stays */
   clearAfter(itemId: string) {
     this.db.run('UPDATE work_order SET after_id = NULL WHERE item_id = ?', itemId)
