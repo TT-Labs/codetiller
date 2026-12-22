@@ -9,7 +9,7 @@
     "repository": {
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
-      "revision": "b9081e0535ed0bd13cefe6b637e7d00d1038f702"
+      "revision": "b6bb4d31d6e2b7240e6b09be87cc3af27df60de5"
     }
   },
   "layout": {
@@ -44,8 +44,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/sync.ts",
-          "line": 109,
-          "end_line": 133,
+          "line": 114,
+          "end_line": 138,
           "label": "intake: label, Dependabot"
         },
         {
@@ -74,8 +74,8 @@
       "sources": [
         {
           "path": "packages/cli/src/cli.ts",
-          "line": 16,
-          "end_line": 28
+          "line": 17,
+          "end_line": 29
         }
       ],
       "pos": [
@@ -92,8 +92,8 @@
       "sources": [
         {
           "path": "packages/server/src/app.ts",
-          "line": 11,
-          "end_line": 18,
+          "line": 19,
+          "end_line": 26,
           "label": "API, host + token"
         },
         {
@@ -104,8 +104,8 @@
         },
         {
           "path": "packages/server/src/app.ts",
-          "line": 82,
-          "end_line": 82,
+          "line": 97,
+          "end_line": 97,
           "label": "proxy sign-in"
         }
       ],
@@ -147,8 +147,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 759,
-          "end_line": 779,
+          "line": 796,
+          "end_line": 816,
           "label": "kick: up to max"
         },
         {
@@ -237,8 +237,8 @@
         },
         {
           "path": "packages/cli/src/env.ts",
-          "line": 352,
-          "end_line": 369,
+          "line": 359,
+          "end_line": 376,
           "label": "App, else token"
         }
       ],
@@ -439,6 +439,38 @@
         420,
         900
       ]
+    },
+    {
+      "id": "parent",
+      "type": "external",
+      "label": "Parent agent",
+      "sublabel": "MCP client · Claude Code",
+      "icon": "person",
+      "explanation": "An agent the person already works with drives the factory through tiller mcp (stdio): it reads tasks, creates tasks (as tracker issues) and queues runs. Every call carries x-tiller-via: mcp; the server checks it against server.mcp (off by default, tools, daily write limit) and allows only plain bodies. No tool merges, accepts removed tests or chooses a model.",
+      "sources": [
+        {
+          "path": "packages/cli/src/commands/mcp.ts",
+          "line": 35,
+          "end_line": 40,
+          "label": "tiller mcp"
+        },
+        {
+          "path": "packages/cli/src/mcp/tools.ts",
+          "line": 97,
+          "end_line": 97,
+          "label": "server instructions"
+        },
+        {
+          "path": "packages/server/src/app.ts",
+          "line": 152,
+          "end_line": 152,
+          "label": "MCP gate"
+        }
+      ],
+      "pos": [
+        790,
+        40
+      ]
     }
   ],
   "boundaries": [
@@ -580,6 +612,11 @@
       "to": "github",
       "label": "push · draft PR · auto-merge",
       "variant": "emphasis"
+    },
+    {
+      "from": "parent",
+      "to": "server",
+      "label": "tiller mcp: API, MCP gate"
     }
   ],
   "cards": [

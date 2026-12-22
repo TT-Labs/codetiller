@@ -371,8 +371,8 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
           <path data-edge-from="github" data-edge-to="worker" data-edge-label="polled: issues, alerts, /tiller" data-edge-key="0" data-composition-points="1000,477;597,477" data-composition-crossover="halo" data-composition-independent="true" d="M 1000 477 L 597 477" class="a-dashed" data-animate="edge" style="--step:0" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:1">
-          <path data-graph-role="automatic-crossover-underlay" d="M 590 84 L 631 84 Q 639 84 639 92 L 639 180" fill="none" stroke="#0f172a" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="operator" data-edge-to="server" data-edge-label="dashboard (token)" data-edge-key="1" data-composition-points="590,84;639,84;639,180" data-composition-crossover="halo" data-composition-independent="true" d="M 590 84 L 631 84 Q 639 84 639 92 L 639 180" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 574 100 L 574 188 Q 574 196 582 196 L 623 196" fill="none" stroke="#0f172a" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="operator" data-edge-to="server" data-edge-label="dashboard (token)" data-edge-key="1" data-composition-points="574,100;574,196;623,196" data-composition-crossover="halo" data-composition-independent="true" d="M 574 100 L 574 188 Q 574 196 582 196 L 623 196" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:2">
           <path data-graph-role="automatic-crossover-underlay" d="M 456 70 L 371 70 Q 363 70 363 78 L 363 180" fill="none" stroke="#0f172a" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -445,6 +445,10 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <g data-graph-role="automatic-crossover" style="--step:19">
           <path data-graph-role="automatic-crossover-underlay" d="M 915 370 L 915 448 Q 915 456 923 456 L 1000 456" fill="none" stroke="#0f172a" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
           <path data-edge-from="ghcred" data-edge-to="github" data-edge-label="push · draft PR · auto-merge" data-edge-key="19" data-composition-points="915,370;915,456;1000,456" data-composition-crossover="halo" data-composition-independent="true" d="M 915 370 L 915 448 Q 915 456 923 456 L 1000 456" class="a-emphasis" data-animate="edge" style="--step:12" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:20">
+          <path data-graph-role="automatic-crossover-underlay" d="M 790 84 L 735 84 Q 727 84 727 92 L 727 180" fill="none" stroke="#0f172a" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="parent" data-edge-to="server" data-edge-label="tiller mcp: API, MCP gate" data-edge-key="20" data-composition-points="790,84;727,84;727,180" data-composition-crossover="halo" data-composition-independent="true" d="M 790 84 L 735 84 Q 727 84 727 92 L 727 180" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
 
         <!-- Components -->
@@ -649,14 +653,25 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <text data-detail="context" x="509" y="944" class="t-muted" font-size="10.5" text-anchor="middle">Ollama · optional</text>
         </g>
 
+        <g id="node-parent" data-node-id="parent" data-node-label="Parent agent" tabindex="0" role="button" aria-label="Focus Parent agent, MCP client · Claude Code, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="MCP client · Claude Code" data-node-context="Architecture component">
+          <title>Parent agent · MCP client · Claude Code · Architecture component</title>
+          <rect x="790" y="40" width="160" height="60" rx="8" class="c-mask"/>
+          <rect x="790" y="40" width="160" height="60" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-external" transform="translate(796 46) scale(0.6875)">
+            <circle cx="8" cy="4.5" r="2.5"/><path d="M3 14v-2a5 5 0 0 1 10 0v2"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="870" y="68" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Parent agent</text>
+        <text data-detail="context" x="870" y="84" class="t-muted" font-size="10.5" text-anchor="middle">MCP client · Claude Code</text>
+        </g>
+
         <!-- Connection labels -->
         <g data-detail="context" data-edge-from="github" data-edge-to="worker" data-edge-label="polled: issues, alerts, /tiller" data-edge-key="0">
           <rect x="719.1" y="457" width="158.79999999999998" height="14" rx="3" class="c-mask"/>
           <text x="798.5" y="467" class="t-edge-dashed" font-size="10" font-weight="500" textLength="154.79999999999998" lengthAdjust="spacingAndGlyphs" text-anchor="middle">polled: issues, alerts, /tiller</text>
         </g>
         <g data-detail="context" data-edge-from="operator" data-edge-to="server" data-edge-label="dashboard (token)" data-edge-key="1">
-          <rect x="593.2" y="112" width="91.6" height="14" rx="3" class="c-mask"/>
-          <text x="639" y="122" class="t-edge-default" font-size="10" font-weight="500" textLength="87.6" lengthAdjust="spacingAndGlyphs" text-anchor="middle">dashboard (token)</text>
+          <rect x="476.40000000000003" y="141" width="91.6" height="14" rx="3" class="c-mask"/>
+          <text x="522.2" y="151" class="t-edge-default" font-size="10" font-weight="500" textLength="87.6" lengthAdjust="spacingAndGlyphs" text-anchor="middle">dashboard (token)</text>
         </g>
         <g data-detail="context" data-edge-from="operator" data-edge-to="cli" data-edge-label="commands" data-edge-key="2">
           <rect x="338.8" y="105" width="48.4" height="14" rx="3" class="c-mask"/>
@@ -729,6 +744,10 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <g data-detail="context" data-edge-from="ghcred" data-edge-to="github" data-edge-label="push · draft PR · auto-merge" data-edge-key="19">
           <rect x="764.5999999999999" y="406" width="144.4" height="14" rx="3" class="c-mask"/>
           <text x="836.8" y="416" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="140.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">push · draft PR · auto-merge</text>
+        </g>
+        <g data-detail="context" data-edge-from="parent" data-edge-to="server" data-edge-label="tiller mcp: API, MCP gate" data-edge-key="20">
+          <rect x="662" y="112" width="130" height="14" rx="3" class="c-mask"/>
+          <text x="727" y="122" class="t-edge-default" font-size="10" font-weight="500" textLength="126" lengthAdjust="spacingAndGlyphs" text-anchor="middle">tiller mcp: API, MCP gate</text>
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->

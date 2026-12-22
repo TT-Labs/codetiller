@@ -228,6 +228,19 @@
     420,
     900
    ]
+  },
+  {
+   "id": "parent",
+   "type": "external",
+   "label": "Parent agent",
+   "x": 790,
+   "y": 40,
+   "width": 160,
+   "height": 60,
+   "pos": [
+    790,
+    40
+   ]
   }
  ],
  "boundaries": [
@@ -304,21 +317,21 @@
    "route": "auto",
    "points": [
     [
-     590,
-     84
+     574,
+     100
     ],
     [
-     639,
-     84
+     574,
+     196
     ],
     [
-     639,
-     180
+     623,
+     196
     ]
    ],
    "labelAt": [
-    639,
-    122
+    522,
+    151
    ]
   },
   {
@@ -758,6 +771,31 @@
     837,
     416
    ]
+  },
+  {
+   "from": "parent",
+   "to": "server",
+   "label": "tiller mcp: API, MCP gate",
+   "variant": "default",
+   "route": "auto",
+   "points": [
+    [
+     790,
+     84
+    ],
+    [
+     727,
+     84
+    ],
+    [
+     727,
+     180
+    ]
+   ],
+   "labelAt": [
+    727,
+    122
+   ]
   }
  ],
  "labels": [
@@ -774,13 +812,13 @@
   },
   {
    "text": "dashboard (token)",
-   "x": 593,
-   "y": 112,
+   "x": 476,
+   "y": 141,
    "width": 92,
    "height": 14,
    "labelAt": [
-    639,
-    122
+    522,
+    151
    ]
   },
   {
@@ -979,6 +1017,17 @@
    "labelAt": [
     837,
     416
+   ]
+  },
+  {
+   "text": "tiller mcp: API, MCP gate",
+   "x": 662,
+   "y": 112,
+   "width": 130,
+   "height": 14,
+   "labelAt": [
+    727,
+    122
    ]
   }
  ]
