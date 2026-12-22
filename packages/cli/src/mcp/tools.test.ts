@@ -203,6 +203,11 @@ describe('which tools the server allows', () => {
       toolsFor(['write'], mode).find((t) => t.name === 'create_task')?.description
     expect(described('issue')).toMatch(/Opens an issue in the repository's tracker.*label/)
     expect(described('local')).toMatch(/no issue is opened/)
+    // before creating, look for an open task that asks for the same change
+    for (const mode of ['issue', 'local'] as const)
+      expect(described(mode)).toMatch(
+        /Before creating, look for an open task .*same repository.*same change: list_tasks.*`untrusted`.*ask instead of creating a duplicate/,
+      )
     // a server from before the setting made tasks without an issue
     const old: ApiTarget = {
       url: 'http://127.0.0.1:4317',
@@ -413,6 +418,19 @@ describe('untrusted text sits in its own field', () => {
     })
   })
 
+  it('get_task: a task with an open pull request says the person reviews and merges it', async () => {
+    const open: ApiTarget = {
+      url: 'http://127.0.0.1:4317',
+      token: TOKEN,
+      fetch: async () =>
+        Response.json({ ok: true, item: { id: 'T-9', state: 'PR_OPEN' }, pr: 'https://x/pull/9' }),
+    }
+    expect(result(await call(open, 'get_task', { id: 'T-9' })).facts.next).toBe(
+      'the person reviews and merges the pull request',
+    )
+    expect(result(await call(target(READ), 'get_task', { id: task })).facts.next).toBeNull()
+  })
+
   it('list_tasks: titles apart from ids and states', async () => {
     const r = result(await call(target(READ), 'list_tasks', { state: 'IMPORTED' }))
     expect(JSON.stringify(r.facts)).not.toContain('Fix the parser')
@@ -603,6 +621,29 @@ describe('the skill of `tiller mcp --skill`', () => {
     const fm = /^---\n([\s\S]*?)\n---\n/.exec(skill)?.[1] ?? ''
     expect(fm).toMatch(/^name: codetiller$/m)
     expect(fm).toMatch(/^description: .*Use when the user wants work done in a repository/m)
+    // it loads on a task id, on the factory's pull request, and on any tool of the server
+    expect(fm).toMatch(/^description: .*task id such as T-12/m)
+    expect(fm).toMatch(/^description: .*the factory's pull request/m)
+    expect(fm).toMatch(/^description: .*any tool of the tiller MCP server/m)
+    expect(INSTRUCTIONS).toMatch(/If a codetiller skill is installed, load it before acting/)
+  })
+
+  it('forbids merging through other tools, as the server instructions do', () => {
+    const never = skill.slice(skill.indexOf('## 9. Never'))
+    for (const said of [INSTRUCTIONS, never]) {
+      expect(said).toMatch(/[Mm]erge, approve, mark ready/)
+      expect(said).toMatch(
+        /\bgh\b.*\bgit\b.*the forge's (web )?API.*(any other tool|another MCP server)/,
+      )
+      expect(said).toMatch(/link.*merg/)
+    }
+  })
+
+  it('says a duplicate is reported, an import is not queued, and cost_usd is not your budget', () => {
+    expect(skill).toMatch(/Look for a duplicate first/)
+    expect(skill).toMatch(/Importing does not queue it/)
+    expect(skill).toMatch(/^\| `IMPORTED` \|.*labelled issue.*until someone queues it/m)
+    expect(INSTRUCTIONS).toMatch(/`cost_usd`.*factory's spend.*not the caller's own budget/)
   })
 
   it('does not repeat the tool descriptions or the server instructions', () => {
