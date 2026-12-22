@@ -1,6 +1,7 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { UserError } from '../util/errors.js'
+import { type RepoApproach, RepoApproachSchema } from './approach.js'
 import { OVERLAP_MODES, type OverlapMode } from './overlap.js'
 import { type ReviewOverride, ReviewSettingsSchema } from './review.js'
 
@@ -97,6 +98,8 @@ const RepoSettingsSchema = z
       })
       .strict()
       .optional(),
+    /** paths (globs) whose change wants an approach a person approves before the first run */
+    approach: RepoApproachSchema.optional(),
   })
   .strict()
 
@@ -118,6 +121,12 @@ export interface RepoSettings {
    * repository; undefined = the factory's
    */
   queue?: { overlap?: OverlapMode; overlap_stale_days?: number }
+  /**
+   * `factory.approach` for this repository: a task whose preflight estimate changes a file
+   * `paths` matches (or that has no estimate) waits for an approved approach before its first
+   * run, while `factory.approach.enabled` is on; undefined = only tasks queued asking for one
+   */
+  approach?: RepoApproach
 }
 
 /** the repository's `queue`, the keys it sets; undefined = none */
@@ -173,6 +182,7 @@ export function repoSettings(raw: unknown): Record<string, RepoSettings> {
       ...(r.data.base === undefined ? {} : { base: r.data.base }),
       ...(r.data.review === undefined ? {} : { review: r.data.review }),
       ...(queueOf(r.data.queue) ?? {}),
+      ...(r.data.approach === undefined ? {} : { approach: r.data.approach }),
     }
   }
   return out

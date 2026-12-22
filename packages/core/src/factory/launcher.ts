@@ -164,6 +164,15 @@ export class Launcher {
           }
         : {}),
       human_messages: r.messages,
+      ...(r.approach
+        ? {
+            approach: {
+              sha256: sha256(r.approach.text),
+              approved_by: r.approach.approved_by,
+              corrected: r.approach.corrected,
+            },
+          }
+        : {}),
     }
   }
 }
@@ -206,6 +215,8 @@ export interface FactoryRun {
   resumed: string | null
   /** timeline ids of the human messages the prompt carries */
   messages: number[]
+  /** the approved approach the prompt carries; absent = none */
+  approach?: { text: string; approved_by: string | null; corrected: boolean }
   volumes?: AgentRunInput['volumes']
   tmpfs?: string[]
   stateDir?: string

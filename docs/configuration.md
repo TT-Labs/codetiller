@@ -25,6 +25,10 @@ factory:
   # read-only assessment before a task's first run
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
 
+  # a person approves how a task will be done before its first run, for tasks that want it
+  # (repos.<repo>.approach.paths, or asked for when queued). Default: off. Recommended: true.
+  approach: { enabled: false }
+
   # task size and run limits per model, for the model a run actually runs on. Default: none.
   model_limits:
     claude-opus-5-5: { max_files: 20, max_concepts: 5, max_turns: 200, timeout_s: 3600, budget_usd: 10 }
@@ -83,6 +87,7 @@ factory:
       base: next          # default: the repository's default branch
       security: { sources: [], queue: manual, merge: manual, merge_only: [] }
       queue: { overlap: hold, overlap_stale_days: 3 }   # default: factory.queue
+      approach: { paths: [src/auth/**] }   # default: none; see factory.approach
 
 # USD per 1M tokens, per model id
 prices: {}
@@ -105,6 +110,29 @@ The limits of the [preflight](tasks.md#preflight). `tolerance` is the share of a
 
 > [!WARNING]
 > `accept_recommendations` is set only in `tiller.yaml`: here, or in the `preflight:` of a repository's entry under [`factory.projects`](#factoryprojects). A repository's own `.factory/factory.yaml` cannot set it, because write access to a repository must not switch off a human gate. A repository file that sets it is an error naming the key and where it is set, and the task's preflight stops on it: `.factory/factory.yaml: preflight.accept_recommendations is a setting of the factory's tiller.yaml only (factory.preflight, or preflight: of the repository's entry in factory.projects); a repository cannot set it`.
+
+### factory.approach
+
+`enabled`: `true` or `false`. Default `false`. The master switch of the approach step: before the first write run of a task that wants one, a read-only agent writes the task's approach, and the task waits for a person to approve that text or replace it.
+
+The approach has three parts: the rule the change applies, what it deliberately leaves out, and how it will be tested. The first run is told the approved text under its own heading, `## Approved approach`, and its run manifest (`manifest.json`) records it under `approach`: the SHA-256 of the text, who approved it, and whether the person replaced the agent's text.
+
+With `enabled: true`, a task wants an approach when:
+
+- it was queued asking for one, whatever its repository sets, or
+- a file of its [preflight](tasks.md#preflight) estimate matches its repository's [`approach.paths`](#approach), or
+- its repository lists `approach.paths` and the task has no estimate: the preflight is off, was skipped, or failed. What the task changes is not known, so it may change those paths.
+
+A task that wants none runs as before: no approach run, no timeline entry.
+
+The approach runs after the preflight has passed, the same way: read-only, with the preflight's fixed limits of 30 turns and 600 s, on the task's model, with the template `prompts/factory/approach.md`. Its run's manifest has the kind `approach`. While it runs the task shows `PREFLIGHT`; afterwards it is `WAITING_FOR_HUMAN`, and the timeline shows the approach and what to do next. Cancel, the model API's rate limit and the daily cost limit of [`security.max_cost_usd_per_day`](#security) act on it as on the preflight. Its cost counts toward the task's cost.
+
+At that gate only a person moves the task on: `tiller task approach <id> --approve` takes the agent's text, `tiller task approach <id> --correct <text>` replaces it. Either queues the task. A plain `tiller task enqueue`, with or without `--no-preflight`, is refused and names those two commands. If the agent's run failed, there is nothing to approve: enqueue again to have the approach written again, or write it yourself with `--correct`.
+
+> [!WARNING]
+> Approving or replacing an approach is a person's decision. It is not offered through [MCP](#servermcp), whatever `server.mcp.tools` allows.
+
+> **Recommended: `true`.** It costs nothing for tasks that want no approach. List `approach.paths` for the parts of a repository where a wrong approach is expensive to undo (authentication, payments, schema and migrations, public APIs), so a person checks the rule before the agent writes the change rather than after.
 
 ### factory.model_limits
 
@@ -478,6 +506,22 @@ factory:
 ```
 
 A task waits only for work of its own repository, so the setting of the repository of the task that would wait decides.
+
+#### approach
+
+`paths`: a list of path globs. Default: none. A task of this repository whose preflight estimate changes a file one of them matches waits for an approved approach before its first run, while [`factory.approach.enabled`](#factoryapproach) is on. So does any task of the repository without an estimate. Globs are repository-relative: `*` within one directory, `**` across directories, and a path without wildcards is that file or directory and everything below it.
+
+```yaml
+factory:
+  approach: { enabled: true }
+  repos:
+    acme/shop:
+      approach: { paths: [src/auth/**, db/migrations/, src/billing/invoice.ts] }
+```
+
+The list is checked when `tiller.yaml` is read: a glob with a `..` segment, a backslash, or `[ ]` or `{ }`, and an unknown key, are errors that name the repository. Only `tiller.yaml` sets it, not the repository's own `.factory/factory.yaml`.
+
+> **Recommended:** the paths where a wrong approach is expensive to undo. With no paths, only tasks queued asking for an approach get one.
 
 #### security
 

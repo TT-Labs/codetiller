@@ -66,7 +66,7 @@ export class SecurityDay {
 
   /**
    * What the repository's security tasks (those of `AUTO_QUEUE_SOURCES`, queued by whoever) spent
-   * on `day`: their runs, preflights and second readers, each counted on the UTC day its cost was
+   * on `day`: their runs, preflights, approaches and second readers, each counted on the UTC day its cost was
    * recorded (a run when it finished, `finished_at`; a run still going counts once it ends).
    */
   spent(repo: string, day: string): number {
@@ -80,7 +80,9 @@ export class SecurityDay {
         `SELECT SUM(c) AS spent FROM (
            ${part('work_runs', 'finished_at')}
            UNION ALL ${part('work_preflights', 'created_at')}
+           UNION ALL ${part('work_approaches', 'written_at')}
            UNION ALL ${part('work_reviews', 'created_at')})`,
+        ...args,
         ...args,
         ...args,
         ...args,

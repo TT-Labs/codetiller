@@ -4,6 +4,7 @@ import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { UserError } from '../util/errors.js'
 import type { GitWorkspaces } from '../workspace/git.js'
+import type { ApproachSettings } from './approach.js'
 import type { Forge } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { Via, WorkItem } from './model.js'
@@ -79,6 +80,12 @@ export interface FactoryDeps {
   repos?: Record<string, RepoSettings>
   /** read-only assessment before a task's first run; undefined / disabled = runs start directly */
   preflight?: PreflightLimits
+  /**
+   * tiller.yaml `factory.approach`: a read-only agent writes the approach of a task that wants
+   * one (`factory.repos.<repo>.approach.paths`, or asked for when queued) and the task waits for
+   * a person to approve or replace it before its first write run. Undefined / disabled = off
+   */
+  approach?: ApproachSettings
   /**
    * tiller.yaml `factory.model_limits`: task size and run limits per model, for whichever model a
    * run actually runs on. A model without an entry keeps `preflight` and its agent config's limits.

@@ -224,6 +224,37 @@ export const MIGRATIONS: Migration[] = [
       if (!columns.includes('via')) db.exec('ALTER TABLE work_events ADD COLUMN via TEXT')
     },
   },
+  {
+    name: 'a task may wait for an approved approach before its first run (work_approaches)',
+    // schema.sql creates the table on every open, before this step; the step is the version a
+    // database with approaches carries, so a tiller from before it refuses the database instead
+    // of starting a run whose approach no one approved. It checks that the table is there as
+    // this build reads it.
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_approaches)').all() as { name: string }[]
+      ).map((c) => c.name)
+      for (const column of APPROACH_COLUMNS)
+        if (!columns.includes(column)) throw new Error(`work_approaches has no column ${column}`)
+    },
+  },
+]
+
+/** the columns of `work_approaches` this build reads */
+const APPROACH_COLUMNS = [
+  'item_id',
+  'requested',
+  'agent_text',
+  'approved_text',
+  'approved_by',
+  'approved_at',
+  'corrected',
+  'run_id',
+  'cost_usd',
+  'turns',
+  'duration_s',
+  'written_at',
+  'created_at',
 ]
 
 /** Version 1 is the schema as it was when versions began; every database before that is at it. */

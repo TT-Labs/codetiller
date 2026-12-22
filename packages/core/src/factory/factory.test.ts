@@ -1476,6 +1476,7 @@ function fixtureRoot() {
   // the real prompts: what the factory sends is what is tested
   for (const name of [
     'preflight.md',
+    'approach.md',
     'review.md',
     'review-deep.md',
     'review-round.md',
@@ -9604,4 +9605,290 @@ it('repo_map: a write run gets the map in its context file, its hash in the mani
   expect(configOn.manifest.repo_map?.sha256).toBe(map?.sha256)
   // the same config either way: on from tiller.yaml or from the config itself
   expect(configOn.run?.config_id).toBe(on.run?.config_id)
+})
+
+const approachText =
+  '## Rule\n\nSort by date.\n\n## Leaves out\n\nNothing.\n\n## Tests\n\na.test.ts: out of order.'
+/** what the approach agent answers: talk first, then the three sections */
+const APPROACH_ANSWER = `I read the code.\n\n${approachText}`
+const estimate = (files: string[]) => answerWith({ summary: 's', files, concepts: ['x'] })
+
+/**
+ * `preflightFactory` with `factory.approach` on, `paths` as the repository's approach paths, and
+ * a write run that can start (a lockfile that is there, the shipped implement prompt). `states`:
+ * the task's state while each agent container ran.
+ */
+async function approachFactory(
+  answers: string[],
+  opts: {
+    paths?: string[]
+    limits?: Partial<PreflightLimits>
+    meanwhile?: (n: number) => void
+    enabled?: boolean
+  } = {},
+) {
+  const states: string[] = []
+  let n = 0
+  const ref: { items?: WorkItems; id?: string } = {}
+  const run = await preflightFactory(
+    answers,
+    opts.limits ?? {},
+    undefined,
+    () => {
+      n++
+      if (ref.items && ref.id) states.push(ref.items.get(ref.id)?.state ?? '')
+      opts.meanwhile?.(n)
+    },
+    {
+      approach: { enabled: opts.enabled ?? true },
+      repos: repoSettings(opts.paths ? { 'o/r': { approach: { paths: opts.paths } } } : {}),
+    },
+  )
+  ref.items = run.items
+  ref.id = run.item.id
+  const profile = join(run.root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
+  writeFileSync(
+    join(run.root, 'prompts', 'factory', 'implement.md'),
+    readFileSync(implement, 'utf8'),
+  )
+  return { ...run, states }
+}
+
+const approachEvents = (items: WorkItems, id: string) =>
+  items.events(id).filter((e) => e.kind === 'approach')
+
+it('a task neither asked for an approach nor touching its paths runs without one', async () => {
+  const { items, factory, item, prompts } = await approachFactory(
+    [estimate(['a.txt', 'src/list.ts']), DONE],
+    { paths: ['src/auth/**'] },
+  )
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  // the preflight, then the write run: no approach run, no approach entry, nothing stored
+  expect(prompts).toHaveLength(2)
+  expect(prompts[1]).not.toContain('## Approved approach')
+  expect(approachEvents(items, item.id)).toEqual([])
+  expect(items.approach(item.id)).toBeUndefined()
+  expect(items.runs(item.id)).toHaveLength(1)
+  expect(items.get(item.id)?.state).not.toBe('WAITING_FOR_HUMAN')
+})
+
+it('an estimate touching the paths stops the task for its approach; approved, the first run is told it', async () => {
+  const { root, items, factory, item, prompts, requests, states } = await approachFactory(
+    [estimate(['src/auth/token.ts']), APPROACH_ANSWER, DONE],
+    { paths: ['src/auth/**'] },
+  )
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+
+  // the preflight and the approach ran, read-only, both while the task showed PREFLIGHT
+  expect(prompts).toHaveLength(2)
+  expect(states).toEqual(['PREFLIGHT', 'PREFLIGHT'])
+  expect(prompts[1]).toContain('You are writing the approach for a task')
+  expect(prompts[1]).toContain('# Multi-user shelves\n\nCost is $& per seat ($$).')
+  const req = requests.findLast((r) => r.mounts?.some((m) => m.container === '/tiller/prompt.md'))
+  expect(req?.mounts?.find((m) => m.container === '/workspace')?.readonly).toBe(true)
+  expect(req?.cmd.join(' ')).toContain('--max-turns 30')
+  expect(items.runs(item.id)).toEqual([])
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+
+  const stored = items.approach(item.id)
+  expect(stored).toMatchObject({
+    requested: false,
+    agent_text: approachText,
+    approved_text: null,
+    cost_usd: 0.04,
+    turns: 5,
+  })
+  const manifest = await readManifest(join(root, 'artifacts', stored?.run_id as string))
+  expect(manifest.run.kind).toBe('approach')
+  expect(manifest.prompt.template).toBe('approach.md')
+  expect(manifest.sandbox.workspace).toBe('read-only')
+  expect(manifest.agent.limits).toMatchObject({ max_turns: 30, timeout_s: 600 })
+  // its cost counts for the task, with the preflight's
+  expect(items.totals().get(item.id)).toEqual({ runs: 0, cost_usd: 0.08 })
+
+  const [written] = approachEvents(items, item.id)
+  expect(written).toMatchObject({ actor: 'factory', run_id: stored?.run_id })
+  expect(written?.text).toBe(
+    `Approach written; the first run waits for a person (the estimate changes src/auth/token.ts (factory.repos.o/r.approach.paths)).\n\n${approachText}\n\nNext: approve it (\`tiller task approach ${item.id} --approve\`) or replace it (\`tiller task approach ${item.id} --correct <text>\`).`,
+  )
+
+  // the gate: a plain enqueue, one that skips the preflight, or one with a message start nothing
+  for (const opts of [{}, { skipPreflight: true }, { outOfOrder: true }])
+    await expect(factory.enqueue(item.id, undefined, opts)).rejects.toThrow(
+      `tiller task approach ${item.id} --approve`,
+    )
+  await expect(factory.enqueue(item.id, 'just run it')).rejects.toThrow(/--correct <text>/)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(items.pendingMessages(item.id)).toEqual([])
+
+  // a person approves it: queued in the same step, the approval on the timeline with the person
+  expect(factory.approveApproach(item.id, 'ana').state).toBe('QUEUED')
+  expect(() => factory.approveApproach(item.id, 'ana')).toThrow(
+    `${item.id} has no approach waiting for a person`,
+  )
+  expect(items.approach(item.id)).toMatchObject({
+    approved_text: approachText,
+    approved_by: 'ana',
+    corrected: false,
+  })
+  expect(items.events(item.id).slice(-2)).toMatchObject([
+    {
+      actor: 'human',
+      kind: 'approach',
+      person: 'ana',
+      text: 'approach approved: the first run follows it',
+    },
+    { actor: 'human', kind: 'enqueued', person: 'ana' },
+  ])
+
+  // the write run starts without another preflight or approach, and is told the approved text
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(3)
+  expect(prompts[2]).toContain(
+    '## Approved approach\n\nA person approved this approach before the run. Follow it; if the code shows it cannot work, say so instead of doing something else.\n\n### Rule\n\nSort by date.\n\n### Leaves out\n\nNothing.\n\n### Tests\n\na.test.ts: out of order.',
+  )
+  const [run] = items.runs(item.id)
+  const write = await readManifest(join(root, 'artifacts', run?.id as string))
+  expect(write.run.kind).toBe('run')
+  expect(write.approach).toEqual({
+    sha256: sha256(approachText),
+    approved_by: 'ana',
+    corrected: false,
+  })
+  expect(approachEvents(items, item.id)).toHaveLength(2)
+})
+
+it('a task queued asking for an approach stops for it; a correction replaces the text the run is told', async () => {
+  const { root, items, factory, item, prompts } = await approachFactory([
+    estimate(['a.txt']),
+    APPROACH_ANSWER,
+    DONE,
+  ])
+  await factory.enqueue(item.id, undefined, { approach: true, person: 'bo' })
+  expect(approachEvents(items, item.id)).toMatchObject([
+    {
+      actor: 'human',
+      person: 'bo',
+      text: 'asked for an approach: the first run waits until a person approves it',
+    },
+  ])
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(approachEvents(items, item.id).at(-1)?.text).toMatch(
+    /^Approach written; the first run waits for a person \(asked for when the task was queued\)/,
+  )
+  expect(() => factory.correctApproach(item.id, '  ', 'bo')).toThrow(
+    'the corrected approach is empty',
+  )
+
+  const own = 'Keep the order of the API; sort in the view only.'
+  expect(factory.correctApproach(item.id, `${own}\n`, 'bo').state).toBe('QUEUED')
+  expect(items.approach(item.id)).toMatchObject({
+    requested: true,
+    agent_text: approachText,
+    approved_text: own,
+    approved_by: 'bo',
+    corrected: true,
+  })
+  expect(approachEvents(items, item.id).at(-1)).toMatchObject({
+    actor: 'human',
+    person: 'bo',
+    text: `approach corrected: the first run follows this text\n\n${own}`,
+  })
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(3)
+  expect(prompts[2]).toContain(`## Approved approach\n\n`)
+  expect(prompts[2]).toContain(own)
+  expect(prompts[2]).not.toContain('Sort by date.')
+  const [run] = items.runs(item.id)
+  const write = await readManifest(join(root, 'artifacts', run?.id as string))
+  expect(write.approach).toEqual({ sha256: sha256(own), approved_by: 'bo', corrected: true })
+})
+
+it('with paths listed and no estimate (preflight off or skipped) the approach is required', async () => {
+  // the preflight is off: nothing says what the task changes
+  const off = await approachFactory([APPROACH_ANSWER], {
+    paths: ['src/auth/**'],
+    limits: { enabled: false },
+  })
+  await off.factory.enqueue(off.item.id)
+  await off.factory.execute(off.item.id)
+  expect(off.prompts).toHaveLength(1)
+  expect(off.states).toEqual(['PREFLIGHT'])
+  expect(off.items.get(off.item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(approachEvents(off.items, off.item.id).at(-1)?.text).toContain(
+    '(no preflight estimate, and factory.repos.o/r.approach.paths is set: what the task changes is not known)',
+  )
+
+  // a person skipped the preflight: the approach still runs
+  const skipped = await approachFactory([APPROACH_ANSWER], { paths: ['src/auth/**'] })
+  await skipped.factory.enqueue(skipped.item.id, undefined, { skipPreflight: true })
+  await skipped.factory.execute(skipped.item.id)
+  expect(skipped.prompts).toHaveLength(1)
+  expect(skipped.prompts[0]).toContain('You are writing the approach')
+  expect(skipped.items.get(skipped.item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(skipped.items.runs(skipped.item.id)).toEqual([])
+})
+
+it('an approach is asked for only while the factory writes them, and before the first run', async () => {
+  const off = await approachFactory([estimate(['a.txt'])], { enabled: false, paths: ['**'] })
+  await expect(off.factory.enqueue(off.item.id, undefined, { approach: true })).rejects.toThrow(
+    'tiller.yaml factory.approach.enabled is off',
+  )
+  // switched off, the paths ask for nothing either
+  await off.factory.enqueue(off.item.id)
+  expect((off.factory as unknown as { base: FactoryBase }).base.wantsApproach(off.item.id)).toBe(
+    false,
+  )
+  expect(() => off.factory.approveApproach(off.item.id)).toThrow(/has no approach waiting/)
+})
+
+it('an approach that cannot be read stops the task; enqueued again it is written again', async () => {
+  const { items, factory, item, prompts } = await approachFactory(
+    [estimate(['src/auth/a.ts']), 'no sections', 'still none', APPROACH_ANSWER],
+    { paths: ['src/auth/**'] },
+  )
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  // asked once more, then it stops
+  expect(prompts).toHaveLength(3)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(approachEvents(items, item.id).map((e) => e.text?.split('\n')[0])).toEqual([
+    'Approach could not be read: no "## Rule" section in the approach',
+    'Approach failed: no "## Rule" section in the approach',
+  ])
+  expect(items.approach(item.id)).toMatchObject({ agent_text: null, cost_usd: 0.08 })
+  // nothing to approve; enqueue is not refused: it writes the approach again
+  expect(() => factory.approveApproach(item.id)).toThrow(/has no approach waiting/)
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  // no second preflight
+  expect(prompts).toHaveLength(4)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(items.approach(item.id)).toMatchObject({ agent_text: approachText, cost_usd: 0.12 })
+  expect(items.totals().get(item.id)).toEqual({ runs: 0, cost_usd: 0.16 })
+})
+
+it('a task cancelled while its approach is written ends there; what it spent counts', async () => {
+  let factory: Factory | undefined
+  let id = ''
+  const run = await approachFactory([estimate(['src/auth/a.ts']), APPROACH_ANSWER], {
+    paths: ['src/auth/**'],
+    // the second agent container is the approach
+    meanwhile: (n) => {
+      if (n === 2) factory?.cancel(id, 'ana')
+    },
+  })
+  factory = run.factory
+  id = run.item.id
+  await run.factory.enqueue(id)
+  await run.factory.execute(id)
+  expect(run.items.get(id)?.state).toBe('CANCELLED')
+  expect(approachEvents(run.items, id).at(-1)?.text).toBe('approach ended after cancel')
+  expect(run.items.approach(id)).toMatchObject({ agent_text: null, cost_usd: 0.04 })
+  expect(run.items.runs(id)).toEqual([])
 })
