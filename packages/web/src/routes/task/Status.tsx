@@ -45,6 +45,15 @@ function targetWords(data: TaskDetail): string {
   return data.prTarget ? `the base branch ${data.prTarget}` : 'the default branch'
 }
 
+/**
+ * In PREFLIGHT, the step is the approach rather than the assessment: the assessment is over (or
+ * off) and an approach was asked for. One the repository's paths call for shows once written.
+ */
+const writingApproach = (data: TaskDetail) =>
+  (data.preflight ? data.preflight.verdict !== 'rate_limited' : !data.preflightLimits) &&
+  // written again after a failed one: still `failed` until the new text is in
+  (data.approach?.state === 'requested' || data.approach?.state === 'failed')
+
 /** What the task is waiting for, in one sentence: the question every visit starts with. */
 function waitingFor(data: TaskDetail): string {
   const { item, pr, preflight, verification, runs } = data
@@ -62,10 +71,17 @@ function waitingFor(data: TaskDetail): string {
         ? 'Queued: waiting for the worker to pick it up.'
         : 'Queued, but no worker can run it: the model key is missing.'
     case 'PREFLIGHT':
-      return 'A read-only agent is assessing the task before the first run.'
+      // the approach is written after the preflight (or without one): same state, other step
+      return writingApproach(data)
+        ? 'A read-only agent is writing the approach; the first run waits until you approve it.'
+        : 'A read-only agent is assessing the task before the first run.'
     case 'RUNNING':
       return `The agent is working (run ${runs.length}).`
     case 'WAITING_FOR_HUMAN':
+      if (runs.length === 0 && data.approach?.state === 'waiting')
+        return 'Stopped before the first run: the approach waits for you. Approve it, or correct it; the run follows the approved text.'
+      if (runs.length === 0 && data.approach?.state === 'failed')
+        return 'Stopped before the first run: the approach could not be written. Have it written again, write it yourself, or cancel.'
       if (runs.length === 0 && preflight)
         return preflight.verdict === 'too_large'
           ? 'Stopped before the first run: the preflight estimates it is too large for one run. Split it, run it as one task, or cancel.'
@@ -569,6 +585,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
   const cost =
     runs.reduce((s, r) => s + (r.cost_usd ?? 0), 0) +
     (preflight?.cost_usd ?? 0) +
+    (data.approach?.cost_usd ?? 0) +
     (data.reviewCost ?? 0)
   const reading = data.review
   const findings = reading?.report?.findings ?? []

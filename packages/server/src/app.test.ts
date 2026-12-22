@@ -1404,6 +1404,212 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
   })
 })
 
+describe("the approach before the first run: a person's, never an MCP client's", () => {
+  const TOKEN = 'secret-token'
+  const PROXY = '10.0.0.5'
+  const WRITTEN = '## Rule\n\nSort by date.\n\n## Leaves out\n\nNothing.\n\n## Tests\n\na.test.ts'
+  let own: Store
+  let items: WorkItems
+  let app: ReturnType<typeof createApi>
+
+  /** a task at the approach's gate: the agent's text written, the task waiting for a person */
+  const atGate = () => {
+    const { id } = items.create({
+      title: 'Sort',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    items.requestApproach(id)
+    items.setApproachWritten(id, {
+      agent_text: WRITTEN,
+      run_id: `ap-${id}`,
+      cost_usd: 0.04,
+      turns: 5,
+      duration_s: 30,
+    })
+    expect(items.transition(id, ['IMPORTED'], 'WAITING_FOR_HUMAN')).toBe(true)
+    return id
+  }
+
+  beforeAll(() => {
+    own = new Store(':memory:', join(root, 'artifacts'))
+    items = new WorkItems(own)
+    const factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+      approach: { enabled: true },
+      models: { 'claude-code': ['claude-sonnet-5-5'], codex: [] },
+    })
+    app = createApi({
+      store: own,
+      root,
+      factory,
+      token: TOKEN,
+      hosts: ['localhost'],
+      proxy: { header: 'X-Forwarded-User', trusted: [PROXY] },
+      mcp: {
+        enabled: true,
+        tools: ['read', 'write'],
+        write_calls_per_day: 50,
+        create_task: 'issue',
+      },
+    })
+  })
+  afterAll(() => own.close())
+
+  const post = (path: string, body: unknown, headers: Record<string, string>, from?: string) =>
+    app.request(
+      path,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { host: 'localhost', 'content-type': 'application/json', ...headers },
+      },
+      from === undefined ? undefined : { incoming: { socket: { remoteAddress: from } } },
+    )
+  const asToken = { 'x-tiller-token': TOKEN }
+  const asMcp = { ...asToken, 'x-tiller-via': 'mcp' }
+  const error = async (r: Response) => ((await r.json()) as { error: string }).error
+
+  it('approve, correct, and an enqueue asking for one are refused through MCP, and not counted', async () => {
+    const id = atGate()
+    for (const [path, body] of [
+      [`/api/tasks/${id}/approach/approve`, {}],
+      [`/api/tasks/${id}/approach/correct`, { text: 'my own' }],
+    ] as const) {
+      const r = await post(path, body, asMcp)
+      expect([path, r.status]).toEqual([path, 403])
+      expect(await error(r)).toMatch(
+        /^refused for MCP: POST .* is a human's: an MCP client may create, enqueue and cancel/,
+      )
+    }
+    const fresh = items.create({
+      title: 'Other',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    }).id
+    const enqueue = await post(`/api/tasks/${fresh}/enqueue`, { approach: true }, asMcp)
+    expect(enqueue.status).toBe(403)
+    expect(await error(enqueue)).toBe(
+      `refused for MCP: an enqueue takes message only; "approach" is a human's to send`,
+    )
+    expect(items.get(id)?.state).toBe('WAITING_FOR_HUMAN')
+    expect(items.approach(id)?.approved_text).toBeNull()
+    expect(items.get(fresh)?.state).toBe('IMPORTED')
+    expect(items.approach(fresh)).toBeUndefined()
+    expect(own.sql.one('SELECT count(*) AS n FROM mcp_writes')).toEqual({ n: 0 })
+  })
+
+  it('with the token: the detail shows the approach, Approve queues the task with the agent text', async () => {
+    const id = atGate()
+    const detail = (await (
+      await app.request(`/api/tasks/${id}`, { headers: { host: 'localhost', ...asToken } })
+    ).json()) as { approach: unknown; approachEnabled: boolean }
+    expect(detail.approachEnabled).toBe(true)
+    expect(detail.approach).toMatchObject({
+      state: 'waiting',
+      requested: true,
+      text: WRITTEN,
+      approved_text: null,
+      approved_by: null,
+      run_id: `ap-${id}`,
+      cost_usd: 0.04,
+    })
+    // the approach's run is the task's: its conversation can be read like the preflight's
+    const transcript = await app.request(`/api/tasks/${id}/runs/ap-${id}/transcript`, {
+      headers: { host: 'localhost', ...asToken },
+    })
+    expect(transcript.status).toBe(200)
+    // a plain enqueue does not start the run past the gate
+    const plain = await post(`/api/tasks/${id}/enqueue`, { skipPreflight: true }, asToken)
+    expect(plain.status).toBe(400)
+    expect(await error(plain)).toMatch(/waits for a person/)
+
+    const r = await post(`/api/tasks/${id}/approach/approve`, {}, asToken)
+    expect(r.status).toBe(200)
+    expect(((await r.json()) as { item: { state: string } }).item.state).toBe('QUEUED')
+    expect(items.approach(id)).toMatchObject({ approved_text: WRITTEN, corrected: false })
+    const again = await post(`/api/tasks/${id}/approach/approve`, {}, asToken)
+    expect(again.status).toBe(400)
+    expect(await error(again)).toBe(`${id} has no approach waiting for a person`)
+  })
+
+  it('through the proxy: a correction is the approved text, under the person who sent it', async () => {
+    const id = atGate()
+    const alice = { 'x-forwarded-user': 'alice@example.com' }
+    const empty = await post(`/api/tasks/${id}/approach/correct`, { text: ' ' }, alice, PROXY)
+    expect(await error(empty)).toBe('the corrected approach is empty')
+    const missing = await post(`/api/tasks/${id}/approach/correct`, {}, alice, PROXY)
+    expect(await error(missing)).toBe('text must be the approach, as text')
+    const mine = 'Sort in the view only.'
+    const r = await post(`/api/tasks/${id}/approach/correct`, { text: mine }, alice, PROXY)
+    expect(r.status).toBe(200)
+    expect(items.get(id)?.state).toBe('QUEUED')
+    expect(items.approach(id)).toMatchObject({
+      approved_text: mine,
+      approved_by: 'alice@example.com',
+      corrected: true,
+    })
+    expect(
+      items
+        .events(id)
+        .filter((e) => e.kind === 'approach')
+        .at(-1),
+    ).toMatchObject({
+      actor: 'human',
+      person: 'alice@example.com',
+      text: `approach corrected: the first run follows this text\n\n${mine}`,
+    })
+    const detail = (await (
+      await app.request(
+        `/api/tasks/${id}`,
+        { headers: { host: 'localhost', ...alice } },
+        {
+          incoming: { socket: { remoteAddress: PROXY } },
+        },
+      )
+    ).json()) as { approach: unknown }
+    expect(detail.approach).toMatchObject({
+      state: 'approved',
+      approved_text: mine,
+      approved_by: 'alice@example.com',
+      corrected: true,
+    })
+  })
+
+  it('an enqueue from a person may ask for the approach', async () => {
+    const { id } = items.create({
+      title: 'Ask',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    const r = await post(`/api/tasks/${id}/enqueue`, { message: '', approach: true }, asToken)
+    expect(r.status).toBe(200)
+    expect(items.approach(id)?.requested).toBe(true)
+    expect(items.events(id).find((e) => e.kind === 'approach')).toMatchObject({
+      actor: 'human',
+      text: 'asked for an approach: the first run waits until a person approves it',
+    })
+  })
+})
+
 it('an MCP client signs in with the token: through the proxy its calls are refused', async () => {
   const own = new Store(':memory:', join(root, 'artifacts'))
   const app = createApi({

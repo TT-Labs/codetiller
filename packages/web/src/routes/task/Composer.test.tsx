@@ -93,3 +93,60 @@ it('too large with recommended questions: run as one and accept them in one acti
   await waitFor(() => expect(requests).toHaveLength(1))
   expect(requests[0]?.body).toEqual({ message: '', asOne: true, acceptRecommendations: true })
 })
+
+/** a task not started yet, as `GET /api/tasks/:id` answers */
+const fresh = (over: Record<string, unknown> = {}) =>
+  gated('pass', {
+    item: { id: 'T-1', title: 'Sort it', state: 'IMPORTED', repo: 'o/r' },
+    preflight: null,
+    preflightLimits: { max_files: 10 },
+    approach: null,
+    approachEnabled: true,
+    ...over,
+  })
+
+it('write the approach first: a checkbox next to the preflight options asks for it on enqueue', async () => {
+  show(fresh())
+  expect(screen.getByLabelText('Skip preflight')).toBeTruthy()
+  fireEvent.click(screen.getByLabelText('Write the approach first'))
+  fireEvent.click(screen.getByText('Enqueue run'))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]).toEqual({
+    url: '/api/tasks/T-1/enqueue',
+    body: { message: '', skipPreflight: false, approach: true },
+  })
+})
+
+it('left unchecked, the enqueue does not ask for an approach', async () => {
+  show(fresh())
+  fireEvent.click(screen.getByText('Enqueue run'))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]?.body).toEqual({ message: '', skipPreflight: false })
+})
+
+it('no checkbox when the factory writes no approaches, after a run, or once one is asked for', () => {
+  for (const over of [
+    { approachEnabled: false },
+    // a server older than the page says nothing about it
+    { approachEnabled: undefined },
+    { runs: [{ id: 'r1' }], item: { id: 'T-1', title: 'Sort it', state: 'FAILED', repo: 'o/r' } },
+    { approach: { state: 'requested' } },
+  ]) {
+    show(fresh(over))
+    expect(screen.queryByLabelText('Write the approach first')).toBeNull()
+    cleanup()
+  }
+})
+
+it("at the approach's gate there is no composer: only approving or correcting starts the run", () => {
+  const { container } = show(gated('pass', { approach: { state: 'waiting', text: 'x' } }))
+  expect(container.textContent).toBe('')
+})
+
+it('the approach could not be written: the composer has it written again', async () => {
+  show(gated('pass', { approach: { state: 'failed', text: null } }))
+  expect(screen.getByText('The approach could not be written')).toBeTruthy()
+  fireEvent.click(screen.getByText('Write it again'))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]?.body).toEqual({ message: '' })
+})

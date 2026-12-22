@@ -77,22 +77,39 @@ const GATE: Record<string, Mode> = {
   },
 }
 
+/** The approach's agent failed: write it again, or write it yourself in the approach card. */
+const APPROACH_FAILED: Mode = {
+  label: 'The approach could not be written',
+  placeholder: 'Optional instructions for writing it again…',
+  button: 'Write it again',
+  attention: true,
+}
+
 export function Composer({ data }: { data: TaskDetail }) {
-  const { item, preflight } = data
+  const { item, preflight, approach } = data
   const enqueue = useEnqueue(item.id)
   const split = useSplitTask(item.id)
   const setModel = useSetTaskModel(item.id)
   const navigate = useNavigate()
   const [text, setText] = useState('')
   const [skipPreflight, setSkipPreflight] = useState(false)
+  const [wantApproach, setWantApproach] = useState(false)
   const labelId = useId()
   const modelId = useId()
   // waiting before any run = stopped by the preflight, not by a question from a run
-  const gated = item.state === 'WAITING_FOR_HUMAN' && data.runs.length === 0 && preflight
-  const mode = (gated ? GATE[preflight.verdict] : undefined) ?? COMPOSER[item.state]
+  const waitsFirst = item.state === 'WAITING_FOR_HUMAN' && data.runs.length === 0
+  // at the approach's gate only an approval or a correction starts the run (the approach card)
+  if (waitsFirst && approach?.state === 'waiting') return null
+  const approachFailed = waitsFirst && approach?.state === 'failed'
+  const gated = waitsFirst && !approachFailed && preflight
+  const mode = approachFailed
+    ? APPROACH_FAILED
+    : ((gated ? GATE[preflight.verdict] : undefined) ?? COMPOSER[item.state])
   if (!mode) return null
   const parts = gated ? (preflight.report?.subtasks.length ?? 0) : 0
   const assessFirst = item.state === 'IMPORTED' && data.preflightLimits && !preflight
+  // an approach is asked for before the first run, once; `approachEnabled` absent = older server
+  const offerApproach = data.approachEnabled === true && data.runs.length === 0 && !approach
   // the answers to the preflight's gate: the split declined, the questions' recommendations taken
   const tooLarge = gated && preflight.verdict === 'too_large'
   const recommends = gated && data.preflightRecommends
@@ -103,6 +120,7 @@ export function Composer({ data }: { data: TaskDetail }) {
         skipPreflight: assessFirst ? skipPreflight : undefined,
         asOne: tooLarge || undefined,
         acceptRecommendations,
+        approach: offerApproach && wantApproach ? true : undefined,
       },
       { onSuccess: () => setText('') },
     )
@@ -181,6 +199,19 @@ export function Composer({ data }: { data: TaskDetail }) {
               onChange={(e) => setSkipPreflight(e.target.checked)}
             />
             Skip preflight
+          </label>
+        ) : null}
+        {offerApproach ? (
+          <label
+            className="inline-flex items-center gap-1.5 text-13 text-fg-muted"
+            title="Before the first run, a read-only agent writes how it will do the task; the run waits until you approve or correct it"
+          >
+            <input
+              type="checkbox"
+              checked={wantApproach}
+              onChange={(e) => setWantApproach(e.target.checked)}
+            />
+            Write the approach first
           </label>
         ) : null}
         {data.model && data.models.length ? (

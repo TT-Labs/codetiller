@@ -284,7 +284,7 @@ For a task where a wrong approach is expensive to undo, a person can check how t
 
 The step is on only with [`factory.approach.enabled`](configuration.md#factoryapproach) (default off, recommended on). A task then wants an approach when:
 
-- it was queued asking for one: `tiller task enqueue T-1 --approach`;
+- it was queued asking for one: `tiller task enqueue T-1 --approach`, or **Write the approach first** in the dashboard;
 - a file of its [preflight](#preflight) estimate matches its repository's [`approach.paths`](configuration.md#approach);
 - its repository lists `approach.paths` and the task has no estimate, because the preflight is off, was skipped (`--no-preflight`) or failed. What the task changes is not known, so the factory asks for the approach to be safe.
 
@@ -304,8 +304,16 @@ tiller task approach T-1 --correct - < approach.md
 
 Either queues the task, and the timeline records who approved or corrected it. A plain `tiller task enqueue`, with or without `--no-preflight`, does not start the run while the approach waits: it is refused and names these two commands. If the agent's run failed, there is nothing to approve: queue the task again to have the approach written again, or write it yourself with `--correct`.
 
+### In the dashboard
+
+- **Request**: on a task that has not run yet, tick **Write the approach first** next to the preflight options and enqueue. The checkbox is shown only with `factory.approach.enabled`.
+- **Approve**: while the approach waits, the task page shows it above the composer. **Approve** queues the task with the agent's text. The composer is hidden there, because a plain enqueue does not start the run.
+- **Correct**: **Correct it** opens the agent's text, as it is when you click, for editing. **Approve corrected text** approves your text instead, and the first run follows it. If the agent's run failed, the card has an empty box for your own approach, and the composer's **Write it again** has it written again.
+
+The timeline shows each step as an **Approach** entry: who asked for it, the agent's text with its conversation behind **Approach conversation** (as with the preflight's **Assessment conversation**), and who approved or corrected it. On the page the entry leaves out the closing `Next:` with the `tiller task approach` commands: the card's buttons do the same. The API calls behind the buttons are `POST /api/tasks/:id/enqueue` with `"approach": true`, `POST /api/tasks/:id/approach/approve`, and `POST /api/tasks/:id/approach/correct` with `{"text": "…"}`. `GET /api/tasks/:id` returns the approach under `approach`: its `state` (`requested`, `waiting`, `failed`, `approved`), the agent's `text`, `approved_text`, `approved_by` and `corrected`.
+
 > [!NOTE]
-> Approving or correcting an approach is a person's decision. It is not offered through [MCP](mcp.md).
+> Approving or correcting an approach, and asking for one, is a person's decision. It is refused for [MCP](mcp.md#what-stays-with-a-person) clients.
 
 Acceptance criteria (#28) are a separate, related step: the approach says how the agent will do the task, acceptance criteria say what the finished change must do.
 

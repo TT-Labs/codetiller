@@ -166,7 +166,7 @@ With `server.mcp.create_task: issue` (the default and the recommended value), `c
 
 In every mode, a new task counts as one write toward `write_calls_per_day`, is not queued, and its timeline says `via MCP`.
 
-A call the factory refuses comes back as a failed tool call with the factory's reason and the next step, for example to ask you. The tools send no keys the factory refuses from an MCP client: no model, branch, config or profile for a new task, and no `skipPreflight`, `outOfOrder`, `asOne` or `acceptRecommendations` for a run.
+A call the factory refuses comes back as a failed tool call with the factory's reason and the next step, for example to ask you. The tools send no keys the factory refuses from an MCP client: no model, branch, config or profile for a new task, and no `skipPreflight`, `outOfOrder`, `asOne`, `acceptRecommendations` or `approach` for a run.
 
 ### What stays with a person
 
@@ -176,6 +176,7 @@ An MCP client cannot, whatever `server.mcp` says:
 - complete a task, or accept removed tests or changed check files (`verify`);
 - choose the model of a task or a run, the config, the branch or the sandbox profile;
 - skip the [preflight](tasks.md#preflight) or the overlap wait, or accept the preflight's recommendations;
+- ask for an [approach](tasks.md#approach), or approve or correct one: `POST /api/tasks/:id/approach/approve` and `…/approach/correct` are refused, and so is an enqueue with `approach`;
 - split a task, start attempts, pick one, update a branch, send the second reader's findings;
 - change factory settings or the experiment flag.
 
