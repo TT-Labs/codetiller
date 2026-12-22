@@ -1463,5 +1463,4 @@ export class Sync {
 const VERIFIABLE: readonly WorkItem['state'][] = ['REVIEW', 'PR_OPEN', 'FAILED']
 
 /** states from which a task's branch may be updated: it exists and no run is in flight */
-/** An update refused because the merge of an earlier one is still open. */
 const UPDATABLE: readonly WorkItem['state'][] = ['WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']

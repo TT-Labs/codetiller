@@ -288,10 +288,16 @@ A task that waits for another task and is itself split passes that wait on to it
 
 A part that waited starts from the current head of its branch, which has the part before it merged. The first run after that merge brings the task there once, even when the task ran before, for example on an earlier base:
 
-- With nothing of its own yet (no commit, no pull request, nothing left in its workspace), its workspace is made again at that head. The timeline says `base moved to the current default branch: 1a2b3c4d → 5e6f7a8b (it waited for T-133)`.
+- With nothing of its own yet (no commit, no pull request, nothing left in its workspace), its workspace is made again at that head. The timeline says `base moved to the current default branch: 1a2b3c4d → 5e6f7a8b (it waited for T-133)`. If the task is already at that head, nothing moves and the timeline says `starts from the current default branch at 5e6f7a8b (it waited for T-133)`.
 - With commits of its own, the factory merges the branch into it first, as [`tiller task update`](cli.md#pull-requests-verification-ci) does. The timeline says `update 1a2b3c4d → 5e6f7a8b (it waited for T-133): merged without conflicts`. If files conflict, the conflict markers stay in them and the agent resolves them in that run.
 
-Only a run that is the first since the merge does this. A task with a run that started after the part before it was merged is left alone, for example a task whose pull request has been open since before. If an earlier update from the base branch is still open (its conflicts not resolved yet), nothing is merged: the run resolves that update first, as any run does.
+Only a run that is the first since the merge does this. A task with a run that started after the part before it was merged is left alone, for example a task whose pull request has been open since before. If an earlier update from the base branch is still open (its conflicts not resolved yet), nothing is merged and the catch-up is not tried again. The run resolves the open update, as any run does, and the timeline says:
+
+```text
+base not brought up to date (it waited for T-133): an earlier update is still open; after it is resolved run tiller task update
+```
+
+Once that update is resolved, bring the task up to date with `tiller task update T-128`.
 
 A part that was cancelled and not replaced (cancelled by hand, or its pull request closed without merging) does not release the task that waits for it. That task stays held, and its state says why and what releases it:
 

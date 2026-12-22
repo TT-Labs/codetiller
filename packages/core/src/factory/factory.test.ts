@@ -3498,7 +3498,7 @@ it('a task whose runs all came after the part before it was merged is not caught
   )
 })
 
-it('a catch-up with an earlier merge still open does nothing: the run resolves that merge first', async () => {
+it('a catch-up with an earlier merge still open merges nothing, says so once and is not tried again', async () => {
   const { items, factory, item, before, repo, advance } = await ranOnce()
   writeFileSync(join(factory.workspaceDir(item.id), 'shared.txt'), 'mine\n')
   await repo.commitAll('its own work')
@@ -3515,9 +3515,21 @@ it('a catch-up with an earlier merge still open does nothing: the run resolves t
   expect(items.get(item.id)?.base_commit).toBe(updated)
   expect(await repo.merging()).toBe(true)
   expect(await repo.conflicts()).toEqual(['shared.txt'])
-  expect(items.events(item.id).some((e) => e.text?.includes(`(it waited for ${before.id})`))).toBe(
-    false,
-  )
+  const skipped = `base not brought up to date (it waited for ${before.id}): an earlier update is still open; after it is resolved run tiller task update`
+  const said = () =>
+    items.events(item.id).filter((e) => e.text?.includes(`(it waited for ${before.id})`))
+  expect(said().map((e) => e.text)).toEqual([skipped])
+
+  // not tried again: the open merge is resolved and the next run starts, still no catch-up
+  writeFileSync(join(factory.workspaceDir(item.id), 'shared.txt'), 'mine and theirs\n')
+  await repo.commitAll('resolve the update')
+  expect(await repo.merging()).toBe(false)
+  const resolved = await repo.head()
+  items.transition(item.id, ['FAILED'], 'QUEUED')
+  await factory.drain()
+  expect(items.get(item.id)?.base_commit).toBe(updated)
+  expect(await repo.head()).toBe(resolved)
+  expect(said()).toHaveLength(1)
 })
 
 it('a task that waits for the part before it does not hold that part back by their files', async () => {

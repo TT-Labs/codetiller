@@ -392,8 +392,10 @@ export class Runs {
    * (no commit, nothing left in the work tree, no pull request): its workspace is made again at
    * the branch's head. Its own work: the branch is merged into it, as `tiller task update` does
    * (`mergeBase`); conflicts stay open for this run's agent (the prompt names them,
-   * `openMergeMessage`). With an earlier merge still open it does nothing: the run resolves that
-   * one first, and the catch-up comes at a later run.
+   * `openMergeMessage`). With an earlier merge still open nothing is merged and the catch-up is
+   * not tried again: the timeline says `base not brought up to date (it waited for T-x): an
+   * earlier update is still open; after it is resolved run tiller task update`, and the run
+   * resolves the open merge as any run does.
    */
   private async catchUp(item: WorkItem, repo: TaskRepo, waited: string): Promise<WorkItem> {
     await this.deps.workspaces.fetch(item.repo)
@@ -428,10 +430,16 @@ export class Runs {
     try {
       merged = await mergeBase(this.base, item, repo, head, branch)
     } catch (e) {
-      // an earlier merge is still open: this run resolves it first, as any run does
-      // (`openMergeMessage`); the catch-up waits for a later run
-      if (e instanceof OpenUpdateError) return item
-      throw e
+      // an earlier merge is still open: this run resolves it, as any run does (`openMergeMessage`).
+      // The catch-up is not tried again; a person updates the task once that merge is resolved
+      if (!(e instanceof OpenUpdateError)) throw e
+      this.items.event(
+        item.id,
+        'factory',
+        'state',
+        `base not brought up to date${waitedWords(waited)}: an earlier update is still open; after it is resolved run tiller task update`,
+      )
+      return item
     }
     this.items.event(
       item.id,
@@ -1287,8 +1295,9 @@ const currentWords = (branch: string | undefined, head: string, before: string) 
  * The part before it the task waited for, now merged, when the task has not been brought up to
  * the base that has it yet; undefined = nothing to do. Brought up = a run of it started after the
  * merge (so a task whose runs all came after the merge, such as one from before the catch-up was
- * kept with its pull request long open, is never touched), or the timeline says so (a catch-up
- * whose run did not start). The merge is when the part became COMPLETED, a state nothing leaves:
+ * kept with its pull request long open, is never touched), or the timeline has an entry naming
+ * `(it waited for T-x)`: the catch-up was done (its run may not have started), or it was skipped
+ * because an earlier update was still open. Either way it is not tried again. The merge is when the part became COMPLETED, a state nothing leaves:
  * its `updated_at`. A task sent out of order waited for nothing.
  */
 function waitedFor(items: WorkItems, id: string): string | undefined {
