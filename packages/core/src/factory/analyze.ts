@@ -215,8 +215,11 @@ export function triggerOf(events: WorkEvent[], started: WorkEvent): Trigger {
   if (!queued) return previousRun ? 'retry' : 'first'
   const text = queued.text ?? ''
   if (queued.actor === 'factory' && queued.cause === 'review_round') return 'review_round'
-  if (text.startsWith('CI failed')) return 'ci'
-  if (text.startsWith('update from')) return 'moved_base'
+  if (queued.cause === 'ci_failed') return 'ci'
+  if (queued.cause === 'base_update') return 'moved_base'
+  // an entry from before these causes were kept: its text
+  if (queued.cause === null && text.startsWith('CI failed')) return 'ci'
+  if (queued.cause === null && text.startsWith('update from')) return 'moved_base'
   if (queued.actor === 'factory' && text.startsWith(AUTO_QUEUED)) return 'auto_queue'
   return previousRun ? 'person' : 'first'
 }

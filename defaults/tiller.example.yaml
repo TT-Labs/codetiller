@@ -61,6 +61,11 @@ factory:
   # unread head holds the merge decision, which names the setting. A repository may lower it.
   # skip_base_update_readings (default false, recommended): true = a clean update from the base
   # branch is not read once the PR is open (it holds the merge decision the same way).
+  # after_pr_unknown_cost_usd (default 0, recommended 1): what a reading that ran but recorded no
+  # cost counts toward after_pr_budget_usd. A repository may raise it.
+  # after_pr_cap_per_reading (default false, recommended true): check after_pr_budget_usd before
+  # each reading (the deep reading, a second try), not only before each head. A repository may
+  # switch it on.
   # deep: [globs] = paths that guard something (auth, sandbox, gateway, merge decision,
   # verification); a change touching one is read once more with an adversarial brief, on
   # deep_model (default: model, else the task's). Default: none. Usually set per repository.

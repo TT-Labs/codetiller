@@ -154,10 +154,16 @@ export class Pulls {
     return this.db.one<PrRef>('SELECT number, url FROM work_prs WHERE item_id = ?', itemId)
   }
 
-  /** `target`: the branch the PR was opened against; null = the repository's default branch */
+  /**
+   * `target`: the branch the PR was opened against; null = the repository's default branch. A
+   * task's row written again keeps its `created_at`: what `review.after_pr_budget_usd` counts from
+   * ({@link readingCostSincePr}).
+   */
   setPr(itemId: string, pr: PrRef, target: string | null = null) {
     this.db.run(
-      'INSERT OR REPLACE INTO work_prs (item_id, number, url, created_at, target) VALUES (?, ?, ?, ?, ?)',
+      `INSERT INTO work_prs (item_id, number, url, created_at, target) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (item_id) DO UPDATE SET
+           number = excluded.number, url = excluded.url, target = excluded.target`,
       itemId,
       pr.number,
       pr.url,
@@ -240,16 +246,23 @@ export class Pulls {
    * cost (USD): `work_reviews.cost_usd` of the rows created after the task's `work_prs` row. 0 =
    * none, or no pull request. On a database upgraded from before `review.after_pr_budget_usd`,
    * only the readings from the upgrade on count (`factory_marks` `after_pr_budget_usd`): the
-   * readings before it were made without the cap.
+   * readings before it were made without the cap. A reading that ran (turns or a duration
+   * recorded) without a recorded cost counts `unknownCost` (`review.after_pr_unknown_cost_usd`);
+   * one that never ran counts 0. The pull request's row keeps the time it was first recorded
+   * (`setPr`), so a row written again does not start the sum over.
    */
-  readingCostSincePr(itemId: string): number {
+  readingCostSincePr(itemId: string, unknownCost = 0): number {
     return (
       this.db.one<{ usd: number | null }>(
-        `SELECT SUM(r.cost_usd) AS usd FROM work_reviews r
+        `SELECT SUM(CASE
+                  WHEN r.cost_usd IS NOT NULL THEN r.cost_usd
+                  WHEN r.turns IS NOT NULL OR r.duration_s > 0 THEN ?
+                  ELSE 0 END) AS usd FROM work_reviews r
            JOIN work_prs p ON p.item_id = r.item_id
            LEFT JOIN factory_marks m ON m.key = 'after_pr_budget_usd'
           WHERE r.item_id = ? AND r.created_at > p.created_at
             AND (m.at IS NULL OR r.created_at >= m.at)`,
+        unknownCost,
         itemId,
       )?.usd ?? 0
     )
@@ -282,6 +295,23 @@ export class Pulls {
       itemId,
       head,
     )
+  }
+
+  /**
+   * The heads other than `except` that neither reader read because a setting left them unread
+   * (`readers` both), recorded at or after `since`, latest first.
+   */
+  unreadSince(itemId: string, since: string, except: string): string[] {
+    return this.db
+      .all<{ head: string }>(
+        `SELECT head FROM work_reading_skips
+          WHERE item_id = ? AND readers = 'both' AND at >= ? AND head != ?
+          ORDER BY event_id DESC`,
+        itemId,
+        since,
+        except,
+      )
+      .map((r) => r.head)
   }
 
   /** Every reading of one reader of the task's change, oldest first. */

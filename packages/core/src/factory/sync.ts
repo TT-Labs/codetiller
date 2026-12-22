@@ -1111,12 +1111,15 @@ export class Sync {
     this.base.log(`${id}: ${text.split('\n')[0]}`)
   }
 
-  /** each file the task's change touches, base to `head`, with its text on both sides */
+  /**
+   * each file the task's change touches, from where `head` left the base branch
+   * (`FactoryBase.diffBase`, as the readings diff) to `head`, with its text on both sides; throws
+   * when that base cannot be told
+   */
   private async changesOf(item: WorkItem, head: string): Promise<FileChange[]> {
     const repo = this.base.paths.repo(item.id)
-    const paths = (
-      await repo.git(['diff', '--name-only', '--no-renames', '-z', item.base_commit, head])
-    )
+    const from = await this.base.mustDiffBase(item, head, 'the change')
+    const paths = (await repo.git(['diff', '--name-only', '--no-renames', '-z', from, head]))
       .split('\0')
       .filter(Boolean)
     // not in the tree = not there; there but `git show` fails = the whole reading fails
@@ -1127,7 +1130,7 @@ export class Sync {
     return Promise.all(
       paths.map(async (path) => ({
         path,
-        base: await at(item.base_commit, path),
+        base: await at(from, path),
         head: await at(head, path),
       })),
     )
@@ -1180,7 +1183,15 @@ export class Sync {
       throw new UserError(`can't queue a ${item.state} task`)
     this.items.pulls.ciSent(id, ci.head)
     this.items.event(id, 'factory', 'message', ciMessage(ci.head, logs))
-    this.items.event(id, by, 'enqueued', 'CI failed on the pull request', undefined, person)
+    this.items.event(
+      id,
+      by,
+      'enqueued',
+      'CI failed on the pull request',
+      undefined,
+      person,
+      'ci_failed',
+    )
     this.base.kick()
     return true
   }
@@ -1279,6 +1290,7 @@ export class Sync {
           `update from ${branchWords(branch)}`,
           undefined,
           person,
+          'base_update',
         )
         this.base.kick()
         return { result: 'conflict', done: Promise.resolve() }
@@ -1326,7 +1338,15 @@ export class Sync {
     if (broken) {
       this.items.event(item.id, 'factory', 'message', brokenMergeMessage(base, d.note, branch))
       this.items.transition(item.id, ['RUNNING'], 'QUEUED')
-      this.items.event(item.id, 'human', 'enqueued', `update from ${from}`, undefined, person)
+      this.items.event(
+        item.id,
+        'human',
+        'enqueued',
+        `update from ${from}`,
+        undefined,
+        person,
+        'base_update',
+      )
       this.base.kick()
     } else this.items.transition(item.id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
     if (d.pushed) this.items.pulls.setState(item.id, 'current')
