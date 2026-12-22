@@ -1090,8 +1090,8 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
   it('without the header nothing changes, whatever server.mcp says', async () => {
     for (const app of [
       apiWith(),
-      apiWith({ enabled: false, tools: ['read'], write_calls_per_day: 50 }),
-      apiWith({ enabled: true, tools: ['read'], write_calls_per_day: 1 }),
+      apiWith({ enabled: false, tools: ['read'], write_calls_per_day: 50, create_task: 'issue' }),
+      apiWith({ enabled: true, tools: ['read'], write_calls_per_day: 1, create_task: 'issue' }),
     ]) {
       expect((await call(app, 'GET', '/api/tasks')).status).toBe(200)
       // a write MCP may never make, and settings, go through for the dashboard and the CLI
@@ -1109,7 +1109,12 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
   it('with enabled: false (the default) every call with the header is refused, reads too', async () => {
     for (const app of [
       apiWith(),
-      apiWith({ enabled: false, tools: ['read', 'write'], write_calls_per_day: 50 }),
+      apiWith({
+        enabled: false,
+        tools: ['read', 'write'],
+        write_calls_per_day: 50,
+        create_task: 'issue',
+      }),
     ])
       for (const [method, path] of [
         ['GET', '/api/health'],
@@ -1129,23 +1134,43 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
   })
 
   it('the session tells an MCP client what it may do; off, it is refused with the reason', async () => {
-    const both = apiWith({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 7 })
+    const both = apiWith({
+      enabled: true,
+      tools: ['read', 'write'],
+      write_calls_per_day: 7,
+      create_task: 'issue',
+    })
     expect(await (await call(both, 'GET', '/api/session', MCP)).json()).toEqual({
       person: null,
       via: 'token',
-      mcp: { tools: ['read', 'write'], write_calls_per_day: 7 },
+      mcp: { tools: ['read', 'write'], write_calls_per_day: 7, create_task: 'issue' },
     })
-    const read = apiWith({ enabled: true, tools: ['read'], write_calls_per_day: 50 })
+    const read = apiWith({
+      enabled: true,
+      tools: ['read'],
+      write_calls_per_day: 50,
+      create_task: 'issue',
+    })
     expect(await (await call(read, 'GET', '/api/session', MCP)).json()).toMatchObject({
       mcp: { tools: ['read'] },
     })
     // writes without reads: the session still answers, other reads do not
-    const write = apiWith({ enabled: true, tools: ['write'], write_calls_per_day: 50 })
+    const write = apiWith({
+      enabled: true,
+      tools: ['write'],
+      write_calls_per_day: 50,
+      create_task: 'issue',
+    })
     expect(await (await call(write, 'GET', '/api/session', MCP)).json()).toMatchObject({
       mcp: { tools: ['write'] },
     })
     expect((await call(write, 'GET', '/api/tasks', MCP)).status).toBe(403)
-    const none = apiWith({ enabled: true, tools: [], write_calls_per_day: 50 })
+    const none = apiWith({
+      enabled: true,
+      tools: [],
+      write_calls_per_day: 50,
+      create_task: 'issue',
+    })
     expect(await (await call(none, 'GET', '/api/session', MCP)).json()).toMatchObject({
       mcp: { tools: [] },
     })
@@ -1155,7 +1180,12 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
   })
 
   it('with tools [read] reads go through and every write is refused', async () => {
-    const app = apiWith({ enabled: true, tools: ['read'], write_calls_per_day: 50 })
+    const app = apiWith({
+      enabled: true,
+      tools: ['read'],
+      write_calls_per_day: 50,
+      create_task: 'issue',
+    })
     expect((await call(app, 'GET', '/api/tasks', MCP)).status).toBe(200)
     expect((await call(app, 'GET', `/api/tasks/${ids[0]}`, MCP)).status).toBe(200)
     for (const path of [
@@ -1175,7 +1205,12 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
   })
 
   it("a write that is a human's is refused for MCP, and not counted", async () => {
-    const app = apiWith({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 })
+    const app = apiWith({
+      enabled: true,
+      tools: ['read', 'write'],
+      write_calls_per_day: 50,
+      create_task: 'issue',
+    })
     const id = ids[1] as string
     for (const [method, path, body] of [
       ['POST', `/api/tasks/${id}/verify`, { acceptRemoved: true, acceptChecks: true }],
@@ -1251,7 +1286,12 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
   })
 
   it('an enqueue through MCP is marked on the timeline; over the daily limit a write is refused with the reason', async () => {
-    const app = apiWith({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 2 })
+    const app = apiWith({
+      enabled: true,
+      tools: ['read', 'write'],
+      write_calls_per_day: 2,
+      create_task: 'issue',
+    })
     const [a, b] = [ids[1] as string, ids[2] as string]
     const queued = await call(app, 'POST', `/api/tasks/${a}/enqueue`, MCP, { message: 'go on' })
     expect(queued.status).toBe(200)
@@ -1291,7 +1331,12 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
   it('an import through MCP marks the tasks it creates', async () => {
     // after the daily-limit test: a fresh day's count
     own.sql.run('DELETE FROM mcp_writes')
-    const app = apiWith({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 })
+    const app = apiWith({
+      enabled: true,
+      tools: ['read', 'write'],
+      write_calls_per_day: 50,
+      create_task: 'issue',
+    })
     const spy = vi
       .spyOn(factory, 'importIssues')
       .mockResolvedValue({ created: [], closed: [], queued: [], errors: [] })
@@ -1303,6 +1348,60 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
       spy.mockRestore()
     }
   })
+
+  it('create_task: issue opens an issue, local creates a task, off is refused and not counted', async () => {
+    own.sql.run('DELETE FROM mcp_writes')
+    const settings = { enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 } as const
+    type WorkItem = NonNullable<ReturnType<typeof items.get>>
+    const item = items.get(ids[0] as string) as WorkItem
+    const known = vi.spyOn(factory, 'repoDefaults').mockReturnValue({ profile: '', config: 'c0' })
+    const open = vi
+      .spyOn(factory, 'openIssue')
+      .mockResolvedValue({ ...item, source: 'github', external_url: 'https://x/o/r/issues/9' })
+    const create = vi.spyOn(factory, 'create').mockResolvedValue(item)
+    const task = { title: 'Add a flag', body: 'so that', repo: 'o/r' }
+    try {
+      const issue = apiWith({ ...settings, create_task: 'issue' })
+      const r = await call(issue, 'POST', '/api/tasks', MCP, task)
+      expect(r.status).toBe(200)
+      expect(((await r.json()) as { item: WorkItem }).item.external_url).toBe(
+        'https://x/o/r/issues/9',
+      )
+      // title, body and repo, nothing else, and the mark for the timeline
+      expect(open.mock.calls).toEqual([[{ ...task, person: undefined, via: 'mcp' }]])
+      expect(create).not.toHaveBeenCalled()
+      // without the marker (the dashboard) a task is made as before, whatever the setting
+      expect(
+        (await call(issue, 'POST', '/api/tasks', {}, { ...task, config: 'c0', dataset: 'ds' }))
+          .status,
+      ).toBe(200)
+      expect(create).toHaveBeenCalledTimes(1)
+
+      const local = apiWith({ ...settings, create_task: 'local' })
+      expect((await call(local, 'POST', '/api/tasks', MCP, task)).status).toBe(200)
+      expect(create.mock.calls[1]?.[0]).toMatchObject({ ...task, config: 'c0', via: 'mcp' })
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(own.sql.one('SELECT sum(count) AS n FROM mcp_writes')).toEqual({ n: 2 })
+
+      const off = apiWith({ ...settings, create_task: 'off' })
+      expect(await (await call(off, 'GET', '/api/session', MCP)).json()).toMatchObject({
+        mcp: { create_task: 'off' },
+      })
+      const refused = await call(off, 'POST', '/api/tasks', MCP, task)
+      expect(refused.status).toBe(403)
+      expect(await error(refused)).toMatch(
+        /refused for MCP: creating tasks is off for MCP clients \(tiller\.yaml server\.mcp\.create_task: off\)/,
+      )
+      // the other writes still go through
+      expect((await call(off, 'POST', `/api/tasks/${ids[3]}/cancel`, MCP)).status).toBe(200)
+      expect(create).toHaveBeenCalledTimes(2)
+      expect(own.sql.one('SELECT sum(count) AS n FROM mcp_writes')).toEqual({ n: 3 })
+    } finally {
+      known.mockRestore()
+      open.mockRestore()
+      create.mockRestore()
+    }
+  })
 })
 
 it('an MCP client signs in with the token: through the proxy its calls are refused', async () => {
@@ -1312,7 +1411,7 @@ it('an MCP client signs in with the token: through the proxy its calls are refus
     root,
     token: 'secret-token',
     proxy: { header: 'X-Forwarded-User', trusted: ['10.0.0.0/8'] },
-    mcp: { enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 },
+    mcp: { enabled: true, tools: ['read', 'write'], write_calls_per_day: 50, create_task: 'issue' },
   })
   const r = await app.request(
     '/api/health',
@@ -1337,7 +1436,7 @@ it("a task created through MCP runs with its repository's profile and config, no
     store: own,
     root,
     factory,
-    mcp: { enabled: true, tools: ['read', 'write'], write_calls_per_day: 50 },
+    mcp: { enabled: true, tools: ['read', 'write'], write_calls_per_day: 50, create_task: 'local' },
   })
   const create = (repo: string) =>
     app.request('/api/tasks', {

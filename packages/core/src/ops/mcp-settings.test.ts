@@ -3,15 +3,22 @@ import { Db } from '../store/db.js'
 import { Store } from '../store/store.js'
 import { McpWrites, mcpSettings, mcpWriteAllowed, utcDay } from './mcp-settings.js'
 
-it('reads server.mcp; absent is off, with reads only and 50 writes a day', () => {
-  const off = { enabled: false, tools: ['read'], write_calls_per_day: 50 }
+it('reads server.mcp; absent is off, with reads only, 50 writes a day and create_task issue', () => {
+  const off = { enabled: false, tools: ['read'], write_calls_per_day: 50, create_task: 'issue' }
   expect(mcpSettings(undefined)).toEqual(off)
   expect(mcpSettings(null)).toEqual(off)
   expect(mcpSettings({})).toEqual(off)
   expect(mcpSettings({ enabled: true })).toEqual({ ...off, enabled: true })
   expect(
     mcpSettings({ enabled: true, tools: ['read', 'write', 'write'], write_calls_per_day: 5 }),
-  ).toEqual({ enabled: true, tools: ['read', 'write'], write_calls_per_day: 5 })
+  ).toEqual({
+    enabled: true,
+    tools: ['read', 'write'],
+    write_calls_per_day: 5,
+    create_task: 'issue',
+  })
+  for (const mode of ['issue', 'local', 'off'])
+    expect(mcpSettings({ create_task: mode }).create_task).toBe(mode)
   // nothing at all may be called: a valid, if odd, choice
   expect(mcpSettings({ enabled: true, tools: [] }).tools).toEqual([])
 })
@@ -30,6 +37,10 @@ it('a broken server.mcp is an error naming the key, not a guess', () => {
   for (const n of [0, -1, 1.5, '50', null])
     expect(() => mcpSettings({ write_calls_per_day: n })).toThrow(
       /server\.mcp\.write_calls_per_day must be a positive integer/,
+    )
+  for (const v of ['github', true, null, ['issue']])
+    expect(() => mcpSettings({ create_task: v })).toThrow(
+      /server\.mcp\.create_task must be one of issue, local, off/,
     )
 })
 

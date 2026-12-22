@@ -109,6 +109,14 @@ export class Factory {
       intake: this.sync.lastIntake ?? null,
       sync: this.sync.lastSync ?? null,
       projects: this.base.projects().map((p) => ({ repo: p.repo, label: p.label })),
+      /**
+       * every repository the factory knows and the label intake imports its issues by; null = no
+       * label, no issue intake (MCP's `import_issues` finds nothing there)
+       */
+      repos: this.base.repositories().map((r) => ({
+        repo: r.repo,
+        label: this.base.projects().find((p) => p.repo === r.repo)?.label ?? null,
+      })),
     }
   }
 
@@ -984,6 +992,14 @@ export class Factory {
   /** `via`: `mcp` = an MCP client asked; the tasks it creates say so on their timeline */
   importIssues(via?: Via) {
     return this.sync.importIssues(via)
+  }
+
+  /**
+   * `create_task` of an MCP client with `server.mcp.create_task: issue`: an issue with the
+   * repository's label, imported at once (see `Sync.openIssue`)
+   */
+  openIssue(input: { title: string; body: string; repo: string; person?: string; via?: Via }) {
+    return this.sync.openIssue(input)
   }
 
   syncPrs() {

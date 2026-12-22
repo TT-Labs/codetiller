@@ -79,6 +79,9 @@ const isFile = (cache: string, base: string, path: string) =>
 /** why the factory's auto-merge is turned off when a run is queued: the run may push another head */
 const RUN_QUEUED = 'a run of the task is queued; the head it pushes is decided anew'
 
+/** the last line of an issue `create_task` of an MCP client opens */
+export const OPENED_THROUGH_MCP = '_Opened through MCP (`create_task`) by the codetiller factory._'
+
 /** What intake may cancel on its own: a task nobody has run yet. */
 const NOT_STARTED: readonly WorkState[] = ['IMPORTED', 'QUEUED']
 /** A task in none of these is open: one at a time per package of a repository. */
@@ -92,6 +95,8 @@ export class Sync {
   private readonly items: WorkItems
 
   private importing: Promise<Intake> | undefined
+  /** issues being opened for an MCP client ({@link openIssue}): an import waits for them */
+  private readonly opening = new Set<Promise<unknown>>()
   private syncing: Promise<PrSync> | undefined
   /** when the tracker / forge was last polled and what went wrong (for the status view) */
   lastIntake: { at: string; errors: string[] } | undefined
@@ -123,7 +128,89 @@ export class Sync {
     return this.importing
   }
 
+  /**
+   * `create_task` of an MCP client with tiller.yaml `server.mcp.create_task: issue`: opens an
+   * issue in the repository's tracker with `title`, `body` (and a last line that says it came
+   * through MCP) and the repository's label, and imports it at once, as intake would. Refused,
+   * with what to do, when the repository has no label or the tracker cannot open issues. Never
+   * at the same time as an import, so the issue is not imported twice.
+   */
+  openIssue(input: {
+    title: string
+    body: string
+    repo: string
+    person?: string
+    via?: Via
+  }): Promise<WorkItem> {
+    // the IIFE reads `importing` before its first await: an import that starts later waits here
+    const run = (async () => {
+      await this.importing?.catch(() => undefined)
+      return this.doOpenIssue(input)
+    })()
+    this.opening.add(run)
+    void run
+      .catch(() => undefined)
+      .finally(() => {
+        this.opening.delete(run)
+      })
+    return run
+  }
+
+  private async doOpenIssue(input: {
+    title: string
+    body: string
+    repo: string
+    person?: string
+    via?: Via
+  }): Promise<WorkItem> {
+    const { tracker } = this.deps
+    const local =
+      'or set tiller.yaml server.mcp.create_task: local to create tasks without an issue'
+    if (!tracker?.open)
+      throw new UserError(
+        `no tracker that can open issues is configured (a GitHub token), ${local}`,
+      )
+    const p = this.base.projects().find((o) => o.repo === input.repo)
+    const known = this.base.repoDefaults(input.repo)
+    if (!p || !known)
+      throw new UserError(
+        `${input.repo} has no issue label, so its issues are not imported: set one with \`tiller repo add ${input.repo} --label tiller\`, ${local}`,
+      )
+    const title = input.title.trim()
+    if (!title) throw new UserError('title is required')
+    const issue = await tracker.open(input.repo, {
+      title,
+      body: `${input.body.trim()}\n\n---\n${OPENED_THROUGH_MCP}`,
+      labels: [p.label],
+    })
+    this.base.log(`opened ${input.repo}#${issue.number} for an MCP client`)
+    const had = this.items.byExternalUrl(issue.url)
+    if (had) return had
+    try {
+      const item = await this.create({
+        title: issue.title,
+        body: issue.body,
+        repo: input.repo,
+        dataset: known.profile,
+        config: known.config,
+        source: 'github',
+        external_url: issue.url,
+        person: input.person,
+        via: input.via,
+      })
+      this.base.log(`${item.id}: imported ${input.repo}#${issue.number}`)
+      return item
+    } catch (e) {
+      // the issue is there with the label: the next intake tries again
+      throw new UserError(
+        `opened ${issue.url}, but its task was not created: ${(e as Error).message}. The next import of issues tries again`,
+      )
+    }
+  }
+
   private async doImport(via?: Via): Promise<Intake> {
+    // an issue being opened for an MCP client is imported there, not twice
+    await Promise.allSettled([...this.opening])
     const { tracker } = this.deps
     const projects = this.base.projects()
     const dependabot = tracker?.dependabot ? this.base.sourceProjects('dependabot') : []

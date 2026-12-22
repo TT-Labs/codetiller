@@ -96,7 +96,7 @@ export function register(program: Command) {
         console.log(`sign-in: ${proxy.header} from ${proxy.trusted.join(', ')}, or the token`)
       if (mcp.enabled)
         console.log(
-          `MCP clients: ${mcp.tools.join(', ')}${mcp.tools.includes('write') ? `, ${mcp.write_calls_per_day} writes a day per token` : ''}`,
+          `MCP clients: ${mcp.tools.join(', ')}${mcp.tools.includes('write') ? `, ${mcp.write_calls_per_day} writes a day per token, create_task ${mcp.create_task}` : ''}`,
         )
       // the link carries the token once; the page keeps it and drops it from the address
       const base = site ? site.origin : `http://127.0.0.1:${opts.apiOnly ? '5173' : opts.port}`

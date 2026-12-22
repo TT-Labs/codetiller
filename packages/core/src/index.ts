@@ -154,6 +154,7 @@ export {
 export {
   MCP_HEADER,
   MCP_MARK,
+  type McpCreateTask,
   type McpSettings,
   type McpTool,
   McpWrites,

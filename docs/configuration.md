@@ -88,7 +88,7 @@ prices: {}
 #   auth:
 #     proxy: { header: X-Forwarded-User, trusted: [127.0.0.1] }
 #   # calls of an MCP client (another agent driving the factory). Default: off.
-#   mcp: { enabled: false, tools: [read], write_calls_per_day: 50 }
+#   mcp: { enabled: false, tools: [read], write_calls_per_day: 50, create_task: issue }
 ```
 
 ### factory.max_concurrent
@@ -651,6 +651,7 @@ server:
     enabled: true              # default false: every marked call is refused
     tools: [read, write]       # default [read]
     write_calls_per_day: 50    # default 50, per token and UTC day
+    create_task: issue         # default issue: issue | local | off
 ```
 
 | Key | Default | Recommended | Meaning |
@@ -658,6 +659,15 @@ server:
 | `enabled` | `false` | `true` only while you run an MCP client against this factory | Off, every call with the header is refused with `403`, reads included. |
 | `tools` | `[read]` | `[read]` to start; `[read, write]` once you have watched what the client reads | What a client may do. `read`: every `GET`. `write`: create a task, queue a run (`enqueue`), cancel a task, import issues and sync pull requests. A list of `read` and `write`; `[]` refuses everything but `GET /api/session`, which tells a client what it may do whatever `tools` says. |
 | `write_calls_per_day` | `50` | `20` while you try a client, `50` for one in daily use | How many writes one token may make per UTC day. A positive integer. |
+| `create_task` | `issue` | `issue`; `local` for repositories without a tracker | What a new task through MCP (`POST /api/tasks`, the tool `create_task`) does. `issue`: the factory opens an issue in the repository's tracker and imports it at once. `local`: a task with no issue. `off`: refused. |
+
+`create_task` in detail:
+
+- **`issue`** (default, recommended): the factory opens an issue in the repository's tracker (GitHub) with the client's title and body, adds the repository's label (of [`tiller repo add --label`](cli.md#repositories), else of its [`factory.projects`](#factoryprojects) entry) and imports it right away, as intake would. The task's source is `github`, its `external_url` is the issue, and the issue can be found, commented on and closed in the tracker like other work. The issue ends with a line that says it was opened through MCP. Only the title, the body and the label reach the tracker. A repository without a label, or a factory without a tracker (no GitHub token), is refused (`400`) with the next step: set a label with `tiller repo add <owner/name> --label tiller`, or use `local`. If the issue is opened but its task cannot be made (a broken config, say), the call fails and names the issue; the next import picks it up.
+- **`local`**: a task in the factory only (source `manual`, no `external_url`), nothing in the tracker. For repositories without a tracker.
+- **`off`**: `POST /api/tasks` through MCP is refused (`403`) before it is counted. `GET /api/session` reports `create_task: off`, and `tiller mcp` does not offer the tool.
+
+Either way the task is not queued, counts as one write toward `write_calls_per_day`, and its timeline says `via MCP`.
 
 What the factory does with a call that carries the header, in order:
 
@@ -666,7 +676,7 @@ What the factory does with a call that carries the header, in order:
 3. A read without `read` in `tools`, or a write without `write`, is refused (`403`). `GET /api/session` is answered whatever `tools` says: it tells the client what it may do.
 4. A write other than the five above is refused (`403`), whatever `tools` says. Accepting removed tests or changed check files (`verify`), completing a task, settings, updating a branch, sending findings, splits, attempts, picking an attempt, the experiment flag and the model of a task stay a human's.
 5. A write whose body carries a key the route does not allow through MCP is refused (`403`), naming the key, before the call is counted. Keys the API does not know yet are refused too. So a client that may have read injected text cannot choose the model, the config or the branch of a task, skip the [preflight](tasks.md#preflight) or the overlap wait, or answer the preflight's questions.
-   - A new task (`POST /api/tasks`) may carry `title`, `body` and `repo` only. `model`, `ref`, `config` and `dataset` are refused. The task gets the profile and config of its repository: those of `tiller repo add`, else of its entry in [`factory.projects`](#factoryprojects). A repository the factory knows neither way is refused (`400`); that call counts as a write.
+   - A new task (`POST /api/tasks`) is refused with `create_task: off`. Otherwise it may carry `title`, `body` and `repo` only. `model`, `ref`, `config` and `dataset` are refused. The task gets the profile and config of its repository: those of `tiller repo add`, else of its entry in [`factory.projects`](#factoryprojects). A repository the factory knows neither way is refused (`400`); that call counts as a write.
    - An `enqueue` may carry `message` only. `model`, `skipPreflight`, `outOfOrder`, `asOne` and `acceptRecommendations` are refused.
 6. A write after the token's writes of the day reach `write_calls_per_day` is refused with `429` and the reason. Every write the gate lets through counts, also one the factory then answers with an error. The count starts again at 00:00 UTC. The factory keeps it in `tiller.db` per digest of the token, never the token.
 
@@ -674,7 +684,7 @@ A header with another value than `mcp`, or the header twice, is refused with `40
 
 The timeline marks what came through an MCP client: a task it created, its messages, queued runs and cancellations say `via MCP`, on the dashboard and in `tiller task show`.
 
-A broken `server.mcp` (an unknown key, a tool other than `read` and `write`, a limit that is not a positive integer) is an error when `tiller ui`, `tiller doctor` or `tiller audit` reads `tiller.yaml`.
+A broken `server.mcp` (an unknown key, a tool other than `read` and `write`, a limit that is not a positive integer, a `create_task` other than `issue`, `local` and `off`) is an error when `tiller ui`, `tiller doctor` or `tiller audit` reads `tiller.yaml`.
 
 > [!WARNING]
 > The marker header is not a sign-in. The token signs a client in, and it allows everything without the header. Give an MCP client the token only where you would let the client's agent use the dashboard.
