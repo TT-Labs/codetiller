@@ -1,5 +1,18 @@
-import { expect, it } from 'vitest'
-import { findingsText, parseWhich } from './task.js'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { DockerSandbox, Factory, GitWorkspaces, Store, WorkItems } from '@codetiller/core'
+import { Command } from 'commander'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { findingsText, parseWhich, registerTask } from './task.js'
+
+/** the factory the commands open: set per test */
+const env = vi.hoisted(() => ({ factory: undefined as unknown, store: undefined as unknown }))
+vi.mock('../env.js', async (original) => ({
+  ...(await original<typeof import('../env.js')>()),
+  withFactory: async (fn: (f: unknown, s: unknown) => unknown) => fn(env.factory, env.store),
+}))
 
 it('`task review --send` takes all, a level, or finding numbers', () => {
   expect(parseWhich('all')).toBe('all')
@@ -64,4 +77,150 @@ it('`task review --findings` prints each finding with its proof when the reading
     'reading rv-1 of abcdef1 (concerns, t)\n\n1. [quality] `a.ts` open\n2. [quality] words',
   )
   expect(findingsText({ ...at, report: { summary: '', findings: [] } }, [])).toMatch(/no findings$/)
+})
+
+describe('the approach step', () => {
+  let root: string
+  let store: Store
+  let items: WorkItems
+  let factory: Factory
+  let id: string
+  let out: string[]
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'tiller-approach-'))
+    store = new Store(':memory:', join(root, 'artifacts'))
+    items = new WorkItems(store)
+    factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+      approach: { enabled: true },
+    })
+    env.factory = factory
+    env.store = store
+    id = items.create({
+      title: 'Sort the list',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'github',
+      external_url: null,
+    }).id
+    out = []
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void out.push(a.join(' ')))
+  })
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    store.close()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  /** `tiller task …` as the CLI parses it */
+  const tiller = (...args: string[]) => {
+    const p = new Command('tiller').exitOverride()
+    registerTask(p)
+    return p.parseAsync(['task', ...args], { from: 'user' })
+  }
+  const AGENT = '## Rule\n\nSort by date.\n\n## Leaves out\n\nNothing.\n\n## Tests\n\na.test.ts.'
+  /** what the worker does with the queued task: the approach agent writes its text, then stops */
+  const written = () => {
+    items.setApproachWritten(id, {
+      agent_text: AGENT,
+      run_id: 'ap-1',
+      cost_usd: 0.04,
+      turns: 5,
+      duration_s: 9,
+    })
+    expect(items.transition(id, ['QUEUED'], 'WAITING_FOR_HUMAN')).toBe(true)
+  }
+
+  it('enqueue --approach stops the task at the gate; a plain enqueue there is refused', async () => {
+    await tiller('enqueue', id, '--approach')
+    expect(out).toEqual([
+      'QUEUED',
+      `an approach is written first; the run waits for a person: tiller task approach ${id}`,
+    ])
+    expect(items.approach(id)?.requested).toBe(true)
+    await tiller('approach', id)
+    expect(out.at(-1)).toBe('asked for an approach; not written yet (QUEUED)')
+
+    written()
+    await tiller('approach', id)
+    expect(out.at(-1)).toBe(
+      `approach waiting for a person:\n\n${AGENT}\n\nNext: approve it (\`tiller task approach ${id} --approve\`) or replace it (\`tiller task approach ${id} --correct <file|->\`).`,
+    )
+    for (const args of [[], ['--no-preflight'], ['just run it']])
+      await expect(tiller('enqueue', id, ...args)).rejects.toThrow(
+        `the approach of ${id} waits for a person: approve it (\`tiller task approach ${id} --approve\`) or replace it (\`tiller task approach ${id} --correct <file|->\`)`,
+      )
+    expect(items.get(id)?.state).toBe('WAITING_FOR_HUMAN')
+  })
+
+  it("--approve queues the task with the agent's text", async () => {
+    await tiller('enqueue', id, '--approach')
+    written()
+    await tiller('approach', id, '--approve')
+    expect(out.at(-1)).toBe('QUEUED: approach approved; the first run follows it')
+    expect(items.approach(id)).toMatchObject({ approved_text: AGENT, corrected: false })
+    expect(
+      items
+        .events(id)
+        .filter((e) => e.kind === 'approach')
+        .at(-1),
+    ).toMatchObject({
+      actor: 'human',
+      text: 'approach approved: the first run follows it',
+    })
+    // taken once: nothing waits any more
+    await expect(tiller('approach', id, '--approve')).rejects.toThrow(
+      `${id} has no approach waiting for a person`,
+    )
+    await tiller('approach', id)
+    expect(out.at(-1)).toMatch(/^approach approved by a person \(.+\):\n\n## Rule/)
+  })
+
+  it('--correct queues the task with the text of a file', async () => {
+    await tiller('enqueue', id, '--approach')
+    written()
+    const file = join(root, 'mine.md')
+    await writeFile(file, '## Rule\n\nSort by name.\n')
+    await tiller('approach', id, '--correct', file)
+    expect(out.at(-1)).toBe('QUEUED: approach corrected; the first run follows your text')
+    expect(items.approach(id)).toMatchObject({
+      approved_text: '## Rule\n\nSort by name.',
+      corrected: true,
+    })
+  })
+
+  it('`--correct -` reads standard input', async () => {
+    await tiller('enqueue', id, '--approach')
+    written()
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(
+      Readable.from([Buffer.from('From stdin: '), Buffer.from('sort by size.\n')]) as never,
+    )
+    await tiller('approach', id, '--correct', '-')
+    expect(items.get(id)?.state).toBe('QUEUED')
+    expect(items.approach(id)?.approved_text).toBe('From stdin: sort by size.')
+  })
+
+  it('errors of core and of the options are user errors', async () => {
+    await expect(tiller('approach', id, '--approve')).rejects.toThrow(
+      `${id} has no approach waiting for a person`,
+    )
+    await tiller('enqueue', id, '--approach')
+    written()
+    await expect(tiller('approach', id, '--approve', '--correct', '-')).rejects.toThrow(
+      "--approve takes the agent's text, --correct your own: one of them",
+    )
+    const empty = join(root, 'empty.md')
+    await writeFile(empty, '  \n')
+    await expect(tiller('approach', id, '--correct', empty)).rejects.toThrow(
+      'the corrected approach is empty',
+    )
+    expect(items.get(id)?.state).toBe('WAITING_FOR_HUMAN')
+  })
 })

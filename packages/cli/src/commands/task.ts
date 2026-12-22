@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import {
+  approachNext,
   CLASSIFY_MODES,
   describeSizeLimits,
   type Factory,
@@ -76,7 +77,22 @@ function registerTaskBasics(task: Command) {
       '--accept-recommendations',
       "answer each of the preflight's questions with the option it recommends",
     )
+    .option(
+      '--approach',
+      'before the first run, an agent writes how it will do the task; the run waits until a person approves it (`task approach`); needs factory.approach.enabled',
+    )
     .action(taskEnqueue)
+  task
+    .command('approach <id>')
+    .description(
+      'the approach written before the first run: without an option, print it; --approve or --correct queue the task',
+    )
+    .option('--approve', "approve the agent's approach: the first run follows it")
+    .option(
+      '--correct <file|->',
+      'replace the approach with the text of this file (- = standard input) and approve that',
+    )
+    .action(taskApproach)
   task
     .command('experiment <ids...>')
     .description(
@@ -333,6 +349,7 @@ function taskEnqueue(
     outOfOrder?: boolean
     asOne?: boolean
     acceptRecommendations?: boolean
+    approach?: boolean
   },
 ) {
   return withFactory(async (factory) => {
@@ -343,6 +360,7 @@ function taskEnqueue(
       outOfOrder: opts.outOfOrder,
       asOne: opts.asOne,
       acceptRecommendations: opts.acceptRecommendations,
+      approach: opts.approach,
     })
     const waits = factory.waitsFor(id)
     const hold = factory.heldBy(id)
@@ -353,7 +371,60 @@ function taskEnqueue(
           ? `${item.state}: ${hold.text}`
           : item.state,
     )
+    if (opts.approach)
+      console.log(
+        `an approach is written first; the run waits for a person: tiller task approach ${id}`,
+      )
   })
+}
+
+/**
+ * `tiller task approach <id>`: `--approve` takes the agent's text, `--correct` a person's own
+ * (from a file, or standard input for `-`); either queues the task. Without either, it prints the
+ * approach and where it stands.
+ */
+function taskApproach(id: string, opts: { approve?: boolean; correct?: string }) {
+  if (opts.approve && opts.correct !== undefined)
+    throw new UserError("--approve takes the agent's text, --correct your own: one of them")
+  return withFactory(async (factory) => {
+    if (opts.approve) {
+      const item = factory.approveApproach(id)
+      return console.log(`${item.state}: approach approved; the first run follows it`)
+    }
+    if (opts.correct !== undefined) {
+      const text = await readCorrection(opts.correct)
+      const item = factory.correctApproach(id, text)
+      return console.log(`${item.state}: approach corrected; the first run follows your text`)
+    }
+    console.log(approachStatus(factory, id))
+  })
+}
+
+/** The text of `--correct`: a file, or standard input for `-`. */
+async function readCorrection(src: string): Promise<string> {
+  if (src !== '-') return readFile(resolve(src), 'utf8')
+  const chunks: Buffer[] = []
+  for await (const c of process.stdin) chunks.push(typeof c === 'string' ? Buffer.from(c) : c)
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+/** What `tiller task approach <id>` prints without an option. */
+function approachStatus(factory: Factory, id: string): string {
+  const item = factory.items.get(id)
+  if (!item) throw new UserError(`no task ${id}`)
+  const a = factory.items.approach(id)
+  if (!a) return `${id} has no approach`
+  if (a.approved_text !== null) {
+    const how = a.corrected ? 'corrected' : 'approved'
+    return `approach ${how} by ${a.approved_by ?? 'a person'} (${a.approved_at}):\n\n${a.approved_text}`
+  }
+  if (a.agent_text !== null) {
+    const next = item.state === 'WAITING_FOR_HUMAN' ? `\n\nNext: ${approachNext(id)}.` : ''
+    return `approach waiting for a person:\n\n${a.agent_text}${next}`
+  }
+  if (a.run_id !== null)
+    return `the agent's approach failed (see tiller task show ${id}): enqueue again to have it written again, or write it yourself (\`tiller task approach ${id} --correct <file|->\`)`
+  return `asked for an approach; not written yet (${item.state})`
 }
 
 function taskExperiment(ids: string[], opts: { off?: boolean }) {

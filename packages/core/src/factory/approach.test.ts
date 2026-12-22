@@ -113,6 +113,6 @@ it('an answer without a section, or with an empty one, is not an approach', () =
 
 it('the refusal at the gate names the next step', () => {
   expect(awaitingApprovalError('T-3').message).toBe(
-    'the approach of T-3 waits for a person: approve it (`tiller task approach T-3 --approve`) or replace it (`tiller task approach T-3 --correct <text>`); enqueue does not start the run without an approved approach',
+    'the approach of T-3 waits for a person: approve it (`tiller task approach T-3 --approve`) or replace it (`tiller task approach T-3 --correct <file|->`); enqueue does not start the run without an approved approach',
   )
 })

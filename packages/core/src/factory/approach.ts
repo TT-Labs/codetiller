@@ -134,7 +134,7 @@ export function renderApproach(a: Approach): string {
 
 /** What a person does at the gate, in words: the commands of `tiller task approach`. */
 export const approachNext = (id: string) =>
-  `approve it (\`tiller task approach ${id} --approve\`) or replace it (\`tiller task approach ${id} --correct <text>\`)`
+  `approve it (\`tiller task approach ${id} --approve\`) or replace it (\`tiller task approach ${id} --correct <file|->\`)`
 
 /** The refusal of a plain enqueue (or a skip of the preflight) while the approach waits. */
 export const awaitingApprovalError = (id: string) =>

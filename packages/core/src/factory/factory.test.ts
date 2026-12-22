@@ -9713,7 +9713,7 @@ it('an estimate touching the paths stops the task for its approach; approved, th
   const [written] = approachEvents(items, item.id)
   expect(written).toMatchObject({ actor: 'factory', run_id: stored?.run_id })
   expect(written?.text).toBe(
-    `Approach written; the first run waits for a person (the estimate changes src/auth/token.ts (factory.repos.o/r.approach.paths)).\n\n${approachText}\n\nNext: approve it (\`tiller task approach ${item.id} --approve\`) or replace it (\`tiller task approach ${item.id} --correct <text>\`).`,
+    `Approach written; the first run waits for a person (the estimate changes src/auth/token.ts (factory.repos.o/r.approach.paths)).\n\n${approachText}\n\nNext: approve it (\`tiller task approach ${item.id} --approve\`) or replace it (\`tiller task approach ${item.id} --correct <file|->\`).`,
   )
 
   // the gate: a plain enqueue, one that skips the preflight, or one with a message start nothing
@@ -9721,7 +9721,7 @@ it('an estimate touching the paths stops the task for its approach; approved, th
     await expect(factory.enqueue(item.id, undefined, opts)).rejects.toThrow(
       `tiller task approach ${item.id} --approve`,
     )
-  await expect(factory.enqueue(item.id, 'just run it')).rejects.toThrow(/--correct <text>/)
+  await expect(factory.enqueue(item.id, 'just run it')).rejects.toThrow('--correct <file|->')
   expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
   expect(items.pendingMessages(item.id)).toEqual([])
 
