@@ -452,9 +452,7 @@ export class Factory {
       id,
       'human',
       'enqueued',
-      [opts.note, waits ? `starts when ${waits.id} (the part before it) is merged` : '']
-        .filter(Boolean)
-        .join('; ') || null,
+      [opts.note, waits ? describeWait(waits) : ''].filter(Boolean).join('; ') || null,
       undefined,
       person,
       opts.cause,
@@ -569,6 +567,8 @@ export class Factory {
     if (this.items.runs(id).length > 0) throw new UserError("can't split a task that already ran")
     const naming = await this.base.naming(item.repo, item.base_commit)
     return this.items.store.db.transaction(() => {
+      // what the original waited for (read before anything changes): its first part waits for it
+      const waited = this.items.order(id)?.after_id ?? null
       if (!this.items.transition(id, CLOSABLE, 'CANCELLED'))
         throw new UserError(`can't split a ${item.state} task`)
       const created = parts.map((part, i) => {
@@ -595,10 +595,11 @@ export class Factory {
         this.items.event(child.id, 'factory', 'state', `part ${i + 1} of ${item.id}`)
         return child
       })
-      // each part builds on the one before it: it starts only when that one is merged
+      // each part builds on the one before it: it starts only when that one is merged. The first
+      // part takes over what the original waited for, so a chain it was part of stays intact
       created.forEach((child, i) => {
         this.items.setOrder(child.id, {
-          after_id: created[i - 1]?.id ?? null,
+          after_id: i === 0 ? waited : (created[i - 1]?.id ?? null),
           parent_id: item.id,
           position: i + 1,
           total: created.length,
@@ -612,6 +613,9 @@ export class Factory {
         undefined,
         person,
       )
+      // a task that waited for the original builds on all of it: it waits for the last part
+      const last = created.at(-1) as WorkItem
+      this.moveWaits(id, last.id, `${id} was split: waits for ${last.id}, its last part`, person)
       return created
     })()
   }
@@ -729,6 +733,10 @@ export class Factory {
             ),
           )
     }
+    // the picked one replaces the others: tasks that waited for another attempt wait for it
+    for (const { item_id } of group)
+      if (item_id !== id && this.base.mustGet(item_id).state !== 'COMPLETED')
+        this.moveWaits(item_id, id, `attempt ${id} of ${item_id} was picked: waits for it`, person)
     // the picked one delivers the work: it counts again
     this.items.setExperiment(id, false)
     this.items.event(id, 'human', 'state', 'picked from its attempts', undefined, person)
@@ -777,14 +785,22 @@ export class Factory {
   }
 
   /**
-   * The task this one waits for: the part before it in a split, until that part is merged or
-   * cancelled. Only the start waits; once a task has run, its follow-up runs are its own.
+   * The task this one waits for: the part before it in a split, until that part is merged. A
+   * cancelled one holds it too: it is released when a person sends it out of order, or when that
+   * part is replaced (split: it waits for the last part; another attempt picked: for that one).
+   * Only the start waits; once a task has run, its follow-up runs are its own.
    */
   waitsFor(id: string): WorkItem | undefined {
     const after = this.items.order(id)?.after_id
     if (!after || this.items.runs(id).length > 0) return undefined
     const before = this.items.get(after)
-    return before && !['COMPLETED', 'CANCELLED'].includes(before.state) ? before : undefined
+    return before && before.state !== 'COMPLETED' ? before : undefined
+  }
+
+  /** The tasks that waited for `from` wait for `to`; the timeline of each says `why`. */
+  private moveWaits(from: string, to: string, why: string, person?: string) {
+    for (const waiting of this.items.moveWaits(from, to))
+      this.items.event(waiting, 'human', 'state', why, undefined, person)
   }
 
   /**
@@ -820,7 +836,7 @@ export class Factory {
       position: order.position,
       total: order.total,
       after: order.after_id,
-      waitsFor: waits ? { id: waits.id, state: waits.state } : null,
+      waitsFor: waits ? { id: waits.id, state: waits.state, text: describeWait(waits) } : null,
     }
   }
 
@@ -954,11 +970,7 @@ export class Factory {
       const hold = before ? undefined : this.base.fileHold(item.id, { flight })
       return {
         id: item.id,
-        waits: before
-          ? `waits for ${before.id} (the part before it) to be merged`
-          : hold
-            ? describeHold(hold)
-            : 'not started',
+        waits: before ? describeWait(before) : hold ? describeHold(hold) : 'not started',
       }
     })
   }
@@ -1190,4 +1202,14 @@ export class Factory {
   onboard(repo: string, opts: Parameters<typeof onboardRepo>[2]) {
     return onboardRepo(this.base, repo, opts)
   }
+}
+
+/**
+ * What a task waiting for the part before it waits for, in words: the part to be merged, or,
+ * when that part was cancelled and not replaced, why it is held and what releases it.
+ */
+function describeWait(before: Pick<WorkItem, 'id' | 'state'>): string {
+  return before.state === 'CANCELLED'
+    ? `held: ${before.id}, the part before it, was cancelled and not replaced. It starts when a person queues it with --out-of-order, or when ${before.id} is replaced (split, or another attempt of it picked)`
+    : `starts when ${before.id} (the part before it) is merged`
 }

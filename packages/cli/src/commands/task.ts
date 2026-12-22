@@ -309,10 +309,13 @@ function taskShow(id: string) {
       console.log(
         `preflight  ${preflight.verdict}  limits: ${describeSizeLimits(preflight.limits)}`,
       )
+    // the part before it in a split, as it stands now (a split of that part moves the wait)
+    const before = factory.orderOf(id)?.waitsFor
+    if (before) console.log(`waits      ${before.text}`)
     const hold = factory.heldBy(id)
     if (hold) console.log(`waits      ${hold.text}`)
     await printRuns(factory, store, id)
-    if (hold || preflight?.limits || factory.items.runs(id).length) console.log('')
+    if (before || hold || preflight?.limits || factory.items.runs(id).length) console.log('')
     for (const e of factory.items.events(id)) {
       const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}${e.person ? ` (${e.person})` : ''}${e.via === 'mcp' ? ' via MCP' : ''}`
       console.log(e.text ? `${head}\n${e.text.replace(/^/gm, '    ')}` : head)
@@ -362,14 +365,10 @@ function taskEnqueue(
       acceptRecommendations: opts.acceptRecommendations,
       approach: opts.approach,
     })
-    const waits = factory.waitsFor(id)
+    const waits = factory.orderOf(id)?.waitsFor
     const hold = factory.heldBy(id)
     console.log(
-      waits
-        ? `${item.state}: starts when ${waits.id} is merged`
-        : hold
-          ? `${item.state}: ${hold.text}`
-          : item.state,
+      waits ? `${item.state}: ${waits.text}` : hold ? `${item.state}: ${hold.text}` : item.state,
     )
     if (opts.approach)
       console.log(

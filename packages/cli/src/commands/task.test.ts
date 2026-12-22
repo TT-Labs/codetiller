@@ -224,3 +224,65 @@ describe('the approach step', () => {
     expect(items.get(id)?.state).toBe('WAITING_FOR_HUMAN')
   })
 })
+
+describe('a part of a split waiting for the part before it', () => {
+  let root: string
+  let store: Store
+  let items: WorkItems
+  let out: string[]
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'tiller-order-'))
+    store = new Store(':memory:', join(root, 'artifacts'))
+    items = new WorkItems(store)
+    env.factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+    })
+    env.store = store
+    out = []
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void out.push(a.join(' ')))
+  })
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    store.close()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const task = (title: string) =>
+    items.create({
+      title,
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'split',
+      external_url: null,
+    }).id
+  const show = async (id: string) => {
+    const p = new Command('tiller').exitOverride()
+    registerTask(p)
+    await p.parseAsync(['task', 'show', id], { from: 'user' })
+    return out.filter((l) => l.startsWith('waits'))
+  }
+
+  it('`task show` names the part it waits for, and why a cancelled one holds it', async () => {
+    const parent = task('Whole')
+    const before = task('Core')
+    const id = task('Dashboard')
+    items.setOrder(before, { after_id: null, parent_id: parent, position: 1, total: 2 })
+    items.setOrder(id, { after_id: before, parent_id: parent, position: 2, total: 2 })
+    expect(await show(id)).toEqual([
+      `waits      starts when ${before} (the part before it) is merged`,
+    ])
+
+    out = []
+    items.transition(before, ['IMPORTED'], 'CANCELLED')
+    expect(await show(id)).toEqual([
+      `waits      held: ${before}, the part before it, was cancelled and not replaced. It starts when a person queues it with --out-of-order, or when ${before} is replaced (split, or another attempt of it picked)`,
+    ])
+  })
+})

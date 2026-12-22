@@ -162,7 +162,7 @@ A run can be queued when the task is `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, 
 | --- | --- |
 | `--no-preflight` | Start the first run without the assessment. |
 | `--model <id>` | Run on this model from now on. `default` goes back to the default. |
-| `--out-of-order` | Start without waiting: for the part before it in a split, or for work its files [overlap](#tasks-that-touch-the-same-files) with. Also works on a task that is already queued. |
+| `--out-of-order` | Start without waiting: for the part before it in a split (also one that was [cancelled and not replaced](#splits)), or for work its files [overlap](#tasks-that-touch-the-same-files) with. Also works on a task that is already queued. |
 | `--approach` | Before the first run, have the [approach](#approach) written and wait for a person to approve it. |
 
 ### Tasks that touch the same files
@@ -276,7 +276,22 @@ The keys of `preflight:` in the repository file and in a project entry are `enab
 
 `tiller task split T-1` turns the parts the preflight proposed into tasks of their own and cancels the original.
 
-Parts run in order. Each part waits for the one before it to be merged or cancelled, because it builds on that work. A part you queue early stays queued and starts by itself when its turn comes. `enqueue --out-of-order` starts one without waiting.
+Parts run in order. Each part waits for the one before it to be merged, because it builds on that work. A part you queue early stays queued and starts by itself when its turn comes. `enqueue --out-of-order` starts one without waiting. `tiller task show` and the task page name the part a task waits for.
+
+When the part a task waits for is replaced, the task waits for what replaced it:
+
+- **The part is split again.** Its own preflight can propose a split too. Once that split is approved, the task waits for the last of the new parts, because together they are the part it builds on. For example, T-124 is split into T-127 and T-128, and T-128 waits for T-127. If T-127 is then split into T-132 and T-133, T-128 waits for T-133. The task's timeline records the change.
+- **Another attempt is picked.** If the part was tried as [several attempts](#attempts-try-a-task-more-than-once) and one of them is picked, the task waits for the picked attempt.
+
+A task that waits for another task and is itself split passes that wait on to its first part. If T-128 above is split, its first part waits for T-133.
+
+A part that was cancelled and not replaced (cancelled by hand, or its pull request closed without merging) does not release the task that waits for it. That task stays held, and its state says why and what releases it:
+
+```text
+held: T-127, the part before it, was cancelled and not replaced. It starts when a person queues it with --out-of-order, or when T-127 is replaced (split, or another attempt of it picked)
+```
+
+To start it anyway, use `tiller task enqueue T-128 --out-of-order` (this also works on a queued task) or **Start without waiting** on the task page.
 
 ## Approach
 

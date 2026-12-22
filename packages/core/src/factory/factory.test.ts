@@ -3142,6 +3142,106 @@ it('parts of a split run in order: a part queued early starts when the one befor
   expect(items.get(second.id)?.state).toBe('FAILED')
 })
 
+it('a part split again: the task that waited for it waits for its last part; a waiting task split passes its wait to its first part', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(BIG))
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  const [core, dashboard] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+  await factory.enqueue(dashboard.id)
+
+  // the first part's own preflight finds it too large too, and its split is approved
+  await factory.enqueue(core.id)
+  await factory.execute(core.id)
+  expect(items.get(core.id)?.state).toBe('WAITING_FOR_HUMAN')
+  const [c1, c2] = (await factory.split(core.id, 'jan')) as [WorkItem, WorkItem]
+  expect(items.get(core.id)?.state).toBe('CANCELLED')
+  // the cancelled part does not release the task that waited for it: its last part now holds it
+  expect(factory.waitsFor(dashboard.id)?.id).toBe(c2.id)
+  expect(factory.orderOf(dashboard.id)).toMatchObject({
+    position: 2,
+    after: c2.id,
+    waitsFor: {
+      id: c2.id,
+      state: 'IMPORTED',
+      text: `starts when ${c2.id} (the part before it) is merged`,
+    },
+  })
+  expect(items.events(dashboard.id).at(-1)).toMatchObject({
+    kind: 'state',
+    text: `${core.id} was split: waits for ${c2.id}, its last part`,
+    person: 'jan',
+  })
+  expect(factory.orderOf(c1.id)).toMatchObject({ parent: core.id, after: null, waitsFor: null })
+  expect(factory.orderOf(c2.id)).toMatchObject({ parent: core.id, after: c1.id })
+  await factory.drain()
+  expect(items.get(dashboard.id)?.state).toBe('QUEUED')
+  expect(factory.stillQueued()).toContainEqual({
+    id: dashboard.id,
+    waits: `starts when ${c2.id} (the part before it) is merged`,
+  })
+
+  // the waiting task is split in turn (its preflight, run here by hand, finds it too large): its
+  // first part keeps waiting for what it waited for
+  await factory.execute(dashboard.id)
+  const [d1, d2] = (await factory.split(dashboard.id)) as [WorkItem, WorkItem]
+  expect(factory.orderOf(d1.id)).toMatchObject({ after: c2.id, waitsFor: { id: c2.id } })
+  expect(factory.orderOf(d2.id)).toMatchObject({ after: d1.id, waitsFor: { id: d1.id } })
+
+  // the last part merged: the chain moves on
+  items.transition(c2.id, ['IMPORTED'], 'COMPLETED')
+  expect(factory.waitsFor(d1.id)).toBeUndefined()
+})
+
+it('a cancelled part before it, not replaced, holds a task and says what releases it', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(BIG))
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+  await factory.enqueue(second.id, undefined, { skipPreflight: true })
+  factory.cancel(first.id)
+
+  const why = `held: ${first.id}, the part before it, was cancelled and not replaced. It starts when a person queues it with --out-of-order, or when ${first.id} is replaced (split, or another attempt of it picked)`
+  expect(factory.waitsFor(second.id)?.id).toBe(first.id)
+  expect(factory.orderOf(second.id)).toMatchObject({
+    after: first.id,
+    waitsFor: { id: first.id, state: 'CANCELLED', text: why },
+  })
+  await factory.drain()
+  expect(items.get(second.id)?.state).toBe('QUEUED')
+  expect(factory.stillQueued()).toEqual([{ id: second.id, waits: why }])
+
+  // a person sends it out of order: it starts
+  await factory.enqueue(second.id, undefined, { outOfOrder: true, person: 'jan' })
+  expect(items.events(second.id).map((e) => e.text)).toContain(
+    `starts without waiting for ${first.id}`,
+  )
+  expect(factory.waitsFor(second.id)).toBeUndefined()
+  await factory.drain()
+  expect(items.get(second.id)?.state).toBe('FAILED')
+})
+
+it('a part replaced by another attempt of it: the task that waited for it waits for the picked one', async () => {
+  const { items, factory, item } = await preflightFactory(
+    answerWith(BIG),
+    {},
+    undefined,
+    undefined,
+    {
+      attempts: { max: 2 },
+    },
+  )
+  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  await factory.execute(item.id)
+  const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+  const [, other] = await factory.attempts(first.id, { count: 2 })
+  await factory.pick((other as WorkItem).id)
+  expect(items.get(first.id)?.state).toBe('CANCELLED')
+  expect(factory.orderOf(second.id)).toMatchObject({
+    after: other?.id,
+    waitsFor: { id: other?.id, state: 'IMPORTED' },
+  })
+})
+
 const SMALL = {
   summary: 'Export shelves as CSV.',
   files: ['apps/api/export.go — new endpoint', '`apps/api/shelves.go`', 'apps/api/export_test.go'],

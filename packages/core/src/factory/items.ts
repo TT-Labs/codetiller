@@ -110,7 +110,10 @@ export type ApproachWritten = Pick<
 >
 
 export interface WorkOrder {
-  /** the task that must be merged (or cancelled) before this one starts; null = none */
+  /**
+   * the task that must be merged before this one starts; null = none. A cancelled one holds it
+   * until a person sends it out of order or that task is replaced (split: its last part).
+   */
   after_id: string | null
   /** the task that was split */
   parent_id: string
@@ -492,6 +495,22 @@ export class WorkItems {
   /** the task no longer waits for the one before it; its place in the series stays */
   clearAfter(itemId: string) {
     this.db.run('UPDATE work_order SET after_id = NULL WHERE item_id = ?', itemId)
+  }
+
+  /**
+   * The tasks that waited for `from` wait for `to` from now on (`from` was replaced: split, or
+   * another attempt of it picked). Returns their ids.
+   */
+  moveWaits(from: string, to: string): string[] {
+    const ids = this.db
+      .all<{ item_id: string }>(
+        'SELECT item_id FROM work_order WHERE after_id = ? ORDER BY item_id',
+        from,
+      )
+      .map((r) => r.item_id)
+    for (const id of ids)
+      this.db.run('UPDATE work_order SET after_id = ? WHERE item_id = ?', to, id)
+    return ids
   }
 
   /** a human sent the task out of order: its first run does not wait for overlapping work */
