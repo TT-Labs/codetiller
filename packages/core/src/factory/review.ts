@@ -392,6 +392,21 @@ export interface ReviewSettings {
    */
   after_pr_budget_usd: number
   /**
+   * What a reading counts toward `after_pr_budget_usd` (USD) when it ran but recorded no cost
+   * (`work_reviews.cost_usd` NULL: a harness or model that reports none). A reading that never
+   * ran (one recorded as failed before it started) counts 0 whatever this says. A repository's
+   * file may only raise it. Default {@link AFTER_PR_UNKNOWN_COST_DEFAULT}.
+   */
+  after_pr_unknown_cost_usd?: number
+  /**
+   * `after_pr_budget_usd` is checked before each reading once the pull request is open, not only
+   * before each head: the deep reading after the second reader's, and a second try of a report
+   * that did not parse, are not made once the cap is reached. false = once per head (a head
+   * below the cap gets all its readings). A repository's file may only switch it on. Default
+   * {@link AFTER_PR_CAP_PER_READING_DEFAULT}.
+   */
+  after_pr_cap_per_reading?: boolean
+  /**
    * A clean update from the base branch (merged without conflicts, no agent run) is not read
    * once the pull request is open; it holds the merge decision as any unread head does. A
    * repository's file may only switch it on. Default false.
@@ -469,6 +484,8 @@ export const ReviewSettingsSchema = z
     budget_usd: z.number().min(0).optional(),
     round_cost_usd: z.number().min(0).optional(),
     after_pr_budget_usd: z.number().min(0).optional(),
+    after_pr_unknown_cost_usd: z.number().min(0).optional(),
+    after_pr_cap_per_reading: z.boolean().optional(),
     skip_base_update_readings: z.boolean().optional(),
     round_reading: z.boolean().optional(),
     deep: z
@@ -556,6 +573,23 @@ export const ROUND_COST_DEFAULT = 1
  */
 export const AFTER_PR_BUDGET_DEFAULT = 2
 
+/**
+ * what a reading that ran without a recorded cost counts toward `after_pr_budget_usd`: nothing,
+ * as before the setting (recommended: 1, about one full reading)
+ */
+export const AFTER_PR_UNKNOWN_COST_DEFAULT = 0
+
+/** `after_pr_budget_usd` is checked once per head, as before the setting (recommended: true) */
+export const AFTER_PR_CAP_PER_READING_DEFAULT = false
+
+/** `review.after_pr_unknown_cost_usd`, or its default */
+export const afterPrUnknownCost = (s: Pick<ReviewSettings, 'after_pr_unknown_cost_usd'>) =>
+  s.after_pr_unknown_cost_usd ?? AFTER_PR_UNKNOWN_COST_DEFAULT
+
+/** `review.after_pr_cap_per_reading`, or its default */
+export const afterPrCapPerReading = (s: Pick<ReviewSettings, 'after_pr_cap_per_reading'>) =>
+  s.after_pr_cap_per_reading ?? AFTER_PR_CAP_PER_READING_DEFAULT
+
 /** `review.round_cost_usd`, or its default */
 export const roundCost = (s: Pick<ReviewSettings, 'round_cost_usd'>) =>
   s.round_cost_usd ?? ROUND_COST_DEFAULT
@@ -571,6 +605,8 @@ export const REVIEW_DEFAULTS: ReviewSettings = {
   counts: 'evidence',
   budget_usd: 3,
   after_pr_budget_usd: AFTER_PR_BUDGET_DEFAULT,
+  after_pr_unknown_cost_usd: AFTER_PR_UNKNOWN_COST_DEFAULT,
+  after_pr_cap_per_reading: AFTER_PR_CAP_PER_READING_DEFAULT,
   skip_base_update_readings: false,
   round_reading: true,
   ...PROVE_DEFAULTS,
@@ -681,6 +717,9 @@ export const NARROW_ONLY_REVIEW: {
   counts: (own, op) => own === 'all' && op.counts !== 'all',
   round_reading: (own, op) => !own && op.round_reading,
   after_pr_budget_usd: (own, op) => own > op.after_pr_budget_usd,
+  // a reading without a recorded cost that counts less lets more readings through
+  after_pr_unknown_cost_usd: (own, op) => own < afterPrUnknownCost(op),
+  after_pr_cap_per_reading: (own, op) => !own && afterPrCapPerReading(op),
   skip_base_update_readings: (own, op) => !own && op.skip_base_update_readings,
   deep_max_diff_chars: (own, op) => own > deepMaxDiff(op),
   // under `weight` every concern the reader weighs as blocking counts and starts a round
@@ -716,7 +755,11 @@ const operatorValue = (k: keyof ReviewOverride, op: ReviewSettings) =>
         ? deepMaxDiff(op)
         : k === 'deep_send'
           ? sendsDeep(op)
-          : shown(op[k])
+          : k === 'after_pr_unknown_cost_usd'
+            ? afterPrUnknownCost(op)
+            : k === 'after_pr_cap_per_reading'
+              ? afterPrCapPerReading(op)
+              : shown(op[k])
 
 /**
  * The settings for one task: the repository's own `.factory/factory.yaml` (at the task's base

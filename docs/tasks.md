@@ -163,6 +163,7 @@ A run can be queued when the task is `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, 
 | `--no-preflight` | Start the first run without the assessment. |
 | `--model <id>` | Run on this model from now on. `default` goes back to the default. |
 | `--out-of-order` | Start without waiting: for the part before it in a split, or for work its files [overlap](#tasks-that-touch-the-same-files) with. Also works on a task that is already queued. |
+| `--approach` | Before the first run, have the [approach](#approach) written and wait for a person to approve it. |
 
 ### Tasks that touch the same files
 
@@ -276,6 +277,37 @@ The keys of `preflight:` in the repository file and in a project entry are `enab
 `tiller task split T-1` turns the parts the preflight proposed into tasks of their own and cancels the original.
 
 Parts run in order. Each part waits for the one before it to be merged or cancelled, because it builds on that work. A part you queue early stays queued and starts by itself when its turn comes. `enqueue --out-of-order` starts one without waiting.
+
+## Approach
+
+For a task where a wrong approach is expensive to undo, a person can check how the agent will do it before it writes any code. A read-only agent writes the approach in three parts: the rule the change applies, what it deliberately leaves out, and how it will be tested. The first run waits until a person approves that text or replaces it, and is then told the approved text.
+
+The step is on only with [`factory.approach.enabled`](configuration.md#factoryapproach) (default off, recommended on). A task then wants an approach when:
+
+- it was queued asking for one: `tiller task enqueue T-1 --approach`;
+- a file of its [preflight](#preflight) estimate matches its repository's [`approach.paths`](configuration.md#approach);
+- its repository lists `approach.paths` and the task has no estimate, because the preflight is off, was skipped (`--no-preflight`) or failed. What the task changes is not known, so the factory asks for the approach to be safe.
+
+The approach is written after the preflight has passed, read-only and with the preflight's limits. While it is written the task shows `PREFLIGHT`; afterwards it is `WAITING_FOR_HUMAN`, and the timeline shows the approach and what to do next. Look at it with:
+
+```bash
+tiller task approach T-1
+```
+
+Then either approve the agent's text, or replace it with your own from a file or from standard input:
+
+```bash
+tiller task approach T-1 --approve
+tiller task approach T-1 --correct approach.md
+tiller task approach T-1 --correct - < approach.md
+```
+
+Either queues the task, and the timeline records who approved or corrected it. A plain `tiller task enqueue`, with or without `--no-preflight`, does not start the run while the approach waits: it is refused and names these two commands. If the agent's run failed, there is nothing to approve: queue the task again to have the approach written again, or write it yourself with `--correct`.
+
+> [!NOTE]
+> Approving or correcting an approach is a person's decision. It is not offered through [MCP](mcp.md).
+
+Acceptance criteria (#28) are a separate, related step: the approach says how the agent will do the task, acceptance criteria say what the finished change must do.
 
 ## What a run does
 

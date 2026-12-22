@@ -5,6 +5,8 @@ import { readdir, readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  type ApproachSettings,
+  approachSetting,
   DockerGateway,
   DockerRegistryProxy,
   DockerSandbox,
@@ -46,6 +48,7 @@ import {
   type RepoSettings,
   type ReviewSettings,
   readAppKey,
+  repoMapSetting,
   repoSettings,
   reviewSettings,
   ServiceGateway,
@@ -271,9 +274,10 @@ export function stringList(v: unknown, what: string): string[] {
 /**
  * tiller.yaml `factory`: `projects` (intake; none = no intake) and `preflight` limits (defaults
  * apply without the section; `enabled: false` turns the assessment off), `max_concurrent` (tasks
- * at once), `queue` (the overlap hold, and when a task without activity stops holding), `repos`
- * (per repository: `security`, `base`, `queue`). A broken value is an error here, when the file
- * is read.
+ * at once), `queue` (the overlap hold, and when a task without activity stops holding),
+ * `approach` (a person approves how a task will be done before its first run; off by default),
+ * `repos` (per repository: `security`, `base`, `queue`, `approach`). A broken value is an error
+ * here, when the file is read.
  */
 function attemptsMax(raw: unknown): number {
   if (raw === undefined) return 1
@@ -285,8 +289,10 @@ function attemptsMax(raw: unknown): number {
 export function loadFactoryConfig(): {
   projects: Project[]
   preflight: PreflightLimits
+  approach: ApproachSettings
   modelLimits: ModelLimitsByModel
   skills: string[]
+  repoMap: boolean
   models: ModelsByHarness
   review: ReviewSettings
   naming: NamingSettings
@@ -306,8 +312,10 @@ export function loadFactoryConfig(): {
       factory?: {
         projects?: unknown
         preflight?: unknown
+        approach?: unknown
         model_limits?: unknown
         skills?: unknown
+        repo_map?: unknown
         models?: unknown
         review?: unknown
         git?: unknown
@@ -323,10 +331,15 @@ export function loadFactoryConfig(): {
   return {
     projects: ProjectSchema.array().parse(factory?.projects ?? []),
     preflight: PreflightLimitsSchema.parse(factory?.preflight ?? {}),
+    // a person approves how a task will be done before its first run, where tasks want it
+    // (factory.repos.<repo>.approach.paths, or asked for when queued); off unless enabled
+    approach: approachSetting(factory?.approach),
     // task size and run limits per model, for whichever model a run runs on; none = per config
     modelLimits: modelLimitsSetting(factory?.model_limits),
     // factory skills every task gets; empty until one has passed the eval gate
     skills: stringList(factory?.skills ?? [], 'factory.skills'),
+    // a map of the repository in the context file of write runs; an agent config's own wins
+    repoMap: repoMapSetting(factory?.repo_map),
     // models a human may choose for a task or as the default, in place of a config's own, per
     // harness; the older flat list is the models of claude-code
     models: modelsByHarness(factory?.models),

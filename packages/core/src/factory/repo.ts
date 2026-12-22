@@ -273,6 +273,12 @@ export class TaskRepo {
     )
   }
 
+  /** Every tracked path at `commit` (files, links, submodules), read from the git dir. */
+  async paths(commit: string): Promise<string[]> {
+    const listing = await this.git(['ls-tree', '-r', '-z', '--name-only', '--full-tree', commit])
+    return listing.split('\0').filter(Boolean)
+  }
+
   /** Clean tree of `commit` in a fresh sibling dir (verification never sees the live workspace). */
   async exportTree(commit: string): Promise<string> {
     const dir = await mkdtemp(join(dirname(this.holder), 'verify-'))

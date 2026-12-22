@@ -129,9 +129,11 @@ CREATE TABLE IF NOT EXISTS work_events (
   person TEXT,
   -- what an `enqueued` entry sent the agent, as data rather than its text: `review_round` (the
   -- factory's review round, see work_review_rounds.event_id), `findings_by_hand` (a person sent
-  -- the second reader's findings) or `deep_findings_by_hand` (the deep reader's); on a `review`
-  -- entry, `reading_skipped`: a setting left a head unread (see work_reading_skips.event_id);
-  -- NULL = none of these
+  -- the second reader's findings), `deep_findings_by_hand` (the deep reader's), `ci_failed` (the
+  -- failing CI checks of the pull request) or `base_update` (an update from the base branch that
+  -- conflicted or whose tests failed); on a `review` entry, `reading_skipped`: a setting left a
+  -- head unread (see work_reading_skips.event_id); NULL = none of these (or an entry from before
+  -- `ci_failed` and `base_update` were kept)
   cause TEXT,
   -- how a human's entry came: `mcp` = through an MCP client (an API call marked `x-tiller-via:
   -- mcp`, tiller.yaml `server.mcp`); NULL = otherwise (the dashboard, the CLI, an entry from before)
@@ -178,6 +180,29 @@ CREATE TABLE IF NOT EXISTS work_preflights (
   cost_usd REAL,
   turns INTEGER,
   duration_s REAL,
+  created_at TEXT NOT NULL
+);
+
+-- The approach of a task before its first write run (`factory/approach.ts`): how it will be done,
+-- written by a read-only agent, and the text a person approved. `requested` = 1: queued asking
+-- for one (`tiller task enqueue --approach`). `agent_text`: what the agent wrote (NULL = not yet,
+-- or its run failed). `approved_text`: what a person approved, the agent's or their own
+-- (`corrected` = 1); NULL = not approved, and the first write run does not start. `approved_by`:
+-- who, as the authenticating proxy named them; NULL = not known (CLI, token). `run_id`, cost,
+-- turns and duration: the agent's run (of all its attempts); `written_at`: when it ended.
+CREATE TABLE IF NOT EXISTS work_approaches (
+  item_id TEXT PRIMARY KEY REFERENCES work_items(id),
+  requested INTEGER NOT NULL DEFAULT 0,
+  agent_text TEXT,
+  approved_text TEXT,
+  approved_by TEXT,
+  approved_at TEXT,
+  corrected INTEGER NOT NULL DEFAULT 0,
+  run_id TEXT,
+  cost_usd REAL,
+  turns INTEGER,
+  duration_s REAL,
+  written_at TEXT,
   created_at TEXT NOT NULL
 );
 

@@ -540,6 +540,36 @@ it('a check that already fails at the base commit is not held against the change
   })
 })
 
+it('the baseline is computed again when the change is measured from another base commit', async () => {
+  const { base: fixedBase, deps, repo, change } = await verifyFixture()
+  const profile = RepoProfileSchema.parse({
+    ...deps.profile,
+    checks: [{ name: 'typecheck', run: 'TYPECHECK' }],
+  })
+  const cache = join(repo.holder, 'baseline.json')
+  const brokenBase = await change({ 'types.txt': 'broken' })
+  const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\nmore pass\n' })
+  await verifyCommit({ ...deps, profile }, brokenBase, head)
+  expect(JSON.parse(readFileSync(cache, 'utf8'))).toMatchObject({
+    at: brokenBase,
+    failingChecks: ['typecheck'],
+  })
+  // the same base: the cache is kept
+  await verifyCommit({ ...deps, profile }, brokenBase, head)
+  expect(JSON.parse(readFileSync(cache, 'utf8')).at).toBe(brokenBase)
+  // another base (the merge-base moved): the baseline runs there
+  await verifyCommit({ ...deps, profile }, fixedBase, head)
+  expect(JSON.parse(readFileSync(cache, 'utf8'))).toMatchObject({
+    at: fixedBase,
+    failingChecks: [],
+  })
+  // a cache from before the commit was kept is taken as the base asked for
+  const { at: _, ...old } = JSON.parse(readFileSync(cache, 'utf8'))
+  writeFileSync(cache, JSON.stringify({ ...old, failingChecks: ['kept'] }))
+  await verifyCommit({ ...deps, profile }, brokenBase, head)
+  expect(JSON.parse(readFileSync(cache, 'utf8')).failingChecks).toEqual(['kept'])
+})
+
 it('records for every test whether it existed at the base commit, and whether its file changed', () => {
   const baseline = base(['a.test.ts > old fails'], ['a.test.ts > old', 'b.test.ts > untouched'])
   const v = judge(

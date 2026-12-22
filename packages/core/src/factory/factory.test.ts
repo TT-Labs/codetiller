@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -38,7 +39,7 @@ import {
   type DependabotAlert,
   groupAlerts,
 } from './dependabot.js'
-import { type FactoryDeps, MAX_CONCURRENT, maxConcurrentSetting } from './deps.js'
+import { type FactoryDeps, MAX_CONCURRENT, maxConcurrentSetting, repoMapSetting } from './deps.js'
 import { Factory } from './factory.js'
 import {
   type AutoMergeEvent,
@@ -168,6 +169,14 @@ it('factory.max_concurrent is a positive integer, 2 when absent', () => {
   expect(maxConcurrentSetting(8)).toBe(8)
   for (const bad of [0, -1, 1.5, '2', true, [2], {}])
     expect(() => maxConcurrentSetting(bad)).toThrow(/factory.max_concurrent must be a positive/)
+})
+
+it('factory.repo_map is true or false, off when absent', () => {
+  expect(repoMapSetting(undefined)).toBe(false)
+  expect(repoMapSetting(null)).toBe(false)
+  expect(repoMapSetting(true)).toBe(true)
+  expect(repoMapSetting(false)).toBe(false)
+  for (const bad of ['yes', 1, {}]) expect(() => repoMapSetting(bad)).toThrow(/factory.repo_map/)
 })
 
 it('kick() starts no more runs than maxConcurrent, and the next one when a run ends', async () => {
@@ -1467,6 +1476,7 @@ function fixtureRoot() {
   // the real prompts: what the factory sends is what is tested
   for (const name of [
     'preflight.md',
+    'approach.md',
     'review.md',
     'review-deep.md',
     'review-round.md',
@@ -2750,6 +2760,11 @@ it('update: a conflict is handed to the agent with the files named; the base mov
   expect(message).toContain(`merged it (${main.slice(0, 8)}) into your branch`)
   expect(message).toContain('- a.txt')
   expect(message).toContain('do not use git')
+  // the entry that queued the run says why as data, for `tiller analyze`
+  expect(items.events(item.id).findLast((e) => e.kind === 'enqueued')).toMatchObject({
+    actor: 'human',
+    cause: 'base_update',
+  })
   // a second update while it is queued is refused
   await expect(factory.update(item.id)).resolves.toMatchObject({ result: 'current' })
 })
@@ -3767,6 +3782,43 @@ it("a task updated after a reading: task review and --reread of that reading rea
   const missing = await factory.reread({ ...old, item: gone })
   expect(missing).toMatchObject({ verdict: 'skipped' })
   expect(missing.text).toContain("the task's base commit eeeeeeee is not in the task's repository")
+})
+
+it("a head that does not contain the task's base commit: task diff, the merge decision's changes and verification measure it from where it left the base branch", async () => {
+  const { items, factory, item, repo, push } = await taskWithPr()
+  const read = await repo.head()
+  push('other.txt', 'added on main\n')
+  await (await factory.update(item.id)).done
+  const updated = items.get(item.id) as WorkItem
+  expect(updated.base_commit).not.toBe(item.base_commit)
+  // the branch is back at a head from before the update (a reset, a force push)
+  await repo.git(['reset', '-q', '--hard', read])
+  // `tiller task diff`: the change alone, not other.txt as if it removed it
+  const diff = await factory.diff(item.id)
+  expect(diff).toContain('+task version')
+  expect(diff).not.toContain('other.txt')
+  // the merge decision's changes
+  const sync = (factory as unknown as { sync: { changesOf(i: WorkItem, h: string) } }).sync
+  const changes = (await sync.changesOf(updated, read)) as { path: string }[]
+  expect(changes.map((c) => c.path)).toEqual(['a.txt'])
+  // verification measures it too: it gets past the base (this fixture has no lockfile)
+  await (await factory.verifyAgain(item.id)).done
+  const said = () => items.events(item.id).map((e) => e.text ?? '')
+  expect(said().at(-1)).toMatch(/^verification error: no known lockfile/)
+  // a head that shares no history with the base commit: no base, verification errs
+  const tree = (await repo.git(['rev-parse', `${read}^{tree}`])).trim()
+  const orphan = (
+    await repo.git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', tree, '-m', 'x'])
+  ).trim()
+  await repo.git(['reset', '-q', '--hard', orphan])
+  await expect(factory.diff(item.id)).rejects.toThrow(
+    `the base of the change of ${orphan.slice(0, 7)} cannot be told: ${orphan.slice(0, 7)} shares no history`,
+  )
+  await expect(sync.changesOf(updated, orphan)).rejects.toThrow('shares no history')
+  await (await factory.verifyAgain(item.id)).done
+  expect(said().at(-1)).toBe(
+    `verification error: the base of the change cannot be told: ${orphan.slice(0, 7)} shares no history with the task's base commit ${updated.base_commit.slice(0, 8)}`,
+  )
 })
 
 it("a task updated after its change was made: the deep rule checks the change's own paths, not the base branch's later ones", async () => {
@@ -6546,7 +6598,11 @@ it('/tiller ci on the pull request sends the failing checks to the agent', async
   forge.comments = async () => [prComment(31, '/tiller ci\n\n— Claude on behalf of Jan Smrčka')]
   expect((await factory.syncPrs()).queued).toEqual([item.id])
   expect(items.pendingMessages(item.id)[0]).toContain('CI failed on the pull request')
-  expect(items.events(item.id).at(-1)).toMatchObject({ actor: 'human', kind: 'enqueued' })
+  expect(items.events(item.id).at(-1)).toMatchObject({
+    actor: 'human',
+    kind: 'enqueued',
+    cause: 'ci_failed',
+  })
 })
 
 it('a token that may not read CI does not stop the sync: comments on the PR are still taken', async () => {
@@ -7464,6 +7520,47 @@ it('resolved-version check: the target passes, and is said so', async () => {
   expect(verdict?.verdict?.status).toBe('pass')
   expect(verdict?.text).toContain('- resolved lodash 4.18.1: allowed (target)')
   expect(prs[0]).toContain('- resolved lodash 4.18.1: allowed (target)')
+})
+
+it("resolved-version check: a head that does not contain the task's base commit is measured from where it left the base branch", async () => {
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+    prs: [],
+  })
+  const steps = items.lastVerified(item.id)?.verdict?.steps
+  expect(steps?.some((s) => s.to === '4.18.1')).toBe(true)
+  // the base branch made the same bump itself, and the task's base commit moved there; the
+  // branch head is still the one from before (it does not contain the new base commit)
+  const repo = (
+    factory as unknown as { base: { paths: { repo(id: string): TaskRepo } } }
+  ).base.paths.repo(item.id)
+  const head = await repo.head()
+  const moved = (
+    await repo.git([
+      '-c',
+      'user.name=t',
+      '-c',
+      'user.email=t@t',
+      'commit-tree',
+      `${head}^{tree}`,
+      '-p',
+      item.base_commit,
+      '-m',
+      'main: lodash 4.18.1',
+    ])
+  ).trim()
+  ;(items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db.run(
+    'UPDATE work_items SET base_commit = ? WHERE id = ?',
+    moved,
+    item.id,
+  )
+  await (await factory.verifyAgain(item.id)).done
+  // still the change's own bump, read from the merge-base, not "nothing moved" from the new base
+  expect(items.lastVerified(item.id)?.verdict?.steps).toEqual(steps)
 })
 
 it('the second reader is told which files the factory wrote and what the resolved-version check said', async () => {
@@ -9102,6 +9199,33 @@ it('on an open pull request, a run that answers findings sent by hand is read as
   expect(fullPrompt.slice(fullPrompt.indexOf('```diff'))).toContain('lodash')
 })
 
+it('a base update left unread between the findings sent and the run that answers them: the answer is read in full, not as a round that carries the merge', async () => {
+  const { items, factory, item, prompts, update } = await readOnOpenPr(
+    { skip_base_update_readings: true },
+    {
+      reader: {
+        summary: 'Full.',
+        findings: [{ kind: 'quality', weight: 'change', file: 'a.txt', title: 'x', detail: '' }],
+      },
+    },
+  )
+  const first = items.pulls.review(item.id)
+  await factory.sendReview(item.id, 'all', { reading: first?.run_id as string })
+  // the base branch moves before the run starts; the clean update is not read (the task is
+  // taken out of the queue for it here: the order is what matters, not how it came about)
+  expect(items.transition(item.id, ['QUEUED'], 'PR_OPEN')).toBe(true)
+  await update('merged.txt')
+  expect(items.pulls.review(item.id)?.run_id).toBe(first?.run_id)
+  expect(items.transition(item.id, ['PR_OPEN'], 'QUEUED')).toBe(true)
+  await factory.execute(item.id)
+  const read = items.pulls.review(item.id)
+  expect(read?.run_id).not.toBe(first?.run_id)
+  expect(read?.scope).toBe('full')
+  const prompt = prompts.findLast((p) => p.includes('You are the second reader')) as string
+  expect(prompt).toContain('diff against the commit the task started from')
+  expect(prompt.slice(prompt.indexOf('```diff'))).not.toContain('merged.txt')
+})
+
 it('review.round_reading: false reads the run that answered sent findings in full, too', async () => {
   let fixes = 0
   const { items, factory, item, prompts } = await lockfileTask({
@@ -9125,12 +9249,16 @@ it('review.round_reading: false reads the run that answered sent findings in ful
 })
 
 /** a lockfile task whose pull request is open, with the default branch to update from */
-async function readOnOpenPr(review: Partial<ReviewSettings>) {
+async function readOnOpenPr(
+  review: Partial<ReviewSettings>,
+  more: Pick<Parameters<typeof lockfileTask>[0] & object, 'reader' | 'deepReader'> = {},
+) {
   const comments: string[] = []
   const fx = await lockfileTask({
     passes: true,
     review,
     reader: { summary: 'Fine.', findings: [] },
+    ...more,
     prs: [],
     forge: {
       comment: async (_repo, _n, body) => {
@@ -9217,6 +9345,93 @@ it('review.after_pr_budget_usd: once the readings since the pull request opened 
   expect(decision[0]).toBe('merge decision: a human merges, the pull request stays a draft')
   expect(decision).toContain(`- review: the second reader did not read the head: ${reason}`)
   expect(decision.some((l) => l.includes('has not read the head'))).toBe(false)
+})
+
+it('review.after_pr_unknown_cost_usd: a reading that ran without a recorded cost counts it toward the cap; one that never ran counts nothing', async () => {
+  const { items, item, update, readings, lastReview } = await readOnOpenPr({
+    after_pr_budget_usd: 1,
+    after_pr_unknown_cost_usd: 1,
+  })
+  const db = (items as unknown as { db: { run(sql: string, ...a: unknown[]): void } }).db
+  const reading = (id: string, turns: number | null, duration: number) =>
+    db.run(
+      "INSERT INTO work_reviews (run_id, item_id, head, verdict, report, cost_usd, turns, duration_s, created_at) VALUES (?, ?, 'h', 'ok', NULL, NULL, ?, ?, ?)",
+      id,
+      item.id,
+      turns,
+      duration,
+      new Date().toISOString(),
+    )
+  // a deep reading recorded as failed before it ran: no turns, no time
+  reading('rv-never', null, 0)
+  expect(items.pulls.readingCostSincePr(item.id, 1)).toBe(0)
+  // a reading that ran on a harness that reports no cost
+  reading('rv-ran', 4, 30)
+  expect(items.pulls.readingCostSincePr(item.id)).toBe(0)
+  expect(items.pulls.readingCostSincePr(item.id, 1)).toBe(1)
+  // the pull request's row written again does not start the sum over
+  items.pulls.setPr(item.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
+  expect(items.pulls.pr(item.id)?.number).toBe(8)
+  expect(items.pulls.readingCostSincePr(item.id, 1)).toBe(1)
+  // the cap counts it: the next update is not read
+  const before = readings()
+  await update('one.txt')
+  expect(readings()).toBe(before)
+  expect(lastReview()?.text).toBe(
+    'second reader skipped: review.after_pr_budget_usd ($1.00) is spent for this task ($1.00 of readings since the pull request opened)',
+  )
+})
+
+it('review.after_pr_cap_per_reading: the deep reading of a head is not made once the second reading reached the cap; without it, it is', async () => {
+  const deepReadings = (prompts: string[]) =>
+    prompts.filter((p) => p.startsWith('You are the deep reader')).length
+  const review = { deep: ['package.json'], after_pr_budget_usd: 0.01 }
+  const deepReader = { summary: 'd', findings: [] }
+  // once per head (the default): the head below the cap gets both readings
+  const once = await readOnOpenPr(review, { deepReader })
+  const deepBefore = deepReadings(once.prompts)
+  await once.update('one.txt')
+  expect(once.readings()).toBe(2)
+  expect(deepReadings(once.prompts)).toBe(deepBefore + 1)
+
+  const each = await readOnOpenPr({ ...review, after_pr_cap_per_reading: true }, { deepReader })
+  await each.update('one.txt')
+  expect(each.readings()).toBe(2)
+  expect(deepReadings(each.prompts)).toBe(deepBefore)
+  const head = await each.repo.head()
+  const reason =
+    'review.after_pr_budget_usd ($0.01) is spent for this task ($0.01 of readings since the pull request opened)'
+  expect(each.lastReview()).toMatchObject({
+    text: `deep reader skipped: ${reason}`,
+    cause: 'reading_skipped',
+  })
+  // the merge decision reads it as any skip: the deep reading of the head is missing, and why
+  expect(each.items.pulls.readingSkip(each.item.id, head)).toMatchObject({
+    head,
+    readers: 'deep',
+    reason,
+  })
+})
+
+it('review.after_pr_cap_per_reading: a report that does not parse is not read once more once the cap is reached', async () => {
+  let tries = 0
+  const { items, item, update, readings } = await readOnOpenPr(
+    { after_pr_budget_usd: 0.01, after_pr_cap_per_reading: true },
+    {
+      // the reading before the pull request parses; the update's does not
+      reader: () => (tries++ ? { findings: 'x' } : { summary: 'Fine.', findings: [] }),
+    },
+  )
+  await update('one.txt')
+  // one try of the update, not two
+  expect(readings()).toBe(2)
+  expect(items.pulls.review(item.id)).toMatchObject({ verdict: 'error', report: null })
+  const said = items.events(item.id).map((e) => e.text ?? '')
+  expect(
+    said.some((t) =>
+      t.includes('not read once more: review.after_pr_budget_usd ($0.01) is spent for this task'),
+    ),
+  ).toBe(true)
 })
 
 it('review.after_pr_budget_usd after an upgrade: readings from before it do not count, readings after it do', async () => {
@@ -9332,4 +9547,348 @@ it('after_pr_budget_usd: a head the second reader already read is not read again
   // the merge decision: the second reader's reading counts, the deep one is missing for the setting
   const sync = (factory as unknown as { sync: { unreadFor(i: WorkItem, h: string): unknown } }).sync
   expect(sync.unreadFor(item, head)).toEqual({ unread: reason })
+})
+
+/** A write run of a fresh task (no preflight) with tiller.yaml `factory.repo_map` as given. */
+async function mappedRun(repoMap: boolean | undefined, configLine = '') {
+  const t = await preflightFactory(DONE, {}, undefined, undefined, { repoMap })
+  const { root, factory, items, item } = t
+  const profile = join(root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(
+    profile,
+    readFileSync(profile, 'utf8')
+      .replace('lockfile: l,', 'lockfile: a.txt,')
+      .replace('test: t,', 'test: "vitest run --outputFile={{out}} {{files}}",'),
+  )
+  if (configLine) appendFileSync(join(root, 'configs', 'c.yaml'), `${configLine}\n`)
+  for (const name of ['implement.md', 'continue.md']) {
+    const prompt = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
+    writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(prompt, 'utf8'))
+  }
+  await factory.enqueue(item.id, undefined, { skipPreflight: true })
+  await factory.execute(item.id)
+  const [run] = items.runs(item.id)
+  const dir = join(root, 'artifacts', run?.id as string)
+  return { root, run, dir, manifest: await readManifest(dir) }
+}
+
+it('repo_map: a write run gets the map in its context file, its hash in the manifest; off by default', async () => {
+  const on = await mappedRun(true)
+  const context = readFileSync(join(on.dir, 'context.md'), 'utf8')
+  expect(context).toMatch(/^## Repository map\n/)
+  expect(context).toContain(
+    'Test command (as verification runs it, from the repository root): `vitest run',
+  )
+  expect(on.manifest.context_sha256).toBe(sha256(context))
+  const map = on.manifest.repo_map
+  expect(map).toMatchObject({ sha256: expect.any(String), fingerprint: expect.any(String) })
+  // kept per repository, one file per layout
+  const stored = readFileSync(
+    join(on.root, 'cache', 'repo-maps', 'o__r', `${map?.fingerprint}.md`),
+    'utf8',
+  )
+  expect(sha256(stored)).toBe(map?.sha256)
+  expect(context).toBe(stored)
+  // on from tiller.yaml: the config the run records says so, so its config id is not the plain one's
+  expect(on.manifest.agent.config_id).toBe(on.run?.config_id)
+
+  const off = await mappedRun(undefined)
+  expect(off.manifest.repo_map).toBeUndefined()
+  expect(off.manifest.context_sha256).toBeNull()
+  expect(existsSync(join(off.dir, 'context.md'))).toBe(false)
+  expect(off.run?.config_id).not.toBe(on.run?.config_id)
+
+  // the agent config's own setting wins over tiller.yaml's, either way
+  const configOff = await mappedRun(true, 'repo_map: false')
+  expect(configOff.manifest.repo_map).toBeUndefined()
+  const configOn = await mappedRun(false, 'repo_map: true')
+  expect(configOn.manifest.repo_map?.sha256).toBe(map?.sha256)
+  // the same config either way: on from tiller.yaml or from the config itself
+  expect(configOn.run?.config_id).toBe(on.run?.config_id)
+})
+
+const approachText =
+  '## Rule\n\nSort by date.\n\n## Leaves out\n\nNothing.\n\n## Tests\n\na.test.ts: out of order.'
+/** what the approach agent answers: talk first, then the three sections */
+const APPROACH_ANSWER = `I read the code.\n\n${approachText}`
+const estimate = (files: string[]) => answerWith({ summary: 's', files, concepts: ['x'] })
+
+/**
+ * `preflightFactory` with `factory.approach` on, `paths` as the repository's approach paths, and
+ * a write run that can start (a lockfile that is there, the shipped implement prompt). `states`:
+ * the task's state while each agent container ran.
+ */
+async function approachFactory(
+  answers: string[],
+  opts: {
+    paths?: string[]
+    limits?: Partial<PreflightLimits>
+    meanwhile?: (n: number) => void
+    enabled?: boolean
+  } = {},
+) {
+  const states: string[] = []
+  let n = 0
+  const ref: { items?: WorkItems; id?: string } = {}
+  const run = await preflightFactory(
+    answers,
+    opts.limits ?? {},
+    undefined,
+    () => {
+      n++
+      if (ref.items && ref.id) states.push(ref.items.get(ref.id)?.state ?? '')
+      opts.meanwhile?.(n)
+    },
+    {
+      approach: { enabled: opts.enabled ?? true },
+      repos: repoSettings(opts.paths ? { 'o/r': { approach: { paths: opts.paths } } } : {}),
+    },
+  )
+  ref.items = run.items
+  ref.id = run.item.id
+  const profile = join(run.root, 'datasets', 'p', 'profile.yaml')
+  writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
+  const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
+  writeFileSync(
+    join(run.root, 'prompts', 'factory', 'implement.md'),
+    readFileSync(implement, 'utf8'),
+  )
+  return { ...run, states }
+}
+
+const approachEvents = (items: WorkItems, id: string) =>
+  items.events(id).filter((e) => e.kind === 'approach')
+
+it('a task neither asked for an approach nor touching its paths runs without one', async () => {
+  const { items, factory, item, prompts } = await approachFactory(
+    [estimate(['a.txt', 'src/list.ts']), DONE],
+    { paths: ['src/auth/**'] },
+  )
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  // the preflight, then the write run: no approach run, no approach entry, nothing stored
+  expect(prompts).toHaveLength(2)
+  expect(prompts[1]).not.toContain('## Approved approach')
+  expect(approachEvents(items, item.id)).toEqual([])
+  expect(items.approach(item.id)).toBeUndefined()
+  expect(items.runs(item.id)).toHaveLength(1)
+  expect(items.get(item.id)?.state).not.toBe('WAITING_FOR_HUMAN')
+})
+
+it('an estimate touching the paths stops the task for its approach; approved, the first run is told it', async () => {
+  const { root, items, factory, item, prompts, requests, states } = await approachFactory(
+    [estimate(['src/auth/token.ts']), APPROACH_ANSWER, DONE],
+    { paths: ['src/auth/**'] },
+  )
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+
+  // the preflight and the approach ran, read-only, both while the task showed PREFLIGHT
+  expect(prompts).toHaveLength(2)
+  expect(states).toEqual(['PREFLIGHT', 'PREFLIGHT'])
+  expect(prompts[1]).toContain('You are writing the approach for a task')
+  expect(prompts[1]).toContain('# Multi-user shelves\n\nCost is $& per seat ($$).')
+  const req = requests.findLast((r) => r.mounts?.some((m) => m.container === '/tiller/prompt.md'))
+  expect(req?.mounts?.find((m) => m.container === '/workspace')?.readonly).toBe(true)
+  expect(req?.cmd.join(' ')).toContain('--max-turns 30')
+  expect(items.runs(item.id)).toEqual([])
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+
+  const stored = items.approach(item.id)
+  expect(stored).toMatchObject({
+    requested: false,
+    agent_text: approachText,
+    approved_text: null,
+    cost_usd: 0.04,
+    turns: 5,
+  })
+  const manifest = await readManifest(join(root, 'artifacts', stored?.run_id as string))
+  expect(manifest.run.kind).toBe('approach')
+  expect(manifest.prompt.template).toBe('approach.md')
+  expect(manifest.sandbox.workspace).toBe('read-only')
+  expect(manifest.agent.limits).toMatchObject({ max_turns: 30, timeout_s: 600 })
+  // its cost counts for the task, with the preflight's
+  expect(items.totals().get(item.id)).toEqual({ runs: 0, cost_usd: 0.08 })
+
+  const [written] = approachEvents(items, item.id)
+  expect(written).toMatchObject({ actor: 'factory', run_id: stored?.run_id })
+  expect(written?.text).toBe(
+    `Approach written; the first run waits for a person (the estimate changes src/auth/token.ts (factory.repos.o/r.approach.paths)).\n\n${approachText}\n\nNext: approve it (\`tiller task approach ${item.id} --approve\`) or replace it (\`tiller task approach ${item.id} --correct <file|->\`).`,
+  )
+
+  // the gate: a plain enqueue, one that skips the preflight, or one with a message start nothing
+  for (const opts of [{}, { skipPreflight: true }, { outOfOrder: true }])
+    await expect(factory.enqueue(item.id, undefined, opts)).rejects.toThrow(
+      `tiller task approach ${item.id} --approve`,
+    )
+  await expect(factory.enqueue(item.id, 'just run it')).rejects.toThrow('--correct <file|->')
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(items.pendingMessages(item.id)).toEqual([])
+
+  // a person approves it: queued in the same step, the approval on the timeline with the person
+  expect(factory.approveApproach(item.id, 'ana').state).toBe('QUEUED')
+  expect(() => factory.approveApproach(item.id, 'ana')).toThrow(
+    `${item.id} has no approach waiting for a person`,
+  )
+  expect(items.approach(item.id)).toMatchObject({
+    approved_text: approachText,
+    approved_by: 'ana',
+    corrected: false,
+  })
+  expect(items.events(item.id).slice(-2)).toMatchObject([
+    {
+      actor: 'human',
+      kind: 'approach',
+      person: 'ana',
+      text: 'approach approved: the first run follows it',
+    },
+    { actor: 'human', kind: 'enqueued', person: 'ana' },
+  ])
+
+  // the write run starts without another preflight or approach, and is told the approved text
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(3)
+  expect(prompts[2]).toContain(
+    '## Approved approach\n\nA person approved this approach before the run. Follow it; if the code shows it cannot work, say so instead of doing something else.\n\n### Rule\n\nSort by date.\n\n### Leaves out\n\nNothing.\n\n### Tests\n\na.test.ts: out of order.',
+  )
+  const [run] = items.runs(item.id)
+  const write = await readManifest(join(root, 'artifacts', run?.id as string))
+  expect(write.run.kind).toBe('run')
+  expect(write.approach).toEqual({
+    sha256: sha256(approachText),
+    approved_by: 'ana',
+    corrected: false,
+  })
+  expect(approachEvents(items, item.id)).toHaveLength(2)
+})
+
+it('a task queued asking for an approach stops for it; a correction replaces the text the run is told', async () => {
+  const { root, items, factory, item, prompts } = await approachFactory([
+    estimate(['a.txt']),
+    APPROACH_ANSWER,
+    DONE,
+  ])
+  await factory.enqueue(item.id, undefined, { approach: true, person: 'bo' })
+  expect(approachEvents(items, item.id)).toMatchObject([
+    {
+      actor: 'human',
+      person: 'bo',
+      text: 'asked for an approach: the first run waits until a person approves it',
+    },
+  ])
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(approachEvents(items, item.id).at(-1)?.text).toMatch(
+    /^Approach written; the first run waits for a person \(asked for when the task was queued\)/,
+  )
+  expect(() => factory.correctApproach(item.id, '  ', 'bo')).toThrow(
+    'the corrected approach is empty',
+  )
+
+  const own = 'Keep the order of the API; sort in the view only.'
+  expect(factory.correctApproach(item.id, `${own}\n`, 'bo').state).toBe('QUEUED')
+  expect(items.approach(item.id)).toMatchObject({
+    requested: true,
+    agent_text: approachText,
+    approved_text: own,
+    approved_by: 'bo',
+    corrected: true,
+  })
+  expect(approachEvents(items, item.id).at(-1)).toMatchObject({
+    actor: 'human',
+    person: 'bo',
+    text: `approach corrected: the first run follows this text\n\n${own}`,
+  })
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(3)
+  expect(prompts[2]).toContain(`## Approved approach\n\n`)
+  expect(prompts[2]).toContain(own)
+  expect(prompts[2]).not.toContain('Sort by date.')
+  const [run] = items.runs(item.id)
+  const write = await readManifest(join(root, 'artifacts', run?.id as string))
+  expect(write.approach).toEqual({ sha256: sha256(own), approved_by: 'bo', corrected: true })
+})
+
+it('with paths listed and no estimate (preflight off or skipped) the approach is required', async () => {
+  // the preflight is off: nothing says what the task changes
+  const off = await approachFactory([APPROACH_ANSWER], {
+    paths: ['src/auth/**'],
+    limits: { enabled: false },
+  })
+  await off.factory.enqueue(off.item.id)
+  await off.factory.execute(off.item.id)
+  expect(off.prompts).toHaveLength(1)
+  expect(off.states).toEqual(['PREFLIGHT'])
+  expect(off.items.get(off.item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(approachEvents(off.items, off.item.id).at(-1)?.text).toContain(
+    '(no preflight estimate, and factory.repos.o/r.approach.paths is set: what the task changes is not known)',
+  )
+
+  // a person skipped the preflight: the approach still runs
+  const skipped = await approachFactory([APPROACH_ANSWER], { paths: ['src/auth/**'] })
+  await skipped.factory.enqueue(skipped.item.id, undefined, { skipPreflight: true })
+  await skipped.factory.execute(skipped.item.id)
+  expect(skipped.prompts).toHaveLength(1)
+  expect(skipped.prompts[0]).toContain('You are writing the approach')
+  expect(skipped.items.get(skipped.item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(skipped.items.runs(skipped.item.id)).toEqual([])
+})
+
+it('an approach is asked for only while the factory writes them, and before the first run', async () => {
+  const off = await approachFactory([estimate(['a.txt'])], { enabled: false, paths: ['**'] })
+  await expect(off.factory.enqueue(off.item.id, undefined, { approach: true })).rejects.toThrow(
+    'tiller.yaml factory.approach.enabled is off',
+  )
+  // switched off, the paths ask for nothing either
+  await off.factory.enqueue(off.item.id)
+  expect((off.factory as unknown as { base: FactoryBase }).base.wantsApproach(off.item.id)).toBe(
+    false,
+  )
+  expect(() => off.factory.approveApproach(off.item.id)).toThrow(/has no approach waiting/)
+})
+
+it('an approach that cannot be read stops the task; enqueued again it is written again', async () => {
+  const { items, factory, item, prompts } = await approachFactory(
+    [estimate(['src/auth/a.ts']), 'no sections', 'still none', APPROACH_ANSWER],
+    { paths: ['src/auth/**'] },
+  )
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  // asked once more, then it stops
+  expect(prompts).toHaveLength(3)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(approachEvents(items, item.id).map((e) => e.text?.split('\n')[0])).toEqual([
+    'Approach could not be read: no "## Rule" section in the approach',
+    'Approach failed: no "## Rule" section in the approach',
+  ])
+  expect(items.approach(item.id)).toMatchObject({ agent_text: null, cost_usd: 0.08 })
+  // nothing to approve; enqueue is not refused: it writes the approach again
+  expect(() => factory.approveApproach(item.id)).toThrow(/has no approach waiting/)
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  // no second preflight
+  expect(prompts).toHaveLength(4)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(items.approach(item.id)).toMatchObject({ agent_text: approachText, cost_usd: 0.12 })
+  expect(items.totals().get(item.id)).toEqual({ runs: 0, cost_usd: 0.16 })
+})
+
+it('a task cancelled while its approach is written ends there; what it spent counts', async () => {
+  let factory: Factory | undefined
+  let id = ''
+  const run = await approachFactory([estimate(['src/auth/a.ts']), APPROACH_ANSWER], {
+    paths: ['src/auth/**'],
+    // the second agent container is the approach
+    meanwhile: (n) => {
+      if (n === 2) factory?.cancel(id, 'ana')
+    },
+  })
+  factory = run.factory
+  id = run.item.id
+  await run.factory.enqueue(id)
+  await run.factory.execute(id)
+  expect(run.items.get(id)?.state).toBe('CANCELLED')
+  expect(approachEvents(run.items, id).at(-1)?.text).toBe('approach ended after cancel')
+  expect(run.items.approach(id)).toMatchObject({ agent_text: null, cost_usd: 0.04 })
+  expect(run.items.runs(id)).toEqual([])
 })

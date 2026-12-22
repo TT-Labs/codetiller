@@ -222,6 +222,25 @@ describe('triggerOf', () => {
       'person',
     ])
   })
+  it('a CI fix and a base update are told by their cause; an entry from before the causes by its text', () => {
+    const events = timeline([
+      [0, 'human', 'enqueued'],
+      [1, 'factory', 'run_started', 'run 1', 'a'],
+      [2, 'factory', 'enqueued', 'reworded', undefined, 'ci_failed'],
+      [3, 'factory', 'run_started', 'run 2', 'b'],
+      [4, 'human', 'enqueued', 'reworded', undefined, 'base_update'],
+      [5, 'factory', 'run_started', 'run 3', 'c'],
+      // another cause whose text happens to read like one: the cause decides
+      [6, 'human', 'enqueued', 'update from main', undefined, 'findings_by_hand'],
+      [7, 'factory', 'run_started', 'run 4', 'd'],
+    ])
+    expect(started(events).map((s) => triggerOf(events, s))).toEqual([
+      'first',
+      'ci',
+      'moved_base',
+      'person',
+    ])
+  })
   it('a task the factory queued by itself', () => {
     const events = timeline([
       [0, 'factory', 'enqueued', 'queued automatically: security.queue is auto'],

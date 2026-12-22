@@ -386,6 +386,8 @@ Commands:
   diff <id>                            the patch of the task branch against its base (git apply)
   enqueue [options] <id> [message...]  queue a run; the message (answer / feedback) goes to the
                                        agent
+  approach [options] <id>              the approach written before the first run: without an option,
+                                       print it; --approve or --correct queue the task
   experiment [options] <ids...>        mark tasks as experiments (run to try the factory itself):
                                        left out of the metrics; --off unmarks
   model [options] [id] [model]         the model tasks run on, per harness. No arguments: the
@@ -486,7 +488,22 @@ Options:
                             task)
   --as-one                  preflight found it too large: run it as one task, without the split
   --accept-recommendations  answer each of the preflight's questions with the option it recommends
+  --approach                before the first run, an agent writes how it will do the task; the run
+                            waits until a person approves it (\`task approach\`); needs
+                            factory.approach.enabled
   -h, --help                display help for command
+
+$ tiller task approach --help
+Usage: tiller task approach [options] <id>
+
+the approach written before the first run: without an option, print it; --approve or --correct queue
+the task
+
+Options:
+  --approve           approve the agent's approach: the first run follows it
+  --correct <file|->  replace the approach with the text of this file (- = standard input) and
+                      approve that
+  -h, --help          display help for command
 
 $ tiller task experiment --help
 Usage: tiller task experiment [options] <ids...>

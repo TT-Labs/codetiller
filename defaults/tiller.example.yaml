@@ -21,6 +21,13 @@ factory:
   # the task goes on; a task over the size limits stops whatever it says. Only here or in a
   # project entry: a repository's .factory/factory.yaml may not set it.
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
+  # approach: before the first run of a task that wants one, a read-only agent writes how it will
+  # do it (the rule, what it leaves out, how it is tested) and the task waits in WAITING_FOR_HUMAN
+  # until a person approves it (`tiller task approach <id> --approve`) or replaces it (`--correct`).
+  # A task wants one when queued asking for it, or when its preflight estimate touches its
+  # repository's `approach.paths` (in `repos` below); with paths listed and no estimate, always.
+  # Default: false. Recommended: true (docs/configuration.md#factoryapproach).
+  # approach: { enabled: true }
   # limits per model, for whichever model a run actually runs on (the task's own choice, the
   # default, or its config's). Task size (max_files, max_concepts) goes between the project entry
   # and `preflight` above: repository > project > model > preflight. Run limits (max_turns,
@@ -35,6 +42,13 @@ factory:
   # (.factory/skills/*.md at the task's base commit) and the config's. Empty until a skill has
   # passed the eval gate (`tiller gate`).
   skills: []
+  # a map of the repository in the context file of every write run: packages and their layers,
+  # where tests live, how to run one test file. Made in plain code from the file list at the
+  # base commit and the repository's profile, kept in .cache/repo-maps/ per repository and
+  # layout. An agent config's own `repo_map` wins (the shipped `repo-map` config turns it on).
+  # Default and recommended: false, until `tiller compare` on your dataset shows it pays
+  # (docs/configuration.md#factoryrepo_map).
+  repo_map: false
   # second reader: after a change passes verification a read-only agent reads it against the task
   # and reports what tests cannot say (code that works on the checks, things a maintainer would
   # not merge). Advisory for a person; the factory's own opt-in auto-merge waits on it. Runs on
@@ -54,6 +68,11 @@ factory:
   # unread head holds the merge decision, which names the setting. A repository may lower it.
   # skip_base_update_readings (default false, recommended): true = a clean update from the base
   # branch is not read once the PR is open (it holds the merge decision the same way).
+  # after_pr_unknown_cost_usd (default 0, recommended 1): what a reading that ran but recorded no
+  # cost counts toward after_pr_budget_usd. A repository may raise it.
+  # after_pr_cap_per_reading (default false, recommended true): check after_pr_budget_usd before
+  # each reading (the deep reading, a second try), not only before each head. A repository may
+  # switch it on.
   # deep: [globs] = paths that guard something (auth, sandbox, gateway, merge decision,
   # verification); a change touching one is read once more with an adversarial brief, on
   # deep_model (default: model, else the task's). Default: none. Usually set per repository.
@@ -115,6 +134,10 @@ factory:
   # `review` here is factory.review for that repository only; the repository's own file may only
   # narrow it (switch readers off, lower max_rounds), never turn them or fix: auto on:
   #   acme/payments: { review: { fix: auto, max_rounds: 3 } }
+  # `approach.paths` (globs, default none): tasks whose preflight estimate changes a matching file
+  # wait for an approved approach while factory.approach is enabled. Recommended: the paths where a
+  # wrong approach is expensive to undo (auth, billing, migrations).
+  #   acme/payments: { approach: { paths: [src/auth/**, db/migrations/] } }
   repos: {}
 
 # MCP clients: another agent (Claude Code, a supervisor) drives the factory through `tiller mcp`

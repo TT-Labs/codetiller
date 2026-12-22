@@ -65,7 +65,8 @@ export {
   loadAnalyzedTasks,
   renderAnalysis,
 } from './factory/analyze.js'
-export { maxConcurrentSetting } from './factory/deps.js'
+export { type ApproachSettings, approachNext, approachSetting } from './factory/approach.js'
+export { maxConcurrentSetting, repoMapSetting } from './factory/deps.js'
 export { Factory } from './factory/factory.js'
 export { type ProofStatus, proofStatusLines } from './factory/fix-round.js'
 export { GitHubForge } from './factory/forge.js'

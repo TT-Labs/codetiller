@@ -5,6 +5,7 @@ import { repoSkill } from '../context/resolve.js'
 import { loadSkill } from '../context/skills.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
+import { awaitingApprovalError } from './approach.js'
 import { FactoryBase, NO_PREFLIGHT, originRef } from './base.js'
 import { Delivery, provenRules, type ReadChangeOptions } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
@@ -294,9 +295,12 @@ export class Factory {
      * `asOne`: at the preflight's gate, run a task it found too large as one task, not split.
      * `acceptRecommendations`: at the preflight's gate, answer each of its questions with the
      * option the question recommends.
+     * `approach`: before its first write run, the task waits for an approach a person approves
+     * (`factory.approach`), whatever the repository's `approach.paths` say.
      */
     opts: {
       skipPreflight?: boolean
+      approach?: boolean
       model?: string | null
       outOfOrder?: boolean
       asOne?: boolean
@@ -316,6 +320,9 @@ export class Factory {
     const held = item.state === 'QUEUED' && opts.outOfOrder
     if (!QUEUEABLE.includes(item.state) && !held)
       throw new UserError(`can't enqueue a ${item.state} task`)
+    // at the approach's gate only a person's approval or correction starts the run
+    if (this.base.awaitsApproval(id)) throw awaitingApprovalError(id)
+    if (opts.approach) this.checkApproachRequest(id)
     this.checkGateAnswer(id, opts)
     const gateAnswer = Boolean(opts.asOne || opts.acceptRecommendations)
     // a model is checked here, before anything changes; with an answer to the gate it is kept
@@ -393,6 +400,8 @@ export class Factory {
         if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
       })()
     } else {
+      // checked again after the awaits above: the approach may have been written meanwhile
+      if (this.base.awaitsApproval(id)) throw awaitingApprovalError(id)
       if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
       if (held) {
         this.kick()
@@ -400,6 +409,19 @@ export class Factory {
       }
       if (!this.items.transition(id, QUEUEABLE, 'QUEUED'))
         throw new UserError('task changed, retry')
+    }
+    if (opts.approach) {
+      this.items.requestApproach(id)
+      this.items.event(
+        id,
+        'human',
+        'approach',
+        'asked for an approach: the first run waits until a person approves it',
+        undefined,
+        person,
+        undefined,
+        via,
+      )
     }
     if (opts.skipPreflight && this.base.wantsPreflight(id)) {
       // what an assessment the rate limit cut off spent is kept
@@ -433,6 +455,72 @@ export class Factory {
       opts.cause,
       via,
     )
+    this.kick()
+    return this.base.mustGet(id)
+  }
+
+  /** An approach is asked for only while the factory writes them and before the first run. */
+  private checkApproachRequest(id: string) {
+    if (!this.deps.approach?.enabled)
+      throw new UserError(
+        'the factory writes no approaches: tiller.yaml factory.approach.enabled is off',
+      )
+    if (this.items.runs(id).length > 0)
+      throw new UserError('the task has run already: an approach comes before its first run')
+  }
+
+  /**
+   * A person approves the approach the agent wrote: the task is queued and its first run is told
+   * it. From the approach's gate only (WAITING_FOR_HUMAN, the text written and not approved), in
+   * one transaction with the move to QUEUED. Not offered through MCP: approving is a person's.
+   */
+  approveApproach(id: string, person?: string) {
+    return this.settleApproach(id, undefined, person)
+  }
+
+  /**
+   * A person replaces the approach with their own `text`: the task is queued and its first run is
+   * told that text. At the approach's gate, or after the agent failed to write one; in one
+   * transaction with the move to QUEUED. Not offered through MCP: approving is a person's.
+   */
+  correctApproach(id: string, text: string, person?: string) {
+    const own = text.trim()
+    if (!own) throw new UserError('the corrected approach is empty')
+    return this.settleApproach(id, own, person)
+  }
+
+  private settleApproach(id: string, own: string | undefined, person?: string) {
+    this.items.store.db.transaction(() => {
+      const item = this.base.mustGet(id)
+      const a = this.items.approach(id)
+      // a failed approach has no text to approve, but may be replaced
+      const written = a?.agent_text != null || (own !== undefined && a?.run_id != null)
+      if (
+        !this.deps.approach?.enabled ||
+        item.state !== 'WAITING_FOR_HUMAN' ||
+        !a ||
+        !written ||
+        a.approved_text !== null ||
+        this.items.runs(id).length > 0
+      )
+        throw new UserError(`${id} has no approach waiting for a person`)
+      const text = own ?? (a.agent_text as string)
+      if (!this.items.approveApproach(id, text, own !== undefined, person))
+        throw new UserError('task changed, retry')
+      if (!this.items.transition(id, ['WAITING_FOR_HUMAN'], 'QUEUED'))
+        throw new UserError('task changed, retry')
+      this.items.event(
+        id,
+        'human',
+        'approach',
+        own === undefined
+          ? 'approach approved: the first run follows it'
+          : `approach corrected: the first run follows this text\n\n${own}`,
+        undefined,
+        person,
+      )
+      this.items.event(id, 'human', 'enqueued', null, undefined, person)
+    })()
     this.kick()
     return this.base.mustGet(id)
   }
@@ -747,12 +835,16 @@ export class Factory {
     return item
   }
 
-  /** Whole change so far: base commit → branch head. */
+  /**
+   * Whole change so far: from where the branch head left the base branch
+   * (`FactoryBase.diffBase`, as the readings and verification diff) to the branch head.
+   */
   async diff(id: string): Promise<string> {
     const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
     if (!(await repo.exists())) return ''
-    return repo.diff(item.base_commit, 'HEAD')
+    const head = await repo.head()
+    return repo.diff(await this.base.mustDiffBase(item, head, 'the change'), head)
   }
 
   /**

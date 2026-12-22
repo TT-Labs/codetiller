@@ -25,6 +25,7 @@ const RawConfigSchema = z.object({
   skills: z.array(z.string()).optional(),
   prompt_template: z.string().optional(),
   limits: LimitsSchema.partial().optional(),
+  repo_map: z.boolean().optional(),
 })
 
 export const ConfigSchema = z.object({
@@ -34,6 +35,12 @@ export const ConfigSchema = z.object({
   skills: z.array(z.string()),
   prompt_template: z.string(),
   limits: LimitsSchema,
+  /**
+   * a map of the repository (packages, layers, tests, how to run one test file) in the agent's
+   * context file. Absent = tiller.yaml `factory.repo_map` for factory runs, off for benchmarks
+   * (they never read tiller.yaml). Absent leaves the config hash as it was.
+   */
+  repo_map: z.boolean().optional(),
 })
 
 export type RawConfig = z.infer<typeof RawConfigSchema>

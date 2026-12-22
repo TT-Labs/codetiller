@@ -1,6 +1,7 @@
 import { type Config, type Harness, loadConfig } from '../config/config.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
+import { type ApproachDecision, decideApproach } from './approach.js'
 import { SecurityDay, securitySetting } from './auto-queue.js'
 import type { FactoryDeps, ModelChoice } from './deps.js'
 import type { WorkItems } from './items.js'
@@ -279,6 +280,43 @@ export class FactoryBase {
     return names.length ? names.join(', ') : item.base_commit.slice(0, 8)
   }
 
+  /**
+   * The commit the task's change up to `head` is measured from, wherever the factory diffs it:
+   * the readings, verification (and its baseline), the lockfile step, the merge decision's
+   * `changes` and `tiller task diff`. It is where `head` left the task's base branch: the
+   * merge-base of the task's base commit and `head`, in the task's repository. That is the base
+   * commit itself while `head` contains it; after an update (`tiller task update`,
+   * `/tiller update`) moved the base commit to a later commit of the base branch, a head from
+   * before the update does not contain it, and `base_commit..head` would show the base branch's
+   * later changes as undone by the change. `why` = there is none: the base commit is not in the
+   * task's repository, or the two share no history. Throws when `head` cannot be read.
+   */
+  async diffBase(item: WorkItem, head: string): Promise<{ base: string } | { why: string }> {
+    const repo = this.paths.repo(item.id)
+    await repo.git(['cat-file', '-e', `${head}^{commit}`])
+    const at = item.base_commit.slice(0, 8)
+    const present = await repo.git(['cat-file', '-e', `${item.base_commit}^{commit}`]).then(
+      () => true,
+      () => false,
+    )
+    if (!present) return { why: `the task's base commit ${at} is not in the task's repository` }
+    const base = await repo
+      .git(['merge-base', item.base_commit, head])
+      .then((out) => out.trim())
+      .catch(() => '')
+    return base
+      ? { base }
+      : { why: `${head.slice(0, 7)} shares no history with the task's base commit ${at}` }
+  }
+
+  /** {@link diffBase}, or a `UserError` that says why there is none (`what`: of what, in words) */
+  async mustDiffBase(item: WorkItem, head: string, what: string): Promise<string> {
+    const r = await this.diffBase(item, head)
+    if ('why' in r)
+      throw new UserError(`the base of ${what} of ${head.slice(0, 7)} cannot be told: ${r.why}`)
+    return r.base
+  }
+
   /** The commit `branch` (undefined = the default branch) is at in the repo cache, as last fetched. */
   async branchHead(repo: string, branch: string | undefined): Promise<string> {
     const cache = this.deps.workspaces.repoCache(repo)
@@ -524,6 +562,42 @@ export class FactoryBase {
       this.deps.preflight?.enabled &&
         (!done || done.verdict === 'rate_limited') &&
         this.items.runs(id).length === 0,
+    )
+  }
+
+  /**
+   * Whether the task waits for an approved approach before its first write run (`approach.ts`):
+   * `factory.approach.enabled`, no write run yet, none approved, and the task was queued asking
+   * for one or the repository's `approach.paths` match its preflight estimate (or it has none).
+   * Asked after the preflight: its estimate decides.
+   */
+  wantsApproach(id: string): boolean {
+    if (!this.deps.approach?.enabled || this.items.runs(id).length > 0) return false
+    if (this.items.approach(id)?.approved_text != null) return false
+    return this.approachDecision(id).wanted
+  }
+
+  /** {@link wantsApproach}'s decision from the flag, the repository's paths and the estimate. */
+  approachDecision(id: string): ApproachDecision {
+    const item = this.mustGet(id)
+    const report = this.items.preflight(id)?.report
+    return decideApproach({
+      requested: this.items.approach(id)?.requested ?? false,
+      paths: this.deps.repos?.[item.repo]?.approach?.paths ?? [],
+      estimate: report ? report.files : undefined,
+      repo: item.repo,
+    })
+  }
+
+  /**
+   * The task stands at the approach's gate: before its first write run, the agent's approach
+   * written and not approved, `factory.approach` on. Only a person's approval or correction
+   * moves it on.
+   */
+  awaitsApproval(id: string): boolean {
+    const a = this.deps.approach?.enabled ? this.items.approach(id) : undefined
+    return Boolean(
+      a && a.agent_text !== null && a.approved_text === null && this.items.runs(id).length === 0,
     )
   }
 }

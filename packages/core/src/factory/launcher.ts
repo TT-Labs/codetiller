@@ -5,6 +5,7 @@ import type { AgentResult, AgentRunInput } from '../agents/agent.js'
 import { launchAgent } from '../agents/launch.js'
 import { openCodeDenied } from '../agents/opencode.js'
 import type { Config } from '../config/config.js'
+import type { RepoMap } from '../context/repo-map.js'
 import type { ResolvedSkill } from '../context/resolve.js'
 import type { GatewayUsage, ModelAccess } from '../sandbox/gateway.js'
 import { UserError } from '../util/errors.js'
@@ -153,7 +154,25 @@ export class Launcher {
         tokens,
       })),
       context_sha256: r.context ? sha256(r.context) : null,
+      ...(r.repoMap
+        ? {
+            repo_map: {
+              sha256: r.repoMap.sha256,
+              fingerprint: r.repoMap.fingerprint,
+              tokens: r.repoMap.tokens,
+            },
+          }
+        : {}),
       human_messages: r.messages,
+      ...(r.approach
+        ? {
+            approach: {
+              sha256: sha256(r.approach.text),
+              approved_by: r.approach.approved_by,
+              corrected: r.approach.corrected,
+            },
+          }
+        : {}),
     }
   }
 }
@@ -191,9 +210,13 @@ export interface FactoryRun {
   prompt: string
   /** the context file as the agent sees it; '' = none */
   context: string
+  /** the repository map in that context file; absent = none */
+  repoMap?: RepoMap
   resumed: string | null
   /** timeline ids of the human messages the prompt carries */
   messages: number[]
+  /** the approved approach the prompt carries; absent = none */
+  approach?: { text: string; approved_by: string | null; corrected: boolean }
   volumes?: AgentRunInput['volumes']
   tmpfs?: string[]
   stateDir?: string

@@ -4,6 +4,7 @@ import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { UserError } from '../util/errors.js'
 import type { GitWorkspaces } from '../workspace/git.js'
+import type { ApproachSettings } from './approach.js'
 import type { Forge } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { Via, WorkItem } from './model.js'
@@ -18,6 +19,16 @@ import type { Project, Tracker } from './tracker.js'
 
 /** How many tasks run at once unless tiller.yaml `factory.max_concurrent` says otherwise. */
 export const MAX_CONCURRENT = 2
+
+/** tiller.yaml `factory.repo_map`: true or false; absent = off. */
+export function repoMapSetting(raw: unknown): boolean {
+  if (raw === undefined || raw === null) return false
+  if (typeof raw !== 'boolean')
+    throw new UserError(
+      `tiller.yaml factory.repo_map must be true or false, not ${JSON.stringify(raw)}`,
+    )
+  return raw
+}
 
 /** tiller.yaml `factory.max_concurrent`: a positive integer; absent = `MAX_CONCURRENT`. */
 export function maxConcurrentSetting(raw: unknown): number {
@@ -70,12 +81,24 @@ export interface FactoryDeps {
   /** read-only assessment before a task's first run; undefined / disabled = runs start directly */
   preflight?: PreflightLimits
   /**
+   * tiller.yaml `factory.approach`: a read-only agent writes the approach of a task that wants
+   * one (`factory.repos.<repo>.approach.paths`, or asked for when queued) and the task waits for
+   * a person to approve or replace it before its first write run. Undefined / disabled = off
+   */
+  approach?: ApproachSettings
+  /**
    * tiller.yaml `factory.model_limits`: task size and run limits per model, for whichever model a
    * run actually runs on. A model without an entry keeps `preflight` and its agent config's limits.
    */
   modelLimits?: ModelLimitsByModel
   /** factory skills (`name@N`) every task gets, before the repository's and the config's */
   skills?: string[]
+  /**
+   * tiller.yaml `factory.repo_map`: write runs get a map of the repository in their context file
+   * (made from the tree at the base commit, kept per repository and layout). An agent config's
+   * own `repo_map` wins. Default off.
+   */
+  repoMap?: boolean
   /**
    * second reader: a read-only agent reads every change that passed verification. `fix: auto`
    * sends its concerns back to the agent before the PR opens; a repository may override it all.

@@ -14,16 +14,22 @@ export function issueText(
   messages: string[],
   questions: string[] = [],
   fromFactory: string[] = [],
+  /** the approach a person approved (or wrote) before the first run; under its own heading */
+  approach?: string,
 ): string {
   // what the preflight asked, so the human's answers below make sense to the implementing agent
   const asked = questions.length
     ? `\n\n## Questions raised before the run\n\n${questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}`
     : ''
+  // its own headings go one level down, under the section's
+  const approved = approach?.trim()
+    ? `\n\n## Approved approach\n\nA person approved this approach before the run. Follow it; if the code shows it cannot work, say so instead of doing something else.\n\n${approach.trim().replace(/^(#{1,5})(?=[ \t])/gm, '#$1')}`
+    : ''
   const extra = messages.length
     ? `\n\n## Additional instructions from the human\n\n${messages.join('\n\n')}`
     : ''
   const factory = fromFactory.length ? `\n\n## From the factory\n\n${fromFactory.join('\n\n')}` : ''
-  return `# ${item.title}\n\n${item.body}${asked}${factory}${extra}`
+  return `# ${item.title}\n\n${item.body}${asked}${approved}${factory}${extra}`
 }
 
 /** What the agent is told when the repository's CI failed on the commit it delivered. */
