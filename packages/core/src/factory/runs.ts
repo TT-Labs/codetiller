@@ -849,14 +849,18 @@ Asking once more.`
     if (fresh) {
       // what a human said before this round: the new session has not heard it
       const open = new Set(pending.map((m) => m.id))
-      const earlier = items
-        .events(item.id)
-        .filter((e) => e.kind === 'message' && e.actor !== 'factory' && !open.has(e.id))
-        .map((e) => e.text ?? '')
-        .filter(Boolean)
+      const events = items.events(item.id)
+      const said = events.filter((e) => e.kind === 'message' && !open.has(e.id) && e.text)
+      const earlier = said.filter((e) => e.actor !== 'factory').map((e) => e.text as string)
+      // what the factory said with the task, as the first run read it (the setting's answer to
+      // the preflight's questions); its later messages (CI, findings, conflicts) are in the diff
+      const firstRun = events.find((e) => e.kind === 'run_started')?.id ?? Number.POSITIVE_INFINITY
+      const withTask = said
+        .filter((e) => e.actor === 'factory' && e.id < firstRun)
+        .map((e) => e.text as string)
       const template = TEMPLATES.fresh
       const prompt = freshPrompt(await this.base.paths.prompt(template), {
-        task: taskText(earlier, []),
+        task: taskText(earlier, withTask),
         diff: cappedDiff(await repo.branchDiff(item.base_commit)),
         notes,
         messages,

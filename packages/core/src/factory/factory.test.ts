@@ -9899,8 +9899,18 @@ it('a task cancelled while its approach is written ends there; what it spent cou
  * line to `b.txt`, keeps a session file in the state dir and names session `sess-<n>`. Run once,
  * then sent back with a message and run again.
  */
-async function followupRounds(followup?: FollowupSettings) {
-  const fx = await preflightFactory(DONE, {}, undefined, undefined, followup ? { followup } : {})
+async function followupRounds(
+  followup?: FollowupSettings,
+  /** the task is assessed first, with these limits, and the assessment answers `assessment` */
+  preflight?: { limits: Partial<PreflightLimits>; assessment: string },
+) {
+  const fx = await preflightFactory(
+    preflight ? [preflight.assessment, DONE] : DONE,
+    preflight?.limits ?? {},
+    undefined,
+    undefined,
+    followup ? { followup } : {},
+  )
   const { root, factory, item, requests, prompts } = fx
   const profile = join(root, 'datasets', 'p', 'profile.yaml')
   writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
@@ -9917,7 +9927,9 @@ async function followupRounds(followup?: FollowupSettings) {
     ...inner,
     exec: async (req) => {
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
-      if (!promptFile) return inner.exec(req)
+      // the assessment reads a read-only export: only write runs change the branch
+      const readOnly = req.mounts?.find((m) => m.container === '/workspace')?.readonly
+      if (!promptFile || readOnly) return inner.exec(req)
       n++
       appendFileSync(join(ws, 'b.txt'), `round ${n}\n`)
       writeFileSync(join(state, 'session.jsonl'), `session after round ${n}\n`)
@@ -9928,7 +9940,8 @@ async function followupRounds(followup?: FollowupSettings) {
   }
   const agents = () =>
     requests.filter((r) => r.mounts?.some((m) => m.container === '/tiller/prompt.md'))
-  await factory.enqueue(item.id, 'mind the edge cases', { skipPreflight: true })
+  if (preflight) fx.items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  else await factory.enqueue(item.id, 'mind the edge cases', { skipPreflight: true })
   await factory.execute(item.id)
   return { ...fx, ws, state, agents, prompts }
 }
@@ -10016,4 +10029,28 @@ it('factory.followup.continue: fresh: a new session reads the task, the diff so 
   expect(third).toContain('## Since the last run')
   expect(third.slice(third.indexOf('## Since the last run'))).toContain('one more thing')
   expect(agents().at(-1)?.cmd.join(' ')).not.toContain('--resume')
+})
+
+it("factory.followup.continue: fresh: the task keeps what the factory said with it, the setting's answer to the preflight's questions", async () => {
+  const assessment = answerWith({
+    summary: 's',
+    files: ['a.txt'],
+    concepts: ['x'],
+    questions: ['By date or title? Recommended: by date'],
+  })
+  const fx = await followupRounds(
+    { continue: 'fresh' },
+    { limits: { accept_recommendations: true }, assessment },
+  )
+  const { items, item, factory, prompts } = fx
+  expect(items.preflight(item.id)?.verdict).toBe('answered')
+  const answered = `## Questions raised before the run\n\n1. By date or title? Recommended: by date\n\n## From the factory\n\n${ACCEPTED_RECOMMENDATIONS}`
+  expect(prompts.at(-1)).toContain(answered)
+  await factory.enqueue(item.id, SENT_BACK)
+  await factory.execute(item.id)
+  const fresh = prompts.at(-1) as string
+  expect(fresh).toContain('## The work so far')
+  // the task as the first run read it: the questions with the factory's answer to them
+  expect(fresh).toContain(answered)
+  expect(fresh.slice(fresh.indexOf('## Since the last run'))).toContain(SENT_BACK)
 })
