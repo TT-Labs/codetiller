@@ -873,7 +873,8 @@ Asking once more.`
     const fresh = followup && this.deps.followup?.continue === 'fresh'
     const resume = fresh ? undefined : (item.session_id ?? undefined)
     // The agent's last commit did not pass verification and a human sends it back: it has to
-    // know what failed, whatever the human wrote. (An update or a CI failure says so itself.)
+    // know what failed, whatever the human wrote. (An update or a CI failure says so itself, in
+    // the factory's own message.)
     // a run the rate limit cut off said nothing: the one before it is the last
     const cutOff = items.cutOffRuns(item.id)
     const runs = items.runs(item.id)
@@ -883,7 +884,8 @@ Asking once more.`
       verdict?.text &&
       verdict.run_id === lastRun?.id &&
       (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
-    if (followup && failedLast && !messages.some((m) => m.includes('verification')))
+    const said = pending.some((m) => m.actor === 'factory' && m.text.includes('verification'))
+    if (followup && failedLast && !said)
       notes.push(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
       )

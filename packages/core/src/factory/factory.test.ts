@@ -10400,6 +10400,16 @@ async function followupRounds(
 
 const SENT_BACK = 'please also cover $& in b'
 
+it('a human message that speaks of verification does not keep the failed verdict from the agent', async () => {
+  const { items, item, factory, prompts } = await followupRounds()
+  const failed = items.lastVerified(item.id)?.text as string
+  await factory.enqueue(item.id, 'the verification is right, fix b')
+  await factory.execute(item.id)
+  expect(prompts.at(-1)).toContain(
+    `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${failed}\n\n---\n\nthe verification is right, fix b`,
+  )
+})
+
 it('factory.followup default (resume): the follow-up resumes the session with the prompt of continue.md, as before', async () => {
   const fx = await followupRounds()
   const { root, items, item, factory, prompts, agents, state } = fx
