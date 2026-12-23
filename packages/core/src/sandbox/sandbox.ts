@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
+import { type DiskWatch, stoppedLine, watchDisk } from './disk.js'
 import { reapOwnNetworks } from './network.js'
 import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
 import type { VolumeHost } from './run-volumes.js'
@@ -106,6 +107,11 @@ export interface ExecResult {
    * a line in its place says so. `onStdout` got the start only.
    */
   truncated?: boolean
+  /**
+   * the sandbox stopped the container itself, and why: the directories it can write grew past
+   * what they may hold (`watchDisk`). `stderr` ends with the same reason.
+   */
+  stopped?: string
 }
 
 /** One interface; Docker now, E2B/Daytona/k8s later. */
@@ -146,9 +152,16 @@ export class DockerSandbox implements WorkerSandbox, VolumeHost {
    * `owner`: the worker of one installation. Its containers carry the name as a label, so the
    * next worker of that installation can remove what a killed one left running (`reap`).
    * `maxOutput`: bytes of stdout, and of stderr, kept of one container (default MAX_OUTPUT).
+   * `disk`: how much a container may hold in the directories of the host it can write (its
+   * writable mounts), and how often that is measured; past it the container is stopped.
    */
   constructor(
-    private readonly opts: { registry?: RegistryProxy; owner?: string; maxOutput?: number } = {},
+    private readonly opts: {
+      registry?: RegistryProxy
+      owner?: string
+      maxOutput?: number
+      disk?: DiskWatch
+    } = {},
   ) {}
 
   private docker(args: string[]): Promise<string> {
@@ -291,6 +304,16 @@ export class DockerSandbox implements WorkerSandbox, VolumeHost {
       let stderr = ''
       let timedOut = false
       let overflow = false
+      // why the container was stopped for what it wrote to the host's disk, when it was
+      let stopped: string | undefined
+      const unwatch = watchDisk(
+        (req.mounts ?? []).filter((m) => !m.readonly).map((m) => m.host),
+        (why) => {
+          stopped = why
+          spawn('docker', ['kill', name])
+        },
+        this.opts.disk,
+      )
       // of stdout: all that came, and what is kept from its start
       let total = 0
       let bytes = 0
@@ -335,22 +358,28 @@ export class DockerSandbox implements WorkerSandbox, VolumeHost {
       })
       child.on('error', (e) => {
         this.running.delete(name)
+        clearTimeout(timer)
+        unwatch()
         reject(e)
       })
       child.on('close', (exitCode) => {
         this.running.delete(name)
         clearTimeout(timer)
+        unwatch()
         if (!overflow) stdout += joinEnds(decoder, outTail.end(), outTail.dropped)
         stderr += joinEnds(errDecoder, errTail.end(), errTail.dropped)
+        if (stopped)
+          stderr += `${stderr && !stderr.endsWith('\n') ? '\n' : ''}${stoppedLine(stopped)}\n`
         const truncated = (!overflow && outTail.dropped > 0) || errTail.dropped > 0
         resolve({
-          exitCode: overflow ? 137 : exitCode,
+          exitCode: overflow || stopped ? 137 : exitCode,
           timedOut,
           stdout,
           stderr,
           duration_s: (performance.now() - started) / 1000,
           ...(overflow ? { overflow } : {}),
           ...(truncated ? { truncated } : {}),
+          ...(stopped ? { stopped } : {}),
         })
       })
     })

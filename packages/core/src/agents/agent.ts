@@ -23,8 +23,12 @@ export interface AgentResult {
   transcript: string // raw JSONL
   finalText?: string // agent's final message
   stderr?: string
-  /** the run ended at its turn limit (`limits.max_turns`); its exit stays `error` */
-  limit?: 'max_turns'
+  /**
+   * the limit that ended the run; its exit stays `error`. `max_turns`: its turn limit
+   * (`limits.max_turns`). `stopped: <why>`: the sandbox stopped its container, for the reason
+   * given (its workspace grew past `factory.workspace_gb`).
+   */
+  limit?: 'max_turns' | `stopped: ${string}`
   /**
    * Claude Code's result event said `is_error`: its `finalText` is then Claude Code's own error
    * message (`API Error: …`), not the agent's prose. Set by the Claude Code adapter only.
@@ -107,6 +111,9 @@ export function limitHit(
   limits: Config['limits'],
   origin?: LimitOrigin,
 ): string | undefined {
+  // not a limit of the agent config: the sandbox's own, said in its words
+  if (agent.limit?.startsWith('stopped: '))
+    return `the run's container was stopped: ${agent.limit.slice('stopped: '.length)}`
   const name = (k: keyof Config['limits']) =>
     origin?.from?.[k] === 'daily'
       ? 'what was left today of security.max_cost_usd_per_day'

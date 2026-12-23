@@ -3,6 +3,7 @@ import { mkdir, open, rm } from 'node:fs/promises'
 import https from 'node:https'
 import { isAbsolute, join, relative } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { type DiskWatch, stoppedLine, watchDisk } from './disk.js'
 import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
 import {
   type ExecRequest,
@@ -101,7 +102,20 @@ export interface KubernetesSandboxOptions {
   poll_ms?: number
   /** bytes of stdout, and of stderr, kept of one pod (default MAX_OUTPUT) */
   maxOutput?: number
+  /**
+   * how much a pod may hold in the directories of the claim it can write (its writable mounts),
+   * and how often that is measured; past it the pod is stopped
+   */
+  disk?: DiskWatch
+  /**
+   * the most a pod may write outside its mounts (its container's own filesystem, `/tmp`), as a
+   * Kubernetes quantity; past it the kubelet evicts the pod. Default EPHEMERAL_STORAGE.
+   */
+  ephemeralStorage?: string
 }
+
+/** what a sandbox pod may write to its node's disk outside its mounts, unless configured */
+export const EPHEMERAL_STORAGE = '10Gi'
 
 export const SANDBOX_LABEL = { 'app.kubernetes.io/name': 'tiller-sandbox' }
 const IO = '/tiller-io'
@@ -353,9 +367,15 @@ export class KubernetesSandbox implements WorkerSandbox {
             ...(req.workdir ? { workingDir: req.workdir } : {}),
             env: Object.entries(req.env ?? {}).map(([k, value]) => ({ name: k, value })),
             resources: {
-              limits: { cpu: String(l.cpus ?? 2), memory: quantity(l.memory ?? '4g') },
-              // scheduled by what it usually needs, stopped at what it may take at most
-              requests: { cpu: '250m', memory: '256Mi' },
+              limits: {
+                cpu: String(l.cpus ?? 2),
+                memory: quantity(l.memory ?? '4g'),
+                // the container's own filesystem and logs: the node's disk, which is not the claim
+                'ephemeral-storage': this.opts.ephemeralStorage ?? EPHEMERAL_STORAGE,
+              },
+              // scheduled by what it usually needs, stopped at what it may take at most (without
+              // a request of its own a limit would be the request: a node would have to have it free)
+              requests: { cpu: '250m', memory: '256Mi', 'ephemeral-storage': '256Mi' },
             },
             securityContext: {
               allowPrivilegeEscalation: false,
@@ -397,6 +417,16 @@ export class KubernetesSandbox implements WorkerSandbox {
       stderr,
       duration_s: (performance.now() - started) / 1000,
     })
+    // why the pod was stopped for what it wrote to the claim, when it was
+    let stopped: string | undefined
+    // its mounts, not its named volumes: those are caches of many runs and grow with them
+    const unwatch = watchDisk(
+      (req.mounts ?? []).filter((m) => !m.readonly).map((m) => m.host),
+      (why) => {
+        stopped = why
+      },
+      this.opts.disk,
+    )
     try {
       const made = await this.opts.api.call('POST', this.pods, this.podFor(req, name))
       if (made.status >= 300) {
@@ -450,6 +480,8 @@ export class KubernetesSandbox implements WorkerSandbox {
         await new Promise((r) => setTimeout(r, this.opts.poll_ms ?? 400))
         await pump()
         if (overflowed()) return await finish(137, false)
+        // the parts of the claim it can write grew past what they may hold: the pod goes (below)
+        if (stopped) return { ...(await finish(137, false, stoppedLine(stopped))), stopped }
         const res = await this.opts.api.call('GET', `${this.pods}/${name}`).catch(() => null)
         // the API not answering for a moment says nothing about the pod
         if (!res || res.status >= 500) {
@@ -496,6 +528,7 @@ export class KubernetesSandbox implements WorkerSandbox {
         }
       }
     } finally {
+      unwatch()
       this.running.delete(name)
       await this.remove(name)
       await rm(io, { recursive: true, force: true }).catch(() => {})

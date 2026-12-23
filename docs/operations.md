@@ -296,6 +296,17 @@ An installation uses two disks, and `doctor` checks both:
 - The working directory (`disk`): repositories, task workspaces, transcripts, and the copies of each task's agent state taken before its follow-up runs (below).
 - Docker's disk (`docker disk`): the factory and sandbox images (about 3 GB per release), the dependency volumes of each repository, and what every sandbox writes outside its workspace, `/tmp` included.
 
+**What bounds a run.** A container that writes without end must not fill either disk:
+
+| Where it writes | Docker host | Kubernetes |
+| --- | --- | --- |
+| Its workspace and the other directories of the working directory it can write | [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB: the factory measures them every 30 seconds and stops the container | the same |
+| Its own filesystem, `/tmp` included | no limit: Docker's disk | `ephemeral-storage` limit of the pod, 10 GiB (`TILLER_EPHEMERAL_STORAGE`): the kubelet evicts the pod |
+| Scratch directories mounted as tmpfs | counted as the container's memory (4 GB) | the same |
+| Dependency volumes and package caches | no limit: Docker's disk | the claim's size |
+
+The check of the workspace is a measurement every 30 seconds, not a quota: a container can pass the limit by what it writes in that time before it is stopped. On a Docker host nothing bounds what a container writes to its own filesystem: Docker's `--storage-opt size=` works only on some storage drivers (overlay2 on xfs with project quotas) and is not used. Give Docker's disk room, keep it apart from the system's, and watch `docker disk` in `doctor`.
+
 When Docker's disk is full, an agent stops with `No space left on device` and its run fails. The task's timeline shows the last lines the agent wrote to its error output, which is where that message appears. The whole output is in `agent.stderr.log` in the run's artifacts, up to 64 MB. Of a longer output, and of a longer error output, the factory keeps the first 48 MB and the last 16 MB, with a line between them that says how many bytes it left out (`[tiller: … bytes of output left out here]`). A run that fails with `agent error` and nothing after it wrote no error output.
 
 To free space on Docker's disk:

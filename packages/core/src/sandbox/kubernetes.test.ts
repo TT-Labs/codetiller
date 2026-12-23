@@ -143,8 +143,8 @@ it('a request becomes a pod: parts of the claim, no token, not root, no capabili
     capabilities: { drop: ['ALL'] },
   })
   expect(c.resources).toEqual({
-    limits: { cpu: '2', memory: '4Gi' },
-    requests: { cpu: '250m', memory: '256Mi' },
+    limits: { cpu: '2', memory: '4Gi', 'ephemeral-storage': '10Gi' },
+    requests: { cpu: '250m', memory: '256Mi', 'ephemeral-storage': '256Mi' },
   })
   expect(pod.spec).toMatchObject({
     restartPolicy: 'Never',

@@ -109,9 +109,10 @@ export function parseOpenCodeStream(raw: string): OpenCodeSummary {
 
 /** `ok` only when the process exited cleanly and the agent's last step ended on its own. */
 export function openCodeExit(
-  res: { exitCode: number | null; timedOut: boolean },
+  res: { exitCode: number | null; timedOut: boolean; stopped?: string },
   summary: Pick<OpenCodeSummary, 'lastReason'>,
 ): AgentExit {
+  if (res.stopped) return 'error'
   if (res.timedOut) return 'timeout'
   return res.exitCode === 0 && summary.lastReason === 'stop' ? 'ok' : 'error'
 }
@@ -251,6 +252,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       transcript: res.stdout,
       finalText: s.finalText,
       stderr: res.stderr,
+      ...(res.stopped ? { limit: `stopped: ${res.stopped}` as const } : {}),
       session_id: s.session_id,
     }
   }

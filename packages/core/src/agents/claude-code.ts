@@ -122,13 +122,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const res = await input.sandbox.exec(this.request(input))
     const ev = parseClaudeStream(res.stdout)
     const { version, stderr } = takeHarnessVersion(res.stderr)
-    const exit = res.timedOut
-      ? 'timeout'
-      : ev?.subtype === 'error_max_budget_usd'
-        ? 'budget'
-        : !ev || ev.is_error || res.exitCode !== 0
-          ? 'error'
-          : 'ok'
+    const exit = res.stopped
+      ? 'error'
+      : res.timedOut
+        ? 'timeout'
+        : ev?.subtype === 'error_max_budget_usd'
+          ? 'budget'
+          : !ev || ev.is_error || res.exitCode !== 0
+            ? 'error'
+            : 'ok'
     return {
       exit,
       cost_usd: ev?.total_cost_usd ?? null,
@@ -141,9 +143,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       transcript: res.stdout,
       finalText: ev?.result,
       stderr,
-      ...(exit === 'error' && ev?.subtype === 'error_max_turns'
-        ? { limit: 'max_turns' as const }
-        : {}),
+      ...(res.stopped
+        ? { limit: `stopped: ${res.stopped}` as const }
+        : exit === 'error' && ev?.subtype === 'error_max_turns'
+          ? { limit: 'max_turns' as const }
+          : {}),
       ...(ev?.is_error ? { result_is_error: true as const } : {}),
       session_id: ev?.session_id,
     }

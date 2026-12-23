@@ -69,6 +69,7 @@ import {
   type VolumeHost,
   type WorkerSandbox,
   WorkItems,
+  workspaceGbSetting,
 } from '@codetiller/core'
 import { parse } from 'yaml'
 
@@ -265,6 +266,31 @@ export function loadLocalModels(): LocalModels | undefined {
 }
 
 /**
+ * tiller.yaml `factory.workspace_gb`: how much a container may hold in the directories of the
+ * working dir it can write, before the sandbox stops it. A broken value is an error here.
+ */
+export function loadWorkspaceGb(): number {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  const factory = (parse(raw) as { factory?: { workspace_gb?: unknown } } | null)?.factory
+  return workspaceGbSetting(factory?.workspace_gb)
+}
+
+/**
+ * `TILLER_EPHEMERAL_STORAGE`: on Kubernetes, the most a sandbox pod may write outside its mounts
+ * (a quantity such as `10Gi`); unset = the sandbox's default.
+ */
+function ephemeralStorage(): string | undefined {
+  const raw = process.env.TILLER_EPHEMERAL_STORAGE
+  if (!raw) return undefined
+  if (!/^[1-9]\d*(Mi|Gi)$/.test(raw))
+    throw new Error(`TILLER_EPHEMERAL_STORAGE must be a size such as 10Gi or 500Mi, not ${raw}`)
+  return raw
+}
+
+/**
  * The sandbox every command uses. Dependency installs reach the package registries through a
  * read-only proxy on a closed network (`TILLER_EGRESS=direct`: open network, without the gateway).
  */
@@ -278,6 +304,7 @@ export function dockerSandbox(owner?: string): WorkerSandbox {
 const RUN_VOLUMES_DIR = () => resolve('.cache', 'run-volumes')
 
 function sandboxOf(owner?: string): WorkerSandbox {
+  const disk = { gb: loadWorkspaceGb() }
   if (ON_KUBERNETES) {
     const k = kube()
     const { token, problem } = k.registryAdmin
@@ -297,10 +324,12 @@ function sandboxOf(owner?: string): WorkerSandbox {
       // next to the factory's own pod: one node mounts the claim
       colocate: { 'app.kubernetes.io/name': 'tiller' },
       networks: k.networks,
+      disk,
+      ephemeralStorage: ephemeralStorage(),
     })
   }
-  if (process.env.TILLER_EGRESS === 'direct') return new DockerSandbox({ owner })
-  return new DockerSandbox({ registry: registryProxy(owner), owner })
+  if (process.env.TILLER_EGRESS === 'direct') return new DockerSandbox({ owner, disk })
+  return new DockerSandbox({ registry: registryProxy(owner), owner, disk })
 }
 
 /**

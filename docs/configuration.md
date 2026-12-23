@@ -24,6 +24,8 @@ factory:
 
   # days without a use after which the dependency volume of a single change is removed
   run_volume_days: 7
+  # GB a container may hold in the directories of the working dir it can write (its workspace)
+  workspace_gb: 10
 
   # read-only assessment before a task's first run
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
@@ -115,6 +117,18 @@ How many tasks the factory runs at once, a positive integer. Default `2`. Each r
 ### factory.run_volume_days
 
 After how many days without a use the worker removes a dependency volume that holds the install of one change (`tiller-rundeps-…`), a number of at least `1`. Default `7`. See [Disk space](operations.md#disk) for what is removed and when. Any other value is an error when the worker starts.
+
+### factory.workspace_gb
+
+How much one container may hold on the working directory's disk, in GB: a positive number, default `10`. Any other value is an error when `tiller.yaml` is read.
+
+It applies to every container the factory starts — an agent's, a dependency install's, a test run's — and counts the directories of the working directory that the container can write: the task's workspace, the agent's saved state, a test run's report directory. While the container runs, the factory measures them every 30 seconds, by the space they take on disk, without following links. When they hold more than the limit, it stops the container. An agent's run then fails, and the task's timeline says `the run's container was stopped: its workspace grew past 10 GB (factory.workspace_gb)`; a test run or an install ends with that line in its output.
+
+Two more things stop a container the same way: more than 2,000,000 files and directories there (each takes an inode), and a directory there that the factory cannot read at two checks in a row (mode `000`, say), because what it cannot read it cannot count.
+
+Raise the limit for a repository whose checkout and build output are larger; a task in such a repository otherwise fails on its first run. The files a stopped container wrote stay in the task's workspace until the workspace is removed.
+
+What it does not count: a container's own filesystem and `/tmp`, and the dependency volumes and package caches. On a Docker host those are on Docker's disk and have no limit; on Kubernetes the first has one (`TILLER_EPHEMERAL_STORAGE`) and the second is bounded by the claim's size. See [Disk](operations.md#disk).
 
 ### factory.preflight
 
@@ -870,6 +884,7 @@ kubectl -n tiller rollout restart deploy/tiller
 | `TILLER_SANDBOX` | unset (Docker) | `kubernetes`: sandboxes are pods of the cluster the factory runs in. Set by the manifests. |
 | `TILLER_BASE_IMAGE` | `ghcr.io/tt-labs/codetiller-base:<release>`; from a clone `codetiller/base:dev` | The sandbox image for repositories that name none. |
 | `TILLER_CLAIM` | `tiller-home` | Kubernetes: the PersistentVolumeClaim of the working directory. |
+| `TILLER_EPHEMERAL_STORAGE` | `10Gi` | Kubernetes: the most a sandbox pod may write outside its mounts (its container's own filesystem, `/tmp`), as a quantity in `Mi` or `Gi`. A pod that writes more is evicted by the kubelet and its run fails. Set it on the factory's container. |
 | `TILLER_GATEWAY_URL` | `http://tiller-gateway:8080` | Kubernetes: where the model gateway is. |
 | `TILLER_NETWORKS` | unset (a network per run) | Docker: `shared` puts all agents on the network `tiller-agents` and all installs on `tiller-install`, in place of a network for each run and each install. Containers of different runs can then reach each other's ports. Only for a host whose Docker daemon has no address ranges for a network per run: see [Networks](install-docker.md#networks). |
 | `TILLER_MAX_BODY_MB` | `16` | The largest request body the model gateway accepts, in MB (1 to 32). On Docker the factory passes it to the gateway; on Kubernetes set it on the gateway's container. See [Limits that protect the gateway](trust-boundary.md#limits-that-protect-the-gateway). |

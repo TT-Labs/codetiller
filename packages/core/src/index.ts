@@ -185,6 +185,7 @@ export {
   trustedPeer,
 } from './ops/proxy-auth.js'
 export { RepoProfileSchema } from './profile/profile.js'
+export { workspaceGbSetting } from './sandbox/disk.js'
 export {
   DockerGateway,
   type ModelGateway,
