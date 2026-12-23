@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import type { FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
@@ -113,6 +113,27 @@ it('a refused verification goes back to the state it left, not to the RUNNING re
   )
   // it was RUNNING, with nothing running
   expect(items.get(item.id)?.state).toBe('PR_OPEN')
+})
+
+it('the pull request is told apart what a person accepted: removed tests and changed check files', async () => {
+  const { root, items, factory, item, repo, comments } = await taskWithPr()
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const last = { removed: ['b.test.ts > gone', 'b.test.ts > too'], sensitive: ['vitest.config.ts'] }
+  const accept = async (what: { acceptRemoved?: boolean; acceptChecks?: boolean }) => {
+    writeFileSync(join(repo.holder, 'verification.json'), JSON.stringify(last))
+    await (await factory.verifyAgain(item.id, what)).done
+    seedState(items, item.id, ['REVIEW'], 'PR_OPEN')
+    return comments.at(-1)?.split('\n')[0]
+  }
+  expect(await accept({ acceptChecks: true })).toBe(
+    '**Verified again, 1 changed check file(s) accepted by a human.** Nothing pushed.',
+  )
+  expect(await accept({ acceptRemoved: true, acceptChecks: true })).toBe(
+    '**Verified again, 2 removed test(s) and 1 changed check file(s) accepted by a human.** Nothing pushed.',
+  )
+  expect(await accept({ acceptRemoved: true })).toBe(
+    '**Verified again, 2 removed test(s) accepted by a human.** Nothing pushed.',
+  )
 })
 
 it('an update that conflicts after the task left RUNNING queues nothing and says so; it said `enqueued`', async () => {

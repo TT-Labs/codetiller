@@ -176,23 +176,23 @@ it('removed tests are accepted by the human, after a confirmation, and the branc
   })
 })
 
-it('changed checks can be accepted only when the change fails with the old ones', () => {
+it('changed checks can be accepted only when the change fails with the old ones, told from the data', () => {
   const sensitive = ['vitest.config.ts']
-  const view = show(
-    detail({ verification: verified('pass', 'verification passed: 3 tests', { sensitive }) }),
-  )
-  expect(screen.queryByText('Accept changed checks')).toBeNull()
-  view.unmount()
-  show(
-    detail({
-      verification: verified(
-        'fail',
-        'verification failed: 1 test fails with the checks as they were before this change',
-        { sensitive, baseChecks: ['x.test.ts > subtracts'] },
-      ),
-    }),
-  )
-  expect(screen.getByText('Accept changed checks')).toBeTruthy()
+  const offered = (status: string, lists: Record<string, unknown>) => {
+    // the words of the verdict say nothing to the button
+    const text = 'verification: some words'
+    const view = show(detail({ verification: verified(status, text, { sensitive, ...lists }) }))
+    const button = screen.queryByText('Accept changed checks')
+    view.unmount()
+    return button !== null
+  }
+  expect(offered('pass', {})).toBe(false)
+  expect(offered('error', {})).toBe(false)
+  expect(offered('fail', { baseChecks: ['x.test.ts > subtracts'] })).toBe(true)
+  // the run with the old checks gave no report: it names no test, and nothing else failed
+  expect(offered('fail', {})).toBe(true)
+  expect(offered('fail', { failing: ['a.test.ts > adds'] })).toBe(false)
+  expect(offered('fail', { sensitive: [] })).toBe(false)
 })
 
 it('nothing can be verified or accepted while the agent is running', () => {

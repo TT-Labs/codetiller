@@ -933,3 +933,21 @@ it('says which account the factory acts as: asked once, and again after a failur
   expect(await forge.account()).toBe('jan')
   expect(asked).toBe(2)
 })
+
+it('a list with more entries than are read is an error, not a shorter list; exactly full is whole', async () => {
+  let more = true
+  const fetcher = (async (url: string) => {
+    const page = Number(new URL(url).searchParams.get('page'))
+    const next = page < 10 || more
+    return Response.json(
+      Array.from({ length: 100 }, (_, i) => ({ id: page * 1000 + i })),
+      next ? { headers: { link: `<${url.replace(/page=\d+$/, 'page=99')}>; rel="next"` } } : {},
+    )
+  }) as typeof fetch
+  const api = new GitHubApi('tok', fetcher)
+  await expect(api.list('/repos/o/r/issues')).rejects.toThrow(
+    'GitHub GET /repos/o/r/issues: more than 1000 entries',
+  )
+  more = false
+  expect(await api.list('/repos/o/r/issues')).toHaveLength(1000)
+})

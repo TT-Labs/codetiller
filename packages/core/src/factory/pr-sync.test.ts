@@ -6,7 +6,7 @@ import { GitWorkspaces } from '../workspace/git.js'
 import type { FactoryDeps } from './deps.js'
 import { checkEventRows } from './event-rows.testing.js'
 import { Factory } from './factory.js'
-import type { Forge, PrComment, PrReview, PrStatus } from './forge.js'
+import { type Forge, GitHubForge, type PrComment, type PrReview, type PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
 import { seedState } from './state.testing.js'
 import { FAILED_CI, prComment, taskWithPr, withCi } from './test-support.testing.js'
@@ -399,6 +399,32 @@ it('a token that may not read CI does not stop the sync: comments on the PR are 
   await factory.syncPrs()
   expect(asked).toBe(1)
   expect(items.pulls.ci(item.id)).toBeUndefined()
+})
+
+it('a pull request with more comments than are read is an error of its own: the others are still synced', async () => {
+  const { items, factory, item } = withPr([])
+  const second = items.create({ ...item, title: 'Second' })
+  items.pulls.setPr(second.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
+  seedState(items, second.id, ['IMPORTED'], 'PR_OPEN')
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  const go = { id: 1, user: { login: 'jan' }, author_association: 'OWNER', body: '/tiller go' }
+  deps.forge = new GitHubForge('tok', (async (url: string) => {
+    const { pathname } = new URL(url)
+    if (pathname === '/user') return Response.json({ login: 'tiller' })
+    if (/\/pulls\/\d+$/.test(pathname))
+      return Response.json({ state: 'open', merged: false, mergeable: true })
+    if (pathname.endsWith('/issues/7/comments'))
+      return Response.json(Array(100).fill({ ...go, body: 'chat' }), {
+        headers: { link: `<${url}>; rel="next"` },
+      })
+    if (pathname.endsWith('/issues/8/comments')) return Response.json([go])
+    return Response.json([])
+  }) as typeof fetch)
+  const out = await factory.syncPrs()
+  expect(out.queued).toEqual([second.id])
+  expect(out.errors).toEqual([
+    `${item.id}: GitHub GET /repos/o/r/issues/7/comments: more than 1000 entries`,
+  ])
 })
 
 it('CI one repository does not let the factory read is still followed in the others, and asked again after an hour', async () => {

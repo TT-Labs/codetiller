@@ -282,10 +282,13 @@ export class BranchOps {
       })
       .immediate()
     let accepted: string[] = []
+    // what was accepted, in words for the pull request
+    const said: string[] = []
     try {
       if (opts.acceptRemoved) {
         accepted = await acceptRemoved(repo.holder)
         if (!accepted.length) throw new UserError('the last verification found no removed tests')
+        said.push(`${accepted.length} removed test(s)`)
         const names = accepted.slice(0, 10).map((t) => `- ${t}`)
         const more = accepted.length > 10 ? [`- … ${accepted.length - 10} more`] : []
         const head = `accepted: ${accepted.length} test(s) that no longer run may go`
@@ -298,6 +301,7 @@ export class BranchOps {
         const files = await acceptChecks(repo.holder)
         if (!files.length) throw new UserError('the last verification named no changed check files')
         accepted = [...accepted, ...files]
+        said.push(`${files.length} changed check file(s)`)
         const head = `accepted: ${files.length} changed file(s) that decide how the change is checked`
         this.items.event(
           id,
@@ -324,7 +328,7 @@ export class BranchOps {
           this.base,
           item,
           pr.number,
-          `**Verified again${accepted.length ? `, ${accepted.length} removed test(s) accepted by a human` : ''}.**${d.pushed ? '' : ' Nothing pushed.'}\n\n${checks(d)}\n\n— codetiller · ${id}`,
+          `**Verified again${said.length ? `, ${said.join(' and ')} accepted by a human` : ''}.**${d.pushed ? '' : ' Nothing pushed.'}\n\n${checks(d)}\n\n— codetiller · ${id}`,
           undefined,
         )
       this.base.log(`${id}: verified again → ${this.base.mustGet(id).state}`)
