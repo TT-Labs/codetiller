@@ -151,12 +151,13 @@ const MODEL_SOURCE: Record<string, string> = {
 const VERIFIABLE = ['REVIEW', 'PR_OPEN', 'FAILED']
 
 /**
- * The change fails with the checks as they were before it: tests are named, or (that run gave no
- * report, so none are) it changed checks and failed with nothing else to blame.
+ * The change fails with the checks as they were before it: tests are named, or that run gave no
+ * report. A verdict from before that was recorded says it only by naming no other failure.
  */
 const failsOldChecks = (v: NonNullable<TaskDetail['verification']>) =>
   v.status === 'fail' &&
   (v.baseChecks.length > 0 ||
+    v.baseChecksUnread === true ||
     (v.sensitive.length > 0 && !v.failing.length && !v.removed.length && !v.checks.length))
 
 /**

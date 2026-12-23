@@ -192,6 +192,9 @@ it('changed checks can be accepted only when the change fails with the old ones,
   // the run with the old checks gave no report: it names no test, and nothing else failed
   expect(offered('fail', {})).toBe(true)
   expect(offered('fail', { failing: ['a.test.ts > adds'] })).toBe(false)
+  // nor does it hide behind the tests that fail or are gone besides
+  expect(offered('fail', { failing: ['a.test.ts > adds'], baseChecksUnread: true })).toBe(true)
+  expect(offered('fail', { removed: ['a.test.ts > adds'], baseChecksUnread: true })).toBe(true)
   expect(offered('fail', { sensitive: [] })).toBe(false)
 })
 
