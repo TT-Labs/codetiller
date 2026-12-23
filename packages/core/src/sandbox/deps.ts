@@ -253,7 +253,7 @@ const globsOf = (list: unknown): string[] | null =>
   Array.isArray(list) && list.every((g) => typeof g === 'string') ? (list as string[]) : null
 
 /** Does the workspace pattern `glob` (seen from `root`) take in the directory `dir`? */
-function globHas(root: string, glob: string, dir: string): boolean {
+export function globHas(root: string, glob: string, dir: string): boolean {
   // an exclusion is not followed: the directory counts
   if (glob.startsWith('!')) return false
   const from = posix.normalize(posix.join(root, glob.replace(/\/+$/, '')))

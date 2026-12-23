@@ -230,26 +230,32 @@ it("the lockfile step's timeline entry: its text, and what the text names as dat
 })
 
 it("the reader's factory section: what the factory wrote and checked, nothing when it did neither", () => {
-  expect(factorySection({ written: [] })).toBe('')
-  expect(factorySection({ written: [], resolved: [] })).toBe('')
-  const written = [{ files: ['pnpm-lock.yaml'], commands: ['pnpm i'], commit: 'abcdef12' }]
+  expect(factorySection({ lockfiles: [] })).toBe('')
+  expect(factorySection({ lockfiles: [], resolved: [] })).toBe('')
+  const by = { files: ['go.mod', 'go.sum'], commands: ['go mod tidy'], commit: 'abcdef12' }
   const both = factorySection({
-    written,
+    lockfiles: [
+      { file: 'go.sum', by: { ...by, derived: ['go.sum'] } },
+      { file: 'go.mod', by: { ...by, derived: ['go.sum'] } },
+      { file: 'uv.lock' },
+    ],
     resolved: ['resolved lodash 4.18.1: allowed (target)'],
   })
   expect(both).toContain('## What the factory wrote and checked after the agent')
-  expect(both).toContain('- `pnpm-lock.yaml`: `pnpm i`, commit abcdef12')
-  expect(both).toContain('need no check by hand')
-  expect(both).toContain('Whether the manifest change that caused them is right is still yours')
+  const ran = 'the factory, with `go mod tidy` through the registry proxy'
+  expect(both).toContain(`- \`go.sum\`: ${ran}, made from the base commit's lockfile`)
+  // what started from the agent's file is not said to come from the base
+  expect(both).toContain(`- \`go.mod\`: ${ran}, run on the change as it was`)
+  expect(both).toContain('- `uv.lock`: the agent, not the factory\n')
+  expect(both).toContain('Report an entry that the manifests in the diff do not explain')
   expect(both).toContain('- resolved lodash 4.18.1: allowed (target)')
   // the heading names only what is there
-  const wrote = factorySection({ written })
-  expect(wrote).toMatch(/^## What the factory wrote after the agent\n/)
-  expect(wrote).not.toContain('checked')
-  expect(wrote).not.toContain('resolved-version')
-  const checked = factorySection({ written: [], resolved: ['resolved lodash 4.18.1: allowed'] })
+  expect(factorySection({ lockfiles: [{ file: 'uv.lock' }] })).toMatch(
+    /^## Lockfiles in the diff\n/,
+  )
+  const checked = factorySection({ lockfiles: [], resolved: ['resolved lodash 4.18.1: allowed'] })
   expect(checked).toMatch(/^## What the factory checked after the agent\n/)
-  expect(checked).not.toContain('need no check by hand')
+  expect(checked).not.toContain('Report an entry')
 })
 
 const auto = { enabled: true, fix: 'auto' as const, level: 'concerns' as const, max_rounds: 1 }

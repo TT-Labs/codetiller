@@ -302,40 +302,69 @@ export interface LockfileWrite {
   commands: string[]
   /** the commit, as the timeline names it (abbreviated) */
   commit: string
+  /** those made from the base's lockfile, the manifests and the registry (`lockfile.ts`) */
+  derived?: string[]
+  /** the commit whose lockfile that was */
+  base?: string
+  /** every file of the steps that ran */
+  outputs?: string[]
+}
+
+/** A lockfile of the diff, for the second reader's prompt. */
+export interface LockfileNote {
+  file: string
+  /** the factory's write it is as; absent = the factory did not write it last */
+  by?: LockfileWrite
 }
 
 /** the timeline's word on a lockfile step that committed something */
 export const lockfileWrittenEvent = (w: LockfileWrite): Said<'lockfile_written'> => ({
-  text: `lockfile written by the factory through the registry proxy: ${w.files.join(', ')} (${w.commands.map((c) => `\`${c}\``).join(', ')}) → ${w.commit}`,
+  text: w.commands.length
+    ? `lockfile written by the factory through the registry proxy: ${w.files.join(', ')} (${w.commands.map((c) => `\`${c}\``).join(', ')}) → ${w.commit}`
+    : `lockfile put back as the base has it, what changed it is no longer in the change: ${w.files.join(', ')} → ${w.commit}`,
   cause: 'lockfile_written',
-  detail: { files: w.files, commands: w.commands, commit: w.commit },
+  detail: {
+    files: w.files,
+    commands: w.commands,
+    commit: w.commit,
+    ...(w.derived ? { derived: w.derived } : {}),
+    ...(w.base ? { base: w.base } : {}),
+    ...(w.outputs ? { outputs: w.outputs } : {}),
+  },
 })
 
 /**
  * What the factory itself did to the change after the agent's run, for the second reader's
- * prompt: the lockfiles it wrote (so their hashes and resolved entries are not taken for the
- * agent's typing) and the resolved-version check's result (one that passed or failed; the caller
- * leaves out a skipped one). The heading names only what is there. Empty when there is neither.
+ * prompt: who wrote each lockfile of the diff last, how, and what of it to report; and the
+ * resolved-version check's result (one that passed or failed; the caller leaves out a skipped
+ * one). Facts only: no word on whether a lockfile is right. Empty when there is nothing.
  */
-export function factorySection(input: { written: LockfileWrite[]; resolved?: string[] }): string {
-  const { written, resolved } = input
-  if (!written.length && !resolved?.length) return ''
-  const did = [written.length ? 'wrote' : '', resolved?.length ? 'checked' : '']
+export function factorySection(input: { lockfiles: LockfileNote[]; resolved?: string[] }): string {
+  const { lockfiles, resolved } = input
+  if (!lockfiles.length && !resolved?.length) return ''
+  const did = [lockfiles.some((l) => l.by) ? 'wrote' : '', resolved?.length ? 'checked' : '']
     .filter(Boolean)
     .join(' and ')
-  const out = [`## What the factory ${did} after the agent`, '']
-  if (written.length) {
+  const out = [did ? `## What the factory ${did} after the agent` : '## Lockfiles in the diff', '']
+  if (lockfiles.length)
     out.push(
-      "These files in the diff were written by the factory after the agent finished, not by the agent: the repository's package manager ran on the change through the registry proxy and its output was committed as it came. Their integrity hashes, resolved versions and URLs need no check by hand. Whether the manifest change that caused them is right is still yours to judge.",
+      'Who wrote these files of the diff last:',
       '',
+      ...lockfiles.map(({ file, by }) => {
+        if (!by) return `- \`${file}\`: the agent, not the factory`
+        if (!by.commands.length)
+          return `- \`${file}\`: the factory, put back as the base commit has it, commit ${by.commit}`
+        const from = by.derived?.includes(file)
+          ? "made from the base commit's lockfile (none where it had none) and the manifests of the change, with the package manager's settings and hooks at that commit"
+          : "run on the change as it was, the agent's version of this file included"
+        const ran = by.commands.map((c) => `\`${c}\``).join(', ')
+        return `- \`${file}\`: the factory, with ${ran} through the registry proxy, ${from}, commit ${by.commit}`
+      }),
+      '',
+      "A changed lockfile entry is normal when the manifest change explains it: do not report ordinary churn. Report an entry that the manifests in the diff do not explain (another package's version, a source URL, a hash that changed without its version), and any package manager setting or hook that the diff changes.",
     )
-    for (const w of written) {
-      const ran = w.commands.map((c) => `\`${c}\``).join(', ')
-      out.push(`- ${w.files.map((f) => `\`${f}\``).join(', ')}: ${ran}, commit ${w.commit}`)
-    }
-  }
   if (resolved?.length) {
-    if (written.length) out.push('')
+    if (lockfiles.length) out.push('')
     out.push(
       'The resolved-version check ran on the lockfile at this head. Its result, not to be worked out again:',
       '',

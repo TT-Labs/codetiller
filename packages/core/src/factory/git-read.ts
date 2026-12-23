@@ -24,6 +24,18 @@ export async function fileAt(at: GitAt, commit: string, path: string): Promise<s
   return (await entryOf(at, commit, path)) ? run(at, 'show', `${commit}:${path}`) : null
 }
 
+/** Those of `paths` that are the same at `head` as at `commit`. */
+export async function unchangedSince(
+  repo: Pick<TaskRepo, 'git'>,
+  commit: string,
+  head: string,
+  paths: string[],
+): Promise<string[]> {
+  const args = ['diff', '--name-only', '--no-renames', '-z', commit, head, '--', ...paths]
+  const changed = (await repo.git(args, { GIT_LITERAL_PATHSPECS: '1' })).split('\0')
+  return paths.filter((p) => !changed.includes(p))
+}
+
 /** Is `commit` there, as a commit? */
 export function hasCommit(at: GitAt, commit: string): Promise<boolean> {
   return run(at, 'cat-file', '-e', `${commit}^{commit}`).then(

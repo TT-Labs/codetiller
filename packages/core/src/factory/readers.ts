@@ -21,9 +21,10 @@ import { forgeSafe } from './forge-text.js'
 import { hasCommit, isAncestor, repoFactoryFile } from './git-read.js'
 import type { WorkItems } from './items.js'
 import { spentOver } from './launcher.js'
+import { lockfileNotes } from './lockfile.js'
 import { readManifest } from './manifest.js'
 import { issueText } from './messages.js'
-import { detailOf, type WorkEvent, type WorkItem, type WorkRun } from './model.js'
+import type { WorkEvent, WorkItem, WorkRun } from './model.js'
 import { replyOnPr } from './pr-reply.js'
 import { type ProofFile, type ProofResult, proveFindings, takeProofFiles } from './proof.js'
 import { readTwice } from './read-twice.js'
@@ -42,7 +43,6 @@ import {
   diffForPrompt,
   factorySection,
   guardedPathsJson,
-  type LockfileWrite,
   MAX_DIFF_CHARS,
   operatorReview,
   type ProofMark,
@@ -749,7 +749,7 @@ export class Readers {
         rateLimited: undefined as { retryAfterS?: number } | undefined,
       }
     const factory = factorySection({
-      written: await this.lockfilesWritten(item.id, repo, base, head),
+      lockfiles: await lockfileNotes(repo, items.events(item.id), base, head),
       resolved: opts.resolved,
     })
     const classify = deep ? undefined : (opts.classify ?? (await this.reviewFor(item)).classify)
@@ -978,23 +978,6 @@ export class Readers {
     })
     if (proved.log && o.dir) await writeFile(join(o.dir, 'proof.log'), proved.log).catch(() => {})
     return { results, files }
-  }
-
-  /**
-   * The lockfiles the factory's lockfile step committed in `base..head`, as the timeline names
-   * them: those of an earlier round too (a later step finds the lockfile in step and writes
-   * nothing), none of a commit that is no longer on the branch.
-   */
-  private async lockfilesWritten(
-    id: string,
-    repo: TaskRepo,
-    base: string,
-    head: string,
-  ): Promise<LockfileWrite[]> {
-    const written = this.items.events(id).flatMap((e) => detailOf(e, 'lockfile_written') ?? [])
-    if (!written.length) return []
-    const commits = (await repo.git(['rev-list', `${base}..${head}`])).split('\n').filter(Boolean)
-    return written.filter((w) => commits.some((c) => c.startsWith(w.commit)))
   }
 
   /**
