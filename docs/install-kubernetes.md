@@ -205,6 +205,10 @@ What a pod may write:
 - **To the claim** (its workspace): the factory measures it while the pod runs and stops the pod past [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB by default. The claim's size (`storage.yaml`, 50 GiB) is the bound for everything on it together, the dependency volumes and package caches included; where the storage class enforces the size, a full claim fails writes with `No space left on device`, for the factory's database too.
 - **To the node's disk** (the container's own filesystem, `/tmp`): every sandbox pod has an `ephemeral-storage` limit of 10 GiB and a request of 256 MiB. A pod that writes more is evicted by the kubelet, and its run fails with the kubelet's message. Change the limit with [`factory.container_gb`](configuration.md#factorycontainer_gb) in `tiller.yaml`, or with `TILLER_EPHEMERAL_STORAGE` on the factory's container, which wins.
 
+### When a pod is stopped
+
+A pod that is stopped early (its time ran out, it wrote too much) may write until its last process has ended. The factory deletes it and waits, up to 60 seconds, until the cluster says that its container has ended or that the pod is gone. Only then does it read or change the workspace. A pod that does not end in that time fails the run with `the pod … did not stop within 60 s`; `kubectl -n tiller describe pod <name>` says what holds it. A starting factory waits the same way for pods a killed one left, and does not start while one is still there.
+
 ## Upgrade
 
 Download the archive of the new release as in [step 1](#1-get-the-manifests) (it overwrites the files in `kubernetes`, so keep your edits elsewhere first), carry over what you changed in your copy (`--url`, `newName`, `TILLER_BASE_IMAGE`, if you set them; for a copied sandbox image use the new release's tag), and apply again. Repositories onboarded without an image of their own move to the new sandbox image. The database is migrated when the new factory opens it: see [Operations](operations.md#upgrades-and-the-database).
