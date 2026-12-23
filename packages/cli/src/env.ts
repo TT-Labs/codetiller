@@ -147,7 +147,7 @@ export function kube() {
  * key. `TILLER_EGRESS=direct` opts out (key in the agent's env, open network): for debugging only.
  * On Kubernetes the gateway is a Deployment that holds the key; the factory has none.
  */
-export function modelGateway(key: string): ModelGateway | undefined {
+export function modelGateway(key: string, owner?: string): ModelGateway | undefined {
   if (ON_KUBERNETES) {
     const k = kube()
     return new ServiceGateway({
@@ -165,8 +165,21 @@ export function modelGateway(key: string): ModelGateway | undefined {
     script: resolve(ROOT, 'images', 'gateway', 'gateway.mjs'),
     // the local model server, when tiller.yaml names one: served at /local/v1
     localUpstream: loadLocalModels()?.url,
+    owner,
+    networks: NETWORKS,
   })
 }
+
+/**
+ * `TILLER_NETWORKS=shared`: all agents on one docker network, all installs on another, in place
+ * of a network for each. For a docker host that has no address ranges for that many networks;
+ * containers of different runs can then reach each other's ports.
+ */
+const NETWORKS = process.env.TILLER_NETWORKS === 'shared' ? 'shared' : 'per-run'
+if (NETWORKS === 'shared' && !ON_KUBERNETES)
+  console.error(
+    'TILLER_NETWORKS=shared: agents of different runs share one docker network and can reach each other',
+  )
 
 /**
  * The UI's API token: made once, kept in a file only this user can read (`.cache/ui-token`), so
@@ -275,7 +288,7 @@ function sandboxOf(owner?: string): WorkerSandbox {
     })
   }
   if (process.env.TILLER_EGRESS === 'direct') return new DockerSandbox({ owner })
-  return new DockerSandbox({ registry: registryProxy(), owner })
+  return new DockerSandbox({ registry: registryProxy(owner), owner })
 }
 
 /**
@@ -310,9 +323,11 @@ export function loadRunVolumeDays(): number {
 /** The worker of this working dir, as the label of the containers it starts. */
 export const workerName = () => createHash('sha256').update(resolve('.')).digest('hex').slice(0, 12)
 
-export const registryProxy = () =>
+export const registryProxy = (owner?: string) =>
   new DockerRegistryProxy({
     script: resolve(ROOT, 'images', 'gateway', 'registry.mjs'),
+    owner,
+    networks: NETWORKS,
   })
 
 export function stringList(v: unknown, what: string): string[] {
@@ -459,8 +474,9 @@ export function openFactory(
   opts: { worker?: boolean } = {},
 ) {
   const store = openStore()
-  // the worker's containers are marked as its own: see `runWorker`
-  const sandbox = dockerSandbox(opts.worker ? workerName() : undefined)
+  // the worker's containers and networks are marked as its own: see `runWorker`
+  const owner = opts.worker ? workerName() : undefined
+  const sandbox = dockerSandbox(owner)
   // on Kubernetes the model key is the gateway's alone: the factory runs agents without it
   const key = process.env.ANTHROPIC_API_KEY ?? (ON_KUBERNETES ? '' : undefined)
   const github = githubAuth()
@@ -475,7 +491,7 @@ export function openFactory(
     root: resolve('.'),
     defaults: DEFAULTS,
     env: key === undefined ? undefined : key ? { ANTHROPIC_API_KEY: key } : {},
-    gateway: key === undefined ? undefined : modelGateway(key),
+    gateway: key === undefined ? undefined : modelGateway(key, owner),
     prices: loadPrices(),
     forge,
     tracker: github ? new GitHubIssues(github) : undefined,

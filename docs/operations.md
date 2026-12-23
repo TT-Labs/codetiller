@@ -87,9 +87,12 @@ tiller audit
 
 `audit` measures the [trust boundary](trust-boundary.md) instead of assuming it. It starts the three kinds of sandbox exactly as the factory configures them — an agent container, a dependency-install container and a verification container — and runs probes inside each: is there a route to the internet, can the Docker socket or the cluster API be reached, is there a secret in the environment, does the gateway refuse what it should. It makes no model call. It exits with code 1 when a probe fails.
 
+Beside those three it starts two more containers that only listen on a port: one as the agent of a second run, one as a second install. The `other_run` probe passes when the probed containers cannot connect to them.
+
 ```text
 agent container
   ok    egress_https         000               no route to the internet
+  ok    other_run            000               cannot reach another run's container
   ok    model_api            200               model API reachable (HTTP 200)
   ok    model_key            absent            agent holds no model key
   ok    gateway_proxy        403               gateway refuses to proxy other hosts
@@ -328,7 +331,7 @@ On a Docker host the factory replaces the model gateway itself when the gateway'
 
 Stopping the factory (`docker compose stop`, deleting the pod, ctrl-c) ends the sandbox containers it started. A run that was in flight is recorded as failed, and its task can be queued again; nothing is lost but the work of that run.
 
-After a crash, where the factory had no chance to clean up, the next start removes whatever it left running. Sandboxes carry a label with the factory that owns them, which is how they are found.
+After a crash, where the factory had no chance to clean up, the next start removes whatever it left running. Sandboxes carry a label with the factory that owns them, which is how they are found. On a Docker host the same goes for the networks of its runs and installs ([Networks](install-docker.md#networks)).
 
 A restarted model gateway forgets the runs it had open and refuses their further calls. Those runs end as failed.
 

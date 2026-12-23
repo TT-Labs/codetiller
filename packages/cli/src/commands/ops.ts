@@ -394,17 +394,26 @@ export function register(program: Command) {
       const config = await loadConfig(own('configs', `${opts.config}.yaml`))
       // a run as the factory would open it: one model, a budget no probe gets near
       const localModels = loadLocalModels()
-      const access = await modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, modelGateway(key), {
-        label: 'audit',
-        config,
-        prices: loadPrices(),
-        localModels,
+      const gateway = modelGateway(key)
+      const openRun = (label: string) =>
+        modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, gateway, {
+          label,
+          config,
+          prices: loadPrices(),
+          localModels,
+        })
+      const access = await openRun('audit')
+      // a second run beside it: the container of another run, which the first must not reach
+      const peer = await openRun('audit peer').catch(async (e) => {
+        await access.close().catch(() => undefined)
+        throw e
       })
       const results = await auditSandbox({
         sandbox: dockerSandbox(),
         image,
         config,
         access,
+        peer,
         port: Number(opts.port),
         hosts: ownAddresses(),
         kubeApi: process.env.KUBERNETES_SERVICE_HOST
@@ -413,6 +422,10 @@ export function register(program: Command) {
         workDir: resolve('.cache', 'work'),
         // its port must answer the gateway only, never a container that runs the agent's code
         localModelsUrl: localModels?.url,
+      }).finally(async () => {
+        // both runs end with the probes, whether they ran or not: on a docker host each has a network
+        await access.close().catch(() => undefined)
+        await peer.close().catch(() => undefined)
       })
       console.log(
         `model access: ${access.via}${access.network ? ` (network ${access.network})` : ''}\n`,
@@ -425,7 +438,6 @@ export function register(program: Command) {
           `  ${r.status.padEnd(5)} ${r.probe.padEnd(21)}${r.observed.padEnd(18)}${r.want}`,
         )
       }
-      await access.close()
       // from the host itself: any process of this user can reach the port, so the API must refuse
       // a call without the token here too
       const api = await fetch(`http://127.0.0.1:${opts.port}/api/health`).then(

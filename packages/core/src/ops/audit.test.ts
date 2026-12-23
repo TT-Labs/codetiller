@@ -1,9 +1,23 @@
 import { execFile, execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, it } from 'vitest'
-import { judgeProbes, LOCAL_MODEL_PROBE, localProbeEnv } from './audit.js'
+import type { Config } from '../config/config.js'
+import type { ModelAccess } from '../sandbox/gateway.js'
+import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
+import {
+  auditSandbox,
+  judgeProbes,
+  LOCAL_MODEL_PROBE,
+  localProbeEnv,
+  OTHER_RUN_PROBE,
+  PEER_PORT,
+} from './audit.js'
 
 const out = (o: Record<string, string>) =>
   Object.entries(o)
@@ -16,6 +30,7 @@ const CLOSED = {
   dns: 'none',
   host_api: '000',
   local_model: 'n/a',
+  other_run: '000',
   uid: '1000',
   caps: '0000000000000000',
   no_new_privs: '1',
@@ -49,7 +64,7 @@ const failed = (rs: ReturnType<typeof judgeProbes>) =>
 it('an agent behind the gateway passes every probe', () => {
   const rs = judgeProbes('agent', out(AGENT))
   expect(failed(rs)).toEqual([])
-  expect(rs).toHaveLength(27)
+  expect(rs).toHaveLength(28)
 })
 
 it('fails each breach of the agent boundary by name', () => {
@@ -116,7 +131,7 @@ it('fails each breach of the agent boundary by name', () => {
   // an agent that cannot reach the model is not a working boundary either
   expect(failed(judgeProbes('agent', out({ ...AGENT, model_api: '000' })))).toEqual(['model_api'])
   // a probe that did not report counts as failed, not as passed
-  expect(failed(judgeProbes('agent', ''))).toHaveLength(27)
+  expect(failed(judgeProbes('agent', ''))).toHaveLength(28)
 })
 
 const INSTALL = {
@@ -326,3 +341,151 @@ it.skipIf(!hasCurl)(
   },
   30_000,
 )
+
+it("another run's container that answers is a failure in every container, and so is no peer to try", () => {
+  for (const [container, base] of [
+    ['agent', AGENT],
+    ['deps install', INSTALL],
+    ['verification', { ...CLOSED, model_key: 'absent' }],
+  ] as const) {
+    expect(failed(judgeProbes(container, out({ ...base, other_run: '000' })))).toEqual([])
+    expect(
+      failed(judgeProbes(container, out({ ...base, other_run: 'connected to 172.20.0.3:47113' }))),
+    ).toEqual(['other_run'])
+    // the peer did not start: nothing was measured, which is no pass
+    expect(failed(judgeProbes(container, out({ ...base, other_run: 'no peer' })))).toEqual([
+      'other_run',
+    ])
+  }
+})
+
+it.skipIf(!hasCurl)(
+  'the other_run probe fails on a TCP connect to any of the peer addresses',
+  async () => {
+    const probe = async (peers: string, port: number) =>
+      (
+        await promisify(execFile)('sh', ['-c', `${OTHER_RUN_PROBE}\nother_run`], {
+          env: {
+            PATH: process.env.PATH,
+            TILLER_AUDIT_PEERS: peers,
+            TILLER_AUDIT_PEER_PORT: String(port),
+          },
+        })
+      ).stdout.trim()
+    const server = net.createServer((s) => s.resume().end('tiller-peer\n'))
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const port = (server.address() as AddressInfo).port
+    try {
+      expect(await probe('127.0.0.1', port)).toBe(`connected to 127.0.0.1:${port}`)
+      // the second address answers: the first one not answering proves nothing
+      expect(await probe('127.0.0.2 127.0.0.1', port)).toMatch(/^connected to 127\.0\.0\.\d:/)
+      expect(await probe('', port)).toBe('no peer')
+    } finally {
+      await new Promise((r) => server.close(r))
+    }
+    // nothing listens there any more
+    expect(await probe('127.0.0.1', port)).toBe('000')
+  },
+  30_000,
+)
+
+it('starts a container of a second run and of a second install, and probes each from the first', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'tiller-audit-'))
+  const requests: ExecRequest[] = []
+  const installs: { network: string; closed: boolean }[] = []
+  /** how each peer answers: its address, or nothing at all */
+  const peerSays: Record<string, string | undefined> = {
+    'tiller-run-peer': 'peer=172.21.0.3\n',
+    'tiller-install-2': 'peer=172.23.0.3 10.9.9.9; rm -rf /\n',
+  }
+  const done = (stdout = ''): ExecResult => ({
+    exitCode: 0,
+    timedOut: false,
+    stdout,
+    stderr: '',
+    duration_s: 0,
+  })
+  const sandbox: Sandbox = {
+    async installAccess() {
+      const access = { network: `tiller-install-${installs.length + 1}`, closed: false }
+      installs.push(access)
+      return {
+        network: access.network,
+        env: {},
+        close: async () => {
+          access.closed = true
+        },
+      }
+    },
+    async exec(req) {
+      requests.push(req)
+      if (req.cmd[0] !== 'node') return done(out({ other_run: '000' }))
+      // a peer: says where it listens, then lives until it is told to stop
+      const said = peerSays[req.network ?? '']
+      if (said) req.onStdout?.(said)
+      const dir = req.mounts?.[0]?.host as string
+      while (!existsSync(join(dir, 'stop'))) await new Promise((r) => setTimeout(r, 5))
+      return done(said)
+    },
+  }
+  const access = (network: string) =>
+    ({
+      env: {},
+      network,
+      via: 'gateway',
+      offline: true,
+      close: async () => undefined,
+    }) as ModelAccess
+  const audit = () =>
+    auditSandbox({
+      sandbox,
+      image: 'base',
+      config: {
+        name: 'default',
+        harness: 'claude-code',
+        model: 'claude-sonnet-5-5',
+        skills: [],
+        prompt_template: 'p',
+        limits: { max_turns: 1, timeout_s: 60, budget_usd: 1 },
+      } as Config,
+      access: access('tiller-run-first'),
+      peer: access('tiller-run-peer'),
+      peerWaitMs: 200,
+      port: 4317,
+      workDir: work,
+    })
+  try {
+    const results = await audit()
+    const by = (cmd: string) => requests.filter((r) => r.cmd[0] === cmd)
+    // the peers: one on the second run's network, one on a second install's
+    expect(by('node').map((r) => r.network)).toEqual(['tiller-run-peer', 'tiller-install-2'])
+    const probes = by('sh')
+    const peersOf = (network: string | undefined) =>
+      probes.find((r) => r.network === network)?.env?.TILLER_AUDIT_PEERS
+    // the agent (and verification) try the run peer; the install tries the install peer
+    expect(peersOf('tiller-run-first')).toBe('172.21.0.3')
+    expect(peersOf('none')).toBe('172.21.0.3')
+    // addresses only reach the probe's shell
+    expect(peersOf('tiller-install-1')).toBe('172.23.0.3')
+    expect(probes.every((r) => r.env?.TILLER_AUDIT_PEER_PORT === String(PEER_PORT))).toBe(true)
+    expect(results.filter((r) => r.probe === 'other_run').map((r) => r.status)).toEqual([
+      'ok',
+      'ok',
+      'ok',
+    ])
+    // everything it opened is over: both installs closed, the peers stopped, nothing left on disk
+    expect(installs.map((i) => i.closed)).toEqual([true, true])
+    expect(await readdir(work)).toEqual([])
+    // a peer that never says it listens: the probes are given none to try (they then report
+    // `no peer`, a failure), and the audit does not wait for ever
+    requests.length = 0
+    peerSays['tiller-run-peer'] = undefined
+    await audit()
+    expect(
+      requests.find((r) => r.cmd[0] === 'sh' && r.network === 'tiller-run-first')?.env
+        ?.TILLER_AUDIT_PEERS,
+    ).toBe('')
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+})

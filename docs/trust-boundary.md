@@ -24,6 +24,8 @@ It does not have: the model key, the GitHub token, the Docker socket or the clus
 
 The agent's container joins a network with no route out and reaches only the **model gateway**.
 
+That network is the run's own. On a Docker host the factory creates a network for every run (`tiller-run-<id>`), which the gateway joins, and removes it when the run is closed. No other run's container is on it, so a port one agent opens (a dev server it starts) cannot be reached by the agent of another task or another repository. On Kubernetes a sandbox pod accepts no connection from anything, by NetworkPolicy. `tiller audit` starts a container of a second run that listens and checks that the first cannot connect to it (`other_run`). How many networks a Docker host has room for: [Networks](install-docker.md#networks).
+
 The gateway forwards three things to the Anthropic API — creating messages, counting tokens, listing models — and adds the API key itself. It can also forward to a [local model server](#a-local-model-server) and to the [OpenAI Responses API](#the-openai-responses-api), each with rules of its own below. On the Anthropic route it refuses everything else:
 
 - other hosts and `CONNECT` tunnels,
@@ -153,7 +155,7 @@ Runs are opened and closed by the factory only. An agent cannot open a run or ra
 
 ## Dependency installs
 
-Installing dependencies runs code the agent may have chosen: install scripts, a lockfile it edited. An install therefore runs in its own container, on a second closed network, and sees only the **registry proxy**.
+Installing dependencies runs code the agent may have chosen: install scripts, a lockfile it edited. An install therefore runs in its own container, on a closed network of its own (`tiller-install-<id>` on a Docker host, joined by the proxy and removed after the install), and sees only the **registry proxy**: not the model gateway, and not another install that runs at the same time.
 
 The proxy allows `GET` and `HEAD` to the configured registries — the npm registry, the Go module proxy, PyPI — and nothing else:
 
@@ -304,6 +306,7 @@ Some of what it checks, per container:
 | `egress_https`, `egress_ip` | No route to the internet, by name or by IP. |
 | `dns` | No outside DNS, which would be a channel for data. |
 | `host_api` | The factory's API on the host cannot be reached. |
+| `other_run` | A container of another run, which the audit starts beside the probed one and which listens on a port, accepts no TCP connection: from the agent's container, from the verification container, and (a second install's container) from the install container. `no peer` means that container did not start; that is a failure, because nothing was measured. |
 | `local_model` | With [`factory.local_models`](configuration.md#factorylocal_models): the local model server's port accepts no TCP connection (with or without an HTTP answer), by `host.docker.internal`, its own address, the factory's addresses or the `.1` of the container's networks. Only the gateway may reach it. |
 | `docker_socket` | Absent. |
 | `kube_token`, `kube_api` | No service account token; the cluster API cannot be reached. |
@@ -335,5 +338,6 @@ The boundary is described here as it is, including where it is not closed.
 - **The factory is trusted.** On a Docker host it holds the Docker socket, which is root on that host. Give it a machine of its own.
 - **On Kubernetes there is no limit on processes per pod**, and the network check costs each pod about two seconds.
 - **`TILLER_EGRESS=direct`** turns the gateway and the registry proxy off. It exists for debugging and must not be set on a real installation.
+- **`TILLER_NETWORKS=shared`** puts all agents of a Docker host on one network and all installs on another, in place of a network each. Containers of different runs can then reach each other's ports, and `tiller audit` fails `other_run`. It is for a host whose Docker daemon has no address ranges for a network per run; see [Networks](install-docker.md#networks).
 - **The model provider sees what the agent sends.** The task, the code the agent reads and its conversation go to the model API, or to the [local model server](#a-local-model-server). The boundary is about where else they can go.
 - **The local route is on Docker only.** On Kubernetes the gateway has no local route.

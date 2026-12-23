@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
+import { reapOwnNetworks } from './network.js'
 import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
 import type { VolumeHost } from './run-volumes.js'
 
@@ -162,6 +163,21 @@ export class DockerSandbox implements WorkerSandbox, VolumeHost {
     })
   }
 
+  /** as `docker`, for a caller that must know whether the command worked */
+  private dockerOrThrow(args: string[]): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const child = spawn('docker', args)
+      let out = ''
+      child.stdout.setEncoding('utf8').on('data', (c: string) => {
+        out += c
+      })
+      child.on('error', reject)
+      child.on('close', (code) =>
+        code === 0 ? resolve(out) : reject(new Error(`docker ${args[0]} ${args[1]}: exit ${code}`)),
+      )
+    })
+  }
+
   /**
    * Stop every container this process started. A factory that is shutting down calls it: a
    * container outlives the `docker run` that started it, and an agent nobody waits for would go
@@ -183,6 +199,8 @@ export class DockerSandbox implements WorkerSandbox, VolumeHost {
       .split('\n')
       .filter(Boolean)
     if (ids.length) await this.docker(['kill', ...ids])
+    // the networks its runs and installs were on, and those of anyone whose time is over
+    await reapOwnNetworks((args) => this.dockerOrThrow(args), this.opts.owner)
     return ids.length
   }
 

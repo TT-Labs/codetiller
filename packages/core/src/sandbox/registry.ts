@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { sha256 } from '../util/hash.js'
 import { DEFAULT_IMAGE } from './image.js'
-import { createInternalNetwork } from './network.js'
+import { closeOwnNetwork, createInternalNetwork, openOwnNetwork } from './network.js'
 
 const exec = promisify(execFile)
 const PORT = 8081
@@ -21,8 +21,9 @@ export interface InstallAccess {
    */
   upstreams?: Record<string, string>
   /**
-   * The install is over: what it was granted (its Go modules) ends with it. There when a grant
-   * was made; called by whoever ran the install, whether it worked or not.
+   * The install is over: what it was given ends with it (its Go modules, on a docker host its
+   * network). There when something was given; called by whoever ran the install, whether it
+   * worked or not.
    */
   close?(): Promise<void>
 }
@@ -62,7 +63,16 @@ export interface DockerRegistryProxyOptions {
   image?: string
   name?: string
   network?: string
+  /** the worker of one installation: its installs' networks carry the name (`reapOwnNetworks`) */
+  owner?: string
+  /** `shared`: every install joins the proxy's one network (see DockerGatewayOptions.networks) */
+  networks?: 'per-run' | 'shared'
+  /** waits between the tries to remove an install's network (default NETWORK_RM_RETRY_MS) */
+  networkRmRetryMs?: number[]
 }
+
+/** how long an install's network is needed at most: a grant of Go modules ends by itself as soon */
+const INSTALL_NETWORK_TTL_S = 2 * 60 * 60
 
 /** the network installs are on; in Kubernetes the label a NetworkPolicy selects them by */
 export const INSTALL_NETWORK = 'tiller-install'
@@ -169,9 +179,10 @@ export class ServiceRegistryProxy implements RegistryProxy {
 }
 
 /**
- * The proxy as a docker container on two networks: the default bridge (to reach the registries)
- * and an internal network of its own. Installs are not on the agents' network: an agent has no
- * use for a registry, and an install none for the model gateway.
+ * The proxy as a docker container on the default bridge (to reach the registries) and on internal
+ * networks of its own. Every install gets one for itself, joined by the proxy and removed when
+ * the install is over: two installs at once do not reach each other. Installs are not on the
+ * agents' networks: an agent has no use for a registry, and an install none for the model gateway.
  */
 export class DockerRegistryProxy implements RegistryProxy {
   private readonly name: string
@@ -194,11 +205,36 @@ export class DockerRegistryProxy implements RegistryProxy {
       this.ready = undefined
       throw e
     })
-    const access = await this.ready
+    const shared = await this.ready
+    const docker = (args: string[]) => this.docker(args)
+    // the install's own network: no other install's container is on it
+    const network =
+      this.opts.networks === 'shared'
+        ? undefined
+        : await openOwnNetwork(
+            docker,
+            {
+              kind: 'install',
+              service: this.name,
+              owner: this.opts.owner,
+              ttl_s: INSTALL_NETWORK_TTL_S,
+            },
+            randomBytes(6).toString('hex'),
+          )
+    const leave = async () => {
+      if (network) await closeOwnNetwork(docker, network, this.name, this.opts.networkRmRetryMs)
+    }
+    const access: InstallAccess = network ? { ...shared, network, close: leave } : shared
     if (!grant?.go) return access
     const { token, body } = newGrant(grant.go)
-    await this.admin('POST', '/admin/installs', body)
-    return granted(access, token, () => this.admin('DELETE', `/admin/installs/${token}`))
+    try {
+      await this.admin('POST', '/admin/installs', body)
+    } catch (e) {
+      await leave()
+      throw e
+    }
+    const withGo = granted(access, token, () => this.admin('DELETE', `/admin/installs/${token}`))
+    return { ...withGo, close: () => (withGo.close?.() ?? Promise.resolve()).finally(leave) }
   }
 
   /**

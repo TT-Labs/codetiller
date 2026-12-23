@@ -146,6 +146,40 @@ The directory has the same path inside the factory's container and on the host. 
 
 Back up this directory to back up the installation.
 
+## Networks
+
+The factory creates these Docker networks, all `--internal` (no route out):
+
+| Network | Who is on it |
+| --- | --- |
+| `tiller-run-<id>` | One agent container and the model gateway. Created when a run opens, removed when it closes. |
+| `tiller-install-<id>` | One dependency install (or one read of a registry) and the registry proxy. Created for the install, removed after it. |
+| `tiller-agents`, `tiller-install` | The gateway and the registry proxy alone. With `TILLER_NETWORKS=shared`, every agent and every install as well. |
+
+A network per run is what keeps the containers of different runs apart: see [No credential, one way out](trust-boundary.md#no-credential-one-way-out).
+
+**How many fit.** Every Docker network takes an address range from the daemon's pools. With Docker's default pools a host has 31 ranges, the default bridge included, for everything that runs on it: other Compose projects count too. The factory needs two, plus one for each agent container and each install that runs at that moment. [`factory.max_concurrent`](configuration.md#factorymax_concurrent) bounds the tasks that run at once, and a task has one agent or one install running for most of its life, so that setting is roughly the number in use.
+
+**Beyond it.** When the daemon has no range left, `docker network create` fails, and so does the run or the install that asked for the network, with `docker has no address range left for another network`. Nothing runs on a shared network instead. Ways out, best first:
+
+1. Give the daemon more ranges. In `/etc/docker/daemon.json`, keep the default bridge where it is and add a range that your site does not use, cut into small networks:
+
+   ```json
+   {
+     "default-address-pools": [
+       { "base": "172.17.0.0/16", "size": 16 },
+       { "base": "10.201.0.0/16", "size": 24 }
+     ]
+   }
+   ```
+
+   That is room for 256 more networks of up to 254 containers each. Restart the Docker daemon afterwards (this stops every container on the host unless `live-restore` is on); networks that exist keep their ranges.
+2. Remove networks nothing uses: `docker network prune`.
+3. Lower `factory.max_concurrent`.
+4. `TILLER_NETWORKS=shared` in the factory's environment: one network for all agents and one for all installs, as many as you like. Containers of different runs can then reach each other; `tiller audit` reports that as a failed `other_run` probe.
+
+**Left-overs.** A factory that is stopped removes its runs' networks as the runs end. After a crash, the next start removes the ones the crashed factory made (they carry its label, as its containers do), and any whose time is over. To see them: `docker network ls --filter label=tiller.network`. To remove one by hand while no task runs: `docker network disconnect -f <network> tiller-gateway` (or `tiller-registry`), then `docker network rm <network>`.
+
 ## What the machine is trusted with
 
 - The factory's container holds the Docker socket and therefore controls the host. The factory is trusted; nothing it starts gets the socket.

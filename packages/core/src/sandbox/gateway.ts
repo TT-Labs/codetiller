@@ -7,7 +7,7 @@ import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import { DEFAULT_IMAGE } from './image.js'
 import { isLocalModel, type LocalModels, localModelRefusal } from './local-models.js'
-import { createInternalNetwork } from './network.js'
+import { closeOwnNetwork, createInternalNetwork, openOwnNetwork } from './network.js'
 import { type ModelPrice, PRICES, type Prices, priceFor } from './prices.js'
 
 const exec = promisify(execFile)
@@ -198,6 +198,19 @@ export interface DockerGatewayOptions {
   localUpstream?: string
   /** waits between the tries of `close` (default CLOSE_RETRY_MS) */
   closeRetryMs?: number[]
+  /**
+   * the worker of one installation: the networks of its runs carry the name, so its next worker
+   * removes what a killed one left (`reapOwnNetworks`)
+   */
+  owner?: string
+  /**
+   * `shared`: every agent joins the gateway's one network, as before each run had its own. Agents
+   * can then reach each other's ports. For a host whose docker daemon has no address ranges for
+   * a network per run (`TILLER_NETWORKS=shared`).
+   */
+  networks?: 'per-run' | 'shared'
+  /** waits between the tries to remove a run's network (default NETWORK_RM_RETRY_MS) */
+  networkRmRetryMs?: number[]
 }
 
 export interface ModelAccess {
@@ -316,10 +329,11 @@ export class ServiceGateway implements ModelGateway {
 }
 
 /**
- * Gateway as a docker container on two networks: the default bridge (to reach the model API) and
- * an internal network without a route out, which is the only network agent containers join.
- * One gateway serves every factory process on the host; it is replaced when the script or the
- * key changes.
+ * Gateway as a docker container on the default bridge (to reach the model API) and on internal
+ * networks without a route out. Every run gets such a network of its own, joined by the gateway
+ * and by the run's agent container and removed when the run is closed: an agent reaches the
+ * gateway and no other run's container. One gateway serves every factory process on the host; it
+ * is replaced when the script or the key changes.
  */
 export class DockerGateway implements ModelGateway {
   private readonly name: string
@@ -347,12 +361,34 @@ export class DockerGateway implements ModelGateway {
   async open(grant: RunGrant): Promise<OpenRun> {
     const egress = await this.ensure()
     const token = `tiller-run-${randomBytes(24).toString('hex')}`
-    await this.admin('POST', '/admin/runs', { token, ...grant })
+    const docker = (args: string[]) => this.docker(args)
+    // the run's own network: no other run's container is on it
+    const network =
+      this.opts.networks === 'shared'
+        ? undefined
+        : await openOwnNetwork(
+            docker,
+            { kind: 'run', service: this.name, owner: this.opts.owner, ttl_s: grant.ttl_s },
+            randomBytes(6).toString('hex'),
+          )
+    const leave = async () => {
+      if (network) await closeOwnNetwork(docker, network, this.name, this.opts.networkRmRetryMs)
+    }
+    try {
+      await this.admin('POST', '/admin/runs', { token, ...grant })
+    } catch (e) {
+      await leave()
+      throw e
+    }
     return {
-      network: egress.network,
+      network: network ?? egress.network,
       env: { ...egress.env, ANTHROPIC_API_KEY: token },
+      // the count first: the network goes whether or not it came
       close: () =>
-        closeRun(() => this.admin('DELETE', `/admin/runs/${token}`), this.opts.closeRetryMs),
+        closeRun(
+          () => this.admin('DELETE', `/admin/runs/${token}`),
+          this.opts.closeRetryMs,
+        ).finally(leave),
     }
   }
 

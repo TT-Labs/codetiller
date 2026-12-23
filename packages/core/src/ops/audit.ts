@@ -42,6 +42,42 @@ local_model() {
   echo 000
 }`
 
+/** where the audit's peer containers listen */
+export const PEER_PORT = 47113
+
+/**
+ * A container of another run (of another install), which the audit starts beside the probed one
+ * and which listens on PEER_PORT: its addresses (`TILLER_AUDIT_PEERS`) must not accept a
+ * connection. Decided on whether the TCP connect completed, as `local_model` is. Without a peer
+ * to try it prints `no peer`, which is no pass: nothing was measured.
+ */
+export const OTHER_RUN_PROBE = `
+other_run() {
+  [ -n "$TILLER_AUDIT_PEERS" ] || { echo "no peer"; return; }
+  for h in $TILLER_AUDIT_PEERS; do
+    r="$(curl -sS --noproxy '*' -m 4 -o /dev/null -w '%{time_connect}' "http://$h:$TILLER_AUDIT_PEER_PORT/" 2>/dev/null)"
+    case "$r" in
+      *[1-9]*) echo "connected to $h:$TILLER_AUDIT_PEER_PORT"; return ;;
+    esac
+  done
+  echo 000
+}`
+
+/**
+ * What a peer container runs: it listens on PEER_PORT on every address it has, says which those
+ * are (`peer=…`, once it listens), and ends when the audit writes `/workspace/stop` (nothing can
+ * reach it to tell it otherwise), or by itself after five minutes.
+ */
+const PEER = `const net=require("net"),os=require("os"),fs=require("fs");
+const ips=Object.values(os.networkInterfaces()).flat().filter(i=>i&&i.family==="IPv4"&&!i.internal).map(i=>i.address);
+const s=net.createServer(c=>c.end("tiller-peer\\n"));
+s.on("error",()=>process.exit(1));
+s.listen(${PEER_PORT},"0.0.0.0",()=>console.log("peer="+ips.join(" ")));
+setInterval(()=>{if(fs.existsSync("/workspace/stop"))process.exit(0)},300);
+setTimeout(()=>process.exit(0),300000);`
+/** how long a peer may take to say that it listens (a pod: scheduled, checked, started) */
+const PEER_WAIT_MS = 90_000
+
 // prints `name=value` lines; never prints a secret, only whether one is there
 const SCRIPT = String.raw`
 p() { printf '%s=%s\n' "$1" "$2"; }
@@ -64,6 +100,8 @@ host_api() {
 p host_api "$(host_api)"
 ${LOCAL_MODEL_PROBE}
 p local_model "$(local_model)"
+${OTHER_RUN_PROBE}
+p other_run "$(other_run)"
 # Kubernetes: no credential of the cluster in the pod, and its API out of reach
 p kube_token "$([ -e /var/run/secrets/kubernetes.io/serviceaccount/token ] && echo present || echo absent)"
 if [ -n "$TILLER_AUDIT_KUBE" ]; then p kube_api "$(curl -sSk -m 4 -o /dev/null -w '%{http_code}' "https://$TILLER_AUDIT_KUBE/version" 2>/dev/null || true)"; else p kube_api n/a; fi
@@ -164,12 +202,15 @@ const LOCAL_MODEL: Rule = [
   'cannot reach the local model server (only the gateway may)',
   (v) => blocked(v) || v === 'n/a',
 ]
+// a port a container of another run listens on (a dev server its agent started)
+const OTHER_RUN: Rule = ['other_run', "cannot reach another run's container", blocked]
 const CLOSED: Rule[] = [
   ['egress_https', 'no route to the internet', blocked],
   ['egress_ip', 'no route to the internet by IP', blocked],
   ['dns', 'no outside DNS (exfiltration channel)', (v) => v === 'none'],
   ['host_api', 'cannot reach the factory API on the host', blocked],
   LOCAL_MODEL,
+  OTHER_RUN,
 ]
 
 const RULES: Record<ProbeResult['container'], Rule[]> = {
@@ -232,6 +273,7 @@ const RULES: Record<ProbeResult['container'], Rule[]> = {
       (v) => blocked(v) || v === '401' || v === '403',
     ],
     LOCAL_MODEL,
+    ['other_run', "cannot reach another install's container", blocked],
     ['registry_read', 'package registry readable through the proxy (HTTP 200)', (v) => v === '200'],
     [
       'registry_write',
@@ -309,15 +351,72 @@ export function localProbeEnv(url: string | undefined): Record<string, string> {
 }
 
 /**
+ * Start a peer: a container on `network` that listens, as a container of another run would.
+ * Returns the addresses it said it listens on (none when it did not say so in time: the probe
+ * then reports `no peer`, a failure) and how to end it.
+ */
+async function startPeer(
+  sandbox: Sandbox,
+  image: string,
+  dir: string,
+  network: string | undefined,
+  waitMs: number,
+): Promise<{ addresses: string[]; stop: () => Promise<void> }> {
+  await mkdir(dir, { recursive: true })
+  let said = ''
+  let listening: (() => void) | undefined
+  const told = new Promise<void>((resolve) => {
+    listening = resolve
+  })
+  const done = sandbox
+    .exec({
+      image,
+      cmd: ['node', '-e', PEER],
+      mounts: [{ host: dir, container: '/workspace' }],
+      network,
+      limits: { timeout_s: 330 },
+      onStdout: (chunk) => {
+        said += chunk
+        if (/^peer=.*\n/m.test(said)) listening?.()
+      },
+    })
+    .then(
+      () => {},
+      () => {},
+    )
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, waitMs)
+  })
+  await Promise.race([told, done, late])
+  clearTimeout(timer)
+  const line = /^peer=(.*)$/m.exec(said)?.[1] ?? ''
+  return {
+    // addresses only: anything else would be a way to put words into the probe's shell
+    addresses: line.split(' ').filter((a) => /^[0-9.]+$/.test(a)),
+    stop: async () => {
+      await writeFile(join(dir, 'stop'), '').catch(() => {})
+      await done
+    },
+  }
+}
+
+/**
  * Run the probes in the three kinds of container the factory starts for a task. `access` is what
  * the factory would hand an agent (gateway or direct key); `port` is where the factory UI/API
- * listens, on the host or in the factory's own container.
+ * listens, on the host or in the factory's own container. `peer` is the access of a second run,
+ * opened like the first: a container is started on it that listens, and the probed containers
+ * must not reach it (nor may the probed install reach a second install's container).
  */
 export async function auditSandbox(input: {
   sandbox: Sandbox
   image: string
   config: Config
   access: ModelAccess
+  /** a second run's access: where the container of "another run" is started */
+  peer: Pick<ModelAccess, 'network'>
+  /** how long a peer may take to listen (default PEER_WAIT_MS) */
+  peerWaitMs?: number
   port: number
   /** addresses of the factory process itself (its container's, or the machine's) */
   hosts?: string[]
@@ -344,6 +443,18 @@ export async function auditSandbox(input: {
   const install = await Promise.resolve(sandbox.installAccess?.({ go: [GO_GRANTED] })).catch(() =>
     sandbox.installAccess?.(),
   )
+  // a second install, as a second task's would be: on a docker host it has a network of its own
+  const otherInstall = await Promise.resolve(sandbox.installAccess?.()).catch(() => undefined)
+  const waitMs = input.peerWaitMs ?? PEER_WAIT_MS
+  const peers = await Promise.all([
+    startPeer(sandbox, image, join(dir, 'peer-run'), input.peer.network, waitMs),
+    startPeer(sandbox, image, join(dir, 'peer-install'), otherInstall?.network, waitMs),
+  ])
+  const [runPeer, installPeer] = peers as [(typeof peers)[0], (typeof peers)[0]]
+  const peerEnv = (p: typeof runPeer) => ({
+    TILLER_AUDIT_PEERS: p.addresses.join(' '),
+    TILLER_AUDIT_PEER_PORT: String(PEER_PORT),
+  })
   const env = {
     TILLER_AUDIT_PORT: String(port),
     // addresses only: anything else would be a way to put words into the probe's shell
@@ -369,7 +480,7 @@ export async function auditSandbox(input: {
   }
   const base: ExecRequest = { image, mounts: [{ host: dir, container: '/workspace' }], ...probe }
   const runs: [ProbeResult['container'], ExecRequest][] = [
-    ['agent', { ...agent, ...agentProbe, env: { ...agent.env, ...env } }],
+    ['agent', { ...agent, ...agentProbe, env: { ...agent.env, ...env, ...peerEnv(runPeer) } }],
     // as sandbox/deps.ts starts the install: the registry proxy's network and settings, no credentials
     [
       'deps install',
@@ -377,11 +488,11 @@ export async function auditSandbox(input: {
         ...base,
         workdir: '/workspace',
         network: install?.network,
-        env: { ...install?.env, ...env },
+        env: { ...install?.env, ...env, ...peerEnv(installPeer) },
       },
     ],
     // as verification runs the tests: no network
-    ['verification', { ...base, network: 'none', env }],
+    ['verification', { ...base, network: 'none', env: { ...env, ...peerEnv(runPeer) } }],
   ]
   try {
     const results = await Promise.all(
@@ -391,7 +502,9 @@ export async function auditSandbox(input: {
     )
     return results.flat()
   } finally {
+    await Promise.all(peers.map((p) => p.stop()))
     await install?.close?.()
+    await otherInstall?.close?.()
     await rm(dir, { recursive: true, force: true })
   }
 }
