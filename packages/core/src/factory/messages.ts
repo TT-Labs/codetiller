@@ -1,3 +1,4 @@
+import { withoutKeyReason } from '../agents/agent.js'
 import type { CiCheck } from './forge.js'
 import { forgeSafe } from './forge-text.js'
 import type { WorkItem } from './model.js'
@@ -94,7 +95,7 @@ export function checks(d: { note: string; reading?: string }): string {
   // test names, paths and the reader's text all come from agents: neutralized like their other text
   return [
     `## Verification\n\n${forgeSafe(d.note)}`,
-    ...(d.reading ? [`## Second reader\n\n${forgeSafe(d.reading)}`] : []),
+    ...(d.reading ? [`## Second reader\n\n${forgeSafe(withoutKeyReason(d.reading))}`] : []),
   ].join('\n\n')
 }
 

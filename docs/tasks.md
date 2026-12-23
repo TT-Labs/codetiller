@@ -176,7 +176,7 @@ Two tasks that change the same files and run side by side meet again later. One 
 
 A task that has not had a run yet holds no one back, even when its preflight stopped it in `WAITING_FOR_HUMAN`.
 
-The hold is on by default. [`factory.queue.overlap`](configuration.md#factoryqueue) turns it off, for the factory or for one repository. A task in `REVIEW` or `WAITING_FOR_HUMAN` without activity for [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) stops holding (see the rules below).
+The hold is on by default. [`factory.queue.overlap`](configuration.md#factoryqueue) turns it off, for the factory or for one repository. A task that waits for a person (`REVIEW`, `WAITING_FOR_HUMAN`, `PR_OPEN`) stops holding after [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) without activity (see the rules below), and at once when a person [parks](#park-a-task) it.
 
 The files are the ones the [preflight](#preflight) estimated, for both tasks. A directory or a glob in the estimate stands for every file below it. Brackets that form a whole path segment, as in the dynamic routes of Next.js and SvelteKit (`app/[id]/page.tsx`), are part of the name, and so are parentheses (`app/(marketing)/page.tsx`).
 
@@ -184,31 +184,67 @@ The task is assessed as usual. If the assessment passes and the files overlap, t
 
 A task that was held back starts from the current head of the branch it started on, so it builds on the change it waited for. The timeline says `base moved to the current default branch: 1a2b3c4d → 5e6f7a8b (it waited for overlapping work)`. Without the hold, a task you created by hand keeps the base it was created at.
 
-The task page, `tiller task show` and the timeline say what the task waits for and why, for example:
+The task page, `tiller task show` and the timeline say what the task waits for, why, and what you can do about it, for example:
 
 ```text
-waits for T-12 (PR #48 open): both are expected to change src/export.ts. Starts when that pull request is merged or closed
+waits for T-12 (PR #48 open): both are expected to change src/export.ts. Starts when that pull request is merged or closed. Three ways out: wait, park T-12, or send this one out of order
 ```
 
 or, for a task that has run and has no pull request yet:
 
 ```text
-waits for T-12 (WAITING_FOR_HUMAN, no open pull request): both are expected to change src/export.ts. Starts once T-12 is done (its pull request merged or closed, or the task completed, cancelled or failed)
+waits for T-12 (WAITING_FOR_HUMAN, no open pull request): both are expected to change src/export.ts. Starts once T-12 is done (its pull request merged or closed, or the task completed, cancelled or failed). Three ways out: wait, park T-12, or send this one out of order
 ```
 
-A task waiting for a person holds the tasks that overlap with it until someone answers, for at most [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) (default 3) without activity. Answer it, cancel it, or start the waiting task out of order (below).
+The three ways out:
+
+- **Wait.** The task starts by itself when the other one is done.
+- **Park the other task** ([below](#park-a-task)), when it waits on purpose: no overlapping task waits for it any more.
+- **Send this one out of order**: `tiller task enqueue T-1 --out-of-order` (also on a queued task) or **Start without waiting** on the task page. Only this task stops waiting. The timeline records who did it.
+
+A task waiting for a person, and a pull request waiting for its review, hold the tasks that overlap with them until someone acts, for at most [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) (default 3) without activity.
 
 A few rules:
 
 - **No estimate, no wait.** A task queued without the preflight (`--no-preflight`, or with the preflight off), or whose assessment failed, is never held back. It does not hold anyone else back either.
 - **Only the first run waits.** Later runs of a task (answers, review feedback, updates) are not held back.
 - **A failed task holds no one back,** even with its pull request open: nothing moves it on until a human does. The task page still names the overlap, for example `overlaps with T-12 (FAILED, PR #48 open): both are expected to change src/export.ts. Does not wait for a failed task`.
-- **A stale task holds no one back.** A task in `REVIEW` or `WAITING_FOR_HUMAN`, with or without an open pull request, with no activity for [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) days (default 3; `0` = never) no longer holds. Activity is what moves the work: a person's action on the task (a message, an enqueue, sending findings, a pull request comment, a change of state), a run starting or finishing, a push to its branch. The factory's own timeline entries do not count: CI results, conflicts and base moves the pull request sync records on an idle task leave it stale. A running task, and a task in `PR_OPEN` or queued for its next round, never go stale. A task held back by it starts on the next pass of the queue; any activity on the stale task makes it hold again for tasks that have not started yet. The task page and `tiller task show` still name the overlap, for example `overlaps with T-12 (WAITING_FOR_HUMAN, no activity for 4 days): both are expected to change src/export.ts. Does not wait for a task without activity for 3 days`.
+- **A stale task holds no one back.** A task in `REVIEW`, `WAITING_FOR_HUMAN` or `PR_OPEN` with no activity for [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) days (default 3; `0` = never) no longer holds. Activity is what moves the work: a person's action on the task (a message, an enqueue, sending findings, a change of state), a run starting or finishing, a push by the factory, and for a task in `PR_OPEN` a person's comment or review on the pull request. A CI result or rerun, a bot's comment and a push by anyone else do not count: they leave a forgotten pull request stale. [`factory.queue`](configuration.md#factoryqueue) has the full list. A running task, and one queued for its next round, never go stale. A task held back by it starts on the next pass of the queue; any activity on the stale task makes it hold again for tasks that have not started yet. The task page and `tiller task show` still name the overlap, for example `overlaps with T-12 (WAITING_FOR_HUMAN, no activity for 4 days): both are expected to change src/export.ts. Does not wait for a task without activity for 3 days`.
 - **`tiller task run`** ends when nothing else can start. It lists each task that stays queued and what it waits for. A later run of the queue starts it.
 - **Attempts of one task** ([`tiller task attempts`](#attempts-try-a-task-more-than-once)) do not wait for each other.
 - **A task does not wait for work that waits for it.** A part of a [split](#splits) waits for the part before it to be merged. A task that builds on this one, because it waits for it directly, through a split of it, or further down the series, never holds it back by their files. Otherwise each would wait for the other.
 - **Turned off.** With `queue.overlap: off` no task waits for overlapping work and the task page names no overlap. See [`factory.queue`](configuration.md#factoryqueue).
-- **Out of order.** To start a task anyway, use `tiller task enqueue T-1 --out-of-order` (also on a queued task) or **Start without waiting** on the task page. The timeline records who did it.
+
+### Park a task
+
+A pull request that is finished but must wait, for a release say, would hold every overlapping task for as long as it is open. Park its task:
+
+```bash
+tiller task park T-12
+tiller task unpark T-12
+```
+
+**Park** on the task page does the same, and so does the comment `/tiller park` on the pull request, [written exactly so](pull-requests.md#how-to-write-tiller-park-and-tiller-unpark), from [someone who may command the agent](pull-requests.md#who-may-command-the-agent).
+
+While a task is parked:
+
+- No task waits for it because of overlapping files, and the overlap is not named anywhere. The next part of a [split](#splits) still waits for a parked part before it, because it builds on that work.
+- The factory keeps its own [auto-merge](configuration.md#auto-merge) off. Auto-merge a person turned on in GitHub is left alone.
+- The task page and `tiller task show` say that it is parked, since when and by whom.
+- Everything else goes on as before: runs you queue, updates, the repository's CI. You may merge the pull request on GitHub, which completes the task.
+
+Parking is a switch on the task, not a state. A task can be parked when it is being worked on or has run, and is not `COMPLETED` or `CANCELLED`. Any other task holds no one, so parking it is refused with that reason.
+
+Tasks that ran past the parked one may have moved its base branch. **Unpark** therefore brings the task up to date first, as [an update](pull-requests.md#when-the-base-branch-moves) does: a clean merge is verified and pushed, conflicts go to the agent.
+
+| At the time of unparking | What happens |
+| --- | --- |
+| The base branch has not moved. | Unparked, nothing to update. |
+| The base branch moved. | The update runs, and the task is unparked once it has started. |
+| The update fails, for example because GitHub cannot be reached. | The task stays parked and the error is shown. Unpark it again. |
+| The task waits for a person, is queued or is running, an earlier update is still open, or this host has no workspace of a task with a pull request. | Unparked, without an update. The answer says that an update is needed, and how and when to run it. |
+
+An unparked task holds overlapping tasks again, those that have not started yet.
 
 ## Preflight
 
@@ -437,6 +473,8 @@ Which states each one accepts:
 | `PREFLIGHT` | no | yes |
 | `RUNNING` | no | no: wait for the run to end, then cancel |
 | `COMPLETED`, `CANCELLED` | no | no |
+
+A task can be completed without a run, from `IMPORTED` or `QUEUED`: the work may have been done elsewhere, and completing it releases the next part of a [split](#splits). A pull request merged while a follow-up run is queued completes its task the same way, and that run does not start.
 
 Cancelling during `PREFLIGHT` moves the task to `CANCELLED` at once. The read-only preflight agent is not stopped: it ends at its own limit (30 turns or 10 minutes), its answer is dropped, and the timeline says `preflight ended after cancel`. What it spent is kept: it counts in the task's cost and in [`security.max_cost_usd_per_day`](configuration.md#automatic-queueing), and the preflight shows as `cancelled`.
 

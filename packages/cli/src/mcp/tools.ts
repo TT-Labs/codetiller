@@ -304,6 +304,8 @@ function taskDetail(b: Record<string, unknown>) {
       deep_review: pick(b.deepReview, READING_FACTS),
       preflight: pick(pre, ['verdict', 'run_id', 'cost_usd', 'turns', 'duration_s', 'created_at']),
       hold: hold ? pick(hold, ['id', 'state', 'why', 'pr', 'waits']) : null,
+      // since when and by whom; null = not parked. Parking is a person's: no tool does it
+      parked: b.parked ? pick(b.parked, ['at', 'person', 'how']) : null,
       order: b.order ?? null,
       attempts: b.attempts ?? null,
       model: model ? pick(model, ['model', 'source', 'chosen', 'fallback', 'harness']) : null,

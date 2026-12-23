@@ -64,7 +64,7 @@ export class KnownRepos {
   /**
    * tiller.yaml `factory.repos.<repo>.queue.overlap_stale_days`, else
    * `factory.queue.overlap_stale_days`, else 3: after how many days without activity a task in
-   * REVIEW or WAITING_FOR_HUMAN no longer holds the repository's overlapping tasks; 0 = never
+   * REVIEW, WAITING_FOR_HUMAN or PR_OPEN no longer holds the repository's overlapping tasks; 0 = never
    */
   overlapStaleDays(repo: string): number {
     return (

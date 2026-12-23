@@ -1,6 +1,12 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/agent.js'
+import {
+  type AgentResult,
+  agentFailure,
+  KEY_REFUSED_PUBLIC,
+  limitHit,
+  stderrTail,
+} from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
 import { renderContext } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
@@ -1198,6 +1204,7 @@ export class Runs {
       exit: agent.exit,
       stderr: agent.stderr,
       limit: agent.limit,
+      key_refused: agent.key_refused,
       limits: config.limits,
       limitsFrom,
       model: config.model,
@@ -1270,7 +1277,9 @@ export class Runs {
     const limits = this.base.rateLimits
     const until = new Date(limits.now() + backoffSeconds(n, retryAfterS) * 1000)
     limits.hold(model, until.getTime())
-    // on the timeline whether or not the task moves: the mark is the run's
+    // on the timeline whether or not the task moves: the mark is the run's, and what it carried
+    // stays pending, the retries are counted and the model is held back by reading it. After a
+    // lost move its text may still say `retrying at`
     const mark = (said: Said) => () => {
       items.say(id, 'state', said, runId)
     }
@@ -1299,6 +1308,8 @@ export class Runs {
       stderr?: string
       /** set when the run ended at its turn limit */
       limit?: AgentResult['limit']
+      /** the model key that was refused, when the run ended on that */
+      key_refused?: AgentResult['key_refused']
       limits: Config['limits']
       /** where each of `limits` came from, and the model whose entry that is */
       limitsFrom: RunLimitSources
@@ -1313,7 +1324,7 @@ export class Runs {
     const { run, dir, signal, text } = r
     const runId = run.id
     if (r.exit !== 'ok') {
-      // a limit that ended the run is named with its value; otherwise the exit
+      // a limit that ended the run is named with its value, a refused key as such; else the exit
       const limit = limitHit(r, r.limits, { from: r.limitsFrom, model: r.model })
       const why = limit ?? `agent ${r.exit}`
       const tail = !limit && r.exit === 'error' ? stderrTail(r.stderr) : ''
@@ -1327,10 +1338,13 @@ export class Runs {
         )
       }
       items.moves.fail(item.id, ['RUNNING'], { moved: note, missed: note })
+      // the pull request may be public, and another run would end the same way
+      if (r.key_refused) return `**Run ${run.seq} failed**: ${KEY_REFUSED_PUBLIC}.`
       return `**Run ${run.seq} failed** (${why}). Comment \`/tiller\` to retry.`
     }
     if (signal === 'needs_human') {
       const question = text || '(no question text)'
+      // said even when the task has left RUNNING meanwhile: nothing else keeps what the run asked
       const ask = () => {
         items.event(item.id, 'agent', 'question', question, { runId })
       }

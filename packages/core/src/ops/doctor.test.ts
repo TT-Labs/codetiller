@@ -717,3 +717,130 @@ it('on Kubernetes, a registry proxy without a secret of its own is a warning wit
   // not a cluster: not asked
   expect((await doctor(await input())).some((c) => c.name === 'registry secret')).toBe(false)
 })
+
+/** GitHub's 401 as the client's error carries it: a JSON body over several lines */
+const BAD_CREDENTIALS = `{\n  "message": "Bad credentials",\n  "documentation_url": "https://docs.github.com/rest",\n  "status": "401"\n}`
+
+it('a personal token: whose it is, and a FAIL when GitHub refuses it, with no repository asked', async () => {
+  const asks = (tokenUser: () => Promise<string>, over: Partial<DoctorInput> = {}) =>
+    input({ tokenUser, ...over }).then(doctor)
+  const says = (status?: number, body = '') =>
+    asks(async () => {
+      throw Object.assign(new Error(`GitHub GET /user: ${status} ${body}`), { status })
+    })
+  const forge = (checks: Awaited<ReturnType<typeof doctor>>) =>
+    checks.find((c) => c.name === 'forge')
+
+  expect(forge(await asks(async () => 'octocat'))).toEqual({
+    name: 'forge',
+    status: 'ok',
+    detail: 'personal token of octocat (TILLER_GITHUB_TOKEN)',
+  })
+  const dead = await says(401, BAD_CREDENTIALS)
+  expect(forge(dead)).toMatchObject({
+    status: 'FAIL',
+    detail:
+      'GitHub refuses the personal token (401): TILLER_GITHUB_TOKEN is invalid, expired or revoked; repositories not checked',
+    fix: expect.stringMatching(/make a new token on GitHub .* put it into \/.*\/\.env$/),
+  })
+  expect(by(dead)['repo o/r']).toBeUndefined()
+  // a token that may not ask who it is (no person's) can still reach the repositories
+  const app = await says(403, '{\n  "message": "Resource not accessible by integration"\n}')
+  expect(by(app)).toMatchObject({ forge: 'warn', 'repo o/r': 'ok' })
+  expect(forge(app)?.detail).toContain('403 Resource not accessible by integration')
+  // GitHub out of reach
+  expect(forge(await says(undefined))).toMatchObject({
+    status: 'FAIL',
+    detail: expect.stringContaining('api.github.com does not answer'),
+  })
+})
+
+it("a repository's line says what GitHub said, and tells a refused token from one without access", async () => {
+  const line = async (status: number, body: string) =>
+    (
+      await doctor(
+        await input({
+          repoAccess: async () => {
+            throw Object.assign(new Error(`GitHub GET /repos/o/r: ${status} ${body}`), { status })
+          },
+        }),
+      )
+    ).find((c) => c.name === 'repo o/r')
+  expect(await line(404, '{\n  "message": "Not Found",\n  "status": "404"\n}')).toMatchObject({
+    detail: 'the token does not reach it: GitHub GET /repos/o/r: 404 Not Found',
+    fix: expect.stringContaining('Repository access'),
+  })
+  expect(await line(401, BAD_CREDENTIALS)).toMatchObject({
+    detail: expect.stringContaining('invalid, expired or revoked'),
+    fix: expect.stringContaining('make a new token'),
+  })
+})
+
+it('the model key is asked about, not only looked for', async () => {
+  const check = async (over: Partial<DoctorInput>) =>
+    (await doctor(await input(over))).find((c) => c.name === 'model key')
+  expect(await check({ askModelKey: async () => 'accepted' })).toEqual({
+    name: 'model key',
+    status: 'ok',
+    detail: 'ANTHROPIC_API_KEY is set; the model API accepts it',
+  })
+  const held = 'held by the model gateway; the factory has none'
+  const dead = { modelKey: held, askModelKey: async () => 'refused' as const }
+  expect(await check(dead)).toMatchObject({
+    status: 'FAIL',
+    detail: `the model API refuses the key (401): it is invalid, expired or revoked; every run fails (${held})`,
+  })
+  // an installation of local models needs some key for its gateway, not a valid one
+  const probe = async () => '{"data":[{"id":"m"}]}'
+  expect(
+    await check({ ...dead, localModels: { url: 'http://h/v1', models: ['m'], probe } }),
+  ).toMatchObject({ status: 'warn' })
+  for (const askModelKey of [
+    async () => ({ unknown: 'the model API does not answer: ENOTFOUND' }),
+    async () => Promise.reject(new Error('the model API does not answer: ENOTFOUND')),
+  ])
+    expect(await check({ askModelKey })).toMatchObject({
+      status: 'warn',
+      detail: expect.stringContaining('ENOTFOUND'),
+    })
+  // no key: nothing to ask with
+  expect(await check({ modelKey: false, askModelKey: async () => 'accepted' })).toMatchObject({
+    status: 'FAIL',
+    detail: expect.stringContaining('is not set'),
+  })
+})
+
+it('on Kubernetes: the short id of a pulled image, why an image is not there, where credentials go', async () => {
+  const digest = '0123456789abcdef'.repeat(4)
+  for (const id of [
+    `sha256:${digest}`,
+    `ghcr.io/tt-labs/codetiller-base@sha256:${digest}`,
+    `docker-pullable://ghcr.io/tt-labs/codetiller-base@sha256:${digest}`,
+  ]) {
+    const checks = await doctor(await input({ sandbox: { ...host(), imageId: async () => id } }))
+    expect(checks.find((c) => c.name === 'sandbox image')?.detail).toBe(
+      'codetiller/base:dev (0123456789ab)',
+    )
+  }
+
+  const pulling = { detail: 'the cluster is still pulling it', fix: 'run it again' }
+  const checks = await doctor(
+    await input({
+      sandbox: { ...host(), imageId: async () => null, imageProblem: () => pulling },
+      forge: undefined,
+      modelKey: false,
+      secretPlace: (v) => `the Secret (${v})`,
+    }),
+  )
+  expect(checks.find((c) => c.name === 'sandbox image')).toEqual({
+    name: 'sandbox image',
+    status: 'FAIL',
+    ...pulling,
+  })
+  expect(checks.find((c) => c.name === 'forge')?.fix).toBe(
+    'set up a GitHub App or put TILLER_GITHUB_TOKEN into the Secret (TILLER_GITHUB_TOKEN)',
+  )
+  expect(checks.find((c) => c.name === 'model key')?.fix).toBe(
+    'put it into the Secret (ANTHROPIC_API_KEY)',
+  )
+})

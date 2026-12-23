@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { keyRefusedText } from '../agents/agent.js'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { GatewayUsage, ModelGateway, RunGrant } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
@@ -32,7 +33,7 @@ import type { FollowupSettings } from './followup.js'
 import type { Forge } from './forge.js'
 import { WorkItems } from './items.js'
 import { readManifest } from './manifest.js'
-import { attemptNote, issueRef } from './messages.js'
+import { attemptNote, checks, issueRef } from './messages.js'
 import { type EventCause, parseSignal, type WorkItem } from './model.js'
 import type { ModelsByHarness } from './models.js'
 import { onboardingOk } from './onboard.js'
@@ -265,6 +266,32 @@ it('a run of the same repository that spends the rest of the day while a run sta
   // the next day it is queued again
   t.clock.at = '2026-12-20T00:00:00.000Z'
   expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
+})
+
+it('RUNNING goes to IMPORTED when the day is spent before the agent starts, only on a task that has not run', async () => {
+  for (const hasRun of [false, true]) {
+    const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+      queue: 'auto',
+      max_cost_usd_per_day: 1.5,
+    })
+    expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+    if (hasRun) t.ran('T-2')
+    const runs = t.items.runs('T-2').length
+    t.deps.env = { ANTHROPIC_API_KEY: 'k' }
+    const { base } = t.factory as unknown as { base: FactoryBase }
+    const forTask = base.profiles.forTask.bind(base.profiles)
+    base.profiles.forTask = async (item) => {
+      expect(t.items.get('T-2')?.state).toBe('RUNNING')
+      spend(t, 'T-1', 'run', 1.5)
+      return forTask(item)
+    }
+    await t.factory.execute('T-2')
+    expect(t.items.get('T-2')?.state).toBe(hasRun ? 'WAITING_FOR_HUMAN' : 'IMPORTED')
+    expect(t.items.runs('T-2')).toHaveLength(runs)
+    // the next day the factory queues what has not run; the other is a person's
+    t.clock.at = '2026-12-20T00:00:00.000Z'
+    expect((await t.factory.importIssues()).queued).toEqual(hasRun ? [] : ['T-2'])
+  }
 })
 
 it('runs the factory started at the same time are together given no more than what is left of the day', async () => {
@@ -1215,6 +1242,48 @@ it("a write run cut off by the model API's rate limit goes back to the queue, is
   expect(items.pendingMessages(item.id)).toEqual([])
 })
 
+/** a restarted server fails the task while its agent runs */
+function restartDuringRun(t: Awaited<ReturnType<typeof rateLimitedTask>>) {
+  const { deps } = t.factory as unknown as { deps: { sandbox: Sandbox } }
+  const inner = deps.sandbox
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const done = await inner.exec(req)
+      if (req.mounts?.some((m) => m.container === '/tiller/prompt.md')) t.items.recoverInterrupted()
+      return done
+    },
+  }
+}
+
+it("the agent's question is kept though the task left RUNNING during the run", async () => {
+  const t = await rateLimitedTask(0, { answer: ['By date or title?\n\nTILLER: NEEDS_HUMAN'] })
+  restartDuringRun(t)
+  await t.factory.enqueue(t.item.id, undefined, { skipPreflight: true })
+  await t.factory.execute(t.item.id)
+  expect(t.items.get(t.item.id)?.state).toBe('FAILED')
+  expect(t.items.events(t.item.id).at(-1)).toMatchObject({
+    actor: 'agent',
+    kind: 'question',
+    text: 'By date or title?',
+    run_id: t.items.runs(t.item.id)[0]?.id,
+  })
+})
+
+it('the mark of a cut-off run is kept though the task left RUNNING during the run: its messages stay pending', async () => {
+  const t = await rateLimitedTask(1)
+  restartDuringRun(t)
+  await t.factory.enqueue(t.item.id, 'use the existing hook', { skipPreflight: true })
+  await t.factory.execute(t.item.id)
+  expect(t.items.get(t.item.id)?.state).toBe('FAILED')
+  expect(t.lastState()).toBe(`model API rate limit on m; retrying at ${t.at(300)} (retry 1 of 5)`)
+  const [cut] = t.items.runs(t.item.id)
+  expect([...t.items.cutOffRuns(t.item.id)]).toEqual([cut?.id])
+  expect(t.items.pendingMessages(t.item.id)).toEqual(['use the existing hook'])
+  // the model is held back all the same
+  expect(t.limits.until('m')).toBe(Date.parse(t.at(300)))
+})
+
 it('a run whose agent did not start leaves no run behind, and the next one carries its messages', async () => {
   const t = await rateLimitedTask(0)
   const { factory, items, item, prompts } = t
@@ -1485,6 +1554,55 @@ it('a run ended by a limit names the limit and its value, not agent error', asyn
   expect(pre.items.events(pre.item.id).at(-1)?.text).toBe(
     'Preflight failed: the run hit its turn limit of 30 turns (limits.max_turns)\n\nNext: enqueue again to run without it, or cancel.',
   )
+})
+
+it('a rejected model key is named on the timeline of a run and of a preflight, not on the pull request', async () => {
+  const usage = () => gatewayUsage({ requests: 0, spent_usd: 0, key_refused_last: true })
+  const text = 'Failed to authenticate. API Error: 401 invalid x-api-key'
+  const why =
+    "the model API refused the factory's key (401): it is invalid, expired or revoked; replace it (tiller doctor checks it)"
+  const t = await rateLimitedTask(1, { text, usage })
+  const comments: string[] = []
+  t.items.pulls.setPr(t.item.id, { number: 7, url: 'https://github.com/o/r/pull/7' })
+  const { deps } = t.factory as unknown as { deps: FactoryDeps }
+  deps.forge = {
+    remoteUrl: () => 'nowhere',
+    gitAuth: async () => '',
+    openDraft: async () => ({ number: 7, url: '' }),
+    status: async () => ({ state: 'open', merged: false, conflict: false }),
+    comments: async () => [],
+    comment: async (_repo, _n, body) => {
+      comments.push(body)
+    },
+    acknowledge: async () => {},
+  }
+  await t.factory.enqueue(t.item.id, undefined, { skipPreflight: true })
+  await t.factory.execute(t.item.id)
+  expect(t.items.get(t.item.id)?.state).toBe('FAILED')
+  expect(t.lastState()).toBe(`${why}; enqueue again to retry`)
+  expect(comments).toEqual([
+    `**Run 1 failed**: the factory's access to the model API is not working; its operator sees why on the task's timeline.\n\n— codetiller · ${t.item.id}`,
+  ])
+
+  const refused = JSON.stringify({ type: 'result', is_error: true, result: text })
+  const pre = await preflightFactory('unused', {}, { stdout: refused }, undefined, {
+    prices: deps.prices,
+    gateway: deps.gateway,
+  })
+  seedState(pre.items, pre.item.id, ['IMPORTED'], 'QUEUED')
+  await pre.factory.execute(pre.item.id)
+  expect(pre.items.events(pre.item.id).at(-1)?.text).toBe(
+    `Preflight failed: ${why}\n\nNext: enqueue again to run without it, or cancel.`,
+  )
+})
+
+it('a reading that ended on a rejected model key says no more of it on the pull request', () => {
+  for (const key of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'] as const)
+    expect(
+      checks({ note: 'passed', reading: `second reader failed: ${keyRefusedText(key)}` }),
+    ).toBe(
+      "## Verification\n\npassed\n\n## Second reader\n\nsecond reader failed: the factory's access to the model API is not working; its operator sees why on the task's timeline",
+    )
 })
 
 it('an agent that fails on the sandbox shows the end of its stderr on the timeline', async () => {
@@ -2032,6 +2150,23 @@ it('parts of a split run in order: a part queued early starts when the one befor
   expect(items.get(second.id)?.state).toBe('FAILED')
 })
 
+it('a task is completed without a run, from IMPORTED and from QUEUED: the next part is released', async () => {
+  for (const from of ['IMPORTED', 'QUEUED'] as const) {
+    const { items, factory, item } = await preflightFactory(answerWith(BIG))
+    seedState(items, item.id, ['IMPORTED'], 'QUEUED')
+    await factory.execute(item.id)
+    const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+    if (from === 'QUEUED') await factory.enqueue(first.id, undefined, { skipPreflight: true })
+    expect(items.get(first.id)?.state).toBe(from)
+    expect(factory.waitsFor(second.id)?.id).toBe(first.id)
+    // done elsewhere
+    expect(factory.complete(first.id, 'jan').state).toBe('COMPLETED')
+    expect(items.runs(first.id)).toEqual([])
+    expect(items.events(first.id).at(-1)).toMatchObject({ actor: 'human', cause: 'completed' })
+    expect(factory.waitsFor(second.id)).toBeUndefined()
+  }
+})
+
 it('a part split again: the task that waited for it waits for its last part; a waiting task split passes its wait to its first part', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
   seedState(items, item.id, ['IMPORTED'], 'QUEUED')
@@ -2190,7 +2325,7 @@ it('a task whose files overlap with an open pull request waits behind it after i
   expect(items.preflight(item.id)?.verdict).toBe('pass')
   const hold = factory.heldBy(item.id)
   expect(hold).toMatchObject({ id: other.id, why: 'pr', pr: 9, files: ['apps/api/shelves.go'] })
-  const said = `waits for ${other.id} (PR #9 open): both are expected to change apps/api/shelves.go. Starts when that pull request is merged or closed`
+  const said = `waits for ${other.id} (PR #9 open): both are expected to change apps/api/shelves.go. Starts when that pull request is merged or closed. Three ways out: wait, park ${other.id}, or send this one out of order`
   expect(hold?.text).toBe(said)
   // said once on the timeline, not on every pass of the queue
   await factory.drain()
@@ -2263,7 +2398,7 @@ it('a task that has run and waits for a person holds an overlapping one back', a
     id: other.id,
     why: 'started',
     waits: true,
-    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
+    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed). Three ways out: wait, park ${other.id}, or send this one out of order`,
   })
   seedState(items, other.id, ['WAITING_FOR_HUMAN'], 'CANCELLED')
   expect(factory.heldBy(item.id)).toBeNull()
@@ -2637,9 +2772,102 @@ it('factory.repos.<repo>.queue.overlap_stale_days overrides the factory: a quiet
   expect(factory.heldBy(item.id)).toMatchObject({
     id: other.id,
     waits: true,
-    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
+    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed). Three ways out: wait, park ${other.id}, or send this one out of order`,
   })
   expect(factory.heldBy(item.id)?.stale).toBeUndefined()
+})
+
+it('a held task starts once the task it waits for is parked, and nothing names that one any more', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await openPr(factory, items, ['apps/api/shelves.go'])
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(factory.heldBy(item.id)).toMatchObject({ id: other.id, waits: true })
+
+  const parked = await factory.park(other.id, { how: 'dashboard', person: 'jan' })
+  expect(parked).toEqual({ text: `${other.id} is parked: overlapping tasks do not wait for it` })
+  expect(items.parked(other.id)).toEqual({
+    at: expect.any(String),
+    person: 'jan',
+    how: 'dashboard',
+  })
+  expect(items.events(other.id).at(-1)).toMatchObject({
+    actor: 'human',
+    kind: 'state',
+    person: 'jan',
+    cause: 'parked',
+    detail: { how: 'dashboard', person: 'jan' },
+    text: 'parked: overlapping tasks do not wait for it, and the factory keeps its auto-merge off',
+  })
+  expect(await factory.taskView(other.id)).toMatchObject({
+    item: { state: 'PR_OPEN' },
+    parked: { person: 'jan', how: 'dashboard', by: 'by jan' },
+    parkable: false,
+  })
+  expect(factory.heldBy(item.id)).toBeNull()
+  expect(await factory.drain()).toEqual([])
+  // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  expect(items.get(item.id)?.state).toBe('FAILED')
+
+  // parked again by someone else: it stays as it was, and says so
+  const events = items.events(other.id).length
+  const again = await factory.park(other.id, { how: 'cli' })
+  expect(again.text).toMatch(new RegExp(`^${other.id} is parked already: since \\S+ by jan$`))
+  expect(items.events(other.id)).toHaveLength(events)
+})
+
+it('only a task that has run or is being worked on, and is not done, can be parked', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const by = { how: 'cli' } as const
+  const other = await openPr(factory, items, ['apps/api/shelves.go'])
+  for (const state of ['IMPORTED', 'QUEUED', 'WAITING_FOR_HUMAN'] as const) {
+    seedState(items, item.id, ['IMPORTED', 'QUEUED'], state)
+    await expect(factory.park(item.id, by)).rejects.toThrow(
+      `${item.id} has not run yet: it holds no other task back, there is nothing to park`,
+    )
+    expect(await factory.taskView(item.id)).toMatchObject({ parked: null, parkable: false })
+  }
+  for (const state of ['COMPLETED', 'CANCELLED'] as const) {
+    seedState(items, other.id, ['PR_OPEN', 'COMPLETED'], state)
+    await expect(factory.park(other.id, by)).rejects.toThrow(
+      `${other.id} is ${state}: it holds no other task back, there is nothing to park`,
+    )
+  }
+  await expect(factory.park('T-404', by)).rejects.toThrow('no task T-404')
+  await expect(factory.unpark(item.id, by)).rejects.toThrow(`${item.id} is not parked`)
+  expect(items.allParked().size).toBe(0)
+  // its first run is under way
+  seedState(items, item.id, ['WAITING_FOR_HUMAN'], 'RUNNING')
+  await factory.park(item.id, by)
+  expect(await factory.taskView(item.id)).toMatchObject({
+    parked: { person: null, by: 'from the command line' },
+  })
+})
+
+it('a parked task that ends leaves nothing parked behind, however it ends', async () => {
+  const by = { how: 'cli' } as const
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const completed = await openPr(factory, items, ['a.ts'], 11)
+  await factory.park(completed.id, by)
+  factory.complete(completed.id)
+  const cancelled = await openPr(factory, items, ['b.ts'], 12)
+  await factory.park(cancelled.id, by)
+  factory.cancel(cancelled.id)
+  // intake cancels it: its alerts are gone. It was parked while it was assessed
+  seedState(items, item.id, ['IMPORTED'], 'PREFLIGHT')
+  await factory.park(item.id, by)
+  seedState(items, item.id, ['PREFLIGHT'], 'QUEUED')
+  expect(items.allParked()).toEqual(new Set([item.id]))
+  // a move that was lost takes nothing with it
+  items.moves.cancel(item.id, ['REVIEW'], { missed: () => {} })
+  expect(items.allParked()).toEqual(new Set([item.id]))
+  items.moves.cancelUnrun(item.id, { missed: () => {} })
+  expect(items.allParked().size).toBe(0)
+  for (const { id } of [completed, cancelled, item]) {
+    expect(await factory.taskView(id)).toMatchObject({ parked: null, parkable: false })
+    await expect(factory.unpark(id, by)).rejects.toThrow(`${id} is not parked`)
+  }
 })
 
 it('a held task can be sent out of order; a task without an estimate is not held back', async () => {

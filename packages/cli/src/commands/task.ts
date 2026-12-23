@@ -114,7 +114,7 @@ function registerTaskBasics(task: Command) {
     .action(taskModel)
 }
 
-/** review, ci, verify, update */
+/** review, ci, verify, update, park, unpark */
 function registerTaskChecks(task: Command) {
   task
     .command('review [id]')
@@ -196,6 +196,18 @@ function registerTaskChecks(task: Command) {
       'bring the base branch (the one its pull request targets) into the task: clean merge → verify and push; conflicts → queued for the agent',
     )
     .action(taskUpdate)
+  task
+    .command('park <id>')
+    .description(
+      'the task holds no other task back while its pull request waits (for a release, say), and the factory keeps its auto-merge off; a merge on GitHub still completes it',
+    )
+    .action(taskPark)
+  task
+    .command('unpark <id>')
+    .description(
+      'take a parked task up again: brings the base branch in as `task update` does, or says when and how to',
+    )
+    .action(taskUnpark)
 }
 
 /** split, attempts, pick */
@@ -327,7 +339,7 @@ function taskShow(id: string) {
   return withFactory(async (factory, store) => {
     const view = await factory.taskView(id)
     if (!view) throw new UserError(`no task ${id}`)
-    const { item, preflight, hold } = view
+    const { item, preflight, hold, parked } = view
     console.log(
       `${item.id} ${item.state} · ${item.repo} · ${item.branch} · ${item.config}\n${item.title}\n`,
     )
@@ -335,12 +347,16 @@ function taskShow(id: string) {
       console.log(
         `preflight  ${preflight.verdict}  limits: ${describeSizeLimits(preflight.limits)}`,
       )
+    if (parked)
+      console.log(
+        `parked     since ${parked.at} ${parked.by}: overlapping tasks do not wait for it`,
+      )
     // the part before it in a split, as it stands now (a split of that part moves the wait)
     const before = view.order?.waitsFor
     if (before) console.log(`waits      ${before.text}`)
     if (hold) console.log(`waits      ${hold.text}`)
     await printRuns(view.runs, store)
-    if (before || hold || preflight?.limits || view.runs.length) console.log('')
+    if (parked || before || hold || preflight?.limits || view.runs.length) console.log('')
     for (const e of view.events) {
       const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}${e.person ? ` (${e.person})` : ''}${e.via === 'mcp' ? ' via MCP' : ''}`
       console.log(e.text ? `${head}\n${e.text.replace(/^/gm, '    ')}` : head)
@@ -709,6 +725,25 @@ async function taskUpdate(id: string) {
           ? `merged without conflicts → ${state}`
           : `conflicts: queued for the agent (${state}); run the worker`,
     )
+  })
+}
+
+function taskPark(id: string) {
+  return withFactory(async (factory) => {
+    const { text, warning } = await factory.park(id, { how: 'cli' })
+    console.log(text)
+    if (warning) console.error(warning)
+  })
+}
+
+function taskUnpark(id: string) {
+  return withFactory(async (factory) => {
+    const { update, text, done } = await factory.unpark(id, { how: 'cli' })
+    console.log(text)
+    if (update === 'conflict') console.log('queued for the agent; run the worker')
+    if (update !== 'merged') return
+    await done
+    console.log(factory.task(id)?.state)
   })
 }
 

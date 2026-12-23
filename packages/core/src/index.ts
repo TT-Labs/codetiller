@@ -146,6 +146,7 @@ export {
   type TaskLoop,
   type TaskModel,
   type TaskOrder,
+  type TaskParked,
   type TaskPr,
   type TaskPreflight,
   type TaskPrState,
@@ -178,6 +179,7 @@ export {
   mcpSettings,
   mcpWriteAllowed,
 } from './ops/mcp-settings.js'
+export { askThroughGateway, askWithKey } from './ops/model-key.js'
 export {
   identityOf,
   type ProxyAuth,

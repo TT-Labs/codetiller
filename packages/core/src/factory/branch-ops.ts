@@ -1,13 +1,13 @@
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import type { FactoryBase } from './base.js'
-import { mergeBase, OpenUpdateError } from './base-merge.js'
+import { mergeBase, OpenUpdateError, UpdateRefused } from './base-merge.js'
 import { branchWords } from './branches.js'
 import type { Delivery } from './delivery.js'
 import type { FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
 import { brokenMergeMessage, checks, conflictMessage } from './messages.js'
-import { isOneOf, UPDATABLE, type WorkItem } from './model.js'
+import { isOneOf, UPDATABLE, VERIFIABLE, type WorkItem } from './model.js'
 import { exists } from './paths.js'
 import { replyOnPr } from './pr-reply.js'
 import type { TaskRepo } from './repo.js'
@@ -55,7 +55,8 @@ export class BranchOps {
    * `/tiller update`). The factory merges with its own git. No collision: verify and push, no
    * agent involved. Collision: the files keep their conflict markers and the agent resolves them
    * in its next run, which then goes through verification like any other. `done` settles when
-   * the factory's own part (verify and push of a clean merge) is over.
+   * the factory's own part (verify and push of a clean merge) is over. Refused while the task
+   * waits for a person: its question stays, and the work it was asked about is not published.
    */
   async update(
     id: string,
@@ -65,7 +66,12 @@ export class BranchOps {
     const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
     if (await this.unrun(item, repo))
-      throw new UserError('the task has not run yet: there is nothing to update')
+      throw new UpdateRefused('the task has not run yet: there is nothing to update', 'unrun')
+    if (item.state === 'WAITING_FOR_HUMAN')
+      throw new UpdateRefused(
+        "can't update a task that waits for a person: queue its run first (with the answer, if it asked a question), then update",
+        'waits',
+      )
     // An earlier update's merge is still open: its agent run was cut off by the model API's rate
     // limit until the retries ran out, or a worker restart ended it. Committing the work in
     // progress below would conclude that merge with the conflict markers in the history; the
@@ -77,7 +83,8 @@ export class BranchOps {
     let branch = this.base.branches.branchOf(item)
     if (!this.items.pulls.pr(id)) {
       const started = await this.base.branches.startedOn(item)
-      if ('refused' in started) throw new UserError(`can't update: ${started.refused}`)
+      if ('refused' in started)
+        throw new UpdateRefused(`can't update: ${started.refused}`, 'elsewhere')
       branch = started.branch
     }
     const head = await this.targetHead(item.repo, branch)
@@ -87,7 +94,10 @@ export class BranchOps {
     }
     this.items.moves.update(id, {
       missed: () => {
-        throw new UserError(`can't update a ${item.state} task`)
+        throw new UpdateRefused(
+          `can't update a ${this.items.get(id)?.state ?? item.state} task`,
+          'state',
+        )
       },
     })
     // in flight from here, as a run is: a shutdown waits for the merge, and nothing else takes
@@ -98,9 +108,10 @@ export class BranchOps {
       const merged = await mergeBase(this.base, item, repo, head, branch)
       if ('conflicts' in merged) {
         const files = merged.conflicts
-        this.queueUpdate(id, branch, person, () => {
+        this.queueUpdate(id, branch, person, (queued) => {
+          const next = queued ? 'queued for the agent' : 'the agent resolves them in its next run'
           this.items.say(id, 'state', {
-            text: `update ${from}: ${files.length} file(s) conflict; queued for the agent`,
+            text: `update ${from}: ${files.length} file(s) conflict; ${next}`,
             cause: 'base_merged',
             detail: { head, conflict: true },
           })
@@ -131,28 +142,43 @@ export class BranchOps {
   }
 
   /**
+   * Whether the branch an update would bring in has commits the task lacks; undefined = could not
+   * be told (the fetch failed). Changes nothing.
+   */
+  async behind(id: string): Promise<boolean | undefined> {
+    const item = this.base.mustGet(id)
+    try {
+      let branch = this.base.branches.branchOf(item)
+      if (!this.items.pulls.pr(id)) {
+        const started = await this.base.branches.startedOn(item)
+        if ('branch' in started) branch = started.branch
+      }
+      return (await this.targetHead(item.repo, branch)) !== item.base_commit
+    } catch (e) {
+      this.base.log(`${id}: not compared with its base branch: ${(e as Error).message}`)
+      return undefined
+    }
+  }
+
+  /**
    * An update the factory cannot finish goes to the agent: `writes` (its message), then `enqueued`,
-   * under the name of the person who asked for the update. All said even when the task has left
-   * RUNNING meanwhile.
+   * under the name of the person who asked for the update. When the task has left RUNNING meanwhile
+   * (a restarted worker failed it) nothing is queued and nothing says so; `writes` is still called,
+   * with false: the merge is in the workspace, and the next run must know. Returns whether the run
+   * is queued.
    */
   private queueUpdate(
     id: string,
     branch: string | undefined,
     person: string | undefined,
-    writes: () => void,
-  ) {
+    writes: (queued: boolean) => void,
+  ): boolean {
     const text = `update from ${branchWords(branch)}`
-    this.items.moves.queue(
+    return this.items.moves.queue(
       id,
       ['RUNNING'],
       { by: 'human', text, person, cause: 'base_update' },
-      {
-        moved: writes,
-        missed: (enqueued) => {
-          writes()
-          enqueued()
-        },
-      },
+      { moved: () => writes(true), missed: () => writes(false) },
     )
   }
 
@@ -190,8 +216,9 @@ export class BranchOps {
     // merged cleanly as text but the tests say otherwise: that is a conflict too, and the human
     // asked for an updated task, so it goes to the agent like one
     const broken = !d.pushed && d.status === 'fail'
+    let queued = false
     if (broken) {
-      this.queueUpdate(item.id, branch, person, () => {
+      queued = this.queueUpdate(item.id, branch, person, () => {
         this.items.event(item.id, 'factory', 'message', brokenMergeMessage(base, d.note, branch))
       })
       this.base.kick()
@@ -203,9 +230,12 @@ export class BranchOps {
       this.items.moves.finish(item.id, to, { moved: current, missed: current })
     }
     const pr = this.items.pulls.pr(item.id)
-    const next = broken
-      ? `The agent is queued to make the change work on the new ${from.slice('the '.length)}.`
-      : 'Comment `/tiller <instructions>` to have the agent look at it.'
+    const work = `make the change work on the new ${from.slice('the '.length)}`
+    const next = queued
+      ? `The agent is queued to ${work}.`
+      : broken
+        ? `Comment \`/tiller\` to have the agent ${work}.`
+        : 'Comment `/tiller <instructions>` to have the agent look at it.'
     if (pr && this.deps.forge) {
       const body = d.pushed
         ? `**Updated from ${from}** (${base.slice(0, 7)}): merged without conflicts.\n\n${checks(d)}`
@@ -235,15 +265,22 @@ export class BranchOps {
     /** `person`: who decided, when the authenticating proxy said */
     opts: { acceptRemoved?: boolean; acceptChecks?: boolean; person?: string } = {},
   ): Promise<{ accepted: string[]; done: Promise<void> }> {
-    const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
-    if (await this.unrun(item, repo))
+    if (await this.unrun(this.base.mustGet(id), repo))
       throw new UserError('the task has not run yet: nothing to verify')
-    this.items.moves.verify(id, {
-      missed: () => {
-        throw new UserError(`can't verify a ${item.state} task`)
-      },
-    })
+    // read again with the move, after the await: a run may have ended meanwhile, and a refusal
+    // below goes back to the state the move left (`immediate`: no other process writes in between)
+    const { item, left } = this.items.store.db
+      .transaction(() => {
+        const item = this.base.mustGet(id)
+        const refuse = (): never => {
+          throw new UserError(`can't verify a ${item.state} task`)
+        }
+        const left = VERIFIABLE.find((s) => s === item.state) ?? refuse()
+        this.items.moves.verify(id, { missed: refuse })
+        return { item, left }
+      })
+      .immediate()
     let accepted: string[] = []
     try {
       if (opts.acceptRemoved) {
@@ -271,7 +308,7 @@ export class BranchOps {
         )
       }
     } catch (e) {
-      this.items.moves.restore(id, item.state, { missed: () => {} })
+      this.items.moves.restore(id, left, { missed: () => {} })
       throw e
     }
     this.base.active.add(id)

@@ -3,6 +3,9 @@ import type { Sandbox } from '../sandbox/sandbox.js'
 
 export type AgentExit = 'ok' | 'error' | 'timeout' | 'budget'
 
+/** the factory's model keys, by the variable each is set in */
+export type ModelKey = 'ANTHROPIC_API_KEY' | 'OPENAI_API_KEY'
+
 export interface AgentResult {
   exit: AgentExit
   cost_usd: number | null
@@ -34,6 +37,8 @@ export interface AgentResult {
    * message (`API Error: …`), not the agent's prose. Set by the Claude Code adapter only.
    */
   result_is_error?: true
+  /** the key the model API refused (401), when the run ended on that; exit stays `error` */
+  key_refused?: ModelKey
   session_id?: string // harness session, for resuming later (factory)
 }
 
@@ -102,15 +107,36 @@ export function stderrTail(stderr: string | undefined, lines = 6, max = 800): st
   return text.length > max ? `…${text.slice(-max)}` : text
 }
 
+/** how a run that ended on a rejected model key reads on the timeline; doctor checks only one */
+export const keyRefusedText = (key: ModelKey) =>
+  key === 'OPENAI_API_KEY'
+    ? "OpenAI refused the factory's OPENAI_API_KEY (401): it is invalid, expired or revoked; replace it at the model gateway"
+    : "the model API refused the factory's key (401): it is invalid, expired or revoked; replace it (tiller doctor checks it)"
+
 /**
- * Which of its limits ended a run, with the value: the timeline says so in place of
- * `agent error`. Undefined when no limit did.
+ * The same where anyone may read it, in a comment or the body of a pull request: whose key, and
+ * what is wrong with it, is the operator's to know.
+ */
+export const KEY_REFUSED_PUBLIC =
+  "the factory's access to the model API is not working; its operator sees why on the task's timeline"
+
+/** a text of the timeline as it may go to the forge: without what it says of a rejected key */
+export const withoutKeyReason = (text: string): string =>
+  (['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'] as const).reduce(
+    (t, key) => t.replaceAll(keyRefusedText(key), KEY_REFUSED_PUBLIC),
+    text,
+  )
+
+/**
+ * Which of its limits ended a run, with the value, or the rejected model key: the timeline says
+ * so in place of `agent error`. Undefined when neither did.
  */
 export function limitHit(
-  agent: Pick<AgentResult, 'exit' | 'limit'>,
+  agent: Pick<AgentResult, 'exit' | 'limit' | 'key_refused'>,
   limits: Config['limits'],
   origin?: LimitOrigin,
 ): string | undefined {
+  if (agent.key_refused) return keyRefusedText(agent.key_refused)
   // not a limit of the agent config: the sandbox's own, said in its words
   if (agent.limit?.startsWith('stopped: '))
     return `the run's container was stopped: ${agent.limit.slice('stopped: '.length)}`
@@ -143,7 +169,7 @@ export interface LimitOrigin {
  * an error, what stderr ends with.
  */
 export function agentFailure(
-  agent: Pick<AgentResult, 'exit' | 'stderr' | 'limit'>,
+  agent: Pick<AgentResult, 'exit' | 'stderr' | 'limit' | 'key_refused'>,
   limits: Config['limits'],
   origin?: LimitOrigin,
 ): string {

@@ -40,8 +40,8 @@ export const DEFAULT_MCP: McpSettings = {
 /**
  * The writes an MCP client may make (with `write` in `tools`): create a task, enqueue or cancel
  * one, import issues, sync pull requests. Every other write (verify with accepted removals,
- * complete, settings, update, review/send, split, attempts, pick, experiment, model) stays a
- * human's. `path` is the request path under the API's `/api`.
+ * complete, settings, update, park, unpark, review/send, split, attempts, pick, experiment, model)
+ * stays a human's: parking a task lifts the overlap wait of others, as `outOfOrder` does. `path` is the request path under the API's `/api`.
  */
 export function mcpWriteAllowed(method: string, path: string): boolean {
   if (method !== 'POST') return false

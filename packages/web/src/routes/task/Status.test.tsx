@@ -273,6 +273,14 @@ it('a pull request behind or in conflict names the branch it targets', () => {
   expect(screen.getByText(/The pull request conflicts with the default branch\./)).toBeTruthy()
 })
 
+it('a task that waits for an answer has no Update button, though its pull request is behind', () => {
+  const pr = { number: 7, url: 'https://github.com/o/r/pull/7' }
+  const item = { id: 'T-1', title: 'Fix upload', state: 'WAITING_FOR_HUMAN', repo: 'o/r' }
+  show(detail({ item, pr, prState: { sync: 'behind' }, prTarget: null }))
+  expect(screen.getByText('behind the default branch')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Update' })).toBeNull()
+})
+
 const stored = (verdict: string, findings: unknown[]) => ({
   run_id: 'rv',
   item_id: 'T-1',
@@ -330,13 +338,13 @@ it('a queued task held back by overlapping files says what it waits for and can 
         pr: 7,
         files: ['src/a.ts'],
         waits: true,
-        text: 'waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed',
+        text: 'waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed. Three ways out: wait, park T-1, or send this one out of order',
       },
     }),
   )
   expect(
     screen.getByText(
-      'Queued. It waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed.',
+      'Queued. It waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed. Three ways out: wait, park T-1, or send this one out of order.',
     ),
   ).toBeTruthy()
   fireEvent.click(screen.getByText('Start without waiting'))
@@ -739,4 +747,63 @@ it('a refused experiment toggle says why', async () => {
   show(detail())
   fireEvent.click(screen.getByText('Mark as experiment'))
   await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('no task T-1'))
+})
+
+const answers = (body: unknown) =>
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request =
+        input instanceof Request ? input : new Request(new URL(String(input), location.href), init)
+      requests.push({ url: new URL(request.url).pathname, body: await request.json() })
+      return Response.json(body)
+    }),
+  )
+
+it('a task that may be parked has the control, and says when auto-merge could not be turned off', async () => {
+  answers({ ok: true, text: 'T-1 is parked', warning: "GitHub's auto-merge is still on" })
+  show(detail({ parked: null, parkable: true }))
+  expect(screen.queryByText('Unpark')).toBeNull()
+  fireEvent.click(screen.getByText('Park'))
+  await waitFor(() => expect(requests).toEqual([{ url: '/api/tasks/T-1/park', body: {} }]))
+  expect(await screen.findByText("GitHub's auto-merge is still on.")).toBeTruthy()
+})
+
+it('a parked task says since when and by whom, and unparking says what is left to do', async () => {
+  answers({ ok: true, update: 'needed', text: 'T-1 is unparked: it needs an update' })
+  show(
+    detail({
+      parked: { at: '2026-12-20T10:00:00.000Z', person: 'jan', how: 'dashboard', by: 'by jan' },
+      parkable: false,
+    }),
+  )
+  expect(screen.getByText('parked')).toBeTruthy()
+  expect(screen.getByText(/^since .+ by jan: overlapping tasks do not wait for it/)).toBeTruthy()
+  expect(screen.queryByText('Park')).toBeNull()
+  fireEvent.click(screen.getByText('Unpark'))
+  await waitFor(() => expect(requests).toEqual([{ url: '/api/tasks/T-1/unpark', body: {} }]))
+  expect(await screen.findByText('T-1 is unparked: it needs an update.')).toBeTruthy()
+})
+
+it('an unpark whose update failed shows the error; a task that holds no one has no control', async () => {
+  answers({ ok: false, error: 'T-1 stays parked, its update failed: no route to host' })
+  show(
+    detail({
+      parked: {
+        at: '2026-12-20T10:00:00.000Z',
+        person: null,
+        how: 'cli',
+        by: 'from the command line',
+      },
+      parkable: false,
+    }),
+  )
+  fireEvent.click(screen.getByText('Unpark'))
+  expect(
+    await screen.findByText('T-1 stays parked, its update failed: no route to host'),
+  ).toBeTruthy()
+  cleanup()
+  show(detail({ parked: null, parkable: false }))
+  expect(screen.queryByText('Park')).toBeNull()
+  expect(screen.queryByText('Unpark')).toBeNull()
 })

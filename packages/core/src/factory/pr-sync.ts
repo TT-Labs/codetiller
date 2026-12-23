@@ -1,17 +1,23 @@
 import { UserError } from '../util/errors.js'
+import { byPerson } from './auto-merge.js'
 import type { FactoryBase } from './base.js'
 import { OpenUpdateError } from './base-merge.js'
 import type { BranchOps } from './branch-ops.js'
 import { branchWords } from './branches.js'
 import type { FactoryDeps, PrSync } from './deps.js'
-import { feedbackMessage } from './feedback.js'
-import type { CiStatus, PrComment } from './forge.js'
+import { feedbackMessage, mayCommand, parkingOf } from './feedback.js'
+import type { CiStatus, PrComment, PrReview } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { MergeSwitch } from './merge-switch.js'
 import { ciMessage } from './messages.js'
 import { CLOSABLE, QUEUEABLE, saysTheSame, type WorkItem } from './model.js'
+import { type Parking, STILL_ON, StaysParkedError } from './parking.js'
 import { replyOnPr } from './pr-reply.js'
 import type { PrSyncState } from './pulls.js'
+
+/** the reply to a comment that starts like the parking command and is not it (`parkingOf`) */
+const HOW_TO_PARK =
+  '**Not parked or unparked:** the comment has more in it than the command, so it counts as any comment by a person, and the agent does not get it. To park or unpark the task, write a new comment whose first line is exactly `/tiller park` or `/tiller unpark`. Below it there may be blank lines and one signature line that starts with `—` and has at most 80 characters.'
 
 /** The forge: what happens on the pull requests of the tasks (state, comments, CI) in. */
 export class PullSync {
@@ -26,6 +32,7 @@ export class PullSync {
     private readonly base: FactoryBase,
     private readonly mergeSwitch: MergeSwitch,
     private readonly branchOps: BranchOps,
+    private readonly parking: Parking,
   ) {
     this.deps = base.deps
     this.items = base.items
@@ -112,7 +119,18 @@ export class PullSync {
           read ??= forge.comments(item.repo, pr.number)
           return read
         }
-        await this.mergeSwitch.autoMerge(item, pr.number, status, ci, comments)
+        let readReviews: Promise<PrReview[]> | undefined
+        const reviews = () => {
+          readReviews ??= Promise.resolve(forge.reviews?.(item.repo, pr.number) ?? [])
+          return readReviews
+        }
+        // before auto-merge is decided: a task parked in a comment must not get it turned on first.
+        // Comments that cannot be read stop the pass below, after auto-merge was looked at
+        const unparked = await this.takeParking(item, pr.number, await comments().catch(() => []))
+        if (unparked && !out.queued.includes(item.id)) out.queued.push(item.id)
+        // unparked, and its update is under way: the rest waits for the next pass, as for a run
+        if (this.items.get(item.id)?.state === 'RUNNING') continue
+        await this.mergeSwitch.autoMerge(item, pr.number, status, ci, comments, reviews)
         if (failed && (this.deps.ci?.fix ?? 'ask') === 'auto') {
           const sent = await this.fixCi(item.id, 'factory').catch((e: Error) => {
             this.base.log(`${item.id}: CI failure not sent to the agent: ${e.message}`)
@@ -123,6 +141,7 @@ export class PullSync {
             continue
           }
         }
+        await this.noteActivity(item, status.author, await comments(), reviews)
         for (const comment of await comments()) {
           const message = feedbackMessage(comment)
           if (!message || this.items.pulls.feedbackSeen(item.id, comment.source, comment.id))
@@ -204,6 +223,102 @@ export class PullSync {
     if (out.queued.length) this.base.kick()
     this.lastSync = { at: new Date().toISOString(), errors: out.errors }
     return out
+  }
+
+  /**
+   * `/tiller park` and `/tiller unpark`, in the order they were written. Taken in any state the
+   * sync looks at, also from a queued task: they queue nothing for the agent. 👀 says that one was
+   * taken; what it could not do, and an update left to a person, is a reply. So is how to write the
+   * command, to a comment that starts like it and has more in it. A bot's comment does nothing, also
+   * when the bot may push: parking is a person's. True = an unparked
+   * task's update started, or its conflicts went to the agent.
+   */
+  private async takeParking(
+    item: WorkItem,
+    number: number,
+    comments: readonly PrComment[],
+  ): Promise<boolean> {
+    const { forge } = this.deps
+    let updated = false
+    for (const comment of comments) {
+      const command = parkingOf(comment.body)
+      if (!command || !mayCommand(comment)) continue
+      if (this.items.pulls.feedbackSeen(item.id, comment.source, comment.id)) continue
+      this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
+      if (!byPerson(undefined)(comment)) {
+        this.base.log(`${item.id}: /tiller park or unpark by the bot ${comment.author}: ignored`)
+        continue
+      }
+      const by = { how: 'pr', person: comment.author } as const
+      const reply = (text: string) =>
+        replyOnPr(this.base, item, number, `${text}\n\n— codetiller · ${item.id}`, undefined)
+      if (command === 'unclear') {
+        await reply(HOW_TO_PARK)
+        this.base.log(`${item.id}: unclear /tiller park or unpark from ${comment.author}`)
+        continue
+      }
+      await forge?.acknowledge(item.repo, comment).catch(() => {})
+      try {
+        if (command === 'park') {
+          const { warning } = await this.parking.park(item.id, by)
+          if (warning) await reply(`**Parked,** but ${STILL_ON}.`)
+        } else {
+          const { update, text } = await this.parking.unpark(item.id, by)
+          if (update === 'needed') await reply(`**Unparked, not updated:** ${text}.`)
+          else if (update !== 'current') updated = true
+        }
+        this.base.log(`${item.id}: /tiller ${command} from ${comment.author}`)
+      } catch (e) {
+        // a refusal, or an update that failed, is the commenter's to hear, not a sync error
+        if (!(e instanceof UserError)) throw e
+        const why =
+          e instanceof StaysParkedError
+            ? 'the update from the base branch failed, so the task stays parked (its timeline says why). Comment `/tiller unpark` to try again'
+            : e.message
+        await reply(`**Not ${command}ed:** ${why}.`)
+        this.items.event(
+          item.id,
+          'factory',
+          'state',
+          `/tiller ${command} refused: ${e.message}`.slice(0, 600),
+        )
+      }
+    }
+    return updated
+  }
+
+  /**
+   * Remember when a person last wrote on the pull request of a PR_OPEN task: a comment or review by
+   * an account that is neither a bot nor `self` (the factory's). It is what keeps a pull request
+   * under slow review from going stale (`WorkItems.lastActivity`); the timeline gets no entry of
+   * it. With nobody's word on it, that it was read is recorded all the same: only then can it go
+   * stale (`overlap.ts`). Reviews are asked for only where `queue.overlap_stale_days` decides
+   * something.
+   */
+  private async noteActivity(
+    item: WorkItem,
+    self: string | undefined,
+    comments: readonly PrComment[],
+    reviews: () => Promise<PrReview[]>,
+  ) {
+    const { repos } = this.base
+    if (this.items.get(item.id)?.state !== 'PR_OPEN') return
+    if (repos.overlapMode(item.repo) === 'off' || repos.overlapStaleDays(item.repo) === 0) return
+    let whole = true
+    const reviewed = await reviews().catch((e: Error) => {
+      // what the comments say still counts; the next pass reads the reviews again
+      this.base.log(`${item.id}: reviews not read: ${e.message}`)
+      whole = false
+      return []
+    })
+    const times = [...comments, ...reviewed]
+      .filter(byPerson(self))
+      .map((v) => Date.parse(v.at ?? ''))
+      .filter((t) => !Number.isNaN(t))
+    // half a reading does not make the pull request read for the first time
+    if (!whole && !this.items.pulls.activityRead().has(item.id)) return
+    const latest = times.length ? new Date(Math.max(...times)).toISOString() : null
+    this.items.pulls.setActivity(item.id, latest)
   }
 
   /** set when the forge token turned out to lack permission to read CI: not asked again */

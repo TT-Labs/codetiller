@@ -80,6 +80,8 @@ export interface PrComment {
   line?: number
   /** the author is a bot account (a GitHub App, Dependabot), not a person */
   bot?: boolean
+  /** when it was written (ISO); absent = the forge does not say */
+  at?: string
 }
 
 /** A review of a pull request (approval, changes requested, a comment), with or without text. */
@@ -90,6 +92,8 @@ export interface PrReview {
   bot: boolean
   /** APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED, … */
   state: string
+  /** when it was submitted (ISO); absent = the forge does not say */
+  at?: string
 }
 
 /** Auto-merge turned on or off on a pull request, from its timeline on the forge. */
@@ -293,6 +297,7 @@ interface GitHubComment {
   path?: string
   line?: number | null
   original_line?: number | null
+  created_at?: string
 }
 
 export class GitHubForge implements Forge {
@@ -312,6 +317,11 @@ export class GitHubForge implements Forge {
 
   async identity() {
     return this.api.auth.identity?.()
+  }
+
+  /** the account a personal token belongs to, asked of GitHub: `tiller doctor` proves the token */
+  async whoami(): Promise<string> {
+    return (await this.api.call<{ login: string }>('GET', '/user')).login
   }
 
   async gitAuth(repo: string) {
@@ -709,6 +719,7 @@ export class GitHubForge implements Forge {
       body: c.body ?? '',
       ...(c.path ? { path: c.path, line: c.line ?? c.original_line ?? undefined } : {}),
       ...(isBot(c.user) ? { bot: true } : {}),
+      ...(c.created_at ? { at: c.created_at } : {}),
     })
     const [conversation, inline] = await Promise.all([
       this.api.list<GitHubComment>(`/repos/${repo}/issues/${number}/comments`),
@@ -732,12 +743,14 @@ export class GitHubForge implements Forge {
       id: number
       user: { login: string; type?: string } | null
       state: string
+      submitted_at?: string | null
     }>(`/repos/${repo}/pulls/${number}/reviews`)
     return all.map((r) => ({
       id: r.id,
       author: r.user?.login ?? '',
       bot: isBot(r.user),
       state: r.state,
+      ...(r.submitted_at ? { at: r.submitted_at } : {}),
     }))
   }
 

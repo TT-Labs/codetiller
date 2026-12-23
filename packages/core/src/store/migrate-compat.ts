@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3'
 import { verdictOfText } from './migrate-verdicts.js'
 
 /*
- * Migration 20 → 21, frozen: the rows older builds wrote in shapes the readers used to accept are
+ * Migration 21 → 22, frozen: the rows older builds wrote in shapes the readers used to accept are
  * rewritten once, to the shape release 0.4.0 reads. Nothing here is shared with the code that
  * reads or writes these rows today: a migration does what it did when it was released, whatever
  * the rest becomes.

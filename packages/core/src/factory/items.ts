@@ -13,6 +13,7 @@ import {
   type EventCause,
   type EventDetail,
   knownCause,
+  type ParkedHow,
   type Said,
   type Via,
   type WorkEvent,
@@ -49,7 +50,7 @@ const LimitsSchema = PreflightLimitsSchema.extend({
   }),
 })
 /**
- * The column holds `{ report, limits }` and nothing else (migration 20 → 21 rewrote the records of
+ * The column holds `{ report, limits }` and nothing else (migration 21 → 22 rewrote the records of
  * older builds); one of the two that cannot be read does not cost the other.
  */
 const StoredPreflight = z.strictObject({
@@ -103,6 +104,15 @@ export type ApproachWritten = Pick<
   ApproachRecord,
   'agent_text' | 'run_id' | 'cost_usd' | 'turns' | 'duration_s'
 >
+
+/** That a person parked the task (`parking.ts`, `work_parked`). */
+export interface ParkedRecord {
+  /** since when */
+  at: string
+  /** who: as the authenticating proxy named them, or the comment's GitHub account; null = not known */
+  person: string | null
+  how: ParkedHow
+}
 
 export interface WorkOrder {
   /**
@@ -361,9 +371,11 @@ export class WorkItems {
   /**
    * When the work of each task last moved, for the tasks `ids` in one query: the newest of a
    * person's action on its timeline (a message, an enqueue, a PR comment, a change of state, its
-   * creation: actor `human`), a run of it starting or finishing, and a push to its branch. The
-   * factory's own entries (verification, CI results, conflicts, base moves of the PR sync) and
-   * updates of the task's row do not count. A task with none of these is missing from the map.
+   * creation: actor `human`), a run of it starting or finishing, a push by the factory to its
+   * branch and, for a task in PR_OPEN, a person's comment or review on the pull request
+   * (`Pulls.setActivity`). The factory's own entries (verification, CI results, conflicts, base
+   * moves of the PR sync), a push by anyone else, what a bot writes and updates of the task's row
+   * do not count. A task with none of these is missing from the map.
    */
   lastActivity(ids: readonly string[]): Map<string, string> {
     if (!ids.length) return new Map()
@@ -375,7 +387,10 @@ export class WorkItems {
          UNION ALL SELECT item_id, started_at FROM work_runs WHERE item_id IN (SELECT id FROM ids)
          UNION ALL SELECT item_id, finished_at FROM work_runs
            WHERE finished_at IS NOT NULL AND item_id IN (SELECT id FROM ids)
-         UNION ALL SELECT item_id, pushed_at FROM work_pushes WHERE item_id IN (SELECT id FROM ids))
+         UNION ALL SELECT item_id, pushed_at FROM work_pushes WHERE item_id IN (SELECT id FROM ids)
+         UNION ALL SELECT a.item_id, a.at FROM work_pr_activity a
+           JOIN work_items i ON i.id = a.item_id
+           WHERE i.state = 'PR_OPEN' AND a.at IS NOT NULL AND a.item_id IN (SELECT id FROM ids))
        GROUP BY item_id`,
       JSON.stringify(ids),
     )
@@ -583,6 +598,39 @@ export class WorkItems {
       itemId,
       this.db.now(),
     )
+  }
+
+  /** that a person parked the task; undefined = it is not parked. A task that ends is not (`Moves`) */
+  parked(itemId: string): ParkedRecord | undefined {
+    return this.db.one<ParkedRecord>(
+      'SELECT at, person, how FROM work_parked WHERE item_id = ?',
+      itemId,
+    )
+  }
+
+  /** the parked tasks, by id */
+  allParked(): Set<string> {
+    return new Set(
+      this.db.all<{ item_id: string }>('SELECT item_id FROM work_parked').map((r) => r.item_id),
+    )
+  }
+
+  /** false = it was parked already; since when and by whom stay as they were */
+  setParked(itemId: string, how: ParkedHow, person?: string): boolean {
+    return (
+      this.db.run(
+        'INSERT OR IGNORE INTO work_parked (item_id, at, person, how) VALUES (?, ?, ?, ?)',
+        itemId,
+        this.db.now(),
+        person ?? null,
+        how,
+      ) === 1
+    )
+  }
+
+  /** false = it was not parked */
+  clearParked(itemId: string): boolean {
+    return this.db.run('DELETE FROM work_parked WHERE item_id = ?', itemId) === 1
   }
 
   /** The attempts of the group this task belongs to, in order; empty = not an attempt. */

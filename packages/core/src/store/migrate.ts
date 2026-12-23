@@ -252,6 +252,26 @@ export const MIGRATIONS: Migration[] = [
     },
   },
   {
+    name: 'a person may park a task (work_parked); when a person last wrote on a pull request is kept (work_pr_activity)',
+    // schema.sql creates the tables on every open, before this step; the step is the version a
+    // database with parked tasks carries, so a tiller from before it refuses the database instead
+    // of holding others behind a parked task and turning its auto-merge on. It checks that the
+    // tables are there as this build reads them.
+    up: (db) => {
+      const tables = {
+        work_parked: ['item_id', 'at', 'person', 'how'],
+        work_pr_activity: ['item_id', 'at'],
+      }
+      for (const [table, wanted] of Object.entries(tables)) {
+        const columns = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
+          (c) => c.name,
+        )
+        for (const column of wanted)
+          if (!columns.includes(column)) throw new Error(`${table} has no column ${column}`)
+      }
+    },
+  },
+  {
     name: 'verification entries without a stored verdict get it from their text, and preflight records of older builds the shape of today (work_events.verdict, work_preflights.report)',
     // what cannot be read stays as it is
     up: oldShapes,

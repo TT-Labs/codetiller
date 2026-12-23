@@ -408,6 +408,44 @@ export const useUpdateTask = (id: string) => {
   })
 }
 
+/** a parked task holds no other task back; `warning`: GitHub's auto-merge could not be turned off */
+export const useParkTask = (id: string) => {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async () => {
+      const body = (await (
+        await api.tasks[':id'].park.$post({ param: { id } }, json({}))
+      ).json()) as { ok: true; text: string; warning: string | null } | { ok: false; error: string }
+      if (!body.ok) throw new Error(body.error)
+      return body
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['tasks'] })
+      qc.invalidateQueries({ queryKey: ['task', id] })
+    },
+  })
+}
+
+/** brings the base branch in, as an update does; `needed`: `text` says when and how to update */
+export const useUnparkTask = (id: string) => {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async () => {
+      const body = (await (
+        await api.tasks[':id'].unpark.$post({ param: { id } }, json({}))
+      ).json()) as
+        | { ok: true; update: 'current' | 'merged' | 'conflict' | 'needed'; text: string }
+        | { ok: false; error: string }
+      if (!body.ok) throw new Error(body.error)
+      return body
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['tasks'] })
+      qc.invalidateQueries({ queryKey: ['task', id] })
+    },
+  })
+}
+
 /** approve the preflight's proposed split: its parts become tasks, this one is cancelled */
 export const useSplitTask = (id: string) => {
   const qc = useQueryClient()

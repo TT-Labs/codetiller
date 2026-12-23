@@ -11,23 +11,23 @@ Commands on this page are written as `tiller …`. See [how commands are invoked
 tiller doctor
 ```
 
-`doctor` measures what an installation needs before its first task. It makes no model call and changes nothing outside a scratch directory. It exits with code 1 when a check fails.
+`doctor` measures what an installation needs before its first task. It makes no billed model call and changes nothing outside a scratch directory. It exits with code 1 when a check fails.
 
 | Check | What is measured |
 | --- | --- |
 | `docker` or `kubernetes` | The runtime answers. On Kubernetes also: the service account may list pods, the model gateway answers. |
 | `git` | Git runs. |
-| `sandbox image` | The sandbox base image is on the Docker host. On Kubernetes the next check proves it instead. |
+| `sandbox image` | The sandbox base image is on the Docker host. On Kubernetes a pod that does nothing is started with it. The first one on a node waits for the pull, up to 12 minutes ([how long that takes](install-kubernetes.md#4-apply-and-check)); a pod that does not come up is reported with the cluster's reason. |
 | `workspaces` | A real sandbox is started on a scratch directory: it sees the file the factory wrote, can write its own, and the factory can read and remove what it wrote. |
 | `database` | The schema version the database is at. |
 | `disk` | Free space in the working directory. A warning under 10 GB. |
 | `docker disk` | On a Docker host: free space where the daemon keeps images, containers and volumes (`docker info` → `DockerRootDir`, usually `/var/lib/docker`). That is often another filesystem than the working directory, and on Colima or Docker Desktop it is the disk of their VM, which the factory cannot see. It is measured through the daemon: `df` in a short-lived sandbox container, whose root filesystem lies on that disk. A warning under 15 GB, with what can be reclaimed (`docker system df`, images of older tiller releases) and the commands that do it. If the container cannot start because the disk is full, that counts as a full disk. If it cannot start for another reason, or `docker system df` takes longer than 20 seconds (it sizes every volume), the check warns that it was not measured and still reports what the daemon did answer. See [Disk](#disk). |
 | `concurrency` | How many tasks run at once: [`factory.max_concurrent`](configuration.md#factorymax_concurrent). |
 | `proxy sign-in` | With [`server.auth.proxy`](configuration.md#serverauthproxy) set: who can reach the factory's port from a trusted address without passing the proxy. The address checked is the `--host` of the last `tiller ui` in this working directory. A warning when `tiller ui` listens inside a trusted range wider than one host (`--host 10.0.0.2` with `trusted: [10.0.0.0/8]`; `0.0.0.0` and `::` are inside every range), because every host in it can then name itself anyone. Listening outside `trusted` is fine, because a direct client there needs the token. When loopback (or the server's own address) is trusted, the check is `ok` but says that this is safe only in a network namespace of the proxy and the factory alone, as in the [compose example](#worked-example-oauth2-proxy-with-docker-compose), and not on a host where other processes can connect. A warning if `tiller ui` has not run here yet, because then the address is not known. See [Sign-in through a proxy](#sign-in-through-a-proxy). |
-| `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
+| `model key` | `ANTHROPIC_API_KEY` is set, and the model API accepts it: `doctor` asks for the list of models, which costs nothing. On Kubernetes the gateway holds the key and the factory has none, so the question goes through the gateway. A failure when the model API refuses the key (401), or a warning where [local models](configuration.md#factorylocal_models) can still run without it. A warning when the model API does not answer, or answers something else. |
 | `registry secret` | On Kubernetes: the registry proxy has a secret of its own (`TILLER_REGISTRY_ADMIN_TOKEN`). A warning when the key is missing (installs of repositories with Go modules then fail) or when it is the model gateway's secret, with the command that adds it. |
 | `local models` | With [`factory.local_models`](configuration.md#factorylocal_models) set: the server answers `GET <url>/models` from a container on Docker's default bridge, the network the gateway reaches it from (with `host.docker.internal` as the Docker host), and how many models it serves. A failure when it does not answer or the answer is not an OpenAI-compatible model list; a warning for a model in `factory.local_models.models` it does not serve, and on Kubernetes, which has no local route. |
-| `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. For the app: its key is readable and GitHub accepts it ([below](#the-github-app)). A warning without either: no private repositories, no pushes, no pull requests, no issue intake. |
+| `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. For the app: its key is readable and GitHub accepts it ([below](#the-github-app)). For the token: GitHub says whose it is. A failure when GitHub refuses the token (401: invalid, expired or revoked) or does not answer; the repositories are then not checked. A warning without either: no private repositories, no pushes, no pull requests, no issue intake. |
 | `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
 | `repo <owner/name>` | For each onboarded repository: the credential reaches it, it may push, and its CI is readable. For an app: it is installed there, the installation is not suspended, and it has accepted the permissions a task uses ([below](#the-github-app)). |
 | `dependabot <owner/name>` | For each repository with `dependabot` in [`security.sources`](configuration.md#security): its Dependabot alerts are readable. For an app: it was granted `Dependabot alerts: read`. For a personal token: reading the alerts works. A warning when not: no task comes from them. |
@@ -78,7 +78,7 @@ FAIL forge           GitHub App 123456: GitHub refuses the app's key (401): the 
                      → TILLER_GITHUB_APP_ID must be the App ID of the app whose private key TILLER_GITHUB_APP_KEY_FILE is (the app's settings → General → About); if it is, generate a new private key there, or set this host's clock right (the key signs tokens valid for 10 minutes)
 ```
 
-With a personal token, `doctor` cannot read which permissions the token has. It reads the repository's role for pushing and tries to read CI and the Dependabot and code scanning alerts.
+With a personal token, `doctor` asks GitHub whose it is, but cannot read which permissions it has. It reads the repository's role for pushing and tries to read CI and the Dependabot and code scanning alerts.
 
 ## Audit
 
@@ -343,29 +343,41 @@ On a Docker host the factory replaces the model gateway itself when the gateway'
 
 ### Upgrading to 0.4.0
 
-Release 0.4.0 no longer reads what older builds left in shapes of their own. The database is rewritten once, when 0.4.0 first opens it (schema version 21, with the copy described above). Workspaces and prompts are your files: the factory leaves them alone and says what to do.
+Release 0.4.0 no longer reads what older builds left in shapes of their own. The database moves to schema version 22 when 0.4.0 first opens it, from version 20 (release 0.3.0) or any older one in one go, and those rows are rewritten once. The copy described above is `tiller.db.before-v22`; an older tiller refuses the upgraded database, so the copy is the way back. Workspaces and prompts are your files: the factory leaves them alone and says what to do.
 
-Before the upgrade, stop the factory. A row an older factory writes after it is no longer interpreted.
+In this order:
+
+1. With the older version, [check](#check-before-you-upgrade) what applies to you, and record a push for the pull requests that need one.
+2. Stop the factory. A row an older factory writes after the upgrade is no longer interpreted.
+3. Upgrade ([Docker](install-docker.md#upgrade), [Kubernetes](install-kubernetes.md#upgrade)).
+4. On Kubernetes, restart the model gateway and the registry proxy: `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`. Until the gateway is restarted, a run that fails on [a rejected model key](#a-rejected-model-key) says only `agent error`. On a Docker host the factory replaces the gateway itself.
+5. Run `tiller doctor`.
+
+What changes:
 
 - **Verdicts.** A verification entry from before verdicts were stored gets its verdict from its text. The text named the first ten tests or files of a list and counted the rest, so the verdict does too. A stored verdict that cannot be read counts as none, and [`merge: auto`](configuration.md#merge-decision) does not merge without one.
 - **Preflight records.** Records from before the limits, the model or the origin of each limit were kept get the shape of today. An old record kept one origin for all its limits, the most specific level that set any. `tiller task show` now names that origin next to each limit, so for a record with limits of a repository or a project it is approximate: a limit marked `(repository)` may have come from the project or the default. The numbers are the ones the task was judged by.
 - **Pull requests with no push recorded.** The factory records each head it pushes. A pull request from before it did so has none, and is now treated as not the factory's:
-  - Auto-merge stays off. If the factory had turned it on, the next sync turns it off and says so on the timeline. This holds for the rest of that task, as after any [takeover by a human](configuration.md#auto-merge): a human merges.
-  - A CI failure is not sent to the agent (`the pull request is at a commit the factory did not push`) until the factory has recorded a push of the task. With `ci.fix: auto` the timeline says so once per commit. The cheap way to get CI fixes back is `tiller task verify <id>`: it verifies the task branch without an agent run and, when that passes, pushes it and records the head, after which a failure is sent again. `tiller task update <id>` records a head only when the base branch has moved. A run started with `/tiller <message>` on the pull request records one when it pushes.
+  - Auto-merge stays off. If the factory had turned it on, the next sync turns it off and says so on the timeline. This holds for the rest of that task, as after any [takeover by a human](configuration.md#auto-merge), also when a push is recorded later: a human merges. To keep auto-merge, record a push before the upgrade.
+  - A CI failure is not sent to the agent (`the pull request is at a commit the factory did not push`) until the factory has recorded a push of the task. With `ci.fix: auto` the timeline says so once per commit. A push recorded after the upgrade is enough for this.
+  - The cheap way to record one, before the upgrade or after it, is `tiller task verify <id>`. It verifies the task branch without an agent run and, when that passes, pushes it and records its head, also when GitHub has that commit already. The second reader, where it is on, reads the change again and costs what a reading costs. The command takes tasks in `REVIEW`, `PR_OPEN` or `FAILED` whose workspace is on this host. If someone else pushed to the pull request, its head stays theirs. `tiller task update <id>` records a head only when the base branch has moved. A run started with `/tiller <message>` on the pull request records one when it pushes.
 - **Workspaces of the old layout.** A directory `.cache/work/task-<id>` without its git directory `.cache/work/task-<id>.repo` is no longer taken over. A run of that task fails with `… is a workspace of an older tiller, which this one does not read: …` and leaves the files as they are. Save any changes you need, move the directory away and enqueue the task again: the run then starts in a new workspace from the task's base commit.
 - **Prompts of `review.classify: weight`.** It reads only `review-weight.md` and `review-round-weight.md`. If your working directory has its own `prompts/factory/review.md` or `review-round.md` for it, copy each to the matching name. Until then the shipped prompt is used, and the factory logs a warning. See [the prompts](verification.md#concern-or-note).
+- **Two new tables**, if you read the database yourself: `work_parked` (the tasks a person [parked](tasks.md#park-a-task)) and `work_pr_activity` (when a person last wrote on an open pull request). They start empty and need nothing from you.
 
 #### Check before you upgrade
 
 Run these in the working directory, with the older version still installed.
 
-Open pull requests with no push recorded, on `tiller.db` or a copy of it:
+Open pull requests with no push recorded, on `tiller.db` or a copy of it. Each one is a candidate for `tiller task verify <id>`, before you stop the factory:
 
 ```sql
-SELECT i.id, p.url FROM work_items i JOIN work_prs p ON p.item_id = i.id
+SELECT i.id, i.state, p.url FROM work_items i JOIN work_prs p ON p.item_id = i.id
 WHERE i.state NOT IN ('COMPLETED', 'CANCELLED')
   AND NOT EXISTS (SELECT 1 FROM work_pushes w WHERE w.item_id = i.id);
 ```
+
+`no such table: work_pushes` means a database from before release 0.1.22, which recorded no pushes: there, `verify` records one only after the upgrade.
 
 Workspaces of the old layout, each a work tree without its git directory:
 
@@ -394,6 +406,14 @@ After a crash, where the factory had no chance to clean up, the next start remov
 A restarted model gateway forgets the runs it had open and refuses their further calls. Those runs end as failed.
 
 On a Docker host, `tiller gateway stop` removes the model gateway and registry proxy containers; the next run starts fresh ones.
+
+## A rejected model key
+
+When the model API refuses the factory's key (HTTP 401), every run fails at its first call. The timeline of the task then says `the model API refused the factory's key (401)` in place of `agent error`, for a write run and for a preflight. The factory knows it from the model gateway's count of the 401 answers: did the run's last model call end on one? Without a gateway, or with one older than that count (on Kubernetes, one that was not restarted after the upgrade), the timeline says `agent error` as before. The gateway's log says it when the run closes: `run closed […]: $0.0000 in 0 requests, 0 refused, 3 answered 401: the model API refuses the key`.
+
+A comment on a pull request may be public, so there the factory says only that its access to the model API is not working and that its operator sees why on the task's timeline.
+
+Replace the key where it is kept (`.env`, on Kubernetes the Secret `tiller-secrets`), restart what reads it (the factory, on Kubernetes the gateway), check it with `tiller doctor`, and enqueue the task again.
 
 ## Model API rate limits
 

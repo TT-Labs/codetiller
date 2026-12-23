@@ -670,6 +670,7 @@ describe('untrusted text sits in its own field', () => {
               "created_at": "2026-12-01T10:00:00.000Z"
             },
             "hold": null,
+            "parked": null,
             "order": null,
             "attempts": null,
             "model": {
@@ -891,6 +892,13 @@ describe('untrusted text sits in its own field', () => {
           }
         }"
       `)
+      // since when and by whom, for a parked task
+      seeded.setParked(ids.sparse, 'pr', 'alice')
+      expect(result(await call(t, 'get_task', { id: ids.sparse })).facts.parked).toEqual({
+        at: '2026-12-01T10:00:00.000Z',
+        person: 'alice',
+        how: 'pr',
+      })
       const waiting = result(await call(t, 'get_task', { id: ids.part }))
       const { hold, order, attempts, model } = waiting.facts
       expect({
@@ -946,7 +954,7 @@ describe('untrusted text sits in its own field', () => {
             "files": [
               "src/a.ts",
             ],
-            "text": "waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed",
+            "text": "waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed. Three ways out: wait, park T-1, or send this one out of order",
           },
         }
       `)

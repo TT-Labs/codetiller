@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { access, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { UserError } from '../util/errors.js'
 
 const exec = promisify(execFile)
 
@@ -59,6 +60,15 @@ const lockError = (e: unknown) =>
   )
 
 /**
+ * The forge turned the credential away (401). git then asks for another one, which it may not; a
+ * repository the credential does not reach is a 404 instead (`Repository not found`).
+ */
+const credentialRefused = (e: unknown) =>
+  /could not read (Username|Password) for|Authentication failed for|returned error: 401/i.test(
+    `${(e as { stderr?: string }).stderr ?? ''}\n${(e as Error).message ?? ''}`,
+  )
+
+/**
  * A fetch into a repo cache. The queue keeps this process's fetches apart; a lock error can still
  * come from a git outside it (a human in the cache, another tiller process), and is retried once.
  */
@@ -87,15 +97,35 @@ export class GitWorkspaces {
    * `auth`: the factory's own credential for a repository as an HTTP header (`Forge.gitAuth`).
    * Without it git falls back to whatever the machine has configured, which is fine for public
    * repositories and for a developer's laptop, and nothing a server install can rely on.
+   * `credential`: what that credential is called and what the operator does when the forge
+   * refuses it, for the message that says so.
    */
   constructor(
     readonly cacheDir: string,
-    private readonly remote: { auth?: (repo: string) => Promise<string> } = {},
+    private readonly remote: {
+      auth?: (repo: string) => Promise<string>
+      credential?: { name: string; fix: string }
+    } = {},
   ) {}
 
   /** Environment of a git call that talks to the forge: never a prompt, the header for it only. */
   private async net(repo: string): Promise<NodeJS.ProcessEnv> {
     return { ...process.env, ...forgeAuth(await this.remote.auth?.(repo)) }
+  }
+
+  /**
+   * A git call to the forge failed. A refused credential is the operator's to replace: one line
+   * that names it, for a public repository too, which GitHub does not serve to a bad credential.
+   */
+  private failed(repo: string, e: unknown): never {
+    if (!this.remote.auth || !credentialRefused(e)) throw e
+    const { name, fix } = this.remote.credential ?? {
+      name: "the factory's credential",
+      fix: 'tiller doctor says which one it is',
+    }
+    throw new UserError(
+      `GitHub rejects ${name} (401) for ${repo}: it is invalid, expired or revoked; ${fix}`,
+    )
   }
 
   repoCache(repo: string) {
@@ -112,14 +142,14 @@ export class GitWorkspaces {
       await mkdir(join(this.cacheDir, 'repos'), { recursive: true })
       await exec('git', ['clone', '--quiet', `${FORGE}${repo}.git`, dir], {
         env: await this.net(repo),
-      })
+      }).catch((e) => this.failed(repo, e))
     }
     for (const c of commits) {
       const ok = await git(dir, 'cat-file', '-e', `${c}^{commit}`).then(
         () => true,
         () => false,
       )
-      if (!ok) await fetchInto(dir, [c], await this.net(repo))
+      if (!ok) await fetchInto(dir, [c], await this.net(repo)).catch((e) => this.failed(repo, e))
     }
     return dir
   }
@@ -127,7 +157,9 @@ export class GitWorkspaces {
   /** Fetch what the forge has now into the repo's cache (which `ensureRepo` made). */
   async fetch(repo: string) {
     const dir = this.repoCache(repo)
-    await exclusive(dir, async () => fetchInto(dir, [], await this.net(repo)))
+    await exclusive(dir, async () =>
+      fetchInto(dir, [], await this.net(repo)).catch((e) => this.failed(repo, e)),
+    )
   }
 
   /** Fresh workspace checked out (detached) at `commit`. */

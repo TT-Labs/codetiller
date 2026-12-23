@@ -25,7 +25,7 @@ const STATUS: [prefix: string, status: string][] = [
 
 /**
  * The verdict a timeline text of that time stood for; null = it was not one (skipped). For the
- * migrations only (this one and 20 → 21): what reads a timeline reads the stored verdict.
+ * migrations only (this one and 21 → 22): what reads a timeline reads the stored verdict.
  */
 export function verdictOfText(text: string | null): Record<string, unknown> | null {
   const status = STATUS.find(([prefix]) => text?.startsWith(prefix))?.[1]

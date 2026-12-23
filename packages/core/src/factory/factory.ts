@@ -33,6 +33,7 @@ import {
 import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { describeHold, type InFlight, idleOverlap } from './overlap.js'
+import { type ParkedFrom, Parking, parkedBy } from './parking.js'
 import { exists } from './paths.js'
 import { PullSync } from './pr-sync.js'
 import { ACCEPTED_RECOMMENDATIONS, recommendsAll, withCutOff } from './preflight.js'
@@ -67,6 +68,7 @@ import {
   taskItem,
   taskListEntry,
   taskLoop,
+  taskParked,
   taskPreflight,
   taskReading,
   taskRun,
@@ -139,7 +141,7 @@ export interface OnboardedRepo {
  * This class is the queue and what a human does with a task; the work is in its parts: `Runs`
  * (one run), `Delivery` (verify, push), `Readers` (second and deep reader), `LoopStep` (the
  * review loop), `IssueIntake` (tracker), `PullSync` (forge), `MergeSwitch` (auto-merge),
- * `BranchOps` (update and verify without an agent).
+ * `BranchOps` (update and verify without an agent), `Parking` (a task that holds no one).
  */
 export class Factory {
   private timer: NodeJS.Timeout | undefined
@@ -153,6 +155,7 @@ export class Factory {
   private readonly intake: IssueIntake
   private readonly mergeSwitch: MergeSwitch
   private readonly branchOps: BranchOps
+  private readonly parking: Parking
   private readonly pullSync: PullSync
   private readonly readers: Readers
   private readonly loopStep: LoopStep
@@ -170,7 +173,8 @@ export class Factory {
     this.intake = new IssueIntake(this.base, (input) => this.create(input))
     this.mergeSwitch = new MergeSwitch(this.base, this.readers)
     this.branchOps = new BranchOps(this.base, this.delivery)
-    this.pullSync = new PullSync(this.base, this.mergeSwitch, this.branchOps)
+    this.parking = new Parking(this.base, this.branchOps)
+    this.pullSync = new PullSync(this.base, this.mergeSwitch, this.branchOps, this.parking)
   }
 
   get canRun() {
@@ -276,6 +280,7 @@ export class Factory {
     const loop = this.items.loops.summary(id)
     const preflight = this.items.preflight(id)
     const approach = this.items.approach(id)
+    const parked = this.items.parked(id)
     return {
       item: taskItem(item),
       runs: runs.map((r) => taskRun(r, store.getConfig(r.config_id)?.model ?? null)),
@@ -295,6 +300,8 @@ export class Factory {
       preflightRecommends: recommendsAll(preflight?.report?.questions ?? []),
       order: this.orderOf(id),
       hold: this.heldBy(id),
+      parked: parked ? taskParked(parked, parkedBy(parked)) : null,
+      parkable: this.parking.parkable(item),
       attempts: this.attemptsOf(id),
       experiment: this.items.experiments().has(id),
       model,
@@ -937,8 +944,9 @@ export class Factory {
    * What the task waits for by its files before its first run: running work or an open pull
    * request of the factory, or a task that has run and is not done, its preflight estimate
    * overlaps with; null = nothing (no estimate, or `queue.overlap: off`). `waits: false`: it
-   * overlaps with a task it does not wait for, a FAILED one or one in REVIEW or WAITING_FOR_HUMAN
-   * without activity for `queue.overlap_stale_days` (`stale`), named all the same.
+   * overlaps with a task it does not wait for, a FAILED one or one that waits for a person
+   * without activity for `queue.overlap_stale_days` (`stale`), named all the same. A parked task is
+   * never named.
    */
   heldBy(id: string): TaskHold | null {
     const item = this.items.get(id)
@@ -1297,6 +1305,16 @@ export class Factory {
 
   update(id: string, person?: string) {
     return this.branchOps.update(id, person)
+  }
+
+  /** A person parks the task: it holds no other task back (`parking.ts`). */
+  park(id: string, by: ParkedFrom) {
+    return this.parking.park(id, by)
+  }
+
+  /** ... and takes it back up: the base branch is brought in, or the answer says how to. */
+  unpark(id: string, by: ParkedFrom) {
+    return this.parking.unpark(id, by)
   }
 
   verifyAgain(

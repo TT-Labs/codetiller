@@ -85,6 +85,8 @@ it('a task as created: what it does not have yet is null, not missing', async ()
     preflightRecommends: false,
     order: null,
     hold: null,
+    parked: null,
+    parkable: false,
     attempts: null,
     experiment: false,
     model: {
