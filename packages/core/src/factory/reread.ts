@@ -2,6 +2,7 @@ import { followedByHuman } from './analyze.js'
 import type { WorkItems } from './items.js'
 import type { WorkItem } from './model.js'
 import type { StoredReview } from './pulls.js'
+import type { Readers } from './readers.js'
 import type { Classify, ReviewVerdict } from './review.js'
 
 /**
@@ -142,6 +143,63 @@ export interface RereadResult {
    * reading that errored but one not done yet; `--reread` waits and reads it again
    */
   rateLimited?: { retryAfterS?: number }
+}
+
+/**
+ * A recorded reading of the second reader read again (`tiller task review --reread`): the whole
+ * change from the base it read against to the head it read, with the task's reader settings of
+ * today (`classify` in place of `review.classify` when given) and the human messages said
+ * before it. A reading from before its base was kept reads against where its head left the base
+ * branch (`Readers.readingBase`); when that cannot be told either, it is `skipped`, not read.
+ * Nothing is recorded on the task. A head that cannot be read any more is an `error` result.
+ */
+export async function reread(
+  readers: Readers,
+  c: RereadCandidate,
+  classify?: Classify,
+): Promise<RereadResult> {
+  let used: Classify | null = null
+  try {
+    const settings = await readers.reviewFor(c.item)
+    used = classify ?? settings.classify
+    const told = c.reading.base
+      ? { base: c.reading.base }
+      : await readers.readingBase(c.item, c.reading.head)
+    if ('why' in told)
+      return {
+        candidate: c,
+        verdict: 'skipped',
+        classify: null,
+        run_id: null,
+        cost_usd: null,
+        text: `the base it read against is not recorded and cannot be told: ${told.why}`,
+      }
+    const r = await readers.readChange(c.item, told.base, c.reading.head, {
+      saidBefore: c.reading.created_at,
+      model: settings.model,
+      classify: used,
+    })
+    const { verdict, run_id, cost_usd } = r.stored
+    return {
+      candidate: c,
+      verdict,
+      classify: used,
+      run_id,
+      cost_usd,
+      text: r.text,
+      ...(r.rateLimited ? { rateLimited: r.rateLimited } : {}),
+    }
+  } catch (e) {
+    const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
+    return {
+      candidate: c,
+      verdict: 'error',
+      classify: used,
+      run_id: null,
+      cost_usd: null,
+      text: `could not be read again: ${why}`,
+    }
+  }
 }
 
 export interface RereadSummary {

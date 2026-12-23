@@ -7,7 +7,6 @@ import { type ModelPrice, type Prices, priceFor } from '../sandbox/prices.js'
 import { runIdFor } from '../util/ids.js'
 import { pairedBootstrapCI, seededRandom } from '../util/stats.js'
 import type { FactoryBase } from './base.js'
-import type { Delivery } from './delivery.js'
 import {
   CUT_OFF_FRESH,
   CUT_OFF_RESUME,
@@ -19,12 +18,15 @@ import {
 } from './followup.js'
 import type { WorkItems } from './items.js'
 import { MANIFEST_FILE, type RunManifest, readManifest } from './manifest.js'
-import { issueText } from './messages.js'
+import { issueText, markersRemain } from './messages.js'
 import type { Actor, WorkEvent, WorkItem, WorkRun } from './model.js'
 import { rateLimited } from './rate-limit.js'
+import type { Readers } from './readers.js'
 import { TaskRepo } from './repo.js'
 import type { ReviewVerdict } from './review.js'
-import { unstableSection } from './unstable.js'
+import { unstableFor, unstableSection } from './unstable.js'
+import { verifyCommit } from './verify.js'
+import { verificationSummary } from './verify-text.js'
 
 /**
  * `tiller task followups --replay`: recorded follow-up rounds (a run after a task's first, started
@@ -557,7 +559,7 @@ export function renderCacheTiming(t: CacheTiming, c: CacheTtlEstimate | null): s
 export class FollowupReplay {
   constructor(
     private readonly base: FactoryBase,
-    private readonly delivery: Delivery,
+    private readonly readers: Readers,
   ) {}
 
   private get items() {
@@ -877,11 +879,11 @@ export class FollowupReplay {
           text: agent.exit !== 'ok' ? `agent ${agent.exit}` : 'no change',
         }
       }
-      const v = await this.delivery.verifyReplay(item, o.repo, o.base, after, o.say)
+      const v = await this.verifyReplay(item, o.repo, o.base, after, o.say)
       await record({ signal: null, commit: after, verification: v.note })
       result = { ...result, head: after, verification: v.status, text: v.note }
       if (v.status !== 'pass') return result
-      const read = await this.delivery.readReplay(item, o.repo, o.base, after, round.run.started_at)
+      const read = await this.readReplay(item, o.repo, o.base, after, round.run.started_at)
       return {
         ...result,
         reader: read.verdict,
@@ -894,5 +896,63 @@ export class FollowupReplay {
       const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
       return { ...result, failed: true, text: `failed: ${why}` }
     }
+  }
+
+  /**
+   * The factory's verification of a replayed follow-up's head in its throwaway clone `repo`:
+   * conflict markers, then the suite on a fresh export as `Delivery.deliver` runs it, with the
+   * repository's known-unstable tests. Nothing is recorded on the task: no lockfile is written, no
+   * clean run counted, no verdict kept.
+   */
+  private async verifyReplay(
+    item: WorkItem,
+    repo: TaskRepo,
+    base: string,
+    head: string,
+    log: (m: string) => void,
+  ): Promise<{ status: 'pass' | 'fail' | 'error'; note: string }> {
+    const unresolved = await repo.markers(head)
+    if (unresolved.length) return { status: 'fail', note: markersRemain(unresolved) }
+    try {
+      const profile = await this.base.profiles.forTask(item)
+      const unstable = await unstableFor(this.base, item)
+      const v = await verifyCommit(
+        {
+          sandbox: this.base.deps.sandbox,
+          profile,
+          repo,
+          repoName: item.repo,
+          log,
+          ...(unstable ? { unstable } : {}),
+        },
+        base,
+        head,
+      )
+      return { status: v.status, note: verificationSummary(v, item.source) }
+    } catch (e) {
+      return { status: 'error', note: `verification error: ${(e as Error).message.slice(0, 500)}` }
+    }
+  }
+
+  /**
+   * The second reader on a replayed follow-up's head: the whole change from `base`, with the task
+   * and what a human said before `saidBefore` (the round's messages with it), with the task's
+   * reader settings. Nothing is recorded on the task.
+   */
+  private async readReplay(
+    item: WorkItem,
+    repo: TaskRepo,
+    base: string,
+    head: string,
+    saidBefore: string,
+  ): Promise<{ verdict: ReviewVerdict; cost_usd: number | null; text: string }> {
+    const settings = await this.readers.reviewFor(item)
+    const r = await this.readers.readChange(item, base, head, {
+      saidBefore,
+      model: settings.model,
+      classify: settings.classify,
+      repo,
+    })
+    return { verdict: r.stored.verdict, cost_usd: r.stored.cost_usd, text: r.text }
   }
 }

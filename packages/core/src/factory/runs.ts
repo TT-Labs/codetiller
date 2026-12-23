@@ -13,6 +13,7 @@ import { missingCommands } from '../transcript/missing.js'
 import { runIdFor } from '../util/ids.js'
 import { diffStats } from '../workspace/git.js'
 import { approachNext, parseApproach, renderApproach } from './approach.js'
+import { autoMergeOff } from './auto-merge-off.js'
 import { notStartedEvent, waitsForBudgetEvent } from './auto-queue.js'
 import {
   DailyBudgetReservedError,
@@ -56,6 +57,7 @@ import {
 import type { RunLimitSources } from './model-limits.js'
 import { commitMessage } from './naming.js'
 import { wasHeld } from './overlap.js'
+import { replyOnPr } from './pr-reply.js'
 import {
   ACCEPTED_RECOMMENDATIONS,
   gate,
@@ -164,9 +166,9 @@ export class Runs {
     }
     // the run may push another head: the factory's own auto-merge is not left on meanwhile (best
     // effort: nothing is pushed while it cannot be turned off)
-    await this.delivery
-      .autoMergeOff(this.base.mustGet(id), undefined, RUN_STARTS)
-      .catch((e: Error) => this.base.log(`${id}: auto-merge not turned off: ${e.message}`))
+    await autoMergeOff(this.base, this.base.mustGet(id), undefined, RUN_STARTS).catch((e: Error) =>
+      this.base.log(`${id}: auto-merge not turned off: ${e.message}`),
+    )
     /** where the task stands as the write run is about to start */
     let from: 'QUEUED' | 'PREFLIGHT' = 'QUEUED'
     if (limits && this.base.gates.wantsPreflight(id)) {
@@ -1178,7 +1180,8 @@ export class Runs {
       const retried = this.cutOff(item.id, run.id, config.model, n, 'RUNNING', cut.retryAfterS)
       await record({ signal, commit: after ?? null, verification: null })
       if (!retried && openPr)
-        await this.delivery.reply(
+        await replyOnPr(
+          this.base,
           item,
           openPr.number,
           `**Run ${run.seq} failed** (the model API's rate limit cut off ${RATE_LIMIT_RETRIES + 1} runs in a row). Comment \`/tiller\` to retry.\n\n— codetiller · ${item.id}`,
@@ -1211,7 +1214,13 @@ export class Runs {
           ?.text ?? null,
     })
     if (openPr)
-      await this.delivery.reply(item, openPr.number, `${reply}\n\n— codetiller · ${item.id}`, runId)
+      await replyOnPr(
+        this.base,
+        item,
+        openPr.number,
+        `${reply}\n\n— codetiller · ${item.id}`,
+        runId,
+      )
     this.base.log(`${item.id}: run ${run.seq} → ${this.base.mustGet(item.id).state}`)
   }
 

@@ -18,7 +18,7 @@ import type { SecuritySettings } from './security.js'
  * may merge without a human, the factory marks the draft ready for review and enables GitHub's
  * auto-merge (squash) on it, for the head the decision is of. It never merges itself: branch
  * protection and its required checks stay the last gate. Pure: what to do, and what the timeline
- * says; `sync.ts` reads and calls the forge.
+ * says; `sync.ts` and `auto-merge-off.ts` read and call the forge.
  *
  * Before enabling, the repository must allow auto-merge and squash merges, and the branch the
  * pull request merges into must require at least one status check (classic protection or a

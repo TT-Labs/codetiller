@@ -5,7 +5,6 @@ import { expect, it } from 'vitest'
 import type { Config } from '../config/config.js'
 import { Store } from '../store/store.js'
 import type { FactoryBase } from './base.js'
-import type { Delivery } from './delivery.js'
 import { CUT_OFF_FRESH, CUT_OFF_RESUME } from './followup.js'
 import {
   type ArmResult,
@@ -24,6 +23,7 @@ import {
 import { WorkItems } from './items.js'
 import type { WorkRun } from './model.js'
 import { RATE_LIMITED } from './model.js'
+import type { Readers } from './readers.js'
 import type { TaskRepo } from './repo.js'
 import { bareVerdict } from './verdict.js'
 
@@ -349,7 +349,7 @@ async function promptsOf(items: WorkItems, round: FollowupRound) {
         ),
     },
   } as unknown as FactoryBase
-  const replay = new FollowupReplay(base, {} as Delivery)
+  const replay = new FollowupReplay(base, {} as Readers)
   const repo = { branchDiff: async () => '' } as unknown as TaskRepo
   return (
     replay as unknown as {

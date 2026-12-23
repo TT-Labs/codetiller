@@ -8,12 +8,13 @@ import { git } from '../workspace/git.js'
 import { awaitingApprovalError } from './approach.js'
 import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import { originRef } from './branches.js'
-import { Delivery, provenRules, type ReadChangeOptions } from './delivery.js'
+import { Delivery } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
 import { type ProofStatus, proofStatus } from './fix-round.js'
 import { type FollowupFilter, FollowupReplay, type FollowupRound } from './followup-replay.js'
 import { hasCommit } from './git-read.js'
 import type { WorkItems } from './items.js'
+import { LoopStep } from './loop-step.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
 import {
@@ -31,10 +32,12 @@ import { describeHold, type FileHold, type InFlight, idleOverlap } from './overl
 import { exists } from './paths.js'
 import { ACCEPTED_RECOMMENDATIONS, recommendsAll, withCutOff } from './preflight.js'
 import type { StoredReview } from './pulls.js'
+import { provenRules, type ReadChangeOptions, Readers } from './readers.js'
 import {
   type RereadCandidate,
   type RereadFilter,
   type RereadSpend,
+  reread,
   rereadCandidates,
 } from './reread.js'
 import {
@@ -62,7 +65,8 @@ const REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/
  * to the agent.
  *
  * This class is the queue and what a human does with a task; the work is in its parts: `Runs`
- * (one run), `Delivery` (verify, second reader, push), `Sync` (tracker and forge).
+ * (one run), `Delivery` (verify, push), `Readers` (second and deep reader), `LoopStep` (the
+ * review loop), `Sync` (tracker and forge).
  */
 export class Factory {
   private timer: NodeJS.Timeout | undefined
@@ -74,16 +78,20 @@ export class Factory {
   private readonly base: FactoryBase
   private readonly runs: Runs
   private readonly sync: Sync
+  private readonly readers: Readers
+  private readonly loopStep: LoopStep
   private readonly delivery: Delivery
   private readonly followups: FollowupReplay
 
   constructor(private readonly deps: FactoryDeps) {
     this.items = deps.items
     this.base = new FactoryBase(deps, () => this.kick())
-    this.delivery = new Delivery(this.base)
+    this.readers = new Readers(this.base)
+    this.loopStep = new LoopStep(this.base, this.readers)
+    this.delivery = new Delivery(this.base, this.readers, this.loopStep)
     this.runs = new Runs(this.base, this.delivery)
-    this.followups = new FollowupReplay(this.base, this.delivery)
-    this.sync = new Sync(this.base, this.delivery, (input) => this.create(input))
+    this.followups = new FollowupReplay(this.base, this.readers)
+    this.sync = new Sync(this.base, this.delivery, this.readers, (input) => this.create(input))
   }
 
   get canRun() {
@@ -1095,7 +1103,7 @@ export class Factory {
     const checks = pulls.proofChecks(id)
     const item = this.items.get(id)
     const rules = item
-      ? await this.delivery.proofRules(item)
+      ? await this.readers.proofRules(item)
       : provenRules(this.deps.review ?? REVIEW_DEFAULTS)
     return readings.map((r) =>
       r ? proofStatus(r, all, proofs, checks, head ?? r.head, rules) : [],
@@ -1105,7 +1113,7 @@ export class Factory {
   /** may a person send the deep reader's findings of task `id` by hand (`review.deep_send`)? */
   async deepSendable(id: string): Promise<boolean> {
     const item = this.items.get(id)
-    if (item) return this.delivery.deepSendable(item)
+    if (item) return this.readers.deepSendable(item)
     return sendsDeep(this.deps.review ?? REVIEW_DEFAULTS)
   }
 
@@ -1204,7 +1212,7 @@ export class Factory {
   }
 
   readChange(item: WorkItem, base: string, head: string, opts: ReadChangeOptions = {}) {
-    return this.delivery.readChange(item, base, head, opts)
+    return this.readers.readChange(item, base, head, opts)
   }
 
   /**
@@ -1212,7 +1220,7 @@ export class Factory {
    * `head` left the task's base branch, never a later base commit `head` does not contain
    */
   readingBase(item: WorkItem, head: string) {
-    return this.delivery.mustReadingBase(item, head)
+    return this.readers.mustReadingBase(item, head)
   }
 
   /** the second reader's recorded readings to read again (`tiller task review --reread`) */
@@ -1222,7 +1230,7 @@ export class Factory {
 
   /** one recorded reading read again with today's reader; nothing is recorded on the task */
   reread(c: RereadCandidate, classify?: Classify) {
-    return this.delivery.reread(c, classify)
+    return reread(this.readers, c, classify)
   }
 
   /**
@@ -1263,12 +1271,12 @@ export class Factory {
 
   /** what the deep reader reads for `base..head` of a task (`tiller task review --deep`) */
   deepScope(item: WorkItem, base: string, head: string) {
-    return this.delivery.deepScope(item, base, head)
+    return this.readers.deepScope(item, base, head)
   }
 
   /**
    * A person sends findings of the task's latest reading to the agent, the second reader's or,
-   * with `reader: 'deep'`, the deep reader's (which ones: `Delivery.findingsToSend`): their message and a run queued, as with `enqueue`, under the
+   * with `reader: 'deep'`, the deep reader's (which ones: `LoopStep.findingsToSend`): their message and a run queued, as with `enqueue`, under the
    * person's name. Not a review round: `max_rounds` caps the automatic round only, as with
    * `/tiller` comments. `reading` (required): the run id of the reading the person saw, so no
    * caller sends findings of a newer reading unseen.
@@ -1283,7 +1291,7 @@ export class Factory {
     const item = this.base.mustGet(id)
     if (!isOneOf(QUEUEABLE, item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
     const head = await this.head(id)
-    const { message, note, cause, reading, sent } = await this.delivery.findingsToSend(id, which, {
+    const { message, note, cause, reading, sent } = await this.loopStep.findingsToSend(id, which, {
       ...opts,
       head,
     })
