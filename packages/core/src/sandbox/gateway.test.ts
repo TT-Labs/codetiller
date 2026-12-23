@@ -744,7 +744,7 @@ it("a run's cost and a budget stop are taken from the gateway's count, not from 
   // an agent that finished is not turned into a failure by having reached the budget on the way
   expect(accounted({ ...agent, exit: 'ok' }, usage).exit).toBe('ok')
   expect(accounted(agent, { ...usage, budget_hit: false }).exit).toBe('error')
-  // no gateway (or it lost the run): the agent's figure stands, marked as such
+  // no gateway: the agent's figure stands, marked as such
   expect(accounted(agent, undefined)).toBe(agent)
 })
 

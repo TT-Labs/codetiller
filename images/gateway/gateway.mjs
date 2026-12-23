@@ -70,6 +70,22 @@ const OPENAI_TIERS = new Set(['auto', 'default'])
 // tools the client executes pass: those without a type, `custom`, and the client-side families.
 const CLIENT_TOOL = /^(custom$|bash_|text_editor_|computer_|memory_)/
 const MAX_BODY = 32 * 1024 * 1024
+// Request bodies are held in memory whole until they went upstream. All runs together may hold
+// this much, one run MAX_BODY: beyond it a request waits (429, 503) instead of the gateway running
+// out of memory and forgetting every run with its restart.
+const MAX_BUFFERED = 64 * 1024 * 1024
+// requests of one run in flight, billed or not, as a multiple of the model calls it may have at
+// once (`max_parallel`): checked before a body is read
+const IN_FLIGHT_FACTOR = 2
+// the most of an agent's own text (a tool type, a model name) a refusal reason quotes
+const REASON_TEXT = 200
+// the most a whole reason may be, and how many different ones a run's report keeps apart
+const REASON_MAX = 400
+const REASONS_MAX = 32
+export const OTHER_REASONS = 'other'
+// refusals logged per minute, for each run and for calls of no run: an agent that asks in a loop
+// must not fill the disk
+const REFUSALS_LOGGED = 60
 // the most a model writes in one answer: what a request without a usable `max_tokens` is held to
 const MAX_OUTPUT = 128_000
 
@@ -101,19 +117,68 @@ export function credential(key, beta) {
   return { authorization: `Bearer ${key}`, 'anthropic-beta': betas.join(',') }
 }
 
+const CONTROL = /[\p{Cc}\u2028\u2029]/gu
+/** text as a reason carries it: no control characters (it is logged as one line), `max` at most */
+const plain = (text, max) => {
+  const clean = String(text).replace(CONTROL, ' ')
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean
+}
+
+/**
+ * What the agent sent, as a refusal reason quotes it: cut to REASON_TEXT characters, without
+ * control characters. Reasons are logged and kept per run: the agent must not choose their size.
+ */
+export function said(value) {
+  if (typeof value === 'string') return JSON.stringify(plain(value, REASON_TEXT))
+  try {
+    return plain(JSON.stringify(value), REASON_TEXT)
+  } catch {
+    return 'a value that cannot be written'
+  }
+}
+
+// parts of a chat completions body that are the agent's own data, which a server fetches nothing
+// for: tool and answer schemas (a parameter may be called `image_url`)
+const LOCAL_NOT_WALKED = new Set(['tools', 'functions', 'response_format'])
+const isDataUrl = (v) => typeof v === 'string' && /^data:/i.test(v)
+
 /**
  * why a /local/v1/chat/completions body may not pass, or null. Function tools are run by the
- * client; any other type is a tool a server might run itself, and is refused.
+ * client; any other type is a tool a server might run itself, and is refused. So is media by
+ * URL (`image_url`, `audio_url`, `video_url`, any `…_url`, as a string or as `{ url }`), at any
+ * depth: a model server downloads it, which takes data out and asks a host of the operator's
+ * network for the agent. A `data:` URL carries its bytes and passes. A `file_id` names a file
+ * kept at the server: none of a run's is.
  */
-function localForbidden(body) {
+export function localForbidden(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
   if (body.tools !== undefined && !Array.isArray(body.tools)) return 'tools is not a list'
   for (const tool of body.tools ?? []) {
     const type = tool?.type
     if (type === 'function') continue
     return typeof type === 'string'
-      ? `server-side tool ${JSON.stringify(type)} (function tools only)`
+      ? `server-side tool ${said(type)} (function tools only)`
       : 'tool without a type (function tools only)'
+  }
+  // iterative: a deeply nested body must not run the stack out
+  const todo = Object.entries(body)
+    .filter(([key]) => !LOCAL_NOT_WALKED.has(key))
+    .map(([, value]) => value)
+  while (todo.length) {
+    const v = todo.pop()
+    if (!v || typeof v !== 'object') continue
+    if (Array.isArray(v)) {
+      for (const child of v) todo.push(child)
+      continue
+    }
+    if (Object.hasOwn(v, 'file_id')) return 'file_id (files are not served)'
+    for (const [key, value] of Object.entries(v)) {
+      if (/_url$/i.test(key) && value !== null && value !== undefined) {
+        const url = typeof value === 'object' && !Array.isArray(value) ? value.url : value
+        if (!isDataUrl(url)) return `${said(key)} other than a data: URL`
+      }
+      todo.push(value)
+    }
   }
   return null
 }
@@ -170,15 +235,13 @@ function responsesCheck(body) {
   for (const tool of body.tools ?? []) {
     const type = tool?.type
     if (typeof type === 'string' && OPENAI_CLIENT_TOOLS.has(type)) continue
-    return no(
-      typeof type === 'string' ? `server-side tool ${JSON.stringify(type)}` : 'tool without a type',
-    )
+    return no(typeof type === 'string' ? `server-side tool ${said(type)}` : 'tool without a type')
   }
   // goes on generating after the answer, read back by a call the gateway does not serve: uncounted
   if (body.background !== undefined && body.background !== false)
     return no('background responses (not budgeted)')
   if (body.service_tier !== undefined && !OPENAI_TIERS.has(body.service_tier))
-    return no(`service_tier ${JSON.stringify(body.service_tier)} (not budgeted)`)
+    return no(`service_tier ${said(body.service_tier)} (not budgeted)`)
   const choice = body.tool_choice
   if (choice !== undefined && !OPENAI_TOOL_CHOICES.has(choice)) {
     const functions = (tools) => Array.isArray(tools) && tools.every((t) => t?.type === 'function')
@@ -266,7 +329,7 @@ export function forbidden(body) {
   for (const tool of body.tools ?? []) {
     const type = tool?.type
     if (type !== undefined && !(typeof type === 'string' && CLIENT_TOOL.test(type)))
-      return `server-side tool ${JSON.stringify(type)}`
+      return `server-side tool ${said(type)}`
   }
   // An object whose source is a URL makes the model API fetch that URL: a way out, as a
   // server-side tool would be. A file id (a `file` source, or a `file_id` key anywhere, such as
@@ -309,7 +372,7 @@ export function forbidden(body) {
   }
   // priced differently from the table a run's budget is counted with
   if (body.speed !== undefined && body.speed !== 'standard')
-    return `speed ${JSON.stringify(body.speed)} (not budgeted)`
+    return `speed ${said(body.speed)} (not budgeted)`
   return null
 }
 
@@ -397,9 +460,12 @@ function worstCase(bytes, maxTokens, price, images = 0) {
   const each = (p) => Math.max(...PRICE_FIELDS.filter((f) => f !== 'output').map((f) => p[f]))
   const input = Math.max(each(price), price.long ? each(price.long) : 0)
   const output = Math.max(price.output, price.long?.output ?? 0)
-  const tokens = Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : MAX_OUTPUT
-  return ((bytes + images * IMAGE_TOKENS) * input + Math.min(tokens, MAX_OUTPUT) * output) / 1e6
+  return ((bytes + images * IMAGE_TOKENS) * input + mostOutput(maxTokens) * output) / 1e6
 }
+
+/** the most tokens an answer to a request with this `max_tokens` is taken to write */
+const mostOutput = (maxTokens) =>
+  Math.min(Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : MAX_OUTPUT, MAX_OUTPUT)
 
 /**
  * What a local (OpenAI-compatible) server's `usage` says, in the fields the gateway counts:
@@ -433,7 +499,8 @@ const RESPONSES_END = new Set(['response.completed', 'response.incomplete', 'res
  * of `message_start` and `message_delta` of a stream, or the `usage` of a plain JSON answer.
  * `api`: 'anthropic'; 'local', an OpenAI-compatible answer whose stream carries `usage` in a
  * chunk of its own; 'openai', a Responses answer whose stream ends with the whole response.
- * `finished()`: the answer said all it will say of its usage (a stream: its last event came).
+ * `finished()`: the answer said all it will say of its usage (a stream: its last event came;
+ * of the Anthropic API the `message_delta` with the final usage, or `message_stop`).
  */
 function usageTap(contentType, api = 'anthropic') {
   const usage = {}
@@ -455,7 +522,9 @@ function usageTap(contentType, api = 'anthropic') {
       const lines = rest.split('\n')
       rest = lines.pop() ?? ''
       for (const line of lines) {
-        if (!line.startsWith('data:') || !line.includes('"usage"')) continue
+        if (!line.startsWith('data:')) continue
+        if (!line.includes('"usage"') && !(api === 'anthropic' && line.includes('"message_stop"')))
+          continue
         try {
           const ev = JSON.parse(line.slice(5))
           if (api === 'local') merge(ev?.usage)
@@ -465,7 +534,10 @@ function usageTap(contentType, api = 'anthropic') {
               merge(ev.response?.usage)
             }
           } else if (ev.type === 'message_start') merge(ev.message?.usage)
-          else if (ev.type === 'message_delta') merge(ev.usage)
+          else if (ev.type === 'message_delta') {
+            merge(ev.usage)
+            if (ev.usage && typeof ev.usage === 'object') ended = true
+          } else if (ev.type === 'message_stop') ended = true
         } catch {
           // not an event of ours
         }
@@ -482,21 +554,58 @@ function usageTap(contentType, api = 'anthropic') {
       return seen ? usage : undefined
     },
     finished: () => (stream ? ended : seen),
+    stream,
   }
 }
 
-const readBody = (req, limit = MAX_BODY) =>
+/** thrown by `readBody` when the gateway may not hold more: the request is to come again */
+class Busy extends Error {}
+
+/**
+ * A request's body, whole. `hold(bytes)`: asked before each chunk is kept; false = there is no
+ * room for it. A body that is refused is read to its end without being kept.
+ */
+const readBody = (req, limit = MAX_BODY, hold = () => true) =>
   new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
+    let failed = false
+    const fail = (e) => {
+      failed = true
+      chunks.length = 0
+      reject(e)
+    }
     req.on('data', (c) => {
+      if (failed) return
       size += c.length
-      if (size > limit) reject(new Error('body too large'))
+      if (size > limit) fail(new Error('body too large'))
+      else if (!hold(c.length)) fail(new Busy('no room for the body'))
       else chunks.push(c)
     })
     req.on('end', () => resolve(Buffer.concat(chunks)))
     req.on('error', reject)
   })
+
+/** at most `max` calls pass per minute; the next one that passes is told how many did not */
+function perMinute(max) {
+  let since = 0
+  let passed = 0
+  let dropped = 0
+  return (now = Date.now()) => {
+    if (now - since >= 60_000) {
+      since = now
+      passed = 0
+    }
+    if (passed >= max) {
+      dropped++
+      return undefined
+    }
+    passed++
+    const missed = dropped
+    dropped = 0
+    return missed
+  }
+}
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 /** Runs are opened and closed from inside the gateway's own container only (`docker exec`). */
@@ -577,6 +686,10 @@ function runFrom(body, now, localServed = false, openaiServed = false) {
     spent_usd: 0,
     reserved_usd: 0,
     active: 0,
+    // requests of the run being served, billed or not; bytes of their bodies held in memory
+    in_flight: 0,
+    held: 0,
+    logged: perMinute(REFUSALS_LOGGED),
     requests: 0,
     refused: 0,
     reasons: {},
@@ -713,15 +826,31 @@ export function createGateway({
   /** token → run: the agent's "API key" is the name of its run, nothing more */
   const runs = new Map()
 
-  const refuse = (res, status, why, run, headers = {}) => {
+  /** bytes of request bodies held in memory, of all runs */
+  let buffered = 0
+  const loggedOfNoRun = perMinute(REFUSALS_LOGGED)
+
+  const refuse = (res, status, why_, run, headers = {}) => {
     refused++
+    // a backstop: whatever a reason quotes, it stays one line of a bounded length
+    const why = plain(why_, REASON_MAX)
     if (run) {
       run.refused++
       const reason = why.replace(/\$[\d.]+/g, '$…')
-      run.reasons[reason] = (run.reasons[reason] ?? 0) + 1
+      // a run's report keeps so many reasons apart; the rest are counted together
+      const kept = Object.hasOwn(run.reasons, reason)
+        ? reason
+        : Object.keys(run.reasons).length < REASONS_MAX
+          ? reason
+          : OTHER_REASONS
+      run.reasons[kept] = (run.reasons[kept] ?? 0) + 1
     }
     // the reason only: never a body, never a header
-    log(`refused ${status}${run ? ` [${run.label}]` : ''}: ${why}`)
+    const missed = (run ? run.logged : loggedOfNoRun)()
+    if (missed !== undefined)
+      log(
+        `refused ${status}${run ? ` [${run.label}]` : ''}: ${why}${missed ? ` (${missed} refusals before it not logged)` : ''}`,
+      )
     // shaped like the model API's own errors so a client shows the reason; never retried unless said so
     res.writeHead(status, {
       'content-type': 'application/json',
@@ -862,15 +991,63 @@ export function createGateway({
         run,
       )
     }
+    // Before any of the body is read: a run has so many requests in flight, and the bodies held
+    // in memory have a size, of one run and of all.
+    const again = { 'x-should-retry': 'true', 'retry-after': '1' }
+    const most = run.max_parallel * IN_FLIGHT_FACTOR
+    if (run.in_flight >= most) {
+      req.resume()
+      return refuse(res, 429, `more than ${most} requests in flight`, run, again)
+    }
+    const declared = Number(req.headers['content-length'] ?? 0)
+    if (declared > MAX_BODY) {
+      req.resume()
+      return refuse(res, 413, 'body too large', run)
+    }
+    let held = 0
+    const hold = (bytes) => {
+      if (run.held + bytes > MAX_BODY || buffered + bytes > MAX_BUFFERED) return false
+      held += bytes
+      run.held += bytes
+      buffered += bytes
+      return true
+    }
+    const release = () => {
+      run.held -= held
+      buffered -= held
+      held = 0
+    }
+    // a body that says its length is held room for as a whole, before it is read
+    let ahead = Number.isFinite(declared) && declared > 0 ? declared : 0
+    if (!hold(ahead)) {
+      req.resume()
+      return run.held + ahead > MAX_BODY
+        ? refuse(res, 429, 'too much of this run in flight: its request bodies', run, again)
+        : refuse(res, 503, 'the gateway is busy: request bodies of all runs', run, again)
+    }
+    run.in_flight++
+    res.on('close', () => {
+      run.in_flight--
+      release()
+    })
     let body
     try {
-      body = await readBody(req)
+      body = await readBody(req, MAX_BODY, (bytes) => {
+        const covered = Math.min(ahead, bytes)
+        ahead -= covered
+        return hold(bytes - covered)
+      })
     } catch (e) {
-      return refuse(res, 413, e.message, run)
+      release()
+      return e instanceof Busy
+        ? refuse(res, 503, 'the gateway is busy: request bodies in flight', run, again)
+        : refuse(res, 413, e.message, run)
     }
     let price
     let model
     let reserve = 0
+    // the most tokens the answer may be (a billed call): what one cut off is taken to have written
+    let most_output = MAX_OUTPUT
     // images in a Responses body's input: each held to IMAGE_TOKENS in its reservation
     let images = 0
     const billed = isLocal
@@ -915,12 +1092,7 @@ export function createGateway({
           : undefined
         : priceOf(run.prices, model, isOpenai ? OPENAI_DATED : DATED)
       if (!price)
-        return refuse(
-          res,
-          403,
-          `model ${JSON.stringify(String(model).slice(0, 80))} is not allowed for this run`,
-          run,
-        )
+        return refuse(res, 403, `model ${said(String(model))} is not allowed for this run`, run)
       if (billed) {
         if (run.spent_usd >= run.budget_usd) {
           run.budget_hit = true
@@ -936,12 +1108,9 @@ export function createGateway({
         // One request alone may take a run over its budget, by its own cost at most. Requests
         // beside it may not: they wait until what is in flight has been counted.
         // the Responses route holds a request to what the agent sent, the others to what goes on
-        reserve = worstCase(
-          isOpenai ? received : body.length,
-          isOpenai ? parsed.max_output_tokens : parsed.max_tokens,
-          price,
-          images,
-        )
+        const asked = isOpenai ? parsed.max_output_tokens : parsed.max_tokens
+        most_output = mostOutput(asked)
+        reserve = worstCase(isOpenai ? received : body.length, asked, price, images)
         if (run.active > 0 && run.spent_usd + run.reserved_usd + reserve > run.budget_usd)
           return refuse(res, 429, 'close to the budget: one request at a time', run, {
             'x-should-retry': 'true',
@@ -953,22 +1122,21 @@ export function createGateway({
     }
     let open = billed
     /**
-     * count the answer (once): what it cost, or nothing when it never came. `usd`: what it is
-     * charged when it came without a usage.
+     * count the answer (once): what it cost, or nothing when it never came. `cut`: it was cut off
+     * before its final usage, and `usd_` is what it is charged at least.
      */
-    const settle = (usage, usd_ = 0) => {
+    const settle = (usage, usd_ = 0, cut = false) => {
       if (!open) return
       open = false
       run.active--
       run.reserved_usd = Math.max(0, run.reserved_usd - reserve)
       if (!usage && !(usd_ > 0)) return
-      const usd = usage ? cost(usage, price) : usd_
+      const usd = Math.max(usage ? cost(usage, price) : 0, usd_)
       run.spent_usd += usd
       run.requests++
-      if (!usage) {
+      if (cut)
         log(`charged [${run.label}]: $${usd.toFixed(4)} for an answer cut off before its usage`)
-        usage = {}
-      }
+      usage ??= {}
       run.tokens.input += num(usage.input_tokens)
       run.tokens.output += num(usage.output_tokens)
       run.tokens.cache_read += num(usage.cache_read_input_tokens)
@@ -1025,19 +1193,27 @@ export function createGateway({
         if (!billed) return answer.pipe(res)
         const tap = usageTap(answer.headers['content-type'], api)
         const ok = (answer.statusCode ?? 502) < 300
-        // OpenAI reports a response's usage only at its end. One that is billed but cut off
-        // before it (the agent hangs up) is charged its reservation, an estimate on the high side:
-        // otherwise cutting every answer short would make every one free.
-        const count = () => {
+        // An answer that is billed but cut off before its final usage (the agent hangs up) is
+        // charged an estimate on the high side: otherwise cutting every answer short would make
+        // every one free. OpenAI reports a response's usage only at its end: its reservation.
+        // The Anthropic API says what a stream took in at its start and what it wrote at its end:
+        // what it took in and all the output it asked for (`max_tokens`), or its reservation when
+        // it said nothing yet. `whole`: the answer came to its end, nobody hung up.
+        const count = (whole) => {
           const usage = tap.end()
-          settle(usage, isOpenai && ok && !usage && !tap.finished() ? reserve : 0)
+          if (!ok || tap.finished() || isLocal) return settle(usage)
+          if (isOpenai) return usage ? settle(usage) : settle(undefined, reserve, true)
+          // a JSON answer that came whole and names no usage cost nothing that can be counted
+          if (whole && !tap.stream) return settle(usage)
+          const floor = usage ? cost({ ...usage, output_tokens: most_output }, price) : reserve
+          settle(usage, floor, true)
         }
         answer.on('data', (c) => {
           tap.write(c)
           res.write(c)
         })
         answer.on('end', () => {
-          count()
+          count(true)
           res.end()
         })
         // cut off on the way: what was seen until then is what gets counted
@@ -1053,6 +1229,8 @@ export function createGateway({
         })
       },
     )
+    // sent: the body is no longer held
+    up.on('finish', release)
     up.on('error', (e) => {
       settle(undefined)
       if (res.headersSent) res.destroy()

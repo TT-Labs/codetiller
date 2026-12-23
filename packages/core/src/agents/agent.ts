@@ -6,9 +6,13 @@ export type AgentExit = 'ok' | 'error' | 'timeout' | 'budget'
 export interface AgentResult {
   exit: AgentExit
   cost_usd: number | null
-  /** `gateway` = counted by the model gateway from the API's answers; `reported` = the agent's own figure */
-  cost_source: 'reported' | 'computed' | 'gateway'
-  /** what the agent itself reported, kept when the gateway's count replaced it */
+  /**
+   * `gateway` = counted by the model gateway from the API's answers; `reported` = the agent's own
+   * figure (a run without a gateway); `budget` = the gateway's count was lost, the run is charged
+   * its whole budget
+   */
+  cost_source: 'reported' | 'computed' | 'gateway' | 'budget'
+  /** what the agent itself reported, kept when the gateway's count or the budget replaced it */
   agent_cost_usd?: number | null
   input_tokens?: number
   output_tokens?: number

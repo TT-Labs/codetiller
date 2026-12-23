@@ -8,6 +8,12 @@ export interface Mount {
   readonly?: boolean
 }
 
+/**
+ * What one container may leave in the factory's memory as its output, stdout and stderr each.
+ * What comes after it is not kept: a container that writes without end must not end the factory.
+ */
+export const MAX_OUTPUT = 64 * 1024 * 1024
+
 export interface ExecLimits {
   cpus?: number
   memory?: string
@@ -31,7 +37,8 @@ export interface ExecRequest {
   limits: ExecLimits
   /**
    * the most stdout may be, in bytes: past it the sandbox stops reading, stops the container and
-   * says so (`overflow`). Absent = the sandbox's own limit, if it has one.
+   * says so (`overflow`). Absent = the sandbox keeps the first MAX_OUTPUT bytes and no more; the
+   * container runs on.
    */
   maxOutput?: number
   onStdout?: (chunk: string) => void
@@ -84,8 +91,11 @@ export class DockerSandbox implements WorkerSandbox {
    * `registry`: installs reach only this proxy; without it they get docker's default network.
    * `owner`: the worker of one installation. Its containers carry the name as a label, so the
    * next worker of that installation can remove what a killed one left running (`reap`).
+   * `maxOutput`: bytes of stdout, and of stderr, kept of one container (default MAX_OUTPUT).
    */
-  constructor(private readonly opts: { registry?: RegistryProxy; owner?: string } = {}) {}
+  constructor(
+    private readonly opts: { registry?: RegistryProxy; owner?: string; maxOutput?: number } = {},
+  ) {}
 
   private docker(args: string[]): Promise<string> {
     return new Promise((resolve) => {
@@ -177,6 +187,9 @@ export class DockerSandbox implements WorkerSandbox {
       let timedOut = false
       let overflow = false
       let bytes = 0
+      let errBytes = 0
+      const keep = this.opts.maxOutput ?? MAX_OUTPUT
+      const errDecoder = new StringDecoder('utf8')
       const timer = setTimeout(() => {
         timedOut = true
         spawn('docker', ['kill', name])
@@ -190,13 +203,21 @@ export class DockerSandbox implements WorkerSandbox {
           child.kill('SIGKILL')
           return
         }
-        bytes += c.length
-        const text = decoder.write(c)
+        // past what is kept the pipe is still read (the container must not block on it), and dropped
+        const room = keep - bytes
+        if (room <= 0) return
+        const kept = c.length > room ? c.subarray(0, room) : c
+        bytes += kept.length
+        const text = decoder.write(kept)
         stdout += text
         if (text) req.onStdout?.(text)
       })
-      child.stderr.setEncoding('utf8').on('data', (c: string) => {
-        stderr += c
+      child.stderr.on('data', (c: Buffer) => {
+        const room = keep - errBytes
+        if (room <= 0) return
+        const kept = c.length > room ? c.subarray(0, room) : c
+        errBytes += kept.length
+        stderr += errDecoder.write(kept)
       })
       child.on('error', (e) => {
         this.running.delete(name)
@@ -206,6 +227,7 @@ export class DockerSandbox implements WorkerSandbox {
         this.running.delete(name)
         clearTimeout(timer)
         if (!overflow) stdout += decoder.end()
+        stderr += errDecoder.end()
         resolve({
           exitCode: overflow ? 137 : exitCode,
           timedOut,

@@ -7293,11 +7293,13 @@ async function lockfileTask(
   deps.prices = {
     m: { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 },
   }
+  // the gateway counts what each run spent: the figure its agent reports below
+  let counted = 0
   deps.gateway = {
     open: async () => ({
       network: 'tiller-agents',
       env: { ANTHROPIC_BASE_URL: 'http://tiller-gateway:8080', ANTHROPIC_API_KEY: 'run-key' },
-      close: async () => undefined,
+      close: async () => gatewayUsage({ spent_usd: counted }),
     }),
     stop: async () => {},
   }
@@ -7322,15 +7324,18 @@ async function lockfileTask(
       }
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
       if (promptFile) {
+        counted = 0
         fx.prompts.push(readFileSync(promptFile, 'utf8'))
         if (pm.reader && fx.prompts.at(-1)?.includes('You are the second reader')) {
           const report =
             typeof pm.reader === 'function' ? pm.reader(fx.prompts.at(-1) ?? '') : pm.reader
           const read = { type: 'result', subtype: 'success', result: answerWith(report) }
+          counted = 0.01
           return { ...ok, stdout: JSON.stringify({ ...read, total_cost_usd: 0.01, num_turns: 2 }) }
         }
         if (pm.deepReader && fx.prompts.at(-1)?.includes('You are the deep reader')) {
           const read = { type: 'result', subtype: 'success', result: answerWith(pm.deepReader) }
+          counted = 0.01
           return { ...ok, stdout: JSON.stringify({ ...read, total_cost_usd: 0.01, num_turns: 2 }) }
         }
         if (pm.preflight && !assessed) {
@@ -7345,6 +7350,7 @@ async function lockfileTask(
         )
         pm.agent?.(workspace(req), fx)
         writeRuns++
+        counted = 0.04
         const result = {
           type: 'result',
           subtype: 'success',

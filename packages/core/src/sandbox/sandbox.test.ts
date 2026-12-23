@@ -105,3 +105,44 @@ it('stdout past maxOutput stops the container and the client, and says so', asyn
     process.env.PATH = path
   }
 })
+
+it('keeps a bounded part of what a container writes, stdout and stderr each, and lets it run on', async () => {
+  // a `docker` whose container writes 1 MB to each, then says it came to its end
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
+  const done = join(dir, 'done')
+  await writeFile(
+    join(dir, 'docker'),
+    `#!/bin/sh\nhead -c 1048576 /dev/zero | tr '\\0' o\nhead -c 1048576 /dev/zero | tr '\\0' e >&2\necho end > "${done}"\n`,
+  )
+  await chmod(join(dir, 'docker'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${dir}:${path}`
+  try {
+    let streamed = 0
+    const res = await new DockerSandbox({ maxOutput: 64 * 1024 }).exec({
+      image: 'i',
+      cmd: ['x'],
+      limits: { timeout_s: 30 },
+      onStdout: (c) => {
+        streamed += c.length
+      },
+    })
+    expect(res.stdout).toBe('o'.repeat(64 * 1024))
+    expect(res.stderr).toBe('e'.repeat(64 * 1024))
+    expect(streamed).toBe(64 * 1024)
+    // not stopped, not an overflow: that is for a request that set its own limit
+    expect(res).toMatchObject({ exitCode: 0, timedOut: false })
+    expect(res.overflow).toBeUndefined()
+    expect(await readFile(done, 'utf8')).toBe('end\n')
+    // by default the limit is far above what a run writes
+    const whole = await new DockerSandbox().exec({
+      image: 'i',
+      cmd: ['x'],
+      limits: { timeout_s: 30 },
+    })
+    expect(whole.stdout).toHaveLength(1048576)
+    expect(whole.stderr).toHaveLength(1048576)
+  } finally {
+    process.env.PATH = path
+  }
+})

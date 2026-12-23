@@ -446,7 +446,7 @@ factory:
 
 A local model:
 
-- needs no price. Its runs cost 0: they are recorded with their tokens, a cost of 0 and `cost_source: gateway`. Its run limits still apply, and `timeout_s` matters most.
+- needs no price. Its runs cost 0: they are recorded with their tokens, a cost of 0 and `cost_source: gateway` (`budget` when [the gateway's count was lost](trust-boundary.md#model-and-budget)). Its run limits still apply, and `timeout_s` matters most.
 - may be named as an agent config's `model`, listed in [`factory.models`](#factorymodels) and chosen for a task like any other. Model ids stay as the server names them, without a prefix.
 - runs on the `opencode` harness (the shipped `opencode-local` config), which speaks the OpenAI-compatible API. Claude Code speaks the Anthropic API only: choosing a local model for a `claude-code` task is refused, and a run of a `claude-code` config on a local model stops before its agent starts.
 - is served by the gateway on its local route only. A run on it cannot call the Anthropic API, and a run on any other model cannot call the local server.

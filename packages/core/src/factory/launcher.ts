@@ -272,7 +272,10 @@ function costOf(agent: AgentResult, usage: GatewayUsage | undefined) {
           agent_cost_usd: agent.agent_cost_usd ?? null,
           gateway: { requests: usage.requests, refused: usage.refused, tokens: usage.tokens },
         }
-      : {}),
+      : // the gateway's count was lost: the cost is the run's budget, the agent's figure beside it
+        agent.cost_source === 'budget'
+        ? { agent_cost_usd: agent.agent_cost_usd ?? null }
+        : {}),
   }
 }
 

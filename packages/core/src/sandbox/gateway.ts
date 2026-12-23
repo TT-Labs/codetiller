@@ -11,6 +11,28 @@ import { createInternalNetwork } from './network.js'
 import { type ModelPrice, PRICES, type Prices, priceFor } from './prices.js'
 
 const exec = promisify(execFile)
+/**
+ * The most a `docker` call of the gateway may print: far above any admin reply (a run's report
+ * is a few kilobytes, its reasons are capped at the gateway), and said here rather than left to
+ * `execFile`'s default of 1 MB, past which the call fails and the run's count is lost.
+ */
+export const ADMIN_MAX_BUFFER = 16 * 1024 * 1024
+
+/**
+ * The gateway's count of a closed run, from its reply; undefined when the reply is not one (cut
+ * off, not JSON, no spend in it): a count that cannot be read is no count.
+ */
+export function usageFrom(reply: string): GatewayUsage | undefined {
+  try {
+    const usage = JSON.parse(reply) as GatewayUsage | null
+    const spent = usage?.spent_usd
+    return usage && typeof spent === 'number' && Number.isFinite(spent) && spent >= 0
+      ? usage
+      : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /** How an agent container reaches the model: the network it joins and the env it gets. */
 export interface Egress {
@@ -158,6 +180,11 @@ export interface ModelAccess {
   offline: boolean
   /** call when the agent is done: ends the run at the gateway and returns its accounting */
   close(): Promise<GatewayUsage | undefined>
+  /**
+   * Through the gateway only: what the run is charged when the gateway's count of it is lost
+   * (`close` returns nothing). Its budget, the most the gateway let it spend; 0 on a local model.
+   */
+  ceiling_usd?: number
 }
 
 /**
@@ -178,10 +205,16 @@ export async function modelAccess(
 ): Promise<ModelAccess> {
   if (!gateway)
     return { env: credentials, via: 'direct', offline: false, close: async () => undefined }
-  const { network, env, close } = await gateway.open(
-    grantFor(run.label, run.config, run.prices, run.localModels, run.cacheTtl),
-  )
-  return { env, network, via: 'gateway', offline: true, close }
+  const grant = grantFor(run.label, run.config, run.prices, run.localModels, run.cacheTtl)
+  const { network, env, close } = await gateway.open(grant)
+  return {
+    env,
+    network,
+    via: 'gateway',
+    offline: true,
+    close,
+    ceiling_usd: grant.local ? 0 : grant.budget_usd,
+  }
 }
 
 const PORT = 8080
@@ -238,11 +271,7 @@ export class ServiceGateway implements ModelGateway {
     return {
       network: this.opts.network ?? AGENTS_NETWORK,
       env: { ...agentEnv(base), ANTHROPIC_API_KEY: token },
-      close: () =>
-        this.admin('DELETE', `/admin/runs/${token}`).then(
-          (out) => JSON.parse(out) as GatewayUsage,
-          () => undefined,
-        ),
+      close: () => this.admin('DELETE', `/admin/runs/${token}`).then(usageFrom, () => undefined),
     }
   }
 
@@ -273,7 +302,10 @@ export class DockerGateway implements ModelGateway {
   }
 
   private docker(args: string[], env?: Record<string, string>) {
-    return exec('docker', args, { env: { ...process.env, ...env } }).then((r) => r.stdout.trim())
+    return exec('docker', args, {
+      env: { ...process.env, ...env },
+      maxBuffer: ADMIN_MAX_BUFFER,
+    }).then((r) => r.stdout.trim())
   }
 
   /**
@@ -287,11 +319,7 @@ export class DockerGateway implements ModelGateway {
     return {
       network: egress.network,
       env: { ...egress.env, ANTHROPIC_API_KEY: token },
-      close: () =>
-        this.admin('DELETE', `/admin/runs/${token}`).then(
-          (out) => JSON.parse(out) as GatewayUsage,
-          () => undefined,
-        ),
+      close: () => this.admin('DELETE', `/admin/runs/${token}`).then(usageFrom, () => undefined),
     }
   }
 

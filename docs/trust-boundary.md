@@ -53,6 +53,7 @@ With [`factory.local_models`](configuration.md#factorylocal_models) set, the gat
 - Only a run on a model of `factory.local_models.models` may use this route, and only with its own model. Such a run cannot call the Anthropic API.
 - The agent's headers do not pass, except `content-type`, `accept` and `user-agent`. A cookie, `forwarded` or `x-forwarded-*` header could otherwise choose an identity or a route on a server behind a proxy that trusts such headers.
 - Function tools pass. Any other tool type is refused, as a tool the server might run itself. A `web_search_options` field is dropped.
+- Media by URL is refused, anywhere in the request: an `image_url`, `audio_url`, `video_url` or any other field whose name ends in `_url`, given as a string or as `{ "url": … }`, unless it is an inline `data:` URL. A model server downloads such a URL itself: the URL can carry data out, and the download is a request into your network that the agent chose. A `file_id` is refused too. Not checked is the agent's own data, which a server fetches nothing for: the schemas under `tools`, `functions` and `response_format`.
 - The gateway counts the run's tokens from the answers; it adds `stream_options.include_usage` to a streamed request so the server reports them. The cost is 0.
 
 > [!WARNING]
@@ -95,6 +96,26 @@ The model and the budget of a run are enforced in the gateway, not by the agent 
 The factory opens a run on the gateway with one model and the `budget_usd` of the task's config. The gateway forwards only that model, counts the spend from the model API's answers at the [configured prices](configuration.md#prices), and refuses further calls once the budget is spent. The run then ends as `budget`.
 
 One request may cross the budget, by its own cost at most; requests beside it wait. A run on a [local model](#a-local-model-server) costs nothing and has no budget to reach; its turns and time are still limited. The cost stored for a run is the gateway's count. The agent's own figure is kept in the manifest for comparison.
+
+An answer that is cut off is still charged. The Anthropic API states what a streamed answer read at its start and what it wrote at its end (`message_delta`, then `message_stop`). A stream that returned `2xx` and stops before that end, because the agent hangs up or the connection breaks, is charged the input the API stated and all the output the request asked for (`max_tokens`, at most 128,000 tokens). One cut off before the API stated any usage is charged what the gateway reserved for it: every byte of the request counted as a token at the dearest input price, plus `max_tokens` at the output price. So is a plain JSON answer the agent hangs up on. Both charges err high. Without them, hanging up before the end of every answer would make its output free.
+
+When the gateway's count of a run does not come back (its reply cannot be read, or the gateway restarted during the run and forgot it), the run is charged its whole `budget_usd` and stored with `cost_source: budget`. The agent's own figure is not used in its place: the agent writes it. The budget is the most the gateway let the run spend, so this errs high too. A run on a local model is charged 0.
+
+### Limits that protect the gateway
+
+One gateway serves every run, so no single run may exhaust it. A request over one of these limits is refused with a status the client retries:
+
+| Limit | Value | Answer |
+| --- | --- | --- |
+| Model calls of a run at once | 8 | `429` |
+| Requests of a run in flight, of any kind, checked before the body is read | 16 | `429` |
+| A request body | 32 MB | `413` (not retried) |
+| Request bodies of one run held in memory | 32 MB | `429` |
+| Request bodies of all runs held in memory | 64 MB | `503` |
+
+A body is held from the moment it is read until it has been sent on to the model API.
+
+A refusal reason quotes at most 200 characters of what the agent sent (a tool type, a model name), without control characters. A run's report keeps 32 different reasons apart and counts the rest as `other`. The gateway logs at most 60 refusals a minute for each run, and 60 a minute for calls that belong to no run; the next line it logs says how many it left out. Every refusal is still counted.
 
 Runs are opened and closed by the factory only. An agent cannot open a run or raise a budget.
 

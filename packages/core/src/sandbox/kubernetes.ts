@@ -4,7 +4,7 @@ import https from 'node:https'
 import { isAbsolute, join, relative } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { InstallAccess, RegistryProxy } from './registry.js'
-import type { ExecRequest, ExecResult, WorkerSandbox } from './sandbox.js'
+import { type ExecRequest, type ExecResult, MAX_OUTPUT, type WorkerSandbox } from './sandbox.js'
 
 /** The few calls the sandbox makes to the Kubernetes API: pods of one namespace. */
 export interface KubeApi {
@@ -97,8 +97,6 @@ export interface KubernetesSandboxOptions {
 export const SANDBOX_LABEL = { 'app.kubernetes.io/name': 'tiller-sandbox' }
 const IO = '/tiller-io'
 const VOLUMES = '.volumes'
-/** what one pod may leave in the factory's memory as its output */
-const MAX_OUTPUT = 64 * 1024 * 1024
 /** states a pod does not get out of on its own: the image is not there, the spec cannot run */
 const STUCK =
   /^(ErrImagePull|ImagePullBackOff|InvalidImageName|ErrImageNeverPull|CreateContainerConfigError|CreateContainerError|RunContainerError)$/
