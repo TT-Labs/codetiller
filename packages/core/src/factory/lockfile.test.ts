@@ -17,7 +17,15 @@ import { expect, it, onTestFinished } from 'vitest'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { installAccess } from '../sandbox/registry.js'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
-import { dependencyPart, keepIndexForm, lockCommand, unproxy, updateLockfiles } from './lockfile.js'
+import {
+  dependencyPart,
+  keepIndexForm,
+  lockCommand,
+  lockfileNotes,
+  unproxy,
+  updateLockfiles,
+} from './lockfile.js'
+import type { WorkEvent } from './model.js'
 import { TaskRepo } from './repo.js'
 
 const g = (cwd: string, ...a: string[]) =>
@@ -848,3 +856,226 @@ it('compares manifests by what decides the lockfile, as a whole where that canno
   ).toBe(false)
   expect(same('go.mod', 'module a\n', 'module a // x\n')).toBe(false)
 })
+
+const PROJECT = '[project]\nname = "p"\nversion = "1"\n'
+const HATCH = '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+/** what the second reader is told of a lockfile the step made: null = vouched for */
+it.each<[string, string, Record<string, string>, string | null]>([
+  // ordinary repositories
+  [
+    'pnpm',
+    'pnpm-lock.yaml',
+    {
+      'package.json': JSON.stringify({
+        packageManager: 'pnpm@12.1.0+sha512.abc',
+        dependencies: { a: '^1 || ~2.0', b: 'npm:@x/b@^1', c: 'workspace:*', d: 'catalog:', e: '' },
+        devDependencies: { f: 'github:o/r#v1', g: 'git+https://github.com/o/r.git#v1', h: 'o/r' },
+        pnpm: { overrides: { 'a>b': '$b', c: '-', d: 'link:packages/d' } },
+        jest: { preset: './h' },
+      }),
+      'packages/d/package.json': '{"name":"d","dependencies":{"e":"link:../e"}}',
+      'packages/e/package.json': '{"name":"e"}',
+      'pnpm-workspace.yaml':
+        "packages: ['packages/*']\ncatalog: { a: ^1 }\noverrides: { b: ^2 }\nallowBuilds: { esbuild: true }\nminimumReleaseAge: 1440\npatchedDependencies: { a: patches/a.patch }\n",
+      'patches/a.patch': 'diff\n',
+      '.npmrc': `# ours\nregistry=https://registry.npmjs.org/\n@x:registry = "https://npm.x.com"\n//npm.x.com/:_authToken=\${TOKEN}\nsave-exact=true\npublic-hoist-pattern[]=*eslint*\n`,
+      '.nvmrc': 'lts/iron\n',
+      '.tool-versions': 'node 22.1.0 # as in CI\npnpm 12.1.0\n',
+      'mise.toml':
+        '[tools]\nnode = "22"\n"npm:prettier" = { version = "3" }\n[tasks.x]\nrun = "x"\n',
+      '.env': 'cache=./h\n',
+    },
+    null,
+  ],
+  [
+    'npm',
+    'package-lock.json',
+    {
+      'package.json':
+        '{"workspaces":["packages/*"],"dependencies":{"d":"file:packages/d"},"overrides":{"a":{".":"1","b":"$b"}}}',
+      'packages/d/package.json': '{"name":"d"}',
+      '.npmrc': 'engine-strict=true\nfund=false\naudit=false\n',
+    },
+    null,
+  ],
+  [
+    'yarn berry',
+    'yarn.lock',
+    {
+      '.yarnrc.yml':
+        'nodeLinker: node-modules\nnpmScopes: { x: { npmRegistryServer: "https://npm.x.com" } }\n',
+    },
+    null,
+  ],
+  [
+    'yarn classic',
+    'yarn.lock',
+    { '.yarnrc': '# x\nregistry "https://registry.yarnpkg.com"\nsave-prefix ""\n' },
+    null,
+  ],
+  [
+    'bun',
+    'bun.lock',
+    { 'bunfig.toml': '[install]\nexact = true\nregistry = "https://npm.x.com"\n[test]\nx = 1\n' },
+    null,
+  ],
+  [
+    'uv',
+    'uv.lock',
+    {
+      'pyproject.toml': `${PROJECT}dependencies = ["a[x]>=1; python_version > '3'", "b @ https://x.com/b.whl"]\n${HATCH}[tool.uv]\ndev-dependencies = ["c"]\n[tool.uv.workspace]\nmembers = ["libs/*"]\n[tool.uv.sources]\nd = { workspace = true }\ne = { path = "libs/e" }\nf = [{ git = "https://github.com/o/f", tag = "1" }]\n[[tool.uv.index]]\nname = "x"\nurl = "https://pypi.x.com/simple"\n[tool.ruff]\nx = 1\n`,
+      'libs/e/pyproject.toml': PROJECT + HATCH,
+      'tools/pyproject.toml': '[tool.ruff]\nx = 1\n',
+      '.python-version': '3.12\n',
+      'requirements.txt': '-r other.txt\n',
+    },
+    null,
+  ],
+  [
+    'Go',
+    'go.sum',
+    {
+      'go.work': 'go 1.24\nuse (\n\t.\n\t./lib\n)\n',
+      'go.mod': 'module a\ngo 1.24\nreplace x => y v1.0.0\nreplace lib => ./lib\n',
+      'lib/go.mod': 'module lib\n',
+    },
+    null,
+  ],
+  // settings that lead to something of the repository
+  [
+    'npm cache',
+    'package-lock.json',
+    { '.npmrc': 'cache=./h/c\nprefer-offline=true\n' },
+    '`.npmrc` sets `cache`',
+  ],
+  ['npm git', 'package-lock.json', { '.npmrc': 'git=./h/run\n' }, '`.npmrc` sets `git`'],
+  [
+    'uv path dependency with a backend',
+    'uv.lock',
+    {
+      'pyproject.toml': `${PROJECT}dependencies = ["lib"]\n[tool.uv.sources]\nlib = { path = "./lib" }\n`,
+      'lib/pyproject.toml':
+        '[build-system]\nrequires = []\nbuild-backend = "be"\nbackend-path = ["."]\n',
+    },
+    '`lib/pyproject.toml` has a build backend of its own (`backend-path`)',
+  ],
+  [
+    'uv path dependency',
+    'uv.lock',
+    { 'pyproject.toml': `${PROJECT}[tool.uv.sources]\nlib = { path = "./lib" }\n` },
+    '`pyproject.toml` names `./lib`',
+  ],
+  [
+    'Python file requirement',
+    'uv.lock',
+    { 'pyproject.toml': `${PROJECT}dependencies = ["lib @ file:///workspace/lib"]\n` },
+    '`pyproject.toml` names `lib?@?file:///workspace/lib`',
+  ],
+  ['Python build', 'uv.lock', { 'pyproject.toml': HATCH }, '`pyproject.toml` has a build and no'],
+  [
+    'Python dynamic',
+    'uv.lock',
+    { 'pyproject.toml': '[project]\nname = "p"\ndynamic = ["version"]\n' },
+    '`pyproject.toml` has its build work out metadata',
+  ],
+  ...[
+    'file:../x',
+    'file:x',
+    'link:./x',
+    './x',
+    'x.tgz',
+    'h/x.tgz',
+    'git+file:///x',
+    'portal:x',
+  ].map((spec): [string, string, Record<string, string>, string] => [
+    `JS dependency ${spec}`,
+    'package-lock.json',
+    { 'package.json': JSON.stringify({ dependencies: { x: spec } }) },
+    `\`package.json\` names \`${spec}\``,
+  ]),
+  [
+    'an archive in a workspace',
+    'package-lock.json',
+    {
+      'package.json': '{"workspaces":["p/*"],"overrides":{"a":{"b":"file:p/x.tgz"}}}',
+      'p/x.tgz': 'x',
+    },
+    '`package.json` names `file:p/x.tgz`',
+  ],
+  [
+    'Go directory',
+    'go.sum',
+    { 'go.mod': 'module a\nreplace x => ./h\n', 'h/go.mod': 'module x\n' },
+    '`go.mod` names `./h`',
+  ],
+  ['yarn cache', 'yarn.lock', { '.yarn/cache/a.zip': 'x' }, '`.yarn/cache/a.zip` may decide'],
+  [
+    'package.yaml',
+    'pnpm-lock.yaml',
+    { 'p/package.yaml': 'name: p' },
+    '`p/package.yaml` may decide',
+  ],
+  // a key that is not known, in each format
+  ...(
+    [
+      ['pnpm-lock.yaml', '.npmrc', 'new-key=1', 'new-key'],
+      ['pnpm-lock.yaml', '.npmrc', 'registry=http://x.com', 'registry'],
+      ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'newKey: 1', 'newKey'],
+      ['pnpm-lock.yaml', 'package.json', '{"pnpm":{"newKey":1}}', 'pnpm.newKey'],
+      ['pnpm-lock.yaml', 'package.json', '{"packageManager":"pnpm@https://x"}', 'packageManager'],
+      ['yarn.lock', '.yarnrc.yml', 'newKey: 1', 'newKey'],
+      ['yarn.lock', '.yarnrc.yml', 'enableGlobalCache: false', 'enableGlobalCache'],
+      ['yarn.lock', '.yarnrc', 'new-key "1"', 'new-key'],
+      ['yarn.lock', '.env.yarn', 'NEW_KEY=1', 'NEW_KEY'],
+      ['bun.lock', '.env', 'export NEW_KEY=1', 'NEW_KEY'],
+      ['bun.lock', 'bunfig.toml', '[install]\nnewKey = 1', 'install.newKey'],
+      ['uv.lock', 'uv.toml', 'new-key = 1', 'new-key'],
+      ['uv.lock', 'pyproject.toml', '[tool.uv]\nnew-key = 1', 'tool.uv.new-key'],
+      ['go.sum', 'go.mod', 'module a\nnewkey x', 'newkey'],
+      ['go.sum', 'mise.toml', '[env]\nA = 1', 'env'],
+      ['go.sum', '.tool-versions', 'go path:./h', 'go'],
+      ['pnpm-lock.yaml', '.corepack.env', 'NEW_KEY=1', 'NEW_KEY'],
+      // the agent's words do not reach the prompt as sentences
+      ['pnpm-lock.yaml', '.npmrc', 'x` is fine\n', 'x??is?fine'],
+    ] as const
+  ).map(([lockfile, file, text, key]): [string, string, Record<string, string>, string] => [
+    `unknown ${key} in ${file}`,
+    lockfile,
+    { [file]: text },
+    `\`${file}\` sets \`${key}\``,
+  ]),
+  // what cannot be read
+  ...(
+    [
+      ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'a: &x 1'],
+      ['pnpm-lock.yaml', 'package.json', '{"name":"a","name":"b"}'],
+      ['yarn.lock', '.yarnrc', 'save-prefix "" yarn-offline-mirror "./h"'],
+      ['bun.lock', 'bunfig.toml', '['],
+      ['uv.lock', 'pyproject.toml', '['],
+    ] as const
+  ).map(([lockfile, file, text]): [string, string, Record<string, string>, string] => [
+    `unreadable ${file}`,
+    lockfile,
+    { [file]: text },
+    `\`${file}\` cannot be read`,
+  ]),
+])(
+  'vouches only for a lockfile whose inputs are known to be harmless: %s',
+  async (_, lockfile, files, told) => {
+    const { ws, repo, base } = await ownTask(files)
+    writeFileSync(join(ws, lockfile), 'made by the step\n')
+    const head = (await repo.commitAll('step')) as string
+    const detail = {
+      files: [lockfile],
+      commands: ['lock'],
+      commit: head,
+      derived: [lockfile],
+      base,
+    }
+    const events = [{ cause: 'lockfile_written', detail }] as unknown as WorkEvent[]
+    const [note, ...more] = await lockfileNotes(repo, events, base, head)
+    expect([note?.file, more]).toEqual([lockfile, []])
+    if (told === null) expect(note?.check).toBeNull()
+    else expect(note?.check).toContain(told)
+  },
+)

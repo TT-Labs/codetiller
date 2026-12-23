@@ -858,7 +858,7 @@ it.each([
   ['hook gone', false, 'lodash: 4.18.0\n', true],
   ['hook gone', true, 'lodash: 4.18.0\n', true],
   ['file of a hook restored', false, 'lodash: 4.18.0 evil\n', '`.pnpmfile.cjs` is code'],
-  ['named hook restored', false, 'lodash: 4.18.0 evil\n', '`pnpm-workspace.yaml` names code'],
+  ['named hook restored', false, 'lodash: 4.18.0 evil\n', '`pnpm-workspace.yaml` sets `pnpmfile`'],
   ['link target restored', false, 'lodash: 4.18.0 evil\n', '`package.json` is a link'],
 ] as const)(
   'a lockfile goes with its inputs: %s, edited by hand: %s',

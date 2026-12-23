@@ -9,6 +9,7 @@ import type { Sandbox } from '../sandbox/sandbox.js'
 import { stableStringify } from '../util/hash.js'
 import { linkFree } from '../util/links.js'
 import { isAncestor } from './git-read.js'
+import { inputReader } from './lockfile-inputs.js'
 import { detailOf, type WorkEvent } from './model.js'
 import type { TaskRepo } from './repo.js'
 import { parseJson } from './resolved-version.js'
@@ -387,7 +388,7 @@ const newest = (records: LockfileRecord[] | undefined, file: string) =>
  *   a lockfile is vouched for only while it is what the step makes of the base's lockfile and of
  *   the inputs AT THIS HEAD: once one of them is changed or taken back, what it brought in must
  *   go as well. The inputs are the files of the list; where a file outside it could have a say
- *   ({@link steeredBy}: code, a link), the lockfile is kept all the same, but never vouched for.
+ *   ({@link steeredBy}: code, a link, a setting), the lockfile is kept all the same, but never vouched for.
  *
  * `null`: not the step's (never made by it, edited since, or its newest record says it was not made
  * from the base's). Else the step's, and its inputs since then are the `same`, `edited` in what
@@ -413,14 +414,17 @@ async function standing(
 
 /** a file of the install that is code */
 const HOOK = /(^|\/)(\.pnpmfile\.[cm]?js|setup\.py|\.yarn\/(plugins|releases)\/.*)$/i
-/** a setting that names code, or a path to a script */
-const NAMES_CODE =
-  /pnpmfile|yarn[-_]?path|plugins|config[-_]?dependencies|node[-_]?options|script[-_]?shell|_\.source|\/[^\s"']*\.([cm]?[jt]s|sh|py)\b/i
+/** what a package manager takes in before the registry, and this step does not look into */
+const UNREAD: Record<string, RegExp> = {
+  'pnpm-lock.yaml': /(^|\/)package\.(yaml|json5)$/,
+  'yarn.lock': /(^|\/)\.yarn\/cache\//,
+}
 
 /**
  * Why what the package manager wrote into `lockfile` may come from more than the files that
- * {@link readsFor} knows: a hook runs code, which reads what it likes, and a link leads elsewhere.
- * Not followed: said. null = manifests and settings are plain files that name no code.
+ * {@link readsFor} knows: a hook runs code, which reads what it likes, a link leads elsewhere, and
+ * so may any setting that is not known to be harmless (lockfile-inputs.ts). Not followed: said.
+ * null = plain files that name nothing but registries, remotes and the repository's workspaces.
  */
 async function steeredBy(
   repo: TaskRepo,
@@ -428,17 +432,19 @@ async function steeredBy(
   tree: { mode: string; path: string }[],
   lockfile: string,
 ): Promise<string | null> {
+  const paths = new Set(tree.map((e) => e.path))
+  const check = await inputReader({
+    lockfile,
+    has: (path) => paths.has(path),
+    read: async (path) => (paths.has(path) ? repo.git(['show', `${commit}:${path}`]) : null),
+  })
   for (const { mode, path } of tree) {
+    if (UNREAD[basename(lockfile)]?.test(path)) return `\`${path}\` may decide what goes into it`
     if (!readsFor({ lockfile }, path)) continue
     if (!mode.startsWith('100')) return `\`${path}\` is a link, not a file`
     if (HOOK.test(path)) return `\`${path}\` is code that decides what goes into it`
-    let code: RegExp | undefined
-    if (basename(path) === 'pyproject.toml') code = /^\s*dynamic\s*=/m
-    else if (basename(path) === 'package.json') {
-      if (dirOf(path) === dirOf(lockfile)) code = /"packageManager"\s*:\s*"[^"]*:\/\//
-    } else if (!installFile(path)?.manifest && !/(^|\/)patches\//.test(path)) code = NAMES_CODE
-    if (code?.test(await repo.git(['show', `${commit}:${path}`])))
-      return `\`${path}\` names code that decides what goes into it`
+    const reason = await check(path)
+    if (reason) return `\`${path}\` ${reason}`
   }
   return null
 }
