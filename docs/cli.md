@@ -73,7 +73,7 @@ Options of `tiller audit`:
 | --- | --- |
 | `tiller repo add <owner/name>` | Onboards a repository: takes its `.factory/factory.yaml` or proposes a sandbox profile, installs its dependencies and runs its tests twice, recording a test whose outcome differs as [unstable](repositories.md#unstable-tests). Exit 2 when the profile does not run. |
 | `tiller repo list` | Repositories the factory knows (onboarded or in `factory.projects`), how their last baseline check went, their unstable tests and what security work is switched on (`factory.repos`). Warns about a `factory.repos` entry for a repository the factory does not know. |
-| `tiller repo remove <owner/name>` | Forgets an onboarded repository. Its tasks stay. |
+| `tiller repo remove <owner/name>` | Forgets an onboarded repository. Its tasks stay. A repository that was not onboarded is an error. |
 
 Options of `tiller repo add`:
 
