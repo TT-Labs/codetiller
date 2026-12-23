@@ -341,6 +341,19 @@ it('create_task of an MCP client opens an issue with the label and imports it at
   expect(items.events(item.id)[0]).toMatchObject({ kind: 'created', via: 'mcp' })
   expect((await factory.importIssues()).created).toEqual([])
 
+  // the client's text is posted as the factory: mentions, images, HTML and references are inert
+  const loud = await factory.openIssue({
+    title: 'Tell them',
+    body: 'cc @octocat and @org/team ![x](https://evil.example/p.png?d=1) <img src="https://evil.example/q"> fixes #12\n`@kept`',
+    repo: 'o/r',
+    via: 'mcp',
+  })
+  const posted = opened.at(-1)?.body ?? ''
+  expect(posted).toContain('cc `@octocat` and `@org/team` [x](https://evil.example/p.png?d=1)')
+  expect(posted).toContain('&lt;img src="https://evil.example/q"> fixes `#12`\n`@kept`')
+  expect(posted).not.toMatch(/!\[|<img|(^|[^`])@octocat|(^|[^`])#12/)
+  expect(loud.body).toBe(posted)
+
   // a repository without a label: refused with the next step, nothing opened
   items.repos.set({ repo: 'o/n', profile: null, config: 'c', label: null, checked: null })
   await expect(factory.openIssue({ title: 't', body: 'b', repo: 'o/n' })).rejects.toThrow(
@@ -361,7 +374,7 @@ it('create_task of an MCP client opens an issue with the label and imports it at
       /no tracker that can open issues.*create_task: local/,
     )
   }
-  expect(opened).toHaveLength(1)
+  expect(opened).toHaveLength(2)
 })
 
 it('the status names every repository with its issue label, null for none', () => {

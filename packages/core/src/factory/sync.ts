@@ -52,6 +52,7 @@ import {
   type PrComment,
   type PrStatus,
 } from './forge.js'
+import { forgeSafe } from './forge-text.js'
 import type { WorkItems } from './items.js'
 import {
   ciForDecision,
@@ -176,9 +177,11 @@ export class Sync {
       )
     const title = input.title.trim()
     if (!title) throw new UserError('title is required')
+    // the client's text is posted under the factory's identity: no mention notifies anyone, no
+    // image is fetched, no reference closes another issue. A title is plain text to the tracker
     const issue = await tracker.open(input.repo, {
       title,
-      body: `${input.body.trim()}\n\n---\n${OPENED_THROUGH_MCP}`,
+      body: `${forgeSafe(input.body.trim())}\n\n---\n${OPENED_THROUGH_MCP}`,
       labels: [p.label],
     })
     this.base.log(`opened ${input.repo}#${issue.number} for an MCP client`)
