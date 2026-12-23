@@ -593,7 +593,6 @@ it('npm: the step rewrites npm-shrinkwrap.json, whether the profile names it or 
   }
 })
 
-/** {@link task}, removed when the test ends */
 /** what a package manager does: the entries that fit stay as they are, lodash moves */
 const bumps =
   (file = 'pnpm-lock.yaml') =>
