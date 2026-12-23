@@ -60,10 +60,8 @@ export class PullSync {
     const heads = new Map<string, string>()
     // asked once per pass, also when it fails: the opener's account is still known then
     let asked: Promise<string | undefined> | undefined
-    let unknown = false
     const account = () => {
       asked ??= Promise.resolve(forge.account?.()).catch((e: Error) => {
-        unknown = true
         this.base.log(`the factory's account not read: ${e.message}`)
         return undefined
       })
@@ -157,24 +155,7 @@ export class PullSync {
         // without the words of the factory's present account; the opener's are told by `status`
         const others = async () => (await comments()).filter((c) => !me || c.author !== me)
         const othersReviews = async () => (await reviews()).filter((r) => !me || r.author !== me)
-        // a takeover is for good: while the factory's account is not known, a comment that may be
-        // its own is no reading (nothing is recorded, nothing turned on) rather than a person's
-        const sure =
-          <T extends { author: string; bot?: boolean }>(read: () => Promise<T[]>) =>
-          async () => {
-            const all = await read()
-            if (unknown && all.some(byPerson(status.author)))
-              throw new Error("the factory's account is not known")
-            return all
-          }
-        await this.mergeSwitch.autoMerge(
-          item,
-          pr.number,
-          status,
-          ci,
-          sure(others),
-          sure(othersReviews),
-        )
+        await this.mergeSwitch.autoMerge(item, pr.number, status, ci, others, othersReviews)
         if (failed && (this.deps.ci?.fix ?? 'ask') === 'auto') {
           const sent = await this.fixCi(item.id, 'factory').catch((e: Error) => {
             this.base.log(`${item.id}: CI failure not sent to the agent: ${e.message}`)

@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { DockerSandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
+import { enablingEvent } from './auto-merge.js'
 import type { FactoryDeps } from './deps.js'
 import { checkEventRows, reword } from './event-rows.testing.js'
 import { Factory } from './factory.js'
@@ -812,7 +813,7 @@ it("after a switch from a personal token to an app, the old account's words on i
   expect(items.events(item.id).some((e) => e.cause === 'auto_merge_human')).toBe(true)
 })
 
-it("while the factory's account cannot be read, a comment that may be its own ends no auto-merge and turns none on", async () => {
+it("a person's comment turns the factory's auto-merge off also while the factory's account cannot be read", async () => {
   const head = 'a'.repeat(40)
   const { items, factory, item, live } = withPr([], {
     state: 'open',
@@ -820,36 +821,28 @@ it("while the factory's account cannot be read, a comment that may be its own en
     conflict: false,
     head,
     author: 'tiller[bot]',
+    autoMerge: true,
   })
   items.pulls.addPush(item.id, head)
-  items.store.sql.run("UPDATE work_items SET source = 'dependabot' WHERE id = ?", item.id)
+  items.say(item.id, 'pr', enablingEvent(7, head))
   const { deps } = factory as unknown as { deps: FactoryDeps }
-  deps.repos = repoSettings({ 'o/r': { security: { sources: ['dependabot'], merge: 'auto' } } })
-  let known = false
-  let enabled = 0
+  let off = 0
   Object.assign(deps.forge as Forge, {
     account: async () => {
-      if (!known) throw new Error('502')
-      return 'jan'
+      throw new Error('502')
     },
     autoMergeGate: async () => ({ branch: 'main', allowed: true, squash: true, required: ['ci'] }),
-    enableAutoMerge: async () => {
-      enabled++
-      return { readied: true, enabled: true, state: 'BLOCKED' }
+    enableAutoMerge: async () => ({ readied: true, enabled: true, state: 'BLOCKED' }),
+    disableAutoMerge: async () => {
+      off++
     },
-    disableAutoMerge: async () => {},
   })
-  const taken = () => items.events(item.id).some((e) => e.cause === 'auto_merge_human')
-  live.comments = [prComment(1, 'Run 1 pushed', { author: 'jan' })]
+  live.comments = [prComment(1, 'stop', { author: 'alice' })]
   expect((await factory.syncPrs()).errors).toEqual([])
-  expect(taken()).toBe(false)
-  known = true
-  await factory.syncPrs()
-  expect(taken()).toBe(false)
-  live.comments.push(prComment(2, 'wait', { author: 'alice' }))
-  await factory.syncPrs()
-  expect(taken()).toBe(true)
-  expect(enabled).toBe(0)
+  expect(off).toBe(1)
+  expect(items.events(item.id).findLast((e) => e.cause === 'auto_merge_human')?.text).toContain(
+    'alice commented on the pull request (comment 1); the factory turned its auto-merge off',
+  )
 })
 
 it("the factory's account is asked for once per pass, also when that fails", async () => {
