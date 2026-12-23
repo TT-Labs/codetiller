@@ -178,15 +178,18 @@ it('a config file that is gone leaves the model null and the rest of the view', 
 it('the list: runs, what a task cost in all, and the experiments', () => {
   const { full, sparse, bare, part } = seedTasks(items)
   const list = factory().taskList()
-  expect(list.map((t) => [t.id, t.runs, t.experiment])).toEqual([
-    [full, 2, true],
-    [sparse, 1, false],
-    [bare, 0, false],
-    [part, 0, false],
+  // by id: the list is newest first, and tasks made in the same millisecond tie
+  const of = (id: string) => list.find((t) => t.id === id)
+  expect(list).toHaveLength(4)
+  expect([full, sparse, bare, part].map((id) => [of(id)?.runs, of(id)?.experiment])).toEqual([
+    [2, true],
+    [1, false],
+    [0, false],
+    [0, false],
   ])
   // run 0.25, preflight 0.03, approach 0.04, two readings of 0.1
-  expect(list[0]?.cost_usd).toBeCloseTo(0.52)
-  const { experiment: _e, runs: _r, cost_usd: _c, ...item } = list[2] ?? {}
+  expect(of(full)?.cost_usd).toBeCloseTo(0.52)
+  const { experiment: _e, runs: _r, cost_usd: _c, ...item } = of(bare) ?? {}
   expect(item).toEqual(items.get(bare))
 })
 
