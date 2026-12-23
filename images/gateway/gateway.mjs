@@ -104,6 +104,10 @@ export const OUTPUT_TOKENS_PER_S = 400
 const CUT_NOTICED_MS = 2_000
 // the most of one answer, decoded, that is passed on: beyond it the answer is cut
 const MAX_ANSWER = 64 * MB
+// The most of an answer that is kept to read its usage from: a line of a stream, or the value of
+// one field. Answers pass through the gateway many at once and each may be MAX_ANSWER; what is
+// longer than this is read as it passes (`jsonFields`), never held.
+const KEPT = 16 * 1024
 // how long closing a run waits for its requests in flight to end by themselves; after it they
 // are ended and charged as answers cut off
 const CLOSE_GRACE_MS = 3_000
@@ -644,17 +648,133 @@ export function responsesUsage(u) {
 const RESPONSES_END = new Set(['response.completed', 'response.incomplete', 'response.failed'])
 
 /**
+ * Reads single fields of a JSON object as its bytes come, holding none of the rest. `paths`: the
+ * fields, each a list of one or two keys. A field's value is kept up to KEPT bytes. As with
+ * JSON.parse, a key given twice has its last value, and only a whole object says anything.
+ */
+export function jsonFields(paths) {
+  const QUOTE = 0x22
+  const found = new Map()
+  // the kind of container and the key read last, at depths 1 and 2 (deeper ones hold no field)
+  const object = [false, false, false]
+  const keys = ['', '', '']
+  let depth = 0
+  let whole = false
+  let broken = false
+  let inString = false
+  let escaped = false
+  // the next string at this depth is a key
+  let keyNext = false
+  // what is being kept: a key (`path` undefined) or the value of a field, at depth `at`
+  let kept
+  const keep = (part) => {
+    if (kept.over) return
+    kept.size += part.length
+    if (kept.size > kept.max) {
+      kept.over = true
+      kept.parts = []
+    }
+    // a copy: a slice would hold the whole chunk it is of
+    else if (part.length) kept.parts.push(Buffer.from(part))
+  }
+  const taken = () => {
+    const { over, parts } = kept
+    if (over) return { over }
+    try {
+      return { value: JSON.parse(Buffer.concat(parts).toString('utf8')) }
+    } catch {
+      return {}
+    }
+  }
+  return {
+    write(chunk) {
+      // where in this chunk the part to keep begins
+      let from = 0
+      for (let i = 0; i < chunk.length; i++) {
+        const b = chunk[i]
+        if (inString) {
+          if (escaped) escaped = false
+          else if (b === 0x5c) escaped = true
+          else if (b === QUOTE) {
+            inString = false
+            if (kept && !kept.path) {
+              keep(chunk.subarray(from, i + 1))
+              keys[depth] = taken().value ?? ''
+              kept = undefined
+            }
+          }
+          continue
+        }
+        if (b === 0x20 || b === 0x0a || b === 0x0d || b === 0x09) continue
+        if (whole) broken = true
+        if (depth === 0 && b !== 0x7b) broken = true
+        if (broken) return
+        if (b === QUOTE) {
+          inString = true
+          // not inside a value that is being kept: that is read whole, later
+          if (keyNext && !kept) {
+            keyNext = false
+            kept = { at: depth, max: 128, size: 0, parts: [] }
+            from = i
+          }
+        } else if (b === 0x7b || b === 0x5b) {
+          depth++
+          if (depth <= 2) {
+            object[depth] = b === 0x7b
+            keys[depth] = ''
+          }
+          keyNext = depth <= 2 && object[depth]
+        } else if (b === 0x3a) {
+          if (kept || depth > 2 || !object[depth]) continue
+          const path = paths.find(
+            (p) => p.length === depth && p[depth - 1] === keys[depth] && p[0] === keys[1],
+          )
+          if (path) {
+            kept = { path, at: depth, max: KEPT, size: 0, parts: [] }
+            from = i + 1
+          } else if (depth === 1)
+            for (const p of paths) if (p.length === 2 && p[0] === keys[1]) found.delete(p)
+        } else if (b === 0x2c || b === 0x7d || b === 0x5d) {
+          if (kept?.at === depth) {
+            keep(chunk.subarray(from, i))
+            found.set(kept.path, taken())
+            kept = undefined
+          }
+          if (b === 0x2c) keyNext = depth <= 2 && object[depth]
+          else {
+            depth--
+            keyNext = false
+            if (depth === 0) whole = true
+          }
+        }
+      }
+      if (kept) keep(chunk.subarray(from))
+    },
+    /** `{ value }` of a field, `{ over: true }` when it was too long to keep, or undefined */
+    get: (path) => (whole && !broken ? found.get(path) : undefined),
+  }
+}
+
+const TYPE = ['type']
+const USAGE = ['usage']
+const MESSAGE_USAGE = ['message', 'usage']
+const RESPONSE_USAGE = ['response', 'usage']
+const NOTHING = Buffer.alloc(0)
+
+/**
  * Follows an answer on its way to the agent and keeps the last `usage` it carried: the fields
  * of `message_start` and `message_delta` of a stream, or the `usage` of a plain JSON answer.
  * `api`: 'anthropic'; 'local', an OpenAI-compatible answer whose stream carries `usage` in a
  * chunk of its own; 'openai', a Responses answer whose stream ends with the whole response.
  * `finished()`: the answer said all it will say of its usage (a stream: its last event came;
  * of the Anthropic API the `message_delta` with the final usage, or `message_stop`).
+ * Holds KEPT bytes of the answer at most, or a few such fields.
  */
-function usageTap(contentType, api = 'anthropic') {
+export function usageTap(contentType, api = 'anthropic') {
   const usage = {}
   let seen = false
   let ended = false
+  let unread = false
   const merge = (raw) => {
     const u = api === 'local' ? openaiUsage(raw) : api === 'openai' ? responsesUsage(raw) : raw
     if (u && typeof u === 'object') {
@@ -664,59 +784,99 @@ function usageTap(contentType, api = 'anthropic') {
   }
   const stream = /text\/event-stream/i.test(contentType ?? '')
   const anthropic = api === 'anthropic'
-  let rest = ''
+  // a plain JSON answer: read as it passes
+  const plainJson = stream ? undefined : jsonFields([USAGE])
+  // a stream: the line that is coming, whole while it is short; then `long` reads it instead
+  let line = NOTHING
+  let long
   // bytes of what the model wrote, as a Messages stream carried it: the strings of its deltas
   // (text, a tool's input, thinking, a signature) and the blocks they started from
   let payload = 0
   const bytes = (v) => Buffer.byteLength(typeof v === 'string' ? v : (JSON.stringify(v) ?? ''))
+  /** one event: its `type`, and `usageOf(path)` for a usage in it */
+  const event = (type, usageOf) => {
+    if (api === 'local') merge(usageOf(USAGE))
+    else if (api === 'openai') {
+      if (RESPONSES_END.has(type)) {
+        ended = true
+        merge(usageOf(RESPONSE_USAGE))
+      }
+    } else if (type === 'message_start') merge(usageOf(MESSAGE_USAGE))
+    else if (type === 'message_delta') {
+      const u = usageOf(USAGE)
+      merge(u)
+      if (u && typeof u === 'object') ended = true
+    } else if (type === 'message_stop') ended = true
+  }
+  const shortLine = (text) => {
+    if (!text.startsWith('data:')) return
+    const content = anthropic && text.includes('"content_block_')
+    if (!content && !text.includes('"usage"') && !(anthropic && text.includes('"message_stop"')))
+      return
+    try {
+      const ev = JSON.parse(text.slice(5))
+      if (content && ev.type === 'content_block_start') payload += bytes(ev.content_block)
+      else if (content && ev.type === 'content_block_delta') {
+        for (const [key, value] of Object.entries(ev.delta ?? {}))
+          if (key !== 'type') payload += bytes(value)
+      }
+      event(ev?.type, (path) => (path.length === 1 ? ev?.usage : ev?.[path[0]]?.usage))
+    } catch {
+      // not an event of ours
+    }
+  }
+  const field = (fields, path) => {
+    const got = fields.get(path)
+    if (got?.over) unread = true
+    return got?.value
+  }
+  const longLine = ({ fields, size }) => {
+    const type = fields?.get(TYPE)?.value
+    // its content is not taken apart: all of the line, which is no less
+    if (anthropic && (type === 'content_block_start' || type === 'content_block_delta'))
+      payload += size
+    if (fields) event(type, (path) => field(fields, path))
+  }
+  const ofLine = (part) => {
+    if (!long && line.length + part.length <= KEPT) {
+      if (part.length) line = Buffer.concat([line, part])
+      return
+    }
+    let more = part
+    if (!long) {
+      more = Buffer.concat([line, part])
+      line = NOTHING
+      const data = more.toString('latin1', 0, 5) === 'data:'
+      long = {
+        size: 0,
+        fields: data ? jsonFields([TYPE, USAGE, MESSAGE_USAGE, RESPONSE_USAGE]) : undefined,
+      }
+      if (data) more = more.subarray(5)
+    }
+    long.size += more.length
+    long.fields?.write(more)
+  }
   return {
     write(chunk) {
-      rest += chunk.toString('utf8')
-      if (!stream) return
-      const lines = rest.split('\n')
-      rest = lines.pop() ?? ''
-      for (const line of lines) {
-        if (!line.startsWith('data:')) continue
-        const content = anthropic && line.includes('"content_block_')
-        if (
-          !content &&
-          !line.includes('"usage"') &&
-          !(anthropic && line.includes('"message_stop"'))
-        )
-          continue
-        try {
-          const ev = JSON.parse(line.slice(5))
-          if (content && ev.type === 'content_block_start') payload += bytes(ev.content_block)
-          else if (content && ev.type === 'content_block_delta') {
-            for (const [key, value] of Object.entries(ev.delta ?? {}))
-              if (key !== 'type') payload += bytes(value)
-          }
-          if (api === 'local') merge(ev?.usage)
-          else if (api === 'openai') {
-            if (RESPONSES_END.has(ev?.type)) {
-              ended = true
-              merge(ev.response?.usage)
-            }
-          } else if (ev.type === 'message_start') merge(ev.message?.usage)
-          else if (ev.type === 'message_delta') {
-            merge(ev.usage)
-            if (ev.usage && typeof ev.usage === 'object') ended = true
-          } else if (ev.type === 'message_stop') ended = true
-        } catch {
-          // not an event of ours
-        }
+      if (plainJson) return plainJson.write(chunk)
+      let from = 0
+      for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, from)) {
+        ofLine(chunk.subarray(from, at))
+        from = at + 1
+        if (long) longLine(long)
+        else shortLine(line.toString('utf8'))
+        long = undefined
+        line = NOTHING
       }
+      ofLine(chunk.subarray(from))
     },
     end() {
-      if (!stream) {
-        try {
-          merge(JSON.parse(rest).usage)
-        } catch {
-          // an answer without usage costs nothing we can count
-        }
-      }
+      // an answer without usage costs nothing we can count
+      if (plainJson) merge(field(plainJson, USAGE))
       return seen ? usage : undefined
     },
+    /** it named a usage too long to be one: what the call cost is not known */
+    unread: () => unread,
     finished: () => (stream ? ended : seen),
     /** it said something of its usage (a stream; a JSON answer says it at `end()`) */
     seen: () => seen,
@@ -1565,6 +1725,7 @@ export function createGateway({
         return settle({ input_tokens: sent, output_tokens }, usd, true)
       }
       const usage = tap.end()
+      if (ok && tap.unread() && !isLocal) return settle(usage, reserve, true)
       if (!ok || tap.finished() || isLocal) return settle(usage)
       if (isOpenai) return usage ? settle(usage) : settle(undefined, reserve, true)
       // a JSON answer that came whole and names no usage cost nothing that can be counted

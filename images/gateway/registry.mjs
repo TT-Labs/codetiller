@@ -9,8 +9,9 @@
 import crypto from 'node:crypto'
 import http from 'node:http'
 import https from 'node:https'
+import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
-import { gunzipSync, gzipSync } from 'node:zlib'
+import { createGunzip, createGzip } from 'node:zlib'
 
 // what a package manager needs to send to read a registry; everything else stays behind
 // (authorization and cookies above all: an install must not act as anyone at the registry).
@@ -28,8 +29,45 @@ const NOT_PASSED_BACK = new Set([
 // Package metadata is small next to this; a larger JSON answer is passed on as it is. The same
 // figure is the most an answer may be once decoded, and the most that is held for rewriting of
 // all requests together: an install chooses which documents it asks for and how many at once,
-// and must not be able to make the proxy hold more than its memory.
+// and must not be able to make the proxy hold more than its memory. What is held counts until it
+// was sent, and is unpacked, rewritten and packed a piece at a time, never as a second copy.
 export const MAX_REWRITE = 64 * 1024 * 1024
+
+// a client that takes nothing of a held answer for this long is let go, and so is the answer
+const SEND_IDLE_MS = 30_000
+
+/** Pieces of bytes with every `[from, to]` replaced; a match may span pieces. */
+export async function* replacing(pieces, pairs) {
+  const needles = pairs.map(([from, to]) => [Buffer.from(from), Buffer.from(to)])
+  const longest = Math.max(1, ...needles.map(([from]) => from.length))
+  let rest = Buffer.alloc(0)
+  function* replaced(last) {
+    const buf = rest
+    // a match that begins later may not have come whole
+    const end = last ? buf.length : Math.max(0, buf.length - longest + 1)
+    const next = needles.map(([from]) => buf.indexOf(from))
+    let at = 0
+    for (;;) {
+      let first = -1
+      for (let i = 0; i < next.length; i++) {
+        if (next[i] !== -1 && next[i] < at) next[i] = buf.indexOf(needles[i][0], at)
+        // where two match, the one named first
+        if (next[i] !== -1 && (first === -1 || next[i] < next[first])) first = i
+      }
+      if (first === -1 || next[first] >= end) break
+      if (next[first] > at) yield buf.subarray(at, next[first])
+      yield needles[first][1]
+      at = next[first] + needles[first][0].length
+    }
+    if (end > at) yield buf.subarray(at, end)
+    rest = buf.subarray(Math.max(at, end))
+  }
+  for await (const piece of pieces) {
+    rest = Buffer.concat([rest, piece])
+    yield* replaced(false)
+  }
+  yield* replaced(true)
+}
 
 export const DEFAULT_REGISTRIES = {
   npm: 'https://registry.npmjs.org',
@@ -228,21 +266,20 @@ export function createRegistryProxy({
    * second host, redirects), and package managers fetch exactly that. The install cannot reach
    * those hosts: every URL of a configured registry is pointed back at this proxy.
    */
-  const pointBack = (text, host) => {
-    let out = text
-    for (const [name, url] of upstreams)
-      out = out.replaceAll(
-        `${url.origin}${url.pathname.replace(/\/$/, '')}/`,
-        // a function: in a string `$` would have a meaning
-        () => `http://${host}/${name}/`,
-      )
-    return out
-  }
+  const backTo = (host) =>
+    [...upstreams].map(([name, url]) => [
+      `${url.origin}${url.pathname.replace(/\/$/, '')}/`,
+      `http://${host}/${name}/`,
+    ])
+  const pointBack = (text, host) =>
+    // a function: in a string `$` would have a meaning
+    backTo(host).reduce((out, [from, to]) => out.replaceAll(from, () => to), text)
   let forwarded = 0
   let refused = 0
   /** bytes of answers held for rewriting, of all requests */
   let holding = 0
   const loggedOfNoGrant = perMinute(REFUSALS_LOGGED, now)
+  const loggedFailures = perMinute(REFUSALS_LOGGED, now)
   const grantOf = (url) => {
     const g = grants.get(/^\/go\/(tiller-install-[0-9a-f]+)/.exec(url)?.[1])
     return g && g.expires > now() ? g : undefined
@@ -421,10 +458,6 @@ export function createRegistryProxy({
         const size = Number(answer.headers['content-length'] ?? 0)
         const encoding = String(answer.headers['content-encoding'] ?? 'identity')
         const readable = encoding === 'identity' || encoding === 'gzip'
-        if (!json || !readable || req.method === 'HEAD' || size > maxRewrite) {
-          res.writeHead(answer.statusCode ?? 502, rest)
-          return answer.pipe(res)
-        }
         // Held whole to be rewritten, as long as it is small enough for that, counted as it
         // comes (an answer in chunks names no length). One that turns out larger, or that comes
         // while the proxy already holds as much as it may, is passed on as it is from there on.
@@ -436,23 +469,7 @@ export function createRegistryProxy({
           held = 0
           chunks.length = 0
         }
-        const data = (c) => {
-          if (passing) return
-          if (held + c.length <= maxRewrite && holding + c.length <= maxRewrite) {
-            chunks.push(c)
-            held += c.length
-            holding += c.length
-            return
-          }
-          passing = true
-          res.writeHead(answer.statusCode ?? 502, rest)
-          for (const kept of chunks) res.write(kept)
-          res.write(c)
-          letGo()
-          // from here with the client's pace: nothing more is held
-          answer.pipe(res)
-        }
-        answer.on('data', guard(data))
+        // cut off on the way: the client's answer ends there too, whichever way it is passed on
         answer.on('error', () => {
           letGo()
           res.destroy()
@@ -462,39 +479,103 @@ export function createRegistryProxy({
           letGo()
           answer.destroy()
         })
-        const end = () => {
+        if (!json || !readable || req.method === 'HEAD' || size > maxRewrite) {
+          res.writeHead(answer.statusCode ?? 502, rest)
+          return answer.pipe(res)
+        }
+        /** what is held, each piece let go once it was taken */
+        const taking = function* () {
+          for (let i = 0; i < chunks.length; i++) {
+            const c = chunks[i]
+            chunks[i] = undefined
+            yield c
+            // nothing is held any more for a client that left meanwhile
+            const size = Math.min(held, c.length)
+            held -= size
+            holding -= size
+          }
+        }
+        /** at the client's pace: nothing piles up in the answer to it */
+        const send = (...through) => {
+          res.setTimeout(SEND_IDLE_MS, () => {
+            if (held > 0) res.destroy()
+          })
+          // broken off, both ends are destroyed: there is nobody to be told
+          pipeline(...through, res).catch(() => res.destroy())
+        }
+        const data = (c) => {
           if (passing) return
+          if (held + c.length <= maxRewrite && holding + c.length <= maxRewrite) {
+            chunks.push(c)
+            held += c.length
+            holding += c.length
+            return
+          }
+          passing = true
+          answer.off('data', onData)
+          answer.pause()
+          res.writeHead(answer.statusCode ?? 502, rest)
+          send(async function* () {
+            yield* taking()
+            yield c
+            yield* answer
+          })
+        }
+        const onData = guard(data)
+        answer.on('data', onData)
+        /** why what is held cannot be unpacked, or undefined: all of it is tried, nothing kept */
+        const unpackable = async () => {
+          let size = 0
+          try {
+            await pipeline(
+              function* () {
+                yield* chunks
+              },
+              createGunzip(),
+              async (plain) => {
+                for await (const c of plain) {
+                  size += c.length
+                  // decoded it may be no larger than what is rewritten: a small answer that
+                  // unpacks to gigabytes is not unpacked
+                  if (size > maxRewrite) throw new Error('too large')
+                }
+              },
+            )
+          } catch {
+            return size > maxRewrite
+              ? "the registry's answer is too large to read here once unpacked"
+              : 'unreadable answer from the registry'
+          }
+        }
+        const rewritten = async () => {
           const {
             'content-length': _n,
             'content-encoding': _e,
             'transfer-encoding': _t,
             ...headers
           } = rest
-          let body
-          try {
-            const raw = Buffer.concat(chunks)
+          const why = encoding === 'gzip' ? await unpackable() : undefined
+          if (res.destroyed) return
+          if (why) {
             letGo()
-            // decoded it may be no larger than what is rewritten: a small answer that unpacks
-            // to gigabytes is not unpacked
-            const plain =
-              encoding === 'gzip' ? gunzipSync(raw, { maxOutputLength: maxRewrite }) : raw
-            body = Buffer.from(pointBack(plain.toString('utf8'), host))
-          } catch (e) {
-            return refuse(
-              req,
-              res,
-              502,
-              e?.code === 'ERR_BUFFER_TOO_LARGE'
-                ? "the registry's answer is too large to read here once unpacked"
-                : 'unreadable answer from the registry',
-            )
+            return refuse(req, res, 502, why)
           }
-          if (gzip) {
-            body = gzipSync(body)
-            headers['content-encoding'] = 'gzip'
-          }
-          res.writeHead(answer.statusCode ?? 502, { ...headers, 'content-length': body.length })
-          res.end(body)
+          if (gzip) headers['content-encoding'] = 'gzip'
+          res.writeHead(answer.statusCode ?? 502, headers)
+          send(
+            taking,
+            ...(encoding === 'gzip' ? [createGunzip()] : []),
+            (pieces) => replacing(pieces, backTo(host)),
+            ...(gzip ? [createGzip()] : []),
+          )
+        }
+        const end = () => {
+          if (passing) return
+          rewritten().catch(
+            guard((e) => {
+              throw e
+            }),
+          )
         }
         answer.on('end', guard(end))
       }),
@@ -517,7 +598,9 @@ export function createRegistryProxy({
     // grant is in its memory. Answered 500, or cut off when its answer has begun.
     const failed = (e) => {
       over = true
-      log(`failed: ${thrown(e)}`)
+      const missed = loggedFailures()
+      if (missed !== undefined)
+        log(`failed: ${thrown(e)}${missed ? ` (${missed} failures before it not logged)` : ''}`)
       try {
         call.answer?.destroy()
         call.up?.destroy()

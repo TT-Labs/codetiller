@@ -43,7 +43,7 @@ A request the gateway fails on is answered `500`, or cut off if its answer had b
 
 Of an answer's headers the agent gets a fixed list, on every route: `content-type`, `cache-control`, `request-id`, `x-request-id`, `retry-after`, `retry-after-ms`, `x-should-retry`, and the rate-limit headers (`anthropic-ratelimit-*`, `x-ratelimit-*`). Those are what a client reads the body with and waits by. Everything else stays at the gateway: cookies, the headers that name the account behind the key (`anthropic-organization-id`, `openai-organization`, `openai-project`), and the ones that name servers on the way (`server`, `via`).
 
-The body reaches the agent as plain bytes. The gateway asks the upstream for an unencoded answer; one that comes as `gzip`, `deflate`, `br` or `zstd` anyway is decoded at the gateway, which counts the usage from the plain body and sends no `content-encoding`. An answer in any other encoding is not passed on: the agent gets `502`, and a billed call that was answered is charged its whole reservation, because its usage cannot be read.
+The body reaches the agent as plain bytes. The gateway asks the upstream for an unencoded answer; one that comes as `gzip`, `deflate`, `br` or `zstd` anyway is decoded at the gateway, which counts the usage from the plain body and sends no `content-encoding`. The usage is read while the answer passes: the gateway holds no more than a few KB of it, however large it is. An answer in any other encoding is not passed on: the agent gets `502`, and a billed call that was answered is charged its whole reservation, because its usage cannot be read.
 
 `GET /healthz` answers `{"ok":true}` to anyone who reaches the port, an agent included, and says nothing else: not where the gateway's upstreams are, not how many runs it serves.
 
@@ -186,7 +186,7 @@ The proxy allows `GET` and `HEAD` to the configured registries — the npm regis
 
 - no credentials are passed on,
 - no writes: publishing a package would be a way out,
-- no other host. Tarball addresses in package metadata are pointed back at the proxy. To do that the proxy holds a metadata answer whole, up to 64 MB for one answer and for all requests together, and unpacks none to more than that; a larger one is passed on as it came, without the addresses changed, so an install cannot make the proxy hold more than its memory by what it asks for.
+- no other host. Tarball addresses in package metadata are pointed back at the proxy. To do that the proxy holds a metadata answer whole, up to 64 MB for one answer and for all requests together, and unpacks none to more than that; a larger one is passed on as it came, without the addresses changed, so an install cannot make the proxy hold more than its memory by what it asks for. What is held counts until it has been sent, and an install that takes nothing of it for 30 seconds is disconnected.
 
 ### Go modules are served by list
 

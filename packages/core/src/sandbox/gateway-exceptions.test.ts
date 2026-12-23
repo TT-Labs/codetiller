@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
-import { Duplex } from 'node:stream'
+import { Duplex, Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest'
-import type { GatewayUsage } from './gateway.js'
+import { type GatewayUsage, gatewayMemory } from './gateway.js'
 import { PRICES } from './prices.js'
 
 // An exception while a request is served ends that request and nothing else: the gateway holds
@@ -28,7 +29,10 @@ interface RegistryModule {
     registries: Record<string, string>
     log?: (m: string) => void
     admin?: (req: http.IncomingMessage) => boolean
+    now?: () => number
+    maxRewrite?: number
   }): http.Server
+  replacing(pieces: Iterable<Buffer>, pairs: [string, string][]): AsyncIterable<Buffer>
 }
 // a slow machine takes its time: no test here is decided by how long it runs
 vi.setConfig({ testTimeout: 60_000 })
@@ -465,11 +469,11 @@ it('registry proxy: writes a host name into file URLs as it is, and refuses what
 // throws outside any request when told to: what the scripts' last line is for
 const PRELOAD = `data:text/javascript,${encodeURIComponent("process.on('SIGUSR2', () => { throw new TypeError('SEC' + 'RET') })")}`
 /** a script as it ships, in a process of its own */
-async function start(script: URL, env: Record<string, string>) {
+async function start(script: URL, env: Record<string, string>, flags: string[] = []) {
   const probe = net.createServer()
   const at = await listen(probe)
   await new Promise((r) => probe.close(r))
-  const child = spawn(process.execPath, ['--import', PRELOAD, script.pathname], {
+  const child = spawn(process.execPath, [...flags, '--import', PRELOAD, script.pathname], {
     env: { PATH: process.env.PATH, PORT: new URL(at).port, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -494,14 +498,19 @@ async function start(script: URL, env: Record<string, string>) {
   expect(state).toMatchObject({ exited: false })
   return { at, child, state, exit }
 }
+// with the heap the factory gives it
 const startGateway = () =>
-  start(gatewayScript, {
-    ANTHROPIC_API_KEY: 'REAL-KEY',
-    TILLER_UPSTREAM: upstreamUrl,
-    TILLER_LOCAL_UPSTREAM: `${upstreamUrl}/v1`,
-    OPENAI_API_KEY: 'OPENAI-KEY',
-    TILLER_OPENAI_UPSTREAM: upstreamUrl,
-  })
+  start(
+    gatewayScript,
+    {
+      ANTHROPIC_API_KEY: 'REAL-KEY',
+      TILLER_UPSTREAM: upstreamUrl,
+      TILLER_LOCAL_UPSTREAM: `${upstreamUrl}/v1`,
+      OPENAI_API_KEY: 'OPENAI-KEY',
+      TILLER_OPENAI_UPSTREAM: upstreamUrl,
+    },
+    [`--max-old-space-size=${gatewayMemory().heap_mb}`],
+  )
 
 const ROUTES = [
   { path: 'POST /v1/messages', body: BODY, grant: {} },
@@ -549,4 +558,152 @@ it('an exception outside any request is logged, and both processes serve on with
   }
   expect(await outcome(ask(gateway.at, token))).toBe(200)
   expect(await outcome(fetch(`${proxy.at}/npm/p`))).toBe(200)
+})
+
+const MB = 1024 * 1024
+/** answers with `head`, `mb` megabytes of text and `tail`, at the pace of whoever reads */
+const large =
+  (type: string, head: string, mb: number, tail: string) => (res: http.ServerResponse) => {
+    const piece = Buffer.alloc(MB, 'x')
+    function* pieces() {
+      yield Buffer.from(head)
+      for (let i = 0; i < mb; i++) yield piece
+      yield Buffer.from(tail)
+    }
+    res.writeHead(200, { 'content-type': type })
+    // a client that is cut off is not an error here
+    pipeline(Readable.from(pieces()), res).catch(() => {})
+  }
+/** reads an answer without keeping it: its size, or 'cut' */
+const sizeOf = async (asked: Promise<Response>) => {
+  let size = 0
+  try {
+    for await (const c of (await asked).body ?? []) size += c.length
+    return size
+  } catch {
+    return 'cut'
+  }
+}
+it.each([
+  { what: 'JSON', stream: false, mb: 30, calls: 6 },
+  { what: 'streams of one long line', stream: true, mb: 30, calls: 6 },
+])('large answers pass and are counted within the heap: $what', async ({ stream, mb, calls }) => {
+  const { at, state } = await startGateway()
+  const token = await openRun(at, { openai: true, max_parallel: calls, budget_usd: 1000 })
+  const usage = JSON.stringify({ input_tokens: 1000, output_tokens: 500 })
+  const [head, tail] = stream
+    ? ['data: {"type":"response.completed","response":{"output":"', `","usage":${usage}}}\n\n`]
+    : ['{"output":"', `","usage":${usage}}`]
+  reply = large(stream ? 'text/event-stream' : 'application/json', head, mb, tail)
+  const body = JSON.stringify({ model: MODEL, input: 'hi', stream })
+  const sizes = await Promise.all(
+    Array.from({ length: calls }, () =>
+      sizeOf(
+        fetch(`${at}/openai/v1/responses`, {
+          method: 'POST',
+          headers: { 'x-api-key': token },
+          body,
+        }),
+      ),
+    ),
+  )
+  expect(state.exited).toBe(false)
+  expect(sizes).toEqual(sizes.map(() => mb * MB + head.length + tail.length))
+  // what the answers said, not a reservation
+  expect(await usageOf(at, token)).toMatchObject({
+    requests: calls,
+    tokens: { input: 1000 * calls, output: 500 * calls },
+  })
+})
+
+it('a usage too long to be one is charged the reservation', async () => {
+  const token = await openRun(base)
+  reply = large('application/json', '{"usage":{"output_tokens":1,"pad":"', 1, '"}}')
+  expect(await outcome(ask(base, token))).toBe(200)
+  const after = await usageOf(base, token)
+  expect(after.requests).toBe(1)
+  // all of max_tokens written, at the least
+  expect(after.spent_usd).toBeGreaterThan((100 * (PRICES[MODEL]?.output ?? 0)) / 1e6)
+})
+
+it('registry proxy: rewrites a document larger than its heap', async () => {
+  const { at, state } = await start(
+    registryScript,
+    { TILLER_REGISTRIES: JSON.stringify({ npm: upstreamUrl }) },
+    ['--max-old-space-size=48'],
+  )
+  const tail = `","tarball":"${upstreamUrl}/p.tgz"}`
+  reply = large('application/json', '{"č":"', 60, tail)
+  const size = await sizeOf(fetch(`${at}/npm/p`))
+  expect(state.exited).toBe(false)
+  // the one address in it, pointed back at the proxy
+  const longer = `${at}/npm`.length - upstreamUrl.length
+  expect(size).toBe(60 * MB + Buffer.byteLength('{"č":"') + tail.length + longer)
+})
+
+it('registry proxy: replaces an address however its bytes are split', async () => {
+  const text = Buffer.from('é http://a/x http://a/p/y http://a http://b/ http://a/')
+  const pairs: [string, string][] = [
+    ['http://a/p/', 'P:'],
+    ['http://a/', 'A:'],
+    ['http://b/', 'http://a/'],
+  ]
+  for (const n of [1, 2, 7, text.length]) {
+    const pieces = Array.from({ length: Math.ceil(text.length / n) }, (_, i) =>
+      text.subarray(i * n, (i + 1) * n),
+    )
+    const out: Buffer[] = []
+    for await (const c of reg.replacing(pieces, pairs)) out.push(c)
+    expect(Buffer.concat(out).toString()).toBe('é A:x P:y http://a http://a/ A:')
+  }
+})
+
+it('registry proxy: a held document counts until its client took it', async () => {
+  const at = await registryAt({ maxRewrite: 32 * MB })
+  const document = (mb: number) =>
+    large('application/json', '{"a":"', mb, `","t":"${upstreamUrl}/p.tgz"}`)
+  const last = async () => (await (await fetch(`${at}/npm/p`)).text()).slice(-60)
+  // a client that reads the start of its answer and no more (the rest is far more than sockets take)
+  reply = document(30)
+  const slow = net.connect(Number(new URL(at).port), '127.0.0.1')
+  onTestFinished(() => void slow.destroy())
+  slow.on('error', () => {})
+  slow.write('GET /npm/p HTTP/1.1\r\nhost: x\r\n\r\n')
+  await new Promise<void>((r) =>
+    slow.once('data', () => {
+      slow.pause()
+      r()
+    }),
+  )
+  // beside it a second one is not held as well: it passes as it came
+  reply = document(20)
+  expect(await last()).toContain(`"${upstreamUrl}/p.tgz"`)
+  slow.destroy()
+  await expect.poll(last, { timeout: 30_000, interval: 50 }).toContain(`"${at}/npm/p.tgz"`)
+})
+
+it('registry proxy: a file cut off on the way ends the answer to the client', async () => {
+  let cut = () => {}
+  const broken = net.createServer((socket) => {
+    socket.on('error', () => {})
+    cut = () => void socket.destroy()
+    socket.once('data', () =>
+      socket.write(
+        'HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 100\r\n\r\nstart',
+      ),
+    )
+  })
+  const at = await registryAt({ registries: { npm: await listen(broken) } })
+  onTestFinished(() => void broken.close())
+  const reader = (await fetch(`${at}/npm/p.tgz`)).body?.getReader()
+  expect((await reader?.read())?.done).toBe(false)
+  cut()
+  await expect(reader?.read()).rejects.toThrow()
+})
+
+it('registry proxy: failures are logged so many times a minute', async () => {
+  const at = await registryAt({ now: () => 0 })
+  between = boom
+  for (let i = 0; i < 70; i++) expect(await outcome(fetch(`${at}/npm/p`))).toBe(500)
+  expect(logged.filter((l) => l.startsWith('failed: '))).toHaveLength(60)
 })
