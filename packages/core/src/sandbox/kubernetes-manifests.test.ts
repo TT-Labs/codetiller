@@ -50,8 +50,62 @@ it('every pod of the namespace is closed unless a policy opens it, the factory i
   // the factory: no pod is let in (a port-forward is not a pod); out as it needs
   const factory = by('factory')
   expect(factory?.podSelector.matchLabels).toEqual({ [NAME]: 'tiller' })
-  expect(factory?.policyTypes).toEqual(['Ingress', 'Egress'])
+  expect(factory?.policyTypes).toEqual(['Ingress'])
   expect(factory?.ingress).toBeUndefined()
+  // its way out is a policy of one name in two files: open (applied), or only what it needs
+  const egress = async (file: string) => {
+    const [policy, ...more] = await manifest(file)
+    expect([file, more.length, policy?.kind, policy?.metadata.name]).toEqual([
+      file,
+      0,
+      'NetworkPolicy',
+      'factory-egress',
+    ])
+    return policy?.spec as {
+      podSelector: unknown
+      policyTypes: string[]
+      egress: {
+        to?: {
+          podSelector?: { matchLabels: Record<string, string> }
+          ipBlock?: { cidr: string; except?: string[] }
+        }[]
+        ports?: { port: number }[]
+      }[]
+    }
+  }
+  const open = await egress('factory-egress-open.yaml')
+  const strict = await egress('factory-egress.yaml')
+  for (const p of [open, strict]) {
+    expect(p.podSelector).toEqual({ matchLabels: { [NAME]: 'tiller' } })
+    expect(p.policyTypes).toEqual(['Egress'])
+  }
+  expect(open.egress).toEqual([{}])
+  // closed: no rule without a destination, and the internet without the private ranges
+  expect(strict.egress.every((r) => r.to?.length && r.ports?.length)).toBe(true)
+  const pods = strict.egress.flatMap((r) =>
+    (r.to ?? []).flatMap((t) =>
+      t.podSelector ? [[t.podSelector.matchLabels[NAME] ?? 'dns', r.ports?.[0]?.port]] : [],
+    ),
+  )
+  expect(pods).toEqual([
+    ['tiller-gateway', 8080],
+    ['tiller-registry', 8081],
+    ['dns', 53],
+  ])
+  const blocks = strict.egress.flatMap((r) => (r.to ?? []).flatMap((t) => t.ipBlock ?? []))
+  expect(blocks[0]).toEqual({
+    cidr: '0.0.0.0/0',
+    except: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+  })
+  // the API server's address is the operator's to give: as shipped it is no address, so a
+  // cluster refuses the file instead of closing the factory off from its API
+  expect(blocks[1]).toEqual({ cidr: 'API_SERVER_ADDRESS/32' })
+  const kustomization = await readFile(
+    new URL('../../../../deploy/kubernetes/kustomization.yaml', import.meta.url),
+    'utf8',
+  )
+  expect(kustomization).toMatch(/^ {2}- factory-egress-open\.yaml$/m)
+  expect(kustomization).not.toMatch(/^ {2}- factory-egress\.yaml$/m)
   // what was there still is, and still names who it lets in: agents and the factory at the
   // gateway, installs and the factory at the registry proxy
   const lets = (name: string) =>

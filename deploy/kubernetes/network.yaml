@@ -16,9 +16,9 @@ spec:
 # The factory. In: nothing from other pods. `kubectl port-forward` and the kubelet's probes are
 # not connections from a pod and still work; an ingress controller needs a policy of its own that
 # admits its pods to port 4317 (docs/operations.md, "Other proxies, and Kubernetes").
-# Out: everything, as before. It talks to the cluster's API, DNS, GitHub, the gateway and the
-# registry proxy, and the API server's address cannot be named here in a way that holds on every
-# cluster and network plugin. docs/install-kubernetes.md has a narrower policy to adapt.
+# Out: the policy `factory-egress`, in a file of its own: factory-egress-open.yaml (everything;
+# what the kustomization applies) or factory-egress.yaml (only what the factory needs, with your
+# API server's address filled in).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -27,9 +27,7 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: tiller
-  policyTypes: [Ingress, Egress]
-  egress:
-    - {}
+  policyTypes: [Ingress]
 ---
 # every sandbox pod: nothing in, nothing out ...
 apiVersion: networking.k8s.io/v1

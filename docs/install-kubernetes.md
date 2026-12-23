@@ -165,7 +165,7 @@ Isolation is done by the cluster's NetworkPolicy. A first policy (`default-deny`
 | An install's pod (`tiller-network: tiller-install`) | nothing | the registry proxy, port 8081 |
 | The gateway | agents' pods and the factory, port 8080 | DNS; port 443 outside the private ranges (the model API) |
 | The registry proxy | installs' pods and the factory, port 8081 | DNS; port 443 outside the private ranges (the registries) |
-| The factory | no pod | everything |
+| The factory | no pod | everything, or with `factory-egress.yaml` only what it needs (below) |
 | Any other pod in the namespace | nothing | nothing |
 
 A sandbox pod lets nothing in, so the pod of one run cannot reach a port the pod of another run opens.
@@ -179,7 +179,14 @@ The gateway and the registry proxy find the model API and the registries by DNS,
 
 Keep such additions in a policy of your own, so that the next release's `network.yaml` does not remove them.
 
-The factory's way out is not narrowed. It talks to the cluster's API server, DNS, GitHub, the gateway and the registry proxy, and the API server's address cannot be written into a policy in a way that holds on every cluster: it is a node or provider address, usually in a private range, and some network plugins do not match node addresses with `ipBlock` at all. To narrow it on your cluster, replace the `factory` policy's `egress` with rules for the gateway's and the registry proxy's pods (ports 8080 and 8081), `kube-dns` (port 53), your API server's address and port, and port 443 for GitHub; then run `tiller doctor`, which fails on `kubernetes` if the API is out of reach.
+**The factory's way out** is the policy `factory-egress`, which ships in two files. `factory-egress-open.yaml` lets it connect to anything, and is what `kubectl apply -k` applies. The factory cannot work without the cluster's API server, and that address differs from cluster to cluster: it is a node or provider address, usually in a private range, so a policy that guessed it wrong would stop every task. `factory-egress.yaml` is the closed one: the gateway and the registry proxy (ports 8080 and 8081), DNS, port 443 outside the private ranges (GitHub), and your API server. To use it:
+
+1. Ask the cluster for the API server's address and port as a pod reaches it: `kubectl get endpoints kubernetes -o jsonpath='{range .subsets[*]}{.addresses[*].ip}{" "}{.ports[*].port}{"\n"}{end}'`.
+2. In `factory-egress.yaml`, replace `API_SERVER_ADDRESS` with it (one `ipBlock` for each address) and `6443` with the port if it differs. The file says what to change on Cilium, which does not match the API server with `ipBlock`, and for a GitHub Enterprise or a proxy on a private address.
+3. In `kustomization.yaml`, name `factory-egress.yaml` in place of `factory-egress-open.yaml`, and apply. Both files define the same policy, so one replaces the other. Carry both edits over on every upgrade.
+4. Run `tiller doctor`: it fails on `kubernetes` when the API server is out of the factory's reach, and on `forge` when GitHub is. Then run a task.
+
+With the placeholder still in it the cluster refuses the file and the policy that was there stays. Neither `tiller doctor` nor `tiller audit` can tell you which of the two is in force: the factory's service account may read pods and nothing else, and it is not given more for this. `kubectl -n tiller get networkpolicy factory-egress -o yaml` shows it.
 
 The factory does not take this on trust. Measured on k3s, a new pod has the open network for a second or two before its policy is in place. So every sandbox pod first checks that it cannot connect to the cluster's API, twice in a row, and that its one allowed route works. Only then does it run its command. A pod that can still reach the API after 20 seconds runs nothing and says why. A cluster that does not enforce policies at all is caught the same way.
 
@@ -194,7 +201,7 @@ Sandbox pods mount parts of the factory's claim. They are therefore scheduled on
 What a pod may write:
 
 - **To the claim** (its workspace): the factory measures it while the pod runs and stops the pod past [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB by default. The claim's size (`storage.yaml`, 50 GiB) is the bound for everything on it together, the dependency volumes and package caches included; where the storage class enforces the size, a full claim fails writes with `No space left on device`, for the factory's database too.
-- **To the node's disk** (the container's own filesystem, `/tmp`): every sandbox pod has an `ephemeral-storage` limit of 10 GiB and a request of 256 MiB. A pod that writes more is evicted by the kubelet, and its run fails with the kubelet's message. Change the limit with `TILLER_EPHEMERAL_STORAGE` on the factory's container.
+- **To the node's disk** (the container's own filesystem, `/tmp`): every sandbox pod has an `ephemeral-storage` limit of 10 GiB and a request of 256 MiB. A pod that writes more is evicted by the kubelet, and its run fails with the kubelet's message. Change the limit with [`factory.container_gb`](configuration.md#factorycontainer_gb) in `tiller.yaml`, or with `TILLER_EPHEMERAL_STORAGE` on the factory's container, which wins.
 
 ## Upgrade
 
