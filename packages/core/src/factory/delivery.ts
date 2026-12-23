@@ -1906,12 +1906,12 @@ export class Delivery {
       // them can still write tests; the factory's own proof run installs them again.
       let nm: DepsMount | undefined
       if (prove)
-        nm = await ensureDeps(this.deps.sandbox, profile, tree, item.repo, say).catch(
-          (e: Error) => {
-            say(`${who}: no dependencies for the reader's tests: ${e.message}`)
-            return undefined
-          },
-        )
+        nm = await ensureDeps(this.deps.sandbox, profile, tree, item.repo, say, {
+          tree: head,
+        }).catch((e: Error) => {
+          say(`${who}: no dependencies for the reader's tests: ${e.message}`)
+          return undefined
+        })
       // a proving reading's export is removed by the caller once its test files are taken out
       const { agent, usage, record } = await this.base.launcher
         .launch(item, {

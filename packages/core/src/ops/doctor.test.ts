@@ -700,3 +700,20 @@ it('local models: the server answers where the gateway asks it, and serves the l
   // Kubernetes: nothing to ask from here, and the route is not served there
   expect(await check(undefined)).toMatchObject({ status: 'warn' })
 })
+
+it('on Kubernetes, a registry proxy without a secret of its own is a warning with the command that adds it', async () => {
+  const fix = 'kubectl -n tiller patch secret tiller-secrets …'
+  const check = async (problem?: string) =>
+    (await doctor(await input({ registrySecret: { problem, fix } }))).find(
+      (c) => c.name === 'registry secret',
+    )
+  expect(await check()).toMatchObject({ status: 'ok' })
+  const missing = await check('TILLER_REGISTRY_ADMIN_TOKEN is not set: …')
+  expect(missing).toMatchObject({
+    status: 'warn',
+    detail: 'TILLER_REGISTRY_ADMIN_TOKEN is not set: …',
+    fix,
+  })
+  // not a cluster: not asked
+  expect((await doctor(await input())).some((c) => c.name === 'registry secret')).toBe(false)
+})

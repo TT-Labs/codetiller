@@ -139,21 +139,31 @@ A change can also alter how it is checked: a test configuration that excludes a 
 
 The factory keeps a list of such files and reports every changed one in the verdict, in the pull request and on the task:
 
-- test runner configuration (vitest, jest, playwright, pytest, tox and others),
-- `Makefile`, `justfile`, `Taskfile`,
+- test runner configuration, by any case of the name: `vitest.config.*` and `vite.config.*`, `jest.config.*`, playwright, cypress, karma, ava, mocha, wdio, the coverage tools' (`nyc`, `c8`, `.coveragerc`), what test code is transformed with (`babel.config.*`, `.babelrc`, `.swcrc`), `pytest.ini`, `pytest.toml`, `tox.ini`, `tox.toml`, `conftest.py`, `noxfile.py`, `setup.cfg`, `pyproject.toml`,
+- task runners a test command goes through: `Makefile`, `makefile`, `GNUmakefile`, `justfile`, `.justfile`, `Taskfile.yml`, `Taskfile.dist.yml`, `nx.json`, `turbo.json`, `lerna.json`, `deno.json`,
 - CI definitions (`.github/workflows`, `.github/actions`, GitLab, CircleCI, Jenkins),
-- lint and type-check configuration (Biome, ESLint, golangci-lint, `tsconfig`),
+- lint and type-check configuration: Biome, ESLint (also `.eslintignore`), oxlint, Prettier, golangci-lint, ruff, flake8, mypy, pylint, pyright, `tsconfig*.json`, `jsconfig.json`,
 - `package.json` files whose scripts changed,
+- `package.json` files whose runner configuration changed: the keys a test runner, a coverage tool, a linter or a transformer reads in place of a file of its own (`jest`, `jest-junit`, `mocha`, `ava`, `vitest`, `tap`, `c8`, `nyc`, `babel`, `eslintConfig`, `eslintIgnore`, `prettier`, `stylelint`, `browserslist`, `lint-staged`, `xo`, `standard`, `ts-standard`, `tsd`, `knip`), what a script runs (`wireit`, `nx`) and what scripts read (`config`). Not `type`, `exports`, `imports`, `main` or `module`: they belong to the code, as the dependencies belong to the change,
+- what a dependency install runs with, by any case of the name: `.pnpmfile.cjs`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, patch files beside a manifest (`patches/*.patch`), `binding.gyp`, `setup.py`, `uv.toml`, `pip.conf`, `.python-version`, mise's files, `.tool-versions` (the whole list: [Which install a tree gets](trust-boundary.md#which-install-a-tree-gets)). Not the lockfile, requirements files or Go module files: like the dependencies of a `package.json`, they belong to the change,
+- `pnpm-workspace.yaml` files whose settings changed: every key but `packages`, `catalog`, `catalogs` and `overrides`, which are the change's dependencies (of a `catalog` with `entries` or `overrides` with `rules`, only those; `mode`, `unused` and the like beside them are settings). A catalog bump alone is no change to the checks,
 - everything under `.factory/`,
+- what a coding agent loads, in any directory and any case of letters: `.claude`, `.claude-plugin`, `.codex`, `.opencode`, `.agents`, `.cursor`, `.gemini`, `.continue`, `.clinerules`, `.cursorrules` and `.windsurfrules` (a directory, a file or a link of that name), `.mcp.json`, `opencode.json`, `.aider.conf.yml`, `.github/copilot-instructions.md` and `.github/instructions/`, the context files `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md` and `GEMINI.md`, and `.ignore` and `.rgignore`, which hide files from an agent's search and from linters. A file that a context file pulls in by reference (`@path` in a `CLAUDE.md`) can be any file and is not on the list,
 - and the profile's own `sensitive_paths`.
+
+The list holds what a test, lint or type-check command reads by itself. A bundler's configuration (`rollup`, `webpack`, `tsup`) is not on it: a repository whose tests build first names it in `sensitive_paths`. Of a `package.json` only the `scripts` are compared: a runner configured by a key of `package.json` (`jest`, `mocha`, `eslintConfig`, `babel`) is not told apart from the change's dependencies, so such a repository keeps that configuration in the runner's own file.
 
 ```text
 This change modifies how it is checked:
 - vitest.config.ts
 - package.json (scripts)
+- package.json (runner config)
+- pnpm-workspace.yaml (settings)
 ```
 
-Listing is not enough when the suite itself reads the changed file. In that case **the suite runs a second time with those files as they were at the base commit**, and the change has to pass that run too. A reporter the change wrote cannot vouch for the change.
+Listing is not enough when the suite itself reads the changed file. In that case **the suite runs a second time with those files as they were at the base commit**, and the change has to pass that run too. A reporter the change wrote cannot vouch for the change. Only files that no local suite reads are left out of that second run: CI definitions, `.factory/`, and the agents' context files (`CLAUDE.md`, `AGENTS.md` and the like), which are prose. Everything else on the list is put back, also an ignore file, which a linter reads, and a file in an agent's directory, which a root configuration may extend.
+
+In the second run a `package.json` has its scripts and its runner configuration as at the base commit (a key the change added is gone) and a `pnpm-workspace.yaml` its settings; their dependencies stay the change's. Every other file on the list is put back whole. A change to the dependencies that needs one of those cannot be installed without it, for example a patch file the lockfile names, or `patchedDependencies` in `pnpm-workspace.yaml`. The second run then has no report and the verification fails, naming the files. That change is one to accept.
 
 If the change to the checks is intended, a human accepts it:
 
@@ -184,7 +194,7 @@ A task made of Dependabot alerts comes with a claim: after this change, the advi
 | Go | the `go.mod` beside each `go.mod` or `go.sum` an alert names, as `go mod tidy` left it | Go semver (`v` prefix, `+incompatible`) |
 | pip | `requirements*.txt` (`==` pins), `poetry.lock`, `uv.lock`; without a lockfile, `==` pins in `pyproject.toml`'s `[project]` dependencies | PEP 440 order |
 
-The check fails closed: what cannot be read does not pass. A lockfile that does not parse, a Go pseudo-version (`v0.0.0-20231011155231-abcdef123456`, a commit and not a release), a `replace` by a directory or another module, a requirement that is not pinned with `==` to one version, a requirements file or `pyproject.toml` that no longer names the package (it lists what the project asks for, not everything installed; only a lockfile without the package counts as removed), a package from git, a directory or a URL rather than an index, and an alert whose range is not known each fail verification, naming the file and why. An alert of a covered ecosystem on a file the check does not read (`Pipfile.lock`, `setup.py`, `vendor/modules.txt`) fails verification too: `cannot read Pipfile.lock: the factory does not read Pipfile.lock for pip alerts (it reads …)`. Only alerts of an ecosystem the check does not cover at all (Maven, Cargo, …) are `skipped`: the verification note says so, and nothing is proven.
+The check fails closed: what cannot be read does not pass. A lockfile that does not parse (`uv.lock` and `poetry.lock` are read by a TOML parser), a JSON lockfile that gives a key twice, a `package-lock.json` of version 3 that still has the legacy `dependencies` tree or one of version 2 whose legacy tree locks the package at other versions than `packages` does (npm 6 installs from that tree, npm 7 and later from `packages`), a `pnpm-lock.yaml` or Yarn Berry `yarn.lock` with a YAML anchor, alias, merge key (`<<`) or tag, a Yarn Berry entry whose `version` is not the version of its `resolution` (yarn installs the resolution), a Go pseudo-version (`v0.0.0-20231011155231-abcdef123456`, a commit and not a release), a `replace` by a directory or another module, a requirement that is not pinned with `==` to one version, a requirements file or `pyproject.toml` that no longer names the package (it lists what the project asks for, not everything installed; only a lockfile without the package counts as removed), a package from git, a directory or a URL rather than an index, and an alert whose range is not known each fail verification, naming the file and why. An alert of a covered ecosystem on a file the check does not read (`Pipfile.lock`, `setup.py`, `vendor/modules.txt`) fails verification too: `cannot read Pipfile.lock: the factory does not read Pipfile.lock for pip alerts (it reads …)`. Only alerts of an ecosystem the check does not cover at all (Maven, Cargo, …) are `skipped`: the verification note says so, and nothing is proven.
 
 Where it shows: under `Resolved version, checked against the alerts and the registry facts:` in the verification note, in the pull request's body and in the task's status view. The details per ecosystem are in [From Dependabot alerts](tasks.md#from-dependabot-alerts).
 

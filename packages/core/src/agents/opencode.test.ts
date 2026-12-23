@@ -177,6 +177,8 @@ describe('OpenCodeAdapter', () => {
       $schema: 'https://opencode.ai/config.json',
       autoupdate: false,
       share: 'disabled',
+      // project config is off, so OpenCode would not find the context file (skills) by itself
+      instructions: ['/workspace/AGENTS.md'],
       provider: {
         tiller: {
           npm: '@ai-sdk/openai-compatible',
@@ -206,6 +208,19 @@ describe('OpenCodeAdapter', () => {
     })
     // a repository's own opencode.json / .opencode/ could re-allow them: never read
     expect(req.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe('1')
+  })
+
+  it('a run on a tree under review gets none of it as instructions or skills', () => {
+    for (const reader of [{ readOnly: true }, {}]) {
+      const req = new OpenCodeAdapter().request(input({ ...reader, untrustedTree: true }).input)
+      expect(configFile(req.cmd[2] as string)).not.toHaveProperty('instructions')
+      expect(req.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe('1')
+      expect(req.env.OPENCODE_DISABLE_CLAUDE_CODE).toBe('1')
+    }
+    // a read-only run on the task's own tree (preflight, approach) reads the context file
+    const own = new OpenCodeAdapter().request(input({ readOnly: true }).input)
+    expect(configFile(own.cmd[2] as string).instructions).toEqual(['/workspace/AGENTS.md'])
+    expect(own.env).not.toHaveProperty('OPENCODE_DISABLE_CLAUDE_CODE')
   })
 
   it('the OpenCode settings win over an env that tries to change them', () => {

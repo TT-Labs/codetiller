@@ -6,6 +6,7 @@ import { UserError } from '../util/errors.js'
 import { globProblem, matchGlobs } from '../util/glob.js'
 import { factoryOnlyError } from './preflight.js'
 import type { ProofResult } from './proof.js'
+import { reportObject } from './report-json.js'
 
 /**
  * The second reader. After a change passed verification, a read-only agent reads it
@@ -143,7 +144,9 @@ export function parseReview(
   const blocks = [...(finalText ?? '').matchAll(FENCE)]
   const raw = blocks.at(-1)?.[1]
   if (!raw) throw new Error(`no JSON block in the ${readerName(reader)}'s answer`)
-  const report = withoutIds(ReviewReportSchema.parse(JSON.parse(raw)))
+  const report = withoutIds(
+    ReviewReportSchema.parse(reportObject(raw, ['findings'], `the ${readerName(reader)}'s report`)),
+  )
   // the deep reader's prompt always asks for a failing case: one it names is a concern (#209)
   return classified(report, reader === 'second' ? classify : 'scenario')
 }
@@ -913,11 +916,15 @@ export function provenTestText(p: ProvenTest): string {
   ].join('\n')
 }
 
+/** white space that does not end a line */
+const LINE_SPACE = String.raw`[^\S\n\r\u2028\u2029]`
 /**
  * What may stand before an answer line of the agent's summary (`Fixed finding …`, `Refuse …`),
- * as a pattern: a quote, a list marker (a numbered one too), emphasis, a backtick.
+ * as a pattern: a quote, a list marker (a numbered one too), emphasis, a backtick. White space
+ * of the line only, never a line's end: used after `^` over many lines, a class that crossed
+ * lines would read every run of blank lines once per line of it.
  */
-export const ANSWER_START = String.raw`[\s>*_\`+-]*(?:\d+[.)][\s*_\`]*)?`
+export const ANSWER_START = String.raw`(?:${LINE_SPACE}|[>*_\`+-])*(?:\d+[.)](?:${LINE_SPACE}|[*_\`])*)?`
 /** what follows the answer's subject: a colon, emphasis around it */
 export const ANSWER_SEP = String.raw`[*_\`]*[ \t]*:[*_\`]*[ \t]*`
 /**
@@ -1102,6 +1109,7 @@ export type RoundAnswer = z.infer<typeof RoundAnswerSchema>
 export function parseRoundAnswer(finalText: string | undefined): RoundAnswer {
   const raw = [...(finalText ?? '').matchAll(FENCE)].at(-1)?.[1]
   if (!raw) throw new Error("no JSON block in the second reader's answer")
+  // no strictness here: an answer that names nothing resolves nothing, and every sent finding stays open
   const answer = RoundAnswerSchema.parse(JSON.parse(raw))
   return { ...answer, findings: withoutIds({ summary: '', findings: answer.findings }).findings }
 }

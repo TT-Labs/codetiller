@@ -20,6 +20,7 @@ import {
   modelAccess,
   olderImages,
   proxyHeaderAudit,
+  REGISTRY_ADMIN_FIX,
   renderDoctor,
   type Sandbox,
   Store,
@@ -118,9 +119,10 @@ export function register(program: Command) {
         console.log(
           `MCP clients: ${mcp.tools.join(', ')}${mcp.tools.includes('write') ? `, ${mcp.write_calls_per_day} writes a day per token, create_task ${mcp.create_task}` : ''}`,
         )
-      // the link carries the token once; the page keeps it and drops it from the address
+      // the link carries the token once, in the fragment (never sent to a server or its proxy's
+      // log); the page keeps it and drops it from the address
       const base = site ? site.origin : `http://127.0.0.1:${opts.apiOnly ? '5173' : opts.port}`
-      const url = `${base}/?token=${token}`
+      const url = `${base}/#token=${token}`
       const note = opts.apiOnly ? ` (API on :${opts.port}; web dev server on :5173)` : ''
       console.log(`tiller ui → ${url}${note}`)
       if (!factory.canRun) console.log('ANTHROPIC_API_KEY not set: tasks can be queued, not run')
@@ -268,6 +270,7 @@ export function register(program: Command) {
         },
         fix: 'kubectl apply -k deploy/kubernetes, and create the secret it names',
       },
+      registrySecret: k && { problem: k.registryAdmin.problem, fix: REGISTRY_ADMIN_FIX },
       imageFix: 'the cluster must be able to pull it; TILLER_BASE_IMAGE names another one',
       sharedFix: `mount the claim ${k?.claim} at ${resolve('.')} in tiller's pod`,
     }
@@ -413,17 +416,26 @@ export function register(program: Command) {
       const config = await loadConfig(own('configs', `${opts.config}.yaml`))
       // a run as the factory would open it: one model, a budget no probe gets near
       const localModels = loadLocalModels()
-      const access = await modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, modelGateway(key), {
-        label: 'audit',
-        config,
-        prices: loadPrices(),
-        localModels,
+      const gateway = modelGateway(key)
+      const openRun = (label: string) =>
+        modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, gateway, {
+          label,
+          config,
+          prices: loadPrices(),
+          localModels,
+        })
+      const access = await openRun('audit')
+      // a second run beside it: the container of another run, which the first must not reach
+      const peer = await openRun('audit peer').catch(async (e) => {
+        await access.close().catch(() => undefined)
+        throw e
       })
       const results = await auditSandbox({
         sandbox: dockerSandbox(),
         image,
         config,
         access,
+        peer,
         port: Number(opts.port),
         hosts: ownAddresses(),
         kubeApi: process.env.KUBERNETES_SERVICE_HOST
@@ -432,6 +444,10 @@ export function register(program: Command) {
         workDir: resolve('.cache', 'work'),
         // its port must answer the gateway only, never a container that runs the agent's code
         localModelsUrl: localModels?.url,
+      }).finally(async () => {
+        // both runs end with the probes, whether they ran or not: on a docker host each has a network
+        await access.close().catch(() => undefined)
+        await peer.close().catch(() => undefined)
       })
       console.log(
         `model access: ${access.via}${access.network ? ` (network ${access.network})` : ''}\n`,
@@ -444,7 +460,6 @@ export function register(program: Command) {
           `  ${r.status.padEnd(5)} ${r.probe.padEnd(21)}${r.observed.padEnd(18)}${r.want}`,
         )
       }
-      await access.close()
       // from the host itself: any process of this user can reach the port, so the API must refuse
       // a call without the token here too
       const api = await fetch(`http://127.0.0.1:${opts.port}/api/health`).then(
@@ -456,6 +471,14 @@ export function register(program: Command) {
         `\nhost\n  ${(apiOk ? 'ok' : 'FAIL').padEnd(5)} ${'api_no_token'.padEnd(21)}${api.padEnd(18)}factory API answers no call without the token`,
       )
       if (!apiOk) process.exitCode = 1
+      // Kubernetes: the registry proxy's secret is its own, not the one that opens runs
+      if (KUBE) {
+        const { problem } = KUBE.registryAdmin
+        console.log(
+          `  ${(problem ? 'FAIL' : 'ok').padEnd(5)} ${'registry_secret'.padEnd(21)}${(problem ? 'not its own' : 'its own').padEnd(18)}the registry proxy has a secret of its own, not the model gateway's${problem ? ` (${problem}; to fix: ${REGISTRY_ADMIN_FIX})` : ''}`,
+        )
+        if (problem) process.exitCode = 1
+      }
       // with proxy sign-in: the identity header sent from this host, without the proxy
       const { proxy } = loadServerConfig()
       if (proxy) {

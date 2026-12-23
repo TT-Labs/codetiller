@@ -5,6 +5,7 @@ import { UserError } from '../util/errors.js'
 import { CONTAINER_ROOT, runCheck, runTests, type TestRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
 import { git } from '../workspace/git.js'
+import { withGoModules } from '../workspace/go-modules.js'
 import type { FactoryBase } from './base.js'
 import { detectProfile } from './detect.js'
 import {
@@ -75,7 +76,9 @@ export async function onboardRepo(
     const baseline: Parameters<typeof base.items.repos.recordBaseline>[1] = []
     try {
       log(`installing dependencies (${profile.toolchains.map((t) => t.lockfile).join(' | ')})`)
-      const nm = await ensureDeps(sandbox, profile, ws, repo, log)
+      // of Go, installs read the modules this commit names (workspace/go-modules.ts)
+      const granted = await withGoModules(profile, workspaces.repoCache(repo), head)
+      const nm = await ensureDeps(sandbox, granted, ws, repo, log, { base: true })
       const runs = [undefined, ...profile.suites]
       // the deps volumes mounted inside the tree: their mountpoints survive the reset
       const keep = nm.volumes

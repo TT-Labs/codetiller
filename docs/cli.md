@@ -28,7 +28,7 @@ Commands act on the working directory they run in: its `tiller.db`, `artifacts/`
 | `tiller mcp` | An MCP server on stdio for another agent (Claude Code, Claude Desktop): its tools call the API of a running `tiller ui`. See [MCP clients](mcp.md). |
 | `tiller task run` | Executes queued runs in the foreground until the queue is empty. A queued task held back by the model API's rate limit is waited for: the command keeps running until the back-off ends and the task has run. See [Operations](operations.md#model-api-rate-limits). A task that waits for other work (the part before it in a split, or [work its files overlap with](tasks.md#tasks-that-touch-the-same-files)) stays queued: the command lists each one with what it waits for. |
 
-Run one of `tiller ui`, `tiller daemon` and `tiller task run` at a time on a working directory. `tiller mcp` runs beside `tiller ui`; the MCP client starts it.
+Run one of `tiller ui`, `tiller daemon` and `tiller task run` at a time on a working directory: a second one is refused while the first runs (see [One worker at a time](operations.md#one-worker-at-a-time)). `tiller mcp` runs beside `tiller ui`; the MCP client starts it.
 
 Options of `tiller ui`:
 

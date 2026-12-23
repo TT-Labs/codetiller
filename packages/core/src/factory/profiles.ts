@@ -5,6 +5,7 @@ import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { currentImage } from '../sandbox/image.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
+import { hasGo, withGoModules } from '../workspace/go-modules.js'
 import type { FactoryDeps } from './deps.js'
 import type { WorkItem } from './model.js'
 import { type ProfileSource, repoSandbox } from './onboard.js'
@@ -48,7 +49,24 @@ export class Profiles {
     )
   }
 
-  async forTask(item: Pick<WorkItem, 'repo' | 'base_commit' | 'dataset'>) {
-    return (await this.of(item.repo, item.base_commit, item.dataset)).profile
+  /**
+   * The profile of a task, with the Go modules its installs may read (workspace/go-modules.ts):
+   * those the base commit names and, for a task made of security alerts, the alerted module.
+   * Never those of the workspace: a module path the agent wrote would be a message to its host.
+   */
+  async forTask(item: Pick<WorkItem, 'id' | 'repo' | 'base_commit' | 'dataset'>) {
+    const { profile } = await this.of(item.repo, item.base_commit, item.dataset)
+    if (!hasGo(profile)) return profile
+    const alerted = this.deps.items.alerts
+      .forItem(item.id)
+      // a code scanning row keeps its tool's name and rule id in these columns: not a module
+      .filter((a) => a.source === 'dependabot' && a.ecosystem === 'go')
+      .map((a) => a.package)
+    return withGoModules(
+      profile,
+      this.deps.workspaces.repoCache(item.repo),
+      item.base_commit,
+      alerted,
+    )
   }
 }

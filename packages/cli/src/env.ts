@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url'
 import {
   type ApproachSettings,
   approachSetting,
+  claimVolumes,
+  containerGbSetting,
   DockerGateway,
   DockerRegistryProxy,
   DockerSandbox,
@@ -19,6 +21,7 @@ import {
   GitHubForge,
   GitHubIssues,
   GitWorkspaces,
+  gbQuantity,
   InClusterApi,
   inClusterNamespace,
   KubernetesSandbox,
@@ -46,21 +49,30 @@ import {
   proxyAuthSetting,
   type QueueSetting,
   queueSetting,
+  REAP_EVERY_MS,
+  REGISTRY_ADMIN_FIX,
   RepoProfileSchema,
   type RepoSettings,
   type ReviewSettings,
   readAppKey,
+  reapRunVolumes,
+  recordRunVolumeUse,
+  registryAdminSecret,
+  removeOwnNetworksAtExit,
   repoMapSetting,
   repoSettings,
   reviewSettings,
+  runVolumeDaysSetting,
   ServiceGateway,
   ServiceRegistryProxy,
   Store,
   type Task,
   tokenAuth,
   UserError,
+  type VolumeHost,
   type WorkerSandbox,
   WorkItems,
+  workspaceGbSetting,
 } from '@codetiller/core'
 import { parse } from 'yaml'
 
@@ -137,7 +149,14 @@ export async function kubernetes() {
   const gatewayUrl = process.env.TILLER_GATEWAY_URL ?? 'http://tiller-gateway:8080'
   const registryUrl = process.env.TILLER_REGISTRY_URL ?? 'http://tiller-registry:8081'
   const adminToken = process.env.TILLER_GATEWAY_ADMIN_TOKEN ?? ''
-  const base = { gatewayUrl, adminToken, claim: process.env.TILLER_CLAIM ?? 'tiller-home' }
+  // the registry proxy's own secret: never the gateway's in its place
+  const registryAdmin = registryAdminSecret(process.env.TILLER_REGISTRY_ADMIN_TOKEN, adminToken)
+  const base = {
+    gatewayUrl,
+    adminToken,
+    registryAdmin,
+    claim: process.env.TILLER_CLAIM ?? 'tiller-home',
+  }
   try {
     if (adminToken.length < 32)
       throw new Error('TILLER_GATEWAY_ADMIN_TOKEN is not set (the secret the gateway also has)')
@@ -176,7 +195,7 @@ export function kube() {
  * key. `TILLER_EGRESS=direct` opts out (key in the agent's env, open network): for debugging only.
  * On Kubernetes the gateway is a Deployment that holds the key; the factory has none.
  */
-export function modelGateway(key: string): ModelGateway | undefined {
+export function modelGateway(key: string, owner?: string): ModelGateway | undefined {
   if (ON_KUBERNETES) {
     const k = kube()
     return new ServiceGateway({
@@ -189,13 +208,28 @@ export function modelGateway(key: string): ModelGateway | undefined {
     console.error('TILLER_EGRESS=direct: agents get the model key and open network access')
     return undefined
   }
+  // every run gets a network: whatever ends this process, they go with it
+  if (NETWORKS !== 'shared') removeOwnNetworksAtExit()
   return new DockerGateway({
     key,
     script: resolve(ROOT, 'images', 'gateway', 'gateway.mjs'),
     // the local model server, when tiller.yaml names one: served at /local/v1
     localUpstream: loadLocalModels()?.url,
+    owner,
+    networks: NETWORKS,
   })
 }
+
+/**
+ * `TILLER_NETWORKS=shared`: all agents on one docker network, all installs on another, in place
+ * of a network for each. For a docker host that has no address ranges for that many networks;
+ * containers of different runs can then reach each other's ports.
+ */
+const NETWORKS = process.env.TILLER_NETWORKS === 'shared' ? 'shared' : 'per-run'
+if (NETWORKS === 'shared' && !ON_KUBERNETES)
+  console.error(
+    'TILLER_NETWORKS=shared: agents of different runs share one docker network and can reach each other',
+  )
 
 /**
  * The UI's API token: made once, kept in a file only this user can read (`.cache/ui-token`), so
@@ -260,35 +294,127 @@ export function loadLocalModels(): LocalModels | undefined {
 }
 
 /**
+ * tiller.yaml `factory.workspace_gb`: how much a container may hold in the directories of the
+ * working dir it can write, before the sandbox stops it. A broken value is an error here.
+ */
+export function loadWorkspaceGb(): number {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  const factory = (parse(raw) as { factory?: { workspace_gb?: unknown } } | null)?.factory
+  return workspaceGbSetting(factory?.workspace_gb)
+}
+
+/**
+ * tiller.yaml `factory.container_gb`: how much a container may hold in its own filesystem,
+ * outside its mounts, before it is stopped. A broken value is an error here.
+ */
+export function loadContainerGb(): number {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  const factory = (parse(raw) as { factory?: { container_gb?: unknown } } | null)?.factory
+  return containerGbSetting(factory?.container_gb)
+}
+
+/**
+ * `TILLER_EPHEMERAL_STORAGE`: on Kubernetes, the most a sandbox pod may write outside its mounts
+ * (a quantity such as `10Gi`); unset = tiller.yaml `factory.container_gb`.
+ */
+function ephemeralStorage(): string | undefined {
+  const raw = process.env.TILLER_EPHEMERAL_STORAGE
+  if (!raw) return undefined
+  if (!/^[1-9]\d*(Mi|Gi)$/.test(raw))
+    throw new Error(`TILLER_EPHEMERAL_STORAGE must be a size such as 10Gi or 500Mi, not ${raw}`)
+  return raw
+}
+
+/**
  * The sandbox every command uses. Dependency installs reach the package registries through a
  * read-only proxy on a closed network (`TILLER_EGRESS=direct`: open network, without the gateway).
  */
 export function dockerSandbox(owner?: string): WorkerSandbox {
+  const sandbox = sandboxOf(owner)
+  // which change's dependency volumes are still used: the worker removes the others (`runWorker`)
+  recordRunVolumeUse(sandbox, RUN_VOLUMES_DIR())
+  return sandbox
+}
+
+const RUN_VOLUMES_DIR = () => resolve('.cache', 'run-volumes')
+
+function sandboxOf(owner?: string): WorkerSandbox {
+  const disk = { gb: loadWorkspaceGb(), container_gb: loadContainerGb() }
   if (ON_KUBERNETES) {
     const k = kube()
+    const { token, problem } = k.registryAdmin
+    // said where the factory starts (its worker), not by every command run in its pod
+    if (owner && problem) console.error(`warning: ${problem}. To fix: ${REGISTRY_ADMIN_FIX}`)
     return new KubernetesSandbox({
       api: k.api,
       namespace: k.namespace,
       home: resolve('.'),
       claim: k.claim,
-      registry: new ServiceRegistryProxy(async () => k.registry.hostname),
+      // grants of Go modules are made with the proxy's own secret; without it, none is made
+      registry: new ServiceRegistryProxy(
+        async () => k.registry.hostname,
+        token ? { url: k.registry.origin, token } : undefined,
+      ),
       owner,
       // next to the factory's own pod: one node mounts the claim
       colocate: { 'app.kubernetes.io/name': 'tiller' },
       networks: k.networks,
+      disk,
+      // one setting for both hosts; the variable, where it is set, says it for this cluster
+      ephemeralStorage: ephemeralStorage() ?? gbQuantity(disk.container_gb),
     })
   }
-  if (process.env.TILLER_EGRESS === 'direct') return new DockerSandbox({ owner })
-  return new DockerSandbox({ registry: registryProxy(), owner })
+  if (process.env.TILLER_EGRESS === 'direct') return new DockerSandbox({ owner, disk })
+  return new DockerSandbox({ registry: registryProxy(owner), owner, disk })
+}
+
+/**
+ * The named volumes of the sandbox backend: docker's, or on Kubernetes the directories of the
+ * claim (in use = a pod of the namespace mounts it).
+ */
+function volumeHost(sandbox: WorkerSandbox): VolumeHost | undefined {
+  if (sandbox instanceof DockerSandbox) return sandbox
+  if (!ON_KUBERNETES) return undefined
+  const k = kube()
+  return claimVolumes({
+    home: resolve('.'),
+    pods: async () => {
+      const res = await k.api.call('GET', `/api/v1/namespaces/${k.namespace}/pods`)
+      // anything but a list: not known, so nothing is removed
+      if (res.status !== 200) return null
+      return (res.body as { items?: unknown[] } | null)?.items ?? null
+    },
+  })
+}
+
+/** tiller.yaml `factory.run_volume_days`; a broken value is an error here, when the file is read. */
+export function loadRunVolumeDays(): number {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  const factory = (parse(raw) as { factory?: { run_volume_days?: unknown } } | null)?.factory
+  return runVolumeDaysSetting(factory?.run_volume_days)
 }
 
 /** The worker of this working dir, as the label of the containers it starts. */
 export const workerName = () => createHash('sha256').update(resolve('.')).digest('hex').slice(0, 12)
 
-export const registryProxy = () =>
-  new DockerRegistryProxy({
+export const registryProxy = (owner?: string) => {
+  // every install gets a network: whatever ends this process, they go with it
+  if (NETWORKS !== 'shared') removeOwnNetworksAtExit()
+  return new DockerRegistryProxy({
     script: resolve(ROOT, 'images', 'gateway', 'registry.mjs'),
+    owner,
+    networks: NETWORKS,
   })
+}
 
 export function stringList(v: unknown, what: string): string[] {
   if (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))
@@ -451,8 +577,9 @@ export function openFactory(
   opts: { worker?: boolean } = {},
 ) {
   const store = openStore()
-  // the worker's containers are marked as its own: see `runWorker`
-  const sandbox = dockerSandbox(opts.worker ? workerName() : undefined)
+  // the worker's containers and networks are marked as its own: see `runWorker`
+  const owner = opts.worker ? workerName() : undefined
+  const sandbox = dockerSandbox(owner)
   // on Kubernetes the model key is the gateway's alone: the factory runs agents without it
   const key = process.env.ANTHROPIC_API_KEY ?? (ON_KUBERNETES ? '' : undefined)
   const github = githubAuth()
@@ -467,7 +594,7 @@ export function openFactory(
     root: resolve('.'),
     defaults: DEFAULTS,
     env: key === undefined ? undefined : key ? { ANTHROPIC_API_KEY: key } : {},
-    gateway: key === undefined ? undefined : modelGateway(key),
+    gateway: key === undefined ? undefined : modelGateway(key, owner),
     prices: loadPrices(),
     forge,
     tracker: github ? new GitHubIssues(github) : undefined,
@@ -528,15 +655,38 @@ export async function datasetTasks(dir: string): Promise<Task[]> {
  * on spending, or writing into a workspace, with nobody waiting for it.
  */
 export async function runWorker(factory: Factory, sandbox: WorkerSandbox) {
+  // a broken setting stops the start here, before this process is the worker
+  const days = loadRunVolumeDays()
+  // before anything is removed: the containers of a live worker are its runs, not left-overs
+  factory.claimWorker()
   const left = await sandbox.reap()
   if (left) console.log(`removed ${left} container(s) a previous run of the factory left behind`)
+  // dependency volumes of single changes nothing used for days: now, and once a day while the
+  // worker runs. Beside the runs, not before them: it only asks docker, and never fails a start
+  const host = volumeHost(sandbox)
+  const reapVolumes = () =>
+    host &&
+    void reapRunVolumes({ host, dir: RUN_VOLUMES_DIR(), days, log: console.log }).catch(
+      (e: Error) => console.log(`dependency volumes not cleaned up: ${e.message}`),
+    )
+  reapVolumes()
+  // the networks of runs and installs whose time is over (those of a killed worker went above)
+  const reapNetworks = () => void sandbox.reapNetworks?.().catch(() => 0)
+  const daily = setInterval(() => {
+    reapVolumes()
+    reapNetworks()
+  }, REAP_EVERY_MS)
+  daily.unref()
   factory.start()
   return async () => {
+    clearInterval(daily)
     factory.stop()
     const ended = await sandbox.killAll()
     if (ended) console.log(`stopped ${ended} running container(s)`)
     // each interrupted run writes down how it ended before the database closes
     await factory.idle()
+    // last: the next worker may start only when this one has written everything down
+    factory.releaseWorker()
   }
 }
 

@@ -56,7 +56,7 @@ Each task has a persistent **workspace**: a checkout of the repository on the ta
 
 The agent's container can reach exactly one thing: the **model gateway**. The gateway forwards calls to the model API, adds the API key itself, allows only the model the run was started with and stops the run when its budget is spent.
 
-A dependency install runs code the repository chose, so it gets a different single exit: the **registry proxy**, which lets it read from the configured package registries and nothing else.
+A dependency install runs code the repository chose, so it gets a different single exit: the **registry proxy**, which lets it read from the configured package registries and nothing else. Go modules are read by list: only an install of a repository whose profile has a Go toolchain, and only the modules the task's base commit already names. What an install can still tell a registry is listed under [Dependency installs](trust-boundary.md#dependency-installs).
 
 The agent therefore never resolves a dependency itself. To change one, it edits the manifest (`package.json`, `go.mod`, `pyproject.toml`); the factory then runs the repository's package manager in an install container behind the registry proxy, commits the lockfile it wrote to the task branch, and verifies that commit. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
 

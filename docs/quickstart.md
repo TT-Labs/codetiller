@@ -96,10 +96,10 @@ pnpm tiller ui
 This starts the API, the web UI and the worker that executes queued runs, and prints a link:
 
 ```text
-tiller ui → http://127.0.0.1:4317/?token=…
+tiller ui → http://127.0.0.1:4317/#token=…
 ```
 
-Open the link. It carries the API token once; the page keeps it and removes it from the address. Leave the command running.
+Open the link. It carries the API token once, after the `#`; the page keeps it and removes it from the address. Leave the command running.
 
 ## 6. Create a task and queue a run
 

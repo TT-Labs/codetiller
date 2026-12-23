@@ -744,7 +744,7 @@ it("a run's cost and a budget stop are taken from the gateway's count, not from 
   // an agent that finished is not turned into a failure by having reached the budget on the way
   expect(accounted({ ...agent, exit: 'ok' }, usage).exit).toBe('ok')
   expect(accounted(agent, { ...usage, budget_hit: false }).exit).toBe('error')
-  // no gateway (or it lost the run): the agent's figure stands, marked as such
+  // no gateway: the agent's figure stands, marked as such
   expect(accounted(agent, undefined)).toBe(agent)
 })
 
@@ -761,11 +761,16 @@ it('over the network a run is administered only with the secret of the factory',
   expect(admin(from('10.42.0.9'))).toBe(false)
   expect(admin(from('10.42.0.9', 'b'.repeat(48)))).toBe(false)
   expect(admin(from('10.42.0.9', secret.slice(0, 40)))).toBe(false)
-  // the gateway's own loopback still counts (docker exec)
-  expect(admin(from('127.0.0.1'))).toBe(true)
-  // no secret configured, or one too short to be one: loopback only, whatever is sent
+  // with a secret, loopback is no proof: a sidecar proxy hands on from there what came over the network
+  expect(admin(from('127.0.0.1'))).toBe(false)
+  expect(admin(from('::1'))).toBe(false)
+  expect(admin(from('127.0.0.1', 'b'.repeat(48)))).toBe(false)
+  expect(admin(from('127.0.0.1', secret))).toBe(true)
+  // no secret configured, or one too short to be one: loopback only (docker exec), whatever is sent
   expect(gw.withAdminToken(undefined)(from('10.42.0.7', ''))).toBe(false)
   expect(gw.withAdminToken('short')(from('10.42.0.7', 'short'))).toBe(false)
+  expect(gw.withAdminToken(undefined)(from('127.0.0.1'))).toBe(true)
+  expect(gw.withAdminToken('short')(from('127.0.0.1'))).toBe(true)
 })
 
 it('sends an API key as x-api-key and a subscription token as a bearer with its beta', () => {

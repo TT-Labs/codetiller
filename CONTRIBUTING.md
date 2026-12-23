@@ -98,8 +98,38 @@ Ask in the issue you work on. For a question that belongs to no issue, open one 
 
 A tag `vX.Y.Z` on `main` is a release: `.github/workflows/release.yml` publishes the images
 `ghcr.io/tt-labs/codetiller-factory` and `codetiller-base` (amd64 and arm64; tags `X.Y.Z`, `X.Y`, `latest`)
-and a GitHub release with `install.sh`, `compose.yaml` and `kubernetes.tar.gz` (the manifests, naming
-that release's images). Started by hand, the workflow only builds.
+and a GitHub release with `install.sh`, `compose.yaml`, `kubernetes.tar.gz` and `checksums.txt`.
+Started by hand, the workflow only builds.
+
+The workflow releases only what was checked, in this order:
+
+1. The tagged commit must be a commit of `main` with a successful `CI` run for a push to `main`.
+   It waits up to 45 minutes for a run in progress; a failed or cancelled run stops the release
+   (run CI again for that commit, then run the release's failed job again). A tag anywhere else is
+   not released.
+2. Both images are built from the checkout alone (no layer from the Actions cache) and pushed by
+   digest, without a tag, each with a build provenance attestation.
+3. `X.Y.Z` is put on both. A version that already names another image is refused: a published
+   version is never overwritten, so a release that has to be built again gets a new version.
+4. The release's images and files are installed on a clean runner (`.github/workflows/install.yml`).
+5. Only then the moving tags follow and the GitHub release is created: `latest` (and the
+   release's "latest" mark) when the version is the highest `vX.Y.Z` tag in the repository, `X.Y`
+   when it is the highest patch of its line. A patch of an older line moves neither past a newer
+   one. A higher tag counts only when its `X.Y.Z` image is published: one whose release did not
+   get that far, or that is not on `main`, is skipped with a warning in the run. One release at a
+   time does this step; when three wait at once, the one that was waiting is cancelled and
+   **Re-run failed jobs** starts it again.
+
+The tag must still name the commit the run started from when it is checked and when it is
+published: a tag moved in between is not released.
+
+A release that stops before step 5 leaves `latest` and the release files as they were. To go on
+after a failure, use **Re-run failed jobs**, within the 7 days the run keeps its files: the jobs
+that passed keep their images, and tagging and publishing can be done again. **Re-run all jobs**
+builds the images again, they get new digests, and step 3 then refuses the version for good: that
+release needs a new version.
+
+Actions in `.github/workflows/` are pinned to a full commit SHA, with the version in a comment.
 
 ## Security
 

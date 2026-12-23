@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { UserError } from '../util/errors.js'
 import type { ModelLimits } from './model-limits.js'
 import { WORKFLOWS_DIR } from './push-text.js'
+import { reportObject } from './report-json.js'
 
 /** tiller.yaml `factory.preflight`: the gate is these numbers, not the agent's opinion. */
 export const PreflightLimitsSchema = z.object({
@@ -254,7 +255,9 @@ export function parsePreflight(finalText: string | undefined): PreflightReport {
   const blocks = [...(finalText ?? '').matchAll(FENCE)]
   const raw = blocks.at(-1)?.[1]
   if (!raw) throw new Error('no JSON block in the preflight answer')
-  return PreflightReportSchema.parse(JSON.parse(raw))
+  return PreflightReportSchema.parse(
+    reportObject(raw, ['files', 'concepts'], 'the preflight report'),
+  )
 }
 
 /**

@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type Config, parseTranscript } from '@codetiller/core'
 import { Hono } from 'hono'
@@ -23,6 +23,18 @@ export const isRunFile = (name: string): name is RunFile => Object.hasOwn(RUN_FI
 const readArtifact = (ctx: ServerContext, runId: string, rel: string) =>
   readFile(join(ctx.store.artifactsDir, runId, rel), 'utf8').catch(() => null)
 
+/** Which of the files the API serves a run has. Asked of the directory: nothing is read. */
+export const runFilesPresent = async (artifactsDir: string, runId: string): Promise<RunFile[]> => {
+  const present = await Promise.all(
+    Object.entries(RUN_FILES).map(async ([k, rel]) =>
+      (await stat(join(artifactsDir, runId, rel)).catch(() => null))?.isFile()
+        ? (k as RunFile)
+        : null,
+    ),
+  )
+  return present.filter((f): f is RunFile => f !== null)
+}
+
 export const runRoutes = (ctx: ServerContext) =>
   new Hono()
     .get('/:id', async (c) => {
@@ -31,11 +43,7 @@ export const runRoutes = (ctx: ServerContext) =>
       if (!run) return c.json({ error: 'run not found' }, 404)
       const dataset = ctx.store.taskDataset(run.task_id)
       const task = dataset ? await readTask(ctx, dataset, run.task_id) : undefined
-      const present = await Promise.all(
-        Object.entries(RUN_FILES).map(async ([k, rel]) =>
-          (await readArtifact(ctx, id, rel)) === null ? null : (k as RunFile),
-        ),
-      )
+      const present = await runFilesPresent(ctx.store.artifactsDir, id)
       return c.json({
         run,
         checks: ctx.store.runChecks(id),
@@ -52,7 +60,7 @@ export const runRoutes = (ctx: ServerContext) =>
               fail_to_pass: task.fail_to_pass,
             }
           : null,
-        files: present.filter((f): f is RunFile => f !== null),
+        files: present,
       })
     })
     .get('/:id/transcript', async (c) => {

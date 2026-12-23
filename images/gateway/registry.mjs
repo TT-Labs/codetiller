@@ -2,7 +2,11 @@
 // An install runs code the agent chose (install scripts, a lockfile it edited) and needs the
 // package registry. Given the open network, that code could send the repository anywhere. Here
 // it can only read from the configured registries: GET and HEAD, no credentials, no other host.
+// The Go module proxy fetches a module it does not know from the module's own host, so a module
+// path is a message to any host: Go is served only to an install the factory granted a list of
+// modules, and only those modules (see `goRequest`).
 // Runs in its own container, without the model key; no dependencies.
+import crypto from 'node:crypto'
 import http from 'node:http'
 import https from 'node:https'
 import { pathToFileURL } from 'node:url'
@@ -21,8 +25,11 @@ const NOT_PASSED_BACK = new Set([
   'trailer',
   'upgrade',
 ])
-// package metadata is small next to this; a larger JSON answer is passed on as it is
-const MAX_REWRITE = 64 * 1024 * 1024
+// Package metadata is small next to this; a larger JSON answer is passed on as it is. The same
+// figure is the most an answer may be once decoded, and the most that is held for rewriting of
+// all requests together: an install chooses which documents it asks for and how many at once,
+// and must not be able to make the proxy hold more than its memory.
+export const MAX_REWRITE = 64 * 1024 * 1024
 
 export const DEFAULT_REGISTRIES = {
   npm: 'https://registry.npmjs.org',
@@ -32,9 +39,165 @@ export const DEFAULT_REGISTRIES = {
   pythonhosted: 'https://files.pythonhosted.org',
 }
 
-/** The proxy as an http server (not listening yet). `registries`: name → upstream, served at `/<name>/…`. */
-export function createRegistryProxy({ registries = DEFAULT_REGISTRIES, log = console.log } = {}) {
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+/** Grants are made from inside the proxy's own container only (`docker exec`). */
+export const fromLoopback = (req) => LOOPBACK.has(req.socket.remoteAddress ?? '')
+
+export const ADMIN_HEADER = 'x-tiller-admin'
+/** a secret shorter than this is not accepted as one */
+export const ADMIN_TOKEN_MIN = 32
+/**
+ * Where the factory cannot enter the proxy's container (Kubernetes), it makes grants over the
+ * network and proves itself with a secret only the two of them hold. An install has the same
+ * address and no secret. With a secret, the secret is the only proof: a call from loopback
+ * without it is refused like any other (in a pod loopback is also where a sidecar proxy hands on
+ * what came over the network). Without one (a docker host) loopback is the proof; a secret
+ * shorter than ADMIN_TOKEN_MIN is none.
+ */
+export function withAdminToken(token) {
+  const want = Buffer.from(String(token ?? ''))
+  if (want.length < ADMIN_TOKEN_MIN) return fromLoopback
+  return (req) => {
+    const got = Buffer.from(String(req.headers[ADMIN_HEADER] ?? ''))
+    return got.length === want.length && crypto.timingSafeEqual(got, want)
+  }
+}
+
+/**
+ * Who may make grants, from the proxy's environment. In a pod (`KUBERNETES_SERVICE_HOST`: the
+ * kubelet sets it in every one) nobody can enter the container as the factory does on a docker
+ * host, so without a usable secret nobody may: "loopback is the proof" would there be the word of
+ * whatever else shares the pod's network (a service mesh sidecar hands on from loopback what came
+ * over the network). The factory cannot make a grant without the secret either way.
+ */
+export function adminFrom(env) {
+  const token = env.TILLER_ADMIN_TOKEN
+  const usable = String(token ?? '').length >= ADMIN_TOKEN_MIN
+  if (!usable && env.KUBERNETES_SERVICE_HOST) return () => false
+  return withAdminToken(token)
+}
+
+/** the name of a grant in an address: `/go/<grant>/…`. Random, made by the factory per install. */
+const GRANT = /^tiller-install-[0-9a-f]{48}$/
+// longer than any install runs (30 minutes); a grant is worth its own modules and nothing more
+const GRANT_TTL_MS = 2 * 60 * 60 * 1000
+const MAX_GRANTS = 1000
+// refusals logged per minute, for each grant and for requests without one: an install that asks
+// in a loop must not fill the disk
+const REFUSALS_LOGGED = 60
+const GRANT_IN_TEXT = /tiller-install-[0-9a-f]+/g
+/** A grant's name is what makes a request the install's: never in a log or an answer. */
+export const withoutGrant = (text) => text.replace(GRANT_IN_TEXT, 'tiller-install-…')
+
+/** at most `max` calls pass per minute; the next one that passes is told how many did not */
+function perMinute(max, now) {
+  let since = Number.NEGATIVE_INFINITY
+  let passed = 0
+  let dropped = 0
+  return () => {
+    const at = now()
+    if (at - since >= 60_000) {
+      since = at
+      passed = 0
+    }
+    if (passed >= max) {
+      dropped++
+      return undefined
+    }
+    passed++
+    const missed = dropped
+    dropped = 0
+    return missed
+  }
+}
+const MAX_MODULES = 50_000
+
+const GO_ELEMENT = /^[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/
+/** A Go module path as go.mod writes it: elements of plain characters, none that is `.` or `..`. */
+export const isGoModulePath = (path) =>
+  typeof path === 'string' &&
+  path.length <= 500 &&
+  path.split('/').every((e) => GO_ELEMENT.test(e) && !e.endsWith('.'))
+
+/**
+ * A path or version as the Go proxy protocol writes it (`!x` for `X`) back to its own spelling;
+ * null when it is not such a spelling (an upper-case letter, a `!` before anything else).
+ */
+export function goUnescape(text) {
+  if (/[A-Z]/.test(text) || /!(?![a-z])/.test(text)) return null
+  return text.replace(/!([a-z])/g, (_, c) => c.toUpperCase())
+}
+
+/**
+ * What a list is compared by: the module without its major version. `example.com/m/v2` is at the
+ * host of `example.com/m`, so an upgrade across a major version reaches no new host.
+ */
+export const goRoot = (module) => module.replace(/\/v[0-9]+$/, '')
+
+// Released versions only: a branch or a commit is a free text sent to the module's host. Of build
+// metadata Go itself writes `+incompatible` and nothing else.
+const GO_RELEASE = /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+incompatible)?$/
+// what looks like a pseudo-version (a timestamp, then a revision) is one, in Go's own shape:
+// vX.0.0-yyyymmddhhmmss-<12 hex>, vX.Y.Z-pre.0.yyyymmddhhmmss-…, vX.Y.Z-0.yyyymmddhhmmss-…
+const GO_TIMESTAMP = /(^|[.-])[0-9]{14}-/
+const GO_PSEUDO =
+  /^v[0-9]+\.[0-9]+\.[0-9]+-(?:(?:[0-9A-Za-z.-]+\.)?0\.)?[0-9]{14}-[0-9a-f]{12}(\+incompatible)?$/
+const GO_VERSION_MAX = 128
+/** A version (in its own spelling) the proxy passes on: short, released, a pseudo-version only as Go writes it. */
+export const isGoVersion = (v) =>
+  typeof v === 'string' &&
+  v.length <= GO_VERSION_MAX &&
+  GO_RELEASE.test(v) &&
+  (!GO_TIMESTAMP.test(v.slice(v.indexOf('-') + 1)) || GO_PSEUDO.test(v))
+const GO_SUMDB = '/sumdb/sum.golang.org/'
+// a tile of the checksum tree: numbers only, no module in it
+const GO_TILE = /^tile\/[0-9]+\/(data|[0-9]+)\/(x[0-9]{3}\/)*[0-9]{3}(\.p\/[0-9]+)?$/
+const NOT_GO = {
+  refused:
+    'not a request of the Go module protocol for a module by its released version (list, latest, info, mod, zip)',
+}
+
+/**
+ * Which module a request to the Go proxy names. `path` is what follows `/go/<grant>`.
+ * `{ module }`: that one (null: none, the checksum tree's own files); `{ refused }`: not a request
+ * a `go` command makes. Nothing is decoded or normalised on the way upstream, so only paths that
+ * need neither pass: no `%`, no query, no `..`, no empty element.
+ */
+export function goRequest(path) {
+  if (/[%?#\\]|\/\/|\/\.\.?(\/|$)/.test(path)) return NOT_GO
+  const named = (module, version) => {
+    const m = goUnescape(module)
+    if (m === null || !isGoModulePath(m)) return NOT_GO
+    // `@latest` and `@v/list` name no version
+    if (version !== undefined && !isGoVersion(goUnescape(version))) return NOT_GO
+    return { module: m }
+  }
+  if (path.startsWith(GO_SUMDB)) {
+    const rest = path.slice(GO_SUMDB.length)
+    if (rest === 'supported' || rest === 'latest' || GO_TILE.test(rest)) return { module: null }
+    const lookup = /^lookup\/(.+)@([^@/]+)$/.exec(rest)
+    return lookup ? named(lookup[1], lookup[2]) : NOT_GO
+  }
+  const m = /^\/(.+)\/@(?:latest|v\/list|v\/([^/]+)\.(?:info|mod|zip))$/.exec(path)
+  return m ? named(m[1], m[2]) : NOT_GO
+}
+
+/**
+ * The proxy as an http server (not listening yet). `registries`: name → upstream, served at
+ * `/<name>/…`; the one named `go` is a Go module proxy and is served by grant only. `admin` says
+ * which requests may make a grant.
+ */
+export function createRegistryProxy({
+  registries = DEFAULT_REGISTRIES,
+  log = console.log,
+  admin = fromLoopback,
+  now = Date.now,
+  // the most that is held to be rewritten (tests make it small)
+  maxRewrite = MAX_REWRITE,
+} = {}) {
   const upstreams = new Map(Object.entries(registries).map(([name, url]) => [name, new URL(url)]))
+  /** grant → the Go modules its install may read (by `goRoot`) and when it ends */
+  const grants = new Map()
   /**
    * Registries name files by absolute URL (npm tarballs in package metadata, PyPI files at a
    * second host, redirects), and package managers fetch exactly that. The install cannot reach
@@ -51,32 +214,145 @@ export function createRegistryProxy({ registries = DEFAULT_REGISTRIES, log = con
   }
   let forwarded = 0
   let refused = 0
-  const refuse = (res, status, why, headers = {}) => {
+  /** bytes of answers held for rewriting, of all requests */
+  let holding = 0
+  const loggedOfNoGrant = perMinute(REFUSALS_LOGGED, now)
+  const grantOf = (url) => {
+    const g = grants.get(/^\/go\/(tiller-install-[0-9a-f]+)/.exec(url)?.[1])
+    return g && g.expires > now() ? g : undefined
+  }
+  const refuse = (req, res, status, reason, headers = {}) => {
     refused++
-    log(`refused ${status}: ${why}`)
+    // a path is echoed in some reasons: the grant's name in it stays out of logs and answers
+    const why = withoutGrant(reason)
+    const grant = grantOf(req.url ?? '')
+    const missed = (grant ? grant.logged : loggedOfNoGrant)()
+    if (missed !== undefined)
+      log(
+        `refused ${status}${grant ? ` [install ${grant.label}]` : ''}: ${why}${missed ? ` (${missed} refusals before it not logged)` : ''}`,
+      )
     res.writeHead(status, { 'content-type': 'text/plain', ...headers })
     res.end(`registry proxy: ${why}\n`)
   }
 
+  /**
+   * `POST /admin/installs` `{ token, go: [module paths] }`: what one install may read of Go.
+   * `DELETE /admin/installs/<token>`: that install is over.
+   */
+  const adminCall = (req, res, url) => {
+    const json = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+    const ended = /^\/admin\/installs\/(tiller-install-[0-9a-f]+)$/.exec(url)?.[1]
+    if (req.method === 'DELETE' && ended) {
+      req.resume()
+      // gone already (its time ran out, the proxy started again) is the same end
+      if (grants.delete(ended)) log('install ended: its grant is revoked')
+      return json(200, { ok: true })
+    }
+    if (req.method !== 'POST' || url !== '/admin/installs') {
+      req.resume()
+      return json(404, { error: 'no such call' })
+    }
+    const chunks = []
+    let size = 0
+    req.on('data', (c) => {
+      size += c.length
+      if (size <= 8 * 1024 * 1024) chunks.push(c)
+    })
+    req.on('error', () => res.destroy())
+    req.on('end', () => {
+      try {
+        if (size > 8 * 1024 * 1024) throw new Error('grant too large')
+        const { token, go } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        if (typeof token !== 'string' || !GRANT.test(token)) throw new Error('not a grant name')
+        if (!Array.isArray(go) || go.length > MAX_MODULES) throw new Error('go: not a module list')
+        // one bad entry refuses the grant: a list read wrongly must not pass as a shorter one
+        const bad = go.find((m) => !isGoModulePath(m))
+        if (bad !== undefined) throw new Error(`go: not a module path: ${String(bad).slice(0, 80)}`)
+        const at = now()
+        for (const [name, g] of grants) if (g.expires <= at) grants.delete(name)
+        // a grant in its time is an install that may be running: none is dropped for a new one
+        if (grants.size >= MAX_GRANTS && !grants.has(token)) {
+          log(`grant refused: ${MAX_GRANTS} installs hold one`)
+          return json(503, {
+            error: `${MAX_GRANTS} installs hold a grant of Go modules, none of them ended or older than two hours: no more are made`,
+          })
+        }
+        grants.set(token, {
+          go: new Set(go.map(goRoot)),
+          expires: at + GRANT_TTL_MS,
+          logged: perMinute(REFUSALS_LOGGED, now),
+          // tells one install's lines from another's, and is no use in an address
+          label: crypto.createHash('sha256').update(token).digest('hex').slice(0, 8),
+        })
+        log(`install granted: ${go.length} Go modules`)
+        return json(200, { ok: true })
+      } catch (e) {
+        return json(400, { error: withoutGrant(String(e.message)) })
+      }
+    })
+  }
+
+  /**
+   * A request under `/go`: the rest of its path for the upstream, or why it is refused. Without a
+   * grant in the address nothing of Go is served: an install of a repository without Go has none.
+   */
+  const goPath = (rest) => {
+    const m = /^\/(tiller-install-[0-9a-f]+)(\/.*)$/.exec(rest)
+    const grant = m && grants.get(m[1])
+    if (!grant || grant.expires <= now())
+      return {
+        refused:
+          'Go modules are served only to an install of a repository whose sandbox profile has a Go toolchain (no grant in this address)',
+      }
+    const asked = goRequest(m[2])
+    if (asked.refused) return asked
+    if (asked.module !== null && !grant.go.has(goRoot(asked.module)))
+      return {
+        refused: `Go module ${asked.module.slice(0, 120)} is not in a go.mod or go.sum of the base commit: an install reads only the modules the repository already names`,
+      }
+    return { path: m[2] }
+  }
+
   const server = http.createServer((req, res) => {
-    req.resume()
     const url = req.url ?? ''
+    if (url.startsWith('/admin/')) {
+      if (admin(req)) return adminCall(req, res, url)
+      req.resume()
+      return refuse(req, res, 403, 'grants are not made from here')
+    }
+    req.resume()
     if (req.method === 'GET' && url === '/healthz') {
       res.writeHead(200, { 'content-type': 'application/json' })
       return res.end(
-        JSON.stringify({ ok: true, registries: [...upstreams.keys()], forwarded, refused }),
+        JSON.stringify({
+          ok: true,
+          registries: [...upstreams.keys()],
+          forwarded,
+          refused,
+          installs: grants.size,
+        }),
       )
     }
     // reading only: a write to a registry is a way to publish what the install can see
     if (req.method !== 'GET' && req.method !== 'HEAD')
-      return refuse(res, 405, `${req.method} is not allowed: registries are read-only here`, {
+      return refuse(req, res, 405, `${req.method} is not allowed: registries are read-only here`, {
         allow: 'GET, HEAD',
       })
     const match = /^\/([a-z0-9-]+)(\/.*)$/.exec(url)
     const target = match && upstreams.get(match[1])
     // origin-form paths under a configured registry only: no absolute URLs (proxy use), no traversal
     if (!match || !target || url.includes('..'))
-      return refuse(res, 404, `${url.split('?')[0].slice(0, 80)} is not a configured registry`)
+      return refuse(req, res, 404, `${url.split('?')[0].slice(0, 80)} is not a configured registry`)
+    let path = match[2]
+    if (match[1] === 'go') {
+      const go = goPath(path)
+      // 404: what a `go` command reads as "no such module", and prints the reason of
+      if (go.refused) return refuse(req, res, 404, go.refused)
+      path = go.path
+    }
     const transport = target.protocol === 'http:' ? http : https
     const gzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
     const headers = Object.fromEntries(
@@ -88,7 +364,7 @@ export function createRegistryProxy({ registries = DEFAULT_REGISTRIES, log = con
         host: target.hostname,
         port: target.port || (target.protocol === 'http:' ? 80 : 443),
         method: req.method,
-        path: target.pathname.replace(/\/$/, '') + match[2],
+        path: target.pathname.replace(/\/$/, '') + path,
         headers: { ...headers, host: target.host, 'accept-encoding': gzip ? 'gzip' : 'identity' },
       },
       (answer) => {
@@ -106,14 +382,48 @@ export function createRegistryProxy({ registries = DEFAULT_REGISTRIES, log = con
         const size = Number(answer.headers['content-length'] ?? 0)
         const encoding = String(answer.headers['content-encoding'] ?? 'identity')
         const readable = encoding === 'identity' || encoding === 'gzip'
-        if (!json || !readable || req.method === 'HEAD' || size > MAX_REWRITE) {
+        if (!json || !readable || req.method === 'HEAD' || size > maxRewrite) {
           res.writeHead(answer.statusCode ?? 502, rest)
           return answer.pipe(res)
         }
+        // Held whole to be rewritten, as long as it is small enough for that, counted as it
+        // comes (an answer in chunks names no length). One that turns out larger, or that comes
+        // while the proxy already holds as much as it may, is passed on as it is from there on.
         const chunks = []
-        answer.on('data', (c) => chunks.push(c))
-        answer.on('error', () => res.destroy())
+        let held = 0
+        let passing = false
+        const letGo = () => {
+          holding -= held
+          held = 0
+          chunks.length = 0
+        }
+        answer.on('data', (c) => {
+          if (passing) return
+          if (held + c.length <= maxRewrite && holding + c.length <= maxRewrite) {
+            chunks.push(c)
+            held += c.length
+            holding += c.length
+            return
+          }
+          passing = true
+          res.writeHead(answer.statusCode ?? 502, rest)
+          for (const kept of chunks) res.write(kept)
+          res.write(c)
+          letGo()
+          // from here with the client's pace: nothing more is held
+          answer.pipe(res)
+        })
+        answer.on('error', () => {
+          letGo()
+          res.destroy()
+        })
+        // a client that left: nothing is read or held for it any longer
+        res.on('close', () => {
+          letGo()
+          answer.destroy()
+        })
         answer.on('end', () => {
+          if (passing) return
           const {
             'content-length': _n,
             'content-encoding': _e,
@@ -123,10 +433,21 @@ export function createRegistryProxy({ registries = DEFAULT_REGISTRIES, log = con
           let body
           try {
             const raw = Buffer.concat(chunks)
-            const text = (encoding === 'gzip' ? gunzipSync(raw) : raw).toString('utf8')
-            body = Buffer.from(pointBack(text, req.headers.host))
-          } catch {
-            return refuse(res, 502, 'unreadable answer from the registry')
+            letGo()
+            // decoded it may be no larger than what is rewritten: a small answer that unpacks
+            // to gigabytes is not unpacked
+            const plain =
+              encoding === 'gzip' ? gunzipSync(raw, { maxOutputLength: maxRewrite }) : raw
+            body = Buffer.from(pointBack(plain.toString('utf8'), req.headers.host))
+          } catch (e) {
+            return refuse(
+              req,
+              res,
+              502,
+              e?.code === 'ERR_BUFFER_TOO_LARGE'
+                ? "the registry's answer is too large to read here once unpacked"
+                : 'unreadable answer from the registry',
+            )
           }
           if (gzip) {
             body = gzipSync(body)
@@ -139,7 +460,7 @@ export function createRegistryProxy({ registries = DEFAULT_REGISTRIES, log = con
     )
     up.on('error', (e) => {
       if (res.headersSent) res.destroy()
-      else refuse(res, 502, `upstream error: ${e.code ?? e.message}`)
+      else refuse(req, res, 502, `upstream error: ${e.code ?? e.message}`)
     })
     up.end()
   })
@@ -158,7 +479,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? JSON.parse(process.env.TILLER_REGISTRIES)
     : DEFAULT_REGISTRIES
   const port = Number(process.env.PORT ?? 8081)
-  const server = createRegistryProxy({ registries })
+  const adminToken = process.env.TILLER_ADMIN_TOKEN
+  const inPod = Boolean(process.env.KUBERNETES_SERVICE_HOST)
+  if (String(adminToken ?? '').length < ADMIN_TOKEN_MIN && (adminToken || inPod))
+    console.error(
+      `registry proxy: TILLER_ADMIN_TOKEN is ${adminToken ? `shorter than ${ADMIN_TOKEN_MIN} characters and is not used` : 'not set'}: ${inPod ? 'no grant can be made, so no install is served Go modules (the key TILLER_REGISTRY_ADMIN_TOKEN of the Secret tiller-secrets)' : 'grants can be made from inside this container only'}`,
+    )
+  const server = createRegistryProxy({
+    registries,
+    admin: adminFrom(process.env),
+  })
   server.listen(port, '0.0.0.0', () =>
     console.log(`registry proxy: :${port} → ${Object.keys(registries).join(', ')}`),
   )

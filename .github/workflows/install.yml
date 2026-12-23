@@ -2,14 +2,19 @@ name: Install
 
 # install.sh on a clean ubuntu runner, the way docs/install-docker.md says, then tiller doctor and
 # the dashboard. No secrets: the model key and the GitHub token stay unconfigured.
-# A release installs its own published images (called from release.yml); started by hand, the
-# given release; a change of deploy/ or images/ builds the images from the checkout.
+# A release checks itself before it is published (called from release.yml with `assets`: the
+# release's own install.sh and compose.yaml, its images pulled by version); started by hand, the
+# given published release; a change of deploy/ or images/ builds the images from the checkout.
 on:
   workflow_call:
     inputs:
       version:
         type: string
         required: true
+      assets:
+        description: "artifact of this run that holds install.sh and compose.yaml; empty = the published release's"
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       version:
@@ -21,17 +26,26 @@ on:
   pull_request:
     paths: [deploy/**, images/**, .github/scripts/install-check.sh, .github/workflows/install.yml]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   clean-host:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - if: inputs.assets != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ inputs.assets }}
+          path: ${{ runner.temp }}/release
       - run: .github/scripts/install-check.sh
         env:
           # a release tag calls this with its version: that one is pulled, never built
           TILLER_BUILD: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')) && '1' || '' }}
           TILLER_VERSION: ${{ inputs.version }}
+          TILLER_FILES: ${{ inputs.assets != '' && format('{0}/release', runner.temp) || '' }}

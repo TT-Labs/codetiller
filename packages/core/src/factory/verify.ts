@@ -1,12 +1,15 @@
-import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
+import { isSettingsOnly, withSettingsOf, workspaceSettings } from '../profile/install-files.js'
 import type { Parser, RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { stableStringify } from '../util/hash.js'
 import { type CheckRun, runCheck, runTests, type TestRun } from '../verify/tests.js'
 import { goBuildNotes } from './gobuild.js'
 import type { TaskRepo } from './repo.js'
 import {
+  AGENT_CONTEXT_FILES,
   type Baseline,
   changedFor,
   cleanRuns,
@@ -14,7 +17,9 @@ import {
   fileOf,
   IN_SOURCE,
   judge,
+  PARTS,
   PLACEHOLDER,
+  RUNNER_KEYS,
   type Scope,
   type SuiteCases,
   sensitivePaths,
@@ -59,6 +64,14 @@ export interface VerifyDeps {
 const NOT_READ_BY_THE_SUITE =
   /^(\.github\/|\.gitlab-ci\.yml$|\.circleci\/|\.factory\/)|(^|\/)Jenkinsfile$/
 
+/**
+ * The same holds for an agent's context files, which are prose. Everything else an agent loads is
+ * put back like any check file: a linter reads `.ignore`, and a runner's or compiler's config can
+ * sit in `.claude/` or `.agents/` with a root config that extends it.
+ */
+const notReadByTheSuite = (path: string) =>
+  NOT_READ_BY_THE_SUITE.test(path) || AGENT_CONTEXT_FILES.test(path)
+
 /** Is `target` inside `root` once links are followed? A path of the change may run through a symlink. */
 async function inside(root: string, target: string): Promise<boolean> {
   let dir = dirname(target)
@@ -69,51 +82,83 @@ async function inside(root: string, target: string): Promise<boolean> {
   return real === base || real.startsWith(base + sep)
 }
 
+const PACKAGE_JSON = /(^|\/)package\.json$/
+
 /**
  * In an exported tree, put the files that decide the checks back to what they were at `base`:
  * a file the change added is removed, one it changed or deleted gets its base content, and a
- * package.json gets its base `scripts` only (its dependencies belong to the change).
+ * package.json gets its base `scripts` and runner configuration only (its dependencies belong
+ * to the change), a
+ * pnpm-workspace.yaml its base settings only (its packages and catalogs do too).
  */
 async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensitive: string[]) {
   const show = (path: string) => deps.repo.git(['show', `${base}:${path}`]).catch(() => null)
-  for (const entry of sensitive) {
-    const scripts = entry.endsWith(' (scripts)')
-    const path = scripts ? entry.slice(0, -' (scripts)'.length) : entry
+  /** `path` of the tree, never reached or written through a link the change planted */
+  const targetOf = async (path: string) => {
     const target = join(tree, path)
-    // never write through a link the change planted
     if (!(await inside(tree, target))) throw new Error(`${path} leads outside the tree`)
+    return target
+  }
+  for (const entry of sensitive) {
+    // The entry as a file of its own: gone, then as git has it at the base, bytes and mode (a
+    // hook script stays executable). A link at the base is not made again: the file is absent.
+    await rm(await targetOf(entry), { recursive: true, force: true })
+    await deps.repo.checkoutInto(base, tree, [entry])
+    // And as a part of a file, where the name before the suffix is a file that has such a part
+    // (a file may also be called `x (settings)`: then it was handled above, and is no part)
+    const part = (Object.keys(PARTS) as (keyof typeof PARTS)[]).find((p) =>
+      entry.endsWith(PARTS[p]),
+    )
+    if (!part) continue
+    const path = entry.slice(0, -PARTS[part].length)
+    if (part === 'settings' ? !isSettingsOnly(path) : !PACKAGE_JSON.test(path)) continue
+    const target = await targetOf(path)
+    // the file is read and written in place: a link here would be followed out of the tree
+    if ((await lstat(target).catch(() => null))?.isSymbolicLink())
+      throw new Error(`${path} is a link`)
     const before = await show(path)
-    if (scripts) {
-      const now = await readFile(target, 'utf8').catch(() => null)
+    const now = await readFile(target, 'utf8').catch(() => null)
+    if (part !== 'settings') {
+      // a package.json: these keys as at the base (gone where the base has none), every other
+      // key the change's. One that cannot be read throws: no run with the base checks, no pass.
       if (now === null) continue
-      const pkg = JSON.parse(now) as { scripts?: unknown }
-      const old = before ? (JSON.parse(before) as { scripts?: unknown }).scripts : undefined
-      if (old === undefined) delete pkg.scripts
-      else pkg.scripts = old
+      const pkg = JSON.parse(now) as Record<string, unknown>
+      const old = (before ? JSON.parse(before) : {}) as Record<string, unknown>
+      for (const key of part === 'scripts' ? ['scripts'] : RUNNER_KEYS) {
+        if (Object.hasOwn(old, key)) pkg[key] = old[key]
+        else delete pkg[key]
+      }
       await writeFile(target, `${JSON.stringify(pkg, null, 2)}\n`)
       continue
     }
+    // a workspace file: the settings as at the base, the packages and versions of the change
+    const text = withSettingsOf(before, now)
     await rm(target, { recursive: true, force: true })
-    if (before !== null) {
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, before)
-    }
+    if (text !== null) await writeFile(target, text)
   }
 }
 
 /**
  * Full suite on a clean export of `commit`, offline, in a fresh container (never the workspace).
  * `restore`: with the files that decide the checks put back to their content at that base.
+ * `isBase`: `commit` is the task's base commit, whose install the trees of the change may share.
  */
 async function suite(
   deps: VerifyDeps,
   commit: string,
   restore?: { base: string; sensitive: string[] },
+  isBase = false,
 ) {
   const tree = await deps.repo.exportTree(commit)
   try {
     if (restore) await restoreChecks(deps, tree, restore.base, restore.sensitive)
-    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
+    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log, {
+      base: isBase && !restore,
+      // the export of a commit is that commit; with the checks put back, that and which ones
+      tree: restore
+        ? `${commit} checks of ${restore.base}: ${restore.sensitive.join('\n')}`
+        : commit,
+    })
     // main toolchain suite, then the profile's extra suites (polyglot repos); any suite without a
     // report makes the whole result unknown
     const runs: { name: string; command: string; parser: Parser; t: TestRun }[] = [
@@ -219,7 +264,9 @@ async function againstBase(
     }
     const put = new Set(await deps.repo.checkoutInto(commit, tree, take))
     const filesOf = (t: TestRecord) => filesFor(t).filter((f) => put.has(f))
-    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
+    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log, {
+      tree: `${base} tests of ${commit}: ${[...put].sort().join('\n')}`,
+    })
     for (const name of new Set(added.map((t) => t.suite))) {
       const mine = added.filter((t) => t.suite === name)
       // a test whose file cannot be told was not put in the base tree: it never ran there
@@ -286,7 +333,9 @@ async function rerunUnstable(
   let log = ''
   const tree = await deps.repo.exportTree(commit)
   try {
-    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
+    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log, {
+      tree: commit,
+    })
     for (const name of new Set(flaky.map((t) => t.suite))) {
       const mine = flaky.filter((t) => t.suite === name)
       const suite = name === 'main' ? undefined : deps.profile.suites.find((s) => s.name === name)
@@ -382,24 +431,44 @@ const changedFiles = async (deps: VerifyDeps, base: string, commit: string, rena
     .split('\0')
     .filter(Boolean)
 
-const scriptsOf = (json: string | null) => {
+/**
+ * The `keys` of a package.json, to compare two versions by; null = no file. A file that cannot
+ * be read, or is not what a parser makes of it (a key twice: one reader takes the first,
+ * another the last), is its text: any change to it is a change worth a look.
+ */
+const keysOf = (json: string | null, keys: string[]) => {
+  if (json === null) return '{}'
   try {
-    return JSON.stringify((JSON.parse(json ?? '{}') as { scripts?: unknown }).scripts ?? {})
+    const pkg = JSON.parse(json) as Record<string, unknown>
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return json
+    if (json.replace(/("(?:[^"\\]|\\.)*")|\s+/g, '$1') !== JSON.stringify(pkg)) return json
+    return stableStringify(
+      Object.fromEntries(keys.filter((k) => Object.hasOwn(pkg, k)).map((k) => [k, pkg[k]])),
+    )
   } catch {
-    // unreadable is a change worth a look
     return json
   }
 }
 
 /** What the change touches of the things that check it (read from trusted git, never the workspace). */
 async function sensitiveChanges(deps: VerifyDeps, base: string, commit: string) {
-  const changed = await changedFiles(deps, base, commit)
+  // without rename detection: a check file renamed away is a check file removed
+  const changed = await changedFiles(deps, base, commit, false)
   const show = (rev: string, path: string) =>
     deps.repo.git(['show', `${rev}:${path}`]).catch(() => null)
   const scripts: string[] = []
-  for (const f of changed.filter((p) => /(^|\/)package\.json$/.test(p)))
-    if (scriptsOf(await show(base, f)) !== scriptsOf(await show(commit, f))) scripts.push(f)
-  return sensitivePaths(changed, scripts, deps.profile.sensitive_paths)
+  const runner: string[] = []
+  for (const f of changed.filter((p) => PACKAGE_JSON.test(p))) {
+    const [before, after] = [await show(base, f), await show(commit, f)]
+    if (keysOf(before, ['scripts']) !== keysOf(after, ['scripts'])) scripts.push(f)
+    // the configuration a runner or a linter reads from the manifest: `jest`, `mocha`, …
+    if (keysOf(before, RUNNER_KEYS) !== keysOf(after, RUNNER_KEYS)) runner.push(f)
+  }
+  const settings: string[] = []
+  for (const f of changed.filter(isSettingsOnly))
+    if (workspaceSettings(await show(base, f)) !== workspaceSettings(await show(commit, f)))
+      settings.push(f)
+  return sensitivePaths(changed, scripts, deps.profile.sensitive_paths, settings, runner)
 }
 
 /** removals a human accepted for this task: they no longer fail its verification */
@@ -472,7 +541,7 @@ export async function verifyCommit(
     (baseline.at !== undefined && baseline.at !== base)
   if (!baseline || stale) {
     deps.log?.('verify: baseline suite at base commit (once per task)')
-    const b = await suite(deps, base)
+    const b = await suite(deps, base, undefined, true)
     if (!b.cases)
       return judge(
         null,
@@ -533,7 +602,7 @@ export async function verifyCommit(
   const fine = new Set(
     (await readJson<string[]>(join(deps.repo.holder, ACCEPTED_CHECKS_FILE))) ?? [],
   )
-  const restore = sensitive.filter((f) => !fine.has(f) && !NOT_READ_BY_THE_SUITE.test(f))
+  const restore = sensitive.filter((f) => !fine.has(f) && !notReadByTheSuite(f))
   /** the tests of that run, when there was one */
   let restored: TestRecord[] = []
   if (restore.length && v.status !== 'error') {

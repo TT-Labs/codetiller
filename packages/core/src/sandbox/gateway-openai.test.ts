@@ -618,7 +618,7 @@ it('without OPENAI_API_KEY the route answers 503 and the Anthropic route is unch
   expect(res.status).toBe(503)
   expect(await message(res)).toBe('gateway: OpenAI models are not configured (OPENAI_API_KEY)')
   expect((await fetch(`${bare}/openai/v1/models`)).status).toBe(503)
-  expect(await fetch(`${bare}/healthz`).then((r) => r.json())).toMatchObject({ openai: null })
+  expect(await fetch(`${bare}/healthz`).then((r) => r.json())).toEqual({ ok: true })
   expect(seen.length).toBe(before)
   const { token, res: opened } = await openRun(
     { models: ['claude-sonnet-5-5'], prices: { 'claude-sonnet-5-5': SONNET }, openai: undefined },

@@ -16,6 +16,7 @@ import { approachNext, parseApproach, renderApproach } from './approach.js'
 import { NOT_AUTO_QUEUED, securitySetting } from './auto-queue.js'
 import {
   branchWords,
+  DailyBudgetReservedError,
   DailyBudgetSpentError,
   type FactoryBase,
   NO_PREFLIGHT,
@@ -95,6 +96,17 @@ const RUN_STARTS = 'a run of the task starts; the head it pushes is decided anew
 /** an agent that did not finish: its message is already what the timeline shows */
 class AgentFailed extends Error {}
 
+/** Is the work tree exactly its commit: no changed file, no new one the repository does not ignore? */
+export async function isClean(repo: Pick<TaskRepo, 'uncommitted'>): Promise<boolean> {
+  try {
+    const { diff, untracked } = await repo.uncommitted()
+    return !diff.trim() && untracked.length === 0
+  } catch {
+    // not known to be clean
+    return false
+  }
+}
+
 /** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 export class Runs {
   private readonly deps: FactoryDeps
@@ -109,8 +121,27 @@ export class Runs {
   }
 
   async execute(id: string) {
+    // the model API's rate limit holds runs on this model back: the task stays queued
+    if (await this.heldBack(id)) return
+    // who started this run decides its cap, once, as it leaves the queue
+    const dailyCap = this.base.securityDay.startedByFactory(this.base.mustGet(id))
+    if (!dailyCap) return this.start(id, false)
+    if (!(await this.reserveDaily(id))) return
+    try {
+      await this.start(id, true)
+    } finally {
+      // whatever it spent is recorded by now: it holds nothing of the day any more
+      this.base.securityDay.release(id)
+    }
+  }
+
+  /** {@link execute} once the run's cap is decided (and, with a cap, its share of the day held). */
+  private async start(id: string, dailyCap: boolean) {
     const limits = this.deps.preflight
     const fail = (e: unknown) => {
+      // the rest of the day is held by other runs in flight: back to the queue, behind them
+      if (e instanceof DailyBudgetReservedError)
+        return this.waitsForDay(id, ['PREFLIGHT', 'RUNNING'])
       // the day's limit was spent by a run of the same repository that finished after this one
       // left the queue: not a failure, the run does not start (as if checked at the queue)
       if (e instanceof DailyBudgetSpentError) return this.notStarted(id, ['PREFLIGHT', 'RUNNING'])
@@ -124,11 +155,6 @@ export class Runs {
       this.items.event(id, 'factory', 'state', `run error: ${(e as Error).message.slice(0, 500)}`)
       return false
     }
-    // the model API's rate limit holds runs on this model back: the task stays queued
-    if (await this.heldBack(id)) return
-    // who started this run decides its cap, once, as it leaves the queue
-    const dailyCap = this.base.securityDay.startedByFactory(this.base.mustGet(id))
-    if (dailyCap && this.dailyBudgetSpent(id, 'QUEUED')) return
     // the run may push another head: the factory's own auto-merge is not left on meanwhile (best
     // effort: nothing is pushed while it cannot be turned off)
     await this.delivery
@@ -227,9 +253,53 @@ export class Runs {
    */
   private dailyBudgetSpent(id: string, from: 'QUEUED' | 'PREFLIGHT'): boolean {
     const item = this.base.mustGet(id)
-    const left = this.base.securityDay.left(item.repo, this.base.security(item.repo))
-    if (left === undefined || left > 0) return false
+    const unspent = this.base.securityDay.unspent(item.repo, this.base.security(item.repo))
+    if (unspent === undefined || unspent > 0) return false
     return this.notStarted(id, [from])
+  }
+
+  /**
+   * A run the factory started on its own, as it leaves the queue: it is given its budget out of
+   * what is left of the repository's `security.max_cost_usd_per_day` today, and that share is
+   * held until the run ends (`SecurityDay.reserve`), so runs at the same time are never given
+   * the same money. False = it did not start: too little of the day is left unspent for a run
+   * to be of use (`SecurityDay.share`; as when the day is spent, `notStarted`), or enough is
+   * left but held by runs in flight, and the task stays QUEUED until one of them ends.
+   */
+  private async reserveDaily(id: string): Promise<boolean> {
+    const item = this.base.mustGet(id)
+    const security = this.base.security(item.repo)
+    if (security.max_cost_usd_per_day === undefined) return true
+    // what the run could spend at most; a config that does not load fails the run when it starts
+    const budget = await this.base
+      .configFor(item)
+      .then((c) => c.limits.budget_usd)
+      .catch(() => Number.POSITIVE_INFINITY)
+    // (no await from here to `reserve`: two runs must not be given the same money)
+    const day = this.base.securityDay
+    const share = day.share(item.repo, security, id, budget)
+    if (share === 'spent') return !this.notStarted(id, ['QUEUED'])
+    if (share === 'held') return !this.waitsForDay(id, ['QUEUED'])
+    day.reserve(id, item.repo, share)
+    return true
+  }
+
+  /**
+   * What is left of the day is not spent but held by other runs in flight: the task waits in
+   * the queue (an assessment it has stays) and is tried again when one of them ends or the day
+   * does. True.
+   */
+  private waitsForDay(id: string, from: readonly WorkState[]): true {
+    const item = this.base.mustGet(id)
+    if (item.state !== 'QUEUED' && !this.items.transition(id, from, 'QUEUED')) return true
+    this.base.securityDay.wait(id)
+    const text = `waits in the queue: what is left today (UTC) of ${securitySetting(item.repo, 'max_cost_usd_per_day')} is held by runs in flight`
+    // said once per wait, not each time it is looked at again
+    if (this.items.events(id).at(-1)?.text !== text) {
+      this.items.event(id, 'factory', 'state', text)
+      this.base.log(`${id}: ${text}`)
+    }
+    return true
   }
 
   /** The daily cost limit is spent: the run does not start (see `dailyBudgetSpent`). True. */
@@ -384,7 +454,11 @@ export class Runs {
       if (!made || current.base_commit !== item.base_commit)
         await repo.init(cache, current.base_commit, current.branch)
     } else if (waited) current = await this.catchUp(item, repo, waited)
-    return { ws: this.base.paths.workspaceDir(item.id), repo, item: current }
+    // made here at the base commit, or seen by the read-only assessment alone: no run wrote in it
+    // and nothing is in it that the commit does not have: a run that was dropped before it said
+    // a word may have written all the same
+    const fresh = (!made || untouched) && (await isClean(repo))
+    return { ws: this.base.paths.workspaceDir(item.id), repo, item: current, fresh }
   }
 
   /**
@@ -991,8 +1065,13 @@ Asking once more.`
     const skills = await this.skillsFor(item, config, repo)
     const stateDir = this.base.paths.stateDir(item.id)
     await mkdir(stateDir, { recursive: true })
-    const nm = await ensureDeps(sandbox, profile, ws, item.repo, (m) =>
-      this.base.log(`${item.id}: ${m}`),
+    const nm = await ensureDeps(
+      sandbox,
+      profile,
+      ws,
+      item.repo,
+      (m) => this.base.log(`${item.id}: ${m}`),
+      { base: prepared.fresh },
     )
 
     const { prompt, implement, pending, resume, approach, template } = await this.promptFor(
@@ -1111,6 +1190,8 @@ Asking once more.`
       diff_files: stats.files,
       diff_lines: stats.lines,
     })
+    // its cost counts as spent from here on: the checks and readings that follow hold nothing
+    this.base.securityDay.release(item.id)
     const cost = agent.cost_usd === null ? '?' : `$${agent.cost_usd.toFixed(2)}`
     items.event(
       item.id,

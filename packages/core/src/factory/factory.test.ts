@@ -98,8 +98,14 @@ it('takes the commit subject from the agent, out of the text the reviewer reads'
   expect(parseSignal(`TILLER-COMMIT: ${'a'.repeat(150)}\nTILLER: DONE`).subject).toHaveLength(100)
   // references and mentions would link, notify or close on merge
   expect(parseSignal('TILLER-COMMIT: Fix #12 for @eve, closes o/r#3\nTILLER: DONE').subject).toBe(
-    'Fix 12 for eve, closes o/r3',
+    'Fix # 12 for @ eve, closes o/r# 3',
   )
+  // also where a mention follows a dot or a slash, a reference is GH-12 or a URL
+  expect(
+    parseSignal(
+      'TILLER-COMMIT: thanks.@eve /@eve GH-12 https://github.com/o/r/pull/7\nTILLER: DONE',
+    ).subject,
+  ).toBe('thanks.@ eve /@ eve GH- 12 https://github.com/o/r/pull/ 7')
 })
 
 function setup(env?: Record<string, string>) {
@@ -342,6 +348,23 @@ it('create_task of an MCP client opens an issue with the label and imports it at
   expect(items.events(item.id)[0]).toMatchObject({ kind: 'created', via: 'mcp' })
   expect((await factory.importIssues()).created).toEqual([])
 
+  // the client's text is posted as the factory: mentions, images, HTML and references are inert
+  const loud = await factory.openIssue({
+    title: 'Tell them',
+    body: 'cc @octocat and @org/team ![x](https://evil.example/p.png?d=1) <img src="https://evil.example/q"> fixes #12\n`@kept`',
+    repo: 'o/r',
+    via: 'mcp',
+  })
+  const posted = opened.at(-1)?.body ?? ''
+  // each is broken by a zero-width space; the text reads as the client wrote it
+  expect(posted).not.toMatch(/!\[|<img|@octocat|@org|#12|@kept/)
+  expect(posted.replaceAll('\u200B', '')).toContain(
+    'cc @octocat and @org/team ![x](https://evil.example/p.png?d=1) <img src="https://evil.example/q"> fixes #12\n`@kept`',
+  )
+  // the task keeps the client's words: the agent reads them, the forge does not
+  expect(loud.body).toBe(posted.replaceAll('\u200B', ''))
+  expect(loud.body).not.toBe(posted)
+
   // a repository without a label: refused with the next step, nothing opened
   items.repos.set({ repo: 'o/n', profile: null, config: 'c', label: null, checked: null })
   await expect(factory.openIssue({ title: 't', body: 'b', repo: 'o/n' })).rejects.toThrow(
@@ -362,7 +385,7 @@ it('create_task of an MCP client opens an issue with the label and imports it at
       /no tracker that can open issues.*create_task: local/,
     )
   }
-  expect(opened).toHaveLength(1)
+  expect(opened).toHaveLength(2)
 })
 
 it('the status names every repository with its issue label, null for none', () => {
@@ -792,6 +815,259 @@ it('a run of the same repository that spends the rest of the day while a run sta
   // the next day it is queued again
   t.clock.at = '2026-12-20T00:00:00.000Z'
   expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
+})
+
+it('runs the factory started at the same time are together given no more than what is left of the day', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs'), alertOf(3, 'ws')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2', 'T-3'])
+  const base = new FactoryBase(t.deps, () => {})
+  const item = (id: string) => t.items.get(id) as WorkItem
+  const capped = { dailyCap: true }
+  const budget = async (id: string) =>
+    (await base.configFor(item(id), undefined, capped)).limits.budget_usd
+  // three runs leave the queue in the same tick, $1.50 left, each config asks for $1
+  const ids = ['T-1', 'T-2', 'T-3']
+  const given = await Promise.allSettled(ids.map(budget))
+  const usd = given.map((g) => (g.status === 'fulfilled' ? g.value : 0))
+  // whichever config was read first: together never more than the $1.50
+  expect([...usd].sort()).toEqual([0, 0.5, 1])
+  const refused = given.find((g) => g.status === 'rejected') as PromiseRejectedResult
+  expect(refused.reason).toMatchObject({
+    name: 'DailyBudgetReservedError',
+    message:
+      'what is left today (UTC) of tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is held by runs in flight',
+  })
+  const [full, rest, none] = [1, 0.5, 0].map((n) => ids[usd.indexOf(n)] as string)
+  expect(Object.fromEntries(base.securityDay.reservations())).toEqual({
+    [full]: { repo: 'o/r', usd: 1 },
+    [rest]: { repo: 'o/r', usd: 0.5 },
+  })
+  // a run's own share is not counted against it when it asks again (its next step)
+  expect(await budget(full)).toBe(1)
+  // it ends having spent $0.25 of its $1: what it did not spend is free for the one refused
+  spend(t, full, 'run', 0.25)
+  base.securityDay.release(full)
+  expect(await budget(none)).toBe(0.75)
+  // a run without the cap (a human's, a reader's) neither holds anything nor is held
+  expect((await base.configFor(item(none))).limits.budget_usd).toBe(1)
+  expect(base.securityDay.reservations().get(none)?.usd).toBe(0.75)
+  // another repository's day is its own
+  expect(base.securityDay.left('o/other', { max_cost_usd_per_day: 1.5 } as never)).toBe(1.5)
+  // after a restart nothing is in flight: the whole rest of the day is there again
+  const restarted = new FactoryBase(t.deps, () => {})
+  expect(restarted.securityDay.left('o/r', restarted.security('o/r'))).toBe(1.25)
+})
+
+it('a run that finds the rest of the day held by runs in flight stays queued and starts when one of them ends', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  const worker = t.factory as unknown as { base: FactoryBase; working: boolean }
+  const day = worker.base.securityDay
+  const held =
+    'waits in the queue: what is left today (UTC) of tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is held by runs in flight'
+  const said = () =>
+    t.items
+      .events('T-2')
+      .filter((e) => e.kind === 'state')
+      .map((e) => e.text)
+  // T-1 runs with the whole rest of the day as its budget
+  worker.base.active.add('T-1')
+  day.reserve('T-1', 'o/r', 1.5)
+  // the worker's passes: the first one real, a later one only counted (and the task taken off
+  // the queue, as a run would)
+  const started: string[] = []
+  const execute = t.factory.execute.bind(t.factory)
+  t.factory.execute = async (id) => {
+    if (started.push(id) === 1) await execute(id)
+    else t.items.transition(id, ['QUEUED'], 'RUNNING')
+  }
+  t.deps.env = { ANTHROPIC_API_KEY: 'k' }
+  worker.working = true
+  t.factory.kick()
+  expect(started).toEqual(['T-2'])
+  await vi.waitFor(() => expect(worker.base.active.has('T-2')).toBe(false))
+  // not spent, only held: neither IMPORTED nor waiting for a human
+  expect(t.items.get('T-2')?.state).toBe('QUEUED')
+  expect(said()).toEqual([held])
+  expect(notes(t, 'T-2')).toEqual([])
+  expect(day.reservations().has('T-2')).toBe(false)
+  // the worker does not try it again while nothing changed
+  t.factory.kick()
+  expect(started).toEqual(['T-2'])
+  // T-1 ends: T-2 is looked at again at once
+  day.release('T-1')
+  expect(started).toEqual(['T-2', 'T-2'])
+  await vi.waitFor(() => expect(worker.base.active.has('T-2')).toBe(false))
+  worker.working = false
+})
+
+it('a run that waits for the rest of the day is looked at again when the day turns, and does not start once the day is spent', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  const { base } = t.factory as unknown as { base: FactoryBase }
+  const day = base.securityDay
+  day.reserve('T-1', 'o/r', 1.5)
+  await t.factory.execute('T-2')
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('QUEUED')
+  // said once, however often the worker looks
+  expect(
+    t.items.events('T-2').filter((e) => e.text?.startsWith('waits in the queue')),
+  ).toHaveLength(1)
+  expect(day.waits('T-2')).toBe(true)
+  // a run still going over midnight keeps its share (its cost counts on the day it ends), but
+  // the task is looked at again
+  t.clock.at = '2026-12-20T00:00:00.000Z'
+  expect(day.waits('T-2')).toBe(false)
+  expect(day.left('o/r', base.security('o/r'), 'T-2')).toBe(0)
+  // T-1 ends having spent all of it: now the day is spent, and T-2 goes back to IMPORTED
+  spend(t, 'T-1', 'run', 1.5)
+  day.release('T-1')
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('IMPORTED')
+  expect(notes(t, 'T-2')).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is spent for today (UTC); not started, stays IMPORTED',
+  ])
+})
+
+it('a run whose share of the day went to others while it was assessed goes back to the queue, not FAILED', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  t.deps.env = { ANTHROPIC_API_KEY: 'k' }
+  const { base } = t.factory as unknown as { base: FactoryBase }
+  // T-2 has left the queue with its share; before its config is read T-1 holds the whole day
+  const forTask = base.profiles.forTask.bind(base.profiles)
+  base.profiles.forTask = async (item) => {
+    base.securityDay.reserve('T-1', 'o/r', 1.5)
+    return forTask(item)
+  }
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('QUEUED')
+  expect(t.items.events('T-2').map((e) => e.text)).not.toContainEqual(
+    expect.stringMatching(/run error|spent for today/),
+  )
+  // it holds nothing while it waits
+  expect([...base.securityDay.reservations().keys()]).toEqual(['T-1'])
+})
+
+it('a capped run does not start with a sliver of its budget: it waits while the rest is held, and the day counts as spent when too little is unspent', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs'), alertOf(3, 'ws')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2', 'T-3'])
+  const { base } = t.factory as unknown as { base: FactoryBase }
+  const day = base.securityDay
+  const item = (id: string) => t.items.get(id) as WorkItem
+  const capped = { dailyCap: true }
+  // T-1 runs with $1.20: $0.30 is free, less than half of the $1 a run of T-2 would get
+  day.reserve('T-1', 'o/r', 1.2)
+  expect(day.share('o/r', base.security('o/r'), 'T-2', 1)).toBe('held')
+  await expect(base.configFor(item('T-2'), undefined, capped)).rejects.toMatchObject({
+    name: 'DailyBudgetReservedError',
+  })
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('QUEUED')
+  expect(day.waits('T-2')).toBe(true)
+  expect(day.reservations().has('T-2')).toBe(false)
+  // exactly half is enough
+  day.reserve('T-1', 'o/r', 1)
+  expect(day.share('o/r', base.security('o/r'), 'T-2', 1)).toBe(0.5)
+  // a smaller budget asks for less: half of its own
+  day.reserve('T-1', 'o/r', 1.2)
+  expect(day.share('o/r', base.security('o/r'), 'T-2', 0.5)).toBeCloseTo(0.3)
+  // a budget above the daily limit is measured by the limit
+  day.release('T-1')
+  expect(day.share('o/r', base.security('o/r'), 'T-2', 10)).toBe(1.5)
+  // T-1 ends having spent the $1.20: $0.30 is all that is unspent, and waiting would not end
+  spend(t, 'T-1', 'run', 1.2)
+  await expect(base.configFor(item('T-2'), undefined, capped)).rejects.toMatchObject({
+    name: 'DailyBudgetSpentError',
+  })
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('IMPORTED')
+  expect(notes(t, 'T-2')).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is spent for today (UTC); not started, stays IMPORTED',
+  ])
+  expect(day.waits('T-2')).toBe(false)
+  // nothing more is queued for the repository that day (it would only come back) …
+  t.items.transition('T-3', ['QUEUED'], 'IMPORTED')
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(notes(t, 'T-3').at(-1)).toMatch(/max_cost_usd_per_day \(\$1\.50\) spent: \$1\.20 on/)
+  // … and the next day both are, with the whole budget
+  t.clock.at = '2026-12-20T00:00:00.000Z'
+  expect((await t.factory.importIssues()).queued).toEqual(['T-2', 'T-3'])
+  expect((await base.configFor(item('T-2'), undefined, capped)).limits.budget_usd).toBe(1)
+})
+
+it('a waiting task a human queues or cancels no longer waits for the day', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs'), alertOf(3, 'ws')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2', 'T-3'])
+  const worker = t.factory as unknown as { base: FactoryBase; working: boolean }
+  const day = worker.base.securityDay
+  worker.base.active.add('T-1')
+  day.reserve('T-1', 'o/r', 1.5)
+  await t.factory.execute('T-2')
+  await t.factory.execute('T-3')
+  expect(day.waits('T-2')).toBe(true)
+  expect(day.waits('T-3')).toBe(true)
+  // the worker's passes, only counted (the task taken off the queue, as a run would)
+  const started: string[] = []
+  t.factory.execute = async (id) => {
+    started.push(id)
+    t.items.transition(id, ['QUEUED'], 'RUNNING')
+  }
+  t.deps.env = { ANTHROPIC_API_KEY: 'k' }
+  worker.working = true
+  t.factory.kick()
+  expect(started).toEqual([])
+  // a human speaks to T-2: its next run is theirs, not capped, and starts although T-1 holds the day
+  t.items.event('T-2', 'human', 'message', 'pin it to 4.x')
+  t.factory.kick()
+  expect(started).toEqual(['T-2'])
+  expect(day.waits('T-2')).toBe(false)
+  // T-3 is cancelled while it waits: nothing of it is left behind
+  t.factory.cancel('T-3')
+  expect(t.items.get('T-3')?.state).toBe('CANCELLED')
+  expect(day.waits('T-3')).toBe(false)
+  expect([...day.reservations().keys()]).toEqual(['T-1'])
+  worker.working = false
+})
+
+it('a capped run that does not start, whatever stops it, holds nothing of the day afterwards', async () => {
+  const t = alertIntake([alertOf(1, 'lodash')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1'])
+  t.deps.env = { ANTHROPIC_API_KEY: 'k' }
+  const { base } = t.factory as unknown as { base: FactoryBase }
+  // it has left the queue with its share when what it needs to start fails
+  let held: number | undefined
+  base.profiles.forTask = async () => {
+    held = base.securityDay.reservations().get('T-1')?.usd
+    throw new Error('the sandbox is down')
+  }
+  await expect(t.factory.execute('T-1')).rejects.toThrow('the sandbox is down')
+  expect(held).toBe(1)
+  expect(t.items.get('T-1')?.state).toBe('FAILED')
+  expect(base.securityDay.reservations().size).toBe(0)
+  expect(base.securityDay.left('o/r', base.security('o/r'))).toBe(1.5)
 })
 
 it('who started the chain decides the daily cap: rounds after an automatic queueing are capped, after a human not', async () => {
@@ -1593,6 +1869,8 @@ it('preflight blocks an oversized task with a proposed split; the agent only rea
     '--disallowedTools WebFetch WebSearch Edit Write NotebookEdit',
   )
   expect(req.cmd.join(' ')).toContain('--max-turns 30')
+  // the task's own tree, before any change: the repository's configuration and context file load
+  expect(req.cmd.join(' ')).not.toContain('--setting-sources')
   expect(req.limits.timeout_s).toBe(600)
   // limits and the issue reach the prompt; `$&` and `$$` in the issue stay literal
   // the agent is told the size that stops a task: the limit plus its tolerance
@@ -4655,6 +4933,16 @@ it('a deep reading with proving: on a throwaway export with a shell, its tests r
   expect(reader.readonly).toBeFalsy()
   expect(reader.cmd).toContain('--disallowedTools WebFetch WebSearch')
   expect(reader.cmd).not.toContain('Edit Write NotebookEdit')
+  // both readers read a tree the write agent made: nothing it configures for Claude Code loads
+  const promptOf = (q: ExecRequest) =>
+    readFileSync(q.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host ?? '', 'utf8')
+  const readings = requests.filter(
+    (q) =>
+      q.cmd.join(' ').includes('claude -p') && /You are the (second|deep) reader/.test(promptOf(q)),
+  )
+  expect(readings).toHaveLength(2)
+  for (const q of readings)
+    expect(q.cmd.join(' ')).toContain('--setting-sources user --strict-mcp-config')
   const deepReq = requests.find(
     (q) =>
       q.mounts?.some((m) => m.host === reader.tree && m.container === '/workspace') &&
@@ -7451,11 +7739,13 @@ async function lockfileTask(
   deps.prices = {
     m: { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 },
   }
+  // the gateway counts what each run spent: the figure its agent reports below
+  let counted = 0
   deps.gateway = {
     open: async () => ({
       network: 'tiller-agents',
       env: { ANTHROPIC_BASE_URL: 'http://tiller-gateway:8080', ANTHROPIC_API_KEY: 'run-key' },
-      close: async () => undefined,
+      close: async () => gatewayUsage({ spent_usd: counted }),
     }),
     stop: async () => {},
   }
@@ -7480,15 +7770,18 @@ async function lockfileTask(
       }
       const promptFile = req.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host
       if (promptFile) {
+        counted = 0
         fx.prompts.push(readFileSync(promptFile, 'utf8'))
         if (pm.reader && fx.prompts.at(-1)?.includes('You are the second reader')) {
           const report =
             typeof pm.reader === 'function' ? pm.reader(fx.prompts.at(-1) ?? '') : pm.reader
           const read = { type: 'result', subtype: 'success', result: answerWith(report) }
+          counted = 0.01
           return { ...ok, stdout: JSON.stringify({ ...read, total_cost_usd: 0.01, num_turns: 2 }) }
         }
         if (pm.deepReader && fx.prompts.at(-1)?.includes('You are the deep reader')) {
           const read = { type: 'result', subtype: 'success', result: answerWith(pm.deepReader) }
+          counted = 0.01
           return { ...ok, stdout: JSON.stringify({ ...read, total_cost_usd: 0.01, num_turns: 2 }) }
         }
         if (pm.preflight && !assessed) {
@@ -7503,6 +7796,7 @@ async function lockfileTask(
         )
         pm.agent?.(workspace(req), fx)
         writeRuns++
+        counted = 0.04
         const result = {
           type: 'result',
           subtype: 'success',
@@ -8529,13 +8823,13 @@ it('the second reader of a factory-queued run reads with its own budget after th
     passes: true,
     review: true,
     security: { settings: { queue: 'auto', max_cost_usd_per_day: 2 }, queuedBy: 'factory' },
-    // $0.03 left for the run, which spends $0.04
-    before: spentToday(1.97),
+    // $0.60 left for the run: more than half its $1, so it starts, with that
+    before: spentToday(1.4),
   })
   const { run, review } = await limitsOf(items, item.id)
-  expect(run.limits.budget_usd).toBeCloseTo(0.03)
+  expect(run.limits.budget_usd).toBeCloseTo(0.6)
   expect(run.limits_from?.budget_usd).toBe('daily')
-  // the day is spent; the reader is not refused, skipped or cut: its read-only limits bound it
+  // the reader is not capped by what is left, refused, skipped or cut: its read-only limits bound it
   expect(review.limits).toEqual({ max_turns: 30, timeout_s: 600, budget_usd: 1 })
   expect(review.limits_from?.budget_usd).toBe('config')
   // one reading (its unreadable report read once more), neither skipped nor cut

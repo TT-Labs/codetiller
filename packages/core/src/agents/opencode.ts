@@ -22,6 +22,9 @@ const VERSION_MARK = 'tiller-harness-version:'
  * Env of every OpenCode run (all known to 2.2.5). No model list, update or free-model lookups:
  * the container has no route out and the gateway is the only provider. No project config: the
  * repository being worked on must not re-allow tools, add MCP servers or replace the provider.
+ * With it off, 2.2.5 also reads no `AGENTS.md` and no skills (`.opencode/`, `.claude/`,
+ * `.agents/`) from the tree: the context file reaches a run through `instructions`
+ * ({@link openCodeConfig}).
  */
 export const OPENCODE_ENV = {
   OPENCODE_DISABLE_MODELS_FETCH: '1',
@@ -29,6 +32,16 @@ export const OPENCODE_ENV = {
   OPENCODE_DISABLE_FREE_MODELS: '1',
   OPENCODE_DISABLE_PROJECT_CONFIG: '1',
 } as const
+
+/**
+ * Added for a run on a tree another agent wrote (a reader's): nothing of Claude Code's layout
+ * (`.claude/` skills, `CLAUDE.md`) either. Project config off already keeps the tree's out in
+ * 2.2.5; this does not rest on that.
+ */
+export const OPENCODE_UNTRUSTED_ENV = { OPENCODE_DISABLE_CLAUDE_CODE: '1' } as const
+
+/** where the workspace's context file is in the container */
+const CONTEXT_FILE = '/workspace/AGENTS.md'
 
 /** `opencode --version` prints `opencode v2.2.5`: the version alone, or undefined. */
 export function openCodeVersion(out: string | undefined): string | undefined {
@@ -96,9 +109,10 @@ export function parseOpenCodeStream(raw: string): OpenCodeSummary {
 
 /** `ok` only when the process exited cleanly and the agent's last step ended on its own. */
 export function openCodeExit(
-  res: { exitCode: number | null; timedOut: boolean },
+  res: { exitCode: number | null; timedOut: boolean; stopped?: string },
   summary: Pick<OpenCodeSummary, 'lastReason'>,
 ): AgentExit {
+  if (res.stopped) return 'error'
   if (res.timedOut) return 'timeout'
   return res.exitCode === 0 && summary.lastReason === 'stop' ? 'ok' : 'error'
 }
@@ -110,13 +124,21 @@ export const openCodeDenied = (readOnly?: boolean) =>
 /**
  * `opencode.json`: one provider, `tiller`, that is the gateway's OpenAI-compatible local route.
  * The key is a reference to the env var, so the run token never lands in the file (or the
- * state dir it is in).
+ * state dir it is in). `contextFile`: read as instructions (the repository's `AGENTS.md` with the
+ * factory's skills); project config is off, so OpenCode does not find it by itself. A file that
+ * is not there is skipped.
  */
-export function openCodeConfig(opts: { baseURL: string; model: string; readOnly?: boolean }) {
+export function openCodeConfig(opts: {
+  baseURL: string
+  model: string
+  readOnly?: boolean
+  contextFile?: string
+}) {
   return {
     $schema: 'https://opencode.ai/config.json',
     autoupdate: false,
     share: 'disabled',
+    ...(opts.contextFile ? { instructions: [opts.contextFile] } : {}),
     provider: {
       tiller: {
         npm: '@ai-sdk/openai-compatible',
@@ -140,7 +162,7 @@ export class OpenCodeAdapter implements AgentAdapter {
   /** The container an agent runs in; public so tests (and audits) see exactly what runs. */
   request(input: AgentRunInput): ExecRequest {
     const { image, workspace, promptFile, setup, volumes, tmpfs, config, env } = input
-    const { stateDir, resumeSession, onStdout, readOnly, network } = input
+    const { stateDir, resumeSession, onStdout, readOnly, network, untrustedTree } = input
     if (resumeSession && !SESSION_ID.test(resumeSession))
       throw new Error(`bad session id ${resumeSession}`)
     const gatewayBase = env.ANTHROPIC_BASE_URL
@@ -159,6 +181,8 @@ export class OpenCodeAdapter implements AgentAdapter {
         baseURL: `${gatewayBase.replace(/\/+$/, '')}/local/v1`,
         model: config.model,
         readOnly,
+        // a reader gets none of the tree it reads as instructions
+        ...(untrustedTree ? {} : { contextFile: CONTEXT_FILE }),
       }),
       null,
       2,
@@ -192,7 +216,13 @@ export class OpenCodeAdapter implements AgentAdapter {
       volumes,
       tmpfs,
       workdir: '/workspace',
-      env: { ...rest, ...xdg, ...OPENCODE_ENV, TILLER_RUN_TOKEN: token },
+      env: {
+        ...rest,
+        ...xdg,
+        ...OPENCODE_ENV,
+        ...(untrustedTree ? OPENCODE_UNTRUSTED_ENV : {}),
+        TILLER_RUN_TOKEN: token,
+      },
       network,
       // OpenCode has no turn limit of its own: the time limit is what stops a run
       limits: { timeout_s: config.limits.timeout_s },
@@ -222,6 +252,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       transcript: res.stdout,
       finalText: s.finalText,
       stderr: res.stderr,
+      ...(res.stopped ? { limit: `stopped: ${res.stopped}` as const } : {}),
       session_id: s.session_id,
     }
   }

@@ -345,16 +345,22 @@ async function factsOf(deps: RegistryFactsDeps, alerts: AlertRow[]): Promise<Reg
   const access = await deps.sandbox.installAccess?.()
   if (!access) return stays('no registry proxy (the factory reads registries only through it)')
   const registry = access.env.npm_config_registry
-  if (!registry) return stays('the registry proxy serves no npm registry')
-  const res = await deps.sandbox.exec({
-    image: deps.image,
-    cmd: ['node', '-e', FETCH],
-    network: access.network,
-    // the address and nothing else: no credential, no registry settings beyond it
-    env: { TILLER_REGISTRY_URL: packageUrl(registry, name), TILLER_ACCEPT: NPM_ACCEPT },
-    limits: { timeout_s: 120, memory: '1g' },
-    maxOutput: MAX_DOCUMENT,
-  })
+  if (!registry) {
+    await access.close?.()
+    return stays('the registry proxy serves no npm registry')
+  }
+  const res = await deps.sandbox
+    .exec({
+      image: deps.image,
+      cmd: ['node', '-e', FETCH],
+      network: access.network,
+      // the address and nothing else: no credential, no registry settings beyond it
+      env: { TILLER_REGISTRY_URL: packageUrl(registry, name), TILLER_ACCEPT: NPM_ACCEPT },
+      limits: { timeout_s: 120, memory: '1g' },
+      maxOutput: MAX_DOCUMENT,
+    })
+    // what the read was given (on a docker host its own network) ends with it
+    .finally(() => access.close?.())
   if (res.overflow)
     return stays(`the registry document is too large (over ${MAX_DOCUMENT / 1024 / 1024} MB)`)
   if (res.timedOut) return passes('the registry did not answer in time')

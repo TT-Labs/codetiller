@@ -3,6 +3,7 @@ import { ensureDeps } from '../../sandbox/deps.js'
 import type { Sandbox } from '../../sandbox/sandbox.js'
 import { runTests, type TestRun } from '../../verify/tests.js'
 import type { GitWorkspaces } from '../../workspace/git.js'
+import { withGoModules } from '../../workspace/go-modules.js'
 import type { Task } from './task.js'
 
 export interface ValidationResult {
@@ -36,7 +37,10 @@ export async function validateTask(
 
   await workspaces.ensureRepo(task.repo, [task.base_commit, task.fix_commit])
   const ws = await workspaces.create(task.repo, task.base_commit, `validate-${task.id}`)
-  let nm = await ensureDeps(sandbox, profile, ws, task.repo, log)
+  // of Go, installs read the modules this commit names (workspace/go-modules.ts)
+  const cache = workspaces.repoCache(task.repo)
+  const at = (commit: string) => withGoModules(profile, cache, commit)
+  let nm = await ensureDeps(sandbox, await at(task.base_commit), ws, task.repo, log, { base: true })
   const run = () => runTests(sandbox, profile, ws, task.hidden_tests, { deps: nm })
 
   try {
@@ -47,7 +51,8 @@ export async function validateTask(
       base.push(await run())
     }
     await workspaces.switchTo(ws, task.fix_commit)
-    nm = await ensureDeps(sandbox, profile, ws, task.repo, log)
+    // the fix is a commit of the repository's own history, as the base is
+    nm = await ensureDeps(sandbox, await at(task.fix_commit), ws, task.repo, log, { base: true })
     const fix: TestRun[] = []
     for (let i = 0; i < repeats; i++) {
       log(`  fix commit, repeat ${i + 1}/${repeats}`)

@@ -36,9 +36,33 @@ export const securitySetting = (repo: string, key: keyof SecuritySettings) =>
 
 const usd = (n: number) => `$${n.toFixed(2)}`
 
+/**
+ * The least a capped run starts with, as a share of the budget it would get with the whole day
+ * left (its config's budget, or the daily limit when that is smaller).
+ */
+export const DAILY_FLOOR = 0.5
+
 /** What one repository's security tasks did on one UTC day. */
 export class SecurityDay {
-  constructor(private readonly items: WorkItems) {}
+  /**
+   * The budgets of the capped runs in flight, by task: money of the day that is given out and
+   * not yet recorded as spent. In memory: one worker runs a working dir's queue, and after a
+   * restart nothing is in flight.
+   */
+  private readonly reserved = new Map<string, { repo: string; usd: number }>()
+  /**
+   * repositories a run found too short of money to start today, and that day: nothing more is
+   * queued for them that day (`limitReached`), or it would only come back
+   */
+  private readonly short = new Map<string, string>()
+  /** queued tasks that found the rest of the day reserved, and the UTC day they found it so */
+  private readonly waiting = new Map<string, string>()
+
+  constructor(
+    private readonly items: WorkItems,
+    /** a reservation ended or shrank: the tasks that waited for it may start */
+    private readonly freed: () => void = () => {},
+  ) {}
 
   private get db() {
     return this.items.store.sql
@@ -109,7 +133,7 @@ export class SecurityDay {
     }
     if (s.max_cost_usd_per_day !== undefined) {
       const spent = this.spent(repo, day)
-      if (spent >= s.max_cost_usd_per_day)
+      if (spent >= s.max_cost_usd_per_day || this.short.get(repo) === day)
         return {
           setting: 'max_cost_usd_per_day',
           text: `${securitySetting(repo, 'max_cost_usd_per_day')} (${usd(s.max_cost_usd_per_day)}) spent: ${usd(spent)} on ${day} (UTC)`,
@@ -119,12 +143,103 @@ export class SecurityDay {
   }
 
   /**
-   * What is left today of the repository's `max_cost_usd_per_day` (may be zero or less);
-   * undefined = the repository has no such limit.
+   * What is not yet spent today of the repository's `max_cost_usd_per_day` (may be zero or
+   * less), whatever of it runs in flight hold; undefined = the repository has no such limit.
    */
-  left(repo: string, s: SecuritySettings): number | undefined {
+  unspent(repo: string, s: SecuritySettings): number | undefined {
     if (s.max_cost_usd_per_day === undefined) return undefined
     return s.max_cost_usd_per_day - this.spent(repo, this.today())
+  }
+
+  /**
+   * What a run of task `id` may be given today of the repository's `max_cost_usd_per_day` (may
+   * be zero or less): what is not spent, less the budgets of the other capped runs in flight.
+   * Those count whatever day they started: a run's cost is recorded on the day it ends.
+   * Undefined = the repository has no such limit.
+   */
+  left(repo: string, s: SecuritySettings, id?: string): number | undefined {
+    const unspent = this.unspent(repo, s)
+    if (unspent === undefined) return undefined
+    let held = 0
+    for (const [task, r] of this.reserved) if (task !== id && r.repo === repo) held += r.usd
+    return unspent - held
+  }
+
+  /**
+   * What a capped run of task `id` whose config allows `budget` is given now (no await between
+   * this and `reserve`). A run given a sliver of its budget only spends it and fails, so it
+   * starts with at least `DAILY_FLOOR` of what it would get on a fresh day, or not at all:
+   * `spent` when what is not spent today is less than that (whatever is held: waiting would
+   * never end), `held` when only what runs in flight hold keeps it below.
+   */
+  share(repo: string, s: SecuritySettings, id: string, budget: number): number | 'spent' | 'held' {
+    const cap = s.max_cost_usd_per_day
+    if (cap === undefined) return budget
+    const floor = Math.min(budget, cap) * DAILY_FLOOR
+    const unspent = cap - this.spent(repo, this.today())
+    if (unspent <= 0 || unspent < floor) {
+      this.short.set(repo, this.today())
+      return 'spent'
+    }
+    const left = this.left(repo, s, id) ?? 0
+    if (left <= 0 || left < floor) return 'held'
+    return Math.min(left, budget)
+  }
+
+  /** Task `id` no longer waits for the day (a human queued it, or it was cancelled). */
+  forget(id: string) {
+    this.waiting.delete(id)
+  }
+
+  /**
+   * Whether the worker leaves queued task `item` alone for now: it found the rest of the day
+   * held (`wait`), and its next run is still one the factory started. A run a human has asked
+   * for since is not capped, so it does not wait.
+   */
+  holdsBack(item: { id: string; source: string }): boolean {
+    if (!this.waits(item.id)) return false
+    if (this.startedByFactory(item)) return true
+    this.waiting.delete(item.id)
+    return false
+  }
+
+  /**
+   * Task `id` has a run in flight with a budget of `usd` out of the repository's day (in place
+   * of what it held before). Call it in the same tick as the `left` it was taken from.
+   */
+  reserve(id: string, repo: string, usd: number) {
+    const before = this.reserved.get(id)
+    this.reserved.set(id, { repo, usd })
+    if (before && (before.repo !== repo || before.usd > usd)) this.wake()
+  }
+
+  /** The run of task `id` ended, or its cost is recorded: it holds nothing of the day any more. */
+  release(id: string) {
+    if (this.reserved.delete(id)) this.wake()
+  }
+
+  /** what the capped runs in flight hold, by task (for tests and the log) */
+  reservations(): ReadonlyMap<string, { repo: string; usd: number }> {
+    return this.reserved
+  }
+
+  /** Queued task `id` found the rest of the day reserved: it is not tried again before {@link wake} or the next day. */
+  wait(id: string) {
+    this.waiting.set(id, this.today())
+  }
+
+  /** whether queued task `id` still waits for a reservation to end (never across a day's end) */
+  waits(id: string): boolean {
+    const day = this.waiting.get(id)
+    if (day === undefined) return false
+    if (day === this.today()) return true
+    this.waiting.delete(id)
+    return false
+  }
+
+  private wake() {
+    this.waiting.clear()
+    this.freed()
   }
 
   /**

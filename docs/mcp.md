@@ -160,7 +160,7 @@ A message (`queue_task`, `answer`) and a task's body (`create_task`) take at mos
 
 ### New tasks are issues
 
-With `server.mcp.create_task: issue` (the default and the recommended value), `create_task` does what a person would: the factory opens an issue in the repository's tracker with the client's title and body, adds the repository's factory label and imports it at once. The task's source is `github` and its `external_url` is the issue, so it can be found, commented on and closed in the tracker like other work. The issue ends with a line saying it was opened through MCP. Only the title, the body and the label reach the tracker.
+With `server.mcp.create_task: issue` (the default and the recommended value), `create_task` does what a person would: the factory opens an issue in the repository's tracker with the client's title and body, adds the repository's factory label and imports it at once. The task's source is `github` and its `external_url` is the issue, so it can be found, commented on and closed in the tracker like other work. The issue ends with a line saying it was opened through MCP. Only the title, the body and the label reach the tracker. Mentions, issue references, images and HTML in the body are made inert first (see [`create_task`](configuration.md#servermcp)).
 
 - A repository without a label (onboarded with `--label none`), or a factory without a GitHub token, is refused with the next step: set a label with `tiller repo add <owner/name> --label tiller`, or set `create_task: local`.
 - `local` makes a task in the factory only, with no issue: for repositories without a tracker.

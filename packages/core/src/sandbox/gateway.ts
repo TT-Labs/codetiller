@@ -7,10 +7,66 @@ import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import { DEFAULT_IMAGE } from './image.js'
 import { isLocalModel, type LocalModels, localModelRefusal } from './local-models.js'
-import { createInternalNetwork } from './network.js'
+import { closeOwnNetwork, createInternalNetwork, openOwnNetwork } from './network.js'
 import { type ModelPrice, PRICES, type Prices, priceFor } from './prices.js'
 
 const exec = promisify(execFile)
+/**
+ * The most a `docker` call of the gateway may print: far above any admin reply (a run's report
+ * is a few kilobytes, its reasons are capped at the gateway), and said here rather than left to
+ * `execFile`'s default of 1 MB, past which the call fails and the run's count is lost.
+ */
+export const ADMIN_MAX_BUFFER = 16 * 1024 * 1024
+
+/**
+ * The gateway's count of a closed run, from its reply; undefined when the reply is not one (cut
+ * off, not JSON, no spend in it): a count that cannot be read is no count.
+ */
+/** how long `close` waits before each further try to get a run's count from the gateway */
+export const CLOSE_RETRY_MS = [250, 1000, 3000]
+
+/**
+ * Close a run at the gateway and return its count. A try that fails (the `docker exec` did, the
+ * connection was reset, the reply did not read) is made again after each of `delays`: the
+ * gateway keeps the report of a closed run for some minutes and gives the same one again. Only
+ * when no try brings a count is there none.
+ */
+export async function closeRun(
+  call: () => Promise<string>,
+  delays: number[] = CLOSE_RETRY_MS,
+): Promise<GatewayUsage | undefined> {
+  for (let i = 0; ; i++) {
+    const usage = await call().then(usageFrom, () => undefined)
+    if (usage || i >= delays.length) return usage
+    await new Promise((r) => setTimeout(r, delays[i]))
+  }
+}
+
+/** set in the factory's environment, it reaches the gateway: the most a request body may be */
+const MAX_BODY_ENV = 'TILLER_MAX_BODY_MB'
+
+/**
+ * The gateway's heap and its container's memory, in MB, for a largest request body of `body_mb`
+ * (default 16, TILLER_MAX_BODY_MB): 8 MB of heap for each MB of body (the gateway does not start
+ * with less: images/gateway/gateway.mjs, HEAP_PER_BODY_MB), and room beside the heap for the
+ * bodies it holds outside it. A setting that does not read is the gateway's to refuse.
+ */
+export function gatewayMemory(body_mb = Number(process.env[MAX_BODY_ENV] ?? 16)) {
+  const mb = body_mb >= 1 && body_mb <= 32 ? Math.ceil(body_mb) : 16
+  return { heap_mb: 8 * mb, memory_mb: 48 * mb }
+}
+
+export function usageFrom(reply: string): GatewayUsage | undefined {
+  try {
+    const usage = JSON.parse(reply) as GatewayUsage | null
+    const spent = usage?.spent_usd
+    return usage && typeof spent === 'number' && Number.isFinite(spent) && spent >= 0
+      ? usage
+      : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /** How an agent container reaches the model: the network it joins and the env it gets. */
 export interface Egress {
@@ -147,6 +203,21 @@ export interface DockerGatewayOptions {
    * docker host); undefined = that route answers 503
    */
   localUpstream?: string
+  /** waits between the tries of `close` (default CLOSE_RETRY_MS) */
+  closeRetryMs?: number[]
+  /**
+   * the worker of one installation: the networks of its runs carry the name, so its next worker
+   * removes what a killed one left (`reapOwnNetworks`)
+   */
+  owner?: string
+  /**
+   * `shared`: every agent joins the gateway's one network, as before each run had its own. Agents
+   * can then reach each other's ports. For a host whose docker daemon has no address ranges for
+   * a network per run (`TILLER_NETWORKS=shared`).
+   */
+  networks?: 'per-run' | 'shared'
+  /** waits between the tries to remove a run's network (default NETWORK_RM_RETRY_MS) */
+  networkRmRetryMs?: number[]
 }
 
 export interface ModelAccess {
@@ -158,6 +229,11 @@ export interface ModelAccess {
   offline: boolean
   /** call when the agent is done: ends the run at the gateway and returns its accounting */
   close(): Promise<GatewayUsage | undefined>
+  /**
+   * Through the gateway only: what the run is charged when the gateway's count of it is lost
+   * (`close` returns nothing). Its budget, the most the gateway let it spend; 0 on a local model.
+   */
+  ceiling_usd?: number
 }
 
 /**
@@ -178,10 +254,16 @@ export async function modelAccess(
 ): Promise<ModelAccess> {
   if (!gateway)
     return { env: credentials, via: 'direct', offline: false, close: async () => undefined }
-  const { network, env, close } = await gateway.open(
-    grantFor(run.label, run.config, run.prices, run.localModels, run.cacheTtl),
-  )
-  return { env, network, via: 'gateway', offline: true, close }
+  const grant = grantFor(run.label, run.config, run.prices, run.localModels, run.cacheTtl)
+  const { network, env, close } = await gateway.open(grant)
+  return {
+    env,
+    network,
+    via: 'gateway',
+    offline: true,
+    close,
+    ceiling_usd: grant.local ? 0 : grant.budget_usd,
+  }
 }
 
 const PORT = 8080
@@ -215,6 +297,8 @@ export class ServiceGateway implements ModelGateway {
       adminToken: string
       network?: string
       fetcher?: typeof fetch
+      /** waits between the tries of `close` (default CLOSE_RETRY_MS) */
+      closeRetryMs?: number[]
     },
   ) {}
 
@@ -239,10 +323,7 @@ export class ServiceGateway implements ModelGateway {
       network: this.opts.network ?? AGENTS_NETWORK,
       env: { ...agentEnv(base), ANTHROPIC_API_KEY: token },
       close: () =>
-        this.admin('DELETE', `/admin/runs/${token}`).then(
-          (out) => JSON.parse(out) as GatewayUsage,
-          () => undefined,
-        ),
+        closeRun(() => this.admin('DELETE', `/admin/runs/${token}`), this.opts.closeRetryMs),
     }
   }
 
@@ -255,10 +336,11 @@ export class ServiceGateway implements ModelGateway {
 }
 
 /**
- * Gateway as a docker container on two networks: the default bridge (to reach the model API) and
- * an internal network without a route out, which is the only network agent containers join.
- * One gateway serves every factory process on the host; it is replaced when the script or the
- * key changes.
+ * Gateway as a docker container on the default bridge (to reach the model API) and on internal
+ * networks without a route out. Every run gets such a network of its own, joined by the gateway
+ * and by the run's agent container and removed when the run is closed: an agent reaches the
+ * gateway and no other run's container. One gateway serves every factory process on the host; it
+ * is replaced when the script or the key changes.
  */
 export class DockerGateway implements ModelGateway {
   private readonly name: string
@@ -273,7 +355,10 @@ export class DockerGateway implements ModelGateway {
   }
 
   private docker(args: string[], env?: Record<string, string>) {
-    return exec('docker', args, { env: { ...process.env, ...env } }).then((r) => r.stdout.trim())
+    return exec('docker', args, {
+      env: { ...process.env, ...env },
+      maxBuffer: ADMIN_MAX_BUFFER,
+    }).then((r) => r.stdout.trim())
   }
 
   /**
@@ -283,15 +368,34 @@ export class DockerGateway implements ModelGateway {
   async open(grant: RunGrant): Promise<OpenRun> {
     const egress = await this.ensure()
     const token = `tiller-run-${randomBytes(24).toString('hex')}`
-    await this.admin('POST', '/admin/runs', { token, ...grant })
+    const docker = (args: string[]) => this.docker(args)
+    // the run's own network: no other run's container is on it
+    const network =
+      this.opts.networks === 'shared'
+        ? undefined
+        : await openOwnNetwork(
+            docker,
+            { kind: 'run', service: this.name, owner: this.opts.owner, ttl_s: grant.ttl_s },
+            randomBytes(6).toString('hex'),
+          )
+    const leave = async () => {
+      if (network) await closeOwnNetwork(docker, network, this.name, this.opts.networkRmRetryMs)
+    }
+    try {
+      await this.admin('POST', '/admin/runs', { token, ...grant })
+    } catch (e) {
+      await leave()
+      throw e
+    }
     return {
-      network: egress.network,
+      network: network ?? egress.network,
       env: { ...egress.env, ANTHROPIC_API_KEY: token },
+      // the count first: the network goes whether or not it came
       close: () =>
-        this.admin('DELETE', `/admin/runs/${token}`).then(
-          (out) => JSON.parse(out) as GatewayUsage,
-          () => undefined,
-        ),
+        closeRun(
+          () => this.admin('DELETE', `/admin/runs/${token}`),
+          this.opts.closeRetryMs,
+        ).finally(leave),
     }
   }
 
@@ -340,9 +444,10 @@ export class DockerGateway implements ModelGateway {
       env: agentEnv(`http://${this.name}:${PORT}`),
     }
     await this.ensureNetwork()
-    // script, key or local server changed → replace; the label holds a fingerprint, never the key
+    // script, key, local server or a limit changed → replace; the label holds a fingerprint, never the key
+    const maxBody = process.env[MAX_BODY_ENV]
     const want = sha256(
-      `${await readFile(this.opts.script, 'utf8')}\n${this.opts.key}${this.opts.localUpstream ? `\n${this.opts.localUpstream}` : ''}`,
+      `${await readFile(this.opts.script, 'utf8')}\n${this.opts.key}${this.opts.localUpstream ? `\n${this.opts.localUpstream}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${gatewayMemory().heap_mb}/${gatewayMemory().memory_mb}`,
     ).slice(0, 16)
     const state = await this.docker([
       'inspect',
@@ -402,7 +507,7 @@ export class DockerGateway implements ModelGateway {
         '--security-opt',
         'no-new-privileges',
         '--memory',
-        '256m',
+        `${gatewayMemory().memory_mb}m`,
         '--pids-limit',
         '128',
         // by name only: the key is not in argv
@@ -412,8 +517,11 @@ export class DockerGateway implements ModelGateway {
         ...(local
           ? ['-e', 'TILLER_LOCAL_UPSTREAM', '--add-host', 'host.docker.internal:host-gateway']
           : []),
+        ...(process.env[MAX_BODY_ENV] ? ['-e', MAX_BODY_ENV] : []),
         this.image,
         'node',
+        // out of heap it refuses nothing, it dies: the heap is held below the container's memory
+        `--max-old-space-size=${gatewayMemory().heap_mb}`,
         '/gateway.mjs',
       ],
       { ANTHROPIC_API_KEY: this.opts.key, ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}) },

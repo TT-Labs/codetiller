@@ -27,7 +27,10 @@ spec:
           # the script ships in the factory image; it has no dependencies beyond node
           image: codetiller/factory
           imagePullPolicy: IfNotPresent
-          command: ["node", "/opt/tiller/images/gateway/gateway.mjs"]
+          # The heap stays below the memory limit: request bodies are held outside it. With
+          # TILLER_MAX_BODY_MB set (default 16): a heap of 8 MB and a memory limit of 48 MB for
+          # each MB of it (32 → 256 and 1536Mi); the gateway does not start with a smaller heap.
+          command: ["node", "--max-old-space-size=128", "/opt/tiller/images/gateway/gateway.mjs"]
           env:
             - name: PORT
               value: "8080"
@@ -45,7 +48,7 @@ spec:
             httpGet: { path: /healthz, port: http }
           resources:
             requests: { cpu: 50m, memory: 64Mi }
-            limits: { memory: 256Mi }
+            limits: { memory: 768Mi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

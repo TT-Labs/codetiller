@@ -1,6 +1,7 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { UserError } from '../util/errors.js'
+import { forgeLine } from './forge-text.js'
 import type { WorkItem } from './model.js'
 
 /**
@@ -184,6 +185,12 @@ export function branchName(
 /**
  * The message of a run's commit: the mask filled with the agent's subject (else the title), and
  * trailers that tie the commit to the task, the run and the issue whatever the mask says.
+ *
+ * A title is whatever an issue, an alert or a client said, and a squash merge carries the pull
+ * request's title and the commits' subjects to the default branch: there `fixes #12` closes an
+ * issue and `@name` notifies. Title and subject go in with those broken by a space that shows
+ * (`forgeLine`: a subject is searched, so nothing invisible goes into it); the key and the
+ * `Refs:` trailer are the factory's own and stay links.
  */
 export function commitMessage(
   s: NamingSettings,
@@ -196,8 +203,8 @@ export function commitMessage(
       id: item.id,
       key: issueKey(item),
       slug: slug(item.title),
-      title: item.title,
-      subject: subject || item.title,
+      title: forgeLine(item.title),
+      subject: forgeLine(subject || item.title),
       author: s.author,
     }),
   )
@@ -205,7 +212,13 @@ export function commitMessage(
     ? [`Refs: ${issueKey(item) === item.id ? item.external_url : issueKey(item)}`]
     : []
   const runs = run === undefined ? [] : [`Tiller-Run: ${run}`]
-  return [head || item.title || item.id, '', `Tiller-Task: ${item.id}`, ...runs, ...refs].join('\n')
+  return [
+    head || forgeLine(item.title) || item.id,
+    '',
+    `Tiller-Task: ${item.id}`,
+    ...runs,
+    ...refs,
+  ].join('\n')
 }
 
 /** The pull request's title. */
@@ -216,10 +229,10 @@ export function prTitle(s: NamingSettings, item: Item): string {
         id: item.id,
         key: issueKey(item),
         slug: slug(item.title),
-        title: item.title,
+        title: forgeLine(item.title),
         author: s.author,
       }),
-    ) || item.title
+    ) || forgeLine(item.title)
   )
 }
 

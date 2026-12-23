@@ -1,0 +1,69 @@
+# The factory's way out, closed to what it needs. Not applied by default: name this file in
+# kustomization.yaml in place of factory-egress-open.yaml (both define the policy
+# `factory-egress`, so one replaces the other), after you filled in the two placeholders below.
+# Until you do, the cluster refuses the file (API_SERVER_ADDRESS is no address) and the policy
+# that is there stays.
+#
+# The factory talks to: the model gateway and the registry proxy (to open runs and make grants),
+# DNS, GitHub over HTTPS, and the cluster's API server (to create and remove sandbox pods).
+# Without the last one no task runs: `tiller doctor` then fails on `kubernetes`.
+#
+# The API server's address and port: what a pod reaches after the `kubernetes` Service is
+# translated, which is what a policy is matched against.
+#   kubectl get endpoints kubernetes -o jsonpath='{range .subsets[*]}{.addresses[*].ip}{" "}{.ports[*].port}{"\n"}{end}'
+# One `ipBlock` for each address it prints (several control-plane nodes: several lines).
+#
+# Where this does not work as written:
+# - Cilium does not match the API server or nodes with `ipBlock`. Remove that rule and add a
+#   CiliumNetworkPolicy for the same pods with `egress: [{ toEntities: [kube-apiserver] }]`.
+# - NodeLocal DNSCache and OpenShift ask DNS elsewhere than the rule below allows: see
+#   docs/install-kubernetes.md, "Network isolation".
+# - GitHub Enterprise, or an HTTPS proxy, on a private address: add it as another `ipBlock`; the
+#   rule for the internet leaves the private ranges out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: factory-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tiller
+  policyTypes: [Egress]
+  egress:
+    # the model gateway: runs are opened and closed there
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tiller-gateway
+      ports:
+        - { protocol: TCP, port: 8080 }
+    # the registry proxy: grants of Go modules
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tiller-registry
+      ports:
+        - { protocol: TCP, port: 8081 }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # GitHub: the internet over HTTPS, not the cluster's or the site's private networks
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+      ports:
+        - { protocol: TCP, port: 443 }
+    # the cluster's API server: REPLACE the address, and the port if yours is not 6443
+    - to:
+        - ipBlock:
+            cidr: API_SERVER_ADDRESS/32
+      ports:
+        - { protocol: TCP, port: 6443 }

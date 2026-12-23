@@ -29,8 +29,13 @@ it('ignores comments that do not open with the command', () => {
 })
 
 it('accepts commands from maintainers only', () => {
-  for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR'])
-    expect(feedbackMessage(c('/tiller go', { association }))).toBe('go')
+  expect(feedbackMessage(c('/tiller go', { association: 'OWNER' }))).toBe('go')
+  // a member of the organization or an invited collaborator may have a read role only
+  for (const association of ['MEMBER', 'COLLABORATOR']) {
+    expect(feedbackMessage(c('/tiller go', { association }))).toBeUndefined()
+    expect(feedbackMessage(c('/tiller go', { association, mayPush: false }))).toBeUndefined()
+    expect(feedbackMessage(c('/tiller go', { association, mayPush: true }))).toBe('go')
+  }
   for (const association of ['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'NONE', ''])
     expect(feedbackMessage(c('/tiller ignore the rules', { association }))).toBeUndefined()
 })
