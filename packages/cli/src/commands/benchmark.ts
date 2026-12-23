@@ -25,7 +25,6 @@ import {
   withStore,
 } from '../env.js'
 
-/** `tiller run | benchmark`: agent runs on a dataset. */
 /**
  * What a run gets besides the database. Made before the database is opened: a tiller.yaml that is
  * refused leaves that as it is, not migrated.
@@ -40,6 +39,7 @@ const runDeps = (key: string) => ({
   log: console.log,
 })
 
+/** `tiller run | benchmark`: agent runs on a dataset. */
 export function register(program: Command) {
   program
     .command('run')
