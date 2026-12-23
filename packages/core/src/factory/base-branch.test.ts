@@ -388,6 +388,6 @@ it('base: next: a git error is not a "no": it is logged and the answer is the ta
   const item = await create()
   // a base commit the cache does not have (a rebuilt cache): `--is-ancestor` exits 128, not 1
   const gone = { ...item, base_commit: 'f'.repeat(40) }
-  expect(await base.startedOn(gone)).toEqual({ branch: 'next' })
+  expect(await base.branches.startedOn(gone)).toEqual({ branch: 'next' })
   expect(logged.some((m) => m.startsWith(`${item.id}: where the task started:`))).toBe(true)
 })

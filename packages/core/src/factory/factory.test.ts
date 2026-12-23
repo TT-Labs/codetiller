@@ -858,7 +858,7 @@ it('runs the factory started at the same time are together given no more than wh
   expect(base.securityDay.left('o/other', { max_cost_usd_per_day: 1.5 } as never)).toBe(1.5)
   // after a restart nothing is in flight: the whole rest of the day is there again
   const restarted = new FactoryBase(t.deps, () => {})
-  expect(restarted.securityDay.left('o/r', restarted.security('o/r'))).toBe(1.25)
+  expect(restarted.securityDay.left('o/r', restarted.repos.security('o/r'))).toBe(1.25)
 })
 
 it('a run that finds the rest of the day held by runs in flight stays queued and starts when one of them ends', async () => {
@@ -928,7 +928,7 @@ it('a run that waits for the rest of the day is looked at again when the day tur
   // the task is looked at again
   t.clock.at = '2026-12-20T00:00:00.000Z'
   expect(day.waits('T-2')).toBe(false)
-  expect(day.left('o/r', base.security('o/r'), 'T-2')).toBe(0)
+  expect(day.left('o/r', base.repos.security('o/r'), 'T-2')).toBe(0)
   // T-1 ends having spent all of it: now the day is spent, and T-2 goes back to IMPORTED
   spend(t, 'T-1', 'run', 1.5)
   day.release('T-1')
@@ -974,7 +974,7 @@ it('a capped run does not start with a sliver of its budget: it waits while the 
   const capped = { dailyCap: true }
   // T-1 runs with $1.20: $0.30 is free, less than half of the $1 a run of T-2 would get
   day.reserve('T-1', 'o/r', 1.2)
-  expect(day.share('o/r', base.security('o/r'), 'T-2', 1)).toBe('held')
+  expect(day.share('o/r', base.repos.security('o/r'), 'T-2', 1)).toBe('held')
   await expect(base.configFor(item('T-2'), undefined, capped)).rejects.toMatchObject({
     name: 'DailyBudgetReservedError',
   })
@@ -984,13 +984,13 @@ it('a capped run does not start with a sliver of its budget: it waits while the 
   expect(day.reservations().has('T-2')).toBe(false)
   // exactly half is enough
   day.reserve('T-1', 'o/r', 1)
-  expect(day.share('o/r', base.security('o/r'), 'T-2', 1)).toBe(0.5)
+  expect(day.share('o/r', base.repos.security('o/r'), 'T-2', 1)).toBe(0.5)
   // a smaller budget asks for less: half of its own
   day.reserve('T-1', 'o/r', 1.2)
-  expect(day.share('o/r', base.security('o/r'), 'T-2', 0.5)).toBeCloseTo(0.3)
+  expect(day.share('o/r', base.repos.security('o/r'), 'T-2', 0.5)).toBeCloseTo(0.3)
   // a budget above the daily limit is measured by the limit
   day.release('T-1')
-  expect(day.share('o/r', base.security('o/r'), 'T-2', 10)).toBe(1.5)
+  expect(day.share('o/r', base.repos.security('o/r'), 'T-2', 10)).toBe(1.5)
   // T-1 ends having spent the $1.20: $0.30 is all that is unspent, and waiting would not end
   spend(t, 'T-1', 'run', 1.2)
   await expect(base.configFor(item('T-2'), undefined, capped)).rejects.toMatchObject({
@@ -1067,7 +1067,7 @@ it('a capped run that does not start, whatever stops it, holds nothing of the da
   expect(held).toBe(1)
   expect(t.items.get('T-1')?.state).toBe('FAILED')
   expect(base.securityDay.reservations().size).toBe(0)
-  expect(base.securityDay.left('o/r', base.security('o/r'))).toBe(1.5)
+  expect(base.securityDay.left('o/r', base.repos.security('o/r'))).toBe(1.5)
 })
 
 it('who started the chain decides the daily cap: rounds after an automatic queueing are capped, after a human not', async () => {
@@ -1934,11 +1934,9 @@ it('preflight stops an unclear task with its questions; no split to offer', asyn
   await expect(factory.split(item.id)).rejects.toThrow(/no split/)
   // the human's answer queues the write run; the task is not assessed twice
   expect((await factory.enqueue(item.id, 'by date')).state).toBe('QUEUED')
-  expect(
-    (factory as unknown as { base: { wantsPreflight(id: string): boolean } }).base.wantsPreflight(
-      item.id,
-    ),
-  ).toBe(false)
+  expect((factory as unknown as { base: FactoryBase }).base.gates.wantsPreflight(item.id)).toBe(
+    false,
+  )
 })
 
 it('accept_recommendations answers recommended questions and goes on; size still stops', async () => {
@@ -2135,7 +2133,7 @@ it('a human can queue without the assessment; a disabled preflight never runs', 
   const off = await preflightFactory('unused', { enabled: false })
   await off.factory.enqueue(off.item.id)
   const wants = (f: Factory, id: string) =>
-    (f as unknown as { base: { wantsPreflight(id: string): boolean } }).base.wantsPreflight(id)
+    (f as unknown as { base: FactoryBase }).base.gates.wantsPreflight(id)
   expect(wants(off.factory, off.item.id)).toBe(false)
   expect(wants(skipped.factory, skipped.item.id)).toBe(false)
 })
@@ -2169,11 +2167,9 @@ it('a preflight that cannot answer twice keeps the gate closed; enqueueing again
   expect(said[0]?.run_id).not.toBe(said[1]?.run_id)
   expect(items.preflight(item.id)?.run_id).toBe(said[1]?.run_id)
   expect((await factory.enqueue(item.id)).state).toBe('QUEUED')
-  expect(
-    (factory as unknown as { base: { wantsPreflight(id: string): boolean } }).base.wantsPreflight(
-      item.id,
-    ),
-  ).toBe(false)
+  expect((factory as unknown as { base: FactoryBase }).base.gates.wantsPreflight(item.id)).toBe(
+    false,
+  )
 })
 
 const ENOSPC = [
@@ -10659,9 +10655,9 @@ it('an approach is asked for only while the factory writes them, and before the 
   )
   // switched off, the paths ask for nothing either
   await off.factory.enqueue(off.item.id)
-  expect((off.factory as unknown as { base: FactoryBase }).base.wantsApproach(off.item.id)).toBe(
-    false,
-  )
+  expect(
+    (off.factory as unknown as { base: FactoryBase }).base.gates.wantsApproach(off.item.id),
+  ).toBe(false)
   expect(() => off.factory.approveApproach(off.item.id)).toThrow(/has no approach waiting/)
 })
 

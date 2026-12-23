@@ -15,16 +15,15 @@ import { diffStats } from '../workspace/git.js'
 import { approachNext, parseApproach, renderApproach } from './approach.js'
 import { NOT_AUTO_QUEUED, securitySetting } from './auto-queue.js'
 import {
-  branchWords,
   DailyBudgetReservedError,
   DailyBudgetSpentError,
   type FactoryBase,
   NO_PREFLIGHT,
   PREFLIGHT_RUN,
   readOnlyLimitsFrom,
-  StartedElsewhereError,
 } from './base.js'
 import { mergeBase, OpenUpdateError } from './base-merge.js'
+import { branchWords, StartedElsewhereError } from './branches.js'
 import type { Delivery } from './delivery.js'
 import { registryFactsSection, withoutRegistryFacts, withRegistryFacts } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
@@ -162,7 +161,7 @@ export class Runs {
       .catch((e: Error) => this.base.log(`${id}: auto-merge not turned off: ${e.message}`))
     /** where the task stands as the write run is about to start */
     let from: 'QUEUED' | 'PREFLIGHT' = 'QUEUED'
-    if (limits && this.base.wantsPreflight(id)) {
+    if (limits && this.base.gates.wantsPreflight(id)) {
       if (!this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
       let go: boolean | 'cut_off'
       try {
@@ -180,8 +179,12 @@ export class Runs {
       if (go && dailyCap && this.dailyBudgetSpent(id, 'PREFLIGHT')) return
       // the estimate it just got overlaps with work in flight: back to the queue, behind that
       // work (the assessment stays: it is not run again when the task's turn comes)
-      if (go && this.base.fileHold(id) && this.items.transition(id, ['PREFLIGHT'], 'QUEUED')) {
-        this.base.fileHold(id, { note: true })
+      if (
+        go &&
+        this.base.holds.fileHold(id) &&
+        this.items.transition(id, ['PREFLIGHT'], 'QUEUED')
+      ) {
+        this.base.holds.fileHold(id, { note: true })
         return
       }
       // the human gate: enqueue again (with answers / to run anyway), split, or cancel
@@ -194,7 +197,7 @@ export class Runs {
     }
     // the approach: written read-only while the task shows PREFLIGHT, then a person approves or
     // replaces it (`Factory.approveApproach`, `correctApproach`); the write run waits for that
-    if (this.base.wantsApproach(id)) {
+    if (this.base.gates.wantsApproach(id)) {
       if (from === 'QUEUED' && !this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
       let out: Awaited<ReturnType<Runs['approach']>>
       try {
@@ -253,7 +256,7 @@ export class Runs {
    */
   private dailyBudgetSpent(id: string, from: 'QUEUED' | 'PREFLIGHT'): boolean {
     const item = this.base.mustGet(id)
-    const unspent = this.base.securityDay.unspent(item.repo, this.base.security(item.repo))
+    const unspent = this.base.securityDay.unspent(item.repo, this.base.repos.security(item.repo))
     if (unspent === undefined || unspent > 0) return false
     return this.notStarted(id, [from])
   }
@@ -268,7 +271,7 @@ export class Runs {
    */
   private async reserveDaily(id: string): Promise<boolean> {
     const item = this.base.mustGet(id)
-    const security = this.base.security(item.repo)
+    const security = this.base.repos.security(item.repo)
     if (security.max_cost_usd_per_day === undefined) return true
     // what the run could spend at most; a config that does not load fails the run when it starts
     const budget = await this.base
@@ -410,7 +413,7 @@ export class Runs {
   /**
    * Persistent workspace: the first use clones + branches, later ones reuse it. A task that came
    * from the tracker (an issue, a Dependabot alert) or from a split starts from where its branch
-   * (`FactoryBase.branchOf`: the repository's `base`, else the default branch) is now, not where
+   * (`Branches.branchOf`: the repository's `base`, else the default branch) is now, not where
    * it was at import: weeks may have passed, and the earlier parts of a split have been merged.
    * So does any task the queue held back behind work its files overlap with (`overlap.ts`).
    * A task that waited for the part before it is brought up to the base that has that part merged
@@ -439,8 +442,8 @@ export class Runs {
       if (moves || held || waited) {
         await this.deps.workspaces.fetch(item.repo)
         // a held task stays on the branch it started on (`mayStart` checked it is one it may)
-        const branch = moves ? this.base.branchOf(item) : await this.startBranch(item)
-        const head = await this.base.branchHead(item.repo, branch)
+        const branch = moves ? this.base.branches.branchOf(item) : await this.startBranch(item)
+        const head = await this.base.branches.branchHead(item.repo, branch)
         const why = waited ? waitedWords(waited) : held ? ' (it waited for overlapping work)' : ''
         if (head !== item.base_commit) {
           this.items.setBase(item.id, head)
@@ -475,8 +478,8 @@ export class Runs {
   private async catchUp(item: WorkItem, repo: TaskRepo, waited: string): Promise<WorkItem> {
     await this.deps.workspaces.fetch(item.repo)
     const pr = this.items.pulls.pr(item.id)
-    const branch = pr ? this.base.branchOf(item) : await this.startBranch(item)
-    const head = await this.base.branchHead(item.repo, branch)
+    const branch = pr ? this.base.branches.branchOf(item) : await this.startBranch(item)
+    const head = await this.base.branches.branchHead(item.repo, branch)
     if (head === item.base_commit) {
       this.items.event(item.id, 'factory', 'state', currentWords(branch, head, waited))
       return item
@@ -529,10 +532,10 @@ export class Runs {
     return this.base.mustGet(item.id)
   }
 
-  /** The branch a task that has no pull request yet started on (see `FactoryBase.startedOn`). */
+  /** The branch a task that has no pull request yet started on (see `Branches.startedOn`). */
   private async startBranch(item: WorkItem): Promise<string | undefined> {
-    const started = await this.base.startedOn(item)
-    return 'refused' in started ? this.base.branchOf(item) : started.branch
+    const started = await this.base.branches.startedOn(item)
+    return 'refused' in started ? this.base.branches.branchOf(item) : started.branch
   }
 
   /**
@@ -541,10 +544,10 @@ export class Runs {
    * fetched again before a refusal: the branch may have taken the commit in since.
    */
   private async mayStart(item: WorkItem) {
-    let started = await this.base.startedOn(item)
+    let started = await this.base.branches.startedOn(item)
     if (!('refused' in started)) return
     await this.deps.workspaces.fetch(item.repo).catch(() => {})
-    started = await this.base.startedOn(item)
+    started = await this.base.branches.startedOn(item)
     if ('refused' in started) throw new StartedElsewhereError(started.refused)
   }
 
@@ -578,7 +581,7 @@ export class Runs {
     const file = (await repo.files(item.base_commit, '.factory')).find(
       (f) => f.path === REPO_FACTORY_FILE,
     )
-    const project = this.base.projects().find((p) => p.repo === item.repo)?.preflight
+    const project = this.base.repos.projects().find((p) => p.repo === item.repo)?.preflight
     return resolveLimits(defaults, project, file?.text, {
       name: model,
       limits: this.deps.modelLimits?.[model],
@@ -837,7 +840,7 @@ export class Runs {
     this.base.launcher.modelEnv()
     const { items } = this.deps
     const id = queued.id
-    const decision = this.base.approachDecision(id)
+    const decision = this.base.gates.approachDecision(id)
     const profile = await this.base.profiles.forTask(queued)
     const config = await this.base.configFor(queued, undefined, { dailyCap })
     const { ws, repo, item } = await this.workspace(queued)

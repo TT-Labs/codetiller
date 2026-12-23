@@ -30,8 +30,9 @@ import {
   securitySetting,
   utcDay,
 } from './auto-queue.js'
-import { branchWords, type FactoryBase } from './base.js'
+import type { FactoryBase } from './base.js'
 import { mergeBase, OpenUpdateError } from './base-merge.js'
+import { branchWords } from './branches.js'
 import type { FileChange } from './bump-diff.js'
 import { codeScanningTask, wanted } from './code-scanning.js'
 import type { Delivery } from './delivery.js'
@@ -170,8 +171,8 @@ export class Sync {
       throw new UserError(
         `no tracker that can open issues is configured (a GitHub token), ${local}`,
       )
-    const p = this.base.projects().find((o) => o.repo === input.repo)
-    const known = this.base.repoDefaults(input.repo)
+    const p = this.base.repos.projects().find((o) => o.repo === input.repo)
+    const known = this.base.repos.repoDefaults(input.repo)
     if (!p || !known)
       throw new UserError(
         `${input.repo} has no issue label, so its issues are not imported: set one with \`tiller repo add ${input.repo} --label tiller\`, ${local}`,
@@ -218,9 +219,9 @@ export class Sync {
     // an issue being opened for an MCP client is imported there, not twice
     await Promise.allSettled([...this.opening])
     const { tracker } = this.deps
-    const projects = this.base.projects()
-    const dependabot = tracker?.dependabot ? this.base.sourceProjects('dependabot') : []
-    const scanning = tracker?.codeScanning ? this.base.sourceProjects('code-scanning') : []
+    const projects = this.base.repos.projects()
+    const dependabot = tracker?.dependabot ? this.base.repos.sourceProjects('dependabot') : []
+    const scanning = tracker?.codeScanning ? this.base.repos.sourceProjects('code-scanning') : []
     // each repository once, whichever of the two it takes work from
     const alerting = [...dependabot, ...scanning].filter(
       (p, i, all) => all.findIndex((o) => o.repo === p.repo) === i,
@@ -382,7 +383,7 @@ export class Sync {
     const source = 'code-scanning'
     const api = this.deps.tracker?.codeScanning
     if (!api) return
-    const security = this.base.security(p.repo)
+    const security = this.base.repos.security(p.repo)
     const { alerts, problems } = await api.open(p.repo, security.code_scanning_tools)
     const problem = (m: string) => {
       out.errors.push(`${p.repo}: ${m}`)
@@ -492,7 +493,7 @@ export class Sync {
    * that has run before: the factory never queues work again that ended without a change.
    */
   private autoQueue(repo: string, read: ReadonlySet<string>, out: Intake) {
-    const security = this.base.security(repo)
+    const security = this.base.repos.security(repo)
     if (security.queue !== 'auto') return
     const day = this.base.securityDay.today()
     const tasks = this.items
@@ -598,7 +599,7 @@ export class Sync {
         // behind = the branch the PR targets is no longer the commit this branch started from or
         // last merged; conflict = the forge can no longer merge it
         // a failed fetch must not keep the human's comments from being read
-        const branch = this.base.branchOf(item)
+        const branch = this.base.branches.branchOf(item)
         const head = await this.targetHead(item.repo, branch, heads).catch(() => undefined)
         const before = this.items.pulls.state(item.id)?.sync
         const sync: PrSyncState | undefined = status.conflict
@@ -775,7 +776,7 @@ export class Sync {
   /** `security.merge: auto` decides on this task's pull request */
   private decidesMerge(item: WorkItem): boolean {
     return (
-      this.base.security(item.repo).merge === 'auto' &&
+      this.base.repos.security(item.repo).merge === 'auto' &&
       (item.source === 'dependabot' || item.source === 'code-scanning')
     )
   }
@@ -803,7 +804,7 @@ export class Sync {
     live: CiStatus,
   ): Promise<MergeDecision | undefined> {
     if (!this.decidesMerge(item)) return undefined
-    const settings = this.base.security(item.repo)
+    const settings = this.base.repos.security(item.repo)
     const verdict =
       this.items.events(item.id).findLast((e) => e.kind === 'verification' && e.actor === 'factory')
         ?.verdict ?? null
@@ -890,7 +891,7 @@ export class Sync {
     const head = status.head
     if (!forge?.autoMergeGate || !forge.enableAutoMerge || !forge.disableAutoMerge || !head) return
     // what the factory turned on is kept up whatever the setting says now; only turning it on needs `auto`
-    const auto = this.base.security(item.repo).merge === 'auto'
+    const auto = this.base.repos.security(item.repo).merge === 'auto'
     try {
       let mine = enabledAt(this.items.events(item.id), number)
       if (mine) {
@@ -1063,13 +1064,16 @@ export class Sync {
     if (!forge?.autoMergeGate || !forge.enableAutoMerge) return
     const d = await this.decisionFor(item, head, live)
     if (d?.decision !== 'merge') return
-    const gate = await forge.autoMergeGate(item.repo, status.base ?? this.base.branchOf(item))
+    const gate = await forge.autoMergeGate(
+      item.repo,
+      status.base ?? this.base.branches.branchOf(item),
+    )
     const step = autoMergeStep(gate, live)
     const draft = status.draft !== false
     if (step.action === 'refuse')
       return this.sayOnce(item.id, refusedText(number, head, step.why, draft))
     if (step.action === 'wait') return this.sayOnce(item.id, waitText(number, head, step.why))
-    const settings = this.base.security(item.repo)
+    const settings = this.base.repos.security(item.repo)
     // before GitHub is asked: a crash after it must not leave the factory's auto-merge looking
     // like a human's
     this.items.event(item.id, 'factory', 'pr', enablingText(number, head))
@@ -1141,12 +1145,12 @@ export class Sync {
 
   /**
    * each file the task's change touches, from where `head` left the base branch
-   * (`FactoryBase.diffBase`, as the readings diff) to `head`, with its text on both sides; throws
+   * (`Branches.diffBase`, as the readings diff) to `head`, with its text on both sides; throws
    * when that base cannot be told
    */
   private async changesOf(item: WorkItem, head: string): Promise<FileChange[]> {
     const repo = this.base.paths.repo(item.id)
-    const from = await this.base.mustDiffBase(item, head, 'the change')
+    const from = await this.base.branches.mustDiffBase(item, head, 'the change')
     const paths = (await repo.git(['diff', '--name-only', '--no-renames', '-z', from, head]))
       .split('\0')
       .filter(Boolean)
@@ -1225,7 +1229,7 @@ export class Sync {
   }
 
   /**
-   * Head of the branch a task's PR targets (`FactoryBase.branchOf`; undefined = the repo's
+   * Head of the branch a task's PR targets (`Branches.branchOf`; undefined = the repo's
    * default branch), fetched once per pass. Uses the repo cache a task's first run created;
    * without one there is nothing to compare, and this is not the place to clone.
    */
@@ -1242,7 +1246,7 @@ export class Sync {
     // one fetch per repository and pass, whichever branches its tasks target
     if (![...seen.keys()].some((k) => k.startsWith(`${repo}\n`)))
       await this.deps.workspaces.fetch(repo)
-    const head = await this.base.branchHead(repo, branch)
+    const head = await this.base.branches.branchHead(repo, branch)
     seen.set(key, head)
     return head
   }
@@ -1272,9 +1276,9 @@ export class Sync {
     if (UPDATABLE.includes(item.state) && (await repo.merging())) throw new OpenUpdateError()
     // before the pull request, the branch it will target: merging `base` into a task that started
     // elsewhere would bring that branch's commits along, and the update would hide where it began
-    let branch = this.base.branchOf(item)
+    let branch = this.base.branches.branchOf(item)
     if (!this.items.pulls.pr(id)) {
-      const started = await this.base.startedOn(item)
+      const started = await this.base.branches.startedOn(item)
       if ('refused' in started) throw new UserError(`can't update: ${started.refused}`)
       branch = started.branch
     }

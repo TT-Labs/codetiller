@@ -83,9 +83,9 @@
           "end_line": 150
         },
         {
-          "path": "packages/core/src/factory/base.ts",
-          "line": 558,
-          "end_line": 562,
+          "path": "packages/core/src/factory/gates.ts",
+          "line": 18,
+          "end_line": 27,
           "label": "wantsPreflight"
         },
         {

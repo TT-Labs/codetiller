@@ -320,7 +320,9 @@ export class Delivery {
       return { pushed: false, note, status: 'none' }
     }
     // what the change is measured from: where `head` left the base branch, as the readings diff
-    const from = await this.base.diffBase(item, head).catch((e: Error) => ({ why: e.message }))
+    const from = await this.base.branches
+      .diffBase(item, head)
+      .catch((e: Error) => ({ why: e.message }))
     if ('why' in from) {
       const note = `verification error: the base of the change cannot be told: ${from.why.trim().slice(0, 300)}`
       items.verified(item.id, note, bareVerdict('error', item.source), run.id)
@@ -470,7 +472,9 @@ export class Delivery {
     const importNote = await this.importsDelivered(item, run.id)
     if (!forge) return { pushed: false, note, status, reading }
     // the first PR: the branch it targets must be the one the task started from
-    const opening = items.pulls.pr(item.id) ? undefined : await this.base.prTarget(item, repo, head)
+    const opening = items.pulls.pr(item.id)
+      ? undefined
+      : await this.base.branches.prTarget(item, repo, head)
     if (opening && 'refused' in opening) {
       items.event(item.id, 'factory', 'pr', `no pull request: ${opening.refused}`, run.id)
       log(`no pull request: ${opening.refused}`)
@@ -489,8 +493,8 @@ export class Delivery {
         // a push does not bring the branch the PR targets in: the PR is current only if the
         // task's base is where that branch was last seen (no network here; the next sync looks
         // properly)
-        const seen = await this.base
-          .branchHead(item.repo, this.base.branchOf(item))
+        const seen = await this.base.branches
+          .branchHead(item.repo, this.base.branches.branchOf(item))
           .catch(() => undefined)
         if (seen === item.base_commit) items.pulls.setState(item.id, 'current')
         return { pushed: true, note, status, reading }
@@ -605,7 +609,7 @@ export class Delivery {
 
   /**
    * The lockfile step: run the repository's package manager on the manifests the change touched
-   * (`base..head`, `base` from {@link FactoryBase.diffBase}), through the registry proxy, and
+   * (`base..head`, `base` from {@link Branches.diffBase}), through the registry proxy, and
    * commit the lockfile it wrote onto the task branch. Returns the head to verify, or why the
    * step failed (a verification failure: the agent fixes the manifest, the package manager's
    * error in hand).
@@ -678,7 +682,7 @@ export class Delivery {
    * or a file the check does not read are skipped. An alert whose
    * range is missing or unreadable is asked of GitHub again first; facts read at another base
    * are read again. The versions the change moved from are read at `base`, where `head` left
-   * the base branch ({@link FactoryBase.diffBase}), as the rest of verification measures it.
+   * the base branch ({@link Branches.diffBase}), as the rest of verification measures it.
    * Undefined = not such a task. A lockfile or range that cannot be read fails the check
    * (`resolved-check.ts`); a crash of the check itself is a failure too, never a pass.
    */
@@ -1401,14 +1405,14 @@ export class Delivery {
     return provenRules(await this.reviewFor(item).catch(() => factory))
   }
 
-  /** the commit a reading of `head` diffs against: {@link FactoryBase.diffBase} */
+  /** the commit a reading of `head` diffs against: {@link Branches.diffBase} */
   readingBase(item: WorkItem, head: string): Promise<{ base: string } | { why: string }> {
-    return this.base.diffBase(item, head)
+    return this.base.branches.diffBase(item, head)
   }
 
   /** {@link readingBase}, or why there is none */
   async mustReadingBase(item: WorkItem, head: string): Promise<string> {
-    return this.base.mustDiffBase(item, head, 'a reading')
+    return this.base.branches.mustDiffBase(item, head, 'a reading')
   }
 
   /**
