@@ -20,6 +20,7 @@ import type { Command } from 'commander'
 import { parse, stringify } from 'yaml'
 
 import { datasetTasks, dockerSandbox, loadProfile, withStore } from '../env.js'
+import { countOption, numberOption } from './number-option.js'
 
 /** `tiller dataset`: building and curating a benchmark dataset. */
 export function register(program: Command) {
@@ -31,6 +32,7 @@ export function register(program: Command) {
     .option('--since <date>', 'merged on/after', '2026-07-01')
     .option('--limit <n>', 'max PRs to scan', '300')
     .action(async (dir: string, opts: { repo: string; since: string; limit: string }) => {
+      const limit = countOption('--limit', opts.limit)
       const profile = await loadProfile(dir)
       const inc = profile.test_include ? new RegExp(profile.test_include) : undefined
       const exc = profile.test_exclude ? new RegExp(profile.test_exclude) : undefined
@@ -40,7 +42,7 @@ export function register(program: Command) {
       const drafts = await mineCandidates({
         repo: opts.repo,
         since: opts.since,
-        limit: Number(opts.limit),
+        limit,
         testFilter: (p) => (!inc || inc.test(p)) && !exc?.test(p),
         log: console.log,
       })
@@ -61,6 +63,7 @@ export function register(program: Command) {
     .option('--repeats <n>', 'determinism repeats', '2')
     .option('--only <id>')
     .action(async (dir: string, opts: { repeats: string; only?: string }) => {
+      const repeats = countOption('--repeats', opts.repeats)
       const profile = await loadProfile(dir)
       const deps = { sandbox: dockerSandbox(), workspaces: new GitWorkspaces(resolve('.cache')) }
       const files = (await readdir(resolve(dir, 'drafts'))).filter((f) => f.endsWith('.yaml'))
@@ -73,17 +76,13 @@ export function register(program: Command) {
         if (opts.only && draft.id !== opts.only) continue
         if (!opts.only && done.has(draft.id)) continue
         console.log(`infer ${draft.id}`)
-        const r = await inferFailToPass(
-          draft,
-          profile,
-          deps,
-          Number(opts.repeats),
-          console.log,
-        ).catch((e: Error) => ({
-          ok: false,
-          reason: `error: ${e.message.split('\n')[0]}`,
-          fail_to_pass: [],
-        }))
+        const r = await inferFailToPass(draft, profile, deps, repeats, console.log).catch(
+          (e: Error) => ({
+            ok: false,
+            reason: `error: ${e.message.split('\n')[0]}`,
+            fail_to_pass: [],
+          }),
+        )
         if (!r.ok) {
           console.log(`  REJECT ${r.reason}`)
           rejected[draft.id] = r.reason ?? ''
@@ -116,6 +115,7 @@ export function register(program: Command) {
     .option('--task <id>', 'only this task')
     .option('--repeats <n>', 'determinism repeats', '2')
     .action(async (dir: string, opts: { task?: string; repeats: string }) => {
+      const repeats = countOption('--repeats', opts.repeats)
       const profile = RepoProfileSchema.parse(
         parse(await readFile(resolve(dir, 'profile.yaml'), 'utf8')),
       )
@@ -129,7 +129,7 @@ export function register(program: Command) {
         const task = await loadTask(resolve(dir, 'tasks', f))
         if (opts.task && task.id !== opts.task) continue
         console.log(`validating ${task.id}`)
-        const r = await validateTask(task, profile, deps, Number(opts.repeats), console.log)
+        const r = await validateTask(task, profile, deps, repeats, console.log)
         console.log(`${r.valid ? 'VALID  ' : 'INVALID'} ${task.id}`)
         for (const reason of r.reasons) console.log(`  - ${reason}`)
         results.push(r)
@@ -143,10 +143,13 @@ export function register(program: Command) {
     .option('--holdout <ratio>', '', '0.4')
     .option('--seed <n>', '', '1')
     .action(async (dir: string, opts: { holdout: string; seed: string }) => {
+      const ratio = (n: number) => n >= 0 && n <= 1
+      const holdout = numberOption('--holdout', opts.holdout, 'a ratio from 0 to 1', ratio)
+      const seed = numberOption('--seed', opts.seed, 'a whole number', Number.isInteger)
       const ids = (await readdir(resolve(dir, 'tasks')))
         .filter((f) => f.endsWith('.yaml'))
         .map((f) => f.replace(/\.yaml$/, ''))
-      const s = splitTasks(ids, Number(opts.holdout), Number(opts.seed))
+      const s = splitTasks(ids, holdout, seed)
       const header = `# tiller dataset split --holdout ${opts.holdout} --seed ${opts.seed}\n`
       await writeFile(resolve(dir, 'split.yaml'), header + stringify(s))
       console.log(

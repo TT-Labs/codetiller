@@ -300,6 +300,8 @@ Options of `tiller benchmark`:
 | `--name <name>` | | A name for the benchmark. |
 | `--only <ids>` | | Comma-separated task ids. |
 
+`--budget` is a plain number above 0 (`5`, `2.5`; not `$5` or `5,5`), `--repeats` and `--concurrency` whole numbers above 0. Anything else is refused before a run starts, as it is for the number options of the other commands here.
+
 Options of `tiller gate`:
 
 | Option | Default | Meaning |

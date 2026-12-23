@@ -81,7 +81,7 @@ tiller benchmark --dataset shop --config default --repeats 3
 | `--repeats <n>` | 1 | Runs per task. More than one is needed to estimate rerun noise. |
 | `--split <split>` | `all` | `train`, `holdout` or `all`. |
 | `--concurrency <n>` | 3 | Parallel runs. Each takes about 2 CPUs and 4 GB. |
-| `--budget <usd>` | 10 | No new run starts once this much is spent. |
+| `--budget <usd>` | 10 | No new run starts once this much is spent. A plain number above 0: `5`, not `$5`. |
 | `--name <name>` | | A name to refer to the benchmark by. |
 | `--only <ids>` | | Comma-separated task ids. |
 
