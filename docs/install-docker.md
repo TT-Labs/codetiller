@@ -35,7 +35,7 @@ The script takes its settings from the environment:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TILLER_HOME` | `/var/lib/tiller` | The working directory on the host: a directory of its own, which the script gives to uid 1000 and closes to other users. An absolute path without `.` or `..` parts. Refused: `/`, a system directory (`/etc`, `/usr`, `/var`, `/var/lib`, `/srv`, `/opt`, `/tmp` and the like) and a home directory itself (`/root`, `/home/<user>`, your `$HOME`); a directory inside one is fine. On the Docker host the directory must be new, empty, or a working directory of tiller already (it has `.env`, `tiller.yaml` or `tiller.db`); a symbolic link, or a directory with anything else in it, is refused. |
+| `TILLER_HOME` | `/var/lib/tiller` | The working directory on the host: a directory of its own, which the script gives to uid 1000 and closes to other users. An absolute path without `.` or `..` parts. Refused: `/`, a system directory (`/etc`, `/usr`, `/var`, `/var/lib`, `/srv`, `/opt`, `/tmp` and the like) and a home directory itself (`/root`, `/home/<user>`, your `$HOME`); a directory inside one is fine. On the Docker host the directory must be new, empty, or a working directory of tiller already (it has `tiller.yaml` or `tiller.db`, or the `.env` this script wrote or one that sets a `TILLER_` variable); a symbolic link, or a directory with anything else in it, is refused. |
 | `TILLER_PORT` | `4317` | The port on the host. |
 | `TILLER_URL` | `http://127.0.0.1:<port>` | The address people open the UI at. |
 | `TILLER_BIND` | `127.0.0.1` | The address the port is published on. |

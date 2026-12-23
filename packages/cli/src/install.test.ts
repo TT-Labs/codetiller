@@ -256,9 +256,31 @@ it('on the docker host only a new or empty directory, or a working dir of tiller
   const again = install({ TILLER_HOME: '/data/tiller' }, undefined, (host) => {
     mkdirSync(at(host, 'data/tiller/artifacts'), { recursive: true })
     writeFileSync(at(host, 'data/tiller/.env'), 'ANTHROPIC_API_KEY=kept\n')
+    writeFileSync(at(host, 'data/tiller/tiller.db'), '')
   })
   expect(again.status).toBe(0)
   expect(readFileSync(at(again.host, 'data/tiller/.env'), 'utf8')).toBe('ANTHROPIC_API_KEY=kept\n')
+
+  // an install that stopped after the root step left only the .env it wrote: taken again; so is
+  // one whose .env was edited since and sets a variable of tiller
+  const first = readFileSync(at(made.host, 'data/tiller/.env'), 'utf8')
+  for (const env of [first, 'ANTHROPIC_API_KEY=k\nTILLER_GITHUB_TOKEN=t\n']) {
+    const r = install({ TILLER_HOME: '/data/tiller' }, undefined, (host) => {
+      mkdirSync(at(host, 'data/tiller'), { recursive: true })
+      writeFileSync(at(host, 'data/tiller/.env'), env)
+    })
+    expect([env, r.status]).toEqual([env, 0])
+  }
+  // the .env of another application marks nothing
+  const app = install({ TILLER_HOME: '/data/app' }, undefined, (host) => {
+    mkdirSync(at(host, 'data/app'), { recursive: true })
+    writeFileSync(
+      at(host, 'data/app/.env'),
+      'DATABASE_URL=x\nANTHROPIC_API_KEY=k\nNOT_TILLER_X=1\n',
+    )
+  })
+  expect(app.status).toBe(1)
+  expect(app.err).toMatch(/not a working dir of tiller/)
 
   // something else lives there (the list of system directories does not know it)
   for (const home of ['/usr/local/bin', '/root/.ssh', '/var/lib/postgresql', '/opt/app']) {

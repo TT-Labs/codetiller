@@ -86,11 +86,17 @@ as_root -v "$(dirname "$home"):/parent" "$image" -c '
   if [ -e "$dir" ]; then
     [ -d "$dir" ] || { echo "TILLER_HOME is not a directory on the docker host" >&2; exit 1; }
     own=
-    for f in .env tiller.yaml tiller.db; do
+    for f in tiller.yaml tiller.db; do
       if [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ]; then own=1; fi
     done
+    # a .env alone says little, many applications have one: it counts when it is the one written
+    # below (an install that stopped before the factory started), or sets a TILLER_ variable
+    if [ -f "$dir/.env" ] && [ ! -L "$dir/.env" ] \
+      && grep -Eq "^# secrets of the factory; never given to an agent$|^TILLER_[A-Z0-9_]+=" "$dir/.env"; then
+      own=1
+    fi
     if [ -z "$own" ] && [ -n "$(ls -A "$dir")" ]; then
-      echo "TILLER_HOME exists on the docker host, is not empty and is not a working dir of tiller (no .env, tiller.yaml or tiller.db in it): give tiller a directory of its own" >&2
+      echo "TILLER_HOME exists on the docker host, is not empty and is not a working dir of tiller (no tiller.yaml or tiller.db in it, no .env of tiller): give tiller a directory of its own" >&2
       exit 1
     fi
   fi
