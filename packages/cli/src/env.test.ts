@@ -40,6 +40,25 @@ it('a tiller.yaml that is wrong is a one-line error naming the key, not a stack'
   }
 })
 
+it('factory.ci takes fix and max_attempts; anything else is an error, not the default', async () => {
+  for (const [ci, message] of [
+    ['{ fix: atuo }', 'tiller.yaml factory.ci.fix: "atuo" is not one of ask, auto, off'],
+    ['{ max_attempts: lots }', 'tiller.yaml factory.ci.max_attempts: a whole number, at least 1'],
+    ['{ max_attempts: 0 }', 'tiller.yaml factory.ci.max_attempts: a whole number, at least 1'],
+    ['{ max_attempts: 1.5 }', 'tiller.yaml factory.ci.max_attempts: a whole number, at least 1'],
+    ['{ fixes: auto }', 'tiller.yaml factory.ci: unknown key fixes (fix, max_attempts)'],
+    ['auto', 'tiller.yaml factory.ci: a mapping with fix and max_attempts'],
+  ] as const) {
+    const e = await refused(`factory:\n  ci: ${ci}\n`)
+    expect(e).toBeInstanceOf(UserError)
+    expect((e as Error).message).toBe(message)
+  }
+  await writeFile(join(dir, 'tiller.yaml'), 'factory:\n  ci: { fix: auto, max_attempts: 3 }\n')
+  expect(loadFactoryConfig().ci).toEqual({ fix: 'auto', max_attempts: 3 })
+  await writeFile(join(dir, 'tiller.yaml'), 'factory:\n  ci: { fix: off }\n')
+  expect(loadFactoryConfig().ci).toEqual({ fix: 'off', max_attempts: 2 })
+})
+
 it('without a tiller.yaml the defaults apply', () => {
   expect(loadFactoryConfig()).toMatchObject({ projects: [], ci: { fix: 'ask', max_attempts: 2 } })
 })

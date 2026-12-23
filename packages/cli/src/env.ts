@@ -311,6 +311,33 @@ function attemptsMax(raw: unknown): number {
   return raw
 }
 
+const CI_FIX = ['ask', 'auto', 'off'] as const
+
+/**
+ * tiller.yaml `factory.ci` over the defaults (`fix: ask`, `max_attempts: 2`). A value it does not
+ * know is an error, as for every other key: `fix: atuo` read as `ask` would leave CI failures
+ * waiting for a person nobody told.
+ */
+function ciSetting(raw: unknown): { fix: (typeof CI_FIX)[number]; max_attempts: number } {
+  if (raw === undefined || raw === null) return { fix: 'ask', max_attempts: 2 }
+  if (typeof raw !== 'object' || Array.isArray(raw))
+    throw new UserError('tiller.yaml factory.ci: a mapping with fix and max_attempts')
+  const { fix = 'ask', max_attempts = 2, ...other } = raw as Record<string, unknown>
+  const unknown = Object.keys(other)
+  if (unknown.length)
+    throw new UserError(
+      `tiller.yaml factory.ci: unknown key ${unknown.join(', ')} (fix, max_attempts)`,
+    )
+  const known = CI_FIX.find((f) => f === fix)
+  if (!known)
+    throw new UserError(
+      `tiller.yaml factory.ci.fix: ${JSON.stringify(fix)} is not one of ${CI_FIX.join(', ')}`,
+    )
+  if (typeof max_attempts !== 'number' || !Number.isInteger(max_attempts) || max_attempts < 1)
+    throw new UserError('tiller.yaml factory.ci.max_attempts: a whole number, at least 1')
+  return { fix: known, max_attempts }
+}
+
 export function loadFactoryConfig(): {
   projects: Project[]
   preflight: PreflightLimits
@@ -342,7 +369,7 @@ export function loadFactoryConfig(): {
         review?: unknown
         git?: unknown
         attempts?: { max?: unknown }
-        ci?: { fix?: unknown; max_attempts?: unknown }
+        ci?: unknown
         max_concurrent?: unknown
         queue?: unknown
         followup?: unknown
@@ -373,13 +400,7 @@ export function loadFactoryConfig(): {
     // how many attempts one task may have side by side; 1 = off
     attempts: { max: attemptsMax(factory?.attempts?.max) },
     // what to do when the repository's CI fails on a task's PR; a human decides unless told otherwise
-    ci: {
-      fix: factory?.ci?.fix === 'auto' || factory?.ci?.fix === 'off' ? factory.ci.fix : 'ask',
-      max_attempts:
-        typeof factory?.ci?.max_attempts === 'number' && factory.ci.max_attempts > 0
-          ? Math.floor(factory.ci.max_attempts)
-          : 2,
-    },
+    ci: ciSetting(factory?.ci),
     // how many tasks run at once: fewer on a small host or a rate-limited token
     maxConcurrent: maxConcurrentSetting(factory?.max_concurrent),
     // whether a task whose files overlap with work in flight waits before its first run, and
