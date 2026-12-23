@@ -10,7 +10,7 @@ import type { CiStatus, PrComment, PrReview } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { MergeSwitch } from './merge-switch.js'
 import { ciMessage } from './messages.js'
-import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
+import { CLOSABLE, detailOf, QUEUEABLE, type WorkItem } from './model.js'
 import { type Parking, STILL_ON, StaysParkedError } from './parking.js'
 import { replyOnPr } from './pr-reply.js'
 import type { PrSyncState } from './pulls.js'
@@ -58,6 +58,15 @@ export class PullSync {
     if (!forge) throw new UserError('no forge configured (TILLER_GITHUB_TOKEN)')
     const out: PrSync = { queued: [], closed: [], errors: [] }
     const heads = new Map<string, string>()
+    // asked once per pass, also when it fails: the opener's account is still known then
+    let asked: Promise<string | undefined> | undefined
+    const account = () => {
+      asked ??= Promise.resolve(forge.account?.()).catch((e: Error) => {
+        this.base.log(`the factory's account not read: ${e.message}`)
+        return undefined
+      })
+      return asked
+    }
     for (const { item: listed, pr } of this.items.pulls.open()) {
       // as it is now: the list was read before the tasks ahead of this one took their time
       const item = this.items.get(listed.id) ?? listed
@@ -65,9 +74,10 @@ export class PullSync {
       if (item.state === 'RUNNING') continue
       try {
         const live = await forge.status(item.repo, pr.number)
-        // whose comments are the factory's: not those of a person whose pull request it adopted
-        const self = await Promise.resolve(forge.account?.()).catch(() => undefined)
-        const status = self === undefined ? live : { ...live, author: self }
+        // whose words are the factory's: the account it acts as now, and the one that opened the
+        // pull request (another one before the credential changed), unless a person had opened it
+        const me = await account()
+        const status = this.personOpened(item.id, pr.number) ? { ...live, author: me } : live
         if (status.state === 'closed') {
           const what = status.merged ? 'merged' : 'closed without merge'
           const text = `PR #${pr.number} ${what}`
@@ -142,7 +152,10 @@ export class PullSync {
         if (unparked && !out.queued.includes(item.id)) out.queued.push(item.id)
         // unparked, and its update is under way: the rest waits for the next pass, as for a run
         if (this.items.get(item.id)?.state === 'RUNNING') continue
-        await this.mergeSwitch.autoMerge(item, pr.number, status, ci, comments, reviews)
+        // without the words of the factory's present account; the opener's are told by `status`
+        const others = async () => (await comments()).filter((c) => !me || c.author !== me)
+        const othersReviews = async () => (await reviews()).filter((r) => !me || r.author !== me)
+        await this.mergeSwitch.autoMerge(item, pr.number, status, ci, others, othersReviews)
         if (failed && (this.deps.ci?.fix ?? 'ask') === 'auto') {
           const sent = await this.fixCi(item.id, 'factory').catch((e: Error) => {
             this.base.log(`${item.id}: CI failure not sent to the agent: ${e.message}`)
@@ -153,7 +166,7 @@ export class PullSync {
             continue
           }
         }
-        await this.noteActivity(item, status.author, await comments(), reviews)
+        await this.noteActivity(item, status.author, await others(), othersReviews)
         for (const comment of await comments()) {
           const message = feedbackMessage(comment)
           if (!message || this.items.pulls.feedbackSeen(item.id, comment.source, comment.id))
@@ -297,6 +310,14 @@ export class PullSync {
       }
     }
     return updated
+  }
+
+  /** the factory adopted pull request `number`, which a person had opened */
+  private personOpened(id: string, number: number): boolean {
+    return this.items.events(id).some((e) => {
+      const adopted = detailOf(e, 'pr_adopted')
+      return adopted?.pr === number && !adopted.own
+    })
   }
 
   /**

@@ -183,6 +183,7 @@ export const EVENT_CAUSES = [
   'unparked',
   'base_merged', // an update merged the base branch into the task's branch
   'pr_conflict', // the forge finds the pull request conflicting with its base
+  'pr_adopted', // a delivery went on in a pull request that was open for the branch already
   'no_pull_request', // a delivery that opened no pull request
   'completed', // the entry that made the task COMPLETED: a person's, or its pull request's merge
   'not_imported', // nothing in the repository imports the package (`import-scan.ts`)
@@ -281,6 +282,8 @@ export const EVENT_DETAILS = {
   unparked: ParkedDetail.extend({ update: z.enum(UNPARK_UPDATES) }),
   /** the head of the base branch it merged, and whether that left conflicts */
   base_merged: z.object({ head: z.string().min(1), conflict: z.boolean() }),
+  /** `own` = the factory had opened it; false = a person had */
+  pr_adopted: z.object({ pr: z.number().int().positive(), own: z.boolean() }),
   not_imported: PackageDetail,
   now_imported: PackageDetail,
   /** the lockfiles, the commands that wrote them, and the commit (abbreviated) */

@@ -379,12 +379,15 @@ export class Delivery {
     const own =
       account !== undefined && pr.author === account && pr.body.includes(openedFor(item.id))
     const by = own ? 'by the factory' : `by ${pr.author ?? 'someone else'}`
-    items.event(
+    items.say(
       item.id,
-      'factory',
       'pr',
-      `adopted PR #${pr.number}: ${pr.url} (already open for the branch, opened ${by}; its title, description and draft state stay as they are)`,
-      { runId },
+      {
+        text: `adopted PR #${pr.number}: ${pr.url} (already open for the branch, opened ${by}; its title, description and draft state stay as they are)`,
+        cause: 'pr_adopted',
+        detail: { pr: pr.number, own },
+      },
+      runId,
     )
     if (!own)
       items.say(

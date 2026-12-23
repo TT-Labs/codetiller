@@ -40,7 +40,7 @@ export interface PrStatus {
   draft?: boolean
   /** auto-merge is enabled on it (by anyone) */
   autoMerge?: boolean
-  /** the account that opened it: the factory's own, unless the factory adopted a person's */
+  /** the account that opened it: the factory's at that time, unless the factory adopted a person's */
   author?: string
 }
 

@@ -9,6 +9,7 @@ import { checkEventRows } from './event-rows.testing.js'
 import { Factory } from './factory.js'
 import { type Forge, GitHubForge, type PrComment, type PrReview, type PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
+import { repoSettings } from './security.js'
 import { seedState } from './state.testing.js'
 import { FAILED_CI, prComment, taskWithPr, withCi } from './test-support.testing.js'
 
@@ -719,6 +720,11 @@ it('on a pull request a person opened and the factory adopted, that person count
   })
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
   forge.account = async () => 'tiller-bot'
+  items.say(item.id, 'pr', {
+    text: 'adopted PR #7',
+    cause: 'pr_adopted',
+    detail: { pr: 7, own: false },
+  })
   items.store.sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', ago(10), item.id)
   const at = ago(4)
   live.comments = [
@@ -727,6 +733,58 @@ it('on a pull request a person opened and the factory adopted, that person count
   ]
   await factory.syncPrs()
   expect(items.lastActivity([item.id]).get(item.id)).toBe(at)
+})
+
+it("after a switch from a personal token to an app, the old account's words on its pull requests stay the factory's; its /tiller is still taken", async () => {
+  const { items, factory, item, live } = withPr([], {
+    state: 'open',
+    merged: false,
+    conflict: false,
+    head: 'a'.repeat(40),
+    author: 'jan',
+  })
+  items.pulls.addPush(item.id, 'a'.repeat(40))
+  items.store.sql.run("UPDATE work_items SET source = 'dependabot' WHERE id = ?", item.id)
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  deps.repos = repoSettings({ 'o/r': { security: { sources: ['dependabot'], merge: 'auto' } } })
+  Object.assign(deps.forge as Forge, {
+    account: async () => 'tiller[bot]',
+    autoMergeGate: async () => ({ branch: 'main', allowed: true, squash: true, required: ['ci'] }),
+    enableAutoMerge: async () => ({ readied: true, enabled: true, state: 'BLOCKED' }),
+    disableAutoMerge: async () => {},
+  })
+  items.store.sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', ago(10), item.id)
+  const quiet = items.lastActivity([item.id]).get(item.id)
+  live.comments = [prComment(1, 'Run 1 pushed', { author: 'jan', at: ago(1) })]
+  await factory.syncPrs()
+  expect(items.lastActivity([item.id]).get(item.id)).toBe(quiet)
+  expect(items.events(item.id).some((e) => e.cause === 'auto_merge_human')).toBe(false)
+
+  live.comments.push(prComment(2, '/tiller rename it', { author: 'jan', at: ago(1) }))
+  expect((await factory.syncPrs()).queued).toEqual([item.id])
+  expect(items.pendingMessages(item.id)).toEqual(['rename it'])
+  // anyone else is a person, as before
+  seedState(items, item.id, ['QUEUED'], 'PR_OPEN')
+  live.comments.push(prComment(3, 'wait', { author: 'alice', at: ago(1) }))
+  await factory.syncPrs()
+  expect(items.events(item.id).some((e) => e.cause === 'auto_merge_human')).toBe(true)
+})
+
+it("the factory's account is asked for once per pass, also when that fails", async () => {
+  const { items, factory, item } = withPr([])
+  const second = items.create({ ...item, title: 'Second' })
+  items.pulls.setPr(second.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
+  seedState(items, second.id, ['IMPORTED'], 'PR_OPEN')
+  let asked = 0
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  ;(deps.forge as Forge).account = async () => {
+    asked++
+    throw new Error('502')
+  }
+  expect((await factory.syncPrs()).errors).toEqual([])
+  expect(asked).toBe(1)
+  await factory.syncPrs()
+  expect(asked).toBe(2)
 })
 
 it('a sync that read a pull request nobody wrote on says so; one that could not read the reviews does not', async () => {
