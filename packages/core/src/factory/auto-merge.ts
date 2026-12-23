@@ -341,17 +341,17 @@ export function settled(
 /**
  * A human on the pull request, in words, or undefined: a comment or review by an account that is
  * neither a bot nor `self` (the account that opened the pull request: the factory's), else a head
- * the factory did not push (`pushed` false; undefined = could not be told, not taken as a push).
+ * the factory did not push (`pushed` false).
  * A head someone else pushed comes first, then the oldest comment, then the oldest review.
  */
 export function humanOnPr(o: {
   head: string
-  pushed: boolean | undefined
+  pushed: boolean
   self: string | undefined
   comments: PrComment[]
   reviews: PrReview[]
 }): string | undefined {
-  if (o.pushed === false) return `the head ${o.head.slice(0, 7)} was not pushed by the factory`
+  if (!o.pushed) return `the head ${o.head.slice(0, 7)} was not pushed by the factory`
   const person = (v: { author: string; bot?: boolean }) =>
     v.author !== '' && v.bot !== true && !v.author.endsWith('[bot]') && v.author !== o.self
   const c = o.comments.find(person)

@@ -498,6 +498,8 @@ export async function eligibleTask() {
   // the diff of the task's branch, as if it bumped lodash only
   internals.mergeSwitch.changesOf = async () => lodashBump()
   const head = await repo.head()
+  // as `delivery.ts` records the head it pushed
+  items.pulls.addPush(item.id, head)
   items.alerts.add(item.id, 'o/r', 'dependabot', [alertOf(1, 'lodash')])
   items.verified(
     item.id,

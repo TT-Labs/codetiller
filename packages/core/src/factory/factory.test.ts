@@ -911,6 +911,23 @@ it('an interrupted preflight is recovered like an interrupted run', async () => 
   expect(items.get(item.id)?.state).toBe('FAILED')
 })
 
+it('a run that finds a workspace of the old layout fails naming it, each time, with the files untouched', async () => {
+  const { items, factory, item, requests } = await preflightFactory('unused')
+  const ws = factory.workspaceDir(item.id)
+  mkdirSync(ws, { recursive: true })
+  writeFileSync(join(ws, 'a.txt'), 'work of an old build')
+  for (const _ of [1, 2]) {
+    await factory.enqueue(item.id)
+    await factory.drain()
+    expect(items.get(item.id)?.state).toBe('FAILED')
+    expect(items.events(item.id).at(-1)?.text).toBe(
+      `run error: ${ws} is a workspace of an older tiller, which this one does not read: save any changes you need from it, move the directory away and enqueue the task again`,
+    )
+    expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('work of an old build')
+  }
+  expect(requests).toEqual([])
+})
+
 it('a preflight that cannot answer twice keeps the gate closed; enqueueing again runs without it', async () => {
   const { items, factory, item, requests } = await preflightFactory('The task looks big to me.')
   seedState(items, item.id, ['IMPORTED'], 'QUEUED')

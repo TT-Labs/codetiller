@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { expect, it } from 'vitest'
+import { WorkItems } from '../factory/items.js'
 import { Pulls } from '../factory/pulls.js'
 import { ReviewLoops } from '../factory/review-loop.js'
 import { UserError } from '../util/errors.js'
 import { Db } from './db.js'
 import { BASE_VERSION, MIGRATIONS, type Migration, migrate, schemaVersion } from './migrate.js'
+import { Store } from './store.js'
 
 const STEPS: Migration[] = [
   { name: 'note on a repository', up: 'ALTER TABLE repos ADD COLUMN note TEXT' },
@@ -222,7 +224,7 @@ it('timeline entries from before verdicts were stored get theirs from the text',
   )
   add.run('factory', 'state', 'verification failed: not an entry of that kind')
 
-  expect(migrate(db, path)).toMatchObject({ from: 2, to: 20, backup: `${path}.before-v20` })
+  expect(migrate(db, path)).toMatchObject({ from: 2, to: 21, backup: `${path}.before-v21` })
   const verdicts = (
     db.prepare('SELECT verdict FROM work_events ORDER BY id').pluck().all() as (string | null)[]
   ).map((v) => (v === null ? null : JSON.parse(v)))
@@ -253,10 +255,10 @@ it('timeline entries from before verdicts were stored get theirs from the text',
     null,
   ])
   // the copy from before the upgrade still has no column
-  const copy = new Database(`${path}.before-v20`, { readonly: true })
+  const copy = new Database(`${path}.before-v21`, { readonly: true })
   expect(columns(copy, 'work_events')).not.toContain('verdict')
   // a second open changes nothing
-  expect(migrate(db, path)).toEqual({ from: 20, to: 20 })
+  expect(migrate(db, path)).toEqual({ from: 21, to: 21 })
 })
 
 it('alerts from before ranges were kept get the columns, with nothing in them', () => {
@@ -272,7 +274,7 @@ it('alerts from before ranges were kept get the columns, with nothing in them', 
   db.prepare(
     "INSERT INTO work_alerts (repo, source, number, item_id, ecosystem, package, manifest, at) VALUES ('o/r', 'dependabot', 1, 'T-1', 'npm', 'lodash', 'package.json', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 3, to: 21 })
   expect(columns(db, 'work_alerts')).toEqual(
     expect.arrayContaining(['vulnerable_range', 'first_patched']),
   )
@@ -350,7 +352,7 @@ it('timeline entries from before people were named get the column, naming nobody
   db.prepare(
     "INSERT INTO work_events (item_id, at, actor, kind, text) VALUES ('T-1', 't', 'human', 'message', 'hi')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 4, to: 21 })
   expect(columns(db, 'work_events')).toContain('person')
   expect(db.prepare('SELECT person FROM work_events').pluck().get()).toBeNull()
 })
@@ -367,7 +369,7 @@ it('pull requests from before their target was kept get the column, NULL = the d
   db.prepare(
     "INSERT INTO work_prs (item_id, number, url, created_at) VALUES ('T-1', 7, 'u', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 5, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 5, to: 21 })
   expect(columns(db, 'work_prs')).toContain('target')
   expect(db.prepare('SELECT target FROM work_prs').pluck().get()).toBeNull()
 })
@@ -386,7 +388,7 @@ it("readings from before readers were named get the column, as the second reader
   db.prepare(
     "INSERT INTO work_reviews (run_id, item_id, head, verdict, created_at) VALUES ('r1', 'T-1', 'h', 'ok', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 6, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 6, to: 21 })
   expect(db.prepare('SELECT reader FROM work_reviews').pluck().get()).toBe('second')
 })
 
@@ -403,7 +405,7 @@ it('readings from before their scope was kept get the columns: full, nothing sen
   db.prepare(
     "INSERT INTO work_reviews (run_id, item_id, head, verdict, created_at) VALUES ('rv-1', 'T-1', 'h', 'ok', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 7, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 7, to: 21 })
   expect(db.prepare('SELECT reader, scope, sent FROM work_reviews').get()).toEqual({
     reader: 'second',
     scope: 'full',
@@ -420,15 +422,15 @@ it('a database from before proofs were kept gets the table, empty, and the versi
   db.prepare(
     "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES ('T-1', 't', '', 'o/r', '', 'default', 'abc', 'tiller/t-1', 'PR_OPEN', 'manual', 't', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 8, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 8, to: 21 })
   expect(columns(db, 'work_proofs')).toEqual(
     expect.arrayContaining(['run_id', 'item_id', 'finding_id', 'state', 'result_after_fix']),
   )
   expect(db.prepare('SELECT count(*) FROM work_proofs').pluck().get()).toBe(0)
   expect(db.prepare('SELECT title FROM work_items').pluck().get()).toBe('t')
   // a tiller from before proofs refuses the database instead of leaving them unread
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -12))).toThrow(
-    'tiller.db has schema version 20, this tiller knows 8',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -13))).toThrow(
+    'tiller.db has schema version 21, this tiller knows 8',
   )
 })
 
@@ -447,7 +449,7 @@ it('proofs from before a fix was checked get the columns and the table, never ru
   db.prepare(
     "INSERT INTO work_proofs (run_id, item_id, finding, state, test_path, result_on_branch, created_at, updated_at) VALUES ('r1', 'T-1', 0, 'proven', 'a.test.ts', 'failed', 't', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 9, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 9, to: 21 })
   expect(
     db.prepare('SELECT after_fix_head, refusal, result_after_fix FROM work_proofs').get(),
   ).toEqual({ after_fix_head: null, refusal: null, result_after_fix: null })
@@ -464,7 +466,7 @@ it('a database from before the review loop gets its tables, empty, and the versi
   for (const t of ['work_review_rounds', 'work_review_findings', 'work_review_loops'])
     db.exec(`DROP TABLE ${t}`)
   db.pragma('user_version = 10')
-  expect(migrate(db, ':memory:')).toEqual({ from: 10, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 10, to: 21 })
   expect(columns(db, 'work_review_rounds')).toEqual(
     expect.arrayContaining(['item_id', 'n', 'head', 'state', 'run_id', 'answer_head']),
   )
@@ -473,8 +475,8 @@ it('a database from before the review loop gets its tables, empty, and the versi
   )
   expect(db.prepare('SELECT count(*) FROM work_review_loops').pluck().get()).toBe(0)
   // a tiller from before the loop refuses the database instead of running rounds it does not record
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -10))).toThrow(
-    'tiller.db has schema version 20, this tiller knows 10',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -11))).toThrow(
+    'tiller.db has schema version 21, this tiller knows 10',
   )
 })
 
@@ -491,14 +493,14 @@ it('proofs from before the refusals said on the pull request were kept get the c
   db.prepare(
     "INSERT INTO work_proofs (run_id, item_id, finding, state, test_path, result_on_branch, refusal, created_at, updated_at) VALUES ('r1', 'T-1', 0, 'proven', 'a.test.ts', 'failed', 'not asked for', 't', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 11, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 11, to: 21 })
   // a refusal from before may never have reached the pull request: a repeat says it once more
   expect(db.prepare('SELECT refusal, refusal_said FROM work_proofs').get()).toEqual({
     refusal: 'not asked for',
     refusal_said: null,
   })
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -9))).toThrow(
-    'tiller.db has schema version 20, this tiller knows 11',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -10))).toThrow(
+    'tiller.db has schema version 21, this tiller knows 11',
   )
 })
 
@@ -605,7 +607,7 @@ it('round entries from before the rounds were kept as data get their cause and t
   )
   const message = event('T-2', '2026-01-01T00:23:00Z', 'factory', 'message', 'second reader: hi')
 
-  expect(migrate(db, ':memory:')).toEqual({ from: 12, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 12, to: 21 })
   const causes = Object.fromEntries(
     (
       db.prepare('SELECT id, cause FROM work_events').all() as {
@@ -668,8 +670,8 @@ it('round entries from before the rounds were kept as data get their cause and t
       created_at: 't',
     },
   ])
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -8))).toThrow(
-    'tiller.db has schema version 20, this tiller knows 12',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -9))).toThrow(
+    'tiller.db has schema version 21, this tiller knows 12',
   )
 })
 
@@ -735,7 +737,7 @@ it('a backfilled round is answered by its first run that delivered a commit; wit
   )
   workRun('s3', 'T-33', 3, '2026-01-01T00:06:00Z', 'c3', 0.25)
 
-  expect(migrate(db, ':memory:')).toEqual({ from: 12, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 12, to: 21 })
   const rounds = (id: string) =>
     db
       .prepare(
@@ -830,7 +832,7 @@ it('findings named by their place get one id across readings: a round report tha
     "INSERT INTO work_review_findings (item_id, key, reader, tag, title, file, line, detail, counts, outcome, round, number, reading, finding, created_at, updated_at) VALUES ('T-1', 'k', 'second', 'quality', 'Expired token passes', 'auth.ts', 10, '', 1, 'open', 1, 1, 'rv-2', 0, 't', 't')",
   ).run()
 
-  expect(migrate(db, ':memory:')).toEqual({ from: 13, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 13, to: 21 })
   const report = (run: string) =>
     JSON.parse(
       db.prepare('SELECT report FROM work_reviews WHERE run_id = ?').pluck().get(run) as string,
@@ -855,8 +857,8 @@ it('findings named by their place get one id across readings: a round report tha
     line: 10,
   })
   // a tiller from before ids refuses the database instead of reading ids as places
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -7))).toThrow(
-    'tiller.db has schema version 20, this tiller knows 13',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -8))).toThrow(
+    'tiller.db has schema version 21, this tiller knows 13',
   )
 })
 
@@ -910,11 +912,11 @@ it('readings from before their base was kept get the column, with nothing in it'
   db.prepare(
     "INSERT INTO work_reviews (run_id, item_id, head, verdict, created_at) VALUES ('rv-1', 'T-1', 'h', 'ok', 't')",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 14, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 14, to: 21 })
   expect(db.prepare('SELECT base FROM work_reviews').pluck().get()).toBeNull()
   // a tiller from before refuses the database instead of reading readings without their base
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -6))).toThrow(
-    'tiller.db has schema version 20, this tiller knows 14',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -7))).toThrow(
+    'tiller.db has schema version 21, this tiller knows 14',
   )
 })
 
@@ -924,7 +926,7 @@ it('a database from before factory spend was kept gets the table, empty, and the
   // as the build before this migration left it
   db.exec('DROP TABLE factory_costs')
   db.pragma('user_version = 15')
-  expect(migrate(db, ':memory:')).toEqual({ from: 15, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 15, to: 21 })
   expect(columns(db, 'factory_costs')).toEqual([
     'id',
     'kind',
@@ -936,8 +938,8 @@ it('a database from before factory spend was kept gets the table, empty, and the
   ])
   expect(db.prepare('SELECT count(*) FROM factory_costs').pluck().get()).toBe(0)
   // a tiller from before refuses the database instead of leaving its --reread spend unreported
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -5))).toThrow(
-    'tiller.db has schema version 20, this tiller knows 15',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -6))).toThrow(
+    'tiller.db has schema version 21, this tiller knows 15',
   )
 })
 
@@ -974,7 +976,7 @@ it('review.after_pr_budget_usd counts readings from the upgrade on; a new databa
   task(old)
   reading(old, 'rv-1', '2026-01-02T00:00:00.000Z')
   const before = new Date().toISOString()
-  expect(migrate(old, ':memory:')).toEqual({ from: 16, to: 20 })
+  expect(migrate(old, ':memory:')).toEqual({ from: 16, to: 21 })
   const mark = old
     .prepare("SELECT at FROM factory_marks WHERE key = 'after_pr_budget_usd'")
     .pluck()
@@ -986,7 +988,7 @@ it('review.after_pr_budget_usd counts readings from the upgrade on; a new databa
   reading(old, 'rv-2', new Date(Date.parse(mark) + 1000).toISOString())
   expect(pulls.readingCostSincePr('T-1')).toBe(5)
   // opening again does not move the mark
-  expect(migrate(old, ':memory:')).toEqual({ from: 20, to: 20 })
+  expect(migrate(old, ':memory:')).toEqual({ from: 21, to: 21 })
   expect(old.prepare('SELECT at FROM factory_marks').pluck().all()).toEqual([mark])
 
   // a new database has no mark: every reading since the pull request opened counts
@@ -1014,12 +1016,12 @@ it('timeline entries from before MCP clients get the column, none of them throug
   db.prepare(
     "INSERT INTO work_events (item_id, at, actor, kind, text) VALUES ('T-1', 't', 'human', 'enqueued', NULL)",
   ).run()
-  expect(migrate(db, ':memory:')).toEqual({ from: 17, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 17, to: 21 })
   expect(columns(db, 'work_events')).toContain('via')
   expect(db.prepare('SELECT via FROM work_events').pluck().get()).toBeNull()
   expect(columns(db, 'mcp_writes')).toEqual(['token', 'day', 'count'])
   // opening again changes nothing
-  expect(migrate(db, ':memory:')).toEqual({ from: 20, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 21, to: 21 })
 })
 
 it('a database from before approaches gets the table, empty, and the version that says so', () => {
@@ -1028,7 +1030,7 @@ it('a database from before approaches gets the table, empty, and the version tha
   // as the build before this migration left it
   db.exec('DROP TABLE work_approaches')
   db.pragma('user_version = 18')
-  expect(migrate(db, ':memory:')).toEqual({ from: 18, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 18, to: 21 })
   expect(columns(db, 'work_approaches')).toEqual([
     'item_id',
     'requested',
@@ -1046,7 +1048,7 @@ it('a database from before approaches gets the table, empty, and the version tha
   ])
   expect(db.prepare('SELECT count(*) FROM work_approaches').pluck().get()).toBe(0)
   // opening again changes nothing
-  expect(migrate(db, ':memory:')).toEqual({ from: 20, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 21, to: 21 })
 })
 
 it('the step that keeps approaches fails on a table without its columns', () => {
@@ -1074,13 +1076,184 @@ it('timeline entries from before details were kept get the column, and are kept 
   insert.run('review', 'second reader skipped: x', 'reading_skipped')
   const rows = () => db.prepare('SELECT * FROM work_events ORDER BY id').all()
   const before = rows() as object[]
-  expect(migrate(db, ':memory:')).toEqual({ from: 19, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 19, to: 21 })
   // nothing is filled in: an entry without a cause is read from its text (`event-cause.ts`)
   expect(rows()).toEqual(before.map((r) => ({ ...r, detail: null })))
   // opening again changes nothing
-  expect(migrate(db, ':memory:')).toEqual({ from: 20, to: 20 })
+  expect(migrate(db, ':memory:')).toEqual({ from: 21, to: 21 })
   // a tiller from before refuses the database
-  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -1))).toThrow(
-    'tiller.db has schema version 20, this tiller knows 19',
+  expect(() => migrate(db, 'tiller.db', MIGRATIONS.slice(0, -2))).toThrow(
+    'tiller.db has schema version 21, this tiller knows 19',
   )
+})
+
+it('verdicts older builds left in the text and preflight records of their shapes are rewritten once; the rest stays as it is', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tiller-migrate-'))
+  const path = join(dir, 'tiller.db')
+  const db = new Database(path)
+  // the tables of version 20 are those of 21: only rows change
+  migrate(db, path, MIGRATIONS.slice(0, 19))
+  db.pragma('user_version = 20')
+  const report = {
+    summary: 's',
+    files: ['a.ts'],
+    concepts: ['c'],
+    dependencies: [],
+    risks: [],
+    questions: [],
+    subtasks: [],
+  }
+  const sizes = { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2 }
+  const from = (source: string, accepts: string) => ({
+    enabled: source,
+    max_files: source,
+    max_concepts: source,
+    tolerance: source,
+    accept_recommendations: accepts,
+  })
+  const current = {
+    report,
+    limits: {
+      source: 'model',
+      model: 'm',
+      // another order of keys than this build writes: not a reason to write the row again
+      from: { ...from('default', 'project'), max_files: 'model' },
+      ...sizes,
+      accept_recommendations: true,
+    },
+  }
+  const { accept_recommendations: _, ...perModel } = {
+    ...from('default', 'default'),
+    max_files: 'model',
+  }
+  // task → its record as stored, and as it is after the migration; one entry = left as it is
+  const records: Record<string, [before: string | null, after?: unknown]> = {
+    'T-bare': [JSON.stringify(report), { report, limits: null }],
+    'T-source': [
+      JSON.stringify({ report, limits: { ...sizes, source: 'project' } }),
+      {
+        report,
+        limits: {
+          ...sizes,
+          source: 'project',
+          accept_recommendations: false,
+          model: null,
+          from: from('project', 'default'),
+        },
+      },
+    ],
+    'T-from': [
+      JSON.stringify({
+        report: null,
+        limits: { ...sizes, source: 'model', model: 'm', from: perModel },
+      }),
+      {
+        report: null,
+        limits: {
+          ...sizes,
+          source: 'model',
+          model: 'm',
+          from: { ...perModel, accept_recommendations: 'default' },
+          accept_recommendations: false,
+        },
+      },
+    ],
+    'T-half': [JSON.stringify({ report }), { report, limits: null }],
+    'T-current': [JSON.stringify(current, null, 1)],
+    'T-no-limits': [JSON.stringify({ report, limits: null })],
+    'T-null': [null],
+    'T-broken': ['{oops'],
+    'T-list': ['[1]'],
+    'T-unknown-source': [JSON.stringify({ report, limits: { ...sizes, source: 'elsewhere' } })],
+    'T-bad-from': [JSON.stringify({ report, limits: { ...sizes, source: 'project', from: 1 } })],
+  }
+  const item = db.prepare(
+    "INSERT INTO work_items (id, title, body, repo, dataset, config, base_commit, branch, state, source, created_at, updated_at) VALUES (?, 't', '', 'o/r', '', 'default', 'abc', 'b', 'COMPLETED', 'manual', 't', 't')",
+  )
+  const preflight = db.prepare(
+    "INSERT INTO work_preflights (item_id, run_id, verdict, report, cost_usd, created_at) VALUES (?, 'r', 'pass', ?, 0.1, 't')",
+  )
+  for (const [id, [before]] of Object.entries(records)) {
+    item.run(id)
+    preflight.run(id, before)
+  }
+  const event = db.prepare(
+    "INSERT INTO work_events (item_id, at, actor, kind, text, verdict) VALUES ('T-bare', 't', ?, ?, ?, ?)",
+  )
+  const failed = 'verification failed: 1 of 3 tests newly failing\n- a > b'
+  event.run('factory', 'verification', failed, null)
+  event.run('factory', 'verification', 'verification passed: 3 tests', '{"status":"error"}')
+  event.run('factory', 'verification', 'verification passed: 3 tests', '{oops')
+  event.run('factory', 'verification', 'skipped: no changes on the branch', null)
+  event.run('human', 'verification', failed, null)
+  event.run('factory', 'state', failed, null)
+
+  const rows = (table: string) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()
+  const before = {
+    preflights: rows('work_preflights') as { item_id: string; report: string | null }[],
+    events: rows('work_events') as { verdict: string | null }[],
+  }
+  expect(migrate(db, path)).toEqual({ from: 20, to: 21, backup: `${path}.before-v21` })
+
+  // every other column of the rows, and every row that is current or cannot be read, is unchanged
+  const migrated = rows('work_preflights') as typeof before.preflights
+  expect(migrated).toEqual(
+    before.preflights.map((row) => {
+      const after = records[row.item_id]?.[1]
+      return after === undefined ? row : { ...row, report: expect.any(String) }
+    }),
+  )
+  for (const row of migrated) {
+    const after = records[row.item_id]?.[1]
+    if (after !== undefined) expect(JSON.parse(row.report as string)).toEqual(after)
+  }
+  const verdict = {
+    status: 'fail',
+    failing: ['a > b'],
+    removed: [],
+    gone: [],
+    sensitive: [],
+    unproven: [],
+    baseChecks: [],
+    checks: [],
+    more: {},
+  }
+  const events = rows('work_events') as typeof before.events
+  expect(events).toEqual([
+    { ...before.events[0], verdict: expect.any(String) },
+    ...before.events.slice(1),
+  ])
+  expect(JSON.parse(events[0]?.verdict as string)).toEqual(verdict)
+
+  // the copy is the database from before
+  const copy = new Database(`${path}.before-v21`, { readonly: true })
+  expect(schemaVersion(copy)).toBe(20)
+  expect(copy.prepare('SELECT * FROM work_preflights ORDER BY rowid').all()).toEqual(
+    before.preflights,
+  )
+  copy.close()
+  // a second open changes nothing
+  expect(migrate(db, path)).toEqual({ from: 21, to: 21 })
+  expect(rows('work_preflights')).toEqual(migrated)
+  expect(rows('work_events')).toEqual(events)
+  db.close()
+
+  // and this build reads what the migration wrote
+  const items = new WorkItems(new Store(path, dir))
+  expect(items.preflight('T-bare')).toMatchObject({ report, limits: null })
+  expect(items.preflight('T-source')).toMatchObject(records['T-source']?.[1] as object)
+  expect(items.preflight('T-from')).toMatchObject(records['T-from']?.[1] as object)
+  expect(items.preflight('T-current')).toMatchObject(current)
+  expect(items.preflight('T-null')).toMatchObject({ verdict: 'pass', report: null, limits: null })
+  expect(items.preflight('T-unknown-source')).toMatchObject({ report, limits: null })
+  expect(items.events('T-bare').map((e) => e.verdict?.status ?? null)).toEqual([
+    'fail',
+    'error',
+    null,
+    null,
+    null,
+    null,
+  ])
+  expect(items.events('T-bare')[0]?.verdict).toMatchObject(verdict)
+  items.store.db.close()
 })

@@ -3,6 +3,7 @@ import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import Database from 'better-sqlite3'
 import { UserError } from '../util/errors.js'
+import { oldShapes } from './migrate-compat.js'
 import { findingIds } from './migrate-findings.js'
 import { roundRows } from './migrate-rounds.js'
 import { verdictColumn } from './migrate-verdicts.js'
@@ -249,6 +250,11 @@ export const MIGRATIONS: Migration[] = [
       ).map((c) => c.name)
       if (!columns.includes('detail')) db.exec('ALTER TABLE work_events ADD COLUMN detail TEXT')
     },
+  },
+  {
+    name: 'verification entries without a stored verdict get it from their text, and preflight records of older builds the shape of today (work_events.verdict, work_preflights.report)',
+    // what cannot be read stays as it is
+    up: oldShapes,
   },
 ]
 

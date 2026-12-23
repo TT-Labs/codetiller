@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { type Db, fromJson, toJson } from '../store/db.js'
-import { verdictOfText } from '../store/migrate-verdicts.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import { Alerts } from './dependabot.js'
@@ -38,38 +37,25 @@ import { Moves } from './transitions.js'
 import { type Verdict, VerdictSchema } from './verdict.js'
 
 const SourceSchema = z.enum(LIMITS_SOURCES)
-// compat: remove in release 0.4.0: `model` and `from` may be missing (records from before per-model
-// limits, which also have a narrower `source`), and `from.accept_recommendations`
 const LimitsSchema = PreflightLimitsSchema.extend({
   source: SourceSchema,
-  model: z.string().nullable().optional(),
-  from: z
-    .object({
-      enabled: SourceSchema,
-      max_files: SourceSchema,
-      max_concepts: SourceSchema,
-      tolerance: SourceSchema,
-      // records from before the setting have none
-      accept_recommendations: SourceSchema.optional(),
-    })
-    .optional(),
+  model: z.string().nullable(),
+  from: z.object({
+    enabled: SourceSchema,
+    max_files: SourceSchema,
+    max_concepts: SourceSchema,
+    tolerance: SourceSchema,
+    accept_recommendations: SourceSchema,
+  }),
 })
 /**
- * The column holds `{ report, limits }`; records from before per-repository limits hold the
- * bare report.
- *
- * compat: remove in release 0.4.0: the bare report (the first `transform`).
+ * The column holds `{ report, limits }` and nothing else (migration 20 → 21 rewrote the records of
+ * older builds); one of the two that cannot be read does not cost the other.
  */
-const StoredPreflight = z
-  .record(z.string(), z.unknown())
-  .transform((o) => ('limits' in o || 'report' in o ? o : { report: o }))
-  .pipe(
-    z.object({
-      // one of the two that cannot be read does not cost the other
-      report: PreflightReportSchema.nullable().default(null).catch(null),
-      limits: LimitsSchema.nullable().default(null).catch(null),
-    }),
-  )
+const StoredPreflight = z.strictObject({
+  report: PreflightReportSchema.nullable().catch(null),
+  limits: LimitsSchema.nullable().catch(null),
+})
 
 export type NewWorkItem = Omit<
   WorkItem,
@@ -80,7 +66,7 @@ export interface Preflight {
   verdict: PreflightVerdict
   /** the agent's estimates; null when the preflight failed or was skipped */
   report: PreflightReport | null
-  /** the limits this task was gated with (they differ per repository); absent on older records */
+  /** the limits this task was gated with (they differ per repository); null = not recorded */
   limits?: ResolvedLimits | null
   /** artifacts dir of the assessment run */
   run_id: string | null
@@ -368,14 +354,7 @@ export class WorkItems {
       .map((e) => ({
         ...e,
         ...(e.actor === 'factory' && e.cause === null ? classified(e) : {}),
-        verdict:
-          fromJson(e.verdict, VerdictSchema, 'verification verdict') ??
-          // compat: remove in release 0.4.0: verdictOfText.
-          // no stored verdict on an entry that states one: written by a factory of the build
-          // before verdicts were stored, still running after the upgrade. Read as that build did.
-          (e.kind === 'verification' && e.actor === 'factory'
-            ? (VerdictSchema.safeParse(verdictOfText(e.text)).data ?? null)
-            : null),
+        verdict: fromJson(e.verdict, VerdictSchema, 'verification verdict'),
       }))
   }
 

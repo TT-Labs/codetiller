@@ -341,6 +341,28 @@ How to upgrade each installation: [Docker](install-docker.md#upgrade), [Kubernet
 
 On a Docker host the factory replaces the model gateway itself when the gateway's script changes. On Kubernetes the gateway is a Deployment of its own and keeps running the old version until it is updated and restarted (`kubectl -n tiller rollout restart deploy/tiller-gateway`). An older gateway ignores settings it does not know: with [`factory.followup.cache_ttl: 1h`](configuration.md#factoryfollowup) its runs keep the five-minute cache, and the factory logs that the gateway does not know the setting.
 
+### Upgrading to 0.4.0
+
+Release 0.4.0 no longer reads what older builds left in shapes of their own. The database is rewritten once, when 0.4.0 first opens it (schema version 21, with the copy described above). Workspaces and prompts are your files: the factory leaves them alone and says what to do.
+
+Before the upgrade, stop the factory. A row an older factory writes after it is no longer interpreted.
+
+- **Verdicts.** A verification entry from before verdicts were stored gets its verdict from its text. The text named the first ten tests or files of a list and counted the rest, so the verdict does too. A stored verdict that cannot be read counts as none, and [`merge: auto`](configuration.md#merge-decision) does not merge without one.
+- **Preflight records.** Records from before the limits, the model or the origin of each limit were kept get the shape of today. An old record kept one origin for all its limits, the most specific level that set any. `tiller task show` now names that origin next to each limit, so for a record with limits of a repository or a project it is approximate: a limit marked `(repository)` may have come from the project or the default. The numbers are the ones the task was judged by.
+- **Pull requests with no push recorded.** The factory records each head it pushes. A pull request from before it did so has none, and is now treated as not the factory's:
+  - Auto-merge stays off. If the factory had turned it on, the next sync turns it off and says so on the timeline. This holds for the rest of that task, as after any [takeover by a human](configuration.md#auto-merge): a human merges.
+  - A CI failure is not sent to the agent (`the pull request is at a commit the factory did not push`) until a later run of the task pushes and so records a head. `/tiller <message>` on the pull request still starts such a run.
+- **Workspaces of the old layout.** A directory `.cache/work/task-<id>` without its git directory `.cache/work/task-<id>.repo` is no longer taken over. A run of that task fails with `… is a workspace of an older tiller, which this one does not read: …` and leaves the files as they are. Save any changes you need, move the directory away and enqueue the task again: the run then starts in a new workspace from the task's base commit.
+- **Prompts of `review.classify: weight`.** It reads only `review-weight.md` and `review-round-weight.md`. If your working directory has its own `prompts/factory/review.md` or `review-round.md` for it, copy each to the matching name. Until then the shipped prompt is used, and the factory logs a warning. See [the prompts](verification.md#concern-or-note).
+
+To see beforehand which open pull requests go to a human, run this on the database, or on a copy of it:
+
+```sql
+SELECT i.id, p.url FROM work_items i JOIN work_prs p ON p.item_id = i.id
+WHERE i.state NOT IN ('COMPLETED', 'CANCELLED')
+  AND NOT EXISTS (SELECT 1 FROM work_pushes w WHERE w.item_id = i.id);
+```
+
 ## Stopping and crashes
 
 Stopping the factory (`docker compose stop`, deleting the pod, ctrl-c) ends the sandbox containers it started. A run that was in flight is recorded as failed, and its task can be queued again; nothing is lost but the work of that run.
