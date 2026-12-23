@@ -1,9 +1,13 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { UserError } from '@codetiller/core'
+import { Command } from 'commander'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
+import { register as benchmark } from './commands/benchmark.js'
+import { register as improve } from './commands/improve.js'
 import {
   FACTORY_KEYS,
   loadContainerGb,
@@ -13,6 +17,7 @@ import {
   loadRunVolumeDays,
   loadServerConfig,
   loadWorkspaceGb,
+  openFactory,
   serviceName,
 } from './env.js'
 
@@ -23,6 +28,7 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -197,4 +203,53 @@ it('names the gateway and the registry proxy after the working dir: two installa
   vi.spyOn(process, 'cwd').mockReturnValue(join(dir, 'other'))
   expect(serviceName('gateway')).not.toBe(gateway)
   expect(serviceName('registry')).not.toBe(registry)
+})
+
+it('top-level keys that start with x- hold YAML anchors, and are taken', async () => {
+  await writeFile(
+    join(dir, 'tiller.yaml'),
+    'x-limits: &l { max_files: 5 }\nfactory: { preflight: *l }\n',
+  )
+  expect(loadFactoryConfig().preflight.max_files).toBe(5)
+  expect(((await refused('factory: { x-limits: {} }')) as Error).message).toContain(
+    'unknown key factory.x-limits',
+  )
+})
+
+it('a tiller.yaml that is refused stops a command before the database is opened, and so migrated', async () => {
+  vi.stubEnv('ANTHROPIC_API_KEY', 'k')
+  vi.spyOn(console, 'log').mockImplementation(() => {})
+  const db = join(dir, 'tiller.db')
+  const typo = 'factory: { reviw: {} }'
+  for (const [yaml, worker] of [
+    [typo, false],
+    [typo, true],
+    ['prices: { some-model: cheap }', false],
+    ['factory: { ci: { fix: atuo } }', false],
+    ['factory: { run_volume_days: never }', true],
+  ] as const) {
+    const e = await refused(yaml, () => openFactory(() => {}, { worker }))
+    expect(e, yaml).toBeInstanceOf(UserError)
+    expect(existsSync(db), yaml).toBe(false)
+  }
+  // the commands that open the database without a factory
+  await mkdir(join(dir, 'datasets/d/tasks'), { recursive: true })
+  await writeFile(
+    join(dir, 'datasets/d/profile.yaml'),
+    'image: i\nparser: vitest-json\ntoolchains: [{ lockfile: l, setup: s, test: t }]\n',
+  )
+  await writeFile(join(dir, 'datasets/d/split.yaml'), 'train: []\n')
+  await writeFile(join(dir, 'tiller.yaml'), typo)
+  for (const args of [
+    ['benchmark', '--dataset', 'd', '--config', 'default'],
+    ['improve', '--benchmark', 'b', '--dataset', 'd', '--skill', 's'],
+  ]) {
+    const program = new Command()
+    benchmark(program)
+    improve(program)
+    await expect(program.parseAsync(args, { from: 'user' }), args[0]).rejects.toThrow(
+      'unknown key factory.reviw',
+    )
+    expect(existsSync(db), args[0]).toBe(false)
+  }
 })

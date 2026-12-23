@@ -189,7 +189,8 @@ function checkKeys(yaml: unknown): asserts yaml is TillerYaml {
   const unknown: string[] = []
   const check = (keys: string[], known: readonly string[], under: '' | 'factory.') => {
     for (const key of keys) {
-      if (known.includes(key)) continue
+      // `x-…` holds what YAML anchors point to, as in a compose file
+      if (known.includes(key) || (!under && key.startsWith('x-'))) continue
       if (!under && Object.hasOwn(FORMER_KEYS, key)) {
         if (saidFormer.has(key)) continue
         saidFormer.add(key)
@@ -687,7 +688,6 @@ export function openFactory(
   log: (m: string) => void = console.log,
   opts: { worker?: boolean } = {},
 ) {
-  const store = openStore()
   // the worker's containers and networks are marked as its own: see `runWorker`
   const owner = opts.worker ? workerName() : undefined
   const sandbox = dockerSandbox(owner)
@@ -695,6 +695,12 @@ export function openFactory(
   const key = process.env.ANTHROPIC_API_KEY ?? (ON_KUBERNETES ? '' : undefined)
   const github = githubAuth()
   const forge = github ? new GitHubForge(github) : undefined
+  const settings = { ...loadFactoryConfig(), prices: loadPrices() }
+  if (opts.worker) loadRunVolumeDays()
+  const gateway = key === undefined ? undefined : modelGateway(key, owner)
+  // last: a tiller.yaml that is refused leaves the database as it is, not migrated by a release
+  // that then does not start
+  const store = openStore()
   const factory = createFactory({
     store,
     sandbox,
@@ -706,11 +712,10 @@ export function openFactory(
     root: resolve('.'),
     defaults: DEFAULTS,
     env: key === undefined ? undefined : key ? { ANTHROPIC_API_KEY: key } : {},
-    gateway: key === undefined ? undefined : modelGateway(key, owner),
-    prices: loadPrices(),
+    gateway,
     forge,
     tracker: github ? new GitHubIssues(github) : undefined,
-    ...loadFactoryConfig(),
+    ...settings,
     log,
   })
   return { store, factory, sandbox }

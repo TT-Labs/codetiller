@@ -115,7 +115,9 @@ prices: {}
 
 A key that is no setting, at the top level or directly under `factory`, is an error that names it and, when one is close, the key it was probably meant to be: `tiller.yaml: unknown key factory.reviw (did you mean factory.review?)`. So is YAML that does not parse. Every command that reads the file stops there, `tiller ui`, `tiller daemon` and `tiller doctor` included, with exit code 1 and nothing started. Check a file you edited with `tiller doctor` before you restart the factory.
 
-Four keys of the first example file are the exception: `paths`, `env`, `concurrency` and `defaults`. Nothing ever read them, so they are ignored with a warning, and you can remove them. For `concurrency`, set `factory.max_concurrent`.
+Top-level keys that start with `x-` are yours, for example to hold a value that YAML anchors point to. The file is read before the database is opened, so a refused file leaves the database as it was.
+
+Four keys of the first example file are ignored too: `paths`, `env`, `concurrency` and `defaults`. Nothing ever read them, so the factory only warns, and you can remove them. For `concurrency`, set `factory.max_concurrent`.
 
 ### factory.max_concurrent
 

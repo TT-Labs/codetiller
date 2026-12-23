@@ -44,6 +44,8 @@ export function register(program: Command) {
           string[]
         >
         const trainIds = new Set(split[opts.split] ?? [])
+        // reads tiller.yaml: refused before the database is opened
+        const sandbox = dockerSandbox()
         await withStore(async (store) => {
           const bm = store.findBenchmark(opts.benchmark)
           if (!bm) throw new Error(`benchmark not found: ${opts.benchmark}`)
@@ -56,7 +58,7 @@ export function register(program: Command) {
           )
           if (failed.length === 0) return
           const deps = {
-            sandbox: dockerSandbox(),
+            sandbox,
             workspaces: new GitWorkspaces(resolve('.cache')),
             profile,
             artifactsDir: resolve('artifacts'),
