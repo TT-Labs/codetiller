@@ -9,7 +9,7 @@ import {
   nowImportedEvent,
   scanImports,
 } from './import-scan.js'
-import { type LockfileResult, updateLockfiles } from './lockfile.js'
+import { type LockfileResult, lockfileRecords, updateLockfiles } from './lockfile.js'
 import { detailOf, type WorkItem, type WorkRun } from './model.js'
 import { commitMessage } from './naming.js'
 import { blocked, describeFacts, type RegistryFacts, taskRegistryFacts } from './registry-facts.js'
@@ -48,9 +48,7 @@ export async function lockfiles(
   log: (m: string) => void,
 ): Promise<{ head: string } | { fail: string }> {
   let r: LockfileResult
-  const records = base.items
-    .events(item.id)
-    .flatMap((e) => detailOf(e, 'lockfile_written') ?? detailOf(e, 'lockfile_in_step') ?? [])
+  const records = lockfileRecords(base.items.events(item.id))
   try {
     const profile = await base.profiles.forTask(item)
     r = await updateLockfiles(
@@ -71,7 +69,13 @@ export async function lockfiles(
   const ran = r.commands.map((c) => `\`${c}\``).join(', ')
   if (!r.files.length) {
     // kept like a write: the next delivery finds the lockfile made already
-    const detail = { commands: r.commands, commit: head, derived: r.derived, base: from }
+    const detail = {
+      commands: r.commands,
+      commit: head,
+      derived: r.derived,
+      base: from,
+      outputs: r.outputs,
+    }
     const text = `lockfile in step with the manifests (${ran})`
     base.items.say(item.id, 'state', { text, cause: 'lockfile_in_step', detail }, of.run?.id)
     return { head }
@@ -99,6 +103,7 @@ export async function lockfiles(
     commit: after.slice(0, 8),
     derived: r.derived,
     base: from,
+    outputs: r.outputs,
   }
   base.items.say(item.id, 'state', lockfileWrittenEvent(wrote), of.run?.id)
   if (lost.length)

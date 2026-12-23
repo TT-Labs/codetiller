@@ -160,6 +160,7 @@ it('runs the package manager on the install network only and writes the lockfile
     commands: ['pnpm install --lockfile-only --ignore-scripts'],
     derived: ['pnpm-lock.yaml'],
     replaced: [],
+    outputs: ['pnpm-lock.yaml'],
   })
   expect(readFileSync(join(ws, 'pnpm-lock.yaml'), 'utf8')).toBe(
     'lodash: 4.18.0\ntarball: https://registry.npmjs.org/lodash/-/lodash-4.18.0.tgz\n',
@@ -205,6 +206,7 @@ it('the profile names the command; nothing runs without a changed manifest', asy
     commands: ['pnpm install --lockfile-only --offline=false'],
     derived: [],
     replaced: [],
+    outputs: ['pnpm-lock.yaml'],
   })
 })
 
@@ -260,6 +262,7 @@ it('never reads through a link the package manager planted, nor writes through o
     commands: ['pnpm install --lockfile-only --ignore-scripts'],
     derived: [],
     replaced: [],
+    outputs: ['pnpm-lock.yaml'],
   })
   // a link in the workspace is replaced, the file it points at stays as it was
   rmSync(join(ws, 'pnpm-lock.yaml'))
@@ -410,6 +413,7 @@ it('a lockfile of no known toolchain and no `lock` is skipped with a note, never
     commands: ['make lock'],
     derived: [],
     replaced: [],
+    outputs: ['Cargo.lock'],
   })
 })
 
@@ -584,6 +588,7 @@ it('npm: the step rewrites npm-shrinkwrap.json, whether the profile names it or 
       // package-lock.json beside it is the base's still
       derived: Object.keys(files),
       replaced: [],
+      outputs: ['package-lock.json', 'npm-shrinkwrap.json'],
     })
     expect(readFileSync(join(ws, 'npm-shrinkwrap.json'), 'utf8')).toBe(shrinkwrap('4.18.0'))
   }

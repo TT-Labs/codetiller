@@ -1647,6 +1647,7 @@ it('the second reader is told which files the factory wrote and what the resolve
         commit: head.slice(0, 8),
         derived: ['pnpm-lock.yaml'],
         base: item.base_commit,
+        outputs: ['pnpm-lock.yaml'],
       },
     }),
   )

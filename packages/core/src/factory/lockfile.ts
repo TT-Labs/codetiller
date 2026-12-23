@@ -9,6 +9,7 @@ import type { Sandbox } from '../sandbox/sandbox.js'
 import { stableStringify } from '../util/hash.js'
 import { linkFree } from '../util/links.js'
 import { isAncestor } from './git-read.js'
+import { detailOf, type WorkEvent } from './model.js'
 import type { TaskRepo } from './repo.js'
 import { parseJson } from './resolved-version.js'
 import { shellQuote } from './verdict.js'
@@ -190,6 +191,8 @@ export interface LockfileRecord {
   commit: string
   derived?: string[]
   base?: string
+  /** every file of the steps that ran, made from the base's or not */
+  outputs?: string[]
 }
 
 export type LockfileResult =
@@ -204,6 +207,8 @@ export type LockfileResult =
       derived: string[]
       /** those of `files` that held something else than the base's lockfile at the head */
       replaced: string[]
+      /** every file the steps that ran could write */
+      outputs: string[]
     }
   /** `written`: what the step had already changed in the workspace, for the caller to restore */
   | { status: 'fail'; note: string; written?: string[] }
@@ -214,8 +219,6 @@ interface Step {
   outputs: string[]
   /** those of `outputs` the command makes from the base's lockfile, put there before it runs */
   derived: string[]
-  /** does the package manager read this file for them (a manifest, its settings)? */
-  reads: (path: string) => boolean
 }
 
 const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s)
@@ -260,7 +263,6 @@ async function plan(
         outputs: modules.flatMap((d) => [at(d, 'go.mod'), at(d, 'go.sum')]),
         // go.mod is the manifest: what it says is the agent's
         derived: own ? modules.map((d) => at(d, 'go.sum')) : [],
-        reads: (p) => readsFor(install, p),
       })
       continue
     }
@@ -285,7 +287,6 @@ async function plan(
       command: how.command,
       outputs,
       derived: ownCommand(install) ? outputs : [],
-      reads: (p) => readsFor(install, p),
     })
   }
   return steps
@@ -299,11 +300,14 @@ function ownCommand(install: Pick<Install, 'lockfile' | 'lock'>): boolean {
   return !!how && 'command' in how && (!install.lock || install.lock === how.command)
 }
 
+const isLockfile = (path: string) =>
+  [...JS_LOCKFILES, ...PY_LOCKFILES, 'go.sum'].includes(basename(path))
+
 /** Does the package manager of `install` read `path` when it writes the lockfile? */
 function readsFor(install: Pick<Install, 'lockfile' | 'lock'>, path: string): boolean {
   const name = basename(path)
   if (MANIFESTS.includes(name)) return concerns(install, path)
-  if ([...JS_LOCKFILES, ...PY_LOCKFILES, 'go.sum'].includes(name)) return false
+  if (isLockfile(path)) return false
   const file = installFile(path)
   const manifest = manifestOf(install.lockfile)
   const own = manifest === 'package.json' ? 'js' : manifest === 'go.mod' ? 'go' : 'py'
@@ -370,6 +374,95 @@ async function decides(repo: TaskRepo, from: string, to: string, paths: string[]
   return false
 }
 
+/** the words of a settings file that could name a file: `pnpmfile=./hooks/pnpm.cjs` */
+const NAMES = /[^\s"'`,;=:()[\]{}<>|&]+/g
+/** Is `path` a file whose text may name others the package manager loads: its settings, a hook? */
+const naming = (path: string) =>
+  !!installFile(path)?.names || /(^|\/)\.pnpmfile\.[cm]?js$/.test(path)
+
+/**
+ * Those of the changed `paths` that the package manager reads when it writes `lockfile`: the
+ * manifests, its settings and hooks, and a file that one of those names, at either commit.
+ */
+async function inputsAmong(
+  repo: TaskRepo,
+  lockfile: string,
+  from: string,
+  to: string,
+  paths: string[],
+): Promise<string[]> {
+  const reads = (p: string) => readsFor({ lockfile }, p)
+  const rest = paths.filter((p) => !reads(p) && !isLockfile(p))
+  if (!rest.length) return paths.filter(reads)
+  const named = new Set<string>()
+  for (const commit of [from, to])
+    for (const p of await repo.paths(commit)) {
+      if (!reads(p)) continue
+      // of the manifests only the one beside the lockfile: a large workspace has hundreds
+      const manifest = MANIFESTS.includes(basename(p)) && dirOf(p) === dirOf(lockfile)
+      if (!manifest && !naming(p)) continue
+      const text = (await regularAt(repo, commit, p)) ?? ''
+      for (const word of (manifest ? dependencyPart(p, text) : text).match(NAMES) ?? [])
+        named.add(basename(word))
+    }
+  return paths.filter((p) => reads(p) || (rest.includes(p) && named.has(basename(p))))
+}
+
+/** the newest record that speaks of the lockfile: it replaces every older one */
+const newest = (records: LockfileRecord[] | undefined, file: string) =>
+  records
+    ?.filter((r) => [r.files, r.derived, r.outputs].some((list) => list?.includes(file)))
+    .at(-1)
+
+/**
+ * Whose is the lockfile at `head`? The invariant of the step and of what the second reader is told:
+ *
+ *   a lockfile is vouched for only while it is what the step makes of the base's lockfile and of
+ *   the inputs AT THIS HEAD. The inputs are all that the diff shows of what steered it, so once
+ *   one of them is changed or taken back, what it brought in must go as well.
+ *
+ * `null`: not the step's (never made by it, edited since, or its newest record says it was not made
+ * from the base's). Else the step's, and its inputs since then are the `same`, `edited` in what
+ * decides no dependency, or it is `stale`: they changed, or the base did, and it is made again.
+ */
+async function standing(
+  repo: TaskRepo,
+  records: LockfileRecord[] | undefined,
+  file: string,
+  base: string,
+  head: string,
+): Promise<'same' | 'edited' | 'stale' | null> {
+  const r = newest(records, file)
+  if (!r?.derived?.includes(file)) return null
+  if (!(await isAncestor(repo, r.commit, head).catch(() => false))) return null
+  const paths = await differing(repo, r.commit, head)
+  if (paths.includes(file)) return null
+  if (r.base !== base) return 'stale'
+  const inputs = await inputsAmong(repo, file, r.commit, head, paths)
+  if (!inputs.length) return 'same'
+  return (await decides(repo, r.commit, head, inputs)) ? 'stale' : 'edited'
+}
+
+/** Those of `files` that hold no entry of the agent's at `head`: see {@link standing}. */
+export async function vouchedFor(
+  repo: TaskRepo,
+  records: LockfileRecord[],
+  files: string[],
+  base: string,
+  head: string,
+): Promise<string[]> {
+  const out: string[] = []
+  for (const f of files) {
+    const is = await standing(repo, records, f, base, head)
+    if (is === 'same' || is === 'edited') out.push(f)
+  }
+  return out
+}
+
+/** what the step left on a task's timeline, oldest first */
+export const lockfileRecords = (events: WorkEvent[]): LockfileRecord[] =>
+  events.flatMap((e) => detailOf(e, 'lockfile_written') ?? detailOf(e, 'lockfile_in_step') ?? [])
+
 /** What a step starts from. */
 interface Start {
   /** the lockfiles are the step's already: it does not run */
@@ -382,45 +475,79 @@ interface Start {
 
 /**
  * What the step starts from at `head`:
- * - its own earlier result, when that is still there and was made from this `base` by this
- *   command: kept when nothing the package manager reads changed since, else brought up to date
- *   when only fields that decide no dependency did (a script, the root's version);
- * - the base's lockfile, when the change since `base` touches what decides the lockfile;
+ * - its own earlier result ({@link standing}) made by this command: kept while its inputs are the
+ *   same, brought up to date when only a script or the root's version changed;
+ * - the base's lockfile, when that result is stale, or when the change since `base` touches what
+ *   decides the lockfile;
  * - else the head's as it is: an edit of the lockfile alone, beside a new script, is the change.
  */
 async function startOf(deps: LockfileDeps, s: Step, base: string, head: string): Promise<Start> {
-  const { repo } = deps
+  const { repo, records } = deps
   if (!s.derived.length) return { reset: false, derived: false }
-  const last = (f: string) =>
-    deps.records?.filter((r) => r.files?.includes(f) || r.derived?.includes(f)).at(-1)
-  const texts = new Map<string, string | null>()
-  for (const f of s.derived) texts.set(f, await regularAt(repo, head, f))
-  const there = s.derived.filter((f) => texts.get(f) !== null)
-  const records = new Set(there.map(last))
-  let own = there.length > 0 && s.derived.every((f) => there.includes(f) || !last(f))
-  const since: { commit: string; paths: string[] }[] = []
-  for (const r of records) {
-    own &&=
-      !!r &&
-      r.base === base &&
-      r.commands.includes(s.command) &&
-      (await isAncestor(repo, r.commit, head).catch(() => false))
-    if (!own || !r) break
-    const paths = await differing(repo, r.commit, head)
-    own &&= !there.some((f) => last(f) === r && (!r.derived?.includes(f) || paths.includes(f)))
-    since.push({ commit: r.commit, paths: paths.filter(s.reads) })
-  }
-  if (own) {
-    if (since.every((r) => !r.paths.length)) return { keep: true, reset: false, derived: true }
-    let same = true
-    for (const r of since) same &&= !(await decides(repo, r.commit, head, r.paths))
-    if (same) return { reset: false, derived: true }
-  }
-  const paths = (await differing(repo, base, head)).filter(s.reads)
-  if (await decides(repo, base, head, paths)) return { reset: true, derived: true }
+  const there: string[] = []
   let untouched = true
-  for (const f of there) untouched &&= texts.get(f) === (await baseLockfile(repo, base, head, f))
+  for (const f of s.derived) {
+    const now = await regularAt(repo, head, f)
+    if (now === null) continue
+    there.push(f)
+    untouched &&= now === (await baseLockfile(repo, base, head, f))
+  }
+  const states = new Set<Awaited<ReturnType<typeof standing>>>()
+  for (const f of there) states.add(await standing(repo, records, f, base, head))
+  if (states.has('stale')) return { reset: true, derived: true }
+  const whole = s.derived.every(
+    (f) => there.includes(f) || !newest(records, f)?.derived?.includes(f),
+  )
+  const byThis = there.every((f) => newest(records, f)?.commands.includes(s.command))
+  if (there.length && whole && byThis && !states.has(null))
+    return states.has('edited')
+      ? { reset: false, derived: true }
+      : { keep: true, reset: false, derived: true }
+  const paths = await differing(repo, base, head)
+  // one lockfile stands for all of a step: they are made from the same files
+  const inputs = await inputsAmong(repo, s.derived[0] as string, base, head, paths)
+  if (await decides(repo, base, head, inputs)) return { reset: true, derived: true }
   return { reset: false, derived: untouched }
+}
+
+/**
+ * Lockfiles of the step's own that are stale and that no step makes again, as no manifest of
+ * theirs differs from the base's any more: they go back to what the base has.
+ */
+async function takeBack(
+  deps: LockfileDeps,
+  base: string,
+  head: string,
+  r: LockfileResult,
+): Promise<LockfileResult> {
+  if (r.status === 'fail') return r
+  const none = { files: [], commands: [], derived: [], replaced: [], outputs: [] }
+  const ran: Omit<LockfileResult & { status: 'ok' }, 'status'> = r.status === 'ok' ? r : none
+  const mine = new Set((deps.records ?? []).flatMap((x) => x.derived ?? []))
+  const back: string[] = []
+  const files = [...ran.files]
+  for (const f of mine) {
+    if (ran.outputs.includes(f)) continue
+    if ((await standing(deps.repo, deps.records, f, base, head)) !== 'stale') continue
+    const text = await baseLockfile(deps.repo, base, head, f)
+    if (text === (await regularAt(deps.repo, head, f))) continue
+    if (!(await writeInto(deps.repo.workTree, f, text === null ? null : Buffer.from(text), files)))
+      return {
+        status: 'fail',
+        note: `lockfile step refused: ${f} runs through a link in the workspace`,
+        written: files,
+      }
+    back.push(f)
+  }
+  if (!back.length) return r
+  deps.log?.(`lockfile: ${back.join(', ')} put back as the base has it`)
+  return {
+    ...ran,
+    status: 'ok',
+    files,
+    derived: [...ran.derived, ...back],
+    outputs: [...ran.outputs, ...back],
+  }
 }
 
 /** The text of the regular file `path` at `commit`; null = none there (a link is not one). */
@@ -473,10 +600,10 @@ export async function updateLockfiles(
   const changed = (await deps.repo.git(['diff', '--name-only', '-z', base, head]))
     .split('\0')
     .filter((p) => p && MANIFESTS.includes(basename(p)))
-  if (!changed.length) return { status: 'none' }
+  if (!changed.length) return takeBack(deps, base, head, { status: 'none' })
   const tree = await deps.repo.exportTree(head)
   try {
-    return await lockIn(deps, tree, base, head, changed)
+    return await takeBack(deps, base, head, await lockIn(deps, tree, base, head, changed))
   } finally {
     // the container's files may not be the host's to remove: that must not replace the result
     await rm(tree, { recursive: true, force: true }).catch((e: Error) =>
@@ -653,17 +780,24 @@ async function runSteps(
       if (edited.includes(out)) replaced.push(out)
     }
   }
-  return { status: 'ok', files, commands: steps.map((s) => s.command), derived, replaced }
+  return {
+    status: 'ok',
+    files,
+    commands: steps.map((s) => s.command),
+    derived,
+    replaced,
+    outputs: steps.flatMap((s) => s.outputs),
+  }
 }
 
 /**
  * Write `path` of the work tree: a link or directory at the path itself is replaced, never written
- * through; a link on the way to it refuses the write (false).
+ * through; a link on the way to it refuses the write (false). `content` null = removed.
  */
 async function writeInto(
   root: string,
   path: string,
-  content: Buffer,
+  content: Buffer | null,
   written: string[],
 ): Promise<boolean> {
   const dir = dirOf(path)
@@ -671,6 +805,7 @@ async function writeInto(
   if (!written.includes(path)) written.push(path)
   const target = join(root, path)
   await rm(target, { recursive: true, force: true })
+  if (content === null) return true
   await mkdir(dirname(target), { recursive: true })
   await writeFile(target, content)
   return true

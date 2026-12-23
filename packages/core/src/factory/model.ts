@@ -241,6 +241,7 @@ const LockfileStepDetail = z.object({
   commit: z.string().min(1),
   derived: z.array(z.string()).optional(),
   base: z.string().optional(),
+  outputs: z.array(z.string()).optional(),
 })
 
 /**
@@ -300,7 +301,7 @@ export const EVENT_DETAILS = {
   /**
    * the lockfiles, the commands that wrote them, and the commit (abbreviated). `derived`: every
    * lockfile that is as the step makes it from the lockfile of `base` (the commit the change is
-   * measured from), written or already so; both absent: a build that started from the change's own
+   * measured from), written or already so; `outputs`: every file of the steps that ran; absent: a build that started from the change's own
    */
   lockfile_written: LockfileStepDetail.extend({
     files: z.array(z.string()),

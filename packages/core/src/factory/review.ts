@@ -306,11 +306,15 @@ export interface LockfileWrite {
   derived?: string[]
   /** the commit whose lockfile that was */
   base?: string
+  /** every file of the steps that ran */
+  outputs?: string[]
 }
 
 /** the timeline's word on a lockfile step that committed something */
 export const lockfileWrittenEvent = (w: LockfileWrite): Said<'lockfile_written'> => ({
-  text: `lockfile written by the factory through the registry proxy: ${w.files.join(', ')} (${w.commands.map((c) => `\`${c}\``).join(', ')}) → ${w.commit}`,
+  text: w.commands.length
+    ? `lockfile written by the factory through the registry proxy: ${w.files.join(', ')} (${w.commands.map((c) => `\`${c}\``).join(', ')}) → ${w.commit}`
+    : `lockfile put back as the base has it, what changed it is no longer in the change: ${w.files.join(', ')} → ${w.commit}`,
   cause: 'lockfile_written',
   detail: {
     files: w.files,
@@ -318,6 +322,7 @@ export const lockfileWrittenEvent = (w: LockfileWrite): Said<'lockfile_written'>
     commit: w.commit,
     ...(w.derived ? { derived: w.derived } : {}),
     ...(w.base ? { base: w.base } : {}),
+    ...(w.outputs ? { outputs: w.outputs } : {}),
   },
 })
 
