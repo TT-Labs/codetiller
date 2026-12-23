@@ -30,18 +30,36 @@ export function timedOut(e: unknown, command: string, timeout: number): unknown 
 export const commandOf = (args: string[]) =>
   args.find((a, i) => !a.startsWith('-') && !args[i - 1]?.startsWith('-')) ?? ''
 
-export async function git(cwd: string, ...args: string[]): Promise<string> {
+export const git = (cwd: string, ...args: string[]) => run(cwd, args, process.env)
+
+async function run(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   const timeout = GIT_TIMEOUT_MS
-  const { stdout } = await exec('git', args, { cwd, maxBuffer: 64 * 1024 * 1024, timeout }).catch(
-    (e) => {
-      throw timedOut(e, commandOf(args), timeout)
-    },
-  )
+  const maxBuffer = 64 * 1024 * 1024
+  const { stdout } = await exec('git', args, { cwd, env, maxBuffer, timeout }).catch((e) => {
+    throw timedOut(e, commandOf(args), timeout)
+  })
   return stdout
 }
 
 /** for git on a tree a container wrote: no hooks, no program that tells what changed */
 export const NO_PROGRAMS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
+
+/**
+ * Environment for git on a workspace's files: without the configuration of the host's user and
+ * system. A filter, a merge driver or a diff driver defined there is a program, and the
+ * `.gitattributes` in the workspace choose the files it runs on, and when. Not for a call to the
+ * forge or between local repositories, which may need it (credential helper, proxy,
+ * `safe.directory`) and reads no such file.
+ */
+export const treeEnv = (): NodeJS.ProcessEnv => ({
+  ...process.env,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  // the same configuration, or such a program, by way of the environment
+  GIT_CONFIG_COUNT: undefined,
+  GIT_CONFIG_PARAMETERS: undefined,
+  GIT_EXTERNAL_DIFF: undefined,
+})
 
 const FORGE = 'https://github.com/'
 
@@ -224,7 +242,7 @@ export class GitWorkspaces {
     await removeSpecial(ws, await specialFiles(ws))
     const gitDir = join(this.holder(ws), '.git')
     for (const args of calls)
-      await git(ws, '--git-dir', gitDir, '--work-tree', ws, ...NO_PROGRAMS, ...args)
+      await run(ws, ['--git-dir', gitDir, '--work-tree', ws, ...NO_PROGRAMS, ...args], treeEnv())
     await rm(join(ws, '.git'), { recursive: true, force: true })
     // a copy, not links: a file of the clone may share its inode with the repo cache, and what a
     // container writes into one name of a file is in all of them
@@ -245,7 +263,7 @@ export class GitWorkspaces {
     await rm(join(ws, '.git'), { recursive: true, force: true })
     await rm(this.holder(ws), { recursive: true, force: true })
     const env = {
-      ...process.env,
+      ...treeEnv(),
       GIT_AUTHOR_NAME: 'tiller',
       GIT_AUTHOR_EMAIL: 'tiller@localhost',
       GIT_COMMITTER_NAME: 'tiller',

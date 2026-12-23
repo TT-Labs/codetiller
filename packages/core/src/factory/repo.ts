@@ -6,7 +6,14 @@ import { promisify } from 'node:util'
 import { UserError } from '../util/errors.js'
 import { linkFree } from '../util/links.js'
 import { removeSpecial, specialFiles } from '../util/special.js'
-import { commandOf, forgeAuth, GIT_TIMEOUT_MS, NO_PROGRAMS, timedOut } from '../workspace/git.js'
+import {
+  commandOf,
+  forgeAuth,
+  GIT_TIMEOUT_MS,
+  NO_PROGRAMS,
+  timedOut,
+  treeEnv,
+} from '../workspace/git.js'
 import { PushFailed, pushReason } from './push-text.js'
 
 const exec = promisify(execFile)
@@ -71,9 +78,13 @@ export class TaskRepo {
    * One git call, stopped when it does not end. A call that reads the work tree (a status, an
    * add, a diff against it) is a method of this class that calls {@link prepare} first.
    */
-  async git(
+  git(args: string[], env?: Record<string, string>): Promise<string> {
+    return this.run(args, { ...treeEnv(), ...env })
+  }
+
+  private async run(
     args: string[],
-    env?: Record<string, string>,
+    env: NodeJS.ProcessEnv,
     timeout = this.opts.timeout_ms ?? GIT_TIMEOUT_MS,
   ): Promise<string> {
     const { stdout } = await exec(
@@ -87,7 +98,7 @@ export class TaskRepo {
         ...NO_PROGRAMS,
         ...args,
       ],
-      { cwd: this.holder, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env }, timeout },
+      { cwd: this.holder, maxBuffer: 64 * 1024 * 1024, env, timeout },
     ).catch((e) => {
       throw timedOut(e, commandOf(args), timeout)
     })
@@ -95,28 +106,30 @@ export class TaskRepo {
   }
 
   /** Before git reads the work tree: nothing in it to wait on, and no other repository to enter. */
-  private async prepare() {
+  private async prepare(gone?: '--skip-worktree') {
     await this.clearSpecial()
-    await this.stayOut()
+    await this.stayOut(gone)
   }
 
   /**
    * Keep git out of the repositories inside the work tree. For a directory the index has as a
    * commit (a submodule, a repository an agent made that `add` recorded), git runs a status in it,
    * by that repository's own config: its filters are programs, and they would run on the host.
-   * Marked `skip-worktree`, such an entry stays as it is and is not looked into; one whose
-   * directory is gone is not marked, so that its removal is committed.
+   * Marked `skip-worktree`, such an entry stays as it is and is not looked into. One whose
+   * directory is gone leaves the index here, which commits its removal: left to `add`, a directory
+   * back by then would be entered. Before a merge, which refuses an index that is not HEAD's, it
+   * is marked as well (`gone`); the next commit has its removal.
    */
-  private async stayOut() {
+  private async stayOut(gone: '--force-remove' | '--skip-worktree' = '--force-remove') {
     const staged = (await this.git(['ls-files', '--stage', '-z'])).split('\0')
     const links = staged
       // of an open conflict there is no single entry to mark
       .filter((e) => /^160000 \w+ 0\t/.test(e))
       .map((e) => e.slice(e.indexOf('\t') + 1))
-    const marks: Record<string, string[]> = { '--skip-worktree': [], '--no-skip-worktree': [] }
+    const marks: Record<string, string[]> = { '--skip-worktree': [], '--force-remove': [] }
     for (const path of links) {
       const st = await lstat(join(this.workTree, path)).catch(() => null)
-      marks[st?.isDirectory() ? '--skip-worktree' : '--no-skip-worktree']?.push(path)
+      marks[st?.isDirectory() ? '--skip-worktree' : gone]?.push(path)
     }
     for (const [mark, paths] of Object.entries(marks))
       for (let i = 0; i < paths.length; i += 500)
@@ -186,7 +199,11 @@ export class TaskRepo {
       ['add', '-A'],
       [...IDENT, 'commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', 'base'],
     ]) {
-      await exec('git', args, { cwd: this.workTree, maxBuffer: 64 * 1024 * 1024 })
+      await exec('git', args, {
+        cwd: this.workTree,
+        maxBuffer: 64 * 1024 * 1024,
+        env: treeEnv(),
+      })
     }
   }
 
@@ -208,7 +225,8 @@ export class TaskRepo {
 
   /** Bring `commit` from another local repository (the repo cache) into this git dir. */
   async fetch(src: string, commit: string) {
-    await this.git(['fetch', '--quiet', '--no-recurse-submodules', src, commit])
+    // reads no file of the work tree; the host's `safe.directory` may be what lets it read `src`
+    await this.run(['fetch', '--quiet', '--no-recurse-submodules', src, commit], process.env)
   }
 
   /**
@@ -222,7 +240,7 @@ export class TaskRepo {
   ): Promise<{ head: string } | { conflicts: string[] }> {
     const args = ['merge', '--no-ff', '--no-edit', '--no-verify', '--no-gpg-sign', '-m', message]
     const author = await this.author()
-    await this.prepare()
+    await this.prepare('--skip-worktree')
     try {
       await this.git([...ident(author), ...args, commit])
       return { head: await this.head() }
@@ -459,7 +477,7 @@ export class TaskRepo {
    */
   async push(url: string, branch: string, auth?: string) {
     try {
-      await this.git(
+      await this.run(
         [
           'push',
           '--quiet',
@@ -467,7 +485,7 @@ export class TaskRepo {
           url,
           `refs/heads/${branch}:refs/heads/${branch}`,
         ],
-        forgeAuth(auth),
+        { ...process.env, ...forgeAuth(auth) },
         0, // it reads nothing of the work tree, and a slow network is no hang
       )
     } catch (e) {

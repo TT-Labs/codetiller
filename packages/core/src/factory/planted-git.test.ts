@@ -96,7 +96,9 @@ const SITES: Record<
   checkoutFiles: (w, ws, f) => w.checkoutFiles(ws, f.fix, ['test.txt']),
   reset: (w, ws) => w.reset(ws, ['/node_modules']),
   applyPatch: (w, ws, f) => {
-    writeFileSync(join(f.root, 'p'), `${g(f.repo, 'diff', f.base, f.fix, '--', 'test.txt')}\n`)
+    const plain = ['--no-ext-diff', '--no-textconv']
+    const patch = g(f.repo, 'diff', ...plain, f.base, f.fix, '--', 'test.txt')
+    writeFileSync(join(f.root, 'p'), `${patch}\n`)
     return w.applyPatch(ws, join(f.root, 'p'))
   },
 }
@@ -330,6 +332,134 @@ for (const [method, call] of Object.entries(METHODS))
       await call(repo, f)
       expect(existsSync(f.marker)).toBe(false)
     })
+
+/** a task's workspace with a repository `sub` in it, which an earlier round recorded */
+async function withSub(f: ReturnType<typeof fixture>) {
+  const ws = join(f.root, 'ws')
+  const repo = new TaskRepo(join(f.root, 'ws.repo'), ws)
+  await repo.init(f.repo, f.base, 't')
+  const sub = join(ws, 'sub')
+  mkdirSync(sub)
+  g(sub, 'init', '-q')
+  writeFileSync(join(sub, 'x.txt'), 'x\n')
+  g(sub, 'add', '-A')
+  g(sub, 'commit', '-qm', 's')
+  expect(await repo.commitAll('round 1')).toBeDefined()
+  return { ws, repo, sub }
+}
+
+for (const [method, call] of Object.entries(METHODS))
+  it(`TaskRepo.${method} runs nothing of a repository that was away when it looked`, async () => {
+    const f = fixture()
+    const { repo, sub } = await withSub(f)
+    PLANTS.filter?.(sub, f.marker)
+    rmSync(f.marker, { force: true })
+    const away = join(f.root, 'away')
+    renameSync(sub, away)
+    // back right before the first call that reads the work tree
+    const git = repo.git.bind(repo)
+    repo.git = (args, env) => {
+      if (!['ls-files', 'update-index', 'rev-parse'].includes(args[0] as string))
+        if (existsSync(away)) renameSync(away, sub)
+      return git(args, env)
+    }
+    await call(repo, f)
+    expect(existsSync(sub)).toBe(true)
+    expect(existsSync(f.marker)).toBe(false)
+  })
+
+it('a merge goes on without a recorded repository that is gone; the next commit removes it', async () => {
+  const f = fixture()
+  const { repo, sub } = await withSub(f)
+  rmSync(sub, { recursive: true })
+  await repo.fetch(f.repo, f.fix)
+  expect(await repo.merge(f.fix, 'merge')).toHaveProperty('head')
+  const next = (await repo.commitAll('remove')) as string
+  expect(await repo.paths(next)).not.toContain('sub')
+})
+
+/** The configuration of the host's user names programs too, and the attributes when they run. */
+function hostConfig(f: ReturnType<typeof fixture>) {
+  const ran = (after: string) => `"touch ${f.marker}; ${after}"`
+  const file = join(f.root, 'gitconfig')
+  writeFileSync(
+    file,
+    `[filter "host"]\n\tclean = ${ran('cat')}\n\tsmudge = ${ran('cat')}\n` +
+      `[merge "host"]\n\tdriver = ${ran('false')}\n` +
+      `[diff "host"]\n\ttextconv = ${ran('cat')}\n[diff]\n\texternal = ${ran('true')}\n`,
+  )
+  rmSync(f.marker, { force: true })
+  onTestFinished(() => {
+    vi.unstubAllEnvs()
+  })
+  return file
+}
+const BY_HOST = '* filter=host merge=host diff=host\n'
+const WHERE = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']
+
+for (const [method, call] of Object.entries({
+  ...METHODS,
+  exportTree: (r: TaskRepo) => r.exportTree('HEAD'),
+  checkoutInto: (r: TaskRepo, f: ReturnType<typeof fixture>) =>
+    r.checkoutInto('HEAD', f.root, ['a.txt']),
+  diff: (r: TaskRepo) => r.diff('HEAD~1', 'HEAD'),
+  'git show': (r: TaskRepo) => r.git(['show', 'HEAD:a.txt']),
+}))
+  it.each(WHERE)(`TaskRepo.${method} runs no program of the host's own git (%s)`, async (where) => {
+    const f = fixture()
+    const ws = join(f.root, 'ws')
+    const repo = new TaskRepo(join(f.root, 'ws.repo'), ws)
+    await repo.init(f.repo, f.base, 't')
+    writeFileSync(join(ws, '.gitattributes'), BY_HOST)
+    // both sides changed it: a merge asks its driver
+    writeFileSync(join(ws, 'a.txt'), 'ours\n')
+    await repo.commitAll('round 1')
+    if (method !== 'merge') writeFileSync(join(ws, 'a.txt'), 'more\n')
+    vi.stubEnv(where, hostConfig(f))
+    await call(repo, f)
+    expect(existsSync(f.marker)).toBe(false)
+  })
+
+for (const [site, call] of Object.entries({
+  ...SITES,
+  create: (w: GitWorkspaces, _: string, f: ReturnType<typeof fixture>) =>
+    w.create('o/r', f.fix, 'y'),
+  createIsolated: (w: GitWorkspaces, _: string, f: ReturnType<typeof fixture>) =>
+    w.createIsolated('o/r', f.fix, 'y'),
+  init: (_: GitWorkspaces, __: string, f: ReturnType<typeof fixture>) =>
+    new TaskRepo(join(f.root, 't.repo'), join(f.root, 't')).init(f.repo, f.fix, 't'),
+}))
+  it.each(WHERE)(`${site} runs no program of the host's own git (%s)`, async (where) => {
+    const f = fixture()
+    for (const commit of ['base', 'fix'] as const) {
+      g(f.repo, 'checkout', '-q', f[commit])
+      writeFileSync(join(f.repo, '.gitattributes'), BY_HOST)
+      g(f.repo, 'add', '-A')
+      g(f.repo, 'commit', '-qm', `${commit} with attributes`)
+      f[commit] = g(f.repo, 'rev-parse', 'HEAD')
+    }
+    const w = new GitWorkspaces(f.cache)
+    const ws = await w.create('o/r', f.base, 'x')
+    writeFileSync(join(ws, 'a.txt'), 'BASE\n')
+    vi.stubEnv(where, hostConfig(f))
+    await call(w, ws, f)
+    expect(existsSync(f.marker)).toBe(false)
+  })
+
+it("the host's own git configuration still holds between repositories", async () => {
+  const f = fixture()
+  const repo = new TaskRepo(join(f.root, 'ws.repo'), join(f.root, 'ws'))
+  await repo.init(f.repo, f.base, 't')
+  const config = join(f.root, 'gitconfig')
+  writeFileSync(config, `[url "${f.root}/"]\n\tinsteadOf = "mirror:"\n`)
+  vi.stubEnv('GIT_CONFIG_GLOBAL', config)
+  onTestFinished(() => {
+    vi.unstubAllEnvs()
+  })
+  await repo.fetch('mirror:cache/repos/o__r', f.fix)
+  await repo.push('mirror:cache/repos/o__r', 't')
+  expect(g(f.repo, 'rev-parse', 't')).toBe(f.base)
+})
 
 it('a repository inside the work tree: recorded when new, its removal committed', async () => {
   const f = fixture()
