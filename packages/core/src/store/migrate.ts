@@ -301,7 +301,7 @@ export function migrate(
   if (from !== latest && dbPath !== ':memory:' && dbPath !== '') {
     backup = `${dbPath}.before-v${latest}`
     // no copy kept and none there: another process upgraded the database first
-    if (!fromFailedAttempt(backup, from) && !copyTo(db, backup, found) && !existsSync(backup))
+    if (!fromFailedAttempt(db, backup, from) && !copyTo(db, backup, found) && !existsSync(backup))
       backup = undefined
   }
   db.exec(SCHEMA)
@@ -333,18 +333,25 @@ export function migrate(
   return { from, to: latest, backup }
 }
 
+const objects = (db: Database.Database) =>
+  db.prepare('SELECT name FROM sqlite_master').pluck().all() as string[]
+
 /**
- * Is the copy at `path` from an attempt at this upgrade that failed part-way? Then its steps that
- * held have moved the database past the copy's version, and the copy, the older one, is the one to
- * keep. A copy at the database's own version is from an upgrade that was taken back since (the
- * copy restored, the older build run again): the database has changed after it, so it is replaced.
+ * Is the copy at `path` from an attempt at this upgrade that failed? Then the copy, the older one,
+ * is the one to keep. Such an attempt left its mark on the database: steps that held moved it past
+ * the copy's version, and where the very first step failed, the database still has the tables and
+ * indexes this build created before it, which the copy lacks. A copy with neither difference is
+ * from an upgrade that was taken back since (the copy restored, the older build run again): the
+ * database has changed after it, so it is replaced.
  */
-function fromFailedAttempt(path: string, from: number): boolean {
+function fromFailedAttempt(db: Database.Database, path: string, from: number): boolean {
   if (!existsSync(path)) return false
   try {
     const copy = new Database(path, { readonly: true, fileMustExist: true })
     try {
-      return Math.max(version(copy), BASE_VERSION) < from
+      if (Math.max(version(copy), BASE_VERSION) < from) return true
+      const had = new Set(objects(copy))
+      return objects(db).some((name) => !had.has(name))
     } finally {
       copy.close()
     }

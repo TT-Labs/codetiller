@@ -120,6 +120,39 @@ it('a second attempt after a step failed keeps the copy from before the first', 
   expect(columns(copy, 'repos')).not.toContain('note')
 })
 
+it('a second attempt after the very first step failed keeps the copy from before the first', async () => {
+  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  // as a build from before this table and this index wrote it
+  db.exec('DROP TABLE mcp_writes; DROP INDEX work_events_item')
+  const broken = STEPS.slice(1)
+  const names = (d: Database.Database) =>
+    d.prepare('SELECT name FROM sqlite_master').pluck().all() as string[]
+  for (const attempt of [1, 2]) {
+    expect(() => migrate(db, path, broken), `attempt ${attempt}`).toThrow(/migration 1 → 2/)
+    expect(schemaVersion(db)).toBe(1)
+    // the database has this build's table by now; the copy is still the one from before
+    expect(names(db)).toContain('mcp_writes')
+    const copy = new Database(`${path}.before-v2`, { readonly: true })
+    expect(names(copy), `attempt ${attempt}`).not.toContain('mcp_writes')
+    expect(names(copy)).not.toContain('work_events_item')
+    copy.close()
+  }
+})
+
+it('the same for a database from before versions began', async () => {
+  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  db.exec('DROP TABLE mcp_writes')
+  db.pragma('user_version = 0')
+  for (const _ of [1, 2]) expect(() => migrate(db, path, STEPS.slice(1))).toThrow(/migration 1 → 2/)
+  const copy = new Database(`${path}.before-v2`, { readonly: true })
+  expect(copy.prepare('SELECT name FROM sqlite_master').pluck().all()).not.toContain('mcp_writes')
+  expect(schemaVersion(copy)).toBe(0)
+})
+
 it('a database of a newer tiller is refused', () => {
   const db = new Database(':memory:')
   migrate(db, ':memory:', [])
