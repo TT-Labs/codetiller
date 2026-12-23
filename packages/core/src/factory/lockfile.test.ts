@@ -3,7 +3,6 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -11,12 +10,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it } from 'vitest'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { installAccess } from '../sandbox/registry.js'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { dependencyPart, keepIndexForm, lockCommand, unproxy, updateLockfiles } from './lockfile.js'
 import { TaskRepo } from './repo.js'
 
@@ -105,7 +104,7 @@ const PROFILE: RepoProfile = RepoProfileSchema.parse({
 })
 
 async function task(files: Record<string, string> = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-lock-'))
+  const root = tempDir('tiller-lock-')
   const src = join(root, 'src')
   mkdirSync(src)
   g(src, 'init', '-q')
@@ -276,7 +275,7 @@ it('never reads through a link the package manager planted, nor writes through o
 })
 
 it('touches nothing of a lockfile whose directory the change made a link to a host path', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-host-'))
+  const root = tempDir('tiller-host-')
   const host = join(root, 'pnpm-lock.yaml')
   writeFileSync(host, 'host file\n')
   chmodSync(host, 0o600)
@@ -594,12 +593,6 @@ it('npm: the step rewrites npm-shrinkwrap.json, whether the profile names it or 
   }
 })
 
-/** {@link task}, removed when the test ends */
-async function ownTask(files: Record<string, string> = {}) {
-  const t = await task(files)
-  onTestFinished(() => rmSync(t.root, { recursive: true, force: true }))
-  return t
-}
 /** what a package manager does: the entries that fit stay as they are, lodash moves */
 const bumps =
   (file = 'pnpm-lock.yaml') =>
@@ -616,7 +609,7 @@ const FORGED = LOCK.replace(
 )
 
 it('starts from the lockfile of the base: an entry the agent wrote into it is not kept', async () => {
-  const { ws, repo, base } = await ownTask({ 'pnpm-lock.yaml': LOCK })
+  const { ws, repo, base } = await task({ 'pnpm-lock.yaml': LOCK })
   writeFileSync(join(ws, 'package.json'), BUMP)
   writeFileSync(join(ws, 'pnpm-lock.yaml'), FORGED)
   const head = (await repo.commitAll('bump')) as string
@@ -651,7 +644,7 @@ it("a lockfile the base did not have is made from the manifests alone, never fro
       { name: 'web', test: 't', parser: 'vitest-json', lockfile: 'web/pnpm-lock.yaml', setup: 's' },
     ],
   })
-  const { ws, repo, base } = await ownTask()
+  const { ws, repo, base } = await task()
   mkdirSync(join(ws, 'web'))
   writeFileSync(join(ws, 'web', 'package.json'), BUMP)
   writeFileSync(join(ws, 'web', 'pnpm-lock.yaml'), FORGED)
@@ -684,7 +677,7 @@ it('a lockfile the change moved or renamed starts from the one the base had at t
   })
   // renamed, and rewritten beyond what git tells as a rename
   for (const text of [FORGED, 'something else entirely, written by the agent\n'.repeat(20)]) {
-    const t = await ownTask({ 'package-lock.json': LOCK })
+    const t = await task({ 'package-lock.json': LOCK })
     writeFileSync(join(t.ws, 'package.json'), BUMP)
     rmSync(join(t.ws, 'package-lock.json'))
     writeFileSync(join(t.ws, 'npm-shrinkwrap.json'), text)
@@ -704,7 +697,7 @@ it('a lockfile the change moved or renamed starts from the one the base had at t
     toolchains: [{ lockfile: 'go.mod', setup: 'go mod download', test: 't' }],
   })
   const sums = Array.from({ length: 9 }, (_, i) => `x${i} v1.0.0 h1:good=\n`).join('')
-  const m = await ownTask({
+  const m = await task({
     'go.mod': 'module a\n',
     'old/go.mod': 'module a/m\n',
     'old/go.sum': sums,
@@ -726,7 +719,7 @@ it("go.sum is made from the base's, not go.mod, nor what a profile's own `lock` 
     ...PROFILE,
     toolchains: [{ lockfile: 'go.sum', setup: 'go mod download', test: 't' }],
   })
-  const t = await ownTask({ 'go.mod': 'module a\n', 'go.sum': 'y v1.0.0 h1:good=\n' })
+  const t = await task({ 'go.mod': 'module a\n', 'go.sum': 'y v1.0.0 h1:good=\n' })
   writeFileSync(join(t.ws, 'go.mod'), 'module a\nrequire x v1.1.0\n')
   writeFileSync(join(t.ws, 'go.sum'), 'y v1.0.0 h1:evil=\n')
   const head = (await t.repo.commitAll('bump')) as string
@@ -749,7 +742,7 @@ it("go.sum is made from the base's, not go.mod, nor what a profile's own `lock` 
     // the factory's own command, written out in the profile
     ['pnpm install --lockfile-only --ignore-scripts', ['pnpm-lock.yaml'], 'sha512-good'],
   ] as const) {
-    const p = await ownTask({ 'pnpm-lock.yaml': LOCK })
+    const p = await task({ 'pnpm-lock.yaml': LOCK })
     writeFileSync(join(p.ws, 'package.json'), BUMP)
     writeFileSync(join(p.ws, 'pnpm-lock.yaml'), FORGED)
     const at = (await p.repo.commitAll('bump')) as string
@@ -765,7 +758,7 @@ it('a lockfile edited without a manifest of its install stays as the agent left 
     ...PROFILE,
     suites: [{ name: 'py', test: 't', parser: 'junit-xml', lockfile: 'py/uv.lock', setup: 's' }],
   })
-  const { ws, repo, base } = await ownTask({
+  const { ws, repo, base } = await task({
     'py/pyproject.toml': '[project]\nname = "p"\n',
     'py/uv.lock': '# uv\n',
   })
@@ -783,7 +776,7 @@ it('a lockfile edited without a manifest of its install stays as the agent left 
 }, 30_000)
 
 it('after the base branch was merged in, starts from the lockfile the base branch has now', async () => {
-  const { root, ws, repo } = await ownTask({ 'pnpm-lock.yaml': `${LOCK}${'\n'.repeat(9)}end\n` })
+  const { root, ws, repo } = await task({ 'pnpm-lock.yaml': `${LOCK}${'\n'.repeat(9)}end\n` })
   writeFileSync(join(ws, 'package.json'), BUMP)
   // an entry of the agent's, away from what the base branch changes: the merge keeps both
   writeFileSync(join(ws, 'pnpm-lock.yaml'), `${LOCK}${'\n'.repeat(9)}end, evil\n`)
@@ -812,7 +805,7 @@ it('a manifest edit that decides no dependency keeps a fix made in the lockfile 
     [{ workspaces: ['packages/*'] }, null, false],
     [{ scripts: { a: 'b' } }, '.npmrc', false],
   ] as const) {
-    const { ws, repo, base } = await ownTask({
+    const { ws, repo, base } = await task({
       'package.json': manifest({}),
       'pnpm-lock.yaml': LOCK,
     })

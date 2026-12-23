@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   DockerSandbox,
@@ -9,7 +8,7 @@ import {
   Store,
   WORK_STATES,
 } from '@codetiller/core'
-import { Factory, seedTasks, WorkItems } from '@codetiller/core/testing'
+import { Factory, seedTasks, sharedTempDirs, tempDir, WorkItems } from '@codetiller/core/testing'
 import { createApi } from '@codetiller/server'
 import { Command } from 'commander'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -39,8 +38,9 @@ let task: string
 let other: string
 let asked: string
 
+const shared = sharedTempDirs()
 beforeAll(async () => {
-  root = await mkdtemp(join(tmpdir(), 'tiller-mcp-'))
+  root = shared('tiller-mcp-')
   store = new Store(':memory:', join(root, 'artifacts'))
   items = new WorkItems(store)
   const make = (title: string, body: string) =>
@@ -101,7 +101,6 @@ beforeAll(async () => {
 })
 afterAll(async () => {
   store.close()
-  await rm(root, { recursive: true, force: true })
 })
 
 /** `tiller mcp` against an in-process API with these `server.mcp` settings */
@@ -447,7 +446,7 @@ describe('untrusted text sits in its own field', () => {
 
   it('get_task and list_tasks over tasks that have every part: the whole output', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-01T10:00:00.000Z') })
-    const dir = await mkdtemp(join(tmpdir(), 'tiller-mcp-full-'))
+    const dir = tempDir('tiller-mcp-full-')
     const own = new Store(':memory:', join(dir, 'artifacts'))
     try {
       await mkdir(join(dir, 'configs'))
@@ -1039,7 +1038,6 @@ describe('untrusted text sits in its own field', () => {
     } finally {
       own.close()
       vi.useRealTimers()
-      await rm(dir, { recursive: true, force: true })
     }
   })
 

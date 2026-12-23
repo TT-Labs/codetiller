@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { DockerSandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { GitWorkspaces } from '../workspace/git.js'
 import { createFactory } from './factory.js'
 import { WorkItems } from './items.js'
@@ -15,13 +15,12 @@ let store: Store
 let items: WorkItems
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'tiller-view-'))
+  root = tempDir('tiller-view-')
   store = new Store(':memory:', join(root, 'artifacts'))
   items = new WorkItems(store)
 })
 afterEach(() => {
   store.close()
-  rmSync(root, { recursive: true, force: true })
 })
 
 const factory = () =>

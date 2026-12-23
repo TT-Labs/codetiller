@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import * as core from './index.js'
+import { tempDir } from './util/temp-dir.testing.js'
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url))
 const read = (path: string) => readFileSync(join(PACKAGE, path), 'utf8')
@@ -81,14 +81,10 @@ it('what is built has no test helper, and `./testing` is there for the source on
   expect(r.stderr).toContain('ERR_PACKAGE_PATH_NOT_EXPORTED')
 
   // the package built as `pnpm build` builds it, somewhere else
-  const dist = mkdtempSync(join(tmpdir(), 'tiller-dist-'))
-  try {
-    const tsc = join(PACKAGE, '..', '..', 'node_modules', '.bin', 'tsc')
-    execFileSync(tsc, ['-p', join(PACKAGE, 'tsconfig.json'), '--outDir', dist], { stdio: 'pipe' })
-    const files = readdirSync(dist, { recursive: true, encoding: 'utf8' })
-    expect(files).toContain('index.js')
-    expect(files.filter((f) => /\.(testing|test)\./.test(f))).toEqual([])
-  } finally {
-    rmSync(dist, { recursive: true, force: true })
-  }
+  const dist = tempDir('tiller-dist-')
+  const tsc = join(PACKAGE, '..', '..', 'node_modules', '.bin', 'tsc')
+  execFileSync(tsc, ['-p', join(PACKAGE, 'tsconfig.json'), '--outDir', dist], { stdio: 'pipe' })
+  const files = readdirSync(dist, { recursive: true, encoding: 'utf8' })
+  expect(files).toContain('index.js')
+  expect(files.filter((f) => /\.(testing|test)\./.test(f))).toEqual([])
 }, 120_000)

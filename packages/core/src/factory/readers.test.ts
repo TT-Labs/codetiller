@@ -1,17 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import type { ExecRequest } from '../sandbox/sandbox.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import type { FactoryDeps } from './deps.js'
 import { checkEventRows } from './event-rows.testing.js'
 import type { Forge } from './forge.js'
@@ -845,7 +837,7 @@ it('prove_after_fix off: the proven findings of a reading of the head still hold
   writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
   await repo.commitAll('tiller: run 3')
   const later = await repo.head()
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  const dir = tempDir('tiller-fix-round-')
   await delivery.recheckProven(item, later, 'Fixed.', () => {}, undefined, dir)
   expect(seen.runs).toEqual([])
   expect(await delivery.provenOpen(item, later)).toEqual([])
@@ -864,7 +856,7 @@ it('after the fix each proven test runs again on the new head: passing closes it
     'audit line dropped',
     'stale session kept',
   ])
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  const dir = tempDir('tiller-fix-round-')
   const summary = [
     'Fixed the expiry check.',
     'Refuse test `src/open.proof.test.ts`: the task never asked for an audit line',
@@ -935,7 +927,7 @@ it('after the fix each proven test runs again on the new head: passing closes it
 
 it('a refusal is said on the pull request once it reached it: one recorded but never said, or whose comment failed, is said when repeated', async () => {
   const { items, item, ws, repo, delivery, comments, factory } = await provenRound()
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  const dir = tempDir('tiller-fix-round-')
   const summary = 'Refuse test `src/open.proof.test.ts`: the task never asked for an audit line'
   // recorded before the pull request opened, with a head its test passed on: the opening body
   // had no section for it, so the pull request never got it
@@ -972,7 +964,7 @@ it('a refusal is said on the pull request once it reached it: one recorded but n
 
 it('a pass closes a proven finding only on the head it passed on: a later head that brings the bug back runs it again and it is open there', async () => {
   const { items, item, ws, repo, delivery, seen } = await provenRound()
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  const dir = tempDir('tiller-fix-round-')
   // H2: the agent's fix; the first finding's test passes, it is closed at H2
   writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
   await repo.commitAll('tiller: run 3')
@@ -1031,7 +1023,7 @@ it('prove_every_head: a proven finding never sent runs again on each delivered h
     'UPDATE work_reviews SET sent = NULL WHERE run_id = ?',
     'rv-proven',
   )
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  const dir = tempDir('tiller-fix-round-')
   // H2: a CI fix that does not touch the bug; every proven test runs there and fails
   writeFileSync(join(ws, 'ci.txt'), 'ci\n')
   await repo.commitAll('tiller: run 3')
@@ -1079,7 +1071,7 @@ async function fixedInRound1(review?: Partial<ReviewSettings>) {
         { counts: true, outcome: 'sent', round: 1, number: i + 1 },
       ),
     )
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-fix-round-'))
+  const dir = tempDir('tiller-fix-round-')
   writeFileSync(join(ws, 'fixed.txt'), 'fixed\n')
   await repo.commitAll('tiller: run 3')
   const h2 = await repo.head()
@@ -1227,7 +1219,7 @@ it("a re-run's pass counts only when the runner's exit code agrees", async () =>
     },
     { content: 'lets pass-exit-1\n' },
   )
-  await delivery.recheckProven(item, h2, '', () => {}, undefined, mkdtempSync(join(tmpdir(), 'f-')))
+  await delivery.recheckProven(item, h2, '', () => {}, undefined, tempDir('f-'))
   expect(items.pulls.proofs('rv-proven')[0]).toMatchObject({ result_after_fix: 'no_report' })
   expect(await delivery.provenOpen(item, h2)).toContain('expired token accepted')
 })
@@ -1239,7 +1231,7 @@ it('an adopted test that differs from the stored one is not taken for it: the st
   writeFileSync(join(ws, ADOPTED_TEST), 'kept pass\n')
   await repo.commitAll('tiller: run 3')
   const h2 = await repo.head()
-  await delivery.recheckProven(item, h2, '', () => {}, undefined, mkdtempSync(join(tmpdir(), 'f-')))
+  await delivery.recheckProven(item, h2, '', () => {}, undefined, tempDir('f-'))
   expect(seen.runs.flatMap((r) => r.files)).toContain('src/adopted.proof.tiller-proof.test.ts')
   expect(items.pulls.proofs('rv-proven')[2]).toMatchObject({ result_after_fix: 'failed' })
   expect(await delivery.provenOpen(item, h2)).toContain('stale session kept')

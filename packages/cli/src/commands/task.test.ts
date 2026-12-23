@@ -1,9 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { DockerSandbox, GitWorkspaces, Store, UserError } from '@codetiller/core'
-import { Factory, seedTasks, WorkItems } from '@codetiller/core/testing'
+import { Factory, seedTasks, tempDir, WorkItems } from '@codetiller/core/testing'
 import { Command } from 'commander'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findingsText, parseWhich, registerTask } from './task.js'
@@ -97,7 +96,7 @@ describe('the approach step', () => {
   let out: string[]
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), 'tiller-approach-'))
+    root = tempDir('tiller-approach-')
     store = new Store(':memory:', join(root, 'artifacts'))
     items = new WorkItems(store)
     factory = new Factory({
@@ -125,7 +124,6 @@ describe('the approach step', () => {
   afterEach(async () => {
     vi.restoreAllMocks()
     store.close()
-    await rm(root, { recursive: true, force: true })
   })
 
   /** `tiller task …` as the CLI parses it */
@@ -274,7 +272,7 @@ describe('a part of a split waiting for the part before it', () => {
   let out: string[]
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), 'tiller-order-'))
+    root = tempDir('tiller-order-')
     store = new Store(':memory:', join(root, 'artifacts'))
     items = new WorkItems(store)
     env.factory = new Factory({
@@ -290,7 +288,6 @@ describe('a part of a split waiting for the part before it', () => {
   afterEach(async () => {
     vi.restoreAllMocks()
     store.close()
-    await rm(root, { recursive: true, force: true })
   })
 
   const task = (title: string) =>
@@ -338,7 +335,7 @@ describe('what the reading commands print', () => {
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-01T10:00:00.000Z') })
-    root = await mkdtemp(join(tmpdir(), 'tiller-print-'))
+    root = tempDir('tiller-print-')
     store = new Store(':memory:', join(root, 'artifacts'))
     items = new WorkItems(store)
     ids = seedTasks(items)
@@ -355,7 +352,6 @@ describe('what the reading commands print', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
     store.close()
-    await rm(root, { recursive: true, force: true })
   })
 
   /** what `tiller task …` prints */
