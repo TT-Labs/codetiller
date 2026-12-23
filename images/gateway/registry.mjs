@@ -25,8 +25,11 @@ const NOT_PASSED_BACK = new Set([
   'trailer',
   'upgrade',
 ])
-// package metadata is small next to this; a larger JSON answer is passed on as it is
-const MAX_REWRITE = 64 * 1024 * 1024
+// Package metadata is small next to this; a larger JSON answer is passed on as it is. The same
+// figure is the most an answer may be once decoded, and the most that is held for rewriting of
+// all requests together: an install chooses which documents it asks for and how many at once,
+// and must not be able to make the proxy hold more than its memory.
+export const MAX_REWRITE = 64 * 1024 * 1024
 
 export const DEFAULT_REGISTRIES = {
   npm: 'https://registry.npmjs.org',
@@ -58,6 +61,20 @@ export function withAdminToken(token) {
     const got = Buffer.from(String(req.headers[ADMIN_HEADER] ?? ''))
     return got.length === want.length && crypto.timingSafeEqual(got, want)
   }
+}
+
+/**
+ * Who may make grants, from the proxy's environment. In a pod (`KUBERNETES_SERVICE_HOST`: the
+ * kubelet sets it in every one) nobody can enter the container as the factory does on a docker
+ * host, so without a usable secret nobody may: "loopback is the proof" would there be the word of
+ * whatever else shares the pod's network (a service mesh sidecar hands on from loopback what came
+ * over the network). The factory cannot make a grant without the secret either way.
+ */
+export function adminFrom(env) {
+  const token = env.TILLER_ADMIN_TOKEN
+  const usable = String(token ?? '').length >= ADMIN_TOKEN_MIN
+  if (!usable && env.KUBERNETES_SERVICE_HOST) return () => false
+  return withAdminToken(token)
 }
 
 /** the name of a grant in an address: `/go/<grant>/…`. Random, made by the factory per install. */
@@ -175,6 +192,8 @@ export function createRegistryProxy({
   log = console.log,
   admin = fromLoopback,
   now = Date.now,
+  // the most that is held to be rewritten (tests make it small)
+  maxRewrite = MAX_REWRITE,
 } = {}) {
   const upstreams = new Map(Object.entries(registries).map(([name, url]) => [name, new URL(url)]))
   /** grant → the Go modules its install may read (by `goRoot`) and when it ends */
@@ -195,6 +214,8 @@ export function createRegistryProxy({
   }
   let forwarded = 0
   let refused = 0
+  /** bytes of answers held for rewriting, of all requests */
+  let holding = 0
   const loggedOfNoGrant = perMinute(REFUSALS_LOGGED, now)
   const grantOf = (url) => {
     const g = grants.get(/^\/go\/(tiller-install-[0-9a-f]+)/.exec(url)?.[1])
@@ -361,14 +382,48 @@ export function createRegistryProxy({
         const size = Number(answer.headers['content-length'] ?? 0)
         const encoding = String(answer.headers['content-encoding'] ?? 'identity')
         const readable = encoding === 'identity' || encoding === 'gzip'
-        if (!json || !readable || req.method === 'HEAD' || size > MAX_REWRITE) {
+        if (!json || !readable || req.method === 'HEAD' || size > maxRewrite) {
           res.writeHead(answer.statusCode ?? 502, rest)
           return answer.pipe(res)
         }
+        // Held whole to be rewritten, as long as it is small enough for that, counted as it
+        // comes (an answer in chunks names no length). One that turns out larger, or that comes
+        // while the proxy already holds as much as it may, is passed on as it is from there on.
         const chunks = []
-        answer.on('data', (c) => chunks.push(c))
-        answer.on('error', () => res.destroy())
+        let held = 0
+        let passing = false
+        const letGo = () => {
+          holding -= held
+          held = 0
+          chunks.length = 0
+        }
+        answer.on('data', (c) => {
+          if (passing) return
+          if (held + c.length <= maxRewrite && holding + c.length <= maxRewrite) {
+            chunks.push(c)
+            held += c.length
+            holding += c.length
+            return
+          }
+          passing = true
+          res.writeHead(answer.statusCode ?? 502, rest)
+          for (const kept of chunks) res.write(kept)
+          res.write(c)
+          letGo()
+          // from here with the client's pace: nothing more is held
+          answer.pipe(res)
+        })
+        answer.on('error', () => {
+          letGo()
+          res.destroy()
+        })
+        // a client that left: nothing is read or held for it any longer
+        res.on('close', () => {
+          letGo()
+          answer.destroy()
+        })
         answer.on('end', () => {
+          if (passing) return
           const {
             'content-length': _n,
             'content-encoding': _e,
@@ -378,10 +433,21 @@ export function createRegistryProxy({
           let body
           try {
             const raw = Buffer.concat(chunks)
-            const text = (encoding === 'gzip' ? gunzipSync(raw) : raw).toString('utf8')
-            body = Buffer.from(pointBack(text, req.headers.host))
-          } catch {
-            return refuse(req, res, 502, 'unreadable answer from the registry')
+            letGo()
+            // decoded it may be no larger than what is rewritten: a small answer that unpacks
+            // to gigabytes is not unpacked
+            const plain =
+              encoding === 'gzip' ? gunzipSync(raw, { maxOutputLength: maxRewrite }) : raw
+            body = Buffer.from(pointBack(plain.toString('utf8'), req.headers.host))
+          } catch (e) {
+            return refuse(
+              req,
+              res,
+              502,
+              e?.code === 'ERR_BUFFER_TOO_LARGE'
+                ? "the registry's answer is too large to read here once unpacked"
+                : 'unreadable answer from the registry',
+            )
           }
           if (gzip) {
             body = gzipSync(body)
@@ -414,13 +480,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     : DEFAULT_REGISTRIES
   const port = Number(process.env.PORT ?? 8081)
   const adminToken = process.env.TILLER_ADMIN_TOKEN
-  if (adminToken && adminToken.length < ADMIN_TOKEN_MIN)
+  const inPod = Boolean(process.env.KUBERNETES_SERVICE_HOST)
+  if (String(adminToken ?? '').length < ADMIN_TOKEN_MIN && (adminToken || inPod))
     console.error(
-      `registry proxy: TILLER_ADMIN_TOKEN is shorter than ${ADMIN_TOKEN_MIN} characters and is not used: grants can be made from inside this container only`,
+      `registry proxy: TILLER_ADMIN_TOKEN is ${adminToken ? `shorter than ${ADMIN_TOKEN_MIN} characters and is not used` : 'not set'}: ${inPod ? 'no grant can be made, so no install is served Go modules (the key TILLER_REGISTRY_ADMIN_TOKEN of the Secret tiller-secrets)' : 'grants can be made from inside this container only'}`,
     )
   const server = createRegistryProxy({
     registries,
-    admin: withAdminToken(adminToken),
+    admin: adminFrom(process.env),
   })
   server.listen(port, '0.0.0.0', () =>
     console.log(`registry proxy: :${port} → ${Object.keys(registries).join(', ')}`),
