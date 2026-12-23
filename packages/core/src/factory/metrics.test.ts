@@ -128,6 +128,24 @@ it('measures delivery, first pass, interventions and cost per delivered task', (
   ])
 })
 
+it('a message before the pull request opened is not a change asked for on it', () => {
+  const m = factoryMetrics([
+    task({
+      state: 'COMPLETED',
+      runs: [run(0.1), run(0.1)],
+      events: [
+        ev('run_started'),
+        ev('pr', 'no pull request: the task started on another branch'),
+        ev('message', 'open it against main'),
+        ev('run_started'),
+        ev('pr', 'draft PR #1'),
+      ],
+      pr: { number: 1, url: 'u' },
+    }),
+  ])
+  expect(m.review).toMatchObject({ acceptedAsIs: 1, acceptedAfterChanges: 0 })
+})
+
 it('classifies decided pull requests by what the human had to do', () => {
   const pr = { number: 1, url: 'u' }
   const opened = () => [

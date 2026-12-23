@@ -160,7 +160,8 @@ function reviewOutcomes(tasks: TaskFacts[]): ReviewOutcomes {
   for (const t of tasks) {
     if (!t.pr) continue
     out.prs++
-    const opened = t.events.find((e) => e.kind === 'pr')
+    // a delivery that opened none (`no pull request: …`) is not the pull request opening
+    const opened = t.events.find((e) => e.kind === 'pr' && !e.text?.startsWith('no pull request'))
     const asked = t.events.some(
       (e) => e.kind === 'message' && e.actor === 'human' && opened && e.id > opened.id,
     )
