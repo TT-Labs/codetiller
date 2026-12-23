@@ -33,6 +33,14 @@ The gateway forwards three things to the Anthropic API — creating messages, co
 
 What the gateway forwards is the request as it checked it, written out again, not the bytes it received: a field given twice cannot show the gateway one value and the model API another.
 
+### What comes back
+
+Of an answer's headers the agent gets a fixed list, on every route: `content-type`, `cache-control`, `request-id`, `x-request-id`, `retry-after`, `retry-after-ms`, `x-should-retry`, and the rate-limit headers (`anthropic-ratelimit-*`, `x-ratelimit-*`). Those are what a client reads the body with and waits by. Everything else stays at the gateway: cookies, the headers that name the account behind the key (`anthropic-organization-id`, `openai-organization`, `openai-project`), and the ones that name servers on the way (`server`, `via`).
+
+The body reaches the agent as plain bytes. The gateway asks the upstream for an unencoded answer; one that comes as `gzip`, `deflate`, `br` or `zstd` anyway is decoded at the gateway, which counts the usage from the plain body and sends no `content-encoding`. An answer in any other encoding is not passed on: the agent gets `502`, and a billed call that was answered is charged its whole reservation, because its usage cannot be read.
+
+`GET /healthz` answers `{"ok":true}` to anyone who reaches the port, an agent included, and says nothing else: not where the gateway's upstreams are, not how many runs it serves.
+
 ### The gateway edits one field
 
 For a run whose grant asks for it, and only on the Anthropic `/v1/messages` call, the gateway changes one thing in the request: it sets `ttl` to `"1h"` in every `cache_control` of type `ephemeral` (the request's own, system blocks, tools, message content blocks and the blocks of a tool result). The factory asks for it for write runs when [`factory.followup.cache_ttl`](configuration.md#factoryfollowup) is `1h`. The edit comes after every check above, so it cannot let through what they refuse, and the request is held to its budget by its length after the edit, which is also the length the model API is sent. A tool's `input_schema` and a tool call's `input` are the agent's data and are not touched. Every other run's request is forwarded as before, byte for byte. The gateway's report of a run states the lifetime it applied, so the factory can tell a gateway that does not know the setting.
@@ -74,7 +82,7 @@ When the gateway has an `OPENAI_API_KEY`, it forwards two calls of the OpenAI AP
 > This is the gateway's side only. The factory does not yet open runs on OpenAI models.
 
 - Every other path under `/openai/` is refused: files, vector stores, reading back a stored response, realtime. So is a websocket upgrade, as on every path.
-- The agent's headers do not pass, except `content-type`, `accept` and `user-agent`. The gateway sends `Authorization: Bearer` with its own key. The answer comes back without `openai-organization`, `openai-project` and `set-cookie`.
+- The agent's headers do not pass, except `content-type`, `accept` and `user-agent`. The gateway sends `Authorization: Bearer` with its own key. The answer comes back with [the same few headers as on every route](#what-comes-back), so without `openai-organization`, `openai-project` and `set-cookie`.
 - Only a run on an OpenAI model may use this route, and only with its own model or a dated snapshot of it. Such a run cannot call the Anthropic API, and a run on any other model cannot call this route.
 - Tools the client runs pass: `function`, `custom`, `local_shell`, `apply_patch`. Any other type is refused, as a tool OpenAI would run on its own servers: `web_search*`, `file_search`, `code_interpreter`, `image_generation`, `computer_use*`, `mcp`.
 - A `tool_choice` may be `none`, `auto` or `required`, name a function or a custom tool, or allow function tools only.
@@ -141,7 +149,7 @@ Set `TILLER_MAX_BODY_MB` (1 to 32) in the factory's environment on Docker, or on
 
 A refusal reason quotes at most 200 characters of what the agent sent (a tool type, a model name), without control characters. A run's report keeps 32 different reasons apart and counts the rest as `other`. The gateway logs at most 60 lines a minute about each run (a refusal, a charge for an answer cut off), and 60 a minute about calls that belong to no run (`CONNECT` included); the next line it logs says how many it left out. Every refusal is still counted.
 
-Runs are opened and closed by the factory only. An agent cannot open a run or raise a budget.
+Runs are opened and closed by the factory only. An agent cannot open a run or raise a budget. On a Docker host the gateway takes run administration from its own loopback address alone, and the factory calls it from inside the gateway's container. On Kubernetes the gateway is started with a secret (`TILLER_GATEWAY_ADMIN_TOKEN`) and takes administration only with that secret in the call. There, a call from loopback without the secret is refused like any other: in a pod, loopback is also where a sidecar proxy hands on what arrived over the network.
 
 ## Dependency installs
 

@@ -9,6 +9,7 @@ import crypto from 'node:crypto'
 import http from 'node:http'
 import https from 'node:https'
 import { pathToFileURL } from 'node:url'
+import zlib from 'node:zlib'
 
 // What an agent may ask the model API for. Everything else under /v1/ (batches, files, admin)
 // is refused: each is a place to park data or spend money that no agent run needs.
@@ -51,8 +52,6 @@ export const OPENAI_UPSTREAM = 'https://api.openai.com'
 export const OPENAI_NOT_CONFIGURED = 'OpenAI models are not configured (OPENAI_API_KEY)'
 // the only agent headers OpenAI gets: none picks an organization, a project, a beta or a session
 const OPENAI_HEADERS = ['content-type', 'accept', 'user-agent']
-// never passed back to the agent: which organization and project the key is of, OpenAI's cookies
-const OPENAI_ANSWER_DROPPED = new Set(['openai-organization', 'openai-project', 'set-cookie'])
 // a tool_choice that names no tool, or only client tools (function, custom)
 const OPENAI_TOOL_CHOICES = new Set(['none', 'auto', 'required'])
 // fields that pull in state stored at OpenAI: an earlier response or conversation, or a prompt
@@ -122,6 +121,53 @@ const DROPPED = new Set([
   'accept-encoding',
   'upgrade',
 ])
+
+// The only headers of an answer an agent gets, from any upstream: what a client reads the body
+// with, which request it was, and what it waits by before the next try. Not passed: cookies,
+// what names the account behind the key (`anthropic-organization-id`, `openai-organization`,
+// `openai-project`), what names the servers on the way (`server`, `via`, `cf-ray`), and whatever
+// an upstream adds later. `content-encoding` and `content-length` are the gateway's own to say:
+// the body goes on decoded and in chunks.
+const ANSWER_HEADERS = new Set([
+  'content-type',
+  'cache-control',
+  'request-id',
+  'x-request-id',
+  'retry-after',
+  'retry-after-ms',
+  'x-should-retry',
+])
+const ANSWER_PREFIXES = ['anthropic-ratelimit-', 'x-ratelimit-']
+
+/** the headers of an upstream answer that are passed on to the agent */
+export function answerHeaders(headers) {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => {
+      const lower = name.toLowerCase()
+      return ANSWER_HEADERS.has(lower) || ANSWER_PREFIXES.some((p) => lower.startsWith(p))
+    }),
+  )
+}
+
+/**
+ * What turns an answer's body back into its plain bytes: null when it is plain, a stream for an
+ * encoding node reads, undefined for any other (a list of encodings, a name it does not know).
+ * Upstream is asked for a plain body (`accept-encoding: identity`); one that encodes it anyway is
+ * decoded here, since the usage is counted from the plain body and the agent is given no
+ * `content-encoding`.
+ */
+export function bodyDecoder(encoding) {
+  const name = String(Array.isArray(encoding) ? encoding.join(',') : (encoding ?? ''))
+    .trim()
+    .toLowerCase()
+  if (name === '' || name === 'identity') return null
+  if (name === 'gzip' || name === 'x-gzip') return zlib.createGunzip()
+  if (name === 'deflate') return zlib.createInflate()
+  if (name === 'br') return zlib.createBrotliDecompress()
+  if (name === 'zstd' && typeof zlib.createZstdDecompress === 'function')
+    return zlib.createZstdDecompress()
+  return undefined
+}
 
 // a Claude subscription token (`claude setup-token`) is OAuth: a bearer and its beta flag
 const OAUTH_BETA = 'oauth-2025-04-20'
@@ -692,16 +738,20 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 export const fromLoopback = (req) => LOOPBACK.has(req.socket.remoteAddress ?? '')
 
 export const ADMIN_HEADER = 'x-tiller-admin'
+/** a secret shorter than this is not accepted as one */
+export const ADMIN_TOKEN_MIN = 32
 /**
  * Where the factory cannot enter the gateway's container (Kubernetes), it opens runs over the
  * network and proves itself with a secret only the two of them hold. An agent has the same
- * address and no secret; one shorter than 32 characters is not accepted as one.
+ * address and no secret. With a secret, the secret is the only proof: a call from loopback
+ * without it is refused like any other, since in a pod loopback is also where a sidecar proxy
+ * hands on what came over the network. Without one (a docker host, where the factory calls from
+ * inside the container) loopback is the proof; a secret shorter than ADMIN_TOKEN_MIN is none.
  */
 export function withAdminToken(token) {
   const want = Buffer.from(String(token ?? ''))
-  if (want.length < 32) return fromLoopback
+  if (want.length < ADMIN_TOKEN_MIN) return fromLoopback
   return (req) => {
-    if (fromLoopback(req)) return true
     const got = Buffer.from(String(req.headers[ADMIN_HEADER] ?? ''))
     return got.length === want.length && crypto.timingSafeEqual(got, want)
   }
@@ -844,10 +894,11 @@ const LIMIT_BODY_MAX = 64 * 1024
  * The model API's own rate limit (a 429 from upstream, not one of the gateway's): counted per
  * run, with the `retry-after` of the last one, and whether the run's last model call ended on
  * one. The factory reads that as "the run was cut off by the rate limit", which is more reliable
- * than the agent's final text. A 429's body is read (alongside its way to the agent) to tell a
- * rate limit from an account out of credit; it is counted once it has been read.
+ * than the agent's final text. A 429's body is read (alongside its way to the agent, decoded:
+ * `plainBody`) to tell a rate limit from an account out of credit; it is counted once it has been
+ * read.
  */
-function noteRateLimit(run, answer, billed) {
+function noteRateLimit(run, answer, billed, plainBody = answer) {
   const status = answer.statusCode ?? 502
   if (status !== 429) {
     if (billed) run.rate_limited_last = false
@@ -857,12 +908,12 @@ function noteRateLimit(run, answer, billed) {
   }
   const chunks = []
   let size = 0
-  answer.on('data', (c) => {
+  plainBody.on('data', (c) => {
     if (size >= LIMIT_BODY_MAX) return
     chunks.push(c)
     size += c.length
   })
-  answer.on('end', () => {
+  plainBody.on('end', () => {
     const limited = isRateLimit(answer.headers, Buffer.concat(chunks).toString('utf8'))
     if (billed) run.rate_limited_last = limited
     if (!limited) return
@@ -906,8 +957,6 @@ export function createGateway({
   const localBase = localTarget?.pathname.replace(/\/+$/, '') ?? ''
   const openaiKey = openai?.key || undefined
   const openaiTarget = openaiKey ? new URL(openai.upstream ?? OPENAI_UPSTREAM) : undefined
-  let forwarded = 0
-  let refused = 0
   /** token → run: the agent's "API key" is the name of its run, nothing more */
   const runs = new Map()
 
@@ -936,7 +985,6 @@ export function createGateway({
   }
 
   const refuse = (res, status, why_, run, headers = {}) => {
-    refused++
     // a backstop: whatever a reason quotes, it stays one line of a bounded length
     const why = plain(why_, REASON_MAX)
     if (run) {
@@ -1019,18 +1067,11 @@ export function createGateway({
   const server = http.createServer(async (req, res) => {
     const url = req.url ?? ''
     if (req.method === 'GET' && url === '/healthz') {
+      // Anyone who reaches the port may ask, an agent too: it says that the gateway is up and
+      // nothing else. Where its upstreams are (a local model server's address), and how many runs
+      // it serves, is in its log and in the factory's listing of runs.
       res.writeHead(200, { 'content-type': 'application/json' })
-      return res.end(
-        JSON.stringify({
-          ok: true,
-          upstream: target.host,
-          local: localTarget?.host ?? null,
-          openai: openaiTarget?.host ?? null,
-          forwarded,
-          refused,
-          runs: runs.size,
-        }),
-      )
+      return res.end(JSON.stringify({ ok: true }))
     }
     if (url.startsWith('/admin/')) {
       if (admin(req)) return adminCall(req, res, url)
@@ -1298,21 +1339,28 @@ export function createGateway({
         },
       },
       (answer) => {
-        forwarded++
-        noteRateLimit(run, answer, billed)
-        res.writeHead(
-          answer.statusCode ?? 502,
-          isOpenai
-            ? Object.fromEntries(
-                Object.entries(answer.headers).filter(
-                  ([name]) => !OPENAI_ANSWER_DROPPED.has(name.toLowerCase()),
-                ),
-              )
-            : answer.headers,
-        )
-        if (!billed) return answer.pipe(res)
-        const tap = usageTap(answer.headers['content-type'], api)
         const ok = (answer.statusCode ?? 502) < 300
+        // the body as plain bytes: what the usage is counted from and what the agent gets
+        const decoder = bodyDecoder(answer.headers['content-encoding'])
+        if (decoder === undefined) {
+          // An answer that cannot be read is not passed on: its usage could not be counted, and
+          // the agent would get a body its headers no longer describe. A billed call that was
+          // answered is charged the most it can have cost.
+          answer.destroy()
+          if (billed && ok) settle(undefined, reserve, true)
+          else settle(undefined)
+          return refuse(res, 502, 'the answer came in an encoding the gateway does not read', run)
+        }
+        const plainBody = decoder ? answer.pipe(decoder) : answer
+        noteRateLimit(run, answer, billed, plainBody)
+        res.writeHead(answer.statusCode ?? 502, answerHeaders(answer.headers))
+        if (!billed) {
+          // cut off on the way, or a body that does not decode: the agent's answer ends there
+          answer.on('error', () => res.destroy())
+          if (decoder) decoder.on('error', () => res.destroy())
+          return plainBody.pipe(res)
+        }
+        const tap = usageTap(answer.headers['content-type'], api)
         // bytes of the answer that came from the model API while the agent was there: the most
         // the agent got of it
         let got = 0
@@ -1349,22 +1397,25 @@ export function createGateway({
           count('agent')
           answer.destroy()
         }
-        answer.on('data', (c) => {
+        plainBody.on('data', (c) => {
           tap.write(c)
           if (!gone) {
             got += c.length
             res.write(c)
           } else if (!wanted()) drop()
         })
-        answer.on('end', () => {
+        plainBody.on('end', () => {
           count('end')
           res.end()
         })
-        // cut off on the way: what was seen until then is what gets counted
-        answer.on('error', () => {
+        // cut off on the way (or a body that does not decode): what was seen until then is what
+        // gets counted
+        const broken = () => {
           count('upstream')
           res.destroy()
-        })
+        }
+        answer.on('error', broken)
+        if (decoder) decoder.on('error', broken)
         res.on('close', () => {
           if (!open) return
           gone = true
@@ -1388,13 +1439,11 @@ export function createGateway({
 
   // CONNECT would make this a tunnel to anywhere
   server.on('connect', (_req, socket) => {
-    refused++
     note(undefined, 'refused 403: CONNECT')
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
   })
   // nor a websocket: a channel the gateway would pass without reading
   server.on('upgrade', (_req, socket) => {
-    refused++
     note(undefined, 'refused 403: protocol upgrade')
     socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n')
   })
@@ -1432,13 +1481,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error('gateway: TILLER_MAX_BODY_MB must be a number from 1 to 32')
     process.exit(1)
   }
+  const adminToken = process.env.TILLER_ADMIN_TOKEN
+  if (adminToken && adminToken.length < ADMIN_TOKEN_MIN)
+    console.error(
+      `gateway: TILLER_ADMIN_TOKEN is shorter than ${ADMIN_TOKEN_MIN} characters and is not used: runs can be opened from inside this container only`,
+    )
   const server = createGateway({
     upstream,
     key,
     local,
     openai,
     maxBody: mb === undefined ? MAX_BODY : Math.floor(Number(mb) * MB),
-    admin: withAdminToken(process.env.TILLER_ADMIN_TOKEN),
+    admin: withAdminToken(adminToken),
   })
   server.listen(port, '0.0.0.0', () =>
     console.log(

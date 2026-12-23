@@ -41,16 +41,20 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 export const fromLoopback = (req) => LOOPBACK.has(req.socket.remoteAddress ?? '')
 
 export const ADMIN_HEADER = 'x-tiller-admin'
+/** a secret shorter than this is not accepted as one */
+export const ADMIN_TOKEN_MIN = 32
 /**
  * Where the factory cannot enter the proxy's container (Kubernetes), it makes grants over the
  * network and proves itself with a secret only the two of them hold. An install has the same
- * address and no secret; one shorter than 32 characters is not accepted as one.
+ * address and no secret. With a secret, the secret is the only proof: a call from loopback
+ * without it is refused like any other (in a pod loopback is also where a sidecar proxy hands on
+ * what came over the network). Without one (a docker host) loopback is the proof; a secret
+ * shorter than ADMIN_TOKEN_MIN is none.
  */
 export function withAdminToken(token) {
   const want = Buffer.from(String(token ?? ''))
-  if (want.length < 32) return fromLoopback
+  if (want.length < ADMIN_TOKEN_MIN) return fromLoopback
   return (req) => {
-    if (fromLoopback(req)) return true
     const got = Buffer.from(String(req.headers[ADMIN_HEADER] ?? ''))
     return got.length === want.length && crypto.timingSafeEqual(got, want)
   }
@@ -409,9 +413,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? JSON.parse(process.env.TILLER_REGISTRIES)
     : DEFAULT_REGISTRIES
   const port = Number(process.env.PORT ?? 8081)
+  const adminToken = process.env.TILLER_ADMIN_TOKEN
+  if (adminToken && adminToken.length < ADMIN_TOKEN_MIN)
+    console.error(
+      `registry proxy: TILLER_ADMIN_TOKEN is shorter than ${ADMIN_TOKEN_MIN} characters and is not used: grants can be made from inside this container only`,
+    )
   const server = createRegistryProxy({
     registries,
-    admin: withAdminToken(process.env.TILLER_ADMIN_TOKEN),
+    admin: withAdminToken(adminToken),
   })
   server.listen(port, '0.0.0.0', () =>
     console.log(`registry proxy: :${port} → ${Object.keys(registries).join(', ')}`),

@@ -263,6 +263,11 @@ it('takes a grant from the factory only, and only a whole one', async () => {
   expect(admin(far)).toBe(false)
   expect(admin({ ...far, headers: { 'x-tiller-admin': 'x'.repeat(40) } } as never)).toBe(false)
   expect(admin({ ...far, headers: { 'x-tiller-admin': secret } } as never)).toBe(true)
+  // with a secret, loopback alone is no proof
+  const near = { socket: { remoteAddress: '127.0.0.1' }, headers: {} } as http.IncomingMessage
+  expect(admin(near)).toBe(false)
+  expect(admin({ ...near, headers: { 'x-tiller-admin': secret } } as never)).toBe(true)
+  expect(mod.withAdminToken(undefined)(near)).toBe(true)
   // a short secret is none: loopback only
   expect(
     mod.withAdminToken('short')({ ...far, headers: { 'x-tiller-admin': 'short' } } as never),
