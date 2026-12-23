@@ -188,6 +188,8 @@ it('names what a coding agent loads from the tree: as a directory, a link, in an
     '.ignore',
     '.rgignore',
     'src/.ignore',
+    // read by an install (pipenv), so a check file of its own right
+    '.env',
   ]
   const not = [
     'docs/claude.md.txt',
@@ -195,7 +197,6 @@ it('names what a coding agent loads from the tree: as a directory, a link, in an
     'src/agents/index.ts',
     '.claudeignore.md',
     '.gitignore',
-    '.env',
     'README.md',
   ]
   expect(sensitivePaths([...named, ...not])).toEqual([...named].sort())
