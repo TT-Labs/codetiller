@@ -64,6 +64,7 @@ import {
   repoSettings,
   reviewSettings,
   runVolumeDaysSetting,
+  type Sandbox,
   ServiceGateway,
   ServiceRegistryProxy,
   Store,
@@ -514,6 +515,21 @@ export function loadRunVolumeDays(): number {
   return runVolumeDaysSetting(tillerYaml()?.factory?.run_volume_days)
 }
 
+/** For `GitWorkspaces`: what of the sandbox may still write into a workspace. */
+export const writerOf =
+  (sandbox: Sandbox) =>
+  async (dir: string): Promise<string | undefined> =>
+    sandbox.writer?.(dir)
+
+/** A command's sandbox, and workspaces that keep out of what its containers still write. */
+export function sandboxAndWorkspaces() {
+  const sandbox = dockerSandbox()
+  return {
+    sandbox,
+    workspaces: new GitWorkspaces(resolve('.cache'), { writer: writerOf(sandbox) }),
+  }
+}
+
 /** The worker of this working dir, as the label of the containers it starts. */
 export const workerName = () => createHash('sha256').update(resolve('.')).digest('hex').slice(0, 12)
 
@@ -709,6 +725,7 @@ export function openFactory(
     workspaces: new GitWorkspaces(resolve('.cache'), {
       auth: forge && ((repo) => forge.gitAuth(repo)),
       credential: REFUSED_CREDENTIAL[github?.kind ?? 'token'],
+      writer: writerOf(sandbox),
     }),
     root: resolve('.'),
     defaults: DEFAULTS,

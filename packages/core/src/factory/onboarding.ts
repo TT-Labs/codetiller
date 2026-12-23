@@ -200,6 +200,8 @@ async function rerun(
       return { cases: null, tests: r.cases.length, why: `timed out:\n${tail(r.exec)}` }
     return { cases: r.cases, tests: r.cases.length }
   } catch (e) {
+    // its container did not stop: that ends the onboarding, the next suite would run beside it
+    await workspaces.free(ws)
     return { cases: null, tests: null, why: `failed: ${(e as Error).message.slice(-1200)}` }
   }
 }

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, cp, mkdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { UserError } from '../util/errors.js'
 import { removeSpecial, specialFiles } from '../util/special.js'
@@ -68,6 +68,17 @@ export const treeEnv = (): NodeJS.ProcessEnv => ({
  * (`init.templateDir`) may hold a config, which would be the clone's own.
  */
 export const LOCAL_CLONE = ['clone', '--quiet', '--local', '--no-checkout', '--template=']
+
+/** What may still write into a directory, in words (`Sandbox.writer`); undefined = nothing. */
+export type Writer = (dir: string) => Promise<string | undefined>
+
+/** Refuse to go on while `who`, a container that did not stop, may still write into `what`. */
+export function refuseWriter(who: string | undefined, what: string) {
+  if (who)
+    throw new UserError(
+      `${who} may still write into ${what}: nothing is done in it until that has ended. Try again then`,
+    )
+}
 
 const FORGE = 'https://github.com/'
 
@@ -161,12 +172,15 @@ export class GitWorkspaces {
    * repositories and for a developer's laptop, and nothing a server install can rely on.
    * `credential`: what that credential is called and what the operator does when the forge
    * refuses it, for the message that says so.
+   * `writer`: of the sandbox whose containers get the workspaces. Without it they are taken to
+   * have ended when their `exec` has (docker).
    */
   constructor(
     readonly cacheDir: string,
     private readonly remote: {
       auth?: (repo: string) => Promise<string>
       credential?: { name: string; fix: string }
+      writer?: Writer
     } = {},
   ) {}
 
@@ -224,10 +238,19 @@ export class GitWorkspaces {
     )
   }
 
+  /**
+   * Throws while a container may still write into `ws`. Asked before each call that touches a
+   * tree a container may have had, one of an earlier process and of the same name included.
+   */
+  async free(ws: string) {
+    refuseWriter(await this.remote.writer?.(ws), `the workspace ${basename(ws)}`)
+  }
+
   /** Fresh workspace checked out (detached) at `commit`. */
   async create(repo: string, commit: string, name: string): Promise<string> {
     const src = this.repoCache(repo)
     const ws = join(this.cacheDir, 'work', name)
+    await this.free(ws)
     await rm(ws, { recursive: true, force: true })
     await mkdir(join(this.cacheDir, 'work'), { recursive: true })
     await rm(this.holder(ws), { recursive: true, force: true })
@@ -247,6 +270,7 @@ export class GitWorkspaces {
    * then made anew, as git would have left it.
    */
   private async onTree(ws: string, ...calls: string[][]) {
+    await this.free(ws)
     await removeSpecial(ws, await specialFiles(ws))
     const gitDir = join(this.holder(ws), '.git')
     for (const args of calls)
@@ -313,6 +337,7 @@ export class GitWorkspaces {
   }
 
   async dispose(ws: string) {
+    await this.free(ws)
     await rm(ws, { recursive: true, force: true })
     await rm(this.holder(ws), { recursive: true, force: true })
   }

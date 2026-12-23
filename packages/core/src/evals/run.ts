@@ -15,6 +15,7 @@ import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { type CheckResult, type Outcome, scoreRun } from '../score/score.js'
 import type { Store } from '../store/store.js'
+import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import { runTests } from '../verify/tests.js'
 import { diffStats, type GitWorkspaces } from '../workspace/git.js'
@@ -78,7 +79,12 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
   // the agent gets the tree at base with a history-less scratch repo (no `git show <fix>`); the
   // host diffs it from a git dir outside the workspace and never runs git inside it
   const ws = join(workspaces.cacheDir, 'work', `run-${runId}`)
-  const repo = new TaskRepo(`${ws}.repo`, ws, undefined, { log })
+  const repo = new TaskRepo(`${ws}.repo`, ws, undefined, {
+    log,
+    writer: async () => sandbox.writer?.(ws),
+  })
+  // what is left of a workspace is no reason to lose a run that is paid for
+  const kept = (e: Error) => log(`a workspace is left: ${e.message}`)
   await rm(ws, { recursive: true, force: true })
   await repo.init(workspaces.repoCache(task.repo), task.base_commit, 'run')
   // of Go, installs read the modules this commit names (workspace/go-modules.ts)
@@ -102,7 +108,7 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
       })
     : undefined
   // render order: repo's own context file first, then the map, then skills
-  const overlay = await overlayContext(ws, contextFile, skills, repoMap?.text)
+  const overlay = await overlayContext(ws, contextFile, skills, repoMap?.text, repo)
   if (overlay.rendered) {
     await writeFile(join(dir, 'context.md'), overlay.rendered)
   }
@@ -145,7 +151,7 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
   await writeFile(patchFile, patch)
   const stats = diffStats(patch)
   if (spec.keepWorkspace) await rm(repo.holder, { recursive: true, force: true })
-  else await repo.dispose()
+  else await repo.dispose().catch(kept)
 
   // 3. verify in fresh workspace + fresh container: base + agent patch + hidden tests
   let checks: CheckResult[] = []
@@ -159,7 +165,11 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
     try {
       const refused = await workspaces.applyPatch(vws, patchFile).then(
         () => undefined,
-        (e) => String(e),
+        (e) => {
+          // not git's word on the patch: the workspace could not be used
+          if (e instanceof UserError) throw e
+          return String(e)
+        },
       )
       if (refused !== undefined) {
         await writeFile(join(dir, 'checks', 'apply.log'), refused)
@@ -180,7 +190,7 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
       await writeFile(join(dir, 'checks', 'verify.log'), String(e))
       outcome = 'error'
     } finally {
-      await workspaces.dispose(vws)
+      await workspaces.dispose(vws).catch(kept)
     }
   }
 

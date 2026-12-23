@@ -694,6 +694,7 @@ export class FollowupReplay {
       : await this.base.deps.workspaces.ensureRepo(item.repo, [head])
     const repo = new TaskRepo(join(dir, 'repo'), join(dir, 'workspace'), undefined, {
       log: (m) => this.base.log(`${item.id}: ${m}`),
+      writer: async () => this.base.deps.sandbox.writer?.(join(dir, 'workspace')),
     })
     await repo.init(src, head, item.branch)
     return repo
@@ -789,7 +790,12 @@ export class FollowupReplay {
         })
       return { round, arms }
     } finally {
-      await rm(dir, { recursive: true, force: true })
+      // both arms' workspaces are in it: left while a container that did not stop has one
+      const who = await this.base.deps.sandbox
+        .writer?.(dir)
+        .catch((e: Error) => `a container (${e.message})`)
+      if (who) say(`${dir} is left: ${who} may still write into it`)
+      else await rm(dir, { recursive: true, force: true })
     }
   }
 

@@ -12,6 +12,7 @@ import {
   GIT_TIMEOUT_MS,
   LOCAL_CLONE,
   NO_PROGRAMS,
+  refuseWriter,
   timedOut,
   treeEnv,
 } from '../workspace/git.js'
@@ -92,11 +93,7 @@ export class TaskRepo {
    * sandbox: a run that gave up on its container, or a worker that was killed, leaves no note.
    */
   async free() {
-    const who = await this.writer()
-    if (who)
-      throw new UserError(
-        `${who} may still write into the task's workspace: nothing is done in it until that has ended. Try again then`,
-      )
+    refuseWriter(await this.writer(), "the task's workspace")
   }
 
   /**

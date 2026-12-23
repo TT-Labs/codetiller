@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { RepoProfile } from '../../profile/profile.js'
 import { ensureDeps } from '../../sandbox/deps.js'
 import type { Sandbox } from '../../sandbox/sandbox.js'
+import { UserError } from '../../util/errors.js'
 import { runTests } from '../../verify/tests.js'
 import { type GitWorkspaces, git } from '../../workspace/git.js'
 import { withGoModules } from '../../workspace/go-modules.js'
@@ -62,7 +63,8 @@ export async function collectEvidence(
           : `(no report) ${t.exec.stderr.slice(-1500)}`
     } catch (e) {
       // a sandbox or an install that failed says nothing about the patch
-      const what = applied ? 'tests could not be run again' : 'patch does not apply'
+      const what =
+        applied || e instanceof UserError ? 'tests could not be run again' : 'patch does not apply'
       failing = `(${what}: ${(e as Error).message.split('\n')[0]})`
     } finally {
       await deps.workspaces.dispose(ws)
