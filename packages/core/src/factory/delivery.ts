@@ -360,8 +360,9 @@ export class Delivery {
   /**
    * Go on with a pull request the factory did not record opening. Its title, description and draft
    * state stay as they are; what the factory would have written in it is a comment, unless it is
-   * there. A person's (without the factory's line in its description) is a pull request a human is
-   * on: the factory never turns auto-merge on for it. Returns whether the pull request has the text.
+   * there. The factory's own is one its account opened with its line in the description: either
+   * alone can be a person's (a personal token is a person's account, and anyone can write the
+   * line). A person's is a pull request a human is on: the factory never turns auto-merge on for it. Returns whether the pull request has the text.
    */
   private async adopted(
     item: WorkItem,
@@ -371,7 +372,12 @@ export class Delivery {
     runId: string | undefined,
   ): Promise<boolean> {
     const { items } = this.deps
-    const own = pr.body.includes(openedFor(item.id))
+    const account = await Promise.resolve(this.deps.forge?.account?.()).catch((e: Error) => {
+      this.base.log(`${item.id}: the factory's account not read: ${e.message}`)
+      return undefined
+    })
+    const own =
+      account !== undefined && pr.author === account && pr.body.includes(openedFor(item.id))
     const by = own ? 'by the factory' : `by ${pr.author ?? 'someone else'}`
     items.event(
       item.id,

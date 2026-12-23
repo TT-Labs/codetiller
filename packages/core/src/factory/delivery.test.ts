@@ -149,6 +149,7 @@ it('a known-unstable test that passed at base and with the change counts a clean
 async function openedBefore(
   open: (head: string, body: string) => OpenPullRequest | undefined,
   comment: (body: string) => void = () => {},
+  account: () => Promise<string | undefined> = async () => 'tiller[bot]',
 ) {
   let items: WorkItems | undefined
   let body = ''
@@ -168,6 +169,7 @@ async function openedBefore(
         return open(pushed?.at(-1)?.head ?? '', body)
       },
       comment: async (_repo, _n, text) => comment(text),
+      account,
     },
   })
   onTestFinished(() => rmSync(fx.root, { recursive: true, force: true }))
@@ -218,6 +220,32 @@ it("a person's pull request for the branch is adopted as it is: the factory's te
   expect(comments[0]).toContain('## Verification')
   expect(comments[0]).not.toContain('Opened by codetiller')
   expect(settled(items.events(item.id), 9, 'any')).toBe('pull request')
+})
+
+it("the factory's line in a description does not make a pull request the factory's: its account must have opened it", async () => {
+  const alice = await openedBefore((head, body) => ({
+    number: 9,
+    url: URL_9,
+    head,
+    body,
+    author: 'alice',
+  }))
+  expect(alice.items.events(alice.item.id).some((e) => e.text?.includes('opened by alice'))).toBe(
+    true,
+  )
+  expect(settled(alice.items.events(alice.item.id), 9, 'any')).toBe('pull request')
+})
+
+it("an adopted pull request is a person's when the factory's account cannot be read", async () => {
+  const fx = await openedBefore(
+    (head, body) => ({ number: 9, url: URL_9, head, body, author: 'tiller[bot]' }),
+    undefined,
+    async () => {
+      throw new Error('502')
+    },
+  )
+  expect(fx.items.pulls.pr(fx.item.id)?.number).toBe(9)
+  expect(settled(fx.items.events(fx.item.id), 9, 'any')).toBe('pull request')
 })
 
 it('a pull request at a commit the factory did not push is not adopted', async () => {
