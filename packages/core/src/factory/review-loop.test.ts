@@ -172,6 +172,9 @@ it("the agent's answers are read in the shapes Markdown gives them", () => {
       '**Fixed finding 4:** added `/workspace/src/d.test.ts:12`.',
       '- **Refuse finding 5: out of scope**',
       'Refuse finding 6 - the caller checks it',
+      '- Fix finding 10 - not yet, will do later',
+      'Fixed finding 11 - src/e.test.ts',
+      'Fixed finding 12 — added `f_test.go`',
       '`Refuse finding 7: `x` is never null`',
       '- Fixed finding 8.',
       'Fixed finding 9-10 were easy',
@@ -181,11 +184,12 @@ it("the agent's answers are read in the shapes Markdown gives them", () => {
     [1, 'src/a.test.ts'],
     [3, 'src/c.test.ts'],
     [4, 'src/d.test.ts'],
+    [11, 'src/e.test.ts'],
+    [12, 'f_test.go'],
   ])
   expect([...a.refused]).toEqual([
     [2, 'the task asks for 10'],
     [5, 'out of scope'],
-    [6, 'the caller checks it'],
     [7, '`x` is never null'],
   ])
 })

@@ -1,6 +1,7 @@
 import type { Db } from '../store/db.js'
 import type { ProofOutcome } from './proof.js'
 import {
+  ANSWER_DASH,
   ANSWER_SEP,
   ANSWER_START,
   answerPath,
@@ -9,6 +10,7 @@ import {
   blocking,
   type Classify,
   type LoopCounts,
+  pathLike,
   type Reader,
   type ReviewFinding,
   type ReviewSettings,
@@ -187,7 +189,8 @@ export const counts = (
  * The agent's answers to the numbered findings of a round, from its summary: `Fixed finding <n>:
  * <test path>` (the path also in backticks, or left out) and `Refuse finding <n>: <reason>`, each
  * on a line of its own, also as a list item (numbered or not), a quote, in emphasis or in
- * backticks. A path in backticks is the test, whatever words stand around it. A later line for
+ * backticks. A path in backticks is the test, whatever words stand around it. A dash stands for
+ * the colon only before a fix's test path; a refusal needs its colon. A later line for
  * the same number wins; a refusal wins over a fix of the same number.
  */
 export function parseFindingAnswers(summary: string): {
@@ -197,14 +200,16 @@ export function parseFindingAnswers(summary: string): {
   const fixed = new Map<number, string | null>()
   const refused = new Map<number, string>()
   const fix = new RegExp(
-    String.raw`^${ANSWER_START}fix(?:ed)?\s+finding\s+#?(\d+)\b(?:${ANSWER_SEP}(.*)|[*_\`]*[ \t]*)$`,
+    String.raw`^${ANSWER_START}fix(?:ed)?\s+finding\s+#?(\d+)\b(?:${ANSWER_SEP}(.*)|${ANSWER_DASH}(.*)|[*_\`]*[ \t]*)$`,
     'gim',
   )
   for (const m of summary.matchAll(fix)) {
-    const words = answerWords(m[2] ?? '')
+    const words = answerWords(m[2] ?? m[3] ?? '')
     // in backticks the path is taken as it stands
     const quoted = /`([^`]+)`/.exec(words)?.[1]
     const path = quoted ? answerPath(quoted) : barePath(/\S+/.exec(words)?.[0] ?? '')
+    // after a dash only a path makes it an answer: `Fix finding 6 - not yet` is prose
+    if (m[3] !== undefined && !pathLike(path)) continue
     fixed.set(Number(m[1]), path || null)
   }
   const refuse = new RegExp(

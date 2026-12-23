@@ -918,8 +918,17 @@ export function provenTestText(p: ProvenTest): string {
  * as a pattern: a quote, a list marker (a numbered one too), emphasis, a backtick.
  */
 export const ANSWER_START = String.raw`[\s>*_\`+-]*(?:\d+[.)][\s*_\`]*)?`
-/** what follows the answer's subject: a colon, or a dash with a space after it; emphasis around it */
-export const ANSWER_SEP = String.raw`[*_\`]*[ \t]*(?::|[-–—](?=\s))[*_\`]*[ \t]*`
+/** what follows the answer's subject: a colon, emphasis around it */
+export const ANSWER_SEP = String.raw`[*_\`]*[ \t]*:[*_\`]*[ \t]*`
+/**
+ * A dash in the colon's place, with a space after it. Taken only where what stands around it
+ * cannot be plain prose: before a test's path, after a path in backticks. A refusal of a finding
+ * is final, so it needs its colon.
+ */
+export const ANSWER_DASH = String.raw`[*_\`]*[ \t]*[-–—](?=\s)[*_\`]*[ \t]*`
+
+/** does the word name a file: a directory in it, or an extension */
+export const pathLike = (word: string) => /\/|\.[A-Za-z0-9]+$/.test(word)
 
 /** an answer's words without the closing half of the emphasis or backticks around its line */
 export function answerWords(text: string): string {
@@ -952,7 +961,7 @@ export const barePath = (word: string) => answerPath(word.replace(/^[*`]+|[*`.,;
 export function parseRefusals(summary: string): Map<string, string> {
   const out = new Map<string, string>()
   const line = new RegExp(
-    String.raw`^${ANSWER_START}refuse(?:d)?\s+(?:the\s+)?test\s+\**(?:\`([^\`]+)\`|([^\`\s:*]+(?:::[^\`\s:*]+)*(?::\d+){0,2}))${ANSWER_SEP}(\S.*)$`,
+    String.raw`^${ANSWER_START}refuse(?:d)?\s+(?:the\s+)?test\s+\**(?:\`([^\`]+)\`(?:${ANSWER_SEP}|${ANSWER_DASH})|([^\`\s:*]+(?:::[^\`\s:*]+)*(?::\d+){0,2})${ANSWER_SEP})(\S.*)$`,
     'gim',
   )
   for (const m of summary.matchAll(line))

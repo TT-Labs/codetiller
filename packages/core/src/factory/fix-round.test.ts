@@ -181,7 +181,9 @@ it("the agent's refusals are read from its summary, by path", () => {
   // as a numbered item, in emphasis, with the path as the container has it
   const marked = [
     '1. **Refuse test `./src/p4.test.ts`**: not asked for',
-    '2. Refuse test /workspace/src/p5.test.ts - the caller checks it',
+    '2. Refuse test /workspace/src/p5.test.ts: the caller checks it',
+    // a dash is the colon only after a path in backticks
+    'Refuse test src/p6.test.ts - later maybe',
   ].join('\n')
   expect([...parseRefusals(marked)]).toEqual([
     ['src/p4.test.ts', 'not asked for'],
