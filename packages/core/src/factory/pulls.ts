@@ -195,18 +195,14 @@ export class Pulls {
   }
 
   /**
-   * Whether the factory pushed `head` to the task's branch, from the heads it recorded pushing;
-   * undefined = it recorded no push of the task at all (a pull request from before pushes were
-   * recorded).
-   *
-   * compat: remove in release 0.4.0: undefined, for a pull request from before; no push recorded is
-   * then a head the factory did not push.
+   * Whether the factory pushed `head` to the task's branch: one of the heads it recorded pushing.
+   * With no push recorded (a pull request from before pushes were), no head is the factory's.
    */
-  pushed(itemId: string, head: string): boolean | undefined {
-    const heads = this.db
-      .all<{ head: string }>('SELECT head FROM work_pushes WHERE item_id = ?', itemId)
-      .map((r) => r.head)
-    return heads.length ? heads.includes(head) : undefined
+  pushed(itemId: string, head: string): boolean {
+    return (
+      this.db.one('SELECT 1 FROM work_pushes WHERE item_id = ? AND head = ?', itemId, head) !==
+      undefined
+    )
   }
 
   /** Open items that have a PR, with it: what the PR sync watches. */

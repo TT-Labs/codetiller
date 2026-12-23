@@ -28,7 +28,22 @@ function setup() {
   return { store, items, id: item.id }
 }
 
-const limits = { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, source: 'default' }
+const limits = {
+  enabled: true,
+  max_files: 10,
+  max_concepts: 3,
+  tolerance: 0.2,
+  accept_recommendations: false,
+  source: 'default' as const,
+  model: null,
+  from: {
+    enabled: 'default' as const,
+    max_files: 'default' as const,
+    max_concepts: 'default' as const,
+    tolerance: 'default' as const,
+    accept_recommendations: 'default' as const,
+  },
+}
 const report = {
   summary: 's',
   files: ['a.ts'],
@@ -58,7 +73,7 @@ it('a preflight is read back as it was stored', () => {
   })
 })
 
-it('reads the preflight records of older builds: the bare report, and no report at all', () => {
+it('a preflight record is `{ report, limits }`: the shapes of older builds are absent without the migration', () => {
   const { store, items, id } = setup()
   const write = (value: string | null) =>
     store.sql.run(
@@ -67,8 +82,9 @@ it('reads the preflight records of older builds: the bare report, and no report 
       id,
       value,
     )
+  // the bare report of the first builds
   write(JSON.stringify(report))
-  expect(items.preflight(id)).toMatchObject({ report, limits: null })
+  expect(items.preflight(id)).toMatchObject({ verdict: 'pass', report: null, limits: null })
   write(null)
   expect(items.preflight(id)).toMatchObject({ verdict: 'pass', report: null, limits: null })
   // limits of a shape this build does not know do not cost the report
@@ -77,15 +93,15 @@ it('reads the preflight records of older builds: the bare report, and no report 
   // a skipped preflight stores the limits alone
   write(JSON.stringify({ report: null, limits }))
   expect(items.preflight(id)).toMatchObject({ report: null, limits: { source: 'default' } })
-  // limits from before per-model limits: no `model`, no `from`
-  write(JSON.stringify({ report, limits: { ...limits, source: 'project' } }))
-  const old = items.preflight(id)?.limits
-  expect(old).toMatchObject({ max_files: 10, source: 'project' })
-  expect(old?.model).toBeUndefined()
-  expect(old?.from).toBeUndefined()
-  // records from before the setting: recommendations were never accepted
-  expect(old?.accept_recommendations).toBe(false)
-  // and what this build writes reads back whole
+  // limits from before per-model limits (no `model`, no `from`), and from before
+  // `accept_recommendations`: absent, and the report is not
+  const { model: _, from, ...oldest } = limits
+  const { accept_recommendations: __, ...fromBefore } = from
+  for (const old of [oldest, { ...oldest, model: null }, { ...limits, from: fromBefore }]) {
+    write(JSON.stringify({ report, limits: old }))
+    expect(items.preflight(id)).toMatchObject({ report, limits: null })
+  }
+  // what this build writes reads back whole
   const now = {
     ...limits,
     max_files: 20,
@@ -207,16 +223,16 @@ it('what a forge left out of a CI check, or one half of a preflight, does not co
   })
 })
 
-it('an entry without a stored verdict is read as the build that wrote it meant it', () => {
+it('the verdict of an entry is the stored one alone, never read from its text', () => {
   const { store, items, id } = setup()
-  // a factory of the previous build, still running after the upgrade, writes the text alone
+  // the text alone, as a build before verdicts were stored wrote it: the migration fills those
   items.event(
     id,
     'factory',
     'verification',
     'verification failed: 1 of 3 tests newly failing\n- a > b',
   )
-  expect(items.lastVerified(id)?.verdict).toMatchObject({ status: 'fail', failing: ['a > b'] })
+  expect(items.lastVerified(id)?.verdict).toBeNull()
   // nothing to verify, and a human's acceptance, state no verdict
   items.verified(id, 'skipped: no changes on the branch', null)
   expect(items.lastVerified(id)?.verdict).toBeNull()
@@ -229,6 +245,9 @@ it('an entry without a stored verdict is read as the build that wrote it meant i
     id,
   )
   expect(items.lastVerified(id)?.verdict).toMatchObject({ status: 'error', failing: [], more: {} })
+  // one that cannot be read is absent, not made up from the text
+  store.sql.run(`UPDATE work_events SET verdict = '{oops' WHERE verdict IS NOT NULL`)
+  expect(items.lastVerified(id)?.verdict).toBeNull()
 })
 
 it("a reading's proofs round-trip: the test kept as text or as a file, the result after a fix set later", () => {
