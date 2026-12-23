@@ -13,7 +13,6 @@ import { missingCommands } from '../transcript/missing.js'
 import { runIdFor } from '../util/ids.js'
 import { diffStats } from '../workspace/git.js'
 import { approachNext, parseApproach, renderApproach } from './approach.js'
-import { autoMergeOff } from './auto-merge-off.js'
 import { notStartedEvent, waitsForBudgetEvent } from './auto-queue.js'
 import {
   DailyBudgetReservedError,
@@ -44,6 +43,7 @@ import { notImportedEvent, scanImports } from './import-scan.js'
 import type { ApproachWritten, WorkItems } from './items.js'
 import { type FactoryRun, spentOver } from './launcher.js'
 import type { RunManifest } from './manifest.js'
+import { autoMergeOff } from './merge-switch.js'
 import { checks, issueText, openMergeMessage } from './messages.js'
 import {
   type AgentSignal,
