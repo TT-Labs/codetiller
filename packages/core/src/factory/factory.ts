@@ -174,6 +174,7 @@ export class Factory {
             model: store.getConfig(runs.at(-1)?.config_id ?? '')?.model,
             events: this.items.events(item.id),
             preflight: this.items.preflight(item.id),
+            approachCost: this.items.approach(item.id)?.cost_usd ?? 0,
             reviewCost: this.items.pulls.reviewCost(item.id),
             pr: this.items.pulls.pr(item.id),
           }
@@ -412,13 +413,16 @@ export class Factory {
     } else {
       // checked again after the awaits above: the approach may have been written meanwhile
       if (this.base.awaitsApproval(id)) throw awaitingApprovalError(id)
-      if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
+      // the message with the transition or not at all: a retry does not say it twice
+      this.items.store.db.transaction(() => {
+        if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
+        if (!held && !this.items.transition(id, QUEUEABLE, 'QUEUED'))
+          throw new UserError('task changed, retry')
+      })()
       if (held) {
         this.kick()
         return this.base.mustGet(id)
       }
-      if (!this.items.transition(id, QUEUEABLE, 'QUEUED'))
-        throw new UserError('task changed, retry')
     }
     if (opts.approach) {
       this.items.requestApproach(id)
@@ -703,11 +707,17 @@ export class Factory {
     if (chosen.state === 'CANCELLED') throw new UserError(`${id} is cancelled: pick another`)
     const pr = this.items.pulls.pr(id)
     const named = pr ? `${id} (#${pr.number})` : id
+    // checked for all of them before any is cancelled; by state too: a run may be another
+    // process's (`tiller task run` beside the server)
+    for (const { item_id } of group) {
+      if (item_id === id) continue
+      const running = ['PREFLIGHT', 'RUNNING'].includes(this.base.mustGet(item_id).state)
+      if (this.base.active.has(item_id) || running)
+        throw new UserError(`${item_id} is running: wait for it, then pick`)
+    }
     for (const { item_id } of group) {
       if (item_id === id) continue
       const other = this.base.mustGet(item_id)
-      if (this.base.active.has(item_id))
-        throw new UserError(`${item_id} is running: wait for it, then pick`)
       if (CLOSABLE.includes(other.state)) {
         this.items.transition(item_id, CLOSABLE, 'CANCELLED')
         this.items.event(

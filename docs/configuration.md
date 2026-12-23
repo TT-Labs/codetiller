@@ -393,7 +393,7 @@ A repository overrides any of these in `git:` of its own `.factory/factory.yaml`
 
 ### factory.ci
 
-What happens when the repository's CI fails on a task's pull request. `ask`: a human sends the failure to the agent. `auto`: the factory does, at most `max_attempts` times per task. `off`: CI is not read, except on the pull requests of a repository with [`security.merge: auto`](#auto-merge), where it decides the merge; no failure goes to the agent. See [Pull requests](pull-requests.md#the-repositorys-ci).
+What happens when the repository's CI fails on a task's pull request. `ask`: a human sends the failure to the agent. `auto`: the factory does, at most `max_attempts` times per task. `off`: CI is not read, except on the pull requests of a repository with [`security.merge: auto`](#auto-merge), where it decides the merge; no failure goes to the agent. See [Pull requests](pull-requests.md#the-repositorys-ci). `max_attempts` is a whole number, at least 1 (default 2). Any other value of `fix`, or another key under `ci`, is an error when `tiller.yaml` is read.
 
 ### factory.queue
 

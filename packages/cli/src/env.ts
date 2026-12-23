@@ -89,6 +89,41 @@ export const own = (...rel: string[]) =>
 /** Where a skill `name@N` is looked for: the working dir first. */
 export const SKILL_DIRS = [resolve('skills'), resolve(DEFAULTS, 'skills')]
 
+/**
+ * tiller.yaml of the working dir as data; no file = nothing set. YAML that does not parse is the
+ * operator's to fix: one line that names the file, not a stack.
+ */
+function tillerYaml(): unknown {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  try {
+    return parse(raw)
+  } catch (e) {
+    throw new UserError(`tiller.yaml: ${(e as Error).message}`)
+  }
+}
+
+/** a schema of core, as far as `setting` needs it */
+interface Parses<T> {
+  safeParse(
+    value: unknown,
+  ):
+    | { success: true; data: T }
+    | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } }
+}
+
+/** A value of tiller.yaml read with its schema; what is wrong with it is said with its key. */
+function setting<T>(schema: Parses<T>, value: unknown, key: string): T {
+  const r = schema.safeParse(value)
+  if (r.success) return r.data
+  const issues = r.error.issues.map(
+    (i) => (i.path.length ? `${i.path.map(String).join('.')}: ` : '') + i.message,
+  )
+  throw new UserError(`tiller.yaml ${key}: ${issues.join('; ')}`)
+}
+
 export const loadProfile = async (dir: string) =>
   RepoProfileSchema.parse(parse(await readFile(resolve(dir, 'profile.yaml'), 'utf8')))
 
@@ -214,11 +249,7 @@ export function uiToken(): string {
  * client may do (`server.mcp`). A broken value of either is an error here.
  */
 export function loadServerConfig(): { proxy?: ProxyAuth; mcp: McpSettings } {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
-  const server = (parse(raw) as { server?: { auth?: { proxy?: unknown }; mcp?: unknown } } | null)
+  const server = (tillerYaml() as { server?: { auth?: { proxy?: unknown }; mcp?: unknown } } | null)
     ?.server
   const proxy = proxyAuthSetting(server?.auth?.proxy)
   const mcp = mcpSettings(server?.mcp)
@@ -244,12 +275,8 @@ export function readUiListen(): string | null {
 
 /** Model prices the gateway budgets with: the built-in list, with tiller.yaml `prices` on top. */
 export function loadPrices(): Prices {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
-  const own = (parse(raw) as { prices?: unknown } | null)?.prices
-  return { ...PRICES, ...PricesSchema.parse(own ?? {}) }
+  const own = (tillerYaml() as { prices?: unknown } | null)?.prices
+  return { ...PRICES, ...setting(PricesSchema, own ?? {}, 'prices') }
 }
 
 /**
@@ -257,11 +284,7 @@ export function loadPrices(): Prices {
  * undefined = off. A broken value is an error here, when the file is read.
  */
 export function loadLocalModels(): LocalModels | undefined {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
-  const factory = (parse(raw) as { factory?: { local_models?: unknown } } | null)?.factory
+  const factory = (tillerYaml() as { factory?: { local_models?: unknown } } | null)?.factory
   return localModelsSetting(factory?.local_models)
 }
 
@@ -373,7 +396,7 @@ export const registryProxy = (owner?: string) =>
 
 export function stringList(v: unknown, what: string): string[] {
   if (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))
-    throw new Error(`tiller.yaml ${what} must be a list of strings`)
+    throw new UserError(`tiller.yaml ${what} must be a list of strings`)
   return v as string[]
 }
 
@@ -390,6 +413,33 @@ function attemptsMax(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 10)
     throw new UserError('tiller.yaml factory.attempts.max: a whole number from 1 to 10')
   return raw
+}
+
+const CI_FIX = ['ask', 'auto', 'off'] as const
+
+/**
+ * tiller.yaml `factory.ci` over the defaults (`fix: ask`, `max_attempts: 2`). A value it does not
+ * know is an error, as for every other key: `fix: atuo` read as `ask` would leave CI failures
+ * waiting for a person nobody told.
+ */
+function ciSetting(raw: unknown): { fix: (typeof CI_FIX)[number]; max_attempts: number } {
+  if (raw === undefined || raw === null) return { fix: 'ask', max_attempts: 2 }
+  if (typeof raw !== 'object' || Array.isArray(raw))
+    throw new UserError('tiller.yaml factory.ci: a mapping with fix and max_attempts')
+  const { fix = 'ask', max_attempts = 2, ...other } = raw as Record<string, unknown>
+  const unknown = Object.keys(other)
+  if (unknown.length)
+    throw new UserError(
+      `tiller.yaml factory.ci: unknown key ${unknown.join(', ')} (fix, max_attempts)`,
+    )
+  const known = CI_FIX.find((f) => f === fix)
+  if (!known)
+    throw new UserError(
+      `tiller.yaml factory.ci.fix: ${JSON.stringify(fix)} is not one of ${CI_FIX.join(', ')}`,
+    )
+  if (typeof max_attempts !== 'number' || !Number.isInteger(max_attempts) || max_attempts < 1)
+    throw new UserError('tiller.yaml factory.ci.max_attempts: a whole number, at least 1')
+  return { fix: known, max_attempts }
 }
 
 export function loadFactoryConfig(): {
@@ -410,12 +460,8 @@ export function loadFactoryConfig(): {
   repos: Record<string, RepoSettings>
   localModels: LocalModels | undefined
 } {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
   const factory = (
-    parse(raw) as {
+    tillerYaml() as {
       factory?: {
         projects?: unknown
         preflight?: unknown
@@ -427,7 +473,7 @@ export function loadFactoryConfig(): {
         review?: unknown
         git?: unknown
         attempts?: { max?: unknown }
-        ci?: { fix?: unknown; max_attempts?: unknown }
+        ci?: unknown
         max_concurrent?: unknown
         queue?: unknown
         followup?: unknown
@@ -437,8 +483,8 @@ export function loadFactoryConfig(): {
     } | null
   )?.factory
   return {
-    projects: ProjectSchema.array().parse(factory?.projects ?? []),
-    preflight: PreflightLimitsSchema.parse(factory?.preflight ?? {}),
+    projects: setting(ProjectSchema.array(), factory?.projects ?? [], 'factory.projects'),
+    preflight: setting(PreflightLimitsSchema, factory?.preflight ?? {}, 'factory.preflight'),
     // a person approves how a task will be done before its first run, where tasks want it
     // (factory.repos.<repo>.approach.paths, or asked for when queued); off unless enabled
     approach: approachSetting(factory?.approach),
@@ -458,13 +504,7 @@ export function loadFactoryConfig(): {
     // how many attempts one task may have side by side; 1 = off
     attempts: { max: attemptsMax(factory?.attempts?.max) },
     // what to do when the repository's CI fails on a task's PR; a human decides unless told otherwise
-    ci: {
-      fix: factory?.ci?.fix === 'auto' || factory?.ci?.fix === 'off' ? factory.ci.fix : 'ask',
-      max_attempts:
-        typeof factory?.ci?.max_attempts === 'number' && factory.ci.max_attempts > 0
-          ? Math.floor(factory.ci.max_attempts)
-          : 2,
-    },
+    ci: ciSetting(factory?.ci),
     // how many tasks run at once: fewer on a small host or a rate-limited token
     maxConcurrent: maxConcurrentSetting(factory?.max_concurrent),
     // whether a task whose files overlap with work in flight waits before its first run, and
@@ -554,11 +594,18 @@ export async function withStore<T>(fn: (store: Store) => T | Promise<T>): Promis
   }
 }
 
-/** A command on the factory of this working dir (no worker: nothing starts by itself). */
+/** what the factory says while it works, on stderr: for a command whose stdout is data alone */
+export const logToStderr = (m: string) => console.error(m)
+
+/**
+ * A command on the factory of this working dir (no worker: nothing starts by itself). `log`:
+ * where the factory's own lines go (stdout unless said).
+ */
 export async function withFactory<T>(
   fn: (factory: Factory, store: Store) => T | Promise<T>,
+  log?: (m: string) => void,
 ): Promise<T> {
-  const { store, factory } = openFactory()
+  const { store, factory } = openFactory(log)
   try {
     return await fn(factory, store)
   } finally {

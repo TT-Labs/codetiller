@@ -183,7 +183,9 @@ export interface RereadSummary {
 export function rereadSummary(all: RereadResult[], rounds = 0, notRead = 0): RereadSummary {
   // a skipped reading was not read: it counts in none of the comparisons
   const results = all.filter((r) => r.verdict !== 'skipped')
-  const of = (v: RereadVerdict) => results.filter((r) => r.candidate.reading.verdict === v)
+  // nor does one that could not be read again: it has no new verdict to compare
+  const compared = results.filter((r) => r.verdict !== 'error')
+  const of = (v: RereadVerdict) => compared.filter((r) => r.candidate.reading.verdict === v)
   const notes = of('notes')
   const ok = of('ok')
   const concerns = (r: RereadResult) => r.verdict === 'concerns'

@@ -163,6 +163,56 @@ it("the agent's answers by number: fixed with a test, refused with a reason", ()
   expect(parseFindingAnswers('')).toEqual({ fixed: new Map(), refused: new Map() })
 })
 
+it("the agent's answers are read in the shapes Markdown gives them", () => {
+  const a = parseFindingAnswers(
+    [
+      '1. Fixed finding 1: `src/a.test.ts`',
+      '2) **Refuse finding 2**: the task asks for 10',
+      '`Fixed finding 3: ./src/c.test.ts`',
+      '**Fixed finding 4:** added `/workspace/src/d.test.ts:12`.',
+      '- **Refuse finding 5: out of scope**',
+      'Refuse finding 6 - the caller checks it',
+      '- Fix finding 10 - not yet, will do later',
+      'Fixed finding 11 - src/e.test.ts',
+      'Fixed finding 12 — added `f_test.go`',
+      '`Refuse finding 7: `x` is never null`',
+      '- Fixed finding 8.',
+      'Fixed finding 9-10 were easy',
+    ].join('\n'),
+  )
+  expect([...a.fixed]).toEqual([
+    [1, 'src/a.test.ts'],
+    [3, 'src/c.test.ts'],
+    [4, 'src/d.test.ts'],
+    [11, 'src/e.test.ts'],
+    [12, 'f_test.go'],
+  ])
+  expect([...a.refused]).toEqual([
+    [2, 'the task asks for 10'],
+    [5, 'out of scope'],
+    [7, '`x` is never null'],
+  ])
+})
+
+it("underscores of a test's path are the path's own, in backticks or not", () => {
+  const a = parseFindingAnswers(
+    [
+      'Fixed finding 1: `__tests__/a.test.ts`',
+      'Fixed finding 2: `src/__snapshots__`',
+      '- **Fixed finding 3:** `_internal/a_test.py`',
+      'Fixed finding 4: __tests__/b.test.ts.',
+      'Fixed finding 5: **src/__mocks__**',
+    ].join('\n'),
+  )
+  expect([...a.fixed]).toEqual([
+    [1, '__tests__/a.test.ts'],
+    [2, 'src/__snapshots__'],
+    [3, '_internal/a_test.py'],
+    [4, '__tests__/b.test.ts'],
+    [5, 'src/__mocks__'],
+  ])
+})
+
 it('the loop goes on while a finding counts, and stops at the round limit, the budget, a halt', () => {
   const settings = { ...REVIEW_DEFAULTS, counts: 'evidence' as const }
   const real = c(f('real', { scenario: 'x → y' }))
@@ -307,6 +357,14 @@ it('the store keeps rounds, findings and the stop; a refused finding stays refus
     p,
   )
   loops.setFinding(t.id, at(4, f('style', { weight: 'note' })), { counts: false, outcome: 'note' })
+  expect(loops.setStop(t.id, 'h2', 'no_findings')).toBe(true)
+  // a later delivery finds the loop stopped the same way: the stop keeps its time, the head moves
+  store.sql.run('UPDATE work_review_loops SET at = ? WHERE item_id = ?', '2026-01-01', t.id)
+  expect(loops.setStop(t.id, 'h3', 'no_findings')).toBe(false)
+  expect(loops.stop(t.id)).toMatchObject({ head: 'h3', at: '2026-01-01' })
+  // another reason is another stop
+  expect(loops.setStop(t.id, 'h3', 'max_rounds')).toBe(true)
+  expect(loops.stop(t.id)?.at).not.toBe('2026-01-01')
   loops.setStop(t.id, 'h2', 'no_findings')
   const s = loops.summary(t.id)
   expect(s?.findings.map((x) => [x.line, x.outcome, x.counts, x.reason])).toEqual([

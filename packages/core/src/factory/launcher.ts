@@ -79,6 +79,7 @@ export class Launcher {
       stateDir: r.stateDir,
       resumeSession: r.resumed ?? undefined,
       cleanup: r.cleanup,
+      onOutput: r.onOutput,
       onAccess: async (access) => {
         manifest = await this.manifest(item, r, access)
         await writeManifest(r.dir, manifest)
@@ -260,6 +261,8 @@ export interface FactoryRun {
   tmpfs?: string[]
   stateDir?: string
   cleanup?: () => Promise<unknown>
+  /** the agent ran (its first output, or its end): a failure after this is not a failed start */
+  onOutput?: () => void
 }
 
 /** A run's cost as the manifest records it: the figure, where it is from, and the agent's own. */

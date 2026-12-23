@@ -132,7 +132,7 @@ tiller task ci T-1          # what CI says
 tiller task ci T-1 --fix    # send the failing checks and the end of their logs to the agent
 ```
 
-A failure can go back to the agent in three ways: `tiller task ci <id> --fix`, the button on the task, or `/tiller ci` on the pull request. The agent gets the names of the failing checks and the end of the failing jobs' logs.
+A failure can go back to the agent in three ways: `tiller task ci <id> --fix`, the button on the task, or `/tiller ci` on the pull request. The agent gets the names of the failing checks and the end of the failing jobs' logs. A `/tiller ci` that cannot be carried out (CI has not failed, or the pull request is at a commit the factory did not push) is answered on the pull request with the reason (`CI not sent to the agent: …`), and the timeline notes it.
 
 What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 

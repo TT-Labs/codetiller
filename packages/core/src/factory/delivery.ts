@@ -433,11 +433,13 @@ export class Delivery {
         ? [...this.provenOf(latest, findings), ...this.provenOf(latestDeep, deep)]
         : []
       // the deep reader's findings go the way the second reader's do, after them
-      items.event(item.id, 'factory', 'message', findingsMessage(findings, { round }, deep, proven))
+      const message = findingsMessage(findings, { round }, deep, proven)
       // the round as data, tied to its `enqueued` entry: its findings by their number in the
-      // message, second reader's first
+      // message, second reader's first. The message is written with the round or not at all: a
+      // delivery that died in between and runs again does not send it twice
       const sent = `${sentFindings([...findings, ...deep])} sent to the agent (round ${round.n} of ${round.of})`
       items.store.db.transaction(() => {
+        items.event(item.id, 'factory', 'message', message)
         const event = items.event(
           item.id,
           'factory',
@@ -1629,8 +1631,9 @@ export class Delivery {
       }
     }
     if ('stop' in next) {
-      loops.setStop(item.id, head, next.stop)
-      if (at.rounds || next.stop !== 'no_findings') {
+      // said when it stops, not again by each later delivery that finds it stopped
+      const stoppedNow = loops.setStop(item.id, head, next.stop)
+      if (stoppedNow && (at.rounds || next.stop !== 'no_findings')) {
         const text = `review loop stopped after ${at.rounds} round${at.rounds === 1 ? '' : 's'}: ${stopText(next.stop)}`
         items.event(item.id, 'factory', 'review', text)
         log(text)

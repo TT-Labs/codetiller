@@ -1,4 +1,10 @@
-import { type Onboarding, onboardingOk, pendingRepoWarning, sandboxYaml } from '@codetiller/core'
+import {
+  type Onboarding,
+  onboardingOk,
+  pendingRepoWarning,
+  sandboxYaml,
+  UserError,
+} from '@codetiller/core'
 import type { Command } from 'commander'
 
 import { withFactory } from '../env.js'
@@ -79,7 +85,10 @@ function repoList() {
 
 function repoRemove(repo: string) {
   return withFactory(async (factory) => {
+    if (!factory.items.repos.get(repo))
+      throw new UserError(`${repo} is not an onboarded repository (see \`tiller repo list\`)`)
     factory.items.repos.remove(repo)
+    console.log(`${repo} forgotten; its tasks stay`)
   })
 }
 

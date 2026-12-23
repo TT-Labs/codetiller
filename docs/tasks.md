@@ -417,7 +417,7 @@ tiller task pick T-2                                                   # this on
 
 - All attempts are [experiments](#experiments): left out of the metrics. The picked one counts again.
 - Each pull request says which attempt it is, on which model, and names the others.
-- `pick` cancels the other attempts and closes their open pull requests with a comment that names the picked one. Merge only the picked one: every attempt of an issue carries its `Closes #N`.
+- `pick` cancels the other attempts and closes their open pull requests with a comment that names the picked one. While another attempt runs it is refused (`T-3 is running: wait for it, then pick`). Merge only the picked one: every attempt of an issue carries its `Closes #N`.
 - They run side by side up to the factory's limit of runs at once.
 
 ## Close a task

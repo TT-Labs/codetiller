@@ -218,6 +218,6 @@ Nothing removes the images of the old release from the nodes: the kubelet does t
 - There is no limit on the number of processes per pod. Docker has `--pids-limit`; here it is missing.
 - Each pod costs about two seconds more than a Docker container, mostly the network check.
 - Verified on a single-node k3s cluster. Other network plugins and managed clusters (EKS, GKE, AKS) have not been tried.
-- There is no Helm chart and no ingress manifest, and no images in a public registry.
+- There is no Helm chart and no ingress manifest.
 - `tiller setup` and `tiller gateway stop` are for Docker hosts and refuse to run here.
 - The benchmark commands (`tiller benchmark` and the rest of [Evals](evals.md)) were not run on Kubernetes.

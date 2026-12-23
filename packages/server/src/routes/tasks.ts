@@ -10,9 +10,29 @@ import {
 } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
 import { type ApiEnv, failed, isSafeId, type ServerContext } from '../context.js'
-import { RUN_FILES, type RunFile, runFilesPresent } from './runs.js'
+import { isRunFile, RUN_FILES, runFilesPresent } from './runs.js'
 
 const str = (v: unknown, max = 20_000) => (typeof v === 'string' && v.length <= max ? v : undefined)
+
+/** the most characters a message, a task body or an approach may have */
+export const TEXT_MAX = 20_000
+
+/**
+ * A text field of a request body; absent is undefined. One that is not text, or is longer than
+ * `max`, is refused with its name: dropping it would do the rest of the request without it.
+ */
+function field(b: Record<string, unknown>, key: string, max = TEXT_MAX) {
+  const v = b[key]
+  if (v === undefined) return undefined
+  if (typeof v !== 'string') throw new UserError(`${key} must be text`)
+  if (v.length > max)
+    throw new UserError(`${key} has ${v.length} characters; at most ${max} are taken`)
+  return v
+}
+
+/** a text field that may be left out: `null` says the same as leaving it out */
+const optional = (b: Record<string, unknown>, key: string, max = TEXT_MAX) =>
+  b[key] === null ? undefined : field(b, key, max)
 
 /** A factory call that answers with the task; a failure goes through `failed`. */
 async function attempt<T>(c: Context<ApiEnv>, fn: () => T | Promise<T>) {
@@ -63,6 +83,15 @@ export const taskRoutes = (ctx: ServerContext) => {
       ? { id: runId, config_id: '' }
       : undefined
   }
+
+  /** the harness of the task's config; undefined when the config cannot be read any more */
+  const taskHarness = (id: string) =>
+    factory()
+      .modelOf(id)
+      .then(
+        (m) => m.harness,
+        () => undefined,
+      )
 
   /** the task's approach as the page shows it; `state` says where it stands */
   const approachOf = (id: string) => {
@@ -150,7 +179,11 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () => {
-          const [title, body, repo] = [str(b.title, 300), str(b.body), str(b.repo, 200)]
+          const [title, body, repo] = [
+            field(b, 'title', 300),
+            field(b, 'body'),
+            field(b, 'repo', 200),
+          ]
           // through MCP the body names title, body and repo only (`mcpGate`): the profile and the
           // config are the repository's own, so a client chooses no model and no prompts
           const defaults = c.get('mcp') && repo ? factory().repoDefaults(repo) : undefined
@@ -160,7 +193,7 @@ export const taskRoutes = (ctx: ServerContext) => {
             )
           const [dataset, config] = defaults
             ? [defaults.profile, defaults.config]
-            : [str(b.dataset, 80), str(b.config, 80)]
+            : [field(b, 'dataset', 80), field(b, 'config', 80)]
           // no dataset: the sandbox comes from the repository or from its onboarding
           if (!title || body === undefined || !repo || dataset === undefined || !config)
             throw new UserError('title, body, repo and config are required')
@@ -180,8 +213,8 @@ export const taskRoutes = (ctx: ServerContext) => {
             repo,
             dataset,
             config,
-            ref: str(b.ref, 200) || undefined,
-            model: str(b.model, 120) || undefined,
+            ref: optional(b, 'ref', 200) || undefined,
+            model: optional(b, 'model', 120) || undefined,
             person: c.get('person'),
             via: viaOf(c),
           })
@@ -300,10 +333,10 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/:id/enqueue', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () =>
-          factory().enqueue(c.req.param('id'), str(b.message), {
+          factory().enqueue(c.req.param('id'), optional(b, 'message'), {
             skipPreflight: b.skipPreflight === true,
             // absent = keep; null = back to the default
-            model: b.model === null ? null : str(b.model, 120) || undefined,
+            model: b.model === null ? null : field(b, 'model', 120) || undefined,
             outOfOrder: b.outOfOrder === true,
             asOne: b.asOne === true,
             acceptRecommendations: b.acceptRecommendations === true,
@@ -320,7 +353,7 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/:id/approach/correct', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () => {
-          const text = str(b.text)
+          const text = field(b, 'text')
           if (text === undefined) throw new UserError('text must be the approach, as text')
           return factory().correctApproach(c.req.param('id'), text, c.get('person'))
         })
@@ -442,14 +475,16 @@ export const taskRoutes = (ctx: ServerContext) => {
         const run = ownRun(c.req.param('id'), c.req.param('runId'))
         if (!run) return c.json({ error: 'run not found' }, 404)
         const raw = (await readRunFile(run.id, 'transcript.jsonl')) ?? ''
+        // a preflight's or an approach's run records no config of its own: it ran on the task's
         const harness = (ctx.store.getConfig(run.config_id)?.harness ??
+          (await taskHarness(c.req.param('id'))) ??
           'claude-code') as Config['harness']
         return c.json({ events: parseTranscript(harness, raw) })
       })
       .get('/:id/runs/:runId/files/:file', async (c) => {
         const run = ownRun(c.req.param('id'), c.req.param('runId'))
-        const file = c.req.param('file') as RunFile
-        if (!run || !(file in RUN_FILES)) return c.json({ error: 'not found' }, 404)
+        const file = c.req.param('file')
+        if (!run || !isRunFile(file)) return c.json({ error: 'not found' }, 404)
         const text = await readRunFile(run.id, RUN_FILES[file])
         if (text === null) return c.json({ error: 'not found' }, 404)
         return c.json({ file, text })
