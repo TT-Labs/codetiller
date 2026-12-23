@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../../profile/profile.js'
 import type { Sandbox } from '../../sandbox/sandbox.js'
+import { tempDir } from '../../util/temp-dir.testing.js'
 import { GitWorkspaces } from '../../workspace/git.js'
 import { collectEvidence } from '../improve/collect.js'
 import type { Task } from './task.js'
@@ -23,8 +23,7 @@ const profile = RepoProfileSchema.parse({
  * what `tests` says of the tree they ran on: title → passed.
  */
 function fixture(tests: (fixed: boolean) => Record<string, boolean>) {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-validate-'))
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const root = tempDir('tiller-validate-')
   const cache = join(root, 'cache', 'repos', 'o__r')
   mkdirSync(cache, { recursive: true })
   const g = (...a: string[]) => execFileSync('git', a, { cwd: cache, encoding: 'utf8' }).trim()

@@ -1,7 +1,7 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import {
   importPattern,
   importsPackage,
@@ -12,14 +12,8 @@ import {
 } from './import-scan.js'
 import type { Said } from './model.js'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-})
-
 function tree(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), 'import-scan-'))
-  dirs.push(root)
+  const root = tempDir('import-scan-')
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true })
     writeFileSync(join(root, path), text)

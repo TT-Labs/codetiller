@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import type { Config } from '../config/config.js'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { ExecResult, Sandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { GitWorkspaces } from '../workspace/git.js'
 import type { Task } from './dataset/task.js'
 import { runTask } from './run.js'
@@ -54,11 +54,10 @@ async function run(
   tests: () => string | undefined,
   opts: { pass_to_pass?: Task['pass_to_pass']; workspaces?: typeof GitWorkspaces } = {},
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-run-'))
+  const root = tempDir('tiller-run-')
   const store = new Store(':memory:', join(root, 'artifacts'))
   onTestFinished(() => {
     store.close()
-    rmSync(root, { recursive: true, force: true })
   })
   const cache = join(root, 'cache', 'repos', 'o__r')
   mkdirSync(cache, { recursive: true })

@@ -3,17 +3,16 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   renameSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { UserError } from '../util/errors.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { PushFailed } from './push-text.js'
 import { TaskRepo } from './repo.js'
 
@@ -31,7 +30,7 @@ const g = (cwd: string, ...a: string[]) =>
   }).trim()
 
 function source() {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-repo-'))
+  const root = tempDir('tiller-repo-')
   const src = join(root, 'src')
   mkdirSync(src)
   g(src, 'init', '-q')
@@ -225,7 +224,7 @@ it('a push that cannot reach the remote is a failure with the output of git, not
 })
 
 it('reads repository files at a commit from the git dir, not from the workspace', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-repo-'))
+  const root = tempDir('tiller-repo-')
   const src = join(root, 'src')
   mkdirSync(join(src, '.factory', 'skills', 'nested'), { recursive: true })
   g(src, 'init', '-q')
@@ -337,7 +336,7 @@ it('writes files of a commit into a tree byte for byte and with their mode, no l
   writeFileSync(join(ws, 'my file.test.ts'), 'x')
   symlinkSync('/etc/passwd', join(ws, 'tests', 'link'))
   const head = (await repo.commitAll('fixtures')) as string
-  const tree = mkdtempSync(join(tmpdir(), 'tiller-tree-'))
+  const tree = tempDir('tiller-tree-')
   const paths = ['tests/fixtures/img.png', 'tests/run.sh', 'my file.test.ts', 'tests/link', 'gone']
   expect((await repo.checkoutInto(head, tree, paths)).sort()).toEqual(
     ['my file.test.ts', 'tests/fixtures/img.png', 'tests/run.sh'].sort(),

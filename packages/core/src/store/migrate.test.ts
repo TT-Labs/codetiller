@@ -1,13 +1,12 @@
 import { copyFileSync, existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it } from 'vitest'
 import { WorkItems } from '../factory/items.js'
 import { Pulls } from '../factory/pulls.js'
 import { ReviewLoops } from '../factory/review-loop.js'
 import { UserError } from '../util/errors.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { Db } from './db.js'
 import { BASE_VERSION, MIGRATIONS, type Migration, migrate, schemaVersion } from './migrate.js'
 import { Store } from './store.js'
@@ -36,7 +35,7 @@ it('a new database starts at the latest version and runs no migration', () => {
 })
 
 it('a database from before versions began is at the base; changes are applied once, after a copy', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const path = join(tempDir('tiller-migrate-'), 'tiller.db')
   const db = new Database(path)
   expect(migrate(db, path, [])).toEqual({ from: BASE_VERSION, to: BASE_VERSION })
   // as an old build left it: tables, no version
@@ -57,7 +56,7 @@ it('a database from before versions began is at the base; changes are applied on
 })
 
 it('a failed migration leaves the version where it was and says where the copy is', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const path = join(tempDir('tiller-migrate-'), 'tiller.db')
   const db = new Database(path)
   migrate(db, path, [])
   expect(() => migrate(db, path, STEPS)).toThrow(
@@ -71,7 +70,7 @@ it('a failed migration leaves the version where it was and says where the copy i
 })
 
 it('the copy is the database as the build before left it: no table or index of this build', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const path = join(tempDir('tiller-migrate-'), 'tiller.db')
   const db = new Database(path)
   migrate(db, path, [])
   // as a build from before this table and this index wrote it
@@ -87,7 +86,7 @@ it('the copy is the database as the build before left it: no table or index of t
 })
 
 it('an upgrade taken back and made again copies the database as it is then, not as it was the first time', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const path = join(tempDir('tiller-migrate-'), 'tiller.db')
   const one = STEPS.slice(0, 1)
   const set = (d: Database.Database, value: string) =>
     d
@@ -111,7 +110,7 @@ it('an upgrade taken back and made again copies the database as it is then, not 
 })
 
 it('a second attempt after a step failed keeps the copy from before the first', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const path = join(tempDir('tiller-migrate-'), 'tiller.db')
   const db = new Database(path)
   migrate(db, path, [])
   expect(() => migrate(db, path, STEPS)).toThrow(/migration 2 → 3/)
@@ -123,7 +122,7 @@ it('a second attempt after a step failed keeps the copy from before the first', 
 })
 
 it('a second attempt after the very first step failed keeps the copy from before the first', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const path = join(tempDir('tiller-migrate-'), 'tiller.db')
   const db = new Database(path)
   migrate(db, path, [])
   // as a build from before this table and this index wrote it
@@ -144,7 +143,7 @@ it('a second attempt after the very first step failed keeps the copy from before
 })
 
 it('the same for a database from before versions began', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const path = join(tempDir('tiller-migrate-'), 'tiller.db')
   const db = new Database(path)
   migrate(db, path, [])
   db.exec('DROP TABLE mcp_writes')
@@ -182,7 +181,7 @@ it('the released migrations run on a database from before versions began', () =>
 })
 
 it('timeline entries from before verdicts were stored get theirs from the text', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const path = join(tempDir('tiller-migrate-'), 'tiller.db')
   const db = new Database(path)
   migrate(db, path, [])
   // as the build before this migration left it: no column, the verdict in the text
@@ -285,7 +284,7 @@ it('alerts from before ranges were kept get the columns, with nothing in them', 
 })
 
 it('a migration may be a function; it fails like SQL does', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const path = join(tempDir('tiller-migrate-'), 'tiller.db')
   const db = new Database(path)
   migrate(db, path, [])
   const steps: Migration[] = [
@@ -305,7 +304,7 @@ it('a migration may be a function; it fails like SQL does', async () => {
 })
 
 it('the copy before an upgrade is whole or not there: an interrupted one is not taken for it', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tiller-migrate-'))
+  const dir = tempDir('tiller-migrate-')
   const path = join(dir, 'tiller.db')
   const db = new Database(path)
   migrate(db, path, [])
@@ -327,7 +326,7 @@ it('the copy before an upgrade is whole or not there: an interrupted one is not 
 })
 
 it('without room for the copy nothing is changed, and the error says so', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tiller-migrate-'))
+  const dir = tempDir('tiller-migrate-')
   const path = join(dir, 'tiller.db')
   const db = new Database(path)
   migrate(db, path, [])
@@ -1105,8 +1104,7 @@ it('parked tasks and what people last wrote on a pull request get their tables; 
 it.each([20, 21])(
   'from version %i: verdicts older builds left in the text and preflight records of their shapes are rewritten once; the rest stays as it is',
   async (found) => {
-    const dir = await mkdtemp(join(tmpdir(), 'tiller-migrate-'))
-    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const dir = tempDir('tiller-migrate-')
     const path = join(dir, 'tiller.db')
     const db = new Database(path)
     // the tables of version 21 are those of 22: only rows change; 20 had none for parked tasks
