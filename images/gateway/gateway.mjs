@@ -91,10 +91,19 @@ export const MAX_VALUES = 200_000
 // a body comes whole within this long, or the request is refused and its bytes are let go
 const BODY_DEADLINE_MS = 30_000
 // After the agent hung up, the gateway reads on for what the answer cost: START_WAIT_MS for
-// the first event of a stream (what the request took in), END_WAIT_MS for the end of an answer
-// whose output cannot be told from what came of it (a JSON answer; a stream that may think).
+// the first event of a stream (what the request took in), END_WAIT_MS for the end of a JSON
+// answer (where its usage is).
 const START_WAIT_MS = 15_000
 const END_WAIT_MS = 10 * 60_000
+// The most output tokens a model writes in a second: what an answer the gateway cut off is
+// taken to have written where what came of it does not say (thinking that is not shown, a JSON
+// answer that comes whole at its end). Twice the fastest current model at standard speed (some
+// 200 tokens a second; a faster `speed` is refused); it must stay above what any model reaches.
+export const OUTPUT_TOKENS_PER_S = 400
+// how long the model API is taken to write on after the gateway cut it off, until it notices
+const CUT_NOTICED_MS = 2_000
+// the most of one answer, decoded, that is passed on: beyond it the answer is cut
+const MAX_ANSWER = 64 * MB
 // how long closing a run waits for its requests in flight to end by themselves; after it they
 // are ended and charged as answers cut off
 const CLOSE_GRACE_MS = 3_000
@@ -555,6 +564,23 @@ function worstCase(bytes, maxTokens, price, images = 0, fields = INPUT_FIELDS) {
   return worstInput(bytes, price, images, fields) + output / 1e6
 }
 
+// Models that think only when asked: without a `thinking` field Claude 4.x and earlier write
+// no thinking (the model API's "Thinking types by model"). Every later model thinks unasked,
+// and so is any model this does not know taken to.
+const THINKS_WHEN_ASKED = /^claude-(?:(?:opus|sonnet|haiku)-4(?:-|$)|3-)/
+
+/**
+ * whether the answer to a request may hold thinking that is not sent: billed in full, and shown
+ * as a summary or not at all. Not when the request switches thinking off (a model that cannot
+ * refuses the request), and not when it says nothing of thinking and the model thinks only
+ * when asked. Every other `thinking` (adaptive, a budget, `between_tools`, one not known) may.
+ */
+export function mayThink(model, thinking) {
+  if (thinking === undefined || thinking === null)
+    return !(typeof model === 'string' && THINKS_WHEN_ASKED.test(model))
+  return !(typeof thinking === 'object' && thinking.type === 'disabled')
+}
+
 /** the most tokens an answer to a request with this `max_tokens` is taken to write */
 const mostOutput = (maxTokens) =>
   Math.min(Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : MAX_OUTPUT, MAX_OUTPUT)
@@ -978,6 +1004,8 @@ export function createGateway({
   bodyDeadlineMs = BODY_DEADLINE_MS,
   startWaitMs = START_WAIT_MS,
   endWaitMs = END_WAIT_MS,
+  cutNoticedMs = CUT_NOTICED_MS,
+  maxAnswer = MAX_ANSWER,
   closeGraceMs = CLOSE_GRACE_MS,
   closedKeptMs = CLOSED_KEPT_MS,
 }) {
@@ -1252,11 +1280,13 @@ export function createGateway({
     // decoded as it is, an invalid byte becomes a character of three: the body would grow on its
     // way upstream, past what was held room for
     if (req.method === 'POST' && !isUtf8(body)) return refuse(res, 400, 'body is not UTF-8', run)
+    // the run may have been closed, or run out, while the body came: its report is made, and
+    // nothing more goes upstream in its name
+    if (runOf(req) !== run) return refuse(res, 401, 'no open run for this key')
     let price
     let model
     let reserve = 0
-    // the request asks for a stream; it may think without showing it (anything but thinking
-    // switched off: a model may think unasked, and what it thinks is billed and not sent)
+    // the request asks for a stream; its answer may hold thinking that is not sent (`mayThink`)
     let streamed = false
     let may_think = true
     // the most tokens the answer may be (a billed call), and the most its input can have cost
@@ -1301,7 +1331,7 @@ export function createGateway({
       }
       model = parsed.model
       streamed = parsed.stream === true
-      may_think = parsed.thinking?.type !== 'disabled'
+      may_think = mayThink(model, parsed.thinking)
       price = isLocal
         ? typeof model === 'string' && run.models.includes(model)
           ? FREE
@@ -1379,6 +1409,9 @@ export function createGateway({
     let ok = false
     let tap
     let got = 0
+    // the answer's body as it is read (decoded), and when the request went upstream
+    let source
+    let began = Date.now()
     // the agent hung up; what the gateway still reads the answer for, and until when
     let gone = false
     let reading
@@ -1388,22 +1421,29 @@ export function createGateway({
      * charged: otherwise cutting every answer short would make every one free. `by`: what ended
      * it. 'end', 'upstream': the model API did, properly or not. 'agent': the agent hung up and
      * the gateway stopped reading on for the usage. 'closed': the run was closed under it.
+     * 'limit': the answer was larger than the gateway passes on.
      * OpenAI reports a response's usage only at its end: cut off, its reservation. The Anthropic
      * API says what a stream took in at its start and what it wrote at its end. In between:
      * what it took in, and for its output one token for each byte of content that came (no
      * token is less than a byte; never less than the output it named, never more than
-     * `max_tokens`). Where the gateway gave the answer up and the request may think, what came
-     * says nothing of what was written: all of `max_tokens`.
+     * `max_tokens`). Where the gateway cut the answer off and what came says nothing of what
+     * was written (it may think; a JSON answer comes whole at its end), the output is bounded
+     * by time instead: no model writes more than OUTPUT_TOKENS_PER_S, from the moment the
+     * request went upstream until the model API noticed the cut.
      */
     const count = (by) => {
       clearTimeout(wait)
-      const given_up = by === 'agent' || by === 'closed'
+      const given_up = by !== 'end' && by !== 'upstream'
+      const by_time = () =>
+        Math.ceil(((Date.now() - began + cutNoticedMs) / 1000) * OUTPUT_TOKENS_PER_S)
       if (!tap) {
-        // Given up before the answer began. A stream had nothing written yet that the agent
-        // could have: the request's bytes as input. Anything else may be whole already.
+        // Given up before the answer began: the request's bytes as input. Nothing was written
+        // that was sent, and what was written unseen is bounded by time.
         if (isLocal) return settle()
-        if (isOpenai || !streamed) return settle(undefined, reserve, true)
-        return settle({ input_tokens: sent }, input_reserve, true)
+        if (isOpenai) return settle(undefined, reserve, true)
+        const output_tokens = may_think || !streamed ? Math.min(by_time(), most_output) : 0
+        const usd = input_reserve + cost({ output_tokens }, price)
+        return settle({ input_tokens: sent, output_tokens }, usd, true)
       }
       const usage = tap.end()
       if (!ok || tap.finished() || isLocal) return settle(usage)
@@ -1411,7 +1451,8 @@ export function createGateway({
       // a JSON answer that came whole and names no usage cost nothing that can be counted
       if (by === 'end' && !tap.stream) return settle(usage)
       const came = Math.max(num(usage?.output_tokens), tap.stream ? tap.payload() : got)
-      const output_tokens = given_up && may_think ? most_output : Math.min(came, most_output)
+      const unseen = given_up && (may_think || !tap.stream)
+      const output_tokens = Math.min(unseen ? Math.max(came, by_time()) : came, most_output)
       if (usage) return settle({ ...usage, output_tokens }, 0, true)
       // The model API ended it before it said anything of its usage: what came, as output.
       if (!given_up) return output_tokens ? settle({ output_tokens }, 0, true) : settle()
@@ -1432,8 +1473,9 @@ export function createGateway({
     if (open) run.open.add(endNow)
     /**
      * After the agent hung up: read on for what tells the cost, or end the call. A stream is read
-     * to its first usage (what it took in); to its end when it may think, as a JSON answer is
-     * (where its usage is). Called when the agent leaves and with every chunk after.
+     * to its first usage (what it took in) and cut there: nobody reads what it would write. A
+     * JSON answer is read to its end (where its usage is). Called when the agent leaves and with
+     * every chunk after.
      */
     const readOn = () => {
       if (!open) return
@@ -1441,7 +1483,7 @@ export function createGateway({
       // nothing more to learn: an answer that failed, or one that said its last usage
       if (tap && (!ok || tap.finished())) return end('agent')
       const stream = tap ? tap.stream : streamed
-      const want = !stream ? 'end' : !tap?.seen() ? 'start' : may_think ? 'end' : undefined
+      const want = !stream ? 'end' : !tap?.seen() ? 'start' : undefined
       if (!want) return end('agent')
       if (want === reading) return
       reading = want
@@ -1450,6 +1492,8 @@ export function createGateway({
     }
     // before the request goes upstream: an agent that leaves before the answer begins is seen too
     res.on('close', () => {
+      // a body that waited for the agent to read is read on
+      source?.resume()
       if (!open || gone) return
       gone = true
       readOn()
@@ -1502,19 +1546,42 @@ export function createGateway({
         const plainBody = decoder ? answer.pipe(decoder) : answer
         noteRateLimit(run, answer, billed, plainBody)
         if (!res.destroyed) res.writeHead(answer.statusCode ?? 502, answerHeaders(answer.headers))
+        // decoded, an answer has a size the model API's own bytes do not tell: past maxAnswer
+        // it is cut, for the agent and upstream
+        let size = 0
+        const tooLarge = (c) => {
+          size += c.length
+          return size > maxAnswer
+        }
         if (!billed) {
           // cut off on the way, or a body that does not decode: the agent's answer ends there
-          answer.on('error', () => res.destroy())
-          if (decoder) decoder.on('error', () => res.destroy())
+          const cut = () => {
+            answer.destroy()
+            res.destroy()
+          }
+          answer.on('error', cut)
+          if (decoder) decoder.on('error', cut)
+          plainBody.on('data', (c) => {
+            if (tooLarge(c)) cut()
+          })
           return plainBody.pipe(res)
         }
+        source = plainBody
         tap = usageTap(answer.headers['content-type'], api)
         if (gone) readOn()
         plainBody.on('data', (c) => {
+          if (tooLarge(c)) {
+            end('limit')
+            return res.destroy()
+          }
           tap.write(c)
           if (gone) return readOn()
           got += c.length
-          res.write(c)
+          // an agent that reads slowly slows the model API down: nothing piles up here
+          if (!res.write(c)) {
+            plainBody.pause()
+            res.once('drain', () => plainBody.resume())
+          }
         })
         plainBody.on('end', () => {
           count('end')
@@ -1542,6 +1609,7 @@ export function createGateway({
           'x-should-retry': 'true',
         })
     })
+    began = Date.now()
     up.end(body)
   })
 

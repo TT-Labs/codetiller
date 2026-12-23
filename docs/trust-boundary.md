@@ -109,29 +109,36 @@ One request may cross the budget, by its own cost at most; requests beside it wa
 
 An answer that is cut off is still charged; otherwise hanging up before the end of every answer would make its output free. The Anthropic API states what a streamed answer read at its start (`message_start`) and what it wrote at its end (`message_delta`, then `message_stop`). What an answer that returned `2xx` and did not reach that end is charged depends on who ended it and on whether the request may think.
 
-A request **may think** unless it says `"thinking": {"type": "disabled"}`. Without a `thinking` field current models think on their own, and thinking is billed in full while only a summary of it, or nothing, is sent. So for such a request the bytes that arrived say nothing about what was written.
+A request **may think** when its answer can hold thinking that is not sent: thinking is billed in full, while only a summary of it, or nothing, is streamed. That is the case when
+
+- its `thinking` field is anything but `{"type": "disabled"}` (`adaptive`, a budget, `between_tools`, a value the gateway does not know), or
+- it has no `thinking` field and its model thinks on its own: every model except Claude 4.x and earlier (`claude-opus-4-*`, `claude-sonnet-4-*`, `claude-haiku-4-*`, `claude-3-*`), which think only when asked. A model the gateway does not know is taken to think.
+
+For such a request the bytes that arrived say nothing about what was written, so the gateway bounds the output by time instead: **400 output tokens for each second** from the moment the request went to the model API until two seconds after the gateway cut it off. 400 tokens a second is about twice the fastest current model at standard speed (a faster `speed` is refused).
 
 | What happened | Thinking off | May think |
 | --- | --- | --- |
-| The agent hangs up on a stream after `message_start` | The model API is cut off. The input it stated, and one output token for each byte of content that had come. | The gateway reads the stream to its end, for up to 10 minutes, and charges the usage it states, exactly. If the end does not come: the input it stated and all of `max_tokens`. |
-| The agent hangs up on a stream before `message_start`, or before the answer begins | The gateway waits up to 15 seconds for `message_start`, cuts the model API off there and charges the input it stated. If it does not come: every byte of the request counted as an input token. | As above up to `message_start`, then as the row above. If `message_start` does not come: every byte of the request as an input token (and all of `max_tokens` if the answer had begun). |
-| The agent hangs up on a plain JSON answer, before or after it begins | The gateway reads the answer to its end, for up to 10 minutes, and charges the usage it states, exactly. If the end does not come: every byte of the request as an input token and every byte of the answer that had come as an output token; the request's whole reservation if the answer had not begun. | Read to its end the same way. If the end does not come: the request's whole reservation. |
+| The agent hangs up on a stream after `message_start` | The model API is cut off. The input it stated, and one output token for each byte of content that had come. | The model API is cut off. The input it stated, and the output by time (not less than the content that had come). |
+| The agent hangs up on a stream before `message_start`, or before the answer begins | The gateway waits up to 15 seconds for `message_start`, cuts the model API off there and charges as above. If it does not come: every byte of the request counted as an input token. | The same, with the output by time added. |
+| The agent hangs up on a plain JSON answer, before or after it begins | The gateway reads the answer to its end, for up to 10 minutes, and charges the usage it states, exactly. If the end does not come: every byte of the request as an input token, and the output by time. | The same. |
 | The model API ends a stream early (an `error` event such as `overloaded_error`, a broken connection) | The input it stated, if any, and one output token for each byte of content that had come. | The same. |
-| The run is closed while the call is in flight | As when the agent hangs up and the gateway's wait is over. | The same. |
+| The run is closed while the call is in flight | As when the agent hangs up and the gateway's wait is over: a stream that stated its input is charged that input, any other call every byte of the request; the output by content (a stream with thinking off) or by time. | The same. |
+| The answer is larger, decoded, than 64 MB | It is cut for the agent and at the model API, and charged as a call the gateway gave up. | The same. |
 
 "Content" is what the model wrote, as the stream carries it: the text of a delta, a tool call's input, thinking that is shown, a signature, and the block each started from. The events around them are not counted. The charge is never more output than `max_tokens` and never less than the output the stream itself stated. The run's token counts are the tokens it was charged for.
 
 The request's bytes are priced by what it asks for: at the input price when it has no `cache_control`, at the 5-minute cache-write price when it has one, at the 1-hour cache-write price when one of them says `"ttl": "1h"`. The same figure is what the gateway reserves for a request while it is in flight.
 
-What this covers and what it does not:
+What this rests on and what it does not cover:
 
 - With thinking off, a byte of content is at least one token of it, so the charge bounds what was written until the cut. It errs high, about four times on plain text.
-- An agent cannot make a thinking answer cheaper by hanging up: the answer is generated and read to its end and charged as stated. The price of that is real spend on output nobody reads, and a model call of the run that stays occupied until the answer ends. A coding agent that sends requests with thinking on and abandons one pays for that one answer in full.
+- The bound by time rests on two assumptions the gateway cannot check: that no model writes more than 400 tokens a second, and that the provider bills only what was generated until it noticed the disconnect, within two seconds of it. If a model becomes faster than that, the constant in `gateway.mjs` (`OUTPUT_TOKENS_PER_S`) must be raised. Within those assumptions an agent cannot make an answer cheaper by hanging up, and nothing is generated that nobody reads.
+- The bound errs high for an honest hang-up: a call cut after one second is charged up to 1,200 output tokens (three seconds), a few cents on the dearest models.
 - When the model API itself ends a stream that may think, hidden thinking written before that point is not in the charge. An agent cannot cause this.
-- The model goes on generating until the provider notices a disconnect. For an answer the gateway cuts off, the provider's bill can be above the gateway's count by that much.
 - On the [OpenAI route](#the-openai-responses-api) a cut-off answer is charged the request's whole reservation, as described there.
 
-When the factory closes a run, its key stops working at once. Model calls of the run that are still in flight get three seconds to end by themselves; after that the gateway ends them and charges each as above. Only then is the run's report made, so nothing is counted after it.
+
+When the factory closes a run, its key stops working at once. Model calls of the run that are still in flight get three seconds to end by themselves; after that the gateway ends them and charges each as above. Only then is the run's report made, so nothing is counted after it. A request whose body is still arriving when the run is closed, or when it runs out of its time, is refused with `401` and never reaches the model API.
 
 When the gateway's count of a run does not come back, the run is charged its whole `budget_usd` and stored with `cost_source: budget`. The factory first asks again, three more times over about four seconds, and the gateway keeps the report of a closed run for ten minutes and returns the same one, so a lost reply or a failed `docker exec` does not cost a budget. What remains is a gateway that restarted, or was replaced, during the run and forgot it. The agent's own figure is not used in its place: the agent writes it. The budget is the most the gateway let the run spend, so this errs high too. A run on a local model is charged 0.
 
@@ -150,7 +157,7 @@ One gateway serves every run, so no single run may exhaust it. A request over on
 | Request bodies of one run held in memory | one largest body (16 MB) | `429`, retried |
 | Request bodies of all runs held in memory | three largest bodies (48 MB) | `503`, retried |
 
-A body is held from the moment its bytes arrive until it has been sent on to the model API. Room is taken as bytes arrive, never for a length a request only declares. Three runs that each send a largest body slowly can hold all of that room for up to 30 seconds at a time; other runs' larger requests get `503` and are retried meanwhile.
+A body is held from the moment its bytes arrive until it has been sent on to the model API. An answer is passed to the agent as fast as the agent reads it: a slow reader slows the model API down, and nothing piles up in the gateway. Room is taken as bytes arrive, never for a length a request only declares. Three runs that each send a largest body slowly can hold all of that room for up to 30 seconds at a time; other runs' larger requests get `503` and are retried meanwhile.
 
 The body limit is below the model API's own 32 MB because the gateway parses, checks and rewrites every body in memory. 16 MB holds a full 1M-token conversation (about 4 MB) with several images or a PDF beside it. A session that carries more media than that is refused with `413` and does not recover by retrying; raise the limit then. The count of JSON values is checked while the body arrives, before anything is parsed: a small body of very many empty objects takes far more memory parsed than it has bytes.
 
