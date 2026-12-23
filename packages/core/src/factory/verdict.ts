@@ -647,6 +647,8 @@ export const VerdictSchema = z.object({
   unproven: names,
   /** what fails with the checks as they were before the change */
   baseChecks: names,
+  /** the run with those checks gave no report, so `baseChecks` names nothing; absent = it did, or none was made */
+  baseChecksUnread: z.literal(true).optional(),
   /** checks of the profile (type check, lint, build) that fail now and passed at base */
   checks: names,
   /** whether the change proves the fix of a security task ({@link proof}); absent = not judged */
@@ -756,6 +758,7 @@ export function verdictOf(v: Verification): Verdict {
   return {
     status: v.status,
     ...kept,
+    ...(base?.status === 'error' ? { baseChecksUnread: true as const } : {}),
     ...(v.proof ? { proof: v.proof } : {}),
     ...(v.steps ? { steps: v.steps } : {}),
     ...(v.lockfiles ? { lockfiles: v.lockfiles } : {}),

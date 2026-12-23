@@ -99,6 +99,9 @@ export function checks(d: { note: string; reading?: string }): string {
   ].join('\n\n')
 }
 
+/** what the body of every pull request the factory opens for a task says: tells its own again */
+export const openedFor = (id: string) => `Opened by codetiller for ${id};`
+
 export function prBody(
   item: WorkItem,
   summary: string,
@@ -129,7 +132,7 @@ export function prBody(
     // what the verdict is worth: the suite ran the agent's own code and tests
     "Verification ran the repository's tests on this change in a sandbox, against the tests that passed before it. It says the tests still run and pass, not that the change is right: the diff is what you review.",
     ...(note ? [note] : []),
-    `Opened by codetiller for ${item.id}; merge is a human decision.${issueRef(item)}`,
+    `${openedFor(item.id)} merge is a human decision.${issueRef(item)}`,
   ].join('\n\n')
 }
 

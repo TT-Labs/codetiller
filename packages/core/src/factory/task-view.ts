@@ -126,6 +126,8 @@ export interface TaskVerification {
   unproven: string[]
   /** what fails with the checks as they were before the change */
   baseChecks: string[]
+  /** the run with those checks gave no report: it names nothing, and the change did not pass it */
+  baseChecksUnread?: boolean
   /** checks of the profile that fail now and passed at base */
   checks: string[]
   /** the next five: absent = not judged, or not recorded */
@@ -485,6 +487,7 @@ export function taskVerification(events: WorkEvent[]): TaskVerification | null {
     sensitive: v?.sensitive ?? [],
     unproven: v?.unproven ?? [],
     baseChecks: v?.baseChecks ?? [],
+    ...(v?.baseChecksUnread ? { baseChecksUnread: true } : {}),
     checks: v?.checks ?? [],
     // absent, not undefined, on a verdict that has none
     ...(v?.proof ? { proof: v.proof } : {}),
