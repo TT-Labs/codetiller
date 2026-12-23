@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { fileAt, type GitAt, hasCommit, isAncestor, repoFactoryFile } from './git-read.js'
 import { TaskRepo } from './repo.js'
 
@@ -14,7 +14,7 @@ const FILE = '.factory/factory.yaml'
  * and a task's repository cloned from it: every helper answers the same in both.
  */
 async function setup() {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-git-read-'))
+  const root = tempDir('tiller-git-read-')
   const cache = join(root, 'cache')
   mkdirSync(join(cache, '.factory'), { recursive: true })
   const g = (...a: string[]) =>

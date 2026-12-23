@@ -1,12 +1,12 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { renderContext } from './context.js'
 import { repoSkill, resolveSkills } from './resolve.js'
 
 function skillsDir(skills: Record<string, string>) {
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-skills-'))
+  const dir = tempDir('tiller-skills-')
   for (const [ref, body] of Object.entries(skills)) {
     const [name, v] = ref.split('@')
     mkdirSync(join(dir, name as string), { recursive: true })

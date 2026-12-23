@@ -1,13 +1,13 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { chmod, mkdtemp, writeFile } from 'node:fs/promises'
+import { chmod, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { accounted, runAccounted } from '../agents/accounted.js'
 import type { AgentResult } from '../agents/agent.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import {
   closeRun,
   DockerGateway,
@@ -1095,7 +1095,7 @@ it("a run whose gateway count is lost is charged its budget, not the agent's own
 
 it("reads a gateway's report of a closed run that is larger than 1 MB", async () => {
   // a `docker` that answers as a running gateway would; closing a run prints 2 MB
-  const dir = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
+  const dir = tempDir('tiller-fake-docker-')
   await writeFile(
     join(dir, 'docker'),
     `#!/bin/sh
