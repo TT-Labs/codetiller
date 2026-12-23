@@ -13,6 +13,9 @@ name: Release
 #   install  those images and files install on a clean machine (install.yml)
 #   publish  X.Y and latest moved to the digests, the GitHub release created
 # So `latest` and the release files never name a release that did not build whole and install.
+#
+# After a failure only "Re-run failed jobs" goes on with the release. "Re-run all jobs" builds the
+# images again; they get new digests, and `version` then refuses X.Y.Z for good.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -256,6 +259,11 @@ jobs:
     if: github.event_name == 'push'
     needs: [gate, images, assets, version, install]
     runs-on: ubuntu-latest
+    # one release moves `latest` at a time, whatever its tag: two at once could each see itself
+    # as the highest
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
       packages: write
@@ -289,10 +297,12 @@ jobs:
             echo "::error::$GITHUB_REF_NAME now names $sha, this run releases $GITHUB_SHA: not released"
             exit 1
           fi
-          # `latest` is the highest version released, `X.Y` the highest patch of its line: a patch
-          # of an older line moves neither past a newer release
-          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft | not) | .tag_name')
-          released=$(printf '%s\n' "$tags" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//')
+          # `latest` is the highest version tagged, `X.Y` the highest patch of its line: a patch of
+          # an older line moves neither past a newer one. Read from the tags, not from the GitHub
+          # releases: a release is created after its images are tagged, so a newer version whose
+          # release is not there yet would be missed.
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref')
+          released=$(printf '%s\n' "$tags" | { grep -E '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's|^refs/tags/v||')
           highest() { { grep . || true; } | sort -V | tail -n 1; }
           top=$(printf '%s\n%s\n' "$released" "$version" | highest)
           line=$(printf '%s\n%s\n' "$released" "$version" | awk -F. -v m="$minor" '$1 "." $2 == m' | highest)

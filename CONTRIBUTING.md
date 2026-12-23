@@ -113,8 +113,10 @@ The workflow releases only what was checked, in this order:
    version is never overwritten, so a release that has to be built again gets a new version.
 4. The release's images and files are installed on a clean runner (`.github/workflows/install.yml`).
 5. Only then the moving tags follow and the GitHub release is created: `latest` (and the
-   release's "latest" mark) when the version is the highest released, `X.Y` when it is the highest
-   patch of its line. A patch of an older line moves neither past a newer release.
+   release's "latest" mark) when the version is the highest `vX.Y.Z` tag in the repository, `X.Y`
+   when it is the highest patch of its line. A patch of an older line moves neither past a newer
+   one. One release at a time does this step. A higher tag whose release never finished keeps
+   `latest` where it is: finish that release or delete its tag.
 
 The tag must still name the commit the run started from when it is checked and when it is
 published: a tag moved in between is not released.
