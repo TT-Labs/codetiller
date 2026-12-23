@@ -40,7 +40,9 @@ Tiller-Run: 1
 Refs: #74
 ```
 
-Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its first character (`@`, `#`, `<`, `!`, `&`, or the `/` before the number in a URL), in prose and in code alike, so the text reads as written but a copy of it carries the invisible character, and such a URL no longer opens. The same goes for the task's title and the agent's subject in the pull request's title and in commit subjects; the issue key and the `Refs:` trailer the factory adds itself stay links.
+Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its first character (`@`, `#`, `<`, `!`, `&`, or the `/` before the number in a URL), in prose and in code alike, so the text reads as written but a copy of it carries the invisible character, and such a URL no longer opens.
+
+A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space at the same places, for mentions and references only: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
 
 The task's state tells you where the verified work is:
 

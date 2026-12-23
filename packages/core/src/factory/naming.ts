@@ -1,7 +1,7 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { UserError } from '../util/errors.js'
-import { forgeSafe } from './forge-text.js'
+import { forgeLine } from './forge-text.js'
 import type { WorkItem } from './model.js'
 
 /**
@@ -188,8 +188,9 @@ export function branchName(
  *
  * A title is whatever an issue, an alert or a client said, and a squash merge carries the pull
  * request's title and the commits' subjects to the default branch: there `fixes #12` closes an
- * issue and `@name` notifies. Title and subject go in with those broken (`forgeSafe`); the key
- * and the `Refs:` trailer are the factory's own and stay links.
+ * issue and `@name` notifies. Title and subject go in with those broken by a space that shows
+ * (`forgeLine`: a subject is searched, so nothing invisible goes into it); the key and the
+ * `Refs:` trailer are the factory's own and stay links.
  */
 export function commitMessage(
   s: NamingSettings,
@@ -202,8 +203,8 @@ export function commitMessage(
       id: item.id,
       key: issueKey(item),
       slug: slug(item.title),
-      title: forgeSafe(item.title),
-      subject: forgeSafe(subject || item.title),
+      title: forgeLine(item.title),
+      subject: forgeLine(subject || item.title),
       author: s.author,
     }),
   )
@@ -212,7 +213,7 @@ export function commitMessage(
     : []
   const runs = run === undefined ? [] : [`Tiller-Run: ${run}`]
   return [
-    head || forgeSafe(item.title) || item.id,
+    head || forgeLine(item.title) || item.id,
     '',
     `Tiller-Task: ${item.id}`,
     ...runs,
@@ -228,10 +229,10 @@ export function prTitle(s: NamingSettings, item: Item): string {
         id: item.id,
         key: issueKey(item),
         slug: slug(item.title),
-        title: forgeSafe(item.title),
+        title: forgeLine(item.title),
         author: s.author,
       }),
-    ) || forgeSafe(item.title)
+    ) || forgeLine(item.title)
   )
 }
 

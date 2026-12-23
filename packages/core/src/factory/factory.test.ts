@@ -97,8 +97,14 @@ it('takes the commit subject from the agent, out of the text the reviewer reads'
   expect(parseSignal(`TILLER-COMMIT: ${'a'.repeat(150)}\nTILLER: DONE`).subject).toHaveLength(100)
   // references and mentions would link, notify or close on merge
   expect(parseSignal('TILLER-COMMIT: Fix #12 for @eve, closes o/r#3\nTILLER: DONE').subject).toBe(
-    'Fix 12 for eve, closes o/r3',
+    'Fix # 12 for @ eve, closes o/r# 3',
   )
+  // also where a mention follows a dot or a slash, a reference is GH-12 or a URL
+  expect(
+    parseSignal(
+      'TILLER-COMMIT: thanks.@eve /@eve GH-12 https://github.com/o/r/pull/7\nTILLER: DONE',
+    ).subject,
+  ).toBe('thanks.@ eve /@ eve GH- 12 https://github.com/o/r/pull/ 7')
 })
 
 function setup(env?: Record<string, string>) {
