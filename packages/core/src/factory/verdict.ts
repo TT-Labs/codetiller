@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { installCheckFile } from '../profile/install-files.js'
+import { installCheckFile, isSettingsOnly } from '../profile/install-files.js'
 import type { Parser } from '../profile/profile.js'
 import type { CheckRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
@@ -565,14 +565,31 @@ const SENSITIVE_PATHS = [
 
 /**
  * Changed files that decide how a change is checked. `scripts` = the changed package.json files
- * whose scripts differ (the test command lives there); `extra` = patterns of the repo's profile.
+ * whose scripts differ (the test command lives there); `extra` = patterns of the repo's profile;
+ * `settings` = the changed workspace files (pnpm-workspace.yaml) whose settings differ, the
+ * rest of such a file being the change's dependencies. Without `settings` the caller could not
+ * tell, and every changed workspace file counts whole.
  */
-export function sensitivePaths(changed: string[], scripts: string[] = [], extra: string[] = []) {
+export function sensitivePaths(
+  changed: string[],
+  scripts: string[] = [],
+  extra: string[] = [],
+  settings?: string[],
+) {
   const patterns = [...SENSITIVE_PATHS, ...extra.map((p) => new RegExp(p))]
   // and what a dependency install runs with (hooks, package manager settings, patches): it
   // decides what the tests import
-  const hit = changed.filter((f) => patterns.some((p) => p.test(f)) || installCheckFile(f))
-  return [...new Set([...hit, ...scripts.map((f) => `${f} (scripts)`)])].sort()
+  const hit = changed.filter(
+    (f) =>
+      patterns.some((p) => p.test(f)) || (installCheckFile(f) && !(settings && isSettingsOnly(f))),
+  )
+  return [
+    ...new Set([
+      ...hit,
+      ...scripts.map((f) => `${f} (scripts)`),
+      ...(settings ?? []).filter((f) => !hit.includes(f)).map((f) => `${f} (settings)`),
+    ]),
+  ].sort()
 }
 
 /** how many names of one list a stored verdict keeps: enough to act on, bounded for the row */

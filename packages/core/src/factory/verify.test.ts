@@ -12,7 +12,13 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { INSTALL_FILES, installFile } from '../profile/install-files.js'
+import { parse } from 'yaml'
+import {
+  INSTALL_FILES,
+  installFile,
+  withSettingsOf,
+  workspaceSettings,
+} from '../profile/install-files.js'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { verdictOfText } from '../store/migrate-verdicts.js'
@@ -200,10 +206,10 @@ it('names what a coding agent loads from the tree: as a directory, a link, in an
     '.aider.conf.yml',
     '.github/copilot-instructions.md',
     '.github/instructions/x.instructions.md',
-    // read by an install (pipenv), so a check file of its own right
-    '.env',
   ]
   const not = [
+    // no install reads it (pipenv does for `run` and `shell`), no agent either
+    '.env',
     'docs/claude.md.txt',
     'docs/AGENTS.mdx',
     'src/agents/index.ts',
@@ -497,8 +503,120 @@ it('every file a dependency install runs with is a check file; manifests and loc
     ...['pip.conf', 'poetry.toml', 'setup.py', 'web/.npmrc', 'mise.toml', '.tool-versions'],
   ]
   expect(sensitivePaths(check)).toEqual([...check].sort())
+  const tools = ['mise.local.toml', '.mise/config.toml', '.config/mise/config.toml', '.nvmrc']
+  expect(sensitivePaths(tools)).toEqual([...tools].sort())
   const theirs = ['package.json', 'pnpm-lock.yaml', 'requirements.txt', 'Pipfile', 'go.mod']
   expect(sensitivePaths([...theirs, 'go.work', 'src/pnpmfile.cjs', 'docs/npmrc.md'])).toEqual([])
+  // Yarn Plug'n'Play files are written from the lockfile: install files, and the change's
+  expect(installFile('.pnp.cjs')?.manifest).toBe(true)
+  expect(installFile('.pnp.loader.mjs')?.manifest).toBe(true)
+  // a directory called patches is the package managers' only beside a manifest, with patches in it
+  const own = [
+    ...['db/patches/002_add_users.sql', 'src/patches/index.ts', 'Patches/x', 'patches/README.md'],
+    ...['patches/a/b.patch', '.env', '.env.local', 'src/.env.test'],
+  ]
+  expect(sensitivePaths(own)).toEqual([])
+  expect(own.map((p) => installFile(p))).toEqual(own.map(() => undefined))
+  const patches = ['patches/vitest@3.0.0.patch', 'packages/a/patches/x.diff', 'Patches/A.PATCH']
+  expect(sensitivePaths(patches)).toEqual([...patches].sort())
+})
+
+it("of a pnpm-workspace.yaml the settings are check files, the packages and catalogs are the change's", () => {
+  const base =
+    'packages:\n  - packages/*\ncatalog:\n  react: ^18.0.0\nonlyBuiltDependencies:\n  - esbuild\n'
+  // a catalog bump, a new workspace package, an override: no setting changed
+  const bump =
+    'packages:\n  - packages/*\n  - apps/*\ncatalog:\n  react: ^19.0.0\ncatalogs:\n  next:\n    vite: ^7\noverrides:\n  a: 2\nonlyBuiltDependencies:\n  - esbuild\n'
+  expect(workspaceSettings(bump)).toBe(workspaceSettings(base))
+  // a hook, a build allowance, a patch: settings
+  for (const more of [
+    'pnpmfile: tools/hook.cjs\n',
+    'onlyBuiltDependencies: [esbuild, evil]\n',
+    'patchedDependencies:\n  a: p.patch\n',
+  ])
+    expect(workspaceSettings(base + more), more).not.toBe(workspaceSettings(base))
+  // a file that is no map, or has a key twice, is different from every other
+  for (const odd of ['- a\n', 'pnpmfile: a\npnpmfile: b\n', '{'])
+    expect(workspaceSettings(odd), odd).not.toBe(workspaceSettings(base))
+  expect(workspaceSettings(null)).toBe(workspaceSettings('packages: [a]\n'))
+  // put back: the base's settings with the change's data; the base's bytes when nothing else is left
+  const forged = `${bump.replace('- esbuild', '- evil')}pnpmfile: tools/hook.cjs\n`
+  const restored = withSettingsOf(base, forged) as string
+  expect(parse(restored)).toEqual({
+    packages: ['packages/*', 'apps/*'],
+    catalog: { react: '^19.0.0' },
+    catalogs: { next: { vite: '^7' } },
+    overrides: { a: 2 },
+    onlyBuiltDependencies: ['esbuild'],
+  })
+  expect(withSettingsOf(base, `${base}pnpmfile: x\n`)).toBe(base)
+  // a change's file that cannot be read keeps nothing of the change; one it added keeps its data
+  expect(withSettingsOf(base, 'pnpmfile: a\npnpmfile: b\n')).toBe(base)
+  expect(withSettingsOf(null, '{')).toBeNull()
+  expect(parse(withSettingsOf(null, 'catalog: {a: 1}\npnpmfile: x\n') as string)).toEqual({
+    catalog: { a: 1 },
+  })
+  expect(withSettingsOf(null, 'pnpmfile: x\n')).toBeNull()
+  // what verification names: the file whole when it cannot tell, its settings when it can
+  expect(sensitivePaths(['pnpm-workspace.yaml'])).toEqual(['pnpm-workspace.yaml'])
+  expect(sensitivePaths(['pnpm-workspace.yaml'], [], [], [])).toEqual([])
+  expect(sensitivePaths(['pnpm-workspace.yaml'], [], [], ['pnpm-workspace.yaml'])).toEqual([
+    'pnpm-workspace.yaml (settings)',
+  ])
+  // a profile that lists the file takes it whole
+  expect(sensitivePaths(['pnpm-workspace.yaml'], [], ['^pnpm-workspace'], [])).toEqual([
+    'pnpm-workspace.yaml',
+  ])
+})
+
+it('a catalog bump in pnpm-workspace.yaml is verified once; a hook added there is gone in the run with the base checks', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const seen: string[] = []
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      if (req.cmd.join(' ').includes('RUNTESTS')) {
+        const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+        seen.push(
+          existsSync(join(tree, 'pnpm-workspace.yaml'))
+            ? readFileSync(join(tree, 'pnpm-workspace.yaml'), 'utf8')
+            : '',
+        )
+      }
+      return deps.sandbox.exec(req)
+    },
+  }
+  const first = 'packages:\n  - packages/*\ncatalog:\n  react: ^18.0.0\n'
+  const added = await change({ 'pnpm-workspace.yaml': first, lock: 'l2' })
+  // dependency data alone: nothing about how the change is checked
+  expect(await verifyCommit({ ...deps, sandbox }, base, added)).toMatchObject({
+    status: 'pass',
+    sensitive: [],
+    baseChecks: null,
+  })
+  const bumped = await change({ 'pnpm-workspace.yaml': first.replace('18', '19'), lock: 'l3' })
+  expect(await verifyCommit({ ...deps, sandbox }, added, bumped)).toMatchObject({
+    status: 'pass',
+    sensitive: [],
+    baseChecks: null,
+  })
+  // a bump that also names a hook file: the second run has the bump, not the hook
+  seen.length = 0
+  const hooked = await change({
+    'pnpm-workspace.yaml': `${first.replace('18', '20')}pnpmfile: tools/hook.cjs\n`,
+    lock: 'l4',
+  })
+  const v = await verifyCommit({ ...deps, sandbox }, bumped, hooked)
+  expect(v).toMatchObject({
+    status: 'pass',
+    sensitive: ['pnpm-workspace.yaml (settings)'],
+    baseChecks: { status: 'pass' },
+  })
+  // the base's suite, the change's, the change's with the base's settings
+  expect(seen.map((t) => parse(t))).toEqual([
+    { packages: ['packages/*'], catalog: { react: '^19.0.0' } },
+    { packages: ['packages/*'], catalog: { react: '^20.0.0' }, pnpmfile: 'tools/hook.cjs' },
+    { packages: ['packages/*'], catalog: { react: '^20.0.0' } },
+  ])
 })
 
 it('a change with an install hook of its own is installed apart: the base and the rerun with the base checks never read that volume', async () => {

@@ -5,6 +5,9 @@
  * one is a change to how the change is checked, `factory/verdict.ts`).
  */
 
+import { parse, stringify } from 'yaml'
+import { stableStringify } from '../util/hash.js'
+
 export type Ecosystem = 'js' | 'py' | 'go'
 
 export interface InstallFile {
@@ -24,6 +27,12 @@ export interface InstallFile {
   manifest?: true
   /** names other files the install reads (a hook, an included list): those count with it */
   names?: true
+  /**
+   * Only its settings are put back for the run with the base checks; the dependency data in it
+   * (`workspaceSettings`) belongs to the change. A reader that cannot tell the two apart takes
+   * the whole file for a check file.
+   */
+  settingsOnly?: true
 }
 
 const file = (...names: string[]) =>
@@ -48,6 +57,7 @@ export const INSTALL_FILES: InstallFile[] = [
     test: /(^|\/)pnpm-workspace\.ya?ml$/,
     ecosystem: 'js',
     names: true,
+    settingsOnly: true,
   },
   {
     example: '.npmrc',
@@ -61,7 +71,17 @@ export const INSTALL_FILES: InstallFile[] = [
     test: /(^|\/)\.yarn\/(plugins|releases|patches|sdks)\//,
     ecosystem: 'js',
   },
-  { example: 'patches/a.patch', test: /(^|\/)patches\//, ecosystem: 'js' },
+  // patch-package's and pnpm's usual place, beside a package.json: `patches/x.patch`. Not any
+  // directory of that name: `db/patches/002.sql` and `src/patches/index.ts` are the
+  // repository's own. A patch elsewhere counts for the volumes where a settings file names it.
+  { example: 'patches/a.patch', test: /(^|\/)patches\/[^/]+\.(patch|diff)$/, ecosystem: 'js' },
+  // Yarn Plug'n'Play: written by the install from the lockfile, and the change's as that is
+  {
+    example: '.pnp.cjs',
+    test: file('.pnp.cjs', '.pnp.js', '.pnp.loader.mjs', '.pnp.data.json'),
+    ecosystem: 'js',
+    manifest: true,
+  },
   // Python: the project (installing it runs its build backend), settings, lists
   {
     example: 'pyproject.toml',
@@ -70,7 +90,8 @@ export const INSTALL_FILES: InstallFile[] = [
   },
   {
     example: 'uv.toml',
-    test: file('uv.toml', 'pip.conf', 'poetry.toml', '.python-version', '.env'),
+    // not `.env`: pipenv reads it for `run` and `shell`, no install does
+    test: file('uv.toml', 'pip.conf', 'poetry.toml', '.python-version'),
     ecosystem: 'py',
     names: true,
   },
@@ -97,7 +118,7 @@ export const INSTALL_FILES: InstallFile[] = [
   // which version of a tool runs, whatever the language
   {
     example: 'mise.toml',
-    test: file('mise.toml', '.mise.toml', '.tool-versions', '.nvmrc', '.node-version'),
+    test: /(^|\/)(\.?mise(\.[\w-]+)?\.toml|(\.mise|\.config\/mise|mise)\/config(\.[\w-]+)?\.toml|\.tool-versions|\.nvmrc|\.node-version)$/,
   },
 ]
 
@@ -114,4 +135,54 @@ export const installFile = (path: string): InstallFile | undefined => {
 export const installCheckFile = (path: string): boolean => {
   const f = installFile(path)
   return !!f && !f.manifest
+}
+
+/**
+ * The keys of a pnpm-workspace.yaml that say which packages and versions: the change's, as the
+ * dependencies of a package.json are. Every other key is a setting of the install (`pnpmfile`,
+ * `onlyBuiltDependencies`, `patchedDependencies`, `packageExtensions`, the linker): how the
+ * change is checked.
+ */
+const WORKSPACE_DATA = new Set(['packages', 'catalog', 'catalogs', 'overrides'])
+
+export const isSettingsOnly = (path: string): boolean => !!installFile(path)?.settingsOnly
+
+/** A workspace file as a map of its top-level keys; null when it is not one (or has a key twice). */
+function workspaceMap(text: string): Record<string, unknown> | null {
+  try {
+    const doc = parse(text) as unknown
+    if (doc === null || doc === undefined) return {}
+    return typeof doc === 'object' && !Array.isArray(doc) ? (doc as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+const part = (map: Record<string, unknown>, data: boolean) =>
+  Object.fromEntries(Object.entries(map).filter(([k]) => WORKSPACE_DATA.has(k) === data))
+
+/**
+ * The settings of a workspace file, to compare two versions by; `text` null = no file. A file
+ * that cannot be read as a map is its text: any change to it is a change of settings.
+ */
+export function workspaceSettings(text: string | null): string {
+  if (text === null) return '{}'
+  const map = workspaceMap(text)
+  return map ? stableStringify(part(map, false)) : `unreadable:${text}`
+}
+
+/**
+ * A workspace file with its settings as in `before` (null = it had none, or was not there) and
+ * its dependency data as in `now`. null = no file is left. Where the result says what `before`
+ * said, it is `before` byte for byte. A `now` that cannot be read keeps nothing of the change.
+ */
+export function withSettingsOf(before: string | null, now: string | null): string | null {
+  const [old, mine] = [
+    before === null ? {} : workspaceMap(before),
+    now === null ? {} : workspaceMap(now),
+  ]
+  if (!mine || !old) return before
+  const merged = { ...part(old, false), ...part(mine, true) }
+  if (before !== null && stableStringify(merged) === stableStringify(old)) return before
+  return Object.keys(merged).length || before !== null ? stringify(merged) : null
 }

@@ -144,7 +144,8 @@ The factory keeps a list of such files and reports every changed one in the verd
 - CI definitions (`.github/workflows`, `.github/actions`, GitLab, CircleCI, Jenkins),
 - lint and type-check configuration (Biome, ESLint, golangci-lint, `tsconfig`),
 - `package.json` files whose scripts changed,
-- what a dependency install runs with, by any case of the name: `.pnpmfile.cjs`, `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, `patches/`, `binding.gyp`, `setup.py`, `uv.toml`, `pip.conf`, `.python-version`, `.env`, `mise.toml`, `.tool-versions` (the whole list: [Which install a tree gets](trust-boundary.md#which-install-a-tree-gets)). Not the lockfile, requirements files or Go module files: like the dependencies of a `package.json`, they belong to the change,
+- what a dependency install runs with, by any case of the name: `.pnpmfile.cjs`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, patch files beside a manifest (`patches/*.patch`), `binding.gyp`, `setup.py`, `uv.toml`, `pip.conf`, `.python-version`, mise's files, `.tool-versions` (the whole list: [Which install a tree gets](trust-boundary.md#which-install-a-tree-gets)). Not the lockfile, requirements files or Go module files: like the dependencies of a `package.json`, they belong to the change,
+- `pnpm-workspace.yaml` files whose settings changed: every key but `packages`, `catalog`, `catalogs` and `overrides`, which are the change's dependencies. A catalog bump alone is no change to the checks,
 - everything under `.factory/`,
 - what a coding agent loads, in any directory and any case of letters: `.claude`, `.claude-plugin`, `.codex`, `.opencode`, `.agents`, `.cursor`, `.gemini`, `.continue`, `.clinerules`, `.cursorrules` and `.windsurfrules` (a directory, a file or a link of that name), `.mcp.json`, `opencode.json`, `.aider.conf.yml`, `.github/copilot-instructions.md` and `.github/instructions/`, the context files `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md` and `GEMINI.md`, and `.ignore` and `.rgignore`, which hide files from an agent's search and from linters. A file that a context file pulls in by reference (`@path` in a `CLAUDE.md`) can be any file and is not on the list,
 - and the profile's own `sensitive_paths`.
@@ -153,11 +154,12 @@ The factory keeps a list of such files and reports every changed one in the verd
 This change modifies how it is checked:
 - vitest.config.ts
 - package.json (scripts)
+- pnpm-workspace.yaml (settings)
 ```
 
 Listing is not enough when the suite itself reads the changed file. In that case **the suite runs a second time with those files as they were at the base commit**, and the change has to pass that run too. A reporter the change wrote cannot vouch for the change. Only files that no local suite reads are left out of that second run: CI definitions, `.factory/`, and the agents' context files (`CLAUDE.md`, `AGENTS.md` and the like), which are prose. Everything else on the list is put back, also an ignore file, which a linter reads, and a file in an agent's directory, which a root configuration may extend.
 
-A change to the dependencies that needs one of these files cannot be installed without it: a catalog entry or a new workspace package in `pnpm-workspace.yaml`, a patch file the lockfile names. The second run then has no report and the verification fails, naming the files. That change is one to accept.
+In the second run a `package.json` has its scripts as at the base commit and a `pnpm-workspace.yaml` its settings; their dependencies stay the change's. Every other file on the list is put back whole. A change to the dependencies that needs one of those cannot be installed without it, for example a patch file the lockfile names, or `patchedDependencies` in `pnpm-workspace.yaml`. The second run then has no report and the verification fails, naming the files. That change is one to accept.
 
 If the change to the checks is intended, a human accepts it:
 

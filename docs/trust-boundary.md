@@ -206,17 +206,26 @@ Installed dependencies are kept in volumes and used again, and an install runs c
 The install inputs are the files a package manager reads or runs besides the lockfile, by any case of their name, anywhere in the tree:
 
 - every `package.json`: all fields an install reads (scripts, `pnpm`, `overrides`, `resolutions`, `workspaces`, `packageManager`, `bin`, the dependency lists; not `version`, `description`, `exports` and the like), the script files its install hooks name, and its dependencies that are files or directories of the tree (`file:`, `link:`, `portal:`),
-- `.pnpmfile.cjs`, `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml` and every file of the tree these name (a hook by another name, a `yarnPath`, a plugin), `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, `patches`, `binding.gyp`, `.corepack.env`,
-- `pyproject.toml`, `setup.py`, `setup.cfg`, `MANIFEST.in`, `uv.toml`, `pip.conf`, `poetry.toml`, `.python-version`, `.env`, `Pipfile`, requirements and constraints files and the lists they include,
+- `.pnpmfile.cjs`, `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml` and every file of the tree these name (a hook by another name, a `yarnPath`, a plugin, a patch), `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, patch files in a `patches` directory beside a manifest (`patches/*.patch`, `*.diff`; not any directory of that name), `binding.gyp`, `.corepack.env`, the Plug'n'Play files (`.pnp.cjs`, `.pnp.loader.mjs`),
+- `pyproject.toml`, `setup.py`, `setup.cfg`, `MANIFEST.in`, `uv.toml`, `pip.conf`, `poetry.toml`, `.python-version`, `Pipfile`, requirements and constraints files and the lists they include (not `.env`: pipenv reads it for `run` and `shell`, no install does),
 - `go.mod`, `go.sum`, `go.work`,
-- `mise.toml`, `.tool-versions`, `.nvmrc`, `.node-version`,
+- mise's files (`mise.toml`, `mise.local.toml`, `.mise/config.toml`, `.config/mise/config.toml`), `.tool-versions`, `.nvmrc`, `.node-version`,
 - the files the profile's `setup` names.
 
-Each install counts the files of its own ecosystem, or all of them when its `setup` is more than a package manager's install.
+Each install counts the files of its own ecosystem, or all of them when its `setup` is more than a package manager's install. A name that leads out of the tree through a link is not followed.
+
+**Where an install copies or builds from the sources, the whole tree is an input.** The volume then holds something made from the tree's own files, and the base's would be stale for a tree with other sources: the suite would run against the base's copy. That is the case for
+
+- a `package.json` with an install script (`preinstall`, `install`, `postinstall`, `prepare`, the `dependencies` scripts) other than git hooks and `patch-package` (`husky`, `lefthook install`, `simple-git-hooks`): `prisma generate`, `tsc`, a script of the repository,
+- pnpm's injected workspace packages (`injectWorkspacePackages`, `dependenciesMeta.*.injected`),
+- a `setup` that installs the tree as a copy (`pip install .`, `uv sync --no-editable`; `-e .` links to the tree and is read as it is), a requirements file that lists a directory of the tree,
+- a `setup` that is more than a package manager's install.
+
+In such a repository a base volume belongs to one base commit, and every tree of a change gets its own install: one per head commit, without the package cache.
 
 This list answers one question: may this tree use the base volume? Where it misses something (a hook that reads a file nothing names), the tree gets the base's install although its own would have differed. It gets nothing a change wrote: only the repository's own commits fill base volumes.
 
-The same list decides what verification puts back for the run with the base checks: every install input but the dependency manifests and lockfiles (`package.json` apart from its scripts, lockfiles, requirements files, `Pipfile`, Go module files), which belong to the change. A change that edits a package script, adds a hook file or points `pnpm-workspace.yaml` at one therefore runs that second time without it: the tree's inputs are the base's again and it uses the base volume, or, with a lockfile of the change, it gets an install of its own that the change's hook has no part in.
+The same list decides what verification puts back for the run with the base checks: every install input but what says which packages and versions, which belongs to the change. That is `package.json` apart from its scripts, lockfiles and the Plug'n'Play files written from them, requirements files, `Pipfile`, Go module files, and of a `pnpm-workspace.yaml` the keys `packages`, `catalog`, `catalogs` and `overrides`. Every other key of that file is a setting and is put back (`pnpmfile`, `onlyBuiltDependencies`, `patchedDependencies` and the rest). A change that edits a package script, adds a hook file or points `pnpm-workspace.yaml` at one therefore runs that second time without it: the tree's inputs are the base's again and it uses the base volume, or, with a lockfile of the change, it gets an install of its own that the change's hook has no part in.
 
 What stays with the change: its own tree is installed by its own code. A hook the repository already had, running a file the change rewrote that nothing names, runs when the change's tree is installed, also for the run with the base checks unless the file is on the [list](verification.md#changed-files-that-decide-the-checks) (the profile's `sensitive_paths` adds to it). And a dependency the change adds is installed as the change's lockfile says.
 

@@ -1,5 +1,6 @@
 import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
+import { isSettingsOnly, withSettingsOf, workspaceSettings } from '../profile/install-files.js'
 import type { Parser, RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
@@ -81,13 +82,15 @@ async function inside(root: string, target: string): Promise<boolean> {
 /**
  * In an exported tree, put the files that decide the checks back to what they were at `base`:
  * a file the change added is removed, one it changed or deleted gets its base content, and a
- * package.json gets its base `scripts` only (its dependencies belong to the change).
+ * package.json gets its base `scripts` only (its dependencies belong to the change), a
+ * pnpm-workspace.yaml its base settings only (its packages and catalogs do too).
  */
 async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensitive: string[]) {
   const show = (path: string) => deps.repo.git(['show', `${base}:${path}`]).catch(() => null)
   for (const entry of sensitive) {
-    const scripts = entry.endsWith(' (scripts)')
-    const path = scripts ? entry.slice(0, -' (scripts)'.length) : entry
+    const partOf = / \((scripts|settings)\)$/.exec(entry)?.[1]
+    const scripts = partOf === 'scripts'
+    const path = partOf ? entry.slice(0, -` (${partOf})`.length) : entry
     const target = join(tree, path)
     // never write through a link the change planted
     if (!(await inside(tree, target))) throw new Error(`${path} leads outside the tree`)
@@ -105,10 +108,17 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
       await writeFile(target, `${JSON.stringify(pkg, null, 2)}\n`)
       continue
     }
+    let text = before
+    if (partOf === 'settings') {
+      // a workspace file: the settings as at the base, the packages and versions of the change
+      if ((await lstat(target).catch(() => null))?.isSymbolicLink())
+        throw new Error(`${path} is a link`)
+      text = withSettingsOf(before, await readFile(target, 'utf8').catch(() => null))
+    }
     await rm(target, { recursive: true, force: true })
-    if (before !== null) {
+    if (text !== null) {
       await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, before)
+      await writeFile(target, text)
     }
   }
 }
@@ -424,7 +434,11 @@ async function sensitiveChanges(deps: VerifyDeps, base: string, commit: string) 
   const scripts: string[] = []
   for (const f of changed.filter((p) => /(^|\/)package\.json$/.test(p)))
     if (scriptsOf(await show(base, f)) !== scriptsOf(await show(commit, f))) scripts.push(f)
-  return sensitivePaths(changed, scripts, deps.profile.sensitive_paths)
+  const settings: string[] = []
+  for (const f of changed.filter(isSettingsOnly))
+    if (workspaceSettings(await show(base, f)) !== workspaceSettings(await show(commit, f)))
+      settings.push(f)
+  return sensitivePaths(changed, scripts, deps.profile.sensitive_paths, settings)
 }
 
 /** removals a human accepted for this task: they no longer fail its verification */

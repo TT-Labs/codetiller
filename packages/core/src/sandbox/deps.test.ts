@@ -1,10 +1,18 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  symlinkSync,
+  truncateSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
-import { ensureDeps, RUN_PREFIX, repoSlug, setupEcosystems } from './deps.js'
+import { ensureDeps, RUN_PREFIX, repoSlug, setupCopiesSources, setupEcosystems } from './deps.js'
 import { DockerSandbox, type ExecRequest, type Sandbox } from './sandbox.js'
 
 const profile = RepoProfileSchema.parse({
@@ -462,7 +470,7 @@ it('a changed install script gets no volume another tree reads: not the base, no
   const { sandbox, installs } = host()
   const at = (files: Files, opts = {}) =>
     ensureDeps(sandbox, profile, tree('lock-forged', files), 'o/r', noLog, opts).then(first)
-  const scripts = { test: 'vitest', postinstall: 'node tools/build.js' }
+  const scripts = { test: 'vitest', postinstall: 'husky' }
   const baseTree = { 'package.json': pkg({ scripts }), 'tools/build.js': '// build' }
   const base = await at(baseTree, BASE)
   expect(installs).toHaveLength(1)
@@ -570,12 +578,6 @@ it('a tree whose install could differ from the base is not given the base volume
       { 'y/plugins/p.cjs': 'EVIL' },
     ],
     [
-      'the script an install hook runs',
-      { 'package.json': pkg({ scripts: { postinstall: 'node tools/build.js' } }) },
-      { 'tools/build.js': 'benign' },
-      { 'tools/build.js': 'EVIL' },
-    ],
-    [
       'npm postdependencies',
       {},
       { 'package.json': pkg({ scripts: { test: 't' } }) },
@@ -614,7 +616,6 @@ it('a tree whose install could differ from the base is not given the base volume
       pip,
     ],
     ['.python-version', {}, { '.python-version': '3.12' }, { '.python-version': '3.11' }, pip],
-    ['pipenv .env', {}, { '.env': 'A=1' }, { '.env': 'PIP_INDEX_URL=x' }, pip],
     ['mise.toml', manifest, { 'mise.toml': 'a' }, { 'mise.toml': 'b' }],
     ['.corepack.env', manifest, { '.corepack.env': 'a' }, { '.corepack.env': 'b' }],
   ]
@@ -744,4 +745,152 @@ it('a base volume is named by the inputs of its own ecosystem, and by what its s
   const [b] = await names({ ...files, 'scripts/setup.sh': 'pnpm install && node x.js' }, scripted)
   const [c] = await names({ ...files, 'api/pyproject.toml': '[build-system]\n' }, scripted)
   expect(new Set([a, b, c]).size).toBe(3)
+})
+
+it('an install that copies or builds from the sources is the install of one tree: no other tree uses it', async () => {
+  const py = (setup: string, lock = 'a==1') =>
+    [
+      RepoProfileSchema.parse({
+        image: 'i',
+        toolchains: [{ lockfile: 'requirements.txt', setup, test: 't', deps: ['.venv'] }],
+        parser: 'junit-xml',
+      }),
+      'requirements.txt',
+      lock,
+    ] as const
+  const js = (setup = 'pnpm install --frozen-lockfile') =>
+    [
+      RepoProfileSchema.parse({ ...profile, toolchains: [{ ...profile.toolchains[0], setup }] }),
+      'pnpm-lock.yaml',
+      'lock',
+    ] as const
+  const hook = (cmd: string) => ({ 'package.json': pkg({ scripts: { postinstall: cmd } }) })
+  // [what, files, profile and lockfile, does the install take the sources into the volume]
+  const cases: [string, Files, ReturnType<typeof js | typeof py>, boolean][] = [
+    ['generate step', hook('prisma generate'), js(), true],
+    ['build step', { 'package.json': pkg({ scripts: { prepare: 'tsc -b' } }) }, js(), true],
+    ['a script of the repository', hook('node tools/build.js'), js(), true],
+    [
+      'a hook in a workspace package',
+      { 'packages/a/package.json': pkg({ scripts: { install: 'make' } }) },
+      js(),
+      true,
+    ],
+    [
+      'injected workspace packages',
+      { 'pnpm-workspace.yaml': 'injectWorkspacePackages: true\n' },
+      js(),
+      true,
+    ],
+    [
+      'an injected dependency',
+      { 'package.json': pkg({ dependenciesMeta: { a: { injected: true } } }) },
+      js(),
+      true,
+    ],
+    ['a setup of the repository', {}, js('pnpm install && make generate'), true],
+    [
+      'pip install .',
+      {},
+      py('python3 -m venv .venv && .venv/bin/pip install -r requirements.txt .'),
+      true,
+    ],
+    ['uv sync --no-editable', {}, py('uv sync --frozen --no-editable'), true],
+    [
+      'a directory in the list',
+      {},
+      py('uv pip install -r requirements.txt', 'a==1\n./libs/b\n'),
+      true,
+    ],
+    // these leave the dependencies as the lockfile says
+    ['git hooks', hook('husky'), js(), false],
+    ['git hooks, guarded', hook('is-ci || husky install'), js(), false],
+    ['patch-package', hook('patch-package'), js(), false],
+    [
+      'an editable install',
+      {},
+      py(
+        'uv venv .venv && uv pip install -r requirements.txt && uv pip install --no-deps -e ".[dev]"',
+      ),
+      false,
+    ],
+  ]
+  for (const [what, files, [p, lockfile, lock], copies] of cases) {
+    const { sandbox, installs } = host()
+    const at = (src: string, opts = {}) =>
+      ensureDeps(
+        sandbox,
+        p,
+        tree(lock, { ...files, 'src/a.ts': src }, lockfile),
+        `o/${what}`,
+        noLog,
+        opts,
+      ).then(first)
+    const base = await at('1', BASE)
+    // a change to a source file alone: with a copy in the volume, the base's would be stale
+    const changed = await at('2', { tree: 'head' })
+    expect(changed.startsWith(RUN_PREFIX), what).toBe(copies)
+    expect(changed === base, what).toBe(!copies)
+    expect(installs, what).toHaveLength(copies ? 2 : 1)
+    // the next base commit: its own sources, its own volume; the same commit again: nothing new
+    expect((await at('3', BASE)) === base, what).toBe(!copies)
+    expect(await at('1', BASE), what).toBe(base)
+    expect(installs, what).toHaveLength(copies ? 3 : 1)
+  }
+  expect(setupCopiesSources('pip install -e . && pip install -r ./requirements.txt')).toBe(false)
+  expect(setupCopiesSources('cd ./api && uv sync --frozen')).toBe(false)
+  expect(setupCopiesSources('pip install ./libs/b')).toBe(true)
+})
+
+it('a tree with files that cannot be read, or too large to read, still gets its volume, the same one each time', async () => {
+  const { sandbox } = host()
+  const ws = tree('lock-odd', { 'package.json': pkg({}), 'src/a.ts': '1', 'locked/b.ts': '2' })
+  // larger than what is read: taken by size and time of change
+  writeFileSync(join(ws, 'big.bin'), '')
+  truncateSync(join(ws, 'big.bin'), 65 * 1024 * 1024)
+  chmodSync(join(ws, 'src/a.ts'), 0o000)
+  chmodSync(join(ws, 'locked'), 0o000)
+  try {
+    const one = first(await ensureDeps(sandbox, profile, ws, 'o/r'))
+    expect(one.startsWith(RUN_PREFIX)).toBe(true)
+    expect(first(await ensureDeps(sandbox, profile, ws, 'o/r'))).toBe(one)
+    // written again: another file
+    utimesSync(join(ws, 'big.bin'), new Date(1e12), new Date(1e12))
+    expect(first(await ensureDeps(sandbox, profile, ws, 'o/r'))).not.toBe(one)
+  } finally {
+    chmodSync(join(ws, 'locked'), 0o755)
+  }
+  // an install file that cannot be read does not stop the install either
+  const sealed = tree('lock-odd', { 'package.json': pkg({}), '.npmrc': 'a=1' })
+  chmodSync(join(sealed, '.npmrc'), 0o000)
+  await expect(ensureDeps(sandbox, profile, sealed, 'o/r', noLog, BASE)).resolves.toBeTruthy()
+})
+
+it('a name that leads out of the tree through a link is not followed: nothing of the host is read', async () => {
+  const outside = (text: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'tiller-outside-'))
+    writeFileSync(join(dir, 'hook.cjs'), text)
+    return dir
+  }
+  const name = async (target: string) => {
+    const ws = tree('lock-link-out', { 'package.json': pkg({}), '.npmrc': 'pnpmfile=l/hook.cjs\n' })
+    symlinkSync(target, join(ws, 'l'))
+    return first(await ensureDeps(host().sandbox, profile, ws, 'o/r', noLog, BASE))
+  }
+  // the link's own name is part of the tree; what the host has behind it is not
+  const dir = outside('A')
+  const one = await name(dir)
+  writeFileSync(join(dir, 'hook.cjs'), 'B')
+  expect(await name(dir)).toBe(one)
+  // inside the tree the same name is followed
+  const inTree = async (text: string) => {
+    const ws = tree('lock-link-in', {
+      'package.json': pkg({}),
+      '.npmrc': 'pnpmfile=l/hook.cjs\n',
+      'tools/hook.cjs': text,
+      l: { link: 'tools' },
+    })
+    return first(await ensureDeps(host().sandbox, profile, ws, 'o/r', noLog, BASE))
+  }
+  expect(await inTree('A')).not.toBe(await inTree('B'))
 })
