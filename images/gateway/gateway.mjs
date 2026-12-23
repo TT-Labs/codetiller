@@ -900,6 +900,9 @@ const report = (run) => ({
   ...(run.retry_after_s !== undefined ? { retry_after_s: run.retry_after_s } : {}),
   tokens: run.tokens,
   models: run.by_model,
+  // what it holds for the run right now: requests being served, bytes of their bodies in memory
+  in_flight: run.in_flight,
+  held_bytes: run.held,
   // what it applied: a factory that asked for 1h and reads no 1h here had an older gateway
   cache_ttl: run.cache_ttl,
 })

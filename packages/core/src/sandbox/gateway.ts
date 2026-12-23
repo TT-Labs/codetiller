@@ -115,6 +115,10 @@ export interface GatewayUsage {
   reasons: Record<string, number>
   /** the run reached its budget: calls after that were refused */
   budget_hit: boolean
+  /** requests of the run the gateway is serving right now; absent from a gateway older than it */
+  in_flight?: number
+  /** bytes of those requests' bodies the gateway holds in memory (what its limits count) */
+  held_bytes?: number
   /**
    * answers of the model API itself with 429 (its rate limit, not the gateway's own refusals);
    * absent from a gateway older than this count
