@@ -7070,12 +7070,12 @@ it('/tiller ci that cannot be carried out is answered on the pull request and no
   forge.comments = async () => [prComment(31, '/tiller ci')]
   expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
   expect(comments.at(-1)).toContain(
-    '**CI not sent to the agent:** CI has not failed on this task (sync first?).',
+    "**CI not sent to the agent:** CI has not failed on this pull request's latest commit.",
   )
   expect(items.events(item.id).at(-1)).toMatchObject({
     actor: 'factory',
     kind: 'state',
-    text: '/tiller ci refused: CI has not failed on this task (sync first?)',
+    text: "/tiller ci refused: CI has not failed on this pull request's latest commit",
   })
   expect(items.get(item.id)?.state).toBe('PR_OPEN')
   // said once: the comment is seen

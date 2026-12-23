@@ -649,13 +649,18 @@ export class Sync {
             const sent = await this.fixCi(item.id, 'human').catch(async (e: Error) => {
               // a refusal is the commenter's to hear, on the PR, not a sync error
               if (!(e instanceof UserError)) throw e
+              // on the pull request there is no sync to run first
+              const why =
+                e instanceof CiNotFailedError
+                  ? "CI has not failed on this pull request's latest commit"
+                  : e.message
               await this.delivery.reply(
                 item,
                 pr.number,
-                `**CI not sent to the agent:** ${e.message}.\n\n— codetiller · ${item.id}`,
+                `**CI not sent to the agent:** ${why}.\n\n— codetiller · ${item.id}`,
                 undefined,
               )
-              this.items.event(item.id, 'factory', 'state', `/tiller ci refused: ${e.message}`)
+              this.items.event(item.id, 'factory', 'state', `/tiller ci refused: ${why}`)
               return false
             })
             this.base.log(
@@ -1164,7 +1169,7 @@ export class Sync {
     const { forge } = this.deps
     const ci = this.items.pulls.ci(id)
     if (ci?.state !== 'failed') {
-      if (by === 'human') throw new UserError('CI has not failed on this task (sync first?)')
+      if (by === 'human') throw new CiNotFailedError()
       return false
     }
     const max = this.deps.ci?.max_attempts ?? 2
@@ -1488,6 +1493,13 @@ export class Sync {
         this.items.event(id, 'human', 'enqueued', `PR comment by ${comment.author}`)
       return true
     })()
+  }
+}
+
+/** a human asked for a CI failure to go to the agent, and none is recorded */
+class CiNotFailedError extends UserError {
+  constructor() {
+    super('CI has not failed on this task (sync first?)')
   }
 }
 
