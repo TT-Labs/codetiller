@@ -165,6 +165,19 @@ it("the agent's refusals are read from its summary, by path", () => {
     '__tests__/a.test.ts',
     '_internal/a_test.py',
   ])
+  // a line number or a test's name after the path is not the reason
+  const placed = [
+    '**Refuse test `./src/a.test.ts:10`** — it asserts what the task never asked for',
+    'Refuse test src/b.test.ts:12:3: reason here',
+    'Refuse test tests/test_c.py::test_x: r',
+    'Refuse test `tests/test_d.py::TestD::test_y`: r',
+  ]
+  expect([...parseRefusals(placed.join('\n'))]).toEqual([
+    ['src/a.test.ts', 'it asserts what the task never asked for'],
+    ['src/b.test.ts', 'reason here'],
+    ['tests/test_c.py', 'r'],
+    ['tests/test_d.py', 'r'],
+  ])
   // as a numbered item, in emphasis, with the path as the container has it
   const marked = [
     '1. **Refuse test `./src/p4.test.ts`**: not asked for',

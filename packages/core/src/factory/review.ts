@@ -930,11 +930,15 @@ export function answerWords(text: string): string {
 }
 
 /**
- * A path as the agent wrote it, as the repository has it: no `./`, no `/workspace/`, no `:line`.
- * Its own characters stay: an underscore is part of a name (`__tests__/`), never emphasis.
+ * A path as the agent wrote it, as the repository has it (and as a proof names its test, by
+ * file): no `./`, no `/workspace/`, no `:line`, no test name after `::`. Its own characters stay:
+ * an underscore is part of a name (`__tests__/`), never emphasis.
  */
 export const answerPath = (path: string) =>
-  path.replace(/:\d+(?::\d+)?$/, '').replace(/^(?:\/workspace\/|\.\/)+/, '')
+  path
+    .replace(/::.*$/, '')
+    .replace(/:\d+(?::\d+)?$/, '')
+    .replace(/^(?:\/workspace\/|\.\/)+/, '')
 
 /** a path written outside backticks, without the bold, the stray backtick or the full stop around it */
 export const barePath = (word: string) => answerPath(word.replace(/^[*`]+|[*`.,;]+$/g, ''))
@@ -942,16 +946,17 @@ export const barePath = (word: string) => answerPath(word.replace(/^[*`]+|[*`.,;
 /**
  * The proven tests the agent refused in its summary: one line each, `Refuse test <path>:
  * <reason>` (the path also in backticks, the line also as a list item, numbered or not, a quote,
- * or in emphasis), by path; a later line for the same path wins.
+ * or in emphasis), by path; a later line for the same path wins. A `:line` or a test's name
+ * (`::name`) after the path belongs to it, not to the reason.
  */
 export function parseRefusals(summary: string): Map<string, string> {
   const out = new Map<string, string>()
   const line = new RegExp(
-    String.raw`^${ANSWER_START}refuse(?:d)?\s+(?:the\s+)?test\s+\**\`?([^\`\s:*]+)\`?${ANSWER_SEP}(\S.*)$`,
+    String.raw`^${ANSWER_START}refuse(?:d)?\s+(?:the\s+)?test\s+\**(?:\`([^\`]+)\`|([^\`\s:*]+(?:::[^\`\s:*]+)*(?::\d+){0,2}))${ANSWER_SEP}(\S.*)$`,
     'gim',
   )
   for (const m of summary.matchAll(line))
-    out.set(answerPath(m[1] as string), answerWords(m[2] as string))
+    out.set(answerPath((m[1] ?? m[2]) as string), answerWords(m[3] as string))
   return out
 }
 
