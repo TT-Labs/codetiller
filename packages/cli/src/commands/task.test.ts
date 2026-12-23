@@ -333,3 +333,53 @@ describe('a part of a split waiting for the part before it', () => {
     ])
   })
 })
+
+describe('errors of an import and of a sync', () => {
+  const out: string[] = []
+  const err: string[] = []
+  beforeEach(() => {
+    out.length = 0
+    err.length = 0
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void out.push(a.join(' ')))
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void err.push(a.join(' ')))
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    process.exitCode = undefined
+  })
+  const tiller = (...args: string[]) => {
+    const p = new Command('tiller').exitOverride()
+    registerTask(p)
+    return p.parseAsync(['task', ...args], { from: 'user' })
+  }
+
+  it('each is printed once: what the factory already said is not repeated, what it did not say is printed', async () => {
+    env.factory = {
+      importIssues: async () => {
+        // the factory says the first itself while it works, the second it only returns
+        env.log?.('intake o/r: issues: HTTP 502')
+        return {
+          created: [],
+          closed: [],
+          queued: [],
+          errors: ['o/r: issues: HTTP 502', 'o/r: T-3: alert 4 could not be read'],
+        }
+      },
+      syncPrs: async () => {
+        env.log?.('pr sync T-1: HTTP 502')
+        return { queued: [], closed: [], errors: ['T-1: HTTP 502'] }
+      },
+    }
+    await tiller('import')
+    expect(out).toEqual(['intake o/r: issues: HTTP 502', '0 imported'])
+    expect(err).toEqual(['o/r: T-3: alert 4 could not be read'])
+    expect(process.exitCode).toBe(1)
+
+    out.length = 0
+    err.length = 0
+    await tiller('sync')
+    expect(out).toEqual(['pr sync T-1: HTTP 502', '0 queued', '0 closed'])
+    expect(err).toEqual([])
+    expect(process.exitCode).toBe(1)
+  })
+})

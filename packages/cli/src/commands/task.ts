@@ -742,17 +742,34 @@ function taskPick(id: string) {
   })
 }
 
+/**
+ * The factory's lines of one command, printed as they come and kept: an error the factory already
+ * said (`intake o/r: …` for the error `o/r: …`) is not printed again, one it did not say is.
+ */
+function saidOnce() {
+  const said: string[] = []
+  return {
+    log: (m: string) => {
+      said.push(m)
+      console.log(m)
+    },
+    rest: (errors: string[]) => errors.filter((e) => !said.some((m) => m.endsWith(e))),
+  }
+}
+
 async function taskImport() {
+  const { log, rest } = saidOnce()
   await withFactory(async (factory) => {
     const { created, closed, queued, errors } = await factory.importIssues()
     if (errors.length) process.exitCode = 1
+    for (const e of rest(errors)) console.error(e)
     for (const i of created) console.log(`${i.id}  ${i.repo}  ${i.title}  ${i.external_url}`)
     for (const id of closed) console.log(`${id}  cancelled: its alerts are fixed or dismissed`)
     for (const id of queued) console.log(`${id}  queued automatically (security.queue: auto)`)
     console.log(
       `${created.length} imported${closed.length ? `, ${closed.length} cancelled` : ''}${queued.length ? `, ${queued.length} queued` : ''}`,
     )
-  })
+  }, log)
 }
 
 async function taskManifest(runId: string, opts: { check?: boolean }) {
@@ -810,13 +827,14 @@ function taskMetrics() {
 }
 
 async function taskSync() {
+  const { log, rest } = saidOnce()
   await withFactory(async (factory) => {
     const { queued, closed, errors } = await factory.syncPrs()
     if (errors.length) process.exitCode = 1
-    for (const e of errors) console.error(e)
+    for (const e of rest(errors)) console.error(e)
     console.log(`${queued.length} queued${queued.length ? ` (${queued.join(', ')})` : ''}`)
     console.log(`${closed.length} closed${closed.length ? ` (${closed.join(', ')})` : ''}`)
-  })
+  }, log)
 }
 
 async function taskRun() {
