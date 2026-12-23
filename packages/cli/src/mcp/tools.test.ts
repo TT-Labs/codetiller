@@ -475,6 +475,17 @@ describe('untrusted text sits in its own field', () => {
         token: TOKEN,
         fetch: (input, init) => Promise.resolve(app.request(String(input), init)),
       }
+      // both tools say the same total for a task whose every part cost something
+      const full = result(await call(t, 'get_task', { id: ids.full })).facts.cost_usd as {
+        [part: string]: number
+      }
+      const listed = result(await call(t, 'list_tasks')).facts.tasks as {
+        id: string
+        cost_usd: number
+      }[]
+      for (const part of ['runs', 'preflight', 'approach', 'review'])
+        expect(full[part], part).toBeGreaterThan(0)
+      expect(full.total).toBeCloseTo(listed.find((x) => x.id === ids.full)?.cost_usd ?? 0, 10)
       expect(text(await call(t, 'get_task', { id: ids.full }))).toMatchInlineSnapshot(`
         "{
           "facts": {
@@ -494,8 +505,9 @@ describe('untrusted text sits in its own field', () => {
             "cost_usd": {
               "runs": 0.25,
               "preflight": 0.03,
+              "approach": 0.04,
               "review": 0.2,
-              "total": 0.48000000000000004
+              "total": 0.52
             },
             "runs": [
               {
