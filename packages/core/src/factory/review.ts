@@ -314,9 +314,7 @@ export interface LockfileWrite {
 export interface LockfileNote {
   file: string
   /** the factory's write it is as; absent = the factory did not write it last */
-  by?: Pick<LockfileWrite, 'commands' | 'commit'>
-  /** why its entries are to be checked; null = the factory vouches for them */
-  check: string | null
+  by?: LockfileWrite
 }
 
 /** the timeline's word on a lockfile step that committed something */
@@ -337,10 +335,9 @@ export const lockfileWrittenEvent = (w: LockfileWrite): Said<'lockfile_written'>
 
 /**
  * What the factory itself did to the change after the agent's run, for the second reader's
- * prompt: which lockfiles it vouches for (so their hashes and resolved entries are not taken for
- * the agent's typing), which are to be checked and why, and the resolved-version check's result
- * (one that passed or failed; the caller leaves out a skipped one). The heading names only what is
- * there. Empty when there is nothing.
+ * prompt: who wrote each lockfile of the diff last, how, and what of it to report; and the
+ * resolved-version check's result (one that passed or failed; the caller leaves out a skipped
+ * one). Facts only: no word on whether a lockfile is right. Empty when there is nothing.
  */
 export function factorySection(input: { lockfiles: LockfileNote[]; resolved?: string[] }): string {
   const { lockfiles, resolved } = input
@@ -348,26 +345,23 @@ export function factorySection(input: { lockfiles: LockfileNote[]; resolved?: st
   const did = [lockfiles.some((l) => l.by) ? 'wrote' : '', resolved?.length ? 'checked' : '']
     .filter(Boolean)
     .join(' and ')
-  const out = [did ? `## What the factory ${did} after the agent` : '## Lockfiles to check', '']
-  const line = (l: LockfileNote) => {
-    const ran = l.by?.commands.map((c) => `\`${c}\``).join(', ')
-    const by = l.by ? ` ${ran || "put back as the base's"}, commit ${l.by.commit}` : ''
-    return `- \`${l.file}\`:${by}${l.check ? `${by && ';'} ${l.check}` : ''}`
-  }
-  const vouched = lockfiles.filter((l) => l.check === null)
-  const others = lockfiles.filter((l) => l.check !== null)
-  if (vouched.length)
+  const out = [did ? `## What the factory ${did} after the agent` : '## Lockfiles in the diff', '']
+  if (lockfiles.length)
     out.push(
-      "These files in the diff were written by the factory after the agent finished, not by the agent: the repository's package manager ran through the registry proxy on the lockfile of the base commit (none where it had none) and the manifests of the change, and its output was committed as it came. No entry the agent wrote into a lockfile is in them, and no code of the repository had a say: their integrity hashes, resolved versions and URLs need no check by hand. Whether the manifest change that caused them is right is still yours to judge, and so is a change to the package manager's settings.",
+      'Who wrote these files of the diff last:',
       '',
-      ...vouched.map(line),
-    )
-  if (others.length)
-    out.push(
-      ...(vouched.length ? [''] : []),
-      'The factory does not vouch for these files in the diff. Check what changed in them (versions, URLs, integrity hashes) as you do the rest:',
+      ...lockfiles.map(({ file, by }) => {
+        if (!by) return `- \`${file}\`: the agent, not the factory`
+        if (!by.commands.length)
+          return `- \`${file}\`: the factory, put back as the base commit has it, commit ${by.commit}`
+        const from = by.derived?.includes(file)
+          ? "made from the base commit's lockfile and the manifests of the change"
+          : "run on the change as it was, the agent's version of this file included"
+        const ran = by.commands.map((c) => `\`${c}\``).join(', ')
+        return `- \`${file}\`: the factory, with ${ran} through the registry proxy, ${from}, commit ${by.commit}`
+      }),
       '',
-      ...others.map(line),
+      "A changed lockfile entry is normal when the manifest change explains it: do not report ordinary churn. Report an entry that the manifests in the diff do not explain (another package's version, a source URL, a hash that changed without its version), and any package manager setting or hook that the diff changes.",
     )
   if (resolved?.length) {
     if (lockfiles.length) out.push('')
