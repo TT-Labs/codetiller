@@ -518,6 +518,21 @@ export function cleanRuns(
   return clean
 }
 
+/**
+ * What a coding agent loads from the tree it starts in, at any depth. Case does not matter: a
+ * checkout on macOS or Windows opens `.Claude/` as `.claude/`. A directory name also matches as a
+ * plain path, which is how git lists a symbolic link of that name.
+ */
+export const AGENT_PATHS = [
+  // settings with hooks, MCP servers, skills, commands, plugins, rules
+  /(^|\/)\.(claude|claude-plugin|codex|opencode|agents|cursor|gemini)(\/|$)/i,
+  /(^|\/)(\.mcp\.json|opencode\.jsonc?)$/i,
+  // the context files: instructions to every later run on the repository
+  /(^|\/)(CLAUDE|CLAUDE\.local|AGENTS|GEMINI)\.md$/i,
+  // what hides files from an agent's search tools (ripgrep reads both without a git directory)
+  /(^|\/)\.(rg)?ignore$/,
+]
+
 const SENSITIVE_PATHS = [
   // test runners and what configures them
   /(^|\/)(vitest|jest|playwright|cypress|karma|ava|mocha)\.(config|workspace)\.[cm]?[jt]sx?$/,
@@ -537,10 +552,8 @@ const SENSITIVE_PATHS = [
   /(^|\/)tsconfig(\.[\w.-]+)?\.json$/,
   // the factory's own instructions and limits for this repository
   /^\.factory\//,
-  // what configures the coding agents that write and read the change: settings with hooks,
-  // MCP servers, skills, commands
-  /(^|\/)\.(claude|codex|opencode)\//,
-  /(^|\/)(\.mcp\.json|opencode\.jsonc?)$/,
+  // what configures the coding agents that write and read the change
+  ...AGENT_PATHS,
 ]
 
 /**

@@ -7,6 +7,7 @@ import { type CheckRun, runCheck, runTests, type TestRun } from '../verify/tests
 import { goBuildNotes } from './gobuild.js'
 import type { TaskRepo } from './repo.js'
 import {
+  AGENT_PATHS,
   type Baseline,
   changedFor,
   cleanRuns,
@@ -55,12 +56,13 @@ export interface VerifyDeps {
   unstable?: { tests: { suite: string; id: string }[]; mode: UnstableMode }
 }
 
-/**
- * files only a CI service, the factory or a coding agent reads: restoring them changes nothing in
- * a local suite
- */
+/** files only a CI service or the factory reads: restoring them changes nothing in a local suite */
 const NOT_READ_BY_THE_SUITE =
-  /^(\.github\/|\.gitlab-ci\.yml$|\.circleci\/|\.factory\/)|(^|\/)(Jenkinsfile|\.mcp\.json|opencode\.jsonc?)$|(^|\/)\.(claude|codex|opencode)\//
+  /^(\.github\/|\.gitlab-ci\.yml$|\.circleci\/|\.factory\/)|(^|\/)Jenkinsfile$/
+
+/** the same holds for what only a coding agent reads */
+const notReadByTheSuite = (path: string) =>
+  NOT_READ_BY_THE_SUITE.test(path) || AGENT_PATHS.some((p) => p.test(path))
 
 /** Is `target` inside `root` once links are followed? A path of the change may run through a symlink. */
 async function inside(root: string, target: string): Promise<boolean> {
@@ -544,7 +546,7 @@ export async function verifyCommit(
   const fine = new Set(
     (await readJson<string[]>(join(deps.repo.holder, ACCEPTED_CHECKS_FILE))) ?? [],
   )
-  const restore = sensitive.filter((f) => !fine.has(f) && !NOT_READ_BY_THE_SUITE.test(f))
+  const restore = sensitive.filter((f) => !fine.has(f) && !notReadByTheSuite(f))
   /** the tests of that run, when there was one */
   let restored: TestRecord[] = []
   if (restore.length && v.status !== 'error') {

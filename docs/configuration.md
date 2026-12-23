@@ -946,7 +946,7 @@ How a run works:
 - Web lookups are denied. A read-only run (the [preflight](tasks.md#preflight), the second reader) also has no file edits and no shell, on top of the read-only workspace. A reader that [proves its findings](verification.md#proving-a-finding-with-a-test) has both, on a throwaway export of the head.
 - The repository's own OpenCode config (`opencode.json`, `.opencode/`) is ignored, so a repository cannot allow tools again, add MCP servers or replace the provider. OpenCode also does not look up model lists, updates or free models; the container has no route out for them.
 - OpenCode's sessions are kept per task, like Claude Code's, so a follow-up run continues the same session (`--session`).
-- The context file the agent reads is `AGENTS.md`, as for Codex.
+- The context file the agent reads is `AGENTS.md`, as for Codex. The factory names it in the config file it writes (`instructions`), because OpenCode does not look for it with project configuration off. A reader of a change does not get it.
 - A local model costs nothing per token: the gateway counts the run at $0. `budget_usd` must still be a positive number.
 - OpenCode has no turn limit. `limits.max_turns` is not enforced on this harness; `timeout_s` is what stops a run that does not finish.
 

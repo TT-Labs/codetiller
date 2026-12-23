@@ -187,14 +187,21 @@ A reader therefore starts with the tree's agent configuration off:
 
 | Harness | How | Not loaded from the tree |
 | --- | --- | --- |
-| Claude Code | `--setting-sources user --strict-mcp-config` | `.claude/settings.json` and `.claude/settings.local.json` with their hooks, permissions and environment; `.mcp.json`; skills, agents, commands and rules under `.claude/`; `CLAUDE.md` and `CLAUDE.local.md` |
-| OpenCode | `OPENCODE_DISABLE_PROJECT_CONFIG=1` (every OpenCode run) | the tree's `opencode.json` and `.opencode/` |
+| Claude Code | `--setting-sources user --strict-mcp-config` | `.claude/settings.json` and `.claude/settings.local.json` with their hooks; `.mcp.json`; skills, agents, commands and rules under `.claude/`; `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` |
+| OpenCode | `OPENCODE_DISABLE_PROJECT_CONFIG=1` (every OpenCode run), `OPENCODE_DISABLE_CLAUDE_CODE=1`, and no `instructions` entry for the context file | `opencode.json` and `.opencode/`; `AGENTS.md`; skills under `.opencode/`, `.claude/` and `.agents/` |
+
+Each entry of the table was checked with the versions the sandbox image pins (Claude Code 2.1.325, OpenCode 2.2.5): the files were planted in a tree, and the hooks that ran and the requests sent to the model were recorded with and without the settings. A `.env` or `bunfig.toml` in the tree is read by neither. One thing rests on Claude Code's documentation alone: a `CLAUDE.md` in a subdirectory, which loads only when the agent reads files there.
 
 What still loads is the harness's own configuration in the container, which the tree cannot reach, and what the reader opens itself: the diff and the files are in its prompt and its tools, as text to judge.
 
-Runs on the task's own tree (the write run, the [preflight](tasks.md#preflight), the approach) keep the repository's configuration: its `CLAUDE.md` or `AGENTS.md` is where the factory puts the skills, and a hook there runs in a container the agent controls anyway, with no credential and the gateway as the only way out. A repository whose own agent configuration is not trusted should not be given to the factory.
+Runs on the task's own tree (the write run, the [preflight](tasks.md#preflight), the approach) read the repository's context file, `CLAUDE.md` or `AGENTS.md`, which is also where the factory puts the skills. What else they load differs by harness:
 
-A change to these files is [named in the verdict](verification.md#changed-files-that-decide-the-checks) for the human who reviews it: the next write run on the branch, and anyone who checks the branch out, would load them.
+- **Claude Code** loads the repository's `.claude/` and `.mcp.json` as well. A hook there runs in a container the agent controls anyway, with no credential and the gateway as the only way out.
+- **OpenCode** has project configuration off on every run, so the repository's `opencode.json`, `.opencode/` and skill directories are never loaded; the context file is the one thing passed to it, by path.
+
+A repository whose own agent configuration is not trusted should not be given to the factory.
+
+**A change to what an agent loads is [named in the verdict](verification.md#changed-files-that-decide-the-checks)**, context files included. Once merged, such a file is instructions to every later run on the repository and to anyone who opens the checkout with a coding agent: text or a hook an agent wrote today steers the agents of later tasks. The factory cannot judge that; it names the file so that the human who merges sees it, and the [merge decision](configuration.md#merge-decision) does not merge such a change by itself.
 
 ## A reader that writes tests
 

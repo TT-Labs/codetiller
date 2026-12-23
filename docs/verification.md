@@ -146,7 +146,7 @@ The factory keeps a list of such files and reports every changed one in the verd
 - `package.json` files whose scripts changed,
 - what a dependency install runs with: `.pnpmfile.cjs`, `.npmrc`, `.yarnrc.yml`, `.yarn/plugins`, `.yarn/releases`, `setup.py`,
 - everything under `.factory/`,
-- what configures a coding agent: everything under a `.claude/`, `.codex/` or `.opencode/` directory, `.mcp.json`, `opencode.json`,
+- what a coding agent loads, in any directory and any case of letters: `.claude`, `.claude-plugin`, `.codex`, `.opencode`, `.agents`, `.cursor` and `.gemini` (a directory or a link of that name), `.mcp.json`, `opencode.json`, the context files `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `GEMINI.md`, and `.ignore` and `.rgignore`, which hide files from an agent's search,
 - and the profile's own `sensitive_paths`.
 
 ```text

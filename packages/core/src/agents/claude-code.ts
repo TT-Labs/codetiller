@@ -38,11 +38,14 @@ const STATE_DIR = '/tiller/claude'
  * Flags of a run on a tree another agent wrote (a reader's). Without them Claude Code loads the
  * tree's `.claude/settings.json` and `.claude/settings.local.json` (hooks: commands run in this
  * container on every prompt and tool call, able to block reads or add context), `.mcp.json`,
- * `.claude/` skills, agents, commands and rules, and `CLAUDE.md`: the change under review would
- * steer its own reading. `user` keeps the settings of the config dir, which the tree cannot
- * reach; `--strict-mcp-config` leaves only MCP servers named on the command line (none).
- * Checked against 2.1.332: a planted hook, MCP server, skill, agent and command all load without
- * the flags and none with them.
+ * `.claude/` skills, agents, commands and rules, and `CLAUDE.md`, `.claude/CLAUDE.md` and
+ * `CLAUDE.local.md`: the change under review would steer its own reading. `user` keeps the
+ * settings of the config dir, which the tree cannot reach; `--strict-mcp-config` leaves only MCP
+ * servers named on the command line (none).
+ * Checked against the pinned 2.1.325 (images/base) with each of these planted and the requests to
+ * the model API recorded: all of them run or reach the model without the flags, none with them.
+ * A `.env` or `bunfig.toml` in the tree is not read either way. Not checked by running: a
+ * `CLAUDE.md` in a subdirectory, which loads only when the agent reads there.
  */
 export const NO_PROJECT_CONFIG = '--setting-sources user --strict-mcp-config'
 
@@ -76,7 +79,6 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const { stateDir, resumeSession, onStdout, readOnly, network, untrustedTree } = input
     if (resumeSession && !/^[A-Za-z0-9-]+$/.test(resumeSession))
       throw new Error(`bad session id ${resumeSession}`)
-    // TODO verify flags against pinned CLI version
     const claude = [
       'claude -p "$(cat /tiller/prompt.md)"',
       '--output-format stream-json --verbose',
