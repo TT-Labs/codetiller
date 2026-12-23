@@ -43,6 +43,8 @@ export interface Launch
   dir?: string
   /** model access is open, the agent has not started: the last moment to record what it runs with */
   onAccess?: (access: ModelAccess) => Promise<void>
+  /** the agent ran: called once, at its first output or when it ended, whichever comes first */
+  onOutput?: () => void
   /** runs when the agent is done or could not start (take the context overlay back, drop a tree) */
   cleanup?: () => Promise<unknown>
 }
@@ -65,9 +67,15 @@ export async function launchAgent(
     cacheTtl,
     dir,
     onAccess,
+    onOutput,
     cleanup,
     ...input
   } = l
+  let ran = false
+  const itRan = () => {
+    if (!ran) onOutput?.()
+    ran = true
+  }
   const transcript = dir ? createWriteStream(join(dir, 'transcript.jsonl')) : undefined
   // a transcript that cannot be written (disk full) must not take the process down with it
   let unwritten = false
@@ -88,14 +96,19 @@ export async function launchAgent(
     })
     const { agent, usage } = await runAccounted(access, async () => {
       await onAccess?.(access)
-      return adapter.run({
+      const result = await adapter.run({
         ...input,
         sandbox,
         env: access.env,
         network: access.network,
         offline: access.offline,
-        onStdout: transcript && ((c) => transcript.write(c)),
+        onStdout: (c) => {
+          itRan()
+          transcript?.write(c)
+        },
       })
+      itRan()
+      return result
     })
     if (transcript) await new Promise((r) => transcript.end(r))
     // the agent's result holds all of it: written again whole, and this time a failure is the run's

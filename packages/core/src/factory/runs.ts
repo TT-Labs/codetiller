@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
@@ -33,6 +33,7 @@ import {
   freshPrompt,
   resumePrompt,
   snapshotState,
+  stateSnapshotDir,
   TEMPLATES,
   workSoFar,
 } from './followup.js'
@@ -1165,15 +1166,28 @@ Asking once more.`
 
   /**
    * Start the agent of a write run. When it does not start (the gateway or the sandbox is down,
-   * the harness cannot run) the run is taken back: the context overlay leaves the work tree, and
-   * the messages stay pending for the next run.
+   * the harness cannot run) the run is taken back: the context overlay leaves the work tree, the
+   * run's directory and its copy of the agent state go, and the messages stay pending for the
+   * next run. A failure after the agent ran (it wrote output, or ended) is not that: the agent
+   * may have read the messages and changed the work tree, so the run stays on record.
    */
   private async launched(item: WorkItem, restore: () => Promise<unknown>, run: FactoryRun) {
+    let ran = false
+    const onOutput = () => {
+      ran = true
+    }
     try {
-      return await this.base.launcher.launch(item, run)
+      return await this.base.launcher.launch(item, { ...run, onOutput })
     } catch (e) {
       await restore()
-      this.items.dropRun(run.id)
+      if (!ran) {
+        this.items.dropRun(run.id)
+        await rm(run.dir, { recursive: true, force: true }).catch(() => {})
+        if (run.stateDir)
+          await rm(stateSnapshotDir(run.stateDir, run.id), { recursive: true, force: true }).catch(
+            () => {},
+          )
+      }
       throw e
     }
   }

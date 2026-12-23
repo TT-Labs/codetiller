@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -2189,6 +2190,8 @@ it('a run whose agent did not start leaves no run behind, and the next one carri
   expect(items.runs(item.id)).toEqual([])
   expect(items.events(item.id).some((e) => e.kind === 'run_started')).toBe(false)
   expect(items.pendingMessages(item.id)).toEqual(['use the existing hook'])
+  // nor its directory
+  expect(readdirSync(join(t.root, 'artifacts'))).toEqual([])
 
   down = false
   await factory.enqueue(item.id)
@@ -2197,6 +2200,33 @@ it('a run whose agent did not start leaves no run behind, and the next one carri
   expect(prompts[0]).toContain('use the existing hook')
   expect(items.runs(item.id)).toMatchObject([{ seq: 1, agent_exit: 'ok' }])
   expect(items.pendingMessages(item.id)).toEqual([])
+})
+
+it('a run that failed after its agent wrote output stays on record: it is not a failed start', async () => {
+  const t = await rateLimitedTask(0)
+  const { factory, items, item } = t
+  const deps = (factory as unknown as { deps: { sandbox: Sandbox } }).deps
+  const inner = deps.sandbox
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      if (!req.mounts?.some((m) => m.container === '/tiller/prompt.md')) return inner.exec(req)
+      // the agent talks, then the stream to its container breaks
+      req.onStdout?.('{"type":"assistant"}\n')
+      throw new Error('stream closed')
+    },
+  }
+  await factory.enqueue(item.id, 'use the existing hook', { skipPreflight: true })
+  await expect(factory.execute(item.id)).rejects.toThrow('stream closed')
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  // the agent may have read the message and changed the work tree: the run is not taken back
+  const [run] = items.runs(item.id)
+  expect(run).toMatchObject({ seq: 1, finished_at: null })
+  expect(items.events(item.id).some((e) => e.kind === 'run_started')).toBe(true)
+  expect(items.pendingMessages(item.id)).toEqual([])
+  expect(
+    readFileSync(join(t.root, 'artifacts', run?.id as string, 'transcript.jsonl'), 'utf8'),
+  ).toBe('{"type":"assistant"}\n')
 })
 
 it("a preflight cut off by the model API's rate limit goes back to the queue and assesses again after the back-off", async () => {
