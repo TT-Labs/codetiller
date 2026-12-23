@@ -367,7 +367,7 @@ export const useSetExperiment = (id: string) => {
   const qc = useQueryClient()
   return useTaskMutation(async (on: boolean) => {
     const item = await write(api.tasks[':id'].experiment.$put({ param: { id } }, json({ on })))
-    qc.invalidateQueries({ queryKey: ['metrics'] })
+    qc.invalidateQueries({ queryKey: ['factory-metrics'] })
     return item
   })
 }
