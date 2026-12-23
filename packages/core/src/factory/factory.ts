@@ -411,13 +411,16 @@ export class Factory {
     } else {
       // checked again after the awaits above: the approach may have been written meanwhile
       if (this.base.awaitsApproval(id)) throw awaitingApprovalError(id)
-      if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
+      // the message with the transition or not at all: a retry does not say it twice
+      this.items.store.db.transaction(() => {
+        if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
+        if (!held && !this.items.transition(id, QUEUEABLE, 'QUEUED'))
+          throw new UserError('task changed, retry')
+      })()
       if (held) {
         this.kick()
         return this.base.mustGet(id)
       }
-      if (!this.items.transition(id, QUEUEABLE, 'QUEUED'))
-        throw new UserError('task changed, retry')
     }
     if (opts.approach) {
       this.items.requestApproach(id)

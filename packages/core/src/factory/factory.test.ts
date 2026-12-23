@@ -1622,6 +1622,22 @@ it('preflight blocks an oversized task with a proposed split; the agent only rea
   await expect(factory.split(item.id)).rejects.toThrow(/CANCELLED/)
 })
 
+it('enqueue that loses to another change leaves no message behind', async () => {
+  const { items, factory, item } = await preflightFactory('unused')
+  const base = (factory as unknown as { base: FactoryBase }).base
+  const harnessOf = base.harnessOf.bind(base)
+  // the task is cancelled while the model's harness is looked up
+  base.harnessOf = async (i) => {
+    items.transition(item.id, ['IMPORTED'], 'CANCELLED')
+    return harnessOf(i)
+  }
+  await expect(factory.enqueue(item.id, 'sort by date', { model: null })).rejects.toThrow(
+    'task changed, retry',
+  )
+  expect(items.pendingMessages(item.id)).toEqual([])
+  expect(items.get(item.id)?.state).toBe('CANCELLED')
+})
+
 it('preflight stops an unclear task with its questions; no split to offer', async () => {
   const report = {
     summary: 'Sort the list.',
