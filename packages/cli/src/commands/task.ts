@@ -17,7 +17,7 @@ import {
 } from '@codetiller/core'
 import type { Command } from 'commander'
 
-import { withFactory } from '../env.js'
+import { logToStderr, withFactory } from '../env.js'
 import { type FollowupsOpts, followupsCommand } from './followup-replay.js'
 import { DEFAULT_MAX_WAIT_MIN, type RereadOpts, rereadCommand } from './reread.js'
 
@@ -283,8 +283,11 @@ function registerTaskFactoryCommands(task: Command) {
 }
 
 async function taskFollowups(id: string | undefined, opts: FollowupsOpts) {
-  await withFactory((factory) =>
-    followupsCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir }),
+  await withFactory(
+    (factory) =>
+      followupsCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir }),
+    // with --json stdout carries the JSON alone: installs and verification report on stderr
+    opts.json ? logToStderr : undefined,
   )
 }
 
@@ -533,87 +536,91 @@ async function taskReview(
       )
   } else if (rereadOnly.length)
     throw new UserError(`${rereadOnly.map(flag).join(', ')}: only with --reread`)
-  await withFactory(async (factory) => {
-    if (opts.reread)
-      return rereadCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir })
-    if (!id) throw new UserError('which task: tiller task review <id>')
-    const item = factory.items.get(id)
-    if (!item) throw new Error(`no task ${id}`)
-    if (opts.prove && (opts.findings || opts.send !== undefined))
-      throw new UserError(
-        "--prove reads the change; --findings and --send are of the readers' last readings",
-      )
-    if (opts.deep && opts.findings)
-      throw new UserError("--findings prints the deep reader's last reading too; not with --deep")
-    if (opts.findings) {
-      const last = factory.items.pulls.review(id)
-      const deep = factory.items.pulls.review(id, 'deep')
-      const [proofs = [], deepProofs = []] = await factory.readingProofs(id, last, deep)
-      if (!last?.report) console.log('no reading with a report on this task')
-      else {
-        console.log(findingsText(last, proofs))
-        if (last.report.findings.length)
-          console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
-      }
-      if (deep?.report) {
-        console.log(`\ndeep reader: ${findingsText(deep, deepProofs)}`)
-        if (deep.report.findings.length && (await factory.deepSendable(id)))
-          console.log(
-            `\nsend: tiller task review ${id} --deep --reading ${deep.run_id} --send all|1,3`,
-          )
-      }
-      return
-    }
-    if (opts.send !== undefined) {
-      if (!opts.reading)
+  await withFactory(
+    async (factory) => {
+      if (opts.reread)
+        return rereadCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir })
+      if (!id) throw new UserError('which task: tiller task review <id>')
+      const item = factory.items.get(id)
+      if (!item) throw new Error(`no task ${id}`)
+      if (opts.prove && (opts.findings || opts.send !== undefined))
         throw new UserError(
-          '--send needs --reading <run>: the reading `--findings` printed, so no newer one is sent unseen',
+          "--prove reads the change; --findings and --send are of the readers' last readings",
         )
-      const t = await factory.sendReview(id, parseWhich(opts.send), {
-        reading: opts.reading,
-        ...(opts.deep ? { reader: 'deep' as const } : {}),
+      if (opts.deep && opts.findings)
+        throw new UserError("--findings prints the deep reader's last reading too; not with --deep")
+      if (opts.findings) {
+        const last = factory.items.pulls.review(id)
+        const deep = factory.items.pulls.review(id, 'deep')
+        const [proofs = [], deepProofs = []] = await factory.readingProofs(id, last, deep)
+        if (!last?.report) console.log('no reading with a report on this task')
+        else {
+          console.log(findingsText(last, proofs))
+          if (last.report.findings.length)
+            console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
+        }
+        if (deep?.report) {
+          console.log(`\ndeep reader: ${findingsText(deep, deepProofs)}`)
+          if (deep.report.findings.length && (await factory.deepSendable(id)))
+            console.log(
+              `\nsend: tiller task review ${id} --deep --reading ${deep.run_id} --send all|1,3`,
+            )
+        }
+        return
+      }
+      if (opts.send !== undefined) {
+        if (!opts.reading)
+          throw new UserError(
+            '--send needs --reading <run>: the reading `--findings` printed, so no newer one is sent unseen',
+          )
+        const t = await factory.sendReview(id, parseWhich(opts.send), {
+          reading: opts.reading,
+          ...(opts.deep ? { reader: 'deep' as const } : {}),
+        })
+        console.log(`sent to the agent (${t.state}); run the worker`)
+        return
+      }
+      const head = opts.head ?? (await factory.head(id))
+      // where the head left the base branch: an update moves the task's base commit to a later
+      // commit of the base branch that a head from before it does not contain
+      const base = opts.base ?? (await factory.readingBase(item, head))
+      const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
+      const r = await factory.readChange(item, base, head, {
+        messages: !opts.taskOnly,
+        ...(opts.prove ? { prove: true } : {}),
+        ...(scope
+          ? {
+              reader: 'deep' as const,
+              paths: scope.paths,
+              model: scope.model,
+              maxDiff: scope.maxDiff,
+            }
+          : {}),
       })
-      console.log(`sent to the agent (${t.state}); run the worker`)
-      return
-    }
-    const head = opts.head ?? (await factory.head(id))
-    // where the head left the base branch: an update moves the task's base commit to a later
-    // commit of the base branch that a head from before it does not contain
-    const base = opts.base ?? (await factory.readingBase(item, head))
-    const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
-    const r = await factory.readChange(item, base, head, {
-      messages: !opts.taskOnly,
-      ...(opts.prove ? { prove: true } : {}),
-      ...(scope
-        ? {
-            reader: 'deep' as const,
-            paths: scope.paths,
-            model: scope.model,
-            maxDiff: scope.maxDiff,
-          }
-        : {}),
-    })
-    const cost = r.stored.cost_usd === null ? '?' : `$${r.stored.cost_usd.toFixed(3)}`
-    const deep = scope && { globs: scope.globs, paths: scope.paths, model: scope.model ?? null }
-    if (opts.json)
-      console.log(
-        JSON.stringify(
-          {
-            ...r.stored,
-            text: r.text,
-            retried: r.retried,
-            ...(deep ? { deep } : {}),
-            ...(opts.prove ? { proofs: r.proofs?.results ?? [] } : {}),
-          },
-          null,
-          2,
-        ),
-      )
-    else
-      console.log(
-        `${scope ? `${deepScopeLine(scope)}\n\n` : ''}${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}${opts.prove ? `\n\n${proveText(r.report, r.proofs?.results, head)}` : ''}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
-      )
-  })
+      const cost = r.stored.cost_usd === null ? '?' : `$${r.stored.cost_usd.toFixed(3)}`
+      const deep = scope && { globs: scope.globs, paths: scope.paths, model: scope.model ?? null }
+      if (opts.json)
+        console.log(
+          JSON.stringify(
+            {
+              ...r.stored,
+              text: r.text,
+              retried: r.retried,
+              ...(deep ? { deep } : {}),
+              ...(opts.prove ? { proofs: r.proofs?.results ?? [] } : {}),
+            },
+            null,
+            2,
+          ),
+        )
+      else
+        console.log(
+          `${scope ? `${deepScopeLine(scope)}\n\n` : ''}${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}${opts.prove ? `\n\n${proveText(r.report, r.proofs?.results, head)}` : ''}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
+        )
+    },
+    // with --json stdout carries the JSON alone
+    opts.json ? logToStderr : undefined,
+  )
 }
 
 /**

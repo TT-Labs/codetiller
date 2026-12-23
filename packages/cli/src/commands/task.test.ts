@@ -8,10 +8,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findingsText, parseWhich, registerTask } from './task.js'
 
 /** the factory the commands open: set per test */
-const env = vi.hoisted(() => ({ factory: undefined as unknown, store: undefined as unknown }))
+const env = vi.hoisted(() => ({
+  factory: undefined as unknown,
+  store: undefined as unknown,
+  /** where the command sent the factory's own lines; undefined = stdout */
+  log: undefined as ((m: string) => void) | undefined,
+}))
 vi.mock('../env.js', async (original) => ({
   ...(await original<typeof import('../env.js')>()),
-  withFactory: async (fn: (f: unknown, s: unknown) => unknown) => fn(env.factory, env.store),
+  withFactory: async (fn: (f: unknown, s: unknown) => unknown, log?: (m: string) => void) => {
+    env.log = log
+    return fn(env.factory, env.store)
+  },
 }))
 
 it('`task review --send` takes all, a level, or finding numbers', () => {
@@ -205,6 +213,17 @@ describe('the approach step', () => {
     await tiller('approach', id, '--correct', '-')
     expect(items.get(id)?.state).toBe('QUEUED')
     expect(items.approach(id)?.approved_text).toBe('From stdin: sort by size.')
+  })
+
+  it('with --json the factory reports on stderr: stdout is the JSON alone', async () => {
+    const err: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void err.push(a.join(' ')))
+    await tiller('followups', '--since', '2026-01-01', '--json')
+    env.log?.('installing dependencies')
+    expect(err).toEqual(['installing dependencies'])
+    // without it the factory's lines go where the command's own do
+    await tiller('followups', '--since', '2026-01-01')
+    expect(env.log).toBeUndefined()
   })
 
   it('errors of core and of the options are user errors', async () => {

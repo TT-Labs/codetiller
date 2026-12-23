@@ -449,11 +449,18 @@ export async function withStore<T>(fn: (store: Store) => T | Promise<T>): Promis
   }
 }
 
-/** A command on the factory of this working dir (no worker: nothing starts by itself). */
+/** what the factory says while it works, on stderr: for a command whose stdout is data alone */
+export const logToStderr = (m: string) => console.error(m)
+
+/**
+ * A command on the factory of this working dir (no worker: nothing starts by itself). `log`:
+ * where the factory's own lines go (stdout unless said).
+ */
 export async function withFactory<T>(
   fn: (factory: Factory, store: Store) => T | Promise<T>,
+  log?: (m: string) => void,
 ): Promise<T> {
-  const { store, factory } = openFactory()
+  const { store, factory } = openFactory(log)
   try {
     return await fn(factory, store)
   } finally {
