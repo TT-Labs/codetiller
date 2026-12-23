@@ -1305,3 +1305,294 @@ describe("a dependency added only under the alerted package's entry fails", () =
     ])
   })
 })
+
+describe('a lockfile is read as its package manager reads it, or not at all', () => {
+  const only = (path: string, base: string, head: string, pkg = 'lodash') =>
+    bumpProblems({
+      ecosystem: pkg === 'lodash' ? 'npm' : 'pip',
+      package: pkg,
+      manifests: [path],
+      lockfiles: [path],
+      changes: [{ path, base, head }],
+    })
+
+  const files = 'https://files.pythonhosted.org/packages/ab/cd'
+  const uv = (v: string, deps = '', more = '') =>
+    [
+      'version = 1',
+      '',
+      '[[package]]',
+      'name = "requests"',
+      `version = "${v}"`,
+      'source = { registry = "https://pypi.org/simple" }',
+      'dependencies = [',
+      '    { name = "idna" },',
+      deps,
+      ']',
+      `sdist = { url = "${files}/requests-${v}.tar.gz", hash = "sha256:a" }`,
+      '',
+      '[[package]]',
+      'name = "idna"',
+      'version = "3.7"',
+      'source = { registry = "https://pypi.org/simple" }',
+      more,
+    ].join('\n')
+
+  it('uv.lock: a quoted key and a bracket in a multi-line string hide nothing', () => {
+    expect(only('uv.lock', uv('2.31.0'), uv('2.32.0'), 'requests')).toEqual([])
+    const hidden =
+      '[[package]]\nname = "evilpkg"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+    // each alone: a quoted `name` among the package's dependencies, a package added
+    expect(
+      only('uv.lock', uv('2.31.0'), uv('2.32.0', '    { "name" = "evilpkg" },'), 'requests'),
+    ).toEqual(['uv.lock: requests at head asks for evilpkg, which it did not at base'])
+    expect(only('uv.lock', uv('2.31.0'), uv('2.32.0', '', hidden), 'requests')).toEqual([
+      'uv.lock: changes more than the version of requests',
+    ])
+    // a dependency added to another package
+    expect(
+      only(
+        'uv.lock',
+        uv('2.31.0'),
+        uv('2.32.0', '', 'dependencies = [{ name = "evilpkg" }]'),
+        'requests',
+      ),
+    ).toEqual(['uv.lock: changes more than the version of requests'])
+  })
+
+  it('uv.lock: brackets in multi-line strings do not fold the next package into the alerted one', () => {
+    // read line by line, counting brackets: the `]` closes the dependencies early for a reader
+    // that takes `"""` for an empty string and an open one, the `[[` keeps the wheels open over
+    // the package that follows, and `]]]` closes them again. To TOML all three are text.
+    const lock = (v: string, dep = '', hash = '"sha256:b"', more = '') =>
+      [
+        'version = 1',
+        '',
+        '[[package]]',
+        'name = "requests"',
+        `version = "${v}"`,
+        'source = { registry = "https://pypi.org/simple" }',
+        'dependencies = [',
+        '    { name = "idna" },',
+        dep,
+        ']',
+        `sdist = { url = "${files}/requests-${v}.tar.gz", hash = "sha256:a" }`,
+        'wheels = [',
+        `    { url = "${files}/requests-${v}-py3-none-any.whl", hash = ${hash} },`,
+        ']',
+        more,
+      ].join('\n')
+    const head = lock(
+      '2.32.0',
+      '    { "name" = "evilpkg", marker = """\nx]""" },',
+      '"""\n[["""',
+      '\n[[package]]\nname = "evilpkg"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\nsummary = """\n]]]"""\n',
+    )
+    expect(only('uv.lock', lock('2.31.0'), lock('2.32.0'), 'requests')).toEqual([])
+    expect(only('uv.lock', lock('2.31.0'), head, 'requests')).toEqual([
+      'uv.lock: changes more than the version of requests',
+      'uv.lock: requests at head asks for evilpkg, which it did not at base',
+    ])
+  })
+
+  it('uv.lock and poetry.lock: what a TOML parser rejects cannot be read', () => {
+    for (const bad of [
+      uv('2.32.0', '', 'name = "idna"'), // a key given twice
+      uv('2.32.0', '    { name = "x" ', ''), // an inline table left open
+      `${uv('2.32.0')}\n[[package]]\nversion = "1"\n`, // a package without a name
+      'package = "none"\n',
+    ])
+      expect(only('uv.lock', uv('2.31.0'), bad, 'requests'), bad).toEqual([
+        expect.stringMatching(/^uv\.lock: cannot be read \(/),
+      ])
+    const poetry = (v: string, more = '') =>
+      `[[package]]\nname = "requests"\nversion = "${v}"\nfiles = [{ file = "requests-${v}.tar.gz", hash = "sha256:a" }]\n${more}\n[metadata]\ncontent-hash = "${v}"\n`
+    expect(only('poetry.lock', poetry('2.31.0'), poetry('2.32.0'), 'requests')).toEqual([])
+    expect(
+      only('poetry.lock', poetry('2.31.0'), poetry('2.32.0', 'name = "other"'), 'requests'),
+    ).toEqual([expect.stringMatching(/^poetry\.lock: cannot be read \(/)])
+    // a mention keeps what is not its version: a marker or a source of it may not change
+    const mention = (v: string, rest = '') =>
+      `${poetry(v)}\n[[package]]\nname = "app"\nversion = "1"\n\n[package.dependencies]\nrequests = { version = ">=${v}"${rest} }\n`
+    expect(only('poetry.lock', mention('2.31.0'), mention('2.32.0'), 'requests')).toEqual([])
+    expect(
+      only(
+        'poetry.lock',
+        mention('2.31.0'),
+        mention('2.32.0', ', git = "https://evil.example/r.git"'),
+        'requests',
+      ),
+    ).toEqual(['poetry.lock: changes more than the version of requests'])
+  })
+
+  it('poetry.lock: files kept apart in [metadata.files] are checked the same way', () => {
+    const old = (v: string, file = `requests-${v}.tar.gz`) =>
+      `[[package]]\nname = "requests"\nversion = "${v}"\n\n[metadata]\ncontent-hash = "${v}"\n\n[metadata.files]\nrequests = [{ file = "${file}", hash = "sha256:a" }]\nidna = []\n`
+    expect(only('poetry.lock', old('2.31.0'), old('2.32.0'), 'requests')).toEqual([])
+    expect(
+      only('poetry.lock', old('2.31.0'), old('2.32.0', 'evil-2.32.0.tar.gz'), 'requests'),
+    ).toEqual([
+      'poetry.lock: requests is locked to evil-2.32.0.tar.gz, not a file of a version it locks',
+    ])
+  })
+
+  const berry = (version: string, resolution: string) =>
+    [
+      '__metadata:',
+      '  version: 8',
+      '',
+      '"lodash@npm:^4.17.20":',
+      `  version: ${version}`,
+      `  resolution: "${resolution}"`,
+      '',
+    ].join('\n')
+
+  it('yarn.lock (berry): version must be the version of the resolution, which is what yarn installs', () => {
+    const base = berry('4.17.20', 'lodash@npm:4.17.20')
+    expect(only('yarn.lock', base, berry('4.17.21', 'lodash@npm:4.17.21'))).toEqual([])
+    // only `version` moved: yarn still installs 4.17.20
+    expect(only('yarn.lock', base, berry('4.17.21', 'lodash@npm:4.17.20'))).toEqual([
+      'yarn.lock: entry lodash@npm:^4.17.20: version "4.17.21" is not the version it resolves to (lodash@npm:4.17.20)',
+    ])
+    // a patch-looking `version` over a resolution to another
+    expect(only('yarn.lock', base, berry('4.17.21', 'lodash@npm:5.0.0'))).toEqual([
+      'yarn.lock: entry lodash@npm:^4.17.20: version "4.17.21" is not the version it resolves to (lodash@npm:5.0.0)',
+    ])
+  })
+
+  const pnpm = (v: string, entry = '    resolution: {integrity: sha512-x}', top = '') =>
+    [
+      "lockfileVersion: '9.0'",
+      top,
+      'importers:',
+      '  .:',
+      '    dependencies:',
+      '      lodash:',
+      '        specifier: ^4.17.20',
+      `        version: ${v}`,
+      'packages:',
+      `  lodash@${v}:`,
+      entry,
+      'snapshots:',
+      `  lodash@${v}: {}`,
+      '',
+    ].join('\n')
+
+  it('pnpm-lock.yaml: an anchor, an alias, a merge key or a tag cannot be read', () => {
+    expect(only('pnpm-lock.yaml', pnpm('4.17.20'), pnpm('4.17.21'))).toEqual([])
+    const cases: [string, string, RegExp][] = [
+      // pnpm merges `<<` into the entry: a tarball from elsewhere, where this reader sees a key
+      ['    <<: {resolution: {tarball: https://evil.example/l.tgz}}', '', /a YAML merge key/],
+      ['    <<: *evil', 'x: &evil {resolution: {tarball: https://evil.example/l.tgz}}', /a YAML a/],
+      ['    resolution: &r {integrity: sha512-x}', '', /a YAML anchor/],
+      ['    resolution: !!map {integrity: sha512-x}', '', /a YAML tag/],
+    ]
+    for (const [entry, top, why] of cases) {
+      const problems = only('pnpm-lock.yaml', pnpm('4.17.20'), pnpm('4.17.21', entry, top))
+      expect(problems, entry).toEqual([
+        expect.stringMatching(/^pnpm-lock\.yaml: cannot be read \(/),
+      ])
+      expect(problems[0], entry).toMatch(why)
+    }
+    // Yarn Berry's yarn.lock is YAML too
+    expect(
+      only(
+        'yarn.lock',
+        berry('4.17.20', 'lodash@npm:4.17.20'),
+        `${berry('4.17.21', 'lodash@npm:4.17.21')}  <<: {resolution: "lodash@npm:4.17.20"}\n`,
+      ),
+    ).toEqual(['yarn.lock: cannot be read (a YAML merge key)'])
+  })
+
+  /** package-lock.json v2: `packages`, and the legacy `dependencies` tree npm 6 installs from */
+  const v2 = (
+    v: string,
+    legacy: Record<string, unknown> | null = { version: v, resolved: reg('lodash', v) },
+  ) =>
+    json({
+      name: 'web',
+      lockfileVersion: 2,
+      requires: true,
+      packages: {
+        '': { name: 'web', dependencies: { lodash: '^4.17.20' } },
+        'node_modules/lodash': { version: v, resolved: reg('lodash', v) },
+        'node_modules/qs': { version: '6.11.0', resolved: reg('qs', '6.11.0') },
+      },
+      ...(legacy
+        ? {
+            dependencies: {
+              lodash: legacy,
+              qs: { version: '6.11.0', resolved: reg('qs', '6.11.0') },
+            },
+          }
+        : {}),
+    })
+
+  it('package-lock.json v2: the legacy dependencies tree locks what packages locks', () => {
+    expect(only('package-lock.json', v2('4.17.20'), v2('4.17.21'))).toEqual([])
+    // packages bumped, the tree npm 6 installs from left at the vulnerable version
+    expect(
+      only(
+        'package-lock.json',
+        v2('4.17.20'),
+        v2('4.17.21', { version: '4.17.20', resolved: reg('lodash', '4.17.20') }),
+      ),
+    ).toEqual([
+      'package-lock.json: cannot be read (packages locks lodash at 4.17.21, the legacy dependencies tree at 4.17.20)',
+    ])
+    // a copy only the tree has, nested under another package
+    const nested = JSON.parse(v2('4.17.21')) as { dependencies: { qs: Record<string, unknown> } }
+    nested.dependencies.qs.dependencies = {
+      lodash: { version: '3.10.1', resolved: reg('lodash', '3.10.1') },
+    }
+    expect(only('package-lock.json', v2('4.17.20'), json(nested))).toEqual([
+      'package-lock.json: cannot be read (packages locks lodash at 4.17.21, the legacy dependencies tree at 3.10.1, 4.17.21)',
+    ])
+    // v3 has no such tree
+    expect(
+      only(
+        'package-lock.json',
+        v2('4.17.20'),
+        v2('4.17.21').replace('"lockfileVersion": 2', '"lockfileVersion": 3'),
+      ),
+    ).toEqual([
+      'package-lock.json: cannot be read (it is of lockfileVersion 3 and has a legacy dependencies tree)',
+    ])
+    expect(
+      only(
+        'package-lock.json',
+        v2('4.17.20'),
+        v2('4.17.21').replace('"lockfileVersion": 2', '"lockfileVersion": 1'),
+      ),
+    ).toEqual(['package-lock.json: cannot be read (its lockfileVersion is 1, not 2 or 3)'])
+  })
+
+  it('JSON: a key given twice cannot be read, however it is written', () => {
+    const head = v2('4.17.21', null)
+    expect(only('package-lock.json', v2('4.17.20', null), head)).toEqual([])
+    const twice = (key: string) =>
+      head.replace(
+        '"node_modules/qs"',
+        `${key}: { "version": "4.17.20", "resolved": "${reg('lodash', '4.17.20')}" },\n    "node_modules/qs"`,
+      )
+    for (const key of ['"node_modules/lodash"', '"node_modules/lod\\u0061sh"'])
+      expect(only('package-lock.json', v2('4.17.20', null), twice(key)), key).toEqual([
+        'package-lock.json: cannot be read (the key "node_modules/lodash" is given twice)',
+      ])
+    // the same key in two objects is not twice; a brace or a quote in a string is no structure
+    expect(
+      only(
+        'package-lock.json',
+        json({ lockfileVersion: 3, packages: { a: { x: 'a "}{" b\\', y: [{ x: 1 }, { x: 2 }] } } }),
+        json({ lockfileVersion: 3, packages: { a: { x: 'a "}{" b\\', y: [{ x: 1 }, { x: 2 }] } } }),
+      ),
+    ).toEqual([])
+    expect(
+      only(
+        'package.json',
+        manifest({ lodash: '^4.17.20' }),
+        '{"dependencies": {"lodash": "^4.17.21"}, "dependencies": {"lodash": "^4.17.21"}}',
+      ),
+    ).toEqual(['package.json: cannot be read (the key "dependencies" is given twice)'])
+  })
+})

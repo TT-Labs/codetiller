@@ -169,3 +169,55 @@ it('uv.lock: the version of a package from a registry; another source cannot tel
     why: expect.stringMatching(/^it does not parse/),
   })
 })
+
+it('uv.lock and poetry.lock are read as TOML: a quoted key or a multi-line string hides no package', () => {
+  const uv = (dependency: string, name = 'name') =>
+    [
+      'version = 1',
+      '',
+      '[[package]]',
+      'name = "app"',
+      'version = "0.1.0"',
+      'source = { virtual = "." }',
+      `dependencies = [${dependency}]`,
+      '',
+      '[[package]]',
+      `${name} = "requests"`,
+      'version = "2.31.0"',
+      'source = { registry = "https://pypi.org/simple" }',
+      '',
+    ].join('\n')
+  expect(uvLockVersions(uv('{ name = "requests" }'), 'requests')).toEqual({ versions: ['2.31.0'] })
+  // a `[` in a multi-line string opens no array: the table after it is still a table
+  expect(uvLockVersions(uv('{ name = "x", marker = """\n[""" }'), 'requests')).toEqual({
+    versions: ['2.31.0'],
+  })
+  expect(uvLockVersions(uv('', '"name"'), 'requests')).toEqual({ versions: ['2.31.0'] })
+  expect(uvLockVersions(uv('', "'name'"), 'requests')).toEqual({ versions: ['2.31.0'] })
+  // what TOML refuses: a key given twice, a package without a name
+  expect(uvLockVersions(`${uv('')}version = "2.32.0"\n`, 'requests')).toMatchObject({
+    why: expect.stringMatching(/^it does not parse/),
+  })
+  expect(uvLockVersions(`${uv('')}\n[[package]]\nversion = "1"\n`, 'requests')).toEqual({
+    why: 'it holds a package without a name',
+  })
+  expect(uvLockVersions('version = 1\npackage = "none"\n', 'requests')).toMatchObject({
+    why: expect.stringMatching(/^it does not parse/),
+  })
+  // a source with more than a registry is no plain index release
+  expect(
+    uvLockVersions(
+      uv('').replace(
+        '{ registry = "https://pypi.org/simple" }',
+        '{ git = "https://x", registry = "y" }',
+      ),
+      'requests',
+    ),
+  ).toEqual({ why: 'it locks requests from a git source, not a release from an index' })
+  expect(
+    poetryLockVersions(
+      '[[package]]\n"name" = "requests"\nversion = "2.31.0"\nsource = "elsewhere"\n\n[metadata]\n',
+      'requests',
+    ),
+  ).toEqual({ why: 'it locks requests from a source it cannot read, not a release from an index' })
+})

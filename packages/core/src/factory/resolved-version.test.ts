@@ -283,3 +283,102 @@ it('returns null for what it cannot read', () => {
   expect(resolvedVersions('pnpm-lock.yaml', 'just: text', 'lodash')).toBeNull()
   expect(resolvedVersions('yarn.lock', '__metadata:\n  - [bad', 'lodash')).toBeNull()
 })
+
+it('yarn berry: the version is the resolution’s; an entry whose version says another cannot be read', () => {
+  const berry = (version: string, resolution: string) =>
+    `__metadata:\n  version: 8\n\n"lodash@npm:^4.17.20":\n  version: ${version}\n  resolution: "${resolution}"\n`
+  expect(resolvedVersions('yarn.lock', berry('4.17.21', 'lodash@npm:4.17.21'), 'lodash')).toEqual([
+    '4.17.21',
+  ])
+  expect(resolvedVersions('yarn.lock', berry('4.17.21', 'lodash@npm:4.17.20'), 'lodash')).toBeNull()
+  expect(
+    resolvedVersions(
+      'yarn.lock',
+      berry('4.17.21', 'lodash@patch:lodash@npm%3A4.17.21#./p.patch::version=4.17.21&hash=abc'),
+      'lodash',
+    ),
+  ).toEqual(['4.17.21'])
+  expect(
+    resolvedVersions(
+      'yarn.lock',
+      berry('4.17.21', 'lodash@patch:lodash@npm%3A4.17.20#./p.patch::version=4.17.20&hash=abc'),
+      'lodash',
+    ),
+  ).toBeNull()
+  // another package's entry is not read that closely
+  expect(resolvedVersions('yarn.lock', berry('4.17.21', 'lodash@npm:4.17.20'), 'qs')).toEqual([])
+})
+
+it('pnpm-lock.yaml and yarn berry: an anchor, an alias, a merge key or a tag cannot be read', () => {
+  const pnpm = (entry: string) =>
+    `lockfileVersion: '9.0'\npackages:\n  lodash@4.17.21:\n${entry}\nsnapshots:\n  lodash@4.17.21: {}\n`
+  expect(
+    resolvedVersions('pnpm-lock.yaml', pnpm('    resolution: {integrity: sha512-x}'), 'lodash'),
+  ).toEqual(['4.17.21'])
+  for (const entry of [
+    '    <<: {resolution: {tarball: https://evil.example/l.tgz}}',
+    '    resolution: &r {integrity: sha512-x}',
+    '    resolution: !!map {integrity: sha512-x}',
+  ])
+    expect(resolvedVersions('pnpm-lock.yaml', pnpm(entry), 'lodash'), entry).toBeNull()
+  expect(
+    resolvedVersions(
+      'pnpm-lock.yaml',
+      `x: &a {}\n${pnpm('    resolution: {integrity: sha512-x}')}y: *a\n`,
+      'lodash',
+    ),
+  ).toBeNull()
+  expect(
+    resolvedVersions(
+      'yarn.lock',
+      '__metadata:\n  version: 8\n\n"lodash@npm:^4":\n  version: 4.17.21\n  resolution: "lodash@npm:4.17.21"\n  <<: {resolution: "lodash@npm:4.17.20"}\n',
+      'lodash',
+    ),
+  ).toBeNull()
+})
+
+it('package-lock.json: a key given twice, or a legacy tree that says another version, cannot be read', () => {
+  const lock = (legacy?: Record<string, unknown>, lockfileVersion = 2) =>
+    JSON.stringify({
+      lockfileVersion,
+      packages: {
+        '': {},
+        'node_modules/lodash': { version: '4.17.21' },
+        'node_modules/four': { name: 'lodash', version: '4.0.0' },
+        'packages/app/node_modules/lodash': { version: '3.10.1' },
+      },
+      ...(legacy ? { dependencies: legacy } : {}),
+    })
+  const tree = (root: string) => ({
+    lodash: { version: root },
+    four: { version: 'npm:lodash@4.0.0' },
+    app: { version: 'file:packages/app', dependencies: { lodash: { version: '3.10.1' } } },
+  })
+  // an ordinary v2 lockfile: both trees, the same versions (an alias and a workspace's copy too)
+  expect(resolvedVersions('package-lock.json', lock(tree('4.17.21')), 'lodash')).toEqual([
+    '3.10.1',
+    '4.0.0',
+    '4.17.21',
+  ])
+  expect(resolvedVersions('package-lock.json', lock(), 'lodash')).toHaveLength(3)
+  expect(resolvedVersions('package-lock.json', lock(undefined, 3), 'lodash')).toHaveLength(3)
+  expect(resolvedVersions('package-lock.json', lock(tree('4.17.20')), 'lodash')).toBeNull()
+  expect(resolvedVersions('package-lock.json', lock({ lodash: '4.17.21' }), 'lodash')).toBeNull()
+  expect(resolvedVersions('package-lock.json', lock(tree('4.17.21'), 3), 'lodash')).toBeNull()
+  expect(resolvedVersions('package-lock.json', lock(undefined, 1), 'lodash')).toBeNull()
+  // the legacy tree is held to `packages` for the package asked about only
+  expect(resolvedVersions('package-lock.json', lock(tree('4.17.21')), 'qs')).toEqual([])
+  const twice =
+    '{"lockfileVersion": 3, "packages": {"node_modules/lodash": {"version": "4.17.20"}, "node_modules/lodash": {"version": "4.17.21"}}}'
+  expect(resolvedVersions('package-lock.json', twice, 'lodash')).toBeNull()
+  expect(
+    resolvedVersions('npm-shrinkwrap.json', twice.replace('lodash"', 'lod\\u0061sh"'), 'lodash'),
+  ).toBeNull()
+  expect(
+    resolvedVersions(
+      'bun.lock',
+      '{"lockfileVersion": 1, "packages": {"lodash": ["lodash@4.17.20"], "lodash": ["lodash@4.17.21"],},}',
+      'lodash',
+    ),
+  ).toBeNull()
+})

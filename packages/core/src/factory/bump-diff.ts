@@ -1,16 +1,23 @@
 import { posix } from 'node:path'
 import semver from 'semver'
-import { parse, parseAllDocuments } from 'yaml'
 import { isVersion } from './npm-versions.js'
 import { statements, words } from './resolved-go.js'
 import {
+  lockedPackages,
+  lockToml,
   normalizeName,
   REQUIREMENT,
-  type Table,
   tomlString,
-  tomlTables,
 } from './resolved-python.js'
-import { descriptorName, splitAt, stripTrailingCommas } from './resolved-version.js'
+import {
+  berryVersion,
+  descriptorName,
+  lockYaml,
+  packageLockVersions,
+  parseJson,
+  splitAt,
+  stripTrailingCommas,
+} from './resolved-version.js'
 
 /*
  * Is a dependency task's change only the bump of the alerted package (#89)? Pure: each changed
@@ -23,6 +30,9 @@ import { descriptorName, splitAt, stripTrailingCommas } from './resolved-version
  * out through `scrub`, which hands each entry it drops to the reader to check: an entry under the
  * package's name must be the package itself from the registry (a plain range, a strict version),
  * never an alias (`npm:evil@^1`, `evil@1.0.0`), `link:`, `file:`, git or a tarball of its own. Whatever cannot be read is a problem, never a pass.
+ * A lockfile is read the way its package manager reads it (TOML by a TOML parser), and one the
+ * package manager may read another way (a JSON key given twice, a YAML anchor, alias, merge key
+ * or tag, a package-lock.json whose two trees disagree) cannot be read.
  */
 
 /** one file the change touches; null = not there */
@@ -244,7 +254,7 @@ const plainRange = (spec: unknown) =>
   typeof spec === 'string' && !/[:/@]/.test(spec) && semver.validRange(spec) !== null
 
 const packageJson: Reader = (text, pkg) => {
-  const data: unknown = JSON.parse(text)
+  const data: unknown = parseJson(text)
   if (!isObject(data)) throw new Error('not a JSON object')
   const specs: unknown[] = []
   const out = { ...data }
@@ -266,11 +276,15 @@ const packageJson: Reader = (text, pkg) => {
  * package-lock.json / npm-shrinkwrap.json. Under the alerted package's name: an installed entry
  * (`packages['…node_modules/<pkg>']`, a legacy `dependencies.<pkg>`) must be the package itself
  * (no other `name`, no `link`, a strict `version`, its own tarball when `resolved` names one); a
- * spec (`dependencies`, `requires`, … `.<pkg>`) must be a plain range.
+ * spec (`dependencies`, `requires`, … `.<pkg>`) must be a plain range. The file must be one the
+ * resolved-version check reads ({@link packageLockVersions}): v2 or v3, its legacy tree locking
+ * the package at the versions `packages` does.
  */
 const packageLock: Reader = (text, pkg) => {
-  const data: unknown = JSON.parse(text)
+  const data: unknown = parseJson(text)
   if (!isObject(data)) throw new Error('not a JSON object')
+  const read = packageLockVersions(data, pkg)
+  if ('why' in read) throw new Error(read.why)
   const sources: string[] = []
   const tarballs: Tarball[] = []
   const deps: string[] = []
@@ -308,17 +322,13 @@ const pnpmName = (key: string) => splitAt(key.replace(/^\//, '').replace(/\(.*$/
  * only, or its own `tarball`; no `type: git`/`directory`).
  */
 const pnpmLock: Reader = (text, pkg) => {
-  const docs = parseAllDocuments(text)
-  if (!Array.isArray(docs)) throw new Error('not YAML')
   const sources: string[] = []
   const tarballs: Tarball[] = []
   const deps: string[] = []
   const wrong = new Wrong()
   const rest: unknown[] = []
   const plain = (key: string) => key.replace(/^\//, '').replace(/\(.*$/, '')
-  for (const doc of docs) {
-    if (doc.errors.length) throw new Error(doc.errors[0]?.message ?? 'not YAML')
-    const data: unknown = doc.toJSON()
+  for (const data of lockYaml(text)) {
     // an entry of `packages`/`snapshots` (not, say, a `patchedDependencies` key, which stays)
     const named = (key: string, path: string[]) =>
       path.length === 1 &&
@@ -501,12 +511,13 @@ function yarnClassic(text: string, pkg: string): Reading {
 /**
  * yarn.lock of Yarn Berry. An entry whose key or resolution names the alerted package must be it
  * from the registry: every descriptor `<pkg>@npm:<range>`, the resolution `<pkg>@npm:<version>`
- * (not `patch:`, `link:`, `file:`, git or another package); a dependency of it elsewhere
+ * (not `patch:`, `link:`, `file:`, git or another package) and its `version` that same version
+ * (yarn installs the resolution, whatever `version` says); a dependency of it elsewhere
  * (`lodash: "npm:^4"`) must be a plain range. Those leave the rest.
  */
 function yarnBerry(text: string, pkg: string): Reading {
-  const data: unknown = parse(text)
-  if (!isObject(data)) throw new Error('not YAML')
+  const [data, ...more] = lockYaml(text)
+  if (!isObject(data) || more.length) throw new Error('not one YAML document')
   const sources: string[] = []
   const deps: string[] = []
   const wrong = new Wrong()
@@ -531,6 +542,10 @@ function yarnBerry(text: string, pkg: string): Reading {
       if (name !== pkg || protocol !== 'npm' || !lockedVersion(locator?.slice(4)))
         wrong.add(
           `entry ${key}: resolves to ${JSON.stringify(resolution)}, not ${pkg}@npm:<version>`,
+        )
+      else if (value.version !== berryVersion(resolution))
+        wrong.add(
+          `entry ${key}: version ${JSON.stringify(value.version)} is not the version it resolves to (${resolution})`,
         )
       for (const d of descriptors(key)) {
         const [dn, range] = splitAt(d) ?? []
@@ -562,7 +577,7 @@ export function lastPackage(path: string): string {
  * another registry is not. Such entries leave the rest; nothing else may change.
  */
 const bunLock: Reader = (text, pkg) => {
-  const data: unknown = JSON.parse(stripTrailingCommas(text))
+  const data: unknown = parseJson(stripTrailingCommas(text))
   if (!isObject(data)) throw new Error('not a JSON object')
   const sources: string[] = []
   const deps: string[] = []
@@ -734,92 +749,123 @@ export function isDistFile(file: string, name: string, version: string): boolean
   return false
 }
 
-/** each string a TOML value gives `key` (`url = "…"` in `sdist = {…}` or `wheels = [{…}, …]`) */
-const tomlStrings = (value: string, key: string) =>
-  [...value.matchAll(new RegExp(`\\b${key}\\s*=\\s*("(?:[^"\\\\]|\\\\.)*"|'[^']*')`, 'g'))].map(
-    (m) => tomlString(m[1]),
-  )
+/** `value` under a key that names the package (poetry's `requests = ">=2"`), its versions out */
+const unversion = (value: unknown): unknown => {
+  if (typeof value === 'string') return '<version>'
+  if (Array.isArray(value)) return value.map(unversion)
+  if (!isObject(value)) return value
+  const { version: _version, ...rest } = value
+  return rest
+}
 
 /**
- * uv.lock / poetry.lock: the alerted package's tables out, and every mention of it in others.
- * Its own files must be its own: in uv.lock each `sdist.url` and `wheels[].url` (kept, for head
- * to come from a host base came from) and in poetry.lock each `files[].file` names
- * `<name>-<version>` of the version the table locks.
+ * A lockfile's data with the version out of every mention of the package: an inline table that
+ * names it (`{ name = "requests", specifier = ">=2.31" }`) loses `version` and `specifier`, a
+ * key that is its name keeps what is not a version. What else a mention says (a marker, a
+ * source, extras) stays in the comparison.
+ */
+function unmention(v: unknown, want: string): unknown {
+  if (Array.isArray(v)) return v.map((x) => unmention(x, want))
+  if (!isObject(v)) return v
+  const { version, specifier, ...others } = v
+  const mention = typeof v.name === 'string' && normalizeName(v.name) === want
+  return Object.fromEntries(
+    Object.entries(mention ? others : v).map(([k, x]) => [
+      k,
+      normalizeName(k) === want ? unversion(x) : unmention(x, want),
+    ]),
+  )
+}
+
+/**
+ * uv.lock / poetry.lock, as a TOML parser reads them ({@link lockToml}, the same reading the
+ * resolved-version check takes): the alerted package's `[[package]]` tables out, and the version
+ * of every mention of it in others. Its own files must be its own: in uv.lock each `sdist.url`
+ * and `wheels[].url` (kept, for head to come from a host base came from) and in poetry.lock each
+ * `files[].file` names `<name>-<version>` of the version the table locks.
  */
 function tomlLock(text: string, pkg: string, kind: 'uv' | 'poetry'): Reading {
   const want = normalizeName(pkg)
-  const tables = tomlTables(text)
+  const { package: packages, ...others } = lockToml(text)
   const sources: string[] = []
   const artifacts: string[] = []
   const deps: string[] = []
+  const versions: string[] = []
   const wrong = new Wrong()
-  const kept: Table[] = []
-  let skipping = false
   /** the names in an array of inline tables (`[{ name = "idna" }, …]`), normalized */
-  const named = (value: string | undefined) =>
-    tomlStrings(value ?? '', 'name').map((n) => (n === null ? '<unreadable>' : normalizeName(n)))
-  for (const t of tables) {
-    if (t.name === 'package') {
-      const name = tomlString(t.keys.get('name'))
-      skipping = name !== null && normalizeName(name) === want
-      if (skipping) {
-        sources.push(kind === 'uv' ? (t.keys.get('source') ?? 'none') : 'pypi')
-        // uv: what it asks for is `dependencies = [{ name = … }]` (more in sub-tables below)
-        if (kind === 'uv') deps.push(...named(t.keys.get('dependencies')))
-        const version = tomlString(t.keys.get('version')) ?? ''
-        const files =
-          kind === 'uv'
-            ? ['sdist', 'wheels'].flatMap((k) => tomlStrings(t.keys.get(k) ?? '', 'url'))
-            : tomlStrings(t.keys.get('files') ?? '', 'file')
-        for (const f of files) {
-          if (f === null) {
-            wrong.add(`${pkg} ${version}: a file of it cannot be read`)
-            continue
-          }
-          if (kind === 'uv') artifacts.push(f)
-          let file = f
-          if (kind === 'uv')
-            try {
-              file = decodeURIComponent(new URL(f).pathname.split('/').at(-1) ?? '')
-            } catch {
-              file = ''
-            }
-          if (!isDistFile(file, name ?? pkg, version))
-            wrong.add(`${pkg} ${version} is locked to ${f}, not a file of ${pkg} ${version}`)
-        }
-      }
-    } else if (!t.name.startsWith('package.')) skipping = false
-    if (skipping) {
-      if (kind === 'poetry' && t.name === 'package.source')
-        sources[sources.length - 1] = stable(Object.fromEntries(t.keys))
-      // poetry: `[package.dependencies]` names one per key; uv: optional and dev groups
-      if (kind === 'poetry' && t.name === 'package.dependencies')
-        deps.push(...[...t.keys.keys()].map(normalizeName))
-      if (
-        kind === 'uv' &&
-        (t.name === 'package.optional-dependencies' || t.name === 'package.dev-dependencies')
-      )
-        for (const v of t.keys.values()) deps.push(...named(v))
-      continue
-    }
-    kept.push(t)
+  const named = (value: unknown): string[] => {
+    if (value === undefined) return []
+    const names = Array.isArray(value)
+      ? value.map((d) => (isObject(d) && typeof d.name === 'string' ? normalizeName(d.name) : null))
+      : [null]
+    if (names.includes(null)) wrong.add(`${pkg}: a dependency of it cannot be read`)
+    return names.filter((n) => n !== null)
   }
-  // an inline table that names the package (`{ name = "requests", … }`) is a mention of it
-  const unmention = (value: string) =>
-    value.replace(/\{[^{}]*\}\s*,?/g, (all) => {
-      const name = tomlString(/\bname\s*=\s*("[^"]*"|'[^']*')/.exec(all)?.[1])
-      return name !== null && normalizeName(name) === want ? '' : all
-    })
-  const rest = kept.map((t) => {
-    const keys = [...t.keys.entries()]
-      .filter(([k]) => normalizeName(k) !== want)
-      // poetry's hash of the pyproject.toml changes with it
-      .filter(([k]) => !(kind === 'poetry' && t.name === 'metadata' && k === 'content-hash'))
-      .map(([k, v]) => `${k}=${unmention(v).replace(/\s+/g, ' ')}`)
-      .sort()
-    return `[${t.name}]\n${keys.join('\n')}`
+  /** each array a table of groups holds (`[package.optional-dependencies]`), its names */
+  const groups = (value: unknown): string[] => {
+    if (value === undefined) return []
+    if (!isObject(value)) return named(null)
+    return Object.values(value).flatMap(named)
+  }
+  /** a file of the package: its name (uv: the last part of its URL) is `<name>-<version>`'s */
+  const ownFile = (f: unknown, key: 'url' | 'file', name: string, version: string) => {
+    const file = isObject(f) ? f[key] : undefined
+    if (typeof file !== 'string')
+      return wrong.add(`${pkg} ${version}: a file of it has no ${key} that can be read`)
+    let base = file
+    if (kind === 'uv') {
+      artifacts.push(file)
+      try {
+        base = decodeURIComponent(new URL(file).pathname.split('/').at(-1) ?? '')
+      } catch {
+        base = ''
+      }
+    }
+    if (!isDistFile(base, name, version))
+      wrong.add(`${pkg} ${version} is locked to ${file}, not a file of ${pkg} ${version}`)
+  }
+  const list = (v: unknown): unknown[] => (v === undefined ? [] : Array.isArray(v) ? v : [null])
+  const kept = lockedPackages({ package: packages }).filter((p) => {
+    if (typeof p.name !== 'string') throw new Error('a package without a name')
+    if (normalizeName(p.name) !== want) return true
+    const version = typeof p.version === 'string' ? p.version : ''
+    versions.push(version)
+    if (kind === 'uv') {
+      sources.push(p.source === undefined ? 'none' : stable(p.source))
+      // what it asks for: `dependencies = [{ name = … }]`, and the optional and dev groups
+      deps.push(...named(p.dependencies))
+      deps.push(...groups(p['optional-dependencies']), ...groups(p['dev-dependencies']))
+      const files = [...(p.sdist === undefined ? [] : [p.sdist]), ...list(p.wheels)]
+      for (const f of files) ownFile(f, 'url', p.name, version)
+    } else {
+      sources.push(p.source === undefined ? 'pypi' : stable(p.source))
+      // what it asks for: `[package.dependencies]` names one per key
+      if (p.dependencies !== undefined && !isObject(p.dependencies)) named(null)
+      else deps.push(...Object.keys(p.dependencies ?? {}).map(normalizeName))
+      for (const f of list(p.files)) ownFile(f, 'file', p.name, version)
+    }
+    return false
   })
-  return { rest: rest.join('\n'), sources, artifacts, deps, ...wrong.result }
+  const rest: Record<string, unknown> = { ...others, package: kept }
+  if (kind === 'poetry' && isObject(rest.metadata)) {
+    // poetry's hash of the pyproject.toml changes with it
+    const { 'content-hash': _hash, ...metadata } = rest.metadata
+    // an older poetry.lock keeps the files apart, `[metadata.files]`, by package name
+    if (isObject(metadata.files))
+      metadata.files = Object.fromEntries(
+        Object.entries(metadata.files).filter(([name, files]) => {
+          if (normalizeName(name) !== want) return true
+          for (const f of list(files)) {
+            const file = isObject(f) ? f.file : undefined
+            if (typeof file !== 'string' || !versions.some((v) => isDistFile(file, pkg, v)))
+              wrong.add(`${pkg} is locked to ${String(file)}, not a file of a version it locks`)
+          }
+          return false
+        }),
+      )
+    rest.metadata = metadata
+  }
+  return { rest: stable(unmention(rest, want)), sources, artifacts, deps, ...wrong.result }
 }
 
 /** how each kind of file is read, by its name; undefined = not one the bump may touch */
