@@ -36,6 +36,9 @@ const diffFlags = (reading = false) => [
   '--no-ext-diff',
 ]
 
+/** a diff against the work tree that runs no status in a repository inside it (see `stayOut`) */
+const NOT_INTO = ['--ignore-submodules=dirty']
+
 /**
  * Trusted host-side git for one work item. The git dir lives in `<holder>/.git`,
  * which is never mounted into a container; the agent-writable workspace is only its work tree.
@@ -107,7 +110,8 @@ export class TaskRepo {
   private async stayOut() {
     const staged = (await this.git(['ls-files', '--stage', '-z'])).split('\0')
     const links = staged
-      .filter((e) => e.startsWith('160000 '))
+      // of an open conflict there is no single entry to mark
+      .filter((e) => /^160000 \w+ 0\t/.test(e))
       .map((e) => e.slice(e.indexOf('\t') + 1))
     const marks: Record<string, string[]> = { '--skip-worktree': [], '--no-skip-worktree': [] }
     for (const path of links) {
@@ -198,7 +202,7 @@ export class TaskRepo {
   /** Paths git still records as unmerged: the conflicts of an open merge not yet committed. */
   async conflicts(): Promise<string[]> {
     await this.prepare()
-    const unmerged = await this.git(['diff', '--name-only', '--diff-filter=U'])
+    const unmerged = await this.git(['diff', ...NOT_INTO, '--name-only', '--diff-filter=U'])
     return unmerged.split('\n').filter(Boolean)
   }
 
@@ -346,7 +350,7 @@ export class TaskRepo {
    */
   async uncommitted(): Promise<{ diff: string; untracked: string[] }> {
     await this.prepare()
-    const diff = await this.git(['diff', '--no-textconv', '--no-ext-diff', 'HEAD'])
+    const diff = await this.git(['diff', ...NOT_INTO, '--no-textconv', '--no-ext-diff', 'HEAD'])
     const others = await this.git(['ls-files', '-z', '--others', '--exclude-standard'])
     return { diff, untracked: others.split('\0').filter(Boolean) }
   }
