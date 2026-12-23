@@ -2,8 +2,11 @@ import { afterAll, expect, it } from 'vitest'
 import { onUnreadable } from '../store/db.js'
 import { Store } from '../store/store.js'
 import { answersSentFindings } from './delivery.js'
+import { checkEventRows, oldRow, reword } from './event-rows.testing.js'
 import { WorkItems } from './items.js'
-import { exhaustedText } from './rate-limit.js'
+import { exhaustedEvent } from './rate-limit.js'
+
+checkEventRows()
 
 const notes: string[] = []
 const restore = onUnreadable((m) => notes.push(m))
@@ -373,7 +376,7 @@ it('a run the rate limit cut off, as the timeline records it, keeps the next run
   items.event(id, 'human', 'message', 'do X')
   items.event(id, 'human', 'enqueued', null)
   start('rB', 2)
-  items.event(id, 'factory', 'state', exhaustedText('m', new Date(0), 6), 'rB')
+  items.say(id, 'state', exhaustedEvent('m', new Date(0), 6), 'rB')
   // the old reading's findings sent by hand
   items.event(id, 'human', 'message', 'A human sends you these findings')
   items.event(
@@ -451,4 +454,57 @@ it('an entry says it came through an MCP client; the factory never does, the res
     ['message', null, null],
     ['state', null, null],
   ])
+})
+
+it('an entry keeps its cause and detail; one whose detail does not fit is read without it', () => {
+  const { store, items, id } = setup()
+  const said = exhaustedEvent('m', new Date(0), 6)
+  items.say(id, 'state', said, 'rA')
+  const last = () => items.events(id).at(-1)
+  expect(last()).toMatchObject({ actor: 'factory', kind: 'state', run_id: 'rA', ...said })
+  reword(items)
+  expect(last()).toMatchObject({ cause: said.cause, detail: said.detail })
+  store.sql.run(`UPDATE work_events SET detail = '{"model":1}' WHERE cause = 'rate_limited'`)
+  notes.length = 0
+  expect(last()).toMatchObject({ cause: 'rate_limited', detail: null })
+  expect(notes).toEqual([expect.stringContaining('detail of a rate_limited timeline entry')])
+  // the mark still marks its run
+  expect(items.cutOffRuns(id)).toEqual(new Set(['rA']))
+  expect(items.rateLimitMarks()).toEqual([])
+  // (a row this build never writes: not for the check of the rows)
+  store.sql.run('DELETE FROM work_events')
+})
+
+it("the cause an old entry lacks is read from its text: the factory's only, and only where there is none", () => {
+  const { items, id } = setup()
+  const held = 'waits for T-9, which is running: both are expected to change a.ts. Starts once …'
+  oldRow(items, id, 'state', held)
+  oldRow(items, id, 'state', held, { actor: 'human' })
+  oldRow(items, id, 'state', held, { cause: 'waits_for_budget' })
+  expect(items.events(id).slice(1)).toMatchObject([
+    { text: held, cause: 'held', detail: { task: 'T-9' } },
+    { text: held, cause: null, detail: null },
+    { text: held, cause: 'waits_for_budget', detail: null },
+  ])
+})
+
+it('a cause this build does not know is none: the entry is read from its text; an auto_merge_* one stays', () => {
+  const { items, id } = setup()
+  const until = '2026-12-20T10:10:00.000Z'
+  const mark = `model API rate limit on m; retrying at ${until} (retry 1 of 5)`
+  items.event(id, 'human', 'message', 'do X')
+  items.event(id, 'factory', 'run_started', 'run 1', 'rA')
+  oldRow(items, id, 'state', mark, { run_id: 'rA', cause: 'later_build' as never })
+  // the name of something every object has is no cause either
+  oldRow(items, id, 'state', 'x', { cause: 'toString' as never })
+  oldRow(items, id, 'pr', 'x', { cause: 'auto_merge_paused' as never })
+  expect(items.events(id).slice(-3)).toMatchObject([
+    { cause: 'rate_limited', detail: { model: 'm', until } },
+    { cause: null, detail: null },
+    { cause: 'auto_merge_paused', detail: null },
+  ])
+  // in the queries too
+  expect(items.cutOffRuns(id)).toEqual(new Set(['rA']))
+  expect(items.rateLimitMarks()).toMatchObject([{ detail: { model: 'm', until } }])
+  expect(items.pendingMessages(id)).toEqual(['do X'])
 })

@@ -1,13 +1,14 @@
 import type { AgentResult } from '../agents/agent.js'
 import type { GatewayUsage } from '../sandbox/gateway.js'
 import type { WorkItems } from './items.js'
-import { RATE_LIMITED, type WorkEvent } from './model.js'
+import { RATE_LIMITED, type Said, type WorkEvent } from './model.js'
 
 /**
  * A write run cut off by the model API's rate limit (HTTP 429) is not a task failure: the task
  * goes back to QUEUED, and no run on that model starts before a back-off. Everything here is read
  * from the timeline, so a restarted worker keeps it: each cut-off run has one `state` entry
- * (run id set) that begins with `RATE_LIMITED`:
+ * (run id set) of cause `rate_limited`, whose detail is the model and when runs on it may start
+ * again. It says:
  *
  * - `model API rate limit on <model>; retrying at <ISO time> (retry <n> of <max>)`, or
  * - `model API rate limit on <model>; held until <ISO time>; <n> runs in a row cut off; enqueue
@@ -71,17 +72,27 @@ export function backoffSeconds(n: number, retryAfterS?: number): number {
   return Math.max(doubling, retryAfterS ?? 0)
 }
 
-const MARK = /^model API rate limit on (\S+); (?:retrying at|held until) ([^\s;]+)/
-
 /** the timeline entry of a cut-off run that will be retried */
-export function retryText(model: string, until: Date, n: number): string {
-  return `${RATE_LIMITED} on ${model}; retrying at ${until.toISOString()} (retry ${n} of ${RATE_LIMIT_RETRIES})`
-}
+export const retryEvent = (model: string, until: Date, n: number) =>
+  rateLimitedEvent(
+    model,
+    until,
+    `retrying at ${until.toISOString()} (retry ${n} of ${RATE_LIMIT_RETRIES})`,
+  )
 
 /** the timeline entry of a cut-off run after which the retries are used up */
-export function exhaustedText(model: string, until: Date, n: number): string {
-  return `${RATE_LIMITED} on ${model}; held until ${until.toISOString()}; ${n} runs in a row cut off; enqueue again to retry`
-}
+export const exhaustedEvent = (model: string, until: Date, n: number) =>
+  rateLimitedEvent(
+    model,
+    until,
+    `held until ${until.toISOString()}; ${n} runs in a row cut off; enqueue again to retry`,
+  )
+
+const rateLimitedEvent = (model: string, until: Date, what: string): Said<'rate_limited'> => ({
+  text: `${RATE_LIMITED} on ${model}; ${what}`,
+  cause: 'rate_limited',
+  detail: { model, until: until.toISOString() },
+})
 
 /**
  * How many runs of the task in a row, up to now, the rate limit cut off: counted back from the
@@ -110,7 +121,7 @@ export function preflightCutOffStreak(events: WorkEvent[]): number {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i] as WorkEvent
     if (e.kind === 'enqueued' || e.kind === 'run_started') break
-    if (e.kind === 'state' && e.run_id && e.text?.startsWith(RATE_LIMITED)) n++
+    if (e.cause === 'rate_limited' && e.run_id) n++
   }
   return n
 }
@@ -132,11 +143,10 @@ export class RateLimits {
   private holds(): Map<string, number> {
     if (this.models) return this.models
     const models = new Map<string, number>()
-    for (const mark of this.items.rateLimitMarks()) {
-      const m = MARK.exec(mark.text)
-      const until = m ? Date.parse(m[2] as string) : Number.NaN
-      if (!m || Number.isNaN(until)) continue
-      const model = m[1] as string
+    for (const { detail } of this.items.rateLimitMarks()) {
+      const { model } = detail
+      const until = Date.parse(detail.until)
+      if (Number.isNaN(until)) continue
       models.set(model, Math.max(models.get(model) ?? 0, until))
     }
     this.models = models

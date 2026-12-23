@@ -183,6 +183,8 @@ describe('tasks', () => {
     }
     expect(one.item.state).toBe('IMPORTED')
     expect(one.events.map((e) => e.kind)).toEqual(['created'])
+    // what the factory decides by, which may hold text from GitHub, is not in the answer
+    expect(one.events[0]).not.toHaveProperty('detail')
     expect(one.canRun).toBe(false)
   })
 

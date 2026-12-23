@@ -1,6 +1,5 @@
 import type { Preflight } from './items.js'
-import type { WorkEvent, WorkItem, WorkRun } from './model.js'
-import { HELD } from './overlap.js'
+import { detailOf, type EventCause, type WorkEvent, type WorkItem, type WorkRun } from './model.js'
 
 /** Everything the factory recorded about one task. */
 export interface TaskFacts {
@@ -160,8 +159,8 @@ function reviewOutcomes(tasks: TaskFacts[]): ReviewOutcomes {
   for (const t of tasks) {
     if (!t.pr) continue
     out.prs++
-    // a delivery that opened none (`no pull request: …`) is not the pull request opening
-    const opened = t.events.find((e) => e.kind === 'pr' && !e.text?.startsWith('no pull request'))
+    // a delivery that opened none is not the pull request opening
+    const opened = t.events.find((e) => e.kind === 'pr' && e.cause !== 'no_pull_request')
     const asked = t.events.some(
       (e) => e.kind === 'message' && e.actor === 'human' && opened && e.id > opened.id,
     )
@@ -173,16 +172,13 @@ function reviewOutcomes(tasks: TaskFacts[]): ReviewOutcomes {
   return { ...out, asIsRate: ratio(out.acceptedAsIs, decided) }
 }
 
-// the timeline entries of `sync.ts`: an update from the base branch, a pull request in conflict
-// (the queue's own entries are matched by `HELD` of `overlap.ts`)
-const PR_CONFLICT = /^PR #\d+ conflicts with /
-const UPDATE = /^update [0-9a-f]+ → ([0-9a-f]+): (merged without conflicts|\d+ file\(s\) conflict)/
-
-/** an update on the timeline: the base head it merged and whether that left conflicts */
+/**
+ * an update from the base branch on the timeline (`sync.ts`): the base head it merged, by its first
+ * 8 characters (all an entry from before details were kept has), and whether that left conflicts
+ */
 function update(e: WorkEvent): { head: string; conflict: boolean } | undefined {
-  if (e.actor !== 'factory' || e.kind !== 'state') return undefined
-  const m = UPDATE.exec(e.text ?? '')
-  return m ? { head: m[1] as string, conflict: m[2] !== 'merged without conflicts' } : undefined
+  const d = e.actor === 'factory' ? detailOf(e, 'base_merged') : undefined
+  return d && { head: d.head.slice(0, 8), conflict: d.conflict }
 }
 
 /**
@@ -205,7 +201,7 @@ function conflicts(t: TaskFacts): number {
       if (u.conflict) keys.add(u.head)
       continue
     }
-    if (e.kind !== 'pr' || !PR_CONFLICT.test(e.text ?? '')) continue
+    if (e.cause !== 'pr_conflict') continue
     if (last?.conflict) keys.add(last.head)
     else {
       const next = events
@@ -218,9 +214,8 @@ function conflicts(t: TaskFacts): number {
   return keys.size
 }
 
-const factoryText = (t: TaskFacts, kinds: WorkEvent['kind'][], re: RegExp) =>
-  t.events.filter((e) => e.actor === 'factory' && kinds.includes(e.kind) && re.test(e.text ?? ''))
-    .length
+const factorySaid = (t: TaskFacts, cause: EventCause) =>
+  t.events.filter((e) => e.actor === 'factory' && e.cause === cause).length
 
 /** the Monday (UTC) of the week `at` falls in, as YYYY-MM-DD */
 export function weekOf(at: string): string {
@@ -236,12 +231,12 @@ function baseMoves(tasks: TaskFacts[]): BaseMoves[] {
   return [...new Set(ran.map((t) => weekOf(t.item.created_at)))].sort().map((key) => {
     const week = ran.filter((t) => weekOf(t.item.created_at) === key)
     const sum = (f: (t: TaskFacts) => number) => week.reduce((s, t) => s + f(t), 0)
-    const merges = sum((t) => factoryText(t, ['state'], UPDATE))
+    const merges = sum((t) => factorySaid(t, 'base_merged'))
     const conflicted = sum(conflicts)
     return {
       key,
       tasks: week.length,
-      held: week.filter((t) => factoryText(t, ['state'], HELD) > 0).length,
+      held: week.filter((t) => factorySaid(t, 'held') > 0).length,
       merges,
       conflicts: conflicted,
       mergesPerTask: ratio(merges, week.length),

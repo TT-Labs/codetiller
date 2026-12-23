@@ -1,15 +1,19 @@
 import { expect, it } from 'vitest'
 import type { GatewayUsage } from '../sandbox/gateway.js'
 import { Store } from '../store/store.js'
+import { checkEventRows, oldRow, reword } from './event-rows.testing.js'
 import { WorkItems } from './items.js'
 import {
   backoffSeconds,
   cutOffStreak,
-  exhaustedText,
+  exhaustedEvent,
+  preflightCutOffStreak,
   RateLimits,
   rateLimited,
-  retryText,
+  retryEvent,
 } from './rate-limit.js'
+
+checkEventRows()
 
 const LIMIT_TEXT =
   "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later."
@@ -105,7 +109,7 @@ function task() {
   const run = (n: number, cut: boolean) => {
     const id = `run-${n}`
     items.event(item.id, 'factory', 'run_started', `run ${n}`, id)
-    if (cut) items.event(item.id, 'factory', 'state', retryText('m', new Date(n * 1000), n), id)
+    if (cut) items.say(item.id, 'state', retryEvent('m', new Date(n * 1000), n), id)
   }
   return { items, id: item.id, run }
 }
@@ -139,9 +143,11 @@ it('holds a model until the latest time on the timeline: a restarted worker read
   run(1, false)
   const now = Date.parse('2026-12-20T10:00:00Z')
   const at = (min: number) => new Date(now + min * 60_000)
-  items.event(id, 'factory', 'state', retryText('m', at(10), 1), 'r-a')
-  items.event(id, 'factory', 'state', exhaustedText('other', at(30), 6), 'r-a')
-  items.event(id, 'factory', 'state', retryText('m', at(5), 1), 'r-a')
+  items.say(id, 'state', retryEvent('m', at(10), 1), 'r-a')
+  items.say(id, 'state', exhaustedEvent('other', at(30), 6), 'r-a')
+  items.say(id, 'state', retryEvent('m', at(5), 1), 'r-a')
+  // read from the detail, whatever the words
+  reword(items)
   const limits = new RateLimits(items, () => now)
   expect(limits.until('m')).toBe(at(10).getTime())
   expect(limits.until('other')).toBe(at(30).getTime())
@@ -163,4 +169,26 @@ it('holds a model until the latest time on the timeline: a restarted worker read
   limits.now = () => now + 21 * 60_000
   expect(await limits.taskHeld(id, modelOf)).toBe(false)
   expect(limits.heldTasks()).toEqual([])
+})
+
+it('marks from before they had a cause hold too; the words of an entry with another cause do not', () => {
+  const { items, id, run } = task()
+  const until = '2026-12-20T10:10:00.000Z'
+  items.event(id, 'human', 'message', 'use the hook')
+  run(1, false)
+  const text = `model API rate limit on old; retrying at ${until} (retry 1 of 5)`
+  oldRow(items, id, 'state', text, { run_id: 'run-1' })
+  // one that names no time marks the run and holds nothing
+  oldRow(items, id, 'state', 'model API rate limit', { run_id: 'run-0' })
+  const other = text.replace(' old;', ' other;')
+  oldRow(items, id, 'state', other, { run_id: 'run-9', cause: 'held' })
+  expect(items.rateLimitMarks().map((m) => m.detail)).toEqual([{ model: 'old', until }])
+  expect(items.cutOffRuns(id)).toEqual(new Set(['run-1', 'run-0']))
+  expect(items.pendingMessages(id)).toEqual(['use the hook'])
+  const limits = new RateLimits(items, () => Date.parse('2026-12-20T10:00:00Z'))
+  expect(limits.until('old')).toBe(Date.parse(until))
+  expect(limits.until('other')).toBeUndefined()
+  // counted in a row with this build's
+  items.say(id, 'state', retryEvent('m', new Date(0), 2), 'pre-2')
+  expect(preflightCutOffStreak(items.events(id).filter((e) => e.kind !== 'run_started'))).toBe(4)
 })

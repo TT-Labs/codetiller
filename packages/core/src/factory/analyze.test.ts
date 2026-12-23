@@ -42,9 +42,10 @@ function timeline(
     (string | null)?,
     string?,
     WorkEvent['cause']?,
+    WorkEvent['detail']?,
   ][],
 ): WorkEvent[] {
-  return rows.map(([min, actor, kind, text = null, run, cause = null]) => ({
+  return rows.map(([min, actor, kind, text = null, run, cause = null, detail = null]) => ({
     id: ++seq,
     item_id: 'T',
     at: at(min),
@@ -55,6 +56,7 @@ function timeline(
     verdict: kind === 'verification' ? bareVerdict('pass') : null,
     person: null,
     cause,
+    detail,
   }))
 }
 
@@ -247,6 +249,17 @@ describe('triggerOf', () => {
       [1, 'factory', 'run_started', 'run 1', 'a'],
     ])
     expect(triggerOf(events, started(events)[0] as WorkEvent)).toBe('auto_queue')
+    // by its cause, whatever the words; another cause's words say nothing
+    for (const [cause, trigger] of [
+      ['auto_queued', 'auto_queue'],
+      ['base_update', 'moved_base'],
+    ] as const) {
+      const said = timeline([
+        [0, 'factory', 'enqueued', 'queued automatically: x', undefined, cause],
+        [1, 'factory', 'run_started', 'run 1', 'a'],
+      ])
+      expect(triggerOf(said, started(said)[0] as WorkEvent)).toBe(trigger)
+    }
   })
 })
 
@@ -309,34 +322,56 @@ it('first pass is over delivered tasks: a delivered task not yet merged counts',
   expect(analyze([t]).spend).toMatchObject({ completed: 0, delivered: 1, firstPassRate: 1 })
 })
 
-it('time per phase of a round and from created to completed', () => {
-  const t = task({
-    state: 'COMPLETED',
-    runs: [{ run: run('a', 1) }],
-    events: timeline([
-      [0, 'human', 'created'],
-      [2, 'human', 'enqueued'],
-      [5, 'factory', 'run_started', 'run 1', 'a'],
-      [25, 'factory', 'run_finished', 'run 1: ok', 'a'],
-      [28, 'factory', 'verification', 'passed', 'a'],
-      // the tests of proven findings run again before the reading: not the reader's word
-      [29, 'factory', 'review', 'proven findings checked again on 1a2b3c4: 1 closed, 0 open', 'a'],
-      [30, 'factory', 'review', 'second reader: ok', 'a'],
-      [31, 'factory', 'pr', 'draft PR #1: url', 'a'],
-      [120, 'factory', 'pr', 'PR #1 merged → COMPLETED'],
-    ]),
-  })
-  const a = analyze([t])
-  const phase = (name: string) => a.time.phases.find((p) => p.phase === name)?.median
-  expect([
-    phase('waiting'),
-    phase('agent'),
-    phase('verification'),
-    phase('second reader'),
-    phase('delivery'),
-  ]).toEqual([180, 1200, 180, 120, 60])
-  expect(a.time.createdToCompleted.median).toBe(120 * 60)
-})
+it.each(['its cause and detail', 'the text of a build before them'])(
+  'time per phase of a round and from created to completed, each entry told by %s',
+  (by) => {
+    const old = by.startsWith('the text')
+    /** one entry as this build writes it (in other words), or as the one before did */
+    const said = (
+      text: string,
+      cause: WorkEvent['cause'],
+      detail: WorkEvent['detail'] = null,
+      run?: string,
+    ) => (old ? ([text, run] as const) : (['reworded', run, cause, detail] as const))
+    const t = task({
+      state: 'COMPLETED',
+      runs: [{ run: run('a', 1) }],
+      events: timeline([
+        [0, 'human', 'created'],
+        [2, 'human', 'enqueued'],
+        [5, 'factory', 'run_started', 'run 1', 'a'],
+        [25, 'factory', 'run_finished', 'run 1: ok', 'a'],
+        [28, 'factory', 'verification', 'passed', 'a'],
+        // the tests of proven findings run again before the reading: not the reader's word
+        [
+          29,
+          'factory',
+          'review',
+          'proven findings checked again on 1a2b3c4: 1 closed, 0 open',
+          'a',
+        ],
+        [30, 'factory', 'review', ...said('second reader: ok', null, { reader: 'second' }, 'a')],
+        // a delivery that opened no pull request is none
+        [31, 'factory', 'pr', ...said('no pull request: x', 'no_pull_request', null, 'a')],
+        [31, 'factory', 'pr', 'draft PR #1: url', 'a'],
+        [120, 'factory', 'pr', ...said('PR #1 merged → COMPLETED', 'completed')],
+      ]),
+    })
+    const a = analyze([t])
+    const phase = (name: string) => a.time.phases.find((p) => p.phase === name)?.median
+    expect([
+      phase('waiting'),
+      phase('agent'),
+      phase('verification'),
+      phase('second reader'),
+      phase('delivery'),
+    ]).toEqual([180, 1200, 180, 120, 60])
+    expect(a.time.createdToCompleted.median).toBe(120 * 60)
+    // accepted by a person
+    t.events = timeline([[90, 'human', 'state', ...said('COMPLETED', 'completed')]])
+    expect(analyze([t]).time.createdToCompleted.median).toBe(90 * 60)
+  },
+)
 
 it("the second reader's verdicts, and whether a human message followed before the next run", () => {
   const t = task({
@@ -382,7 +417,7 @@ it("the deep reader's readings and cost are on their own line, and in no figure 
       [5, 'factory', 'run_finished', 'run 1', 'a'],
       [6, 'factory', 'verification', 'verification passed'],
       // the deep reader's word comes after the second reader's; here the second one is missing
-      [12, 'factory', 'review', 'deep reader: 1 concern'],
+      [12, 'factory', 'review', 'second reader: x', undefined, null, { reader: 'deep' }],
       // after both readings, before any further run
       [20, 'human', 'message', 'look at the gateway'],
     ]),

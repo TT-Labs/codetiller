@@ -26,7 +26,8 @@ import {
 import { Store } from '../store/store.js'
 import { sha256 } from '../util/hash.js'
 import { GitWorkspaces } from '../workspace/git.js'
-import { AUTO_QUEUED, SecurityDay } from './auto-queue.js'
+import { enablingEvent } from './auto-merge.js'
+import { AUTO_QUEUED, autoQueuedEvent, SecurityDay } from './auto-queue.js'
 import { FactoryBase, NO_PREFLIGHT } from './base.js'
 import {
   type CodeScanningAlert,
@@ -41,6 +42,7 @@ import {
   groupAlerts,
 } from './dependabot.js'
 import { type FactoryDeps, MAX_CONCURRENT, maxConcurrentSetting, repoMapSetting } from './deps.js'
+import { checkEventRows, oldRow, reword } from './event-rows.testing.js'
 import { Factory } from './factory.js'
 import type { FollowupSettings } from './followup.js'
 import {
@@ -56,7 +58,7 @@ import {
 import { WorkItems } from './items.js'
 import { readManifest } from './manifest.js'
 import { attemptNote, issueRef } from './messages.js'
-import { parseSignal, type WorkItem } from './model.js'
+import { type EventCause, parseSignal, type WorkItem } from './model.js'
 import type { ModelsByHarness } from './models.js'
 import { onboardingOk } from './onboard.js'
 import {
@@ -71,6 +73,8 @@ import type { RereadCandidate } from './reread.js'
 import { findingIds, REVIEW_DEFAULTS, type ReviewReport, type ReviewSettings } from './review.js'
 import { repoSettings, SECURITY_OFF } from './security.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
+
+checkEventRows()
 
 it('parses the agent status line', () => {
   expect(parseSignal('Changed x.\n\nTILLER: DONE')).toEqual({ signal: 'done', text: 'Changed x.' })
@@ -622,7 +626,7 @@ const taskOf = (t: ReturnType<typeof alertIntake>, source: string) =>
 const notes = (t: ReturnType<typeof alertIntake>, id: string) =>
   t.items
     .events(id)
-    .filter((e) => e.actor === 'factory' && e.text?.startsWith('not queued automatically'))
+    .filter((e) => e.cause === 'not_auto_queued' || e.cause === 'run_not_started')
     .map((e) => e.text)
 
 it('security.queue: auto queues a task from alerts, never one from an issue', async () => {
@@ -688,6 +692,59 @@ it('security.max_per_day: over it a task stays imported, says why once, and is q
   t.clock.at = '2026-12-20T00:00:00.000Z'
   expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
   expect(t.items.get('T-2')?.state).toBe('QUEUED')
+})
+
+it('the daily limits count and say once by the cause of an entry, whatever its words', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_per_day: 1,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1'])
+  expect(t.items.events('T-1').at(-1)).toMatchObject({ cause: 'auto_queued', detail: null })
+  expect(t.items.events('T-2').at(-1)).toMatchObject({
+    cause: 'not_auto_queued',
+    detail: { reason: 'daily_limit', setting: 'max_per_day', day: '2026-12-19', limit: 1, used: 1 },
+  })
+  reword(t.items)
+  // still one queued today, and the note on the other task is there already
+  const { securityDay } = new FactoryBase(t.deps, () => {})
+  expect(securityDay.queued('o/r', '2026-12-19')).toBe(1)
+  expect(securityDay.startedByFactory(t.items.get('T-1') as WorkItem)).toBe(true)
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(notes(t, 'T-2')).toHaveLength(1)
+  // nor is a task of alerts whose earlier task ended told twice why a human queues it
+  t.items.transition('T-1', ['QUEUED'], 'FAILED')
+  const again = (await t.factory.importIssues()).created[0]?.id as string
+  expect(t.items.events(again).at(-1)).toMatchObject({
+    cause: 'not_auto_queued',
+    detail: { reason: 'ended_before', ended: 'alert 1 in T-1 (FAILED)' },
+  })
+  reword(t.items)
+  await t.factory.importIssues()
+  expect(notes(t, again)).toHaveLength(1)
+})
+
+it('a run that did not start for the cost limit counts as the note of the day, whatever its words', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  await t.factory.importIssues()
+  spend(t, 'T-1', 'preflight', 1.5)
+  await t.factory.execute('T-2')
+  expect(t.items.events('T-2').at(-1)).toMatchObject({
+    cause: 'run_not_started',
+    detail: { reason: 'daily_limit', setting: 'max_cost_usd_per_day', to: 'IMPORTED' },
+  })
+  reword(t.items)
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(notes(t, 'T-2')).toHaveLength(1)
+  // another day is said again
+  t.clock.at = '2026-12-20T10:00:00.000Z'
+  t.store.sql.run('UPDATE work_preflights SET created_at = ?', t.clock.at)
+  expect((await t.factory.importIssues()).queued).toEqual([])
+  expect(t.items.events('T-2').at(-1)?.cause).toBe('not_auto_queued')
+  expect(notes(t, 'T-2')).toHaveLength(2)
 })
 
 it("security.max_cost_usd_per_day counts the runs, preflights and reviews of the day's security tasks", async () => {
@@ -917,12 +974,11 @@ it('a run that waits for the rest of the day is looked at again when the day tur
   const day = base.securityDay
   day.reserve('T-1', 'o/r', 1.5)
   await t.factory.execute('T-2')
+  reword(t.items)
   await t.factory.execute('T-2')
   expect(t.items.get('T-2')?.state).toBe('QUEUED')
   // said once, however often the worker looks
-  expect(
-    t.items.events('T-2').filter((e) => e.text?.startsWith('waits in the queue')),
-  ).toHaveLength(1)
+  expect(t.items.events('T-2').filter((e) => e.cause === 'waits_for_budget')).toHaveLength(1)
   expect(day.waits('T-2')).toBe(true)
   // a run still going over midnight keeps its share (its cost counts on the day it ends), but
   // the task is looked at again
@@ -1078,26 +1134,26 @@ it('who started the chain decides the daily cap: rounds after an automatic queue
   await t.factory.importIssues()
   const base = new FactoryBase(t.deps, () => {})
   const by = () => base.securityDay.startedByFactory(t.items.get('T-1') as WorkItem)
-  const round = (text: string) => {
+  const round = (text: string, cause: EventCause) => {
     t.items.transition('T-1', ['QUEUED'], 'REVIEW')
     t.items.transition('T-1', ['REVIEW'], 'QUEUED')
-    t.items.event('T-1', 'factory', 'enqueued', text)
+    t.items.event('T-1', 'factory', 'enqueued', text, undefined, undefined, cause)
   }
   // queued automatically: its run is held to the day
   expect(by()).toBe(true)
   // and so are the rounds the factory adds to that chain
-  round('second reader: concerns sent to the agent (round 1 of 2)')
+  round('second reader: concerns sent to the agent (round 1 of 2)', 'review_round')
   expect(by()).toBe(true)
-  round('CI failed on the pull request')
+  round('CI failed on the pull request', 'ci_failed')
   expect(by()).toBe(true)
   // a human queues it (`enqueue`, a `/tiller` comment, a CI fix they ask for): the human's chain
   t.items.transition('T-1', ['QUEUED'], 'WAITING_FOR_HUMAN')
   await t.factory.enqueue('T-1', 'go on')
   expect(by()).toBe(false)
   // the rounds after that run get the whole budget, like the run
-  round('second reader: concerns sent to the agent (round 2 of 2)')
+  round('second reader: concerns sent to the agent (round 2 of 2)', 'review_round')
   expect(by()).toBe(false)
-  round('CI failed on the pull request')
+  round('CI failed on the pull request', 'ci_failed')
   expect(by()).toBe(false)
   const item = t.items.get('T-1') as WorkItem
   spend(t, 'T-1', 'preflight', 1.5)
@@ -1123,7 +1179,7 @@ it("a /tiller comment that joins a run the factory queued makes the chain the hu
   )
   expect(base.securityDay.startedByFactory(t.items.get(manual) as WorkItem)).toBe(false)
   const issue = taskOf(t, 'github')
-  t.items.event(issue, 'factory', 'enqueued', 'queued automatically: forged')
+  t.items.say(issue, 'enqueued', autoQueuedEvent('o/r'))
   expect(base.securityDay.startedByFactory(t.items.get(issue) as WorkItem)).toBe(false)
 })
 
@@ -2405,6 +2461,13 @@ it("a write run cut off by the model API's rate limit goes back to the queue, is
   expect(items.events(item.id).some((e) => ['summary', 'verification'].includes(e.kind))).toBe(
     false,
   )
+  // the mark is read by its cause and detail from here on, whatever its words
+  expect(items.events(item.id).at(-1)).toMatchObject({
+    cause: 'rate_limited',
+    detail: { model: 'm', until: retryAt },
+  })
+  reword(items)
+  expect([...items.cutOffRuns(item.id)]).toEqual([cut?.id])
   // what it carried waits for the retry
   expect(items.pendingMessages(item.id)).toEqual(['use the existing hook'])
   expect(prompts).toHaveLength(1)
@@ -3277,9 +3340,7 @@ it('sync records how a PR stands against the default branch and says once when i
   await factory.syncPrs()
   await factory.syncPrs()
   expect(items.pulls.state(item.id)?.sync).toBe('conflict')
-  expect(
-    items.events(item.id).filter((e) => e.text?.includes('conflicts with the default branch')),
-  ).toHaveLength(1)
+  expect(items.events(item.id).filter((e) => e.cause === 'pr_conflict')).toHaveLength(1)
 })
 
 it('/tiller update on the PR runs the update instead of sending the word to the agent', async () => {
@@ -3724,12 +3785,16 @@ it('a task whose files overlap with an open pull request waits behind it after i
   expect(hold?.text).toBe(said)
   // said once on the timeline, not on every pass of the queue
   await factory.drain()
-  expect(items.events(item.id).filter((e) => e.text === said)).toHaveLength(1)
+  expect(items.events(item.id).filter((e) => e.cause === 'held')).toMatchObject([
+    { text: said, detail: { task: other.id } },
+  ])
   expect(items.get(item.id)?.state).toBe('QUEUED')
 
   // `tiller task run` names what stays queued
   expect(await factory.drain()).toEqual([{ id: item.id, waits: said }])
 
+  // that it was held is read from the entry's cause, whatever its words
+  reword(items)
   // the pull request is merged into the default branch: the task starts from there, without a
   // second assessment, though a manual task otherwise keeps the base it was created at
   const assessedAt = items.get(item.id)?.base_commit
@@ -3847,16 +3912,15 @@ for (const own of [false, true])
     if (own) expect(parents.slice(1)).toContain(head)
     else expect(await repo.head()).toBe(head)
 
-    // once: the default branch moves on, the next run keeps its base
+    // once, whatever the entry's words: the default branch moves on, the next run keeps its base
+    reword(items)
     writeFileSync(join(remote, 'later.txt'), 'later')
     g('add', '-A')
     g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later')
     items.transition(item.id, ['FAILED'], 'QUEUED')
     await factory.drain()
     expect(items.get(item.id)?.base_commit).toBe(head)
-    expect(
-      items.events(item.id).filter((e) => e.text?.includes(`(it waited for ${before.id})`)),
-    ).toHaveLength(1)
+    expect(items.events(item.id).filter((e) => e.cause === 'waited')).toHaveLength(1)
   })
 
 /** A task of a split series that has run once, on the base it was created at: its workspace is there. */
@@ -3913,9 +3977,7 @@ it('a task whose runs all came after the part before it was merged is not caught
   await factory.drain()
   expect(items.get(item.id)?.base_commit).toBe(base)
   expect(await repo.head()).toBe(own)
-  expect(items.events(item.id).some((e) => e.text?.includes(`(it waited for ${before.id})`))).toBe(
-    false,
-  )
+  expect(items.events(item.id).some((e) => e.cause === 'waited')).toBe(false)
 })
 
 it('a catch-up with an earlier merge still open merges nothing, says so once and is not tried again', async () => {
@@ -3936,8 +3998,7 @@ it('a catch-up with an earlier merge still open merges nothing, says so once and
   expect(await repo.merging()).toBe(true)
   expect(await repo.conflicts()).toEqual(['shared.txt'])
   const skipped = `base not brought up to date (it waited for ${before.id}): an earlier update is still open; after it is resolved run tiller task update`
-  const said = () =>
-    items.events(item.id).filter((e) => e.text?.includes(`(it waited for ${before.id})`))
+  const said = () => items.events(item.id).filter((e) => e.cause === 'waited')
   expect(said().map((e) => e.text)).toEqual([skipped])
 
   // not tried again: the open merge is resolved and the next run starts, still no catch-up
@@ -3989,7 +4050,7 @@ it('a task that waits for the part before it does not hold that part back by the
   expect(await factory.drain()).toEqual([])
   expect(items.preflight(part.id)?.verdict).toBe('pass')
   expect(factory.heldBy(part.id)).toBeNull()
-  expect(items.events(part.id).some((e) => e.text?.startsWith('waits for'))).toBe(false)
+  expect(items.events(part.id).some((e) => e.cause === 'held')).toBe(false)
   // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
   expect(items.get(part.id)?.state).toBe('FAILED')
 
@@ -4037,7 +4098,7 @@ for (const [name, extra] of [
     expect(await factory.drain()).toEqual([])
     // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
     expect(items.get(item.id)?.state).toBe('FAILED')
-    expect(items.events(item.id).some((e) => /^waits for /.test(e.text ?? ''))).toBe(false)
+    expect(items.events(item.id).some((e) => e.cause === 'held')).toBe(false)
   })
 
 it('a repository can hold back where the factory does not', async () => {
@@ -4146,7 +4207,7 @@ it('a task waiting for a person without activity for overlap_stale_days holds no
   await factory.drain()
   // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
   expect(items.get(item.id)?.state).toBe('FAILED')
-  expect(items.events(item.id).some((e) => /^waits for /.test(e.text ?? ''))).toBe(false)
+  expect(items.events(item.id).some((e) => e.cause === 'held')).toBe(false)
 })
 
 it('factory.repos.<repo>.queue.overlap_stale_days overrides the factory: a quiet task holds longer', async () => {
@@ -6524,16 +6585,12 @@ async function eligibleTask() {
   // GitHub's auto-merge events on the pull request: none unless a test says
   const events: AutoMergeEvent[] = []
   forge.autoMergeEvents = async () => events
-  const timeline = () =>
-    items
-      .events(item.id)
-      .filter(
-        (e) =>
-          e.actor === 'factory' &&
-          /^(auto-merge|enabling auto-merge|merge decision: merge;)/.test(e.text ?? ''),
-      )
-      .map((e) => e.text)
-  return { ...fx, head, live, pr, gate, calls, events, timeline, deps: internals.deps }
+  const autoMerges = () =>
+    items.events(item.id).filter((e) => e.actor === 'factory' && e.cause?.startsWith('auto_merge_'))
+  const timeline = () => autoMerges().map((e) => e.text)
+  /** the kinds of those entries, oldest first */
+  const kinds = () => autoMerges().map((e) => e.cause?.slice('auto_merge_'.length))
+  return { ...fx, head, live, pr, gate, calls, events, timeline, kinds, deps: internals.deps }
 }
 
 it('security.merge: auto: an eligible pull request is marked ready and gets auto-merge, never merged', async () => {
@@ -6856,7 +6913,7 @@ it('security.merge: auto: GitHub refusing auto-merge leaves the head to a human,
 })
 
 it('a push by someone else turns the factory auto-merge off for good, with or without a CI reading', async () => {
-  const { factory, calls, timeline, pr, deps, push } = await eligibleTask()
+  const { factory, calls, timeline, kinds, pr, deps, push } = await eligibleTask()
   await factory.syncPrs()
   expect(pr.autoMerge).toBe(true)
   // someone pushed to the branch (a commit the factory's repository does not have), and CI
@@ -6877,11 +6934,115 @@ it('a push by someone else turns the factory auto-merge off for good, with or wi
   pr.head = push('other.txt', 'a commit of main, not of the task branch\n')
   await factory.syncPrs()
   expect(calls).toHaveLength(n)
-  expect(timeline().filter((t) => t?.startsWith('auto-merge stays off'))).toHaveLength(1)
+  expect(kinds()).toEqual(['enabling', 'enabled', 'human'])
+})
+
+it('auto-merge is acted on by the cause and detail of its entries, whatever their words', async () => {
+  // on, then the head moved: turned off, once
+  const on = await eligibleTask()
+  await on.factory.syncPrs()
+  expect(on.items.events(on.item.id).at(-1)).toMatchObject({
+    cause: 'auto_merge_enabled',
+    detail: { pr: 7, head: on.head },
+  })
+  reword(on.items)
+  on.pr.head = 'f'.repeat(40)
+  await on.factory.syncPrs()
+  expect(on.calls.at(-1)).toBe('disable #7')
+  expect(on.kinds()).toEqual(['enabling', 'enabled', 'human'])
+  // a human took it over: never on again, on the head it was on either
+  reword(on.items)
+  const n = on.calls.length
+  on.pr.head = on.head
+  await on.factory.syncPrs()
+  expect(on.calls).toHaveLength(n)
+  expect(on.kinds()).toHaveLength(3)
+
+  // turned off on GitHub: never on again
+  const off = await eligibleTask()
+  await off.factory.syncPrs()
+  reword(off.items)
+  off.pr.autoMerge = false
+  await off.factory.syncPrs()
+  reword(off.items)
+  await off.factory.syncPrs()
+  expect(off.kinds()).toEqual(['enabling', 'enabled', 'human_off'])
+  expect(off.calls).toEqual(['gate main', `enable #7 ${off.head}`])
+
+  // a refusal and a wait are said once; another reason, or no draft any more, is said again
+  const said = await eligibleTask()
+  const pass = async () => {
+    await said.factory.syncPrs()
+    reword(said.items)
+    await said.factory.syncPrs()
+    return said.kinds()
+  }
+  said.gate.required = ['ci', 'build']
+  expect(await pass()).toEqual(['waits'])
+  said.gate.allowed = 'not allowed'
+  expect(await pass()).toEqual(['waits', 'refused'])
+  said.pr.draft = false
+  expect(await pass()).toEqual(['waits', 'refused', 'refused'])
+  said.gate.allowed = 'not allowed at all'
+  expect(await pass()).toEqual(['waits', 'refused', 'refused', 'refused'])
+})
+
+it("auto-merge from before entries had a cause is still the factory's: turned off when the head moves, a takeover kept", async () => {
+  const at = (head: string) => `on PR #7 at ${head.slice(0, 7)}`
+  const fx = await eligibleTask()
+  oldRow(fx.items, fx.item.id, 'pr', `enabling auto-merge ${at(fx.head)}: asking GitHub`)
+  oldRow(fx.items, fx.item.id, 'pr', `auto-merge enabled ${at(fx.head)} (squash): …`)
+  fx.pr.autoMerge = true
+  // the same head, by its first 7 characters: kept on
+  await fx.factory.syncPrs()
+  expect(fx.calls).toEqual([])
+  fx.pr.head = 'f'.repeat(40)
+  await fx.factory.syncPrs()
+  expect(fx.calls).toEqual(['disable #7'])
+  expect(fx.kinds()).toEqual(['enabling', 'enabled', 'human'])
+
+  // a factory of that build still runs and took note of a human after this build's entries
+  const taken = await eligibleTask()
+  await taken.factory.syncPrs()
+  oldRow(taken.items, taken.item.id, 'pr', `auto-merge stays off ${at(taken.head)}: alice …`)
+  taken.pr.autoMerge = false
+  await taken.factory.syncPrs()
+  expect(taken.calls).toEqual(['gate main', `enable #7 ${taken.head}`])
+  expect(taken.kinds()).toEqual(['enabling', 'enabled', 'human'])
+
+  // what it said once is not said again
+  const said = await eligibleTask()
+  said.gate.allowed = 'not allowed'
+  const refused = `auto-merge refused ${at(said.head)}: not allowed; the pull request stays a draft, a human merges`
+  oldRow(said.items, said.item.id, 'pr', refused)
+  await said.factory.syncPrs()
+  expect(said.timeline()).toEqual([refused])
+})
+
+it('an auto-merge entry that cannot be read keeps it from being turned on again, and the one that is on is still turned off', async () => {
+  for (const cause of ['auto_merge_enabled', 'auto_merge_paused']) {
+    const fx = await eligibleTask()
+    await fx.factory.syncPrs()
+    expect(fx.pr.autoMerge).toBe(true)
+    // without a detail, or of a later build
+    oldRow(fx.items, fx.item.id, 'pr', 'x', { cause: cause as EventCause })
+    // the same head: kept on
+    await fx.factory.syncPrs()
+    expect(fx.pr.autoMerge).toBe(true)
+    fx.pr.head = 'f'.repeat(40)
+    await fx.factory.syncPrs()
+    expect(fx.calls).toEqual(['gate main', `enable #7 ${fx.head}`, 'disable #7'])
+    expect(fx.kinds().at(-1)).toBe('disabled')
+    // back at a head that may merge: not turned on again
+    fx.pr.head = fx.head
+    await fx.factory.syncPrs()
+    expect(fx.calls).toHaveLength(3)
+  }
 })
 
 it('a head the factory recorded pushing is its own, though its repository was made again from a new base', async () => {
-  const { factory, calls, timeline, pr, item, items, repo, push, root } = await eligibleTask()
+  const { factory, calls, timeline, kinds, pr, item, items, repo, push, root } =
+    await eligibleTask()
   const head = pr.head
   items.pulls.addPush(item.id, head)
   // a run of a task that moves to its branch's head: the base moved, the task's git dir is made
@@ -6897,7 +7058,7 @@ it('a head the factory recorded pushing is its own, though its repository was ma
   ).toBe(false)
   await factory.syncPrs()
   expect(calls).toEqual(['gate main', `enable #7 ${head}`])
-  expect(timeline().some((t) => t?.startsWith('auto-merge stays off'))).toBe(false)
+  expect(kinds()).not.toContain('human')
   // a head the factory did not record pushing is someone else's, repository or not
   pr.head = 'f'.repeat(40)
   await factory.syncPrs()
@@ -7161,14 +7322,8 @@ it('auto-merge a human turned on is left alone', async () => {
 
 it('a crash while asking GitHub never leaves the factory auto-merge looking like a human one', async () => {
   const asked = await eligibleTask()
-  const at = asked.head.slice(0, 7)
   // the factory stopped after asking: GitHub turned it on, no answer was recorded
-  asked.items.event(
-    asked.item.id,
-    'factory',
-    'pr',
-    `enabling auto-merge on PR #7 at ${at}: asking GitHub`,
-  )
+  asked.items.say(asked.item.id, 'pr', enablingEvent(7, asked.head))
   asked.pr.autoMerge = true
   asked.pr.head = 'f'.repeat(40)
   await asked.factory.syncPrs()
@@ -7178,12 +7333,7 @@ it('a crash while asking GitHub never leaves the factory auto-merge looking like
   // the same, on the same head: GitHub's "on" is recorded, so a later switch-off is someone's
   const seen = await eligibleTask()
   const at2 = seen.head.slice(0, 7)
-  seen.items.event(
-    seen.item.id,
-    'factory',
-    'pr',
-    `enabling auto-merge on PR #7 at ${at2}: asking GitHub`,
-  )
+  seen.items.say(seen.item.id, 'pr', enablingEvent(7, seen.head))
   seen.pr.autoMerge = true
   await seen.factory.syncPrs()
   expect(seen.timeline().at(-1)).toBe(
@@ -7201,12 +7351,7 @@ it('a crash while asking GitHub never leaves the factory auto-merge looking like
   expect(seen.calls).toEqual([])
   // GitHub never turned it on: asked again, not taken for a human's switch-off
   const lost = await eligibleTask()
-  lost.items.event(
-    lost.item.id,
-    'factory',
-    'pr',
-    `enabling auto-merge on PR #7 at ${lost.head.slice(0, 7)}: asking GitHub`,
-  )
+  lost.items.say(lost.item.id, 'pr', enablingEvent(7, lost.head))
   await lost.factory.syncPrs()
   expect(lost.timeline().at(1)).toBe(
     `auto-merge not confirmed on PR #7 at ${lost.head.slice(0, 7)}: no answer from GitHub was recorded (the factory stopped, or the request failed), and auto-merge is off; decided again`,
@@ -7266,12 +7411,7 @@ it('an unconfirmed auto-merge GitHub shows off is asked again only when GitHub n
   /** the factory asked at `head` a minute ago and no answer was recorded; GitHub shows auto-merge off */
   const asked = async () => {
     const fx = await eligibleTask()
-    fx.items.event(
-      fx.item.id,
-      'factory',
-      'pr',
-      `enabling auto-merge on PR #7 at ${fx.head.slice(0, 7)}: asking GitHub`,
-    )
+    fx.items.say(fx.item.id, 'pr', enablingEvent(7, fx.head))
     const status = fx.deps.forge.status
     fx.deps.forge.status = async (r, n) => ({ ...(await status(r, n)), author: 'tiller-bot' })
     return fx
@@ -7889,7 +8029,7 @@ async function lockfileTask(
     })
     // as intake queues it
     fx.items.transition(item.id, ['IMPORTED'], 'QUEUED')
-    fx.items.event(item.id, 'factory', 'enqueued', `${AUTO_QUEUED}: test`)
+    fx.items.say(item.id, 'enqueued', autoQueuedEvent('o/r'))
     if (!pm.preflight) fx.items.setPreflight(item.id, { ...NO_PREFLIGHT, verdict: 'skipped' })
     if (pm.security.queuedBy === 'human') {
       fx.items.transition(item.id, ['QUEUED'], 'WAITING_FOR_HUMAN')
@@ -8168,7 +8308,7 @@ it('registry facts follow the base: when the default branch moves after the pref
   // the facts, each read once (the not-imported note is an entry of its own)
   const registry = items
     .events(item.id)
-    .filter((e) => e.kind === 'registry' && !e.text?.includes('is not imported'))
+    .filter((e) => e.kind === 'registry' && e.cause !== 'not_imported')
   expect(registry).toHaveLength(2)
   expect(registry[1]?.text).toContain('- 4.17.21 (pnpm-lock.yaml) → 4.18.1')
   expect(registry[1]?.text).toMatch(/\(base moved: [0-9a-f]{8} → [0-9a-f]{8}\)$/)
@@ -8461,7 +8601,7 @@ it('a dependency nothing imports is noted on the timeline, in the facts and on t
     'lodash is not imported: no JS/TS source under the repository root imports or requires it, so the tests say nothing about the new version (a note, not a failure)',
   )
   // said once: the delivered tree agrees with the scan at the start
-  expect(events.filter((e) => e.text?.includes('lodash is not imported'))).toHaveLength(1)
+  expect(events.filter((e) => e.cause === 'not_imported')).toHaveLength(1)
   expect(items.get(item.id)?.body).toContain("- imported by the repository's code: no")
   expect(items.registry.get(item.id)?.facts?.notImported).toEqual(['.'])
 
@@ -8478,7 +8618,7 @@ it('a dependency nothing imports is noted on the timeline, in the facts and on t
   expect(used).toHaveLength(1)
   expect(used[0]).not.toContain('imports `lodash`')
   expect(fx.items.get(fx.item.id)?.body).not.toContain('imported by')
-  expect(fx.items.events(fx.item.id).some((e) => e.text?.includes('is not imported'))).toBe(false)
+  expect(fx.items.events(fx.item.id).some((e) => e.cause === 'not_imported')).toBe(false)
 })
 
 it('the import note follows the delivered tree: an import the agent adds is "now imported", one it removes is noted', async () => {
@@ -8493,12 +8633,10 @@ it('the import note follows the delivered tree: an import the agent adds is "now
     passes: true,
     prs,
   })
-  const texts = added.items
-    .events(added.item.id)
-    .filter((e) => e.kind === 'registry')
-    .map((e) => e.text ?? '')
-  expect(texts.filter((t) => t.startsWith('lodash is not imported:'))).toHaveLength(1)
-  expect(texts.at(-1)).toBe(
+  const registry = added.items.events(added.item.id).filter((e) => e.kind === 'registry')
+  expect(registry.filter((e) => e.cause === 'not_imported')).toHaveLength(1)
+  expect(registry.at(-1)).toMatchObject({ cause: 'now_imported', detail: { package: 'lodash' } })
+  expect(registry.at(-1)?.text).toBe(
     'lodash is now imported: a JS/TS source under the repository root of the delivered change imports or requires it',
   )
   expect(added.items.registry.get(added.item.id)?.facts?.notImported).toBeUndefined()
@@ -8517,8 +8655,8 @@ it('the import note follows the delivered tree: an import the agent adds is "now
     passes: true,
     prs: noted,
   })
-  const said = removed.items.events(removed.item.id).filter((e) => e.text?.includes('imported'))
-  expect(said.map((e) => e.text?.split(':')[0])).toEqual(['lodash is not imported'])
+  const said = removed.items.events(removed.item.id).filter((e) => e.cause?.endsWith('_imported'))
+  expect(said).toMatchObject([{ cause: 'not_imported', detail: { package: 'lodash' } }])
   expect(removed.items.registry.get(removed.item.id)?.facts?.notImported).toEqual(['.'])
   expect(removed.items.get(removed.item.id)?.body).toContain(
     "- imported by the repository's code: no",
@@ -8976,6 +9114,7 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
     disable: () => Promise<void>,
     onGitHub = true,
     entry = 'auto-merge enabled on PR #1 at abc1234 (squash): …',
+    damaged = false,
   ) => {
     const calls: string[] = []
     const fx = await lockfileTask({
@@ -8988,7 +9127,9 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
       // the pull request is open, with auto-merge the factory enabled for an earlier head
       before: (items, item) => {
         items.pulls.setPr(item.id, { number: 1, url: 'https://github.com/o/r/pull/1' })
-        items.event(item.id, 'factory', 'pr', entry)
+        // (by the build before the entries had a cause)
+        oldRow(items, item.id, 'pr', entry)
+        if (damaged) oldRow(items, item.id, 'pr', 'x', { cause: 'auto_merge_enabled' })
       },
       forge: {
         status: async () => ({
@@ -9021,6 +9162,10 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   const verified = ok.items.lastVerified(ok.item.id)?.verdict?.head
   expect(verified).toMatch(/^[0-9a-f]{40}$/)
   expect(ok.items.pulls.pushed(ok.item.id, verified as string)).toBe(true)
+
+  // an entry after it that cannot be read does not make the factory forget it
+  const damaged = await deliver(async () => {}, true, undefined, true)
+  expect(damaged.calls).toEqual(['disable'])
 
   const refused = await deliver(async () => {
     throw new Error('GitHub GraphQL: Something went wrong')

@@ -130,17 +130,22 @@ CREATE TABLE IF NOT EXISTS work_events (
   -- who of the humans: the identity the authenticating proxy passed (`server.auth.proxy`);
   -- NULL = not known (the API token, the CLI, a PR comment, an entry from before)
   person TEXT,
-  -- what an `enqueued` entry sent the agent, as data rather than its text: `review_round` (the
-  -- factory's review round, see work_review_rounds.event_id), `findings_by_hand` (a person sent
-  -- the second reader's findings), `deep_findings_by_hand` (the deep reader's), `ci_failed` (the
-  -- failing CI checks of the pull request) or `base_update` (an update from the base branch that
-  -- conflicted or whose tests failed); on a `review` entry, `reading_skipped`: a setting left a
-  -- head unread (see work_reading_skips.event_id); NULL = none of these (or an entry from before
-  -- `ci_failed` and `base_update` were kept)
+  -- what the entry says, as data rather than its text (`EVENT_CAUSES` of factory/model.ts): what an
+  -- `enqueued` entry sent the agent, such as `review_round` (the factory's review round, see
+  -- work_review_rounds.event_id), `findings_by_hand`, `ci_failed` or `base_update`; on a `review`
+  -- entry, `reading_skipped`: a setting left a head unread (see work_reading_skips.event_id); on
+  -- the factory's own entries what its later decisions read, such as `rate_limited`, `auto_queued`,
+  -- `held` or `auto_merge_enabled`; NULL = none of these, or an entry from before its cause was
+  -- kept (read from its text, factory/event-cause.ts)
   cause TEXT,
   -- how a human's entry came: `mcp` = through an MCP client (an API call marked `x-tiller-via:
   -- mcp`, tiller.yaml `server.mcp`); NULL = otherwise (the dashboard, the CLI, an entry from before)
-  via TEXT
+  via TEXT,
+  -- the values the entry's text names, as JSON whose shape goes with its cause (`EVENT_DETAILS` of
+  -- factory/model.ts): the model and time of a `rate_limited` one, the pull request and head of an
+  -- `auto_merge_*` one; a reader's `review` entry says whose it is. It may hold text from GitHub.
+  -- NULL = none, or an entry from before
+  detail TEXT
 );
 -- A task's timeline is read on every poll and sync. An index names only columns its table has
 -- had from its first shape: this file runs on an older database before its migrations do.

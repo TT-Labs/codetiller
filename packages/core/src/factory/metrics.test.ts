@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { factoryMetrics, type TaskFacts, weekOf } from './metrics.js'
-import type { WorkEvent, WorkItem, WorkRun } from './model.js'
-import { describeHold } from './overlap.js'
+import type { Said, WorkEvent, WorkItem, WorkRun } from './model.js'
+import { heldEvent } from './overlap.js'
 import { bareVerdict } from './verdict.js'
 
 let seq = 0
@@ -19,6 +19,15 @@ const ev = (kind: WorkEvent['kind'], text: string | null = null): WorkEvent => (
       ? bareVerdict(text.includes('passed') ? 'pass' : text.includes('failed') ? 'fail' : 'error')
       : null,
 })
+/** an entry of the factory by its cause and detail, whatever its words */
+const said = (kind: WorkEvent['kind'], cause: Said['cause'], detail?: Said['detail']) => ({
+  ...ev(kind, 'reworded'),
+  cause,
+  detail: detail ?? null,
+})
+/** the factory merged the base head `head` into the task's branch */
+const merged = (head: string, conflict = false) => said('state', 'base_merged', { head, conflict })
+const conflicting = () => said('pr', 'pr_conflict')
 const run = (cost: number): WorkRun =>
   ({ id: `r${++seq}`, cost_usd: cost, duration_s: 10 }) as WorkRun
 const task = (
@@ -135,7 +144,7 @@ it('a message before the pull request opened is not a change asked for on it', (
       runs: [run(0.1), run(0.1)],
       events: [
         ev('run_started'),
-        ev('pr', 'no pull request: the task started on another branch'),
+        said('pr', 'no_pull_request'),
         ev('message', 'open it against main'),
         ev('run_started'),
         ev('pr', 'draft PR #1'),
@@ -214,39 +223,35 @@ it('a message the factory itself sent to the agent is not a human intervention',
 it('counts base merges and conflicts per task that ran, by the week it was created', () => {
   const created = (at: string) => ({ created_at: at }) as Partial<WorkItem>
   const at = (t: TaskFacts, c: string) => ({ ...t, item: { ...t.item, ...created(c) } })
-  const held = describeHold({ id: 'T-1', state: 'RUNNING', why: 'running', files: ['a.ts'] })
+  const { cause, detail } = heldEvent({
+    id: 'T-1',
+    state: 'RUNNING',
+    why: 'running',
+    files: ['a.ts'],
+  })
   const m = factoryMetrics([
     // week of Monday 2026-12-07: one clean merge, one merge with conflicts the forge then reports
     // too (one conflict), one PR conflict of its own that no update resolved yet
     at(
       task({
         runs: [run(0.1)],
-        events: [
-          ev('state', 'update 1a2b3c4d → 5e6f7a8b: merged without conflicts'),
-          ev('state', 'update 5e6f7a8b → 9a8b7c6d: 2 file(s) conflict; queued for the agent'),
-          ev('pr', 'PR #4 conflicts with the default branch: update the task to resolve it'),
-        ],
+        events: [merged('5e6f7a8b'), merged('9a8b7c6d', true), conflicting()],
       }),
       '2026-12-09T10:00:00Z',
     ),
     at(
       task({
         runs: [run(0.1)],
-        events: [
-          ev('pr', 'PR #5 conflicts with the default branch: update the task to resolve it'),
-        ],
+        events: [conflicting()],
       }),
       '2026-12-10T10:00:00Z',
     ),
     // same week, nothing moved
     at(task({ runs: [run(0.1)] }), '2026-12-13T23:00:00Z'),
     // next week: held back by its files, then nothing moved
-    at(task({ runs: [run(0.1)], events: [ev('state', held)] }), '2026-12-14T00:00:00Z'),
+    at(task({ runs: [run(0.1)], events: [said('state', cause, detail)] }), '2026-12-14T00:00:00Z'),
     // never ran: not counted
-    at(
-      task({ events: [ev('state', 'update 1a2b3c4d → 5e6f7a8b: merged without conflicts')] }),
-      '2026-12-14T00:00:00Z',
-    ),
+    at(task({ events: [merged('5e6f7a8b')] }), '2026-12-14T00:00:00Z'),
   ])
   expect(m.baseMoves).toEqual([
     {
@@ -268,52 +273,51 @@ it('counts base merges and conflicts per task that ran, by the week it was creat
       conflictsPerTask: 0,
     },
   ])
-  // the PR-open wording counts as held too
-  const pr = describeHold({ id: 'T-1', state: 'PR_OPEN', why: 'pr', pr: 3, files: ['a.ts'] })
+  // the words of an entry that says something else count for nothing; nor does the merge of a
+  // task that waited for the part before it
+  const words = [
+    { ...said('state', 'waited', { task: 'T-1' }), text: 'update 1a2b3c4d → 5e6f7a8b: merged …' },
+    { ...said('state', 'waited', { task: 'T-1' }), text: 'waits for T-1, which is running: …' },
+    { ...said('pr', 'auto_merge_waits', { pr: 4, head: 'h' }), text: 'PR #4 conflicts with x' },
+  ]
   expect(
-    factoryMetrics([
-      at(task({ runs: [run(0)], events: [ev('state', pr)] }), '2026-12-14T00:00:00Z'),
-    ]).baseMoves[0]?.held,
-  ).toBe(1)
+    factoryMetrics([at(task({ runs: [run(0)], events: words }), '2026-12-14T00:00:00Z')])
+      .baseMoves[0],
+  ).toMatchObject({ held: 0, merges: 0, conflicts: 0 })
   expect(weekOf('2026-12-20T23:59:59Z')).toBe('2026-12-14')
   expect(weekOf('2026-12-21T00:00:00Z')).toBe('2026-12-21')
 })
 
 it('a conflict counts once whether the forge reports it before or after the update', () => {
   const at = (t: TaskFacts) => ({ ...t, item: { ...t.item, created_at: '2026-12-14T00:00:00Z' } })
-  const found = 'PR #4 conflicts with the default branch: update the task to resolve it'
-  const merged = (from: string, to: string, files = 0) =>
-    ev(
-      'state',
-      files
-        ? `update ${from} → ${to}: ${files} file(s) conflict; queued for the agent`
-        : `update ${from} → ${to}: merged without conflicts`,
-    )
   const count = (...events: WorkEvent[]) =>
     factoryMetrics([at(task({ runs: [run(0.1)], events }))]).baseMoves[0]
   // the forge first (sync saw the conflict), then the update it asks for; found again meanwhile
-  expect(count(ev('pr', found), ev('pr', found), merged('1a2b3c4d', '5e6f7a8b', 2))).toMatchObject({
+  expect(count(conflicting(), conflicting(), merged('5e6f7a8b', true))).toMatchObject({
     merges: 1,
     conflicts: 1,
   })
   // the update first (sync saw `behind`), then the forge reports what it left
-  expect(count(merged('1a2b3c4d', '5e6f7a8b', 2), ev('pr', found))).toMatchObject({
+  expect(count(merged('5e6f7a8b', true), conflicting())).toMatchObject({
     merges: 1,
     conflicts: 1,
   })
   // the forge first, the update then merges cleanly after all: still one
-  expect(count(ev('pr', found), merged('1a2b3c4d', '5e6f7a8b'))).toMatchObject({
+  expect(count(conflicting(), merged('5e6f7a8b'))).toMatchObject({
     merges: 1,
     conflicts: 1,
   })
   // two base heads, two conflicts
   expect(
     count(
-      merged('1a2b3c4d', '5e6f7a8b', 2),
-      ev('pr', found),
-      merged('5e6f7a8b', '9a8b7c6d'),
-      ev('pr', found),
-      merged('9a8b7c6d', '0f1e2d3c', 1),
+      merged('5e6f7a8b', true),
+      conflicting(),
+      merged('9a8b7c6d'),
+      conflicting(),
+      merged('0f1e2d3c', true),
     ),
   ).toMatchObject({ merges: 3, conflicts: 2 })
+  // an old entry names the head by 8 characters, a new one in full: the same head
+  const full = `5e6f7a8b${'0'.repeat(32)}`
+  expect(count(merged('5e6f7a8b', true), merged(full, true))).toMatchObject({ conflicts: 1 })
 })

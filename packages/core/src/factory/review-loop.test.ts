@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { Store } from '../store/store.js'
+import { checkEventRows } from './event-rows.testing.js'
 import { WorkItems } from './items.js'
 import {
   REVIEW_DEFAULTS,
@@ -26,6 +27,8 @@ import {
   titleKey,
   toReopen,
 } from './review-loop.js'
+
+checkEventRows()
 
 const f = (title: string, over: Partial<ReviewFinding> = {}): ReviewFinding => ({
   kind: 'quality',

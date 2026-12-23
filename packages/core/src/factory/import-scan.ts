@@ -2,6 +2,7 @@ import type { Dirent } from 'node:fs'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import type { AlertRow } from './dependabot.js'
+import { detailOf, type Said, type WorkEvent } from './model.js'
 
 /**
  * Whether the repository's own code uses a dependency (#138): a plain text scan of the JS/TS
@@ -112,30 +113,33 @@ export const scannedIn = (dirs: string[]) =>
   dirs.map((d) => (d === '.' ? 'the repository root' : `\`${d}/\``)).join(', ')
 
 /** the timeline's word on a package nothing imports */
-export const notImportedText = (u: { package: string; dirs: string[] }) =>
-  `${u.package} is not imported: no JS/TS source under ${scannedIn(u.dirs)} imports or requires it, so the tests say nothing about the new version (a note, not a failure)`
+export const notImportedEvent = (u: { package: string; dirs: string[] }): Said<'not_imported'> => ({
+  text: `${u.package} is not imported: no JS/TS source under ${scannedIn(u.dirs)} imports or requires it, so the tests say nothing about the new version (a note, not a failure)`,
+  cause: 'not_imported',
+  detail: { package: u.package },
+})
 
 /** the pull request's word on it */
 export const notImportedNote = (u: { package: string; dirs: string[] }) =>
   `> [!NOTE]\n> Nothing in the repository imports \`${u.package}\`: no JS/TS source under ${scannedIn(u.dirs)} imports or requires it. The tests say nothing about the new version; check it by its changelog.`
 
 /** the timeline's word on a package a scan finds imported after an earlier one did not */
-export const nowImportedText = (u: { package: string; dirs: string[] }) =>
-  `${u.package} is now imported: a JS/TS source under ${scannedIn(u.dirs)} of the delivered change imports or requires it`
+export const nowImportedEvent = (u: { package: string; dirs: string[] }): Said<'now_imported'> => ({
+  text: `${u.package} is now imported: a JS/TS source under ${scannedIn(u.dirs)} of the delivered change imports or requires it`,
+  cause: 'now_imported',
+  detail: { package: u.package },
+})
 
 /**
  * What the timeline last said of the package's imports: true = not imported, false = now
  * imported, undefined = nothing.
  */
 export function lastSaidNotImported(
-  events: { kind: string; text: string | null }[],
+  events: Pick<WorkEvent, 'cause' | 'detail'>[],
   name: string,
 ): boolean | undefined {
-  const said = events.findLast(
-    (e) =>
-      e.kind === 'registry' &&
-      (e.text?.startsWith(`${name} is not imported:`) ||
-        e.text?.startsWith(`${name} is now imported:`)),
-  )
-  return said ? said.text?.startsWith(`${name} is not imported:`) : undefined
+  const about = (e: Pick<WorkEvent, 'cause' | 'detail'>) =>
+    detailOf(e, 'not_imported') ?? detailOf(e, 'now_imported')
+  const said = events.findLast((e) => about(e)?.package === name)
+  return said && said.cause === 'not_imported'
 }

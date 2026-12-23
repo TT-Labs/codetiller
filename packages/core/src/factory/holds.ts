@@ -1,9 +1,9 @@
 import type { FactoryDeps } from './deps.js'
 import type { WorkItems } from './items.js'
 import {
-  describeHold,
   type FileHold,
   fileHold as findFileHold,
+  heldEvent,
   type InFlight,
   inFlight,
 } from './overlap.js'
@@ -52,8 +52,9 @@ export class Holds {
     if (said === this.fileHolds.get(id)) return hold
     if (said && hold) {
       this.fileHolds.set(id, said)
-      this.items.event(id, 'factory', 'state', describeHold(hold))
-      this.deps.log?.(`${id}: ${describeHold(hold)}`)
+      const event = heldEvent(hold)
+      this.items.say(id, 'state', event)
+      this.deps.log?.(`${id}: ${event.text}`)
     } else this.fileHolds.delete(id)
     return hold
   }

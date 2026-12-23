@@ -260,7 +260,8 @@ export const taskRoutes = (ctx: ServerContext) => {
         return c.json({
           item,
           runs,
-          events,
+          // without `detail`: it is what the factory decides by, and may hold text from GitHub
+          events: events.map(({ detail: _, ...e }) => e),
           pr: factory().items.pulls.pr(id) ?? null,
           /** how the PR stands against the branch it targets at the last sync: current, behind, conflict */
           prState: factory().items.pulls.state(id) ?? null,

@@ -4,12 +4,17 @@ import { verdictOfText } from '../store/migrate-verdicts.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import { Alerts } from './dependabot.js'
+import { classified, noKnownCause, RATE_LIMITED_LIKE } from './event-cause.js'
 import { FactoryCosts } from './factory-costs.js'
 import { FindingIds } from './finding-ids.js'
 import {
   type Actor,
+  detailOf,
+  detailSchema,
   type EventCause,
-  RATE_LIMITED,
+  type EventDetail,
+  knownCause,
+  type Said,
   type Via,
   type WorkEvent,
   type WorkEventKind,
@@ -119,6 +124,23 @@ export interface WorkOrder {
   parent_id: string
   position: number
   total: number
+}
+
+/**
+ * the cause and detail an entry is stored with: a cause this build knows (`knownCause`), and a
+ * detail that fits it; null = none, or not readable
+ */
+function storedCause(e: {
+  cause: string | null
+  kind: string
+  detail: string | null
+}): Pick<WorkEvent, 'cause' | 'detail'> {
+  const cause = knownCause(e.cause)
+  const schema = detailSchema(cause, e.kind)
+  const detail = schema
+    ? fromJson(e.detail, schema, `detail of a ${cause ?? e.kind} timeline entry`)
+    : null
+  return { cause, detail }
 }
 
 /**
@@ -291,8 +313,9 @@ export class WorkItems {
   /**
    * One entry of the task's timeline. `person`: which human, as the authenticating proxy in front
    * of the dashboard named them (`server.auth.proxy`); absent = not known (token, CLI).
-   * `cause`: what an `enqueued` entry sent the agent ({@link EventCause}). `via`: `mcp` = the
-   * human acted through an MCP client (an API call marked so, `server.mcp`). Returns the entry's id.
+   * `cause`: what the entry says, as data ({@link EventCause}), and `detail` the values it names;
+   * the factory's entries that have one are written with {@link say}. `via`: `mcp` = the human
+   * acted through an MCP client (an API call marked so, `server.mcp`). Returns the entry's id.
    */
   event(
     itemId: string,
@@ -303,9 +326,10 @@ export class WorkItems {
     person?: string,
     cause?: EventCause,
     via?: Via,
+    detail?: EventDetail,
   ): number {
     this.db.run(
-      'INSERT INTO work_events (item_id, at, actor, kind, text, run_id, person, cause, via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO work_events (item_id, at, actor, kind, text, run_id, person, cause, via, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       itemId,
       this.db.now(),
       actor,
@@ -315,8 +339,15 @@ export class WorkItems {
       actor === 'human' ? (person ?? null) : null,
       cause ?? null,
       actor === 'human' ? (via ?? null) : null,
+      toJson(detail),
     )
     return this.db.one<{ id: number }>('SELECT last_insert_rowid() AS id')?.id ?? 0
+  }
+
+  /** An entry of the factory that something reads: its text, cause and detail together. */
+  say(itemId: string, kind: WorkEventKind, said: Said, runId?: string): number {
+    const { text, cause, detail } = said
+    return this.event(itemId, 'factory', kind, text, runId, undefined, cause, undefined, detail)
   }
 
   /**
@@ -335,14 +366,19 @@ export class WorkItems {
     )
   }
 
+  /**
+   * The task's timeline, oldest first. An entry of the factory without a cause may be from a build
+   * before causes: its cause and detail are read from its text (`event-cause.ts`).
+   */
   events(itemId: string): WorkEvent[] {
     return this.db
-      .all<Omit<WorkEvent, 'verdict'> & { verdict: string | null }>(
-        'SELECT * FROM work_events WHERE item_id = ? ORDER BY id',
-        itemId,
-      )
+      .all<
+        Omit<WorkEvent, 'verdict' | 'detail'> & { verdict: string | null; detail: string | null }
+      >('SELECT * FROM work_events WHERE item_id = ? ORDER BY id', itemId)
+      .map((row) => ({ ...row, ...storedCause(row) }))
       .map((e) => ({
         ...e,
+        ...(e.actor === 'factory' && e.cause === null ? classified(e) : {}),
         verdict:
           fromJson(e.verdict, VerdictSchema, 'verification verdict') ??
           // no stored verdict on an entry that states one: written by a factory of the build
@@ -396,11 +432,12 @@ export class WorkItems {
       `SELECT id, text, actor FROM work_events WHERE item_id = ? AND kind = 'message' AND id > COALESCE(
          (SELECT MAX(r.id) FROM work_events r WHERE r.item_id = ? AND r.kind = 'run_started'
             AND NOT EXISTS (SELECT 1 FROM work_events m WHERE m.item_id = r.item_id
-              AND m.run_id = r.run_id AND m.kind = 'state' AND m.text LIKE ?)), 0)
+              AND m.run_id = r.run_id AND m.kind = 'state'
+              AND (m.cause = 'rate_limited' OR (${noKnownCause('m.cause')} AND m.text LIKE ?)))), 0)
        ORDER BY id`,
       itemId,
       itemId,
-      `${RATE_LIMITED}%`,
+      RATE_LIMITED_LIKE,
     )
   }
 
@@ -408,20 +445,37 @@ export class WorkItems {
   cutOffRuns(itemId: string): Set<string> {
     const rows = this.db.all<{ run_id: string }>(
       `SELECT run_id FROM work_events WHERE item_id = ? AND kind = 'state' AND run_id IS NOT NULL
-         AND text LIKE ?`,
+         AND (cause = 'rate_limited' OR (${noKnownCause('cause')} AND text LIKE ?))`,
       itemId,
-      `${RATE_LIMITED}%`,
+      RATE_LIMITED_LIKE,
     )
     return new Set(rows.map((r) => r.run_id))
   }
 
-  /** Every rate-limit mark of every task, oldest first: what the back-off of each model is read from. */
-  rateLimitMarks(): { item_id: string; at: string; text: string }[] {
-    return this.db.all(
-      `SELECT item_id, at, text FROM work_events WHERE kind = 'state' AND run_id IS NOT NULL
-         AND text LIKE ? ORDER BY id`,
-      `${RATE_LIMITED}%`,
-    )
+  /**
+   * Every rate-limit mark of every task, oldest first: what the back-off of each model is read
+   * from. One that does not say its model and time is left out.
+   */
+  rateLimitMarks(): { item_id: string; at: string; detail: { model: string; until: string } }[] {
+    return this.db
+      .all<{
+        item_id: string
+        at: string
+        actor: Actor
+        kind: WorkEventKind
+        text: string
+        cause: EventCause | null
+        detail: string | null
+      }>(
+        `SELECT item_id, at, actor, kind, text, cause, detail FROM work_events
+         WHERE kind = 'state' AND run_id IS NOT NULL
+           AND (cause = 'rate_limited' OR (${noKnownCause('cause')} AND text LIKE ?)) ORDER BY id`,
+        RATE_LIMITED_LIKE,
+      )
+      .flatMap((row) => {
+        const detail = detailOf(classified({ ...row, ...storedCause(row) }), 'rate_limited')
+        return detail ? [{ item_id: row.item_id, at: row.at, detail }] : []
+      })
   }
 
   startRun(run: Pick<WorkRun, 'id' | 'item_id' | 'config_id' | 'session_id'>): WorkRun {

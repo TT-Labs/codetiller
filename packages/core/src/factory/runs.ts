@@ -13,7 +13,7 @@ import { missingCommands } from '../transcript/missing.js'
 import { runIdFor } from '../util/ids.js'
 import { diffStats } from '../workspace/git.js'
 import { approachNext, parseApproach, renderApproach } from './approach.js'
-import { NOT_AUTO_QUEUED, securitySetting } from './auto-queue.js'
+import { notStartedEvent, waitsForBudgetEvent } from './auto-queue.js'
 import {
   DailyBudgetReservedError,
   DailyBudgetSpentError,
@@ -38,14 +38,17 @@ import {
   workSoFar,
 } from './followup.js'
 import { forgeSafe } from './forge-text.js'
-import { notImportedText, scanImports } from './import-scan.js'
+import { notImportedEvent, scanImports } from './import-scan.js'
 import type { ApproachWritten, Preflight, WorkItems } from './items.js'
 import { type FactoryRun, spentOver } from './launcher.js'
 import type { RunManifest } from './manifest.js'
 import { checks, issueText, openMergeMessage } from './messages.js'
 import {
   type AgentSignal,
+  detailOf,
   parseSignal,
+  type Said,
+  saysTheSame,
   type WorkItem,
   type WorkRun,
   type WorkState,
@@ -68,11 +71,11 @@ import {
 import {
   backoffSeconds,
   cutOffStreak,
-  exhaustedText,
+  exhaustedEvent,
   preflightCutOffStreak,
   RATE_LIMIT_RETRIES,
   rateLimited,
-  retryText,
+  retryEvent,
 } from './rate-limit.js'
 import {
   blocked,
@@ -296,11 +299,12 @@ export class Runs {
     const item = this.base.mustGet(id)
     if (item.state !== 'QUEUED' && !this.items.transition(id, from, 'QUEUED')) return true
     this.base.securityDay.wait(id)
-    const text = `waits in the queue: what is left today (UTC) of ${securitySetting(item.repo, 'max_cost_usd_per_day')} is held by runs in flight`
+    const said = waitsForBudgetEvent(item.repo)
     // said once per wait, not each time it is looked at again
-    if (this.items.events(id).at(-1)?.text !== text) {
-      this.items.event(id, 'factory', 'state', text)
-      this.base.log(`${id}: ${text}`)
+    const last = this.items.events(id).at(-1)
+    if (!last || !saysTheSame(last, said)) {
+      this.items.say(id, 'state', said)
+      this.base.log(`${id}: ${said.text}`)
     }
     return true
   }
@@ -308,21 +312,10 @@ export class Runs {
   /** The daily cost limit is spent: the run does not start (see `dailyBudgetSpent`). True. */
   private notStarted(id: string, from: readonly WorkState[]): true {
     const item = this.base.mustGet(id)
-    const setting = securitySetting(item.repo, 'max_cost_usd_per_day')
     if (this.items.transitionUnrun(id, from, 'IMPORTED'))
-      this.items.event(
-        id,
-        'factory',
-        'state',
-        `${NOT_AUTO_QUEUED}: ${setting} is spent for today (UTC); not started, stays IMPORTED`,
-      )
+      this.items.say(id, 'state', notStartedEvent(item.repo, 'IMPORTED'))
     else if (this.items.transition(id, from, 'WAITING_FOR_HUMAN'))
-      this.items.event(
-        id,
-        'factory',
-        'state',
-        `${setting} is spent for today (UTC): not started; enqueue it to run anyway`,
-      )
+      this.items.say(id, 'state', notStartedEvent(item.repo, 'WAITING_FOR_HUMAN'))
     this.base.log(`${id}: daily cost limit of ${item.repo} spent: not started`)
     return true
   }
@@ -377,7 +370,7 @@ export class Runs {
     // (a scan that could not run says nothing)
     const scan = await scanImports(ws, this.items.alerts.forItem(id))
     if (scan && !scan.imported) {
-      this.items.event(id, 'factory', 'registry', notImportedText(scan))
+      this.items.say(id, 'registry', notImportedEvent(scan))
       if ('facts' in result) result = { facts: { ...result.facts, notImported: scan.dirs } }
     }
     if ('none' in result) {
@@ -448,10 +441,10 @@ export class Runs {
         if (head !== item.base_commit) {
           this.items.setBase(item.id, head)
           const moved = `base moved to the current ${branchWords(branch).slice('the '.length)}: ${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}${why}`
-          this.items.event(item.id, 'factory', 'state', moved)
+          if (waited) this.items.say(item.id, 'state', waitedEvent(moved, waited))
+          else this.items.event(item.id, 'factory', 'state', moved)
           current = this.base.mustGet(item.id)
-        } else if (waited)
-          this.items.event(item.id, 'factory', 'state', currentWords(branch, head, waited))
+        } else if (waited) this.items.say(item.id, 'state', currentEvent(branch, head, waited))
       }
       if (made && current.base_commit !== item.base_commit) await repo.dispose()
       if (!made || current.base_commit !== item.base_commit)
@@ -481,7 +474,7 @@ export class Runs {
     const branch = pr ? this.base.branches.branchOf(item) : await this.startBranch(item)
     const head = await this.base.branches.branchHead(item.repo, branch)
     if (head === item.base_commit) {
-      this.items.event(item.id, 'factory', 'state', currentWords(branch, head, waited))
+      this.items.say(item.id, 'state', currentEvent(branch, head, waited))
       return item
     }
     const from = `${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
@@ -496,11 +489,13 @@ export class Runs {
       await repo.dispose()
       this.items.setBase(item.id, head)
       await repo.init(cache, head, item.branch)
-      this.items.event(
+      this.items.say(
         item.id,
-        'factory',
         'state',
-        `base moved to the current ${branchWords(branch).slice('the '.length)}: ${from}${waitedWords(waited)}`,
+        waitedEvent(
+          `base moved to the current ${branchWords(branch).slice('the '.length)}: ${from}${waitedWords(waited)}`,
+          waited,
+        ),
       )
       return this.base.mustGet(item.id)
     }
@@ -511,23 +506,24 @@ export class Runs {
       // an earlier merge is still open: this run resolves it, as any run does (`openMergeMessage`).
       // The catch-up is not tried again; a person updates the task once that merge is resolved
       if (!(e instanceof OpenUpdateError)) throw e
-      this.items.event(
+      this.items.say(
         item.id,
-        'factory',
         'state',
-        `base not brought up to date${waitedWords(waited)}: an earlier update is still open; after it is resolved run tiller task update`,
+        waitedEvent(
+          `base not brought up to date${waitedWords(waited)}: an earlier update is still open; after it is resolved run tiller task update`,
+          waited,
+        ),
       )
       return item
     }
-    this.items.event(
+    const result =
+      'conflicts' in merged
+        ? `${merged.conflicts.length} file(s) conflict; the agent resolves them in this run`
+        : 'merged without conflicts'
+    this.items.say(
       item.id,
-      'factory',
       'state',
-      `update ${from}${waitedWords(waited)}: ${
-        'conflicts' in merged
-          ? `${merged.conflicts.length} file(s) conflict; the agent resolves them in this run`
-          : 'merged without conflicts'
-      }`,
+      waitedEvent(`update ${from}${waitedWords(waited)}: ${result}`, waited),
     )
     return this.base.mustGet(item.id)
   }
@@ -1296,11 +1292,11 @@ Asking once more.`
     const until = new Date(limits.now() + backoffSeconds(n, retryAfterS) * 1000)
     limits.hold(model, until.getTime())
     if (n > RATE_LIMIT_RETRIES) {
-      items.event(id, 'factory', 'state', exhaustedText(model, until, n), runId)
+      items.say(id, 'state', exhaustedEvent(model, until, n), runId)
       items.transition(id, [from], 'FAILED')
       return false
     }
-    items.event(id, 'factory', 'state', retryText(model, until, n), runId)
+    items.say(id, 'state', retryEvent(model, until, n), runId)
     items.transition(id, [from], 'QUEUED')
     limits.holdTask(id, model, until.getTime())
     return true
@@ -1403,17 +1399,28 @@ Asking once more.`
 /** how the timeline says a task was brought up to the base after waiting for `before` */
 const waitedWords = (before: string) => ` (it waited for ${before})`
 
-const currentWords = (branch: string | undefined, head: string, before: string) =>
-  `starts from the current ${branchWords(branch).slice('the '.length)} at ${head.slice(0, 8)}${waitedWords(before)}`
+/** the entry that says so: the catch-up after waiting for `before` is done, or not tried again */
+const waitedEvent = (text: string, before: string): Said<'waited'> => ({
+  text,
+  cause: 'waited',
+  detail: { task: before },
+})
+
+const currentEvent = (branch: string | undefined, head: string, before: string) =>
+  waitedEvent(
+    `starts from the current ${branchWords(branch).slice('the '.length)} at ${head.slice(0, 8)}${waitedWords(before)}`,
+    before,
+  )
 
 /**
  * The part before it the task waited for, now merged, when the task has not been brought up to
  * the base that has it yet; undefined = nothing to do. Brought up = a run of it started after the
  * merge (so a task whose runs all came after the merge, such as one from before the catch-up was
- * kept with its pull request long open, is never touched), or the timeline has an entry naming
- * `(it waited for T-x)`: the catch-up was done (its run may not have started), or it was skipped
- * because an earlier update was still open. Either way it is not tried again. The merge is when the part became COMPLETED, a state nothing leaves:
- * its `updated_at`. A task sent out of order waited for nothing.
+ * kept with its pull request long open, is never touched), or the timeline has an entry of cause
+ * `waited` that names the part: the catch-up was done (its run may not have started), or it was
+ * skipped because an earlier update was still open. Either way it is not tried again. The merge is
+ * when the part became COMPLETED, a state nothing leaves: its `updated_at`. A task sent out of
+ * order waited for nothing.
  */
 function waitedFor(items: WorkItems, id: string): string | undefined {
   const before = items.predecessor(id)
@@ -1421,9 +1428,8 @@ function waitedFor(items: WorkItems, id: string): string | undefined {
   if (!before || part?.state !== 'COMPLETED') return undefined
   const last = items.runs(id).at(-1)
   if (last && last.started_at > part.updated_at) return undefined
-  const said = waitedWords(before)
   const done = items
     .events(id)
-    .some((e) => e.actor === 'factory' && e.kind === 'state' && (e.text ?? '').includes(said))
+    .some((e) => e.actor === 'factory' && detailOf(e, 'waited')?.task === before)
   return done ? undefined : before
 }

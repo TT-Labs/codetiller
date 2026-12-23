@@ -4,7 +4,7 @@ import type { Config } from '../config/config.js'
 import type { Store } from '../store/store.js'
 import { TEST_RUN } from '../transcript/metrics.js'
 import { parseTranscript, type TranscriptEvent } from '../transcript/transcript.js'
-import { AUTO_QUEUED } from './auto-queue.js'
+import { classified, readerOf } from './event-cause.js'
 import type { FactoryCost } from './factory-costs.js'
 import { WorkItems } from './items.js'
 import { delivered, firstPass } from './metrics.js'
@@ -221,24 +221,18 @@ export function triggerOf(events: WorkEvent[], started: WorkEvent): Trigger {
     (e) => e.kind === 'enqueued' && (!previousRun || e.id > previousRun.id),
   )
   if (!queued) return previousRun ? 'retry' : 'first'
-  const text = queued.text ?? ''
-  if (queued.actor === 'factory' && queued.cause === 'review_round') return 'review_round'
-  if (queued.cause === 'ci_failed') return 'ci'
-  if (queued.cause === 'base_update') return 'moved_base'
-  // an entry from before these causes were kept: its text
-  if (queued.cause === null && text.startsWith('CI failed')) return 'ci'
-  if (queued.cause === null && text.startsWith('update from')) return 'moved_base'
-  if (queued.actor === 'factory' && text.startsWith(AUTO_QUEUED)) return 'auto_queue'
+  const { cause } = classified(queued)
+  if (queued.actor === 'factory' && cause === 'review_round') return 'review_round'
+  if (cause === 'ci_failed') return 'ci'
+  if (cause === 'base_update') return 'moved_base'
+  if (queued.actor === 'factory' && cause === 'auto_queued') return 'auto_queue'
   return previousRun ? 'person' : 'first'
 }
 
 /** The entry that made the task COMPLETED: a human's acceptance or the merge of its PR. */
 const completedAt = (t: AnalyzedTask) =>
-  t.events.find(
-    (e) =>
-      (e.kind === 'state' && e.text === 'COMPLETED') ||
-      (e.kind === 'pr' && Boolean(e.text?.endsWith('→ COMPLETED'))),
-  )?.at ?? (t.item.state === 'COMPLETED' ? t.item.updated_at : undefined)
+  t.events.find((e) => classified(e).cause === 'completed')?.at ??
+  (t.item.state === 'COMPLETED' ? t.item.updated_at : undefined)
 
 const SHELL_PREFIX = /^\s*(?:cd\s+\S+\s*(?:&&|;)\s*|[A-Z_]+=\S*\s+)*/
 
@@ -440,11 +434,7 @@ export function analyze(
       // reader's and the review loop's follow it
       const read = t.events.find(
         (e) =>
-          e.kind === 'review' &&
-          e.actor === 'factory' &&
-          e.id > verified.id &&
-          inRound(e) &&
-          e.text?.startsWith('second reader'),
+          e.actor === 'factory' && e.id > verified.id && inRound(e) && readerOf(e) === 'second',
       )
       if (read) phases['second reader']?.push(seconds(verified.at, read.at))
       const pushed = t.events.find(
@@ -453,7 +443,7 @@ export function analyze(
           e.run_id === run.id &&
           e.id > (read ?? verified).id &&
           inRound(e) &&
-          !e.text?.startsWith('no pull request'),
+          classified(e).cause !== 'no_pull_request',
       )
       if (pushed) phases.delivery?.push(seconds((read ?? verified).at, pushed.at))
     }
