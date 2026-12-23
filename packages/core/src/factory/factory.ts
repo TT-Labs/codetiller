@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { type Harness, loadConfig } from '../config/config.js'
 import { repoSkill } from '../context/resolve.js'
 import { loadSkill } from '../context/skills.js'
+import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import { awaitingApprovalError } from './approach.js'
@@ -15,7 +16,7 @@ import { type ProofStatus, proofStatus } from './fix-round.js'
 import { type FollowupFilter, FollowupReplay, type FollowupRound } from './followup-replay.js'
 import { hasCommit } from './git-read.js'
 import { IssueIntake } from './intake.js'
-import type { WorkItems } from './items.js'
+import { WorkItems } from './items.js'
 import { LoopStep } from './loop-step.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { MergeSwitch } from './merge-switch.js'
@@ -31,7 +32,7 @@ import {
 } from './model.js'
 import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
-import { describeHold, type FileHold, type InFlight, idleOverlap } from './overlap.js'
+import { describeHold, type InFlight, idleOverlap } from './overlap.js'
 import { exists } from './paths.js'
 import { PullSync } from './pr-sync.js'
 import { ACCEPTED_RECOMMENDATIONS, recommendsAll, withCutOff } from './preflight.js'
@@ -53,12 +54,49 @@ import {
 } from './review.js'
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
+import {
+  type TaskAttempt,
+  type TaskHold,
+  type TaskItem,
+  type TaskListEntry,
+  type TaskOrder,
+  type TaskView,
+  taskApproach,
+  taskCi,
+  taskEvent,
+  taskItem,
+  taskListEntry,
+  taskLoop,
+  taskPreflight,
+  taskReading,
+  taskRun,
+  taskVerification,
+} from './task-view.js'
 import type { From } from './transitions.js'
 import { WorkerLock } from './worker-lock.js'
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,80}$/
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/
+
+/** What `createFactory` takes: the deps of a factory, with the open store its tasks are in. */
+export type CreateFactory = Omit<FactoryDeps, 'items'> & { store: Store }
+
+/**
+ * A factory over the tasks of `store`: the one way to make one outside this package, whose storage
+ * classes stay inside. It only builds: no worker, no lock, no timer, nothing written until a
+ * method is called.
+ */
+export const createFactory = ({ store, ...deps }: CreateFactory): Factory =>
+  new Factory({ ...deps, items: new WorkItems(store) })
+
+/** What `tiller repo list` says of an onboarded repository besides `Factory.repositories`. */
+export interface OnboardedRepo {
+  /** its sandbox profile is the one onboarding proposed; false = it carries its own */
+  proposed: boolean
+  /** the last baseline check; null = not checked */
+  checked: { head: string; ok: boolean; summary: string } | null
+}
 
 /**
  * Control plane, local: work items, human-built queue, one ephemeral container per run,
@@ -78,7 +116,7 @@ export class Factory {
   /** only a started worker (ui server, `tiller task run`) executes; other processes just queue */
   private working = false
   private workerLock: WorkerLock | undefined
-  readonly items: WorkItems
+  private readonly items: WorkItems
   private readonly base: FactoryBase
   private readonly runs: Runs
   private readonly intake: IssueIntake
@@ -173,6 +211,75 @@ export class Factory {
       prompt: () => readFile(join(dir, 'prompt.md'), 'utf8').catch(nothing),
     })
     return { manifest, checks }
+  }
+
+  // ---- what a task is, for the API and the CLI (`task-view.ts`) --------------------------------
+
+  /** The task alone: is it there, and in which state; undefined = no such task. */
+  task(id: string): TaskItem | undefined {
+    const item = this.items.get(id)
+    return item && taskItem(item)
+  }
+
+  /** Every task, newest first, with its runs and what it cost. */
+  taskList(): TaskListEntry[] {
+    const totals = this.items.totals()
+    const experiments = this.items.experiments()
+    return this.items.list().map((i) => taskListEntry(i, experiments.has(i.id), totals.get(i.id)))
+  }
+
+  /** Everything there is to show of a task; undefined = no such task. */
+  async taskView(id: string): Promise<TaskView | undefined> {
+    const item = this.items.get(id)
+    if (!item) return undefined
+    const { pulls, store } = this.items
+    const events = this.items.events(id)
+    const runs = this.items.runs(id)
+    const review = pulls.review(id)
+    const deepReview = pulls.review(id, 'deep')
+    const [proofs = [], deepProofs = []] = await this.readingProofs(id, review, deepReview)
+    const deepSend = deepReview ? await this.deepSendable(id).catch(() => false) : false
+    // a config file that is gone must not take the page down
+    const model = await this.modelOf(id).catch(() => null)
+    const ci = pulls.ci(id)
+    const loop = this.items.loops.summary(id)
+    const preflight = this.items.preflight(id)
+    const approach = this.items.approach(id)
+    return {
+      item: taskItem(item),
+      runs: runs.map((r) => taskRun(r, store.getConfig(r.config_id)?.model ?? null)),
+      events: events.map(taskEvent),
+      pr: pulls.pr(id) ?? null,
+      prState: pulls.state(id) ?? null,
+      prTarget: pulls.target(id) ?? null,
+      verification: taskVerification(events),
+      ci: ci ? taskCi(ci) : null,
+      review: review ? taskReading(review, proofs) : null,
+      deepReview: deepReview ? taskReading(deepReview, deepProofs) : null,
+      deepSend,
+      reviewCost: pulls.reviewCost(id),
+      reviewLoop: loop ? taskLoop(loop) : null,
+      preflight: preflight ? taskPreflight(preflight) : null,
+      approach: approach ? taskApproach(approach) : null,
+      preflightRecommends: recommendsAll(preflight?.report?.questions ?? []),
+      order: this.orderOf(id),
+      hold: this.heldBy(id),
+      attempts: this.attemptsOf(id),
+      experiment: this.items.experiments().has(id),
+      model,
+    }
+  }
+
+  /**
+   * A run of task `id`, or the run of its preflight or its approach (these record no config of
+   * their own: they ran on the task's); undefined = `runId` is not one of this task.
+   */
+  taskRun(id: string, runId: string): { id: string; config_id: string | null } | undefined {
+    const run = this.items.run(runId)
+    if (run) return run.item_id === id ? { id: run.id, config_id: run.config_id } : undefined
+    return this.items.preflight(id)?.run_id === runId || this.items.approach(id)?.run_id === runId
+      ? { id: runId, config_id: null }
+      : undefined
   }
 
   /** Delivery, interventions and cost over every task the factory has seen. */
@@ -794,7 +901,7 @@ export class Factory {
   }
 
   /** The attempts of the group this task belongs to, for the task page. */
-  attemptsOf(id: string) {
+  attemptsOf(id: string): TaskAttempt[] | null {
     const group = this.items.attempts(id)
     if (!group.length) return null
     return group.map((a) => {
@@ -868,7 +975,7 @@ export class Factory {
    * overlaps with a task it does not wait for, a FAILED one or one in REVIEW or WAITING_FOR_HUMAN
    * without activity for `queue.overlap_stale_days` (`stale`), named all the same.
    */
-  heldBy(id: string): (FileHold & { waits: boolean; text: string }) | null {
+  heldBy(id: string): TaskHold | null {
     const item = this.items.get(id)
     if (!item || !['IMPORTED', 'QUEUED'].includes(item.state)) return null
     // `queue.overlap: off`: nothing waits, and nothing is named
@@ -885,7 +992,7 @@ export class Factory {
   }
 
   /** What the task page shows of a split: place in the series, and what it waits for. */
-  orderOf(id: string) {
+  orderOf(id: string): TaskOrder | null {
     const order = this.items.order(id)
     if (!order) return null
     const waits = this.waitsFor(id)
@@ -1100,7 +1207,7 @@ export class Factory {
    * open or not at the branch's head as the merge decision counts it (`fix-round.ts`); without a
    * branch, at the reading's own head. An absent reading has none.
    */
-  async readingProofs(
+  private async readingProofs(
     id: string,
     ...readings: (StoredReview | undefined)[]
   ): Promise<ProofStatus[][]> {
@@ -1172,6 +1279,24 @@ export class Factory {
   /** every repository the factory knows, with what is switched on for it */
   repositories() {
     return this.base.repos.repositories()
+  }
+
+  /** what onboarding found of `repo`; undefined = not onboarded (it may be a tiller.yaml project) */
+  onboardedRepo(repo: string): OnboardedRepo | undefined {
+    const r = this.items.repos.get(repo)
+    if (!r) return undefined
+    const { checked } = r
+    return {
+      proposed: r.profile !== null,
+      checked: checked && { head: checked.head, ok: checked.ok, summary: checked.summary },
+    }
+  }
+
+  /** forget an onboarded repository, its tasks stay; false = it was not onboarded */
+  forgetRepo(repo: string): boolean {
+    if (!this.items.repos.get(repo)) return false
+    this.items.repos.remove(repo)
+    return true
   }
 
   /**

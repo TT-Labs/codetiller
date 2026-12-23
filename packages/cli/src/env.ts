@@ -9,10 +9,11 @@ import {
   approachSetting,
   claimVolumes,
   containerGbSetting,
+  createFactory,
   DockerGateway,
   DockerRegistryProxy,
   DockerSandbox,
-  Factory,
+  type Factory,
   type FollowupSettings,
   followupSetting,
   GitHubAppAuth,
@@ -71,7 +72,6 @@ import {
   UserError,
   type VolumeHost,
   type WorkerSandbox,
-  WorkItems,
   workspaceGbSetting,
 } from '@codetiller/core'
 import { parse } from 'yaml'
@@ -584,8 +584,8 @@ export function openFactory(
   const key = process.env.ANTHROPIC_API_KEY ?? (ON_KUBERNETES ? '' : undefined)
   const github = githubAuth()
   const forge = github ? new GitHubForge(github) : undefined
-  const factory = new Factory({
-    items: new WorkItems(store),
+  const factory = createFactory({
+    store,
     sandbox,
     // clones and fetches as the factory, not as whoever's git is configured on this machine
     workspaces: new GitWorkspaces(resolve('.cache'), {

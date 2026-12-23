@@ -293,6 +293,7 @@ export class PullSync {
     // only what the factory pushed: commits someone else added are not the agent's to guess at.
     // Told from the heads it recorded pushing (its repository may have been made again from a new
     // base since); with none recorded (a pull request from before), from the repository's head.
+    // compat: remove in release 0.4.0: `recorded === undefined`, told from the repository's head
     const recorded = this.items.pulls.pushed(id, ci.head)
     const repo = this.base.paths.repo(id)
     const foreign =

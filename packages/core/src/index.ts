@@ -60,14 +60,13 @@ export {
 } from './evals/report/noise.js'
 export { runTask } from './evals/run.js'
 export {
-  type Analysis,
   analyze,
   loadAnalyzedTasks,
   renderAnalysis,
 } from './factory/analyze.js'
 export { type ApproachSettings, approachNext, approachSetting } from './factory/approach.js'
 export { maxConcurrentSetting, repoMapSetting } from './factory/deps.js'
-export { Factory } from './factory/factory.js'
+export { createFactory, type Factory } from './factory/factory.js'
 export { type ProofStatus, proofStatusLines } from './factory/fix-round.js'
 export { type FollowupSettings, followupSetting } from './factory/followup.js'
 export {
@@ -91,14 +90,7 @@ export {
   readAppKey,
   tokenAuth,
 } from './factory/github-auth.js'
-export { WorkItems } from './factory/items.js'
 export { manifestLimitsLine } from './factory/manifest.js'
-export type {
-  Actor,
-  AgentSignal,
-  Via,
-  WorkEventKind,
-} from './factory/model.js'
 export { WORK_STATES } from './factory/model.js'
 export {
   type ModelLimitsByModel,
@@ -111,19 +103,14 @@ export {
   onboardingOk,
   sandboxYaml,
 } from './factory/onboard.js'
-export { type OverlapMode, type QueueSetting, queueSetting } from './factory/overlap.js'
+export { type QueueSetting, queueSetting } from './factory/overlap.js'
 export {
   describeSizeLimits,
   type PreflightLimits,
   PreflightLimitsSchema,
-  type PreflightVerdict,
-  type ResolvedLimits,
-  recommendsAll,
 } from './factory/preflight.js'
-// named by the inferred types of the API routes
-export type { ClaimReason, ProofOutcome, ProofState } from './factory/proof.js'
-export type { PrSyncState } from './factory/pulls.js'
 export { backoffSeconds } from './factory/rate-limit.js'
+export { onboardedRepos } from './factory/registry.js'
 export {
   expectedCost,
   type RereadCandidate,
@@ -138,21 +125,35 @@ export {
   type Classify,
   proofLines,
   REVIEW_LEVELS,
-  type Reader,
   type ReviewLevel,
-  type ReviewScope,
   type ReviewSettings,
-  type ReviewVerdict,
   reviewSettings,
 } from './factory/review.js'
-// named by the inferred types of the API routes
-export type { FindingOutcome, LoopStop, RoundState } from './factory/review-loop.js'
 export {
   pendingRepoWarning,
   type RepoSettings,
   repoSettings,
   unknownRepos,
 } from './factory/security.js'
+// the parts of `TaskView` are named by the inferred types of the API routes
+export {
+  type TaskApproach,
+  type TaskAttempt,
+  type TaskCi,
+  type TaskEventKind,
+  type TaskHold,
+  type TaskItem,
+  type TaskLoop,
+  type TaskModel,
+  type TaskOrder,
+  type TaskPr,
+  type TaskPreflight,
+  type TaskPrState,
+  type TaskReading,
+  type TaskRun,
+  type TaskVerification,
+  taskItem,
+} from './factory/task-view.js'
 export {
   GitHubIssues,
   type Project,

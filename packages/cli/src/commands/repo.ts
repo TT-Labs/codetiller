@@ -58,7 +58,7 @@ async function repoAdd(
 function repoList() {
   return withFactory(async (factory) => {
     for (const k of factory.repositories()) {
-      const r = factory.items.repos.get(k.repo)
+      const r = factory.onboardedRepo(k.repo)
       const check = !r
         ? ''
         : r.checked
@@ -66,12 +66,12 @@ function repoList() {
           : '  not checked'
       const source = !r
         ? 'tiller.yaml project'
-        : r.profile
+        : r.proposed
           ? 'onboarding profile'
           : 'own .factory/factory.yaml'
       console.log(`${k.repo.padEnd(32)} ${source.padEnd(26)} label ${k.label ?? '—'}${check}`)
       console.log(`${''.padEnd(32)} security: ${k.on.length ? k.on.join(' · ') : 'off'}`)
-      const unstable = r ? factory.items.repos.unstable(k.repo) : []
+      const unstable = r ? k.unstable : []
       if (unstable.length) console.log(`${''.padEnd(32)} unstable tests: ${unstable.length}`)
       for (const t of unstable)
         console.log(
@@ -85,9 +85,8 @@ function repoList() {
 
 function repoRemove(repo: string) {
   return withFactory(async (factory) => {
-    if (!factory.items.repos.get(repo))
+    if (!factory.forgetRepo(repo))
       throw new UserError(`${repo} is not an onboarded repository (see \`tiller repo list\`)`)
-    factory.items.repos.remove(repo)
     console.log(`${repo} forgotten; its tasks stay`)
   })
 }

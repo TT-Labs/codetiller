@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { type Db, fromJson, toJson } from '../store/db.js'
+import type { Store } from '../store/store.js'
 import { isCut } from './onboard.js'
 
 export interface RepoEntry {
@@ -234,6 +235,10 @@ export class Repos {
     return cleared
   }
 }
+
+/** The repositories onboarded in `store`, by name, without a factory (`tiller doctor`). */
+export const onboardedRepos = (store: Store): string[] =>
+  new Repos(store.sql).list().map((r) => r.repo)
 
 /** Factory settings a human changes from the UI. */
 export class Settings {

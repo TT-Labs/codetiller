@@ -12,15 +12,14 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  Factory,
   type FollowupRound,
   GitWorkspaces,
   type ModelGateway,
   type RoundResult,
   type Sandbox,
   Store,
-  WorkItems,
 } from '@codetiller/core'
+import { Factory, WorkItems } from '@codetiller/core/testing'
 import { expect, it } from 'vitest'
 import { type FollowupReplayer, followupsCommand } from './followup-replay.js'
 

@@ -1,14 +1,8 @@
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  Factory,
-  type RereadCandidate,
-  type RereadResult,
-  type RereadSpend,
-  Store,
-  WorkItems,
-} from '@codetiller/core'
+import { type RereadCandidate, type RereadResult, type RereadSpend, Store } from '@codetiller/core'
+import { Factory, WorkItems } from '@codetiller/core/testing'
 import { expect, it } from 'vitest'
 import { type Rereader, rereadCommand } from './reread.js'
 

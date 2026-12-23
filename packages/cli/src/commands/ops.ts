@@ -19,6 +19,7 @@ import {
   missingCommands,
   modelAccess,
   olderImages,
+  onboardedRepos,
   proxyHeaderAudit,
   REGISTRY_ADMIN_FIX,
   renderDoctor,
@@ -26,7 +27,6 @@ import {
   Store,
   UserError,
   unknownRepos,
-  WorkItems,
 } from '@codetiller/core'
 import { startServer } from '@codetiller/server'
 import type { Command } from 'commander'
@@ -293,12 +293,7 @@ export function register(program: Command) {
     }
     const forge = github && 'token' in github ? new GitHubForge(github) : undefined
     try {
-      const repos = [
-        ...new Set([
-          ...new WorkItems(store).repos.list().map((r) => r.repo),
-          ...config.projects.map((p) => p.repo),
-        ]),
-      ]
+      const repos = [...new Set([...onboardedRepos(store), ...config.projects.map((p) => p.repo)])]
       return await doctor({
         home: resolve('.'),
         ...(ON_KUBERNETES ? kubernetesDoctor() : dockerDoctor()),

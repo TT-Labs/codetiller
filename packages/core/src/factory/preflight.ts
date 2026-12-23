@@ -74,6 +74,7 @@ export type LimitsSource = (typeof LIMITS_SOURCES)[number]
 
 type SizeKey = keyof PreflightLimits
 
+// compat: remove in release 0.4.0: `model` and `from` (and each key of it) are then always there
 export interface ResolvedLimits extends PreflightLimits {
   source: LimitsSource
   /** the model of the run the size was judged for; absent on older records */

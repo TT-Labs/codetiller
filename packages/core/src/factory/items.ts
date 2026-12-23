@@ -38,7 +38,8 @@ import { Moves } from './transitions.js'
 import { type Verdict, VerdictSchema } from './verdict.js'
 
 const SourceSchema = z.enum(LIMITS_SOURCES)
-// records from before per-model limits have no `model` and no `from`, and a narrower `source`
+// compat: remove in release 0.4.0: `model` and `from` may be missing (records from before per-model
+// limits, which also have a narrower `source`), and `from.accept_recommendations`
 const LimitsSchema = PreflightLimitsSchema.extend({
   source: SourceSchema,
   model: z.string().nullable().optional(),
@@ -56,6 +57,8 @@ const LimitsSchema = PreflightLimitsSchema.extend({
 /**
  * The column holds `{ report, limits }`; records from before per-repository limits hold the
  * bare report.
+ *
+ * compat: remove in release 0.4.0: the bare report (the first `transform`).
  */
 const StoredPreflight = z
   .record(z.string(), z.unknown())
@@ -353,6 +356,7 @@ export class WorkItems {
         ...(e.actor === 'factory' && e.cause === null ? classified(e) : {}),
         verdict:
           fromJson(e.verdict, VerdictSchema, 'verification verdict') ??
+          // compat: remove in release 0.4.0: verdictOfText.
           // no stored verdict on an entry that states one: written by a factory of the build
           // before verdicts were stored, still running after the upgrade. Read as that build did.
           (e.kind === 'verification' && e.actor === 'factory'
@@ -644,9 +648,9 @@ export class WorkItems {
       )
   }
 
-  preflight(itemId: string): (Preflight & { created_at: string }) | undefined {
+  preflight(itemId: string): (Preflight & { item_id: string; created_at: string }) | undefined {
     const row = this.db.one<
-      Omit<Preflight, 'report'> & { report: string | null; created_at: string }
+      Omit<Preflight, 'report'> & { item_id: string; report: string | null; created_at: string }
     >('SELECT * FROM work_preflights WHERE item_id = ?', itemId)
     if (!row) return undefined
     const stored = fromJson(row.report, StoredPreflight, 'preflight report')
