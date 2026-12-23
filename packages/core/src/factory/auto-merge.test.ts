@@ -220,7 +220,6 @@ it('a person on the pull request: a head the factory did not push, then a commen
   })
   const none = { head, pushed: true, self: 'tiller', comments: [], reviews: [] }
   expect(humanOnPr(none)).toBeUndefined()
-  expect(humanOnPr({ ...none, pushed: undefined })).toBeUndefined()
   expect(humanOnPr({ ...none, pushed: false })).toBe(
     'the head ccccccc was not pushed by the factory',
   )

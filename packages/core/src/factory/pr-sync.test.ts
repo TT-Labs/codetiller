@@ -3,7 +3,8 @@ import { expect, it } from 'vitest'
 import { DockerSandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
-import { checkEventRows } from './event-rows.testing.js'
+import type { FactoryDeps } from './deps.js'
+import { checkEventRows, reword } from './event-rows.testing.js'
 import { Factory } from './factory.js'
 import type { Forge, PrComment, PrReview, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
@@ -251,6 +252,7 @@ it('/tiller update on a task queued while the sync pass was reading its pull req
 
 it('follows CI on the pull request; a human sends a failure to the agent with the logs, once per commit', async () => {
   const { items, factory, item, repo } = await taskWithPr()
+  items.pulls.addPush(item.id, await repo.head())
   const live = withCi(factory, await repo.head())
   await factory.syncPrs()
   expect(items.pulls.ci(item.id)).toMatchObject({ state: 'pending', attempts: 0, sent_head: null })
@@ -303,14 +305,53 @@ it('CI failure goes to the agent on a head the factory recorded pushing, though 
   await expect(other.factory.fixCi(other.item.id, 'human')).rejects.toThrow(
     'the pull request is at a commit the factory did not push',
   )
+})
 
-  // nothing recorded (a pull request from before): told from the repository's head, as before
-  const legacy = await taskWithPr()
-  withCi(legacy.factory, 'f'.repeat(40)).ci = FAILED_CI
-  await legacy.factory.syncPrs()
-  await expect(legacy.factory.fixCi(legacy.item.id, 'human')).rejects.toThrow(
+it('CI failure on a pull request with no push recorded is not sent, though its head is the one in the repository: said once per head; a recorded push changes that', async () => {
+  const { items, factory, item, repo } = await taskWithPr()
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.ci = { fix: 'auto', max_attempts: 2 }
+  const logged: string[] = []
+  deps.log = (m) => {
+    if (m.includes('not sent to the agent')) logged.push(m)
+  }
+  const head = await repo.head()
+  const why = 'the pull request is at a commit the factory did not push'
+  const said = (at: string) => `CI failure at ${at.slice(0, 7)} not sent to the agent: ${why}`
+  const notes = () => items.events(item.id).filter((e) => e.text?.includes('not sent to the agent'))
+  const pass = async (at: string) => {
+    withCi(factory, at).ci = FAILED_CI
+    expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  }
+  // not by the factory itself: on the timeline and in the log, once
+  for (const _ of [1, 2, 3]) await pass(head)
+  expect(notes()).toEqual([
+    expect.objectContaining({
+      actor: 'factory',
+      kind: 'state',
+      text: said(head),
+      cause: 'ci_not_sent',
+      detail: { head },
+    }),
+  ])
+  // another head is said too; back at the first, nothing is said again, whatever the words were
+  const other = 'e'.repeat(40)
+  for (const _ of [1, 2]) await pass(other)
+  expect(notes().map((e) => e.text)).toEqual([said(head), said(other)])
+  reword(items)
+  await pass(head)
+  expect(notes()).toEqual([])
+  expect(logged).toEqual([`${item.id}: ${said(head)}`, `${item.id}: ${said(other)}`])
+  // nor for a human
+  await expect(factory.fixCi(item.id, 'human')).rejects.toThrow(
     'the pull request is at a commit the factory did not push',
   )
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(items.pulls.ci(item.id)).toMatchObject({ attempts: 0, sent_head: null })
+  // neither an attempt nor a sent failure: with the push recorded the next pass sends it
+  items.pulls.addPush(item.id, head)
+  expect((await factory.syncPrs()).queued).toEqual([item.id])
+  expect(items.pulls.ci(item.id)).toMatchObject({ attempts: 1, sent_head: head })
 })
 
 it('with ci.fix auto the factory sends a failure itself, at most max_attempts times', async () => {
@@ -318,6 +359,7 @@ it('with ci.fix auto the factory sends a failure itself, at most max_attempts ti
   const deps = (factory as unknown as { deps: { ci?: object } }).deps
   deps.ci = { fix: 'auto', max_attempts: 1 }
   const head = await repo.head()
+  items.pulls.addPush(item.id, head)
   const live = withCi(factory, head)
   live.ci = FAILED_CI
   expect((await factory.syncPrs()).queued).toEqual([item.id])
@@ -347,6 +389,7 @@ it('with ci.fix auto the factory sends a failure itself, at most max_attempts ti
 
 it('/tiller ci on the pull request sends the failing checks to the agent', async () => {
   const { items, factory, item, repo } = await taskWithPr()
+  items.pulls.addPush(item.id, await repo.head())
   const live = withCi(factory, await repo.head())
   live.ci = FAILED_CI
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge

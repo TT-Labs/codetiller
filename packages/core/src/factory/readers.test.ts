@@ -368,7 +368,7 @@ it('review.classify: scenario asks for the failing case and makes one a concern;
   expect(before.stored.verdict).toBe('notes')
 })
 
-it("review.classify weight: a working dir's own prompt wins, review-weight.md before its review.md", async () => {
+it("review.classify weight: a working dir's own review-weight.md wins; its review.md is not read, said once", async () => {
   const report = { summary: '', findings: [] }
   const { root, factory, item, repo, prompts } = await taskWithPr(answerWith(report))
   const head = await repo.head()
@@ -380,20 +380,69 @@ it("review.classify weight: a working dir's own prompt wins, review-weight.md be
   for (const name of ['review.md', 'review-weight.md'])
     renameSync(join(dir, name), join(shipped, 'prompts', 'factory', name))
   deps.defaults = shipped
+  const warnings: string[] = []
+  deps.log = (m) => {
+    if (m.startsWith('warning: ')) warnings.push(m)
+  }
   await factory.readChange(item, item.base_commit, head, { classify: 'weight' })
   expect(prompts.at(-1)).not.toContain('"scenario"')
   expect(prompts.at(-1)).toContain('You are the second reader')
-  // the working dir's own review.md, from before the split, is still its prompt for weight
+  expect(warnings).toEqual([])
+  // the working dir's own review.md alone: the shipped prompt of weight, and one warning
   writeFileSync(join(dir, 'review.md'), 'OUR OWN READER\n{{diff}}\n')
-  await factory.readChange(item, item.base_commit, head, { classify: 'weight' })
-  expect(prompts.at(-1)).toContain('OUR OWN READER')
-  // ...unless it has a review-weight.md as well
+  for (const _ of [1, 2]) {
+    await factory.readChange(item, item.base_commit, head, { classify: 'weight' })
+    expect(prompts.at(-1)).toContain('You are the second reader')
+    expect(prompts.at(-1)).not.toContain('OUR OWN READER')
+  }
+  expect(warnings).toEqual([
+    `warning: ${join(dir, 'review.md')} is not read with review.classify: weight, which reads review-weight.md: to keep your prompt for it, copy review.md to review-weight.md in the same directory`,
+  ])
+  // its own review-weight.md is
   writeFileSync(join(dir, 'review-weight.md'), 'OUR WEIGHT READER\n{{diff}}\n')
   await factory.readChange(item, item.base_commit, head, { classify: 'weight' })
   expect(prompts.at(-1)).toContain('OUR WEIGHT READER')
   // scenario reads review.md, the working dir's own
   await factory.readChange(item, item.base_commit, head, { classify: 'scenario' })
   expect(prompts.at(-1)).toContain('OUR OWN READER')
+  expect(warnings).toHaveLength(1)
+})
+
+it("review.classify weight: a round reading does not read a working dir's own review-round.md either; with its own review-round-weight.md nothing is said", async () => {
+  const report = { summary: '', findings: [] }
+  const setup = async () => {
+    const fx = await taskWithPr(answerWith(report))
+    const head = await fx.repo.head()
+    const dir = join(fx.root, 'prompts', 'factory')
+    const shipped = join(fx.root, 'shipped')
+    mkdirSync(join(shipped, 'prompts', 'factory'), { recursive: true })
+    for (const name of ['review-round.md', 'review-round-weight.md'])
+      renameSync(join(dir, name), join(shipped, 'prompts', 'factory', name))
+    const deps = (fx.factory as unknown as { deps: FactoryDeps }).deps
+    deps.defaults = shipped
+    const warnings: string[] = []
+    deps.log = (m) => {
+      if (m.startsWith('warning: ')) warnings.push(m)
+    }
+    writeFileSync(join(dir, 'review-round.md'), 'OUR OWN ROUND\n{{diff}}\n')
+    const read = async (classify: 'weight' | 'scenario') => {
+      const round = { previous: report, sent: [] }
+      await fx.factory.readChange(fx.item, fx.item.base_commit, head, { classify, round })
+      return fx.prompts.at(-1)
+    }
+    return { dir, warnings, read }
+  }
+  const { dir, warnings, read } = await setup()
+  for (const _ of [1, 2]) expect(await read('weight')).not.toContain('OUR OWN ROUND')
+  expect(warnings).toEqual([
+    `warning: ${join(dir, 'review-round.md')} is not read with review.classify: weight, which reads review-round-weight.md: to keep your prompt for it, copy review-round.md to review-round-weight.md in the same directory`,
+  ])
+  expect(await read('scenario')).toContain('OUR OWN ROUND')
+
+  const both = await setup()
+  writeFileSync(join(both.dir, 'review-round-weight.md'), 'OUR WEIGHT ROUND\n{{diff}}\n')
+  expect(await both.read('weight')).toContain('OUR WEIGHT ROUND')
+  expect(both.warnings).toEqual([])
 })
 
 it("a task updated after a reading: task review and --reread of that reading read the change alone, not the base branch's later changes", async () => {

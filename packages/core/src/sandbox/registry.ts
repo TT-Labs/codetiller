@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { sha256 } from '../util/hash.js'
 import { DEFAULT_IMAGE } from './image.js'
-import { closeOwnNetwork, createInternalNetwork, openOwnNetwork } from './network.js'
+import { closeOwnNetwork, openOwnNetwork } from './network.js'
+import { type Docker, type ServiceContainer, ServiceKeeper } from './service-container.js'
 
 const exec = promisify(execFile)
 const PORT = 8081
@@ -61,8 +62,11 @@ export interface DockerRegistryProxyOptions {
   registries?: Record<string, string>
   /** any image with node; the proxy has no dependencies. Default: the sandbox image of this factory, which `tiller setup` put on the host */
   image?: string
+  /** the container's name: one per installation on a docker host (see DockerGatewayOptions.name) */
   name?: string
   network?: string
+  /** runs a docker command (tests); default: the `docker` CLI */
+  docker?: Docker
   /** the worker of one installation: its installs' networks carry the name (`reapOwnNetworks`) */
   owner?: string
   /** `shared`: every install joins the proxy's one network (see DockerGatewayOptions.networks) */
@@ -214,29 +218,34 @@ export class ServiceRegistryProxy implements RegistryProxy {
  * networks of its own. Every install gets one for itself, joined by the proxy and removed when
  * the install is over: two installs at once do not reach each other. Installs are not on the
  * agents' networks: an agent has no use for a registry, and an install none for the model gateway.
+ * Looked at before each install and made again when it is gone (`ServiceKeeper`).
  */
 export class DockerRegistryProxy implements RegistryProxy {
   private readonly name: string
   private readonly network: string
   private readonly image: string
-  private ready: Promise<InstallAccess> | undefined
+  private readonly docker: Docker
+  private readonly keeper: ServiceKeeper
 
   constructor(private readonly opts: DockerRegistryProxyOptions) {
     this.name = opts.name ?? 'tiller-registry'
     this.network = opts.network ?? INSTALL_NETWORK
     this.image = opts.image ?? DEFAULT_IMAGE
-  }
-
-  private docker(args: string[], env?: Record<string, string>) {
-    return exec('docker', args, { env: { ...process.env, ...env } }).then((r) => r.stdout.trim())
+    this.docker =
+      opts.docker ??
+      ((args, env) =>
+        exec('docker', args, { env: { ...process.env, ...env } }).then((r) => r.stdout.trim()))
+    this.keeper = new ServiceKeeper(this.docker)
   }
 
   async ensure(grant?: InstallGrant): Promise<InstallAccess> {
-    this.ready ??= this.start().catch((e) => {
-      this.ready = undefined
-      throw e
-    })
-    const shared = await this.ready
+    await this.keeper.ensure(() => this.container())
+    const shared = installAccess(
+      this.name,
+      this.network,
+      undefined,
+      this.opts.registries ?? DEFAULT_REGISTRIES,
+    )
     const docker = (args: string[]) => this.docker(args)
     // the install's own network: no other install's container is on it
     const network =
@@ -297,56 +306,21 @@ export class DockerRegistryProxy implements RegistryProxy {
     if (unwritten) throw failed(`the list did not reach it (${unwritten.message})`)
   }
 
-  private async start(): Promise<InstallAccess> {
-    const access = installAccess(
-      this.name,
-      this.network,
-      undefined,
-      this.opts.registries ?? DEFAULT_REGISTRIES,
-    )
-    const internal = await this.docker([
-      'network',
-      'inspect',
-      '-f',
-      '{{.Internal}}',
-      this.network,
-    ]).catch(() => null)
-    // isolated where the daemon can: no address of the docker host on this bridge (docs: trust-boundary.md)
-    if (internal === null) await createInternalNetwork((args) => this.docker(args), this.network)
-    else if (internal !== 'true')
-      throw new Error(
-        `docker network ${this.network} exists but is not internal: installs on it could reach the internet`,
-      )
+  private async container(): Promise<ServiceContainer> {
     const registries = JSON.stringify(this.opts.registries ?? {})
-    // script or registry list changed → replace
-    const want = sha256(`${await readFile(this.opts.script, 'utf8')}\n${registries}`).slice(0, 16)
-    const label = '{{index .Config.Labels "tiller.registry"}}'
-    const state = await this.docker([
-      'inspect',
-      '-f',
-      `{{.State.Running}} ${label}`,
-      this.name,
-    ]).catch(() => '')
-    if (state !== `true ${want}`) {
-      await this.docker(['rm', '-f', this.name]).catch(() => {})
-      await this.run(want, registries).catch(async (e) => {
-        // another factory process may have started the same proxy in between
-        const now = await this.docker(['inspect', '-f', label, this.name]).catch(() => '')
-        if (now !== want) throw e
-      })
-    }
-    await this.healthy()
-    return access
-  }
-
-  private async run(fingerprint: string, registries: string) {
-    await this.docker(
-      [
-        'create',
-        '--name',
-        this.name,
-        '--label',
-        `tiller.registry=${fingerprint}`,
+    return {
+      what: 'registry proxy',
+      name: this.name,
+      owner: this.opts.owner,
+      network: this.network,
+      clients: 'installs',
+      label: 'tiller.registry',
+      // script or registry list changed → another container
+      fingerprint: sha256(`${await readFile(this.opts.script, 'utf8')}\n${registries}`).slice(
+        0,
+        16,
+      ),
+      create: [
         '--restart',
         'unless-stopped',
         '--user',
@@ -364,31 +338,13 @@ export class DockerRegistryProxy implements RegistryProxy {
         'node',
         '/registry.mjs',
       ],
-      { TILLER_REGISTRIES: registries },
-    )
-    // The script is copied in, not mounted: a mount names a path of the docker host, and the
-    // factory may itself run in a container whose files the host does not have.
-    await this.docker(['cp', this.opts.script, `${this.name}:/registry.mjs`])
-    await this.docker(['network', 'connect', this.network, this.name])
-    await this.docker(['start', this.name])
-  }
-
-  private async healthy() {
-    const check = `fetch('http://127.0.0.1:${PORT}/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))`
-    for (let i = 0; i < 40; i++) {
-      const ok = await this.docker(['exec', this.name, 'node', '-e', check]).then(
-        () => true,
-        () => false,
-      )
-      if (ok) return
-      await new Promise((r) => setTimeout(r, 250))
+      env: { TILLER_REGISTRIES: registries },
+      script: { from: this.opts.script, to: '/registry.mjs' },
+      port: PORT,
     }
-    const logs = await this.docker(['logs', '--tail', '20', this.name]).catch(() => '')
-    throw new Error(`registry proxy did not come up: ${logs.slice(-500)}`)
   }
 
-  async stop() {
-    this.ready = undefined
-    await this.docker(['rm', '-f', this.name]).catch(() => {})
+  stop() {
+    return this.keeper.stop(this.name)
   }
 }

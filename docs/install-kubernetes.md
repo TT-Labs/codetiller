@@ -239,6 +239,10 @@ Nothing to change in the manifests. The database moves to schema version 20 when
 > [!WARNING]
 > A 0.2.0 factory refuses the upgraded database. The copy is the only way back to 0.2.0: keep it until you are sure you stay. What the factory did after the upgrade is not in it. See [Upgrades and the database](operations.md#upgrades-and-the-database).
 
+#### 0.4.0
+
+Nothing to change in the manifests. Read [Upgrading to 0.4.0](operations.md#upgrading-to-040) first: some checks are to be made while the older version still runs. The database moves to schema version 22, with the copy `tiller.db.before-v22` on the `tiller-home` claim. After applying, restart the gateway and the registry proxy as above.
+
 ### Images of the old release
 
 Nothing removes the images of the old release from the nodes: the kubelet does that. Its image garbage collection deletes unused images, least recently used first, once a node's image filesystem is more than `imageGCHighThresholdPercent` full (85 % by default). It stops when usage is below `imageGCLowThresholdPercent` (80 %). The old images are about 3 GB per release. On nodes with small disks, lower these thresholds in the kubelet configuration, or let the node pressure eviction of your provider handle it. A sandbox pod that runs out of space while the kubelet catches up fails with `No space left on device`. The task's timeline shows that line: see [Operations](operations.md#disk). `tiller doctor` does not check node disks; `kubectl describe node` shows `DiskPressure`.

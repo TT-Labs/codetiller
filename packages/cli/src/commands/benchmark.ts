@@ -24,6 +24,21 @@ import {
   SKILL_DIRS,
   withStore,
 } from '../env.js'
+import { amountOption, countOption } from './number-option.js'
+
+/**
+ * What a run gets besides the database. Made before the database is opened: a tiller.yaml that is
+ * refused leaves that as it is, not migrated.
+ */
+const runDeps = (key: string) => ({
+  sandbox: dockerSandbox(),
+  workspaces: new GitWorkspaces(resolve('.cache')),
+  env: { ANTHROPIC_API_KEY: key },
+  gateway: modelGateway(key),
+  prices: loadPrices(),
+  localModels: loadLocalModels(),
+  log: console.log,
+})
 
 /** `tiller run | benchmark`: agent runs on a dataset. */
 export function register(program: Command) {
@@ -45,6 +60,7 @@ export function register(program: Command) {
         const config = await loadConfig(own('configs', `${opts.config}.yaml`))
         const skills = await Promise.all(config.skills.map((s) => loadSkill(SKILL_DIRS, s)))
         const promptTemplate = await readFile(own(config.prompt_template), 'utf8')
+        const deps = runDeps(key)
         await withStore(async (store) => {
           const {
             run,
@@ -60,16 +76,7 @@ export function register(program: Command) {
               skills,
               keepWorkspace: opts.keepWorkspace,
             },
-            {
-              sandbox: dockerSandbox(),
-              workspaces: new GitWorkspaces(resolve('.cache')),
-              store,
-              env: { ANTHROPIC_API_KEY: key },
-              gateway: modelGateway(key),
-              prices: loadPrices(),
-              localModels: loadLocalModels(),
-              log: console.log,
-            },
+            { ...deps, store },
           )
           console.log(`\n${run.outcome.toUpperCase()}  ${run.id}`)
           for (const c of checks) {
@@ -107,6 +114,9 @@ export function register(program: Command) {
         name?: string
         only?: string
       }) => {
+        const repeats = countOption('--repeats', opts.repeats)
+        const concurrency = countOption('--concurrency', opts.concurrency)
+        const budgetUsd = amountOption('--budget', opts.budget)
         const key = modelKey()
         const dir = resolve('datasets', opts.dataset)
         const profile = await loadProfile(dir)
@@ -127,14 +137,14 @@ export function register(program: Command) {
         const promptTemplate = await readFile(own(config.prompt_template), 'utf8')
         const skills = await Promise.all(config.skills.map((s) => loadSkill(SKILL_DIRS, s)))
         const name = opts.name ?? config.name
-        const repeats = Number(opts.repeats)
         console.log(`TILLER BENCHMARK  ${name}`)
         console.log(
           `config     ${config.name} (${config.harness}, ${config.model}, skills: ${config.skills.join(', ') || '—'})`,
         )
         console.log(
-          `dataset    ${opts.dataset} / ${opts.split} · ${tasks.length} tasks × ${repeats} repeats = ${tasks.length * repeats} runs · budget $${opts.budget}\n`,
+          `dataset    ${opts.dataset} / ${opts.split} · ${tasks.length} tasks × ${repeats} repeats = ${tasks.length * repeats} runs · budget $${budgetUsd}\n`,
         )
+        const deps = runDeps(key)
         await withStore(async (store) => {
           const s = await runBenchmark(
             {
@@ -146,20 +156,11 @@ export function register(program: Command) {
               config,
               promptTemplate,
               repeats,
-              concurrency: Number(opts.concurrency),
-              budgetUsd: Number(opts.budget),
+              concurrency,
+              budgetUsd,
               skills,
             },
-            {
-              sandbox: dockerSandbox(),
-              workspaces: new GitWorkspaces(resolve('.cache')),
-              store,
-              env: { ANTHROPIC_API_KEY: key },
-              gateway: modelGateway(key),
-              prices: loadPrices(),
-              localModels: loadLocalModels(),
-              log: console.log,
-            },
+            { ...deps, store },
           )
           const pct = (x: number) => `${(x * 100).toFixed(1)}%`
           const dur = (x: number) => `${Math.floor(x / 60)}m ${Math.round(x % 60)}s`
