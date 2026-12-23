@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { installCheckFile } from '../profile/install-files.js'
 import type { Parser } from '../profile/profile.js'
 import type { CheckRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
@@ -538,9 +539,6 @@ const SENSITIVE_PATHS = [
   /(^|\/)(vitest|jest|playwright|cypress|karma|ava|mocha)\.(config|workspace)\.[cm]?[jt]sx?$/,
   /(^|\/)\.mocharc(\.[\w.]+)?$/,
   /(^|\/)(pytest\.ini|tox\.ini|conftest\.py|setup\.cfg|setup\.py|noxfile\.py|pyproject\.toml)$/,
-  // code and settings a dependency install runs with: they decide what the tests import
-  /(^|\/)(\.pnpmfile\.[cm]js|\.npmrc|\.yarnrc(\.yml)?)$/,
-  /(^|\/)\.yarn\/(plugins|releases)\//,
   /(^|\/)(Makefile|justfile|Taskfile\.ya?ml)$/,
   // CI
   /^\.github\/(workflows|actions)\//,
@@ -562,7 +560,9 @@ const SENSITIVE_PATHS = [
  */
 export function sensitivePaths(changed: string[], scripts: string[] = [], extra: string[] = []) {
   const patterns = [...SENSITIVE_PATHS, ...extra.map((p) => new RegExp(p))]
-  const hit = changed.filter((f) => patterns.some((p) => p.test(f)))
+  // and what a dependency install runs with (hooks, package manager settings, patches): it
+  // decides what the tests import
+  const hit = changed.filter((f) => patterns.some((p) => p.test(f)) || installCheckFile(f))
   return [...new Set([...hit, ...scripts.map((f) => `${f} (scripts)`)])].sort()
 }
 

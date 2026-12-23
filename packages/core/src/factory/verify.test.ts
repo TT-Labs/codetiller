@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { INSTALL_FILES, installFile } from '../profile/install-files.js'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { verdictOfText } from '../store/migrate-verdicts.js'
@@ -249,9 +250,6 @@ it('names the changed files that decide how the change is checked, pass or fail'
     'tsconfig.build.json',
     'vitest.config.ts',
   ])
-  // what a dependency install runs is put back for the rerun as the check files are
-  const hooks = ['.pnpmfile.cjs', 'web/.npmrc', '.yarnrc.yml', '.yarn/plugins/p.cjs', 'setup.py']
-  expect(sensitivePaths([...hooks, 'src/pnpmfile.cjs', 'docs/npmrc.md'])).toEqual([...hooks].sort())
   const v = judge([c('a', true)], base([], ['a']), { sensitive: ['vitest.config.ts'] })
   const text = verificationSummary(v)
   expect(text).toBe(
@@ -469,6 +467,25 @@ it('a change that passes only with the test configuration it wrote itself fails 
     baseChecks: null,
   })
   expect(runs.slice(3)).toEqual(['forged'])
+})
+
+it('every file a dependency install runs with is a check file; manifests and lockfiles belong to the change', () => {
+  for (const f of INSTALL_FILES) {
+    // one list, read by the dependency volumes and here: by any case of the name, at any depth
+    const paths = [f.example, f.example.toUpperCase(), `packages/a/${f.example}`]
+    expect(paths.every((p) => installFile(p) === f)).toBe(true)
+    expect(sensitivePaths(paths), f.example).toEqual(f.manifest ? [] : [...paths].sort())
+  }
+  // what the list says of single files
+  const check = [
+    ...['pnpm-workspace.yaml', '.pnpmfile.cjs', '.Pnpmfile.cjs', '.NPMRC', '.yarnrc.yml'],
+    ...['.yarn/plugins/p.cjs', '.yarn/releases/yarn.cjs', '.yarn/patches/a.patch'],
+    ...['patches/vitest.patch', 'bunfig.toml', 'binding.gyp', '.corepack.env', 'uv.toml'],
+    ...['pip.conf', 'poetry.toml', 'setup.py', 'web/.npmrc', 'mise.toml', '.tool-versions'],
+  ]
+  expect(sensitivePaths(check)).toEqual([...check].sort())
+  const theirs = ['package.json', 'pnpm-lock.yaml', 'requirements.txt', 'Pipfile', 'go.mod']
+  expect(sensitivePaths([...theirs, 'go.work', 'src/pnpmfile.cjs', 'docs/npmrc.md'])).toEqual([])
 })
 
 it('a change with an install hook of its own is installed apart: the base and the rerun with the base checks never read that volume', async () => {

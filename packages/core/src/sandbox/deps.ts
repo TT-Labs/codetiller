@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { access, lstat, readdir, readFile, readlink } from 'node:fs/promises'
 import { join, posix } from 'node:path'
+import { type Ecosystem, installFile } from '../profile/install-files.js'
 import type { RepoProfile, Toolchain } from '../profile/profile.js'
 import { sha256, stableStringify } from '../util/hash.js'
 import type { InstallGrant } from './registry.js'
@@ -87,16 +88,11 @@ const inContainer = (p: string) => (p.startsWith('/') ? p : `${WORKSPACE}/${p}`)
  */
 export const repoSlug = (repo: string) => repo.replaceAll('_', '__').replaceAll('/', '_.')
 
-type Ecosystem = 'js' | 'py' | 'go'
-
-/** A file of the tree that an install reads or runs. */
+/** A file of the tree that an install reads or runs, and what of it goes into the key. */
 interface Input {
   path: string
-  ecosystem: Ecosystem
-  /** what of it goes into the key */
+  ecosystem?: Ecosystem
   text: string
-  /** it is code the install runs, or names code of the tree that it runs: what that code reads cannot be listed */
-  code: boolean
 }
 
 /** package.json fields no install reads */
@@ -106,108 +102,173 @@ const INERT = new Set([
   ...['imports', 'browser', 'sideEffects', 'type'],
 ])
 /** scripts a package manager runs during an install */
-const LIFECYCLE = /^((pre|post)?(install|prepare)|prepublish|dependencies|pnpm:devPreinstall)$/
-const JS_FILES = new Set([
-  ...['.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs', 'pnpm-workspace.yaml', '.yarnrc', '.yarnrc.yml'],
-  ...['bunfig.toml', 'binding.gyp', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock'],
-  ...['pnpm-lock.yaml', 'bun.lock', 'bun.lockb'],
-])
-/** run by the install itself: a pnpm hook file, a native build, a yarn plugin */
-const JS_CODE = /(^|\/)(\.pnpmfile\.[cm]js|binding\.gyp|\.yarn\/plugins\/.*)$/
-const JS_DIRS = /(^|\/)(\.yarn\/(plugins|releases|patches)|patches)\//
-/** a Python project: installing it runs its build backend, which reads what it likes of the tree */
-const PY_PROJECT = new Set(['pyproject.toml', 'setup.py', 'setup.cfg'])
-const PY_FILES = new Set([
-  ...['uv.toml', 'pip.conf', 'poetry.toml', 'Pipfile', 'MANIFEST.in'],
-  ...['uv.lock', 'poetry.lock', 'pdm.lock', 'Pipfile.lock'],
-])
-const PY_LISTS =
-  /^(requirements|constraints)[\w.-]*\.(txt|in)$|(^|\/)requirements\/[^/]+\.(txt|in)$/
-const GO_FILES = new Set(['go.mod', 'go.sum', 'go.work', 'go.work.sum'])
+const LIFECYCLE = /^((pre|post)?(install|prepare|dependencies|publish)|pnpm:devpreinstall)$/i
+/** a dependency that is a file or directory of the tree */
+const LOCAL = /(?:file|link|portal):([^\s"'`,;]+)/g
+/** what could be the name of a file, in a settings file or a command */
+const WORD = /[^\s"'`,;=:()[\]{}<>|&]+/g
+/** a named file larger than this is counted, not read for names in turn */
+const READ_NAMES_UP_TO = 256 * 1024
 
 const digest = (b: Buffer | string) => createHash('sha256').update(b).digest('hex')
+const isNodeModules = (name: string) => name.toLowerCase() === 'node_modules'
 
-/** Every file and link under `root`, in a fixed order; `.git` and the `skip`ped paths are left out. */
+/**
+ * Every file and link under `root`, in a fixed order. Left out: `.git`, `node_modules` (what
+ * an install wrote beside the mounted volumes) and the `deps` paths (the volumes themselves).
+ */
 async function* walk(
   root: string,
-  skip: (name: string, path: string) => boolean,
+  deps: Set<string>,
   dir = '',
 ): AsyncGenerator<{ path: string; link: boolean }> {
   const entries = await readdir(join(root, dir), { withFileTypes: true })
   for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const path = dir ? `${dir}/${e.name}` : e.name
-    if (e.name === '.git' || skip(e.name, path)) continue
-    if (e.isDirectory()) yield* walk(root, skip, path)
+    if (e.name === '.git' || isNodeModules(e.name) || deps.has(path)) continue
+    if (e.isDirectory()) yield* walk(root, deps, path)
     else if (e.isFile() || e.isSymbolicLink()) yield { path, link: e.isSymbolicLink() }
   }
 }
 
-function ecosystemOfFile(path: string): Ecosystem | undefined {
-  const name = posix.basename(path)
-  if (name === 'package.json' || JS_FILES.has(name) || JS_DIRS.test(path)) return 'js'
-  if (PY_PROJECT.has(name) || PY_FILES.has(name) || PY_LISTS.test(path)) return 'py'
-  if (GO_FILES.has(name)) return 'go'
-  return undefined
+/** how many files of a tree are read at a time */
+const READ_AT_ONCE = 32
+
+/** A hash of the files under `dir` of `ws`: names, content, the executable bit, links. */
+async function treeHash(ws: string, deps: Set<string>, dir = ''): Promise<string> {
+  const entries: { path: string; link: boolean }[] = []
+  for await (const e of walk(ws, deps, dir)) entries.push(e)
+  const lines = new Array<string>(entries.length)
+  let next = 0
+  const read = async () => {
+    for (let i = next++; i < entries.length; i = next++) {
+      const { path, link } = entries[i] as (typeof entries)[number]
+      const full = join(ws, path)
+      if (link) lines[i] = `${path}\0link\0${await readlink(full)}\0`
+      else {
+        const exec = ((await lstat(full)).mode & 0o111) !== 0
+        lines[i] = `${path}\0${exec ? 'x' : '-'}\0${digest(await readFile(full))}\0`
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: READ_AT_ONCE }, read))
+  const hash = createHash('sha256')
+  for (const line of lines) hash.update(line)
+  return hash.digest('hex')
 }
 
-/** What of a package.json an install reads, and whether it has the install run a script. */
-function packageJson(raw: string): Pick<Input, 'text' | 'code'> {
+/**
+ * What of a package.json an install reads. By content, not bytes (a file written again with
+ * other spacing is the same file), unless the two could differ: a file that does not parse, or
+ * one with a key twice, which one reader takes the first of and another the last.
+ */
+function packageJson(raw: string): { text: string; scripts: string[] } {
   try {
     const pkg = JSON.parse(raw) as Record<string, unknown>
     if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) throw new Error('not an object')
+    const compact = raw.replace(/("(?:[^"\\]|\\.)*")|\s+/g, '$1')
+    if (compact !== JSON.stringify(pkg)) throw new Error('not as written')
     const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {}
     return {
-      // by content, not bytes: a file written again with other spacing is the same file
       text: stableStringify(Object.fromEntries(Object.entries(pkg).filter(([k]) => !INERT.has(k)))),
-      code: Object.keys(scripts).some((k) => LIFECYCLE.test(k)),
+      scripts: Object.entries(scripts)
+        .filter(([k, v]) => LIFECYCLE.test(k) && typeof v === 'string')
+        .map(([, v]) => v as string),
     }
   } catch {
-    // a package manager may read it some other way: every byte counts, and it may run anything
-    return { text: raw, code: true }
+    return { text: raw, scripts: [] }
   }
 }
 
 /**
- * The files of `ws` that decide what an install does besides the lockfile: manifests (their
- * scripts and settings), package manager configuration and hooks, patches, Python project files,
- * Go module files. `deps` = the profile's dependency paths (volumes, not part of the tree).
+ * The files of `ws` that decide what an install does besides the lockfile: the install files
+ * of the list (`profile/install-files.ts`), and what they name: the hook a settings file points
+ * to, a list a requirements file includes, the script an install hook of a package.json runs, a
+ * dependency that is a file or directory of the tree.
+ *
+ * Read for one question only: is this tree's install the same as the one a base volume was
+ * filled by? What is missed here makes a tree take the base's install where its own would
+ * differ. It never makes a tree's install reach a volume another tree reads.
  */
-async function installInputs(ws: string, deps: Set<string>): Promise<Input[]> {
-  const inputs: Input[] = []
-  // node_modules: what an install writes (a package's own beside the mounted volume), never read
-  const skip = (name: string, path: string) => name === 'node_modules' || deps.has(path)
-  for await (const { path, link } of walk(ws, skip)) {
-    const ecosystem = ecosystemOfFile(path)
-    if (!ecosystem) continue
-    // a link's content is another file's: the name it points to is all that is known here
-    if (link) {
-      const text = `link:${await readlink(join(ws, path))}`
-      inputs.push({ path, ecosystem, text, code: true })
-      continue
-    }
-    const raw = await readFile(join(ws, path))
-    const name = posix.basename(path)
-    inputs.push(
-      name === 'package.json'
-        ? { path, ecosystem, ...packageJson(raw.toString('utf8')) }
-        : { path, ecosystem, text: digest(raw), code: JS_CODE.test(path) || PY_PROJECT.has(name) },
-    )
-  }
-  return inputs
-}
+class Inputs {
+  readonly found: Input[] = []
+  private readonly seen = new Set<string>()
+  constructor(
+    private readonly ws: string,
+    private readonly deps: Set<string>,
+  ) {}
 
-/** A hash of everything in `ws` outside the dependency paths: names, content, the executable bit, links. */
-async function treeHash(ws: string, deps: Set<string>): Promise<string> {
-  const hash = createHash('sha256')
-  for await (const { path, link } of walk(ws, (_, p) => deps.has(p))) {
-    const full = join(ws, path)
-    if (link) hash.update(`${path}\0link\0${await readlink(full)}\0`)
-    else {
-      const exec = ((await lstat(full)).mode & 0o111) !== 0
-      hash.update(`${path}\0${exec ? 'x' : '-'}\0${digest(await readFile(full))}\0`)
+  async scan(): Promise<this> {
+    for await (const { path, link } of walk(this.ws, this.deps)) {
+      const kind = installFile(path)
+      // a link where a directory of install files should be: `.yarn` → elsewhere
+      if (!kind && !(link && (installFile(`${path}/x`) || installFile(`${path}/plugins/x`))))
+        continue
+      await this.add(path, kind?.ecosystem, kind?.names ? 2 : 0)
     }
+    return this
   }
-  return hash.digest('hex')
+
+  /** Count `path` (once), and the files it names, `depth` levels down. */
+  private async add(path: string, ecosystem: Ecosystem | undefined, depth: number) {
+    if (this.seen.has(path)) return
+    this.seen.add(path)
+    const full = join(this.ws, path)
+    const stat = await lstat(full).catch(() => null)
+    if (!stat) return
+    const push = (text: string) => this.found.push({ path, ecosystem, text })
+    if (stat.isSymbolicLink()) {
+      // the name it points to, and what is there when that is in the tree
+      const to = await readlink(full)
+      push(`link:${to}`)
+      const target = this.inTree(posix.dirname(path), to)
+      if (target) await this.add(target, ecosystem, depth)
+      return
+    }
+    if (stat.isDirectory()) return push(`dir:${await treeHash(this.ws, this.deps, path)}`)
+    if (!stat.isFile()) return
+    const raw = await readFile(full)
+    if (posix.basename(path).toLowerCase() === 'package.json') {
+      const pkg = packageJson(raw.toString('utf8'))
+      push(pkg.text)
+      for (const m of pkg.text.matchAll(LOCAL))
+        await this.named(posix.dirname(path), m[1] as string, ecosystem, 0, true)
+      for (const script of pkg.scripts) await this.names(posix.dirname(path), script, ecosystem, 1)
+      return
+    }
+    push(digest(raw))
+    if (depth > 0 && raw.length <= READ_NAMES_UP_TO)
+      await this.names(posix.dirname(path), raw.toString('utf8'), ecosystem, depth - 1)
+  }
+
+  /** `name` as a path of the tree, seen from `dir`; undefined when it leads out of it. */
+  private inTree(dir: string, name: string): string | undefined {
+    if (name.startsWith('/') || name.length > 300) return undefined
+    const path = posix.normalize(posix.join(dir, name))
+    return path === '.' || path.startsWith('..') ? undefined : path
+  }
+
+  private async named(
+    dir: string,
+    name: string,
+    ecosystem: Ecosystem | undefined,
+    depth: number,
+    dirs = false,
+  ) {
+    const path = this.inTree(dir, name)
+    if (!path || path.split('/').some((p) => p === '.git' || isNodeModules(p))) return
+    const stat = await lstat(join(this.ws, path)).catch(() => null)
+    // a directory is counted only where it is named as a dependency: `packages/*` is not one
+    if (stat?.isFile() || stat?.isSymbolicLink() || (dirs && stat?.isDirectory()))
+      await this.add(path, ecosystem, depth)
+  }
+
+  /** Count every word of `text` that is a file of the tree, seen from `dir` or from the top. */
+  async names(dir: string, text: string, ecosystem: Ecosystem | undefined, depth: number) {
+    for (const m of text.matchAll(LOCAL)) await this.named(dir, m[1] as string, ecosystem, 0, true)
+    for (const [word] of text.matchAll(WORD))
+      for (const from of new Set([dir, '.'])) await this.named(from, word, ecosystem, depth)
+  }
 }
 
 const ARGS = String.raw`(?: [\w./@=:,+~^"'\[\]-]+)*`
@@ -244,7 +305,7 @@ export function setupEcosystems(setup: string): Set<Ecosystem> | null {
 }
 
 const ecosystemOfLockfile = (lockfile: string): Ecosystem | undefined =>
-  ecosystemOfFile(lockfile) ?? (/\.txt$/.test(lockfile) ? 'py' : undefined)
+  installFile(lockfile)?.ecosystem ?? (/\.(txt|in)$/i.test(lockfile) ? 'py' : undefined)
 
 export interface DepsOptions {
   /**
@@ -253,23 +314,47 @@ export interface DepsOptions {
    * share and writes the repository's package cache.
    */
   base?: boolean
+  /**
+   * What names the content of a tree that is not the base, when the caller knows it exactly:
+   * the commit of an untouched export, or that and what was done to it. Two trees with one name
+   * are the same files. Absent: the files are read and hashed.
+   */
+  tree?: string
 }
+
+/** the volumes of the repository's own commits, and those of single trees: no name is both */
+const BASE_PREFIX = 'tiller-deps-'
+export const RUN_PREFIX = 'tiller-rundeps-'
+/** how long a volume seen complete is taken as complete without asking again */
+const READY_FOR_MS = 60_000
 
 /**
  * Installed deps live in named volumes, installed once, then mounted read-only into agent +
  * verify containers (bind-mount installs on macOS take minutes).
  *
  * An install runs code of the tree it installs for (lifecycle scripts, a `.pnpmfile.cjs`, a
- * build backend) and could leave anything in the volume. So a volume is named by everything
- * that decides the install: repository, lockfile, setup, paths, and the install inputs of the
- * tree ({@link installInputs}). And only an install on a `base` tree fills the volume of that
- * name. Any other tree (a run's workspace, an export of its commit, that export with the checks
- * put back) uses that volume when it is there: same inputs, built from the repository's own
- * code. When it is not, it installs into a volume of its own kind, which a base tree never
- * reads: shared with other such trees of the same inputs when the install runs no code of the
- * tree, else named by the whole tree, so no tree gets what another tree's code wrote.
+ * build backend) and could leave anything in the volume. So:
+ * - Only an install on a `base` tree fills a volume other trees read (`tiller-deps-…`), named
+ *   by everything that decides the install: repository, lockfile, setup, paths, and the install
+ *   inputs of the tree ({@link Inputs}).
+ * - Any other tree (a run's workspace, an export of its commit, that export with the checks
+ *   put back) uses that volume when it is there: same inputs, filled by the repository's own
+ *   code, and mounted read-only. It never writes it.
+ * - When it is not there, the tree gets a volume of its own (`tiller-rundeps-…`), named by the
+ *   tree itself: no other tree reads what this tree's code wrote. The same tree (the export of
+ *   one commit, for verification and for a reader's tests) finds it again.
  */
 const inflight = new Map<string, Promise<DepsMount['volumes']>>()
+/** volumes seen complete, and when: asked again after a while (a removed volume is installed again) */
+const ready = new WeakMap<Sandbox, Map<string, number>>()
+const readyOf = (sandbox: Sandbox) => {
+  let m = ready.get(sandbox)
+  if (!m) {
+    m = new Map()
+    ready.set(sandbox, m)
+  }
+  return m
+}
 
 /** Concurrency-safe: parallel runs needing the same volumes share one install. */
 export async function ensureDeps(
@@ -287,36 +372,43 @@ export async function ensureDeps(
       i.deps.filter((d) => !d.startsWith('/')).map((d) => posix.normalize(d)),
     ),
   )
-  const inputs = await installInputs(ws, paths)
+  const inputs = (await new Inputs(ws, paths).scan()).found
   let tree: Promise<string> | undefined
   const volumes: DepsMount['volumes'] = []
   for (const install of installs) {
     const lock = digest(await readFile(join(ws, install.lockfile)))
-    // a setup that is more than package manager installs may read any of the inputs, and more
+    // a setup that is more than package manager installs may read any of the inputs
     const plain = setupEcosystems(install.setup)
     const lockEcosystem = ecosystemOfLockfile(install.lockfile)
     if (plain && lockEcosystem) plain.add(lockEcosystem)
-    const mine = plain?.size ? inputs.filter((i) => plain.has(i.ecosystem)) : inputs
+    const mine = plain?.size ? inputs.filter((i) => !i.ecosystem || plain.has(i.ecosystem)) : inputs
+    // and what the setup and a lockfile that is a list name themselves: `-r api/dev.txt`
+    const named = new Inputs(ws, paths)
+    for (const dir of [
+      '.',
+      ...[...install.setup.matchAll(/\bcd\s+([^\s;&|()]+)/g)].map((m) => m[1] as string),
+    ])
+      await named.names(posix.normalize(dir), install.setup, undefined, 2)
+    if (/\.(txt|in)$/i.test(install.lockfile))
+      await named.names(
+        posix.dirname(install.lockfile),
+        await readFile(join(ws, install.lockfile), 'utf8'),
+        undefined,
+        2,
+      )
     const label = install.label ? `-${install.label.replace(/[^\w.-]/g, '_')}` : ''
-    const name = (key: unknown[]) =>
-      `tiller-deps-${slug}-${sha256(JSON.stringify(key)).slice(0, 12)}${label}`
     // What is installed where is part of the identity: a profile that adds a path or changes the
     // install must not find the volumes of the old one "ready".
-    const key = [
-      repo,
-      install.label,
-      lock,
-      install.setup,
-      install.deps,
-      mine.map((i) => [i.path, i.text]),
-    ]
-    const shared = name(key)
+    const what = [repo, install.label, lock, install.setup, install.deps]
+    const key = [...what, [...mine, ...named.found].map((i) => [i.path, i.text])]
+    const shared = `${BASE_PREFIX}${slug}-${sha256(JSON.stringify(key)).slice(0, 12)}${label}`
     const start = (base: string, cache: boolean) => {
       let p = inflight.get(base)
       if (!p) {
         p = installDeps(sandbox, profile, ws, base, install, cache ? slug : undefined, log)
         inflight.set(base, p)
-        p.catch(() => inflight.delete(base))
+        // settled: the marker in the volume says what is there, not this process's memory
+        p.catch(() => {}).finally(() => inflight.delete(base))
       }
       return p
     }
@@ -332,10 +424,11 @@ export async function ensureDeps(
       volumes.push(...found)
       continue
     }
-    const code = !plain || mine.some((i) => i.code)
-    if (code) tree ??= treeHash(ws, paths)
-    // no package cache: what this install's code could write there, later installs would read
-    volumes.push(...(await start(name([...key, 'run', code ? await tree : '']), false)))
+    // No base volume of these inputs: an install for this tree and no other, without the
+    // package cache (what this install's code could write there, later installs would read).
+    tree ??= opts.tree ? Promise.resolve(`named:${opts.tree}`) : treeHash(ws, paths)
+    const own = sha256(JSON.stringify([...what, await tree])).slice(0, 32)
+    volumes.push(...(await start(`${RUN_PREFIX}${slug}-${own}${label}`, false)))
   }
   const scratch = volumes
     .filter((v) => v.container.endsWith('/node_modules'))
@@ -359,6 +452,8 @@ async function isReady(
   install: Install,
 ) {
   const first = volumesOf(base, install)[0] as { name: string; container: string }
+  const seen = readyOf(sandbox)
+  if (Date.now() - (seen.get(first.name) ?? Number.NEGATIVE_INFINITY) < READY_FOR_MS) return true
   const check = await sandbox.exec({
     image: profile.image,
     cmd: ['test', '-f', `${first.container}/${MARKER}`],
@@ -367,6 +462,8 @@ async function isReady(
     network: 'none',
     limits: { timeout_s: 60 },
   })
+  if (check.exitCode === 0) seen.set(first.name, Date.now())
+  else seen.delete(first.name)
   return check.exitCode === 0
 }
 
@@ -407,7 +504,7 @@ async function installDeps(
   // registries through the proxy and nothing else. Without a proxy (tests, opt-out): open network.
   if (!(await isReady(sandbox, profile, ws, base, install))) {
     log(
-      `deps: ${install.lockfile} → volume ${base} (one-off install${cacheSlug === undefined ? ', for this tree, without the package cache' : ''})`,
+      `deps: ${install.lockfile} → volume ${base} (one-off install${cacheSlug === undefined ? ', for this tree alone, without the package cache' : ''})`,
     )
     // fresh volumes are root-owned, the cache's too when the image has no such directory
     const owned = [...volumes, ...cache]
@@ -473,5 +570,6 @@ async function installDeps(
     if (res.exitCode !== 0)
       throw new Error(`deps install failed: ${`${res.stdout}\n${res.stderr}`.trim().slice(-1500)}`)
   }
+  readyOf(sandbox).set(first.name, Date.now())
   return volumes.map((v) => ({ ...v, readonly: true as const }))
 }

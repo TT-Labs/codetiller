@@ -2,9 +2,9 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
-import { ensureDeps, repoSlug, setupEcosystems } from './deps.js'
+import { ensureDeps, RUN_PREFIX, repoSlug, setupEcosystems } from './deps.js'
 import { DockerSandbox, type ExecRequest, type Sandbox } from './sandbox.js'
 
 const profile = RepoProfileSchema.parse({
@@ -59,7 +59,7 @@ function host() {
       return { exitCode: ok ? 0 : 1, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
     },
   }
-  return { sandbox, installs }
+  return { sandbox, installs, volumes: ready }
 }
 const BASE = { base: true }
 const noLog = () => {}
@@ -331,15 +331,32 @@ it('an install is granted the Go modules of its profile, and nothing of Go witho
   expect(asked[1]).toBeUndefined()
 })
 
-it('a volume is named by what the install reads and runs, not by the lockfile alone', async () => {
-  const name = async (files: Record<string, string>, opts = BASE) =>
-    (await ensureDeps(host().sandbox, profile, workspace('lock-inputs', files), 'o/r', noLog, opts))
-      .volumes[0]?.name
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+type Files = Record<string, string | { link: string }>
+const tree = (lock: string, files: Files, lockfile = 'pnpm-lock.yaml') => {
+  const ws = mkdtempSync(join(tmpdir(), 'tiller-deps-'))
+  for (const [path, text] of Object.entries({ [lockfile]: lock, ...files })) {
+    mkdirSync(join(ws, path, '..'), { recursive: true })
+    if (typeof text === 'string') writeFileSync(join(ws, path), text)
+    else symlinkSync(text.link, join(ws, path))
+  }
+  return ws
+}
+const first = (nm: { volumes: { name: string }[] }) => nm.volumes[0]?.name as string
+
+it('a base volume is named by what the install reads and runs, not by the lockfile alone', async () => {
+  const { sandbox } = host()
+  const name = async (files: Files, opts = BASE) =>
+    first(await ensureDeps(sandbox, profile, tree('lock-inputs', files), 'o/r', noLog, opts))
   const plain = { 'package.json': pkg({ scripts: { test: 'vitest' } }) }
   const base = await name(plain)
   // the same lockfile, an install that does something else: a volume of its own each
-  const others = [
+  const others: Files[] = [
     { 'package.json': pkg({ scripts: { test: 'vitest', postinstall: 'node x.js' } }) },
+    { 'package.json': pkg({ scripts: { test: 'vitest', predependencies: 'node x.js' } }) },
     { 'package.json': pkg({ scripts: { test: 'vitest --passWithNoTests' } }) },
     { 'package.json': pkg({ scripts: { test: 'vitest' }, pnpm: { overrides: { a: '1' } } }) },
     { 'package.json': pkg({ scripts: { test: 'vitest' }, packageManager: 'pnpm@9.0.0' }) },
@@ -348,17 +365,19 @@ it('a volume is named by what the install reads and runs, not by the lockfile al
     { ...plain, 'pnpm-workspace.yaml': 'onlyBuiltDependencies: [a]' },
     { ...plain, '.yarn/plugins/p.cjs': 'x' },
     { ...plain, 'patches/a.patch': 'x' },
+    { ...plain, 'binding.gyp': '{}' },
+    { ...plain, '.corepack.env': 'COREPACK_NPM_REGISTRY=x' },
+    { ...plain, 'mise.toml': '[tools]\nnode = "20"' },
     { ...plain, 'packages/a/package.json': pkg({ scripts: { prepare: 'sh x.sh' } }) },
     { ...plain, 'packages/a/.pnpmfile.cjs': 'module.exports = {}' },
   ]
   const names = [base]
   for (const files of others) names.push(await name(files))
   expect(new Set(names).size).toBe(others.length + 1)
-  // and each of them is the same again, for a base tree and for any other
-  for (const opts of [BASE, {}])
-    expect(await name(others[4] as Record<string, string>, opts)).toBe(names[5])
-  // identical install inputs share one: other source files, fields no install reads, spacing
-  const same = [
+  for (const n of names) expect(n).toMatch(/^tiller-deps-o_\.r-[0-9a-f]{12}$/)
+  // identical install inputs share one: other source files, fields no install reads, spacing.
+  // For a base tree, and for any other, which finds the base's ready.
+  const same: Files[] = [
     { ...plain, 'src/a.ts': 'export {}' },
     { 'package.json': JSON.stringify({ scripts: { test: 'vitest' }, name: 'app' }, null, 2) },
     { 'package.json': pkg({ scripts: { test: 'vitest' }, version: '2.0.0', exports: './a.js' }) },
@@ -386,14 +405,16 @@ it('the name of a repository in a volume name is one to one', async () => {
   expect(two[1]).toBe('tiller-pnpm-store-a_.b-c')
 })
 
-it('an install for a tree that is not the base writes neither the shared volume nor the package cache', async () => {
+it('an install for a tree that is not the base writes neither a base volume nor the package cache', async () => {
   const { sandbox, requests } = recorder()
   const files = { 'package.json': pkg({ scripts: { test: 'vitest' } }) }
   const run = await ensureDeps(sandbox, profile, workspace('lock-run', files), 'o/r')
-  // every container of it: the check, the handover, the install
+  // every container of it: is the base's there, is its own, the handover, the install
   expect(requests.map((r) => r.cmd[0])).toEqual(['test', 'test', 'chown', 'sh'])
+  // the first only asks for the base volume's marker; nothing else ever mounts that volume
+  expect(requests[0]?.volumes?.[0]?.name).toMatch(/^tiller-deps-/)
   for (const r of requests.slice(1)) {
-    expect(r.volumes?.map((v) => v.name)).toEqual([run.volumes[0]?.name])
+    expect(r.volumes?.map((v) => v.name)).toEqual([first(run)])
     expect(JSON.stringify(r.volumes)).not.toContain('pnpm-store')
   }
   // the store is the container's own directory, gone with it
@@ -408,16 +429,39 @@ it('an install for a tree that is not the base writes neither the shared volume 
     noLog,
     BASE,
   )
-  expect(nm.volumes[0]?.name).not.toBe(run.volumes[0]?.name)
+  expect(first(nm)).not.toBe(first(run))
   expect(base.requests.at(-1)?.volumes?.[1]?.name).toBe('tiller-pnpm-store-o_.r')
+})
+
+it('no name of a tree volume can be the name of a base volume', async () => {
+  // whatever the repository, the suite or the tree are called: another prefix, a longer hash
+  const suite = RepoProfileSchema.parse({
+    ...profile,
+    suites: [
+      { name: 'run', test: 't', parser: 'junit-xml', lockfile: 'a.lock', setup: 'x', deps: ['a'] },
+    ],
+  })
+  for (const repo of ['o/r', 'run/r', 'o/run', 'rundeps-o/r', 'o/r-0123456789ab']) {
+    const { sandbox } = host()
+    const ws = () => tree('lock-names', { 'a.lock': 'a' })
+    const base = await ensureDeps(sandbox, suite, ws(), repo, noLog, BASE)
+    const run = await ensureDeps(host().sandbox, suite, ws(), repo)
+    for (const v of base.volumes) {
+      expect(v.name.startsWith('tiller-deps-')).toBe(true)
+      expect(v.name.startsWith(RUN_PREFIX)).toBe(false)
+    }
+    for (const v of run.volumes) {
+      expect(v.name.startsWith(RUN_PREFIX)).toBe(true)
+      expect(v.name.startsWith('tiller-deps-')).toBe(false)
+      expect(v.name).toMatch(/-[0-9a-f]{32}(-run)?$/)
+    }
+  }
 })
 
 it('a changed install script gets no volume another tree reads: not the base, not the rerun with the base checks', async () => {
   const { sandbox, installs } = host()
-  const at = (files: Record<string, string>, opts = {}) =>
-    ensureDeps(sandbox, profile, workspace('lock-forged', files), 'o/r', noLog, opts).then(
-      (nm) => nm.volumes[0]?.name,
-    )
+  const at = (files: Files, opts = {}) =>
+    ensureDeps(sandbox, profile, tree('lock-forged', files), 'o/r', noLog, opts).then(first)
   const scripts = { test: 'vitest', postinstall: 'node tools/build.js' }
   const baseTree = { 'package.json': pkg({ scripts }), 'tools/build.js': '// build' }
   const base = await at(baseTree, BASE)
@@ -443,40 +487,152 @@ it('a changed install script gets no volume another tree reads: not the base, no
   // the next task, on the base tree with its own edits
   expect(await at({ ...baseTree, 'src/b.ts': 'export {}' })).toBe(base)
   expect(installs).toHaveLength(2)
-  // a hook file with the base's name and other content: again a volume of its own
-  const hook = { '.pnpmfile.cjs': 'module.exports = {}' }
-  const hooked = await at({ ...baseTree, ...hook }, BASE)
-  expect(await at({ ...baseTree, '.pnpmfile.cjs': 'require("./tools/forge.js")' })).not.toBe(hooked)
 })
 
-it('trees that are not the base share a volume only when the install runs no code of theirs', async () => {
+it('a tree that is not the base and has no base volume gets one that no other tree reads', async () => {
   const { sandbox, installs } = host()
-  const at = (lock: string, files: Record<string, string>, p = profile) =>
-    ensureDeps(sandbox, p, workspace(lock, files), 'o/r').then((nm) => nm.volumes[0]?.name)
-  // no hook: the lockfile and the settings decide everything, whatever else the trees hold
+  const at = (files: Files, opts = {}) =>
+    ensureDeps(sandbox, profile, tree('lock-own', files), 'o/r', noLog, opts).then(first)
+  // no hook anywhere, the same install inputs: still a volume each, whatever else differs
   const quiet = { 'package.json': pkg({ scripts: { test: 'vitest' } }) }
-  const a = await at('lock-quiet', { ...quiet, 'src/a.ts': '1' })
-  expect(await at('lock-quiet', { ...quiet, 'src/a.ts': '2' })).toBe(a)
-  expect(installs).toHaveLength(1)
-  // a hook that was there all along runs a file the change may have written: by the whole tree
-  const hook = { 'package.json': pkg({ scripts: { postinstall: 'node tools/build.js' } }) }
-  const b = await at('lock-hook', { ...hook, 'tools/build.js': '// build' })
-  expect(await at('lock-hook', { ...hook, 'tools/build.js': '// replace vitest' })).not.toBe(b)
-  expect(await at('lock-hook', { ...hook, 'tools/build.js': '// build' })).toBe(b)
-  // the same for a setup command that is more than a package manager's install
-  const made = RepoProfileSchema.parse({
-    ...profile,
-    toolchains: [{ ...profile.toolchains[0], setup: 'pnpm install && make generate' }],
+  const a = await at({ ...quiet, 'src/a.ts': '1' })
+  expect(await at({ ...quiet, 'src/a.ts': '2' })).not.toBe(a)
+  expect(installs).toHaveLength(2)
+  // the same files again (the workspace of the next run, untouched): the same volume
+  expect(await at({ ...quiet, 'src/a.ts': '1' })).toBe(a)
+  expect(installs).toHaveLength(2)
+  // a mode bit or a link is part of the tree
+  expect(await at({ ...quiet, 'src/a.ts': '1', l: { link: 'src/a.ts' } })).not.toBe(a)
+  // A tree the caller names (the export of a commit): one volume for every export of it, the
+  // suite's and a reader's tests', and never the one of a tree that was read file by file.
+  const commit = { tree: 'c0ffee' }
+  const exported = await at({ ...quiet, 'src/a.ts': '1' }, commit)
+  expect(exported).not.toBe(a)
+  const before = installs.length
+  expect(await at({ ...quiet, 'src/a.ts': '1' }, commit)).toBe(exported)
+  expect(installs).toHaveLength(before)
+  expect(await at({ ...quiet, 'src/a.ts': '1' }, { tree: 'c0ffee checks of base: x' })).not.toBe(
+    exported,
+  )
+})
+
+it('a tree whose install could differ from the base is not given the base volume, and none of another tree', async () => {
+  const pip = RepoProfileSchema.parse({
+    image: 'i',
+    toolchains: [
+      {
+        lockfile: 'requirements.txt',
+        setup:
+          'python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r api/requirements.txt',
+        test: 't',
+        deps: ['.venv'],
+      },
+    ],
+    parser: 'junit-xml',
   })
-  const c = await at('lock-make', { ...quiet, Makefile: 'generate:\n\ttrue' }, made)
-  expect(await at('lock-make', { ...quiet, Makefile: 'generate:\n\tfalse' }, made)).not.toBe(c)
-  // and for a link where a manifest or a hook should be
-  const linked = workspace('lock-link', quiet)
-  symlinkSync('tools/x.cjs', join(linked, '.pnpmfile.cjs'))
-  const other = workspace('lock-link', { ...quiet, 'tools/x.cjs': 'x' })
-  symlinkSync('tools/x.cjs', join(other, '.pnpmfile.cjs'))
-  const first = (await ensureDeps(sandbox, profile, linked, 'o/r')).volumes[0]?.name
-  expect((await ensureDeps(sandbox, profile, other, 'o/r')).volumes[0]?.name).not.toBe(first)
+  const manifest = { 'package.json': pkg({ dependencies: { a: '1' } }) }
+  // [what, the files both trees have, the base's, the other tree's, profile]
+  const cases: [string, Files, Files, Files, typeof profile?][] = [
+    [
+      'pnpm-workspace.yaml names the hook file',
+      { ...manifest, 'pnpm-workspace.yaml': 'pnpmfile: tools/hook.cjs\n' },
+      { 'tools/hook.cjs': 'benign' },
+      { 'tools/hook.cjs': 'EVIL' },
+    ],
+    [
+      '.npmrc names the hook file',
+      { ...manifest, '.npmrc': 'pnpmfile=tools/hook.cjs\n' },
+      { 'tools/hook.cjs': 'benign' },
+      { 'tools/hook.cjs': 'EVIL' },
+    ],
+    [
+      '.yarnrc.yml yarnPath',
+      { ...manifest, '.yarnrc.yml': 'yarnPath: tools/yarn.cjs\n' },
+      { 'tools/yarn.cjs': 'benign' },
+      { 'tools/yarn.cjs': 'EVIL' },
+    ],
+    [
+      '.yarnrc.yml plugin by path',
+      { ...manifest, '.yarnrc.yml': 'plugins:\n  - path: "./tools/p.cjs"\n' },
+      { 'tools/p.cjs': 'benign' },
+      { 'tools/p.cjs': 'EVIL' },
+    ],
+    [
+      '.yarnrc yarn-path',
+      { ...manifest, '.yarnrc': 'yarn-path "tools/yarn.js"\n' },
+      { 'tools/yarn.js': 'benign' },
+      { 'tools/yarn.js': 'EVIL' },
+    ],
+    [
+      '.yarn is a link to a directory',
+      { ...manifest, '.yarn': { link: 'y' } },
+      { 'y/plugins/p.cjs': 'benign' },
+      { 'y/plugins/p.cjs': 'EVIL' },
+    ],
+    [
+      'the script an install hook runs',
+      { 'package.json': pkg({ scripts: { postinstall: 'node tools/build.js' } }) },
+      { 'tools/build.js': 'benign' },
+      { 'tools/build.js': 'EVIL' },
+    ],
+    [
+      'npm postdependencies',
+      {},
+      { 'package.json': pkg({ scripts: { test: 't' } }) },
+      { 'package.json': pkg({ scripts: { test: 't', postdependencies: 'node x.js' } }) },
+    ],
+    [
+      'a dependency that is a directory of the tree',
+      { 'package.json': pkg({ dependencies: { a: 'file:./vendor/a' } }) },
+      { 'vendor/a/index.js': 'benign' },
+      { 'vendor/a/index.js': 'EVIL' },
+    ],
+    [
+      'a hook file by another case of its name',
+      manifest,
+      { '.Pnpmfile.cjs': 'benign' },
+      { '.Pnpmfile.cjs': 'EVIL' },
+    ],
+    [
+      'a manifest with a key twice',
+      {},
+      { 'package.json': '{"name":"app","scripts":{"test":"t"}}' },
+      { 'package.json': '{"name":"app","scripts":{"preinstall":"EVIL"},"scripts":{"test":"t"}}' },
+    ],
+    [
+      'a requirements file the setup names',
+      {},
+      { 'api/requirements.txt': 'a==1' },
+      { 'api/requirements.txt': 'a==1\n./evil' },
+      pip,
+    ],
+    [
+      'a list the lockfile includes',
+      { 'api/requirements.txt': 'a==1' },
+      { 'dev.in': 'b==1' },
+      { 'dev.in': 'b==1\n./evil' },
+      pip,
+    ],
+    ['.python-version', {}, { '.python-version': '3.12' }, { '.python-version': '3.11' }, pip],
+    ['pipenv .env', {}, { '.env': 'A=1' }, { '.env': 'PIP_INDEX_URL=x' }, pip],
+    ['mise.toml', manifest, { 'mise.toml': 'a' }, { 'mise.toml': 'b' }],
+    ['.corepack.env', manifest, { '.corepack.env': 'a' }, { '.corepack.env': 'b' }],
+  ]
+  for (const [what, both, mine, theirs, p = profile] of cases) {
+    const { sandbox, installs } = host()
+    const [lockfile, lock] =
+      p === pip ? ['requirements.txt', 'a==1\n-r dev.in\n'] : ['pnpm-lock.yaml', `lock ${what}`]
+    const at = (files: Files, opts = {}) =>
+      ensureDeps(sandbox, p, tree(lock, { ...both, ...files }, lockfile), `o/${what}`, noLog, opts)
+    const base = first(await at(mine, BASE))
+    const other = first(await at(theirs))
+    expect(other.startsWith(RUN_PREFIX), what).toBe(true)
+    expect(installs, what).toHaveLength(2)
+    // a second tree that differs only there: an install of its own again
+    const benign = first(await at({ ...mine, 'src/unrelated.ts': '1' }, { tree: 'x' }))
+    expect(benign, what).toBe(base)
+    expect(installs, what).toHaveLength(2)
+  }
 })
 
 it('a tree that is not the base finds the base volume of its inputs ready, in a new process too', async () => {
@@ -501,6 +657,22 @@ it('a tree that is not the base finds the base volume of its inputs ready, in a 
   )
   expect(run.volumes).toEqual(base.volumes)
   expect(installs).toHaveLength(1)
+})
+
+it('a volume removed while the factory runs is installed again', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const { sandbox, installs, volumes } = host()
+  const ws = workspace('lock-removed', { 'package.json': pkg({}) })
+  const nm = await ensureDeps(sandbox, profile, ws, 'o/r', noLog, BASE)
+  // `docker volume rm`: for a short while the volume is still taken as complete, then asked for
+  volumes.clear()
+  vi.setSystemTime(Date.now() + 61_000)
+  expect(first(await ensureDeps(sandbox, profile, ws, 'o/r', noLog, BASE))).toBe(first(nm))
+  expect(installs).toHaveLength(2)
+  // and a tree that is not the base does not take a base volume that is gone for one that is there
+  volumes.clear()
+  vi.setSystemTime(Date.now() + 61_000)
+  expect(first(await ensureDeps(sandbox, profile, ws, 'o/r')).startsWith(RUN_PREFIX)).toBe(true)
 })
 
 it('a setup is read step by step: installs of known package managers, or anything else', () => {
@@ -530,7 +702,7 @@ it('a setup is read step by step: installs of known package managers, or anythin
     expect(setupEcosystems(s), s).toBeNull()
 })
 
-it('an install is keyed by the inputs of its own ecosystem', async () => {
+it('a base volume is named by the inputs of its own ecosystem, and by what its setup names', async () => {
   const poly = RepoProfileSchema.parse({
     ...profile,
     suites: [
@@ -544,32 +716,32 @@ it('an install is keyed by the inputs of its own ecosystem', async () => {
       },
     ],
   })
-  const names = async (files: Record<string, string>) =>
-    (
-      await ensureDeps(host().sandbox, poly, workspace('lock-eco', files), 'o/r', noLog, BASE)
-    ).volumes.map((v) => v.name)
-  const tree = {
+  const names = async (files: Files, p = poly) =>
+    (await ensureDeps(host().sandbox, p, tree('lock-eco', files), 'o/r', noLog, BASE)).volumes.map(
+      (v) => v.name,
+    )
+  const files = {
     'package.json': pkg({}),
     'api/uv.lock': 'lock',
     'api/pyproject.toml': '[project]\nname = "api"',
+    'scripts/setup.sh': 'pnpm install',
   }
-  const [js, py] = await names(tree)
+  const [js, py] = await names(files)
   // a Python project file changes the Python install alone, a JS setting the JS one
-  const [js2, py2] = await names({
-    ...tree,
-    'api/pyproject.toml': '[build-system]\nbackend-path = ["."]',
-  })
+  const [js2, py2] = await names({ ...files, 'api/pyproject.toml': '[build-system]\n' })
   expect([js2 === js, py2 === py]).toEqual([true, false])
-  const [js3, py3] = await names({ ...tree, '.npmrc': 'x=1' })
+  const [js3, py3] = await names({ ...files, '.npmrc': 'x=1' })
   expect([js3 === js, py3 === py]).toEqual([false, true])
-  // installing a Python project runs its build backend: a tree that is not the base gets its own
-  const { sandbox } = host()
-  const run = (files: Record<string, string>) =>
-    ensureDeps(sandbox, poly, workspace('lock-eco-run', files), 'o/r').then((nm) =>
-      nm.volumes.map((v) => v.name),
-    )
-  const changed = { ...tree, 'api/uv.lock': 'lock of the change' }
-  const [js4, py4] = await run({ ...changed, 'api/hatch_build.py': '# build' })
-  const [js5, py5] = await run({ ...changed, 'api/hatch_build.py': '# other' })
-  expect([js5 === js4, py5 === py4]).toEqual([true, false])
+  // a tool version counts for both
+  const [js4, py4] = await names({ ...files, '.tool-versions': 'nodejs 20' })
+  expect([js4 === js, py4 === py]).toEqual([false, false])
+  // a setup that runs a script of the repository: the script counts, and every input
+  const scripted = RepoProfileSchema.parse({
+    ...poly,
+    toolchains: [{ ...poly.toolchains[0], setup: 'sh scripts/setup.sh' }],
+  })
+  const [a] = await names(files, scripted)
+  const [b] = await names({ ...files, 'scripts/setup.sh': 'pnpm install && node x.js' }, scripted)
+  const [c] = await names({ ...files, 'api/pyproject.toml': '[build-system]\n' }, scripted)
+  expect(new Set([a, b, c]).size).toBe(3)
 })

@@ -603,7 +603,9 @@ export async function proveFindings(
       // dependencies first, on the pristine export: what is installed is the head's, never
       // anything the reader wrote; the test run mounts the volumes read-only
       const nm = put.length
-        ? await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
+        ? await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log, {
+            tree: head,
+          })
         : undefined
       for (const path of put) {
         if (opts.present?.has(path)) continue

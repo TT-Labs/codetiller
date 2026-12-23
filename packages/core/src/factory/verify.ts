@@ -125,6 +125,10 @@ async function suite(
     if (restore) await restoreChecks(deps, tree, restore.base, restore.sensitive)
     const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log, {
       base: isBase && !restore,
+      // the export of a commit is that commit; with the checks put back, that and which ones
+      tree: restore
+        ? `${commit} checks of ${restore.base}: ${restore.sensitive.join('\n')}`
+        : commit,
     })
     // main toolchain suite, then the profile's extra suites (polyglot repos); any suite without a
     // report makes the whole result unknown
@@ -231,7 +235,9 @@ async function againstBase(
     }
     const put = new Set(await deps.repo.checkoutInto(commit, tree, take))
     const filesOf = (t: TestRecord) => filesFor(t).filter((f) => put.has(f))
-    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
+    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log, {
+      tree: `${base} tests of ${commit}: ${[...put].sort().join('\n')}`,
+    })
     for (const name of new Set(added.map((t) => t.suite))) {
       const mine = added.filter((t) => t.suite === name)
       // a test whose file cannot be told was not put in the base tree: it never ran there
@@ -298,7 +304,9 @@ async function rerunUnstable(
   let log = ''
   const tree = await deps.repo.exportTree(commit)
   try {
-    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
+    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log, {
+      tree: commit,
+    })
     for (const name of new Set(flaky.map((t) => t.suite))) {
       const mine = flaky.filter((t) => t.suite === name)
       const suite = name === 'main' ? undefined : deps.profile.suites.find((s) => s.name === name)
