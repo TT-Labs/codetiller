@@ -27,8 +27,15 @@ export class GitHubStatusError extends Error {
   }
 }
 
-const tooMany = (path: string) =>
-  new Error(`GitHub GET ${path}: more than ${MAX_PAGES * PAGE} entries`)
+/** the most entries of one list that are read */
+export const MAX_ENTRIES = MAX_PAGES * PAGE
+
+/** A list has more entries than are read. */
+export class ListTooLongError extends Error {
+  constructor(path: string) {
+    super(`GitHub GET ${path}: more than ${MAX_ENTRIES} entries`)
+  }
+}
 
 /** Minimal GitHub REST client shared by the forge and tracker adapters; the token never leaves the host. */
 export class GitHubApi {
@@ -130,7 +137,7 @@ export class GitHubApi {
       if (page < MAX_PAGES) continue
       // full to the last entry: whether there are more is what GitHub's next link says
       if (nextLink(res.headers.get('link'), this.base) === undefined) return out
-      throw tooMany(path)
+      throw new ListTooLongError(path)
     }
   }
 
@@ -146,7 +153,7 @@ export class GitHubApi {
     // with the token of the repository of the first one (a GitHub App's is per repository)
     const repo = repoOfPath(path)
     for (let page = 1; next !== undefined; page++) {
-      if (page > MAX_PAGES) throw tooMany(path)
+      if (page > MAX_PAGES) throw new ListTooLongError(path)
       const res = await this.request('GET', next, undefined, repo)
       out.push(...((await res.json()) as T[]))
       next = nextLink(res.headers.get('link'), this.base)
