@@ -730,3 +730,13 @@ it('PREFLIGHT tells the assessment from the approach; at the gate the approach w
     cleanup()
   }
 })
+
+it('a refused experiment toggle says why', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ ok: false, error: 'no task T-1' }, { status: 400 })),
+  )
+  show(detail())
+  fireEvent.click(screen.getByText('Mark as experiment'))
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('no task T-1'))
+})

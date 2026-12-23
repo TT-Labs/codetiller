@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
@@ -33,13 +33,14 @@ import {
   freshPrompt,
   resumePrompt,
   snapshotState,
+  stateSnapshotDir,
   TEMPLATES,
   workSoFar,
 } from './followup.js'
 import { forgeSafe } from './forge-text.js'
 import { notImportedText, scanImports } from './import-scan.js'
 import type { ApproachWritten, Preflight, WorkItems } from './items.js'
-import { spentOver } from './launcher.js'
+import { type FactoryRun, spentOver } from './launcher.js'
 import type { RunManifest } from './manifest.js'
 import { checks, issueText, openMergeMessage } from './messages.js'
 import {
@@ -873,7 +874,8 @@ Asking once more.`
     const fresh = followup && this.deps.followup?.continue === 'fresh'
     const resume = fresh ? undefined : (item.session_id ?? undefined)
     // The agent's last commit did not pass verification and a human sends it back: it has to
-    // know what failed, whatever the human wrote. (An update or a CI failure says so itself.)
+    // know what failed, whatever the human wrote. (An update or a CI failure says so itself, in
+    // the factory's own message.)
     // a run the rate limit cut off said nothing: the one before it is the last
     const cutOff = items.cutOffRuns(item.id)
     const runs = items.runs(item.id)
@@ -883,7 +885,8 @@ Asking once more.`
       verdict?.text &&
       verdict.run_id === lastRun?.id &&
       (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
-    if (followup && failedLast && !messages.some((m) => m.includes('verification')))
+    const said = pending.some((m) => m.actor === 'factory' && m.text.includes('verification'))
+    if (followup && failedLast && !said)
       notes.push(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
       )
@@ -1045,7 +1048,7 @@ Asking once more.`
       `${item.id}: run ${run.seq} (${config.harness} ${config.model}${resume ? ', resumed' : template === TEMPLATES.fresh ? ', fresh session' : ''})`,
     )
 
-    const { agent, usage, record } = await this.base.launcher.launch(item, {
+    const { agent, usage, record } = await this.launched(item, overlay.restore, {
       id: runId,
       dir,
       kind: 'run',
@@ -1159,6 +1162,34 @@ Asking once more.`
     if (openPr)
       await this.delivery.reply(item, openPr.number, `${reply}\n\n— codetiller · ${item.id}`, runId)
     this.base.log(`${item.id}: run ${run.seq} → ${this.base.mustGet(item.id).state}`)
+  }
+
+  /**
+   * Start the agent of a write run. When it does not start (the gateway or the sandbox is down,
+   * the harness cannot run) the run is taken back: the context overlay leaves the work tree, the
+   * run's directory and its copy of the agent state go, and the messages stay pending for the
+   * next run. A failure after the agent ran (it wrote output, or ended) is not that: the agent
+   * may have read the messages and changed the work tree, so the run stays on record.
+   */
+  private async launched(item: WorkItem, restore: () => Promise<unknown>, run: FactoryRun) {
+    let ran = false
+    const onOutput = () => {
+      ran = true
+    }
+    try {
+      return await this.base.launcher.launch(item, { ...run, onOutput })
+    } catch (e) {
+      await restore()
+      if (!ran) {
+        this.items.dropRun(run.id)
+        await rm(run.dir, { recursive: true, force: true }).catch(() => {})
+        if (run.stateDir)
+          await rm(stateSnapshotDir(run.stateDir, run.id), { recursive: true, force: true }).catch(
+            () => {},
+          )
+      }
+      throw e
+    }
   }
 
   /**

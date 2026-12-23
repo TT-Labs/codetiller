@@ -137,6 +137,9 @@ describe('api', () => {
   it('only serves allowlisted artifact files', async () => {
     expect((await api.request('/api/runs/r-b/files/diff')).status).toBe(200)
     expect((await api.request('/api/runs/r-b/files/transcript.jsonl')).status).toBe(404)
+    // names every object has are not names of the list
+    for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty'])
+      expect((await api.request(`/api/runs/r-b/files/${name}`)).status).toBe(404)
     expect((await api.request('/api/runs/..%2F..%2Fetc/files/diff')).status).toBe(404)
   })
 
@@ -202,6 +205,83 @@ describe('tasks', () => {
     const again = await post('/api/tasks/T-1/enqueue', {})
     expect(again.status).toBe(400)
     expect(((await again.json()) as { error: string }).error).toMatch(/QUEUED/)
+  })
+
+  it('a text longer than the API takes is refused by name, and nothing is queued or created', async () => {
+    const long = 'x'.repeat(20_001)
+    const error = async (r: Response) => ((await r.json()) as { error: string }).error
+    const own = new Store(':memory:', join(root, 'artifacts'))
+    const items = new WorkItems(own)
+    const { id } = items.create({
+      title: 'Long',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    const factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+    })
+    const ownApi = createApi({ store: own, root, factory })
+    const post = (path: string, body: unknown) =>
+      ownApi.request(path, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', host: 'localhost' },
+      })
+    const queued = await post(`/api/tasks/${id}/enqueue`, { message: long })
+    expect(queued.status).toBe(400)
+    expect(await error(queued)).toBe('message has 20001 characters; at most 20000 are taken')
+    expect(items.get(id)?.state).toBe('IMPORTED')
+    expect(items.events(id).map((e) => e.kind)).toEqual(['created'])
+    // at the limit it goes through
+    expect((await post(`/api/tasks/${id}/enqueue`, { message: 'x'.repeat(20_000) })).status).toBe(
+      200,
+    )
+    const body = await post('/api/tasks', {
+      title: 'Long',
+      body: long,
+      repo: 'o/r',
+      dataset: '',
+      config: 'c0',
+    })
+    expect(body.status).toBe(400)
+    expect(await error(body)).toBe('body has 20001 characters; at most 20000 are taken')
+    const notText = await post(`/api/tasks/${id}/enqueue`, { message: 7 })
+    expect(await error(notText)).toBe('message must be text')
+    expect(items.list()).toHaveLength(1)
+
+    // null for a field that may be left out says the same as leaving it out
+    const second = items.create({
+      title: 'No message',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    }).id
+    const plain = await post(`/api/tasks/${second}/enqueue`, { message: null })
+    expect(plain.status).toBe(200)
+    expect(items.events(second).some((e) => e.kind === 'message')).toBe(false)
+    const task = { title: 't', body: 'b', repo: 'o/r', dataset: '', config: 'nope' }
+    // refused for its config, not for the nulls
+    expect(await error(await post('/api/tasks', { ...task, ref: null, model: null }))).toMatch(
+      /^config nope: /,
+    )
+    // a required field is still named
+    expect(await error(await post('/api/tasks', { ...task, title: null }))).toBe(
+      'title must be text',
+    )
+    expect(await error(await post('/api/tasks', { ...task, body: null }))).toBe('body must be text')
+    own.close()
   })
 
   it('settings list the default and the models per harness; an unknown harness is a 400', async () => {
@@ -1532,6 +1612,45 @@ describe("the approach before the first run: a person's, never an MCP client's",
       headers: { host: 'localhost', ...asToken },
     })
     expect(transcript.status).toBe(200)
+    // of its files only the listed ones are names: `constructor` is in every object
+    const noFile = await app.request(`/api/tasks/${id}/runs/ap-${id}/files/constructor`, {
+      headers: { host: 'localhost', ...asToken },
+    })
+    expect(noFile.status).toBe(404)
+    // it ran on the task's harness, and is read as that harness writes it
+    await mkdir(join(root, 'configs'), { recursive: true })
+    await writeFile(
+      join(root, 'configs', 'oc.yaml'),
+      'name: oc\nharness: opencode\nmodel: local-model\nskills: []\nprompt_template: p.md\nlimits: { max_turns: 10, timeout_s: 60, budget_usd: 1 }\n',
+    )
+    const other = items.create({
+      title: 'On OpenCode',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'oc',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    }).id
+    items.requestApproach(other)
+    items.setApproachWritten(other, {
+      agent_text: WRITTEN,
+      run_id: `ap-${other}`,
+      cost_usd: 0,
+      turns: 1,
+      duration_s: 3,
+    })
+    await writeFile(
+      join(await own.runDir(`ap-${other}`), 'transcript.jsonl'),
+      `${JSON.stringify({ type: 'text', part: { text: 'Sort by date.' } })}\n`,
+    )
+    const read = await app.request(`/api/tasks/${other}/runs/ap-${other}/transcript`, {
+      headers: { host: 'localhost', ...asToken },
+    })
+    expect(((await read.json()) as { events: unknown[] }).events).toEqual([
+      { kind: 'text', role: 'assistant', text: 'Sort by date.' },
+    ])
     // a plain enqueue does not start the run past the gate
     const plain = await post(`/api/tasks/${id}/enqueue`, { skipPreflight: true }, asToken)
     expect(plain.status).toBe(400)

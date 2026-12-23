@@ -159,6 +159,36 @@ it("the agent's refusals are read from its summary, by path", () => {
     ['src/p3.test.ts', 'out of scope'],
   ])
   expect(parseRefusals('').size).toBe(0)
+  // underscores are the path's own
+  const under = ['Refuse test `__tests__/a.test.ts`: r', '**Refuse test _internal/a_test.py**: r']
+  expect([...parseRefusals(under.join('\n')).keys()]).toEqual([
+    '__tests__/a.test.ts',
+    '_internal/a_test.py',
+  ])
+  // a line number or a test's name after the path is not the reason
+  const placed = [
+    '**Refuse test `./src/a.test.ts:10`** — it asserts what the task never asked for',
+    'Refuse test src/b.test.ts:12:3: reason here',
+    'Refuse test tests/test_c.py::test_x: r',
+    'Refuse test `tests/test_d.py::TestD::test_y`: r',
+  ]
+  expect([...parseRefusals(placed.join('\n'))]).toEqual([
+    ['src/a.test.ts', 'it asserts what the task never asked for'],
+    ['src/b.test.ts', 'reason here'],
+    ['tests/test_c.py', 'r'],
+    ['tests/test_d.py', 'r'],
+  ])
+  // as a numbered item, in emphasis, with the path as the container has it
+  const marked = [
+    '1. **Refuse test `./src/p4.test.ts`**: not asked for',
+    '2. Refuse test /workspace/src/p5.test.ts: the caller checks it',
+    // a dash is the colon only after a path in backticks
+    'Refuse test src/p6.test.ts - later maybe',
+  ].join('\n')
+  expect([...parseRefusals(marked)]).toEqual([
+    ['src/p4.test.ts', 'not asked for'],
+    ['src/p5.test.ts', 'the caller checks it'],
+  ])
 })
 
 const MID = 'm'.repeat(40)

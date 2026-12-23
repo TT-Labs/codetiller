@@ -23,6 +23,7 @@ import {
   renderDoctor,
   type Sandbox,
   Store,
+  UserError,
   unknownRepos,
   WorkItems,
 } from '@codetiller/core'
@@ -53,6 +54,23 @@ import {
 import { modelKeyStatus } from '../model-key.js'
 
 /** `tiller ui | tools | gateway | doctor | setup | audit | daemon`: running and checking an installation. */
+/** `tiller ui --url`: the address people open the UI at; undefined = this machine */
+export function uiSite(url: string | undefined): URL | undefined {
+  if (url === undefined) return undefined
+  const site = URL.canParse(url) ? new URL(url) : undefined
+  if (!site || !/^https?:$/.test(site.protocol))
+    throw new UserError(`--url ${url}: not an http(s) address, such as https://tiller.example.com`)
+  return site
+}
+
+/** `tiller ui --port` */
+export function uiPort(port: string): number {
+  const n = Number(port)
+  if (!/^\d+$/.test(port) || n > 65535)
+    throw new UserError(`--port ${port}: not a port (0 to 65535)`)
+  return n
+}
+
 export function register(program: Command) {
   program
     .command('ui')
@@ -73,6 +91,9 @@ export function register(program: Command) {
     .action(async (opts: { port: string; host: string; url?: string; apiOnly?: boolean }) => {
       // a broken server.auth.proxy or server.mcp stops here, before anything listens
       const { proxy, mcp } = loadServerConfig()
+      // and so do a --url or a --port that cannot be one: before the worker takes over the tasks
+      const site = uiSite(opts.url)
+      const port = uiPort(opts.port)
       const { store, factory, sandbox } = openFactory(console.log, { worker: true })
       const webDir = opts.apiOnly ? undefined : resolve(ROOT, 'packages', 'web', 'dist')
       // worker executes only runs a human queued (no automatic spawn)
@@ -81,14 +102,13 @@ export function register(program: Command) {
       // the web dev server proxies with its own Host
       const ports = opts.apiOnly ? [opts.port, '5173'] : [opts.port]
       // answered: this machine by its loopback names, and the one public address it was told
-      const site = opts.url ? new URL(opts.url) : undefined
       const hosts = [
         ...ports.flatMap((p) => [`127.0.0.1:${p}`, `localhost:${p}`]),
         ...(site ? [site.host] : []),
       ]
       const server = startServer(
         { store, root: resolve('.'), factory, token, hosts, proxy, mcp },
-        { port: Number(opts.port), host: opts.host, webDir },
+        { port, host: opts.host, webDir },
       )
       // for `tiller doctor`: is the port reachable around the proxy
       writeUiListen(opts.host)

@@ -154,6 +154,8 @@ Write tools, with `write` in `server.mcp.tools` as well. Each counts toward `wri
 | `sync_prs` | `POST /api/tasks/sync` | Read the factory's pull requests now. |
 | `cancel_task` | `POST /api/tasks/:id/cancel` | Cancel a task that is not running. |
 
+A message (`queue_task`, `answer`) and a task's body (`create_task`) take at most 20,000 characters, a title 300. A longer one is refused by the tool before anything is sent, and by the API with `400` and the field's name: nothing is queued or created without it.
+
 `get_task` and `queue_task` tell the client how long the stages take (a preflight a few minutes, a run 5–15 minutes, verification a few minutes more) and not to ask more often than every few minutes, but to stop and report what it queued.
 
 ### New tasks are issues

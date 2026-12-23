@@ -2,16 +2,31 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { DockerSandbox, Factory, GitWorkspaces, Store, WorkItems } from '@codetiller/core'
+import {
+  DockerSandbox,
+  Factory,
+  GitWorkspaces,
+  Store,
+  UserError,
+  WorkItems,
+} from '@codetiller/core'
 import { Command } from 'commander'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findingsText, parseWhich, registerTask } from './task.js'
 
 /** the factory the commands open: set per test */
-const env = vi.hoisted(() => ({ factory: undefined as unknown, store: undefined as unknown }))
+const env = vi.hoisted(() => ({
+  factory: undefined as unknown,
+  store: undefined as unknown,
+  /** where the command sent the factory's own lines; undefined = stdout */
+  log: undefined as ((m: string) => void) | undefined,
+}))
 vi.mock('../env.js', async (original) => ({
   ...(await original<typeof import('../env.js')>()),
-  withFactory: async (fn: (f: unknown, s: unknown) => unknown) => fn(env.factory, env.store),
+  withFactory: async (fn: (f: unknown, s: unknown) => unknown, log?: (m: string) => void) => {
+    env.log = log
+    return fn(env.factory, env.store)
+  },
 }))
 
 it('`task review --send` takes all, a level, or finding numbers', () => {
@@ -207,6 +222,17 @@ describe('the approach step', () => {
     expect(items.approach(id)?.approved_text).toBe('From stdin: sort by size.')
   })
 
+  it('with --json the factory reports on stderr: stdout is the JSON alone', async () => {
+    const err: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void err.push(a.join(' ')))
+    await tiller('followups', '--since', '2026-01-01', '--json')
+    env.log?.('installing dependencies')
+    expect(err).toEqual(['installing dependencies'])
+    // without it the factory's lines go where the command's own do
+    await tiller('followups', '--since', '2026-01-01')
+    expect(env.log).toBeUndefined()
+  })
+
   it('errors of core and of the options are user errors', async () => {
     await expect(tiller('approach', id, '--approve')).rejects.toThrow(
       `${id} has no approach waiting for a person`,
@@ -222,6 +248,27 @@ describe('the approach step', () => {
       'the corrected approach is empty',
     )
     expect(items.get(id)?.state).toBe('WAITING_FOR_HUMAN')
+  })
+
+  it('a task or a file that is not there is a user error, not a stack', async () => {
+    const thrown = (...args: string[]) =>
+      tiller(...args).then(
+        () => undefined,
+        (e) => e,
+      )
+    for (const [args, message] of [
+      [['show', 'T-404'], 'no task T-404'],
+      [['review', 'T-404'], 'no task T-404'],
+      [['approach', id, '--correct', join(root, 'none.md')], /^--correct .*none\.md: ENOENT/],
+      [
+        ['create', '--repo', 'o/r', '--title', 't', '--body-file', join(root, 'none.md')],
+        /^--body-file .*none\.md: ENOENT/,
+      ],
+    ] as const) {
+      const e = await thrown(...args)
+      expect(e).toBeInstanceOf(UserError)
+      expect((e as Error).message).toMatch(message)
+    }
   })
 })
 
@@ -284,5 +331,71 @@ describe('a part of a split waiting for the part before it', () => {
     expect(await show(id)).toEqual([
       `waits      held: ${before}, the part before it, was cancelled and not replaced. It starts when a person queues it with --out-of-order, or when ${before} is replaced (split, or another attempt of it picked)`,
     ])
+  })
+})
+
+describe('errors of an import and of a sync', () => {
+  const out: string[] = []
+  const err: string[] = []
+  beforeEach(() => {
+    out.length = 0
+    err.length = 0
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void out.push(a.join(' ')))
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void err.push(a.join(' ')))
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    process.exitCode = undefined
+  })
+  const tiller = (...args: string[]) => {
+    const p = new Command('tiller').exitOverride()
+    registerTask(p)
+    return p.parseAsync(['task', ...args], { from: 'user' })
+  }
+
+  it('each is printed once: what the factory already said is not repeated, what it did not say is printed', async () => {
+    env.factory = {
+      importIssues: async () => {
+        // the factory says the first itself while it works, the second it only returns
+        env.log?.('intake o/r: issues: HTTP 502')
+        return {
+          created: [],
+          closed: [],
+          queued: [],
+          errors: ['o/r: issues: HTTP 502', 'o/r: T-3: alert 4 could not be read'],
+        }
+      },
+      syncPrs: async () => {
+        env.log?.('pr sync T-1: HTTP 502')
+        return { queued: [], closed: [], errors: ['T-1: HTTP 502'] }
+      },
+    }
+    await tiller('import')
+    expect(out).toEqual(['intake o/r: issues: HTTP 502', '0 imported'])
+    expect(err).toEqual([
+      'o/r: T-3: alert 4 could not be read',
+      '2 error(s), 1 of them in the lines above',
+    ])
+    expect(process.exitCode).toBe(1)
+
+    out.length = 0
+    err.length = 0
+    await tiller('sync')
+    expect(out).toEqual(['pr sync T-1: HTTP 502', '0 queued', '0 closed'])
+    // already said on stdout: stderr still says the command failed
+    expect(err).toEqual(['1 error(s): see the lines above'])
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('`task ci` on a task that is not there says so before it reads any pull request', async () => {
+    const syncPrs = vi.fn(async () => ({ queued: [], closed: [], errors: [] }))
+    env.factory = { items: { get: () => undefined }, syncPrs }
+    const e = await tiller('ci', 'T-404').then(
+      () => undefined,
+      (x) => x,
+    )
+    expect(e).toBeInstanceOf(UserError)
+    expect((e as Error).message).toBe('no task T-404')
+    expect(syncPrs).not.toHaveBeenCalled()
   })
 })

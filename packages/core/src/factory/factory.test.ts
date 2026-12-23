@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -1622,6 +1623,22 @@ it('preflight blocks an oversized task with a proposed split; the agent only rea
   await expect(factory.split(item.id)).rejects.toThrow(/CANCELLED/)
 })
 
+it('enqueue that loses to another change leaves no message behind', async () => {
+  const { items, factory, item } = await preflightFactory('unused')
+  const base = (factory as unknown as { base: FactoryBase }).base
+  const harnessOf = base.harnessOf.bind(base)
+  // the task is cancelled while the model's harness is looked up
+  base.harnessOf = async (i) => {
+    items.transition(item.id, ['IMPORTED'], 'CANCELLED')
+    return harnessOf(i)
+  }
+  await expect(factory.enqueue(item.id, 'sort by date', { model: null })).rejects.toThrow(
+    'task changed, retry',
+  )
+  expect(items.pendingMessages(item.id)).toEqual([])
+  expect(items.get(item.id)?.state).toBe('CANCELLED')
+})
+
 it('preflight stops an unclear task with its questions; no split to offer', async () => {
   const report = {
     summary: 'Sort the list.',
@@ -2150,6 +2167,66 @@ it("a write run cut off by the model API's rate limit goes back to the queue, is
   expect(items.runs(item.id)[1]?.session_id).toBe('sess-1')
   expect(items.get(item.id)?.state).not.toMatch(/QUEUED|FAILED/)
   expect(items.pendingMessages(item.id)).toEqual([])
+})
+
+it('a run whose agent did not start leaves no run behind, and the next one carries its messages', async () => {
+  const t = await rateLimitedTask(0)
+  const { factory, items, item, prompts } = t
+  const deps = (factory as unknown as { deps: { sandbox: Sandbox } }).deps
+  const inner = deps.sandbox
+  let down = true
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const agent = req.mounts?.some((m) => m.container === '/tiller/prompt.md')
+      if (agent && down) throw new Error('spawn docker ENOENT')
+      return inner.exec(req)
+    },
+  }
+  await factory.enqueue(item.id, 'use the existing hook', { skipPreflight: true })
+  await expect(factory.execute(item.id)).rejects.toThrow('spawn docker ENOENT')
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(t.lastState()).toBe('run error: spawn docker ENOENT')
+  expect(items.runs(item.id)).toEqual([])
+  expect(items.events(item.id).some((e) => e.kind === 'run_started')).toBe(false)
+  expect(items.pendingMessages(item.id)).toEqual(['use the existing hook'])
+  // nor its directory
+  expect(readdirSync(join(t.root, 'artifacts'))).toEqual([])
+
+  down = false
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).toContain('use the existing hook')
+  expect(items.runs(item.id)).toMatchObject([{ seq: 1, agent_exit: 'ok' }])
+  expect(items.pendingMessages(item.id)).toEqual([])
+})
+
+it('a run that failed after its agent wrote output stays on record: it is not a failed start', async () => {
+  const t = await rateLimitedTask(0)
+  const { factory, items, item } = t
+  const deps = (factory as unknown as { deps: { sandbox: Sandbox } }).deps
+  const inner = deps.sandbox
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      if (!req.mounts?.some((m) => m.container === '/tiller/prompt.md')) return inner.exec(req)
+      // the agent talks, then the stream to its container breaks
+      req.onStdout?.('{"type":"assistant"}\n')
+      throw new Error('stream closed')
+    },
+  }
+  await factory.enqueue(item.id, 'use the existing hook', { skipPreflight: true })
+  await expect(factory.execute(item.id)).rejects.toThrow('stream closed')
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  // the agent may have read the message and changed the work tree: the run is not taken back
+  const [run] = items.runs(item.id)
+  expect(run).toMatchObject({ seq: 1, finished_at: null })
+  expect(items.events(item.id).some((e) => e.kind === 'run_started')).toBe(true)
+  expect(items.pendingMessages(item.id)).toEqual([])
+  expect(
+    readFileSync(join(t.root, 'artifacts', run?.id as string, 'transcript.jsonl'), 'utf8'),
+  ).toBe('{"type":"assistant"}\n')
 })
 
 it("a preflight cut off by the model API's rate limit goes back to the queue and assesses again after the back-off", async () => {
@@ -2748,6 +2825,60 @@ it('update: a clean merge moves the base and goes through verification without a
   expect(items.runs(item.id)).toEqual([])
 })
 
+it('update and verify are refused on a task that waits at its gate and has not run', async () => {
+  const report = { summary: 's', files: ['a.ts'], concepts: ['x'], questions: ['By date?'] }
+  const { root, items, factory, item } = await preflightFactory(answerWith(report))
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  // the base branch moves while the task waits for its answer
+  const remote = join(root, 'remote')
+  writeFileSync(join(remote, 'other.txt'), 'added on main\n')
+  execFileSync('git', ['add', '-A'], { cwd: remote })
+  execFileSync(
+    'git',
+    ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'main: other'],
+    { cwd: remote },
+  )
+  const repo = (factory as unknown as { base: FactoryBase }).base.paths.repo(item.id)
+  const head = await repo.head()
+  await expect(factory.update(item.id)).rejects.toThrow('the task has not run yet')
+  // the gate stands: no merge commit, and its answer still starts the first run
+  expect(items.get(item.id)).toMatchObject({ state: 'WAITING_FOR_HUMAN', base_commit: head })
+  expect(await repo.head()).toBe(head)
+  await factory.enqueue(item.id, 'By date.')
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+
+  items.transition(item.id, ['QUEUED'], 'FAILED')
+  await expect(factory.verifyAgain(item.id)).rejects.toThrow('the task has not run yet')
+  expect(items.get(item.id)?.state).toBe('FAILED')
+})
+
+it('update: the task is in flight while the base branch is merged, and no longer once it is queued or failed', async () => {
+  const { factory, item, push } = await taskWithPr()
+  const base = (factory as unknown as { base: FactoryBase }).base
+  const author = base.author.bind(base)
+  const during: boolean[] = []
+  base.author = async () => {
+    during.push(base.active.has(item.id))
+    return author()
+  }
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  expect(during).toEqual([true])
+  expect(base.active.has(item.id)).toBe(false)
+
+  const failing = await taskWithPr()
+  const failingBase = (failing.factory as unknown as { base: FactoryBase }).base
+  failingBase.author = async () => {
+    throw new Error('no author')
+  }
+  failing.push('other.txt', 'added on main\n')
+  await expect(failing.factory.update(failing.item.id)).rejects.toThrow('no author')
+  expect(failing.items.get(failing.item.id)?.state).toBe('FAILED')
+  expect(failingBase.active.has(failing.item.id)).toBe(false)
+})
+
 it('update: a conflict is handed to the agent with the files named; the base moves', async () => {
   const { items, factory, item, ws, repo, push } = await taskWithPr()
   const main = push('a.txt', 'main version\n')
@@ -2912,6 +3043,21 @@ it('/tiller update and /tiller ci on a queued task wait unseen until it leaves t
   expect(acks).toEqual([21])
   expect(items.get(item.id)?.state).toBe('QUEUED')
   expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
+})
+
+it('/tiller update on a task queued while the sync pass was reading its pull request waits unseen', async () => {
+  const { items, factory, item, push, comments } = await taskWithPr()
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  push('a.txt', 'main version\n')
+  forge.comments = async () => {
+    // a human queues the task after the pass listed it
+    items.transition(item.id, ['PR_OPEN'], 'QUEUED')
+    return [prComment(21, '/tiller update')]
+  }
+  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(false)
+  expect(comments).toEqual([])
+  expect(items.get(item.id)?.state).toBe('QUEUED')
 })
 
 it('a run cut off during an update from the base branch leaves the merge open for its retry', async () => {
@@ -6946,6 +7092,27 @@ it('/tiller ci on the pull request sends the failing checks to the agent', async
   })
 })
 
+it('/tiller ci that cannot be carried out is answered on the pull request and noted on the timeline', async () => {
+  const { items, factory, item, repo, comments } = await taskWithPr()
+  // CI passes: there is nothing to hand to the agent
+  withCi(factory, await repo.head())
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  forge.comments = async () => [prComment(31, '/tiller ci')]
+  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  expect(comments.at(-1)).toContain(
+    "**CI not sent to the agent:** CI has not failed on this pull request's latest commit.",
+  )
+  expect(items.events(item.id).at(-1)).toMatchObject({
+    actor: 'factory',
+    kind: 'state',
+    text: "/tiller ci refused: CI has not failed on this pull request's latest commit",
+  })
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  // said once: the comment is seen
+  await factory.syncPrs()
+  expect(comments.filter((c) => c.includes('CI not sent'))).toHaveLength(1)
+})
+
 it('a token that may not read CI does not stop the sync: comments on the PR are still taken', async () => {
   const { items, factory, item, repo } = await taskWithPr()
   withCi(factory, await repo.head())
@@ -7070,6 +7237,22 @@ it('pick: the other attempts are cancelled and their pull requests closed', asyn
   await expect(factory.pick('T-1')).rejects.toThrow(/cancelled/)
   const lone = items.create({ ...item, title: 'Lone' })
   await expect(factory.pick(lone.id)).rejects.toThrow(/not one of a group/)
+})
+
+it('pick: refused while another attempt runs; nothing is cancelled and no pull request closed', async () => {
+  const { items, factory, item, calls } = attemptsSetup(3)
+  await factory.attempts(item.id, { count: 3 })
+  items.pulls.setPr('T-3', { number: 13, url: 'u3' })
+  items.transition('T-2', ['IMPORTED'], 'PR_OPEN')
+  // a follow-up run of T-3, on its open pull request
+  items.transition('T-3', ['IMPORTED'], 'RUNNING')
+  await expect(factory.pick('T-2')).rejects.toThrow('T-3 is running: wait for it, then pick')
+  expect(calls).toEqual([])
+  expect(['T-1', 'T-2', 'T-3'].map((id) => items.get(id)?.state)).toEqual([
+    'IMPORTED',
+    'PR_OPEN',
+    'RUNNING',
+  ])
 })
 
 it("an attempt's pull request says which one it is and names the others", () => {
@@ -10287,6 +10470,16 @@ async function followupRounds(
 }
 
 const SENT_BACK = 'please also cover $& in b'
+
+it('a human message that speaks of verification does not keep the failed verdict from the agent', async () => {
+  const { items, item, factory, prompts } = await followupRounds()
+  const failed = items.lastVerified(item.id)?.text as string
+  await factory.enqueue(item.id, 'the verification is right, fix b')
+  await factory.execute(item.id)
+  expect(prompts.at(-1)).toContain(
+    `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${failed}\n\n---\n\nthe verification is right, fix b`,
+  )
+})
 
 it('factory.followup default (resume): the follow-up resumes the session with the prompt of continue.md, as before', async () => {
   const fx = await followupRounds()

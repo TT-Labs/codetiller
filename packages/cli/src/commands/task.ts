@@ -17,7 +17,7 @@ import {
 } from '@codetiller/core'
 import type { Command } from 'commander'
 
-import { withFactory } from '../env.js'
+import { logToStderr, withFactory } from '../env.js'
 import { type FollowupsOpts, followupsCommand } from './followup-replay.js'
 import { DEFAULT_MAX_WAIT_MIN, type RereadOpts, rereadCommand } from './reread.js'
 
@@ -283,8 +283,11 @@ function registerTaskFactoryCommands(task: Command) {
 }
 
 async function taskFollowups(id: string | undefined, opts: FollowupsOpts) {
-  await withFactory((factory) =>
-    followupsCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir }),
+  await withFactory(
+    (factory) =>
+      followupsCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir }),
+    // with --json stdout carries the JSON alone: installs and verification report on stderr
+    opts.json ? logToStderr : undefined,
   )
 }
 
@@ -300,7 +303,7 @@ async function taskCreate(opts: {
   enqueue?: boolean
 }) {
   await withFactory(async (factory) => {
-    const body = opts.bodyFile ? await readFile(resolve(opts.bodyFile), 'utf8') : opts.body
+    const body = opts.bodyFile ? await readText(opts.bodyFile, '--body-file') : opts.body
     let item = await factory.create({ ...opts, body })
     if (opts.enqueue) item = await factory.enqueue(item.id)
     console.log(
@@ -326,7 +329,7 @@ function taskList() {
 function taskShow(id: string) {
   return withFactory(async (factory, store) => {
     const item = factory.items.get(id)
-    if (!item) throw new Error(`no task ${id}`)
+    if (!item) throw new UserError(`no task ${id}`)
     console.log(
       `${item.id} ${item.state} · ${item.repo} · ${item.branch} · ${item.config}\n${item.title}\n`,
     )
@@ -425,9 +428,18 @@ function taskApproach(id: string, opts: { approve?: boolean; correct?: string })
   })
 }
 
+/** A file an option names; one that cannot be read is the user's to put right. */
+async function readText(file: string, option: string): Promise<string> {
+  try {
+    return await readFile(resolve(file), 'utf8')
+  } catch (e) {
+    throw new UserError(`${option} ${file}: ${(e as Error).message}`)
+  }
+}
+
 /** The text of `--correct`: a file, or standard input for `-`. */
 async function readCorrection(src: string): Promise<string> {
-  if (src !== '-') return readFile(resolve(src), 'utf8')
+  if (src !== '-') return readText(src, '--correct')
   const chunks: Buffer[] = []
   for await (const c of process.stdin) chunks.push(typeof c === 'string' ? Buffer.from(c) : c)
   return Buffer.concat(chunks).toString('utf8')
@@ -533,87 +545,91 @@ async function taskReview(
       )
   } else if (rereadOnly.length)
     throw new UserError(`${rereadOnly.map(flag).join(', ')}: only with --reread`)
-  await withFactory(async (factory) => {
-    if (opts.reread)
-      return rereadCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir })
-    if (!id) throw new UserError('which task: tiller task review <id>')
-    const item = factory.items.get(id)
-    if (!item) throw new Error(`no task ${id}`)
-    if (opts.prove && (opts.findings || opts.send !== undefined))
-      throw new UserError(
-        "--prove reads the change; --findings and --send are of the readers' last readings",
-      )
-    if (opts.deep && opts.findings)
-      throw new UserError("--findings prints the deep reader's last reading too; not with --deep")
-    if (opts.findings) {
-      const last = factory.items.pulls.review(id)
-      const deep = factory.items.pulls.review(id, 'deep')
-      const [proofs = [], deepProofs = []] = await factory.readingProofs(id, last, deep)
-      if (!last?.report) console.log('no reading with a report on this task')
-      else {
-        console.log(findingsText(last, proofs))
-        if (last.report.findings.length)
-          console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
-      }
-      if (deep?.report) {
-        console.log(`\ndeep reader: ${findingsText(deep, deepProofs)}`)
-        if (deep.report.findings.length && (await factory.deepSendable(id)))
-          console.log(
-            `\nsend: tiller task review ${id} --deep --reading ${deep.run_id} --send all|1,3`,
-          )
-      }
-      return
-    }
-    if (opts.send !== undefined) {
-      if (!opts.reading)
+  await withFactory(
+    async (factory) => {
+      if (opts.reread)
+        return rereadCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir })
+      if (!id) throw new UserError('which task: tiller task review <id>')
+      const item = factory.items.get(id)
+      if (!item) throw new UserError(`no task ${id}`)
+      if (opts.prove && (opts.findings || opts.send !== undefined))
         throw new UserError(
-          '--send needs --reading <run>: the reading `--findings` printed, so no newer one is sent unseen',
+          "--prove reads the change; --findings and --send are of the readers' last readings",
         )
-      const t = await factory.sendReview(id, parseWhich(opts.send), {
-        reading: opts.reading,
-        ...(opts.deep ? { reader: 'deep' as const } : {}),
+      if (opts.deep && opts.findings)
+        throw new UserError("--findings prints the deep reader's last reading too; not with --deep")
+      if (opts.findings) {
+        const last = factory.items.pulls.review(id)
+        const deep = factory.items.pulls.review(id, 'deep')
+        const [proofs = [], deepProofs = []] = await factory.readingProofs(id, last, deep)
+        if (!last?.report) console.log('no reading with a report on this task')
+        else {
+          console.log(findingsText(last, proofs))
+          if (last.report.findings.length)
+            console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
+        }
+        if (deep?.report) {
+          console.log(`\ndeep reader: ${findingsText(deep, deepProofs)}`)
+          if (deep.report.findings.length && (await factory.deepSendable(id)))
+            console.log(
+              `\nsend: tiller task review ${id} --deep --reading ${deep.run_id} --send all|1,3`,
+            )
+        }
+        return
+      }
+      if (opts.send !== undefined) {
+        if (!opts.reading)
+          throw new UserError(
+            '--send needs --reading <run>: the reading `--findings` printed, so no newer one is sent unseen',
+          )
+        const t = await factory.sendReview(id, parseWhich(opts.send), {
+          reading: opts.reading,
+          ...(opts.deep ? { reader: 'deep' as const } : {}),
+        })
+        console.log(`sent to the agent (${t.state}); run the worker`)
+        return
+      }
+      const head = opts.head ?? (await factory.head(id))
+      // where the head left the base branch: an update moves the task's base commit to a later
+      // commit of the base branch that a head from before it does not contain
+      const base = opts.base ?? (await factory.readingBase(item, head))
+      const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
+      const r = await factory.readChange(item, base, head, {
+        messages: !opts.taskOnly,
+        ...(opts.prove ? { prove: true } : {}),
+        ...(scope
+          ? {
+              reader: 'deep' as const,
+              paths: scope.paths,
+              model: scope.model,
+              maxDiff: scope.maxDiff,
+            }
+          : {}),
       })
-      console.log(`sent to the agent (${t.state}); run the worker`)
-      return
-    }
-    const head = opts.head ?? (await factory.head(id))
-    // where the head left the base branch: an update moves the task's base commit to a later
-    // commit of the base branch that a head from before it does not contain
-    const base = opts.base ?? (await factory.readingBase(item, head))
-    const scope = opts.deep ? await factory.deepScope(item, base, head) : undefined
-    const r = await factory.readChange(item, base, head, {
-      messages: !opts.taskOnly,
-      ...(opts.prove ? { prove: true } : {}),
-      ...(scope
-        ? {
-            reader: 'deep' as const,
-            paths: scope.paths,
-            model: scope.model,
-            maxDiff: scope.maxDiff,
-          }
-        : {}),
-    })
-    const cost = r.stored.cost_usd === null ? '?' : `$${r.stored.cost_usd.toFixed(3)}`
-    const deep = scope && { globs: scope.globs, paths: scope.paths, model: scope.model ?? null }
-    if (opts.json)
-      console.log(
-        JSON.stringify(
-          {
-            ...r.stored,
-            text: r.text,
-            retried: r.retried,
-            ...(deep ? { deep } : {}),
-            ...(opts.prove ? { proofs: r.proofs?.results ?? [] } : {}),
-          },
-          null,
-          2,
-        ),
-      )
-    else
-      console.log(
-        `${scope ? `${deepScopeLine(scope)}\n\n` : ''}${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}${opts.prove ? `\n\n${proveText(r.report, r.proofs?.results, head)}` : ''}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
-      )
-  })
+      const cost = r.stored.cost_usd === null ? '?' : `$${r.stored.cost_usd.toFixed(3)}`
+      const deep = scope && { globs: scope.globs, paths: scope.paths, model: scope.model ?? null }
+      if (opts.json)
+        console.log(
+          JSON.stringify(
+            {
+              ...r.stored,
+              text: r.text,
+              retried: r.retried,
+              ...(deep ? { deep } : {}),
+              ...(opts.prove ? { proofs: r.proofs?.results ?? [] } : {}),
+            },
+            null,
+            2,
+          ),
+        )
+      else
+        console.log(
+          `${scope ? `${deepScopeLine(scope)}\n\n` : ''}${r.retried ? `${r.retried.text}\n\n` : ''}${r.text}${opts.prove ? `\n\n${proveText(r.report, r.proofs?.results, head)}` : ''}\n\n(${cost} · ${r.stored.turns ?? '?'} turns · ${Math.round(r.stored.duration_s ?? 0)} s · ${r.stored.run_id})`,
+        )
+    },
+    // with --json stdout carries the JSON alone
+    opts.json ? logToStderr : undefined,
+  )
 }
 
 /**
@@ -662,6 +678,8 @@ function deepScopeLine(s: { globs: string[]; paths: string[]; changed: string[] 
 
 async function taskCi(id: string, opts: { fix?: boolean }) {
   await withFactory(async (factory) => {
+    // before the sync: a mistyped id is said at once, not after every pull request was read
+    if (!factory.items.get(id)) throw new UserError(`no task ${id}`)
     await factory.syncPrs()
     const ci = factory.items.pulls.ci(id)
     if (!ci) return console.log('no CI seen for this task (no pull request, or no token)')
@@ -726,17 +744,44 @@ function taskPick(id: string) {
   })
 }
 
+/**
+ * The factory's lines of one command, printed as they come and kept: an error the factory already
+ * said (`intake o/r: …` for the error `o/r: …`) is not printed again, one it did not say is.
+ * Either way stderr gets a line.
+ */
+function saidOnce() {
+  const said: string[] = []
+  return {
+    log: (m: string) => {
+      said.push(m)
+      console.log(m)
+    },
+    /** stderr always says that the command failed: the errors not yet said, then how many there were */
+    report: (errors: string[]) => {
+      if (!errors.length) return
+      const rest = errors.filter((e) => !said.some((m) => m.endsWith(e)))
+      for (const e of rest) console.error(e)
+      const above = errors.length - rest.length
+      console.error(
+        `${errors.length} error(s)${above === errors.length ? ': see the lines above' : above ? `, ${above} of them in the lines above` : ''}`,
+      )
+    },
+  }
+}
+
 async function taskImport() {
+  const { log, report } = saidOnce()
   await withFactory(async (factory) => {
     const { created, closed, queued, errors } = await factory.importIssues()
     if (errors.length) process.exitCode = 1
+    report(errors)
     for (const i of created) console.log(`${i.id}  ${i.repo}  ${i.title}  ${i.external_url}`)
     for (const id of closed) console.log(`${id}  cancelled: its alerts are fixed or dismissed`)
     for (const id of queued) console.log(`${id}  queued automatically (security.queue: auto)`)
     console.log(
       `${created.length} imported${closed.length ? `, ${closed.length} cancelled` : ''}${queued.length ? `, ${queued.length} queued` : ''}`,
     )
-  })
+  }, log)
 }
 
 async function taskManifest(runId: string, opts: { check?: boolean }) {
@@ -794,18 +839,19 @@ function taskMetrics() {
 }
 
 async function taskSync() {
+  const { log, report } = saidOnce()
   await withFactory(async (factory) => {
     const { queued, closed, errors } = await factory.syncPrs()
     if (errors.length) process.exitCode = 1
-    for (const e of errors) console.error(e)
+    report(errors)
     console.log(`${queued.length} queued${queued.length ? ` (${queued.join(', ')})` : ''}`)
     console.log(`${closed.length} closed${closed.length ? ` (${closed.join(', ')})` : ''}`)
-  })
+  }, log)
 }
 
 async function taskRun() {
   await withFactory(async (factory) => {
-    if (!factory.canRun) throw new Error('ANTHROPIC_API_KEY not set (.env)')
+    if (!factory.canRun) throw new UserError('ANTHROPIC_API_KEY not set (.env)')
     // what the worker could not start: it waits for other work, which a later run picks up
     const left = await factory.drain()
     if (left.length) {
