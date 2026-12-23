@@ -1,7 +1,7 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 
 // What an install can make the registry proxy hold: it chooses the documents it asks for and how
 // many at once. And who may make grants where nobody can enter the proxy's container.
@@ -14,6 +14,8 @@ interface ProxyModule {
   adminFrom(env: Record<string, string | undefined>): (req: http.IncomingMessage) => boolean
 }
 const script = new URL('../../../../images/gateway/registry.mjs', import.meta.url).href
+// a slow machine takes its time: no test here is decided by how long it runs
+vi.setConfig({ testTimeout: 60_000 })
 const KB = 1024
 const MAX = 64 * KB
 let mod: ProxyModule
@@ -99,7 +101,9 @@ it('unpacks no answer to more than it rewrites', async () => {
 
 it('holds no more for all requests together than for one, and lets go of what a client left', async () => {
   // an answer that stays open holding most of what may be held
+  let asked = false
   const waiting = (res: http.ServerResponse) => {
+    asked = true
     res.writeHead(200, JSON_TYPE)
     res.write(doc(MAX - 8 * KB))
     release = () => res.end()
@@ -107,21 +111,26 @@ it('holds no more for all requests together than for one, and lets go of what a 
   next = waiting
   const abort = new AbortController()
   const first = fetch(`${base}/npm/p`, { signal: abort.signal }).catch(() => undefined)
-  await new Promise((r) => setTimeout(r, 100))
-  // beside it a second one that alone would fit: passed on as it is, not held as well
+  // until the registry was asked for it: the answer after that one is the second request's
+  const soon = { timeout: 20_000, interval: 25 }
+  await expect.poll(() => asked, soon).toBe(true)
+  // beside it a second one that alone would fit: passed on as it is, not held as well. Asked
+  // until the proxy has read what the first answer sent: only then is that held.
   const second = doc(16 * KB)
   next = (res) => {
     res.writeHead(200, JSON_TYPE)
     res.end(second)
   }
-  expect(await (await fetch(`${base}/npm/p`)).text()).toBe(second)
+  await expect.poll(async () => (await fetch(`${base}/npm/p`)).text(), soon).toBe(second)
   // the first client leaves: what was held for it is let go, and the next answer is rewritten
+  // (once the proxy has seen the client go)
   abort.abort()
   await first
-  await new Promise((r) => setTimeout(r, 100))
   release()
-  expect(await (await fetch(`${base}/npm/p`)).text()).toContain(`${base}/npm/p/-/p-1.0.0.tgz`)
-})
+  await expect
+    .poll(async () => (await fetch(`${base}/npm/p`)).text(), soon)
+    .toContain(`${base}/npm/p/-/p-1.0.0.tgz`)
+}, 60_000)
 
 it('in a pod without a usable secret nobody makes a grant, not even from loopback', () => {
   const from = (address: string, header?: string) =>

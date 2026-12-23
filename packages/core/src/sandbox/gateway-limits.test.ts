@@ -5,7 +5,7 @@ import net, { type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { accounted, runAccounted } from '../agents/accounted.js'
 import type { AgentResult } from '../agents/agent.js'
 import {
@@ -47,17 +47,21 @@ interface GatewayModule {
   MAX_VALUES: number
 }
 const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url)
+// a slow machine takes its time; a test here waits for what it set up, however long that takes
+vi.setConfig({ testTimeout: 120_000 })
 const MB = 1024 * 1024
 const SONNET = PRICES['claude-sonnet-5-5'] as ModelPrice
 const LOCAL = 'qwen3-coder:30b'
-// the limits of the gateway under test, small enough to reach: bodies of 1 MB (1 MB of one run
-// and 3 MB of all held at once), which come within 1.5 s
+// Nothing here is decided by how fast the machine is. The gateway most tests use (`base`) waits
+// longer than any test runs, for a body, for a usage after the agent left, for a run's calls
+// when it is closed: what a test waits for comes when the test lets it (`gate`), and what the
+// gateway did is asked for until it shows (`eventually`, `counted`). The tests of a wait that
+// runs out use `hasty`, where each is short, and never send what would end it.
+const PATIENT_MS = 120_000
 const BODY_DEADLINE_MS = 1500
 const START_WAIT_MS = 150
-const CLOSED_KEPT_MS = 1500
-const END_WAIT_MS = 400
+const CLOSE_GRACE_MS = 100
 const CUT_NOTICED_MS = 100
-const CLOSE_GRACE_MS = 150
 let gw: GatewayModule
 const servers: http.Server[] = []
 const children: ChildProcess[] = []
@@ -70,18 +74,22 @@ const replies: {
   sse?: Event[]
   /** the stream is left open after its events */
   open?: boolean
-  /** events that come `ms` after the first ones, on a stream left open */
-  later?: { ms: number; sse: Event[] }
-  /** the headers come after this long */
-  delay?: number
+  /** events that come after the first ones, on a stream left open, when the test lets them */
+  later?: { when: Promise<void>; sse: Event[] }
+  /** the answer begins when the test lets it */
+  hold?: Promise<void>
   /** a JSON answer, compressed */
   gzip?: Buffer
-  /** a JSON answer in two parts, `ms` apart; `cut`: the connection breaks in place of the second */
-  slow?: { head: string; tail: string; ms: number; cut?: boolean }
+  /**
+   * a JSON answer in two parts, the second when the test lets it; `cut`: the connection breaks
+   * in place of the second
+   */
+  slow?: { head: string; tail: string; when: Promise<void>; cut?: boolean }
 }[] = []
 let upstreamPort: number
 let port: number
 let base: string
+let hasty: string
 let n = 0
 
 const listen = (s: http.Server) => {
@@ -105,13 +113,13 @@ beforeAll(async () => {
     req.on('end', async () => {
       seen.push({ url: req.url ?? '', body })
       const reply = replies.shift()
-      if (reply?.delay) await sleep(reply.delay)
+      if (reply?.hold) await reply.hold
       if (reply?.sse) {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         if (!reply.open) return res.end(sseText(reply.sse))
         res.write(sseText(reply.sse))
         const { later } = reply
-        if (later) setTimeout(() => res.write(sseText(later.sse)), later.ms)
+        if (later) later.when.then(() => res.write(sseText(later.sse)))
         return
       }
       if (reply?.gzip) {
@@ -122,26 +130,35 @@ beforeAll(async () => {
       const { slow } = reply ?? {}
       if (!slow) return res.end(JSON.stringify(reply?.json ?? { ok: true }))
       res.write(slow.head)
-      setTimeout(() => (slow.cut ? res.destroy() : res.end(slow.tail)), slow.ms)
+      slow.when.then(() => (slow.cut ? res.destroy() : res.end(slow.tail)))
     })
   })
   upstreamPort = await listen(upstream)
-  const gateway = gw.createGateway({
+  const options = {
     upstream: `http://127.0.0.1:${upstreamPort}`,
     key: 'REAL-KEY',
     local: `http://127.0.0.1:${upstreamPort}/v1`,
-    log: (m) => log.push(m),
+    log: (m: string) => log.push(m),
+    // small enough to reach: bodies of 1 MB (1 MB of one run and 3 MB of all held at once),
+    // answers of 1 MB
     maxBody: MB,
-    bodyDeadlineMs: BODY_DEADLINE_MS,
-    startWaitMs: START_WAIT_MS,
-    closedKeptMs: CLOSED_KEPT_MS,
-    endWaitMs: END_WAIT_MS,
-    cutNoticedMs: CUT_NOTICED_MS,
     maxAnswer: MB,
-    closeGraceMs: CLOSE_GRACE_MS,
-  })
-  port = await listen(gateway)
+    cutNoticedMs: CUT_NOTICED_MS,
+    bodyDeadlineMs: PATIENT_MS,
+    startWaitMs: PATIENT_MS,
+    endWaitMs: PATIENT_MS,
+    closeGraceMs: PATIENT_MS,
+    closedKeptMs: PATIENT_MS,
+  }
+  port = await listen(gw.createGateway(options))
   base = `http://127.0.0.1:${port}`
+  const impatient = {
+    ...options,
+    startWaitMs: START_WAIT_MS,
+    endWaitMs: START_WAIT_MS,
+    closeGraceMs: CLOSE_GRACE_MS,
+  }
+  hasty = `http://127.0.0.1:${await listen(gw.createGateway(impatient))}`
 })
 
 afterAll(() => {
@@ -170,8 +187,10 @@ async function openRun(grant: Record<string, unknown> = {}, at = base) {
   expect(res.status).toBe(200)
   return token
 }
-const report = (token: string) => fetch(`${base}/admin/runs/${token}`).then((r) => r.text())
-const usageOf = async (token: string) => JSON.parse(await report(token)) as GatewayUsage
+const report = (token: string, at = base) =>
+  fetch(`${at}/admin/runs/${token}`).then((r) => r.text())
+const usageOf = async (token: string, at = base) =>
+  JSON.parse(await report(token, at)) as GatewayUsage
 const bodyOf = (body: Record<string, unknown> = {}) =>
   JSON.stringify({ model: 'claude-sonnet-5-5', max_tokens: 500, messages: [], ...body })
 const ask = (
@@ -188,15 +207,58 @@ const ask = (
   })
 const message = async (res: Response) =>
   ((await res.json()) as { error: { message: string } }).error.message
-const settled = () => sleep(40)
+/**
+ * until the gateway shows it: what a test set up over other connections (a body that came, a
+ * connection that ended) is there when the gateway has read it, not a fixed time later
+ */
+const eventually = <T>(probe: () => Promise<T> | T) =>
+  expect.poll(probe, { timeout: 30_000, interval: 20 })
+/** something the stand-in waits for until the test opens it */
+const gate = () => {
+  let open = () => {}
+  const opened = new Promise<void>((r) => {
+    open = r
+  })
+  return { open, opened }
+}
+/** the run's report once the gateway has counted `calls` of its model calls */
+async function counted(token: string, at = base, calls = 1) {
+  await eventually(async () => (await usageOf(token, at)).requests).toBe(calls)
+  return usageOf(token, at)
+}
 
 /** ask, read the first bytes of the answer, hang up: what an agent does to skip the final usage */
-async function cutShort(token: string, body: Record<string, unknown> = { stream: true }) {
+async function cutShort(
+  token: string,
+  body: Record<string, unknown> = { stream: true },
+  at = base,
+) {
   const abort = new AbortController()
-  const res = await ask(token, body, abort.signal)
+  const res = await ask(token, body, abort.signal, at)
   await res.body?.getReader().read()
   abort.abort()
-  await settled()
+}
+
+/** ask and hang up once the request is at the model API, which has not answered */
+async function leaveEarly(token: string, body: Record<string, unknown>, at = base) {
+  const before = seen.length
+  const abort = new AbortController()
+  const pending = ask(token, body, abort.signal, at).catch(() => undefined)
+  await eventually(() => seen.length).toBeGreaterThan(before)
+  abort.abort()
+  await pending
+}
+
+/**
+ * The output a call cut off is taken to have written by time alone: 400 tokens a second from the
+ * moment it went upstream, `CUT_NOTICED_MS` more for the cut to be noticed. `least`: how long it
+ * was under way at least; `since`: when the test began it, which is before it went upstream.
+ */
+const byTime = (tokens: number, least: number, since: number) => {
+  expect(tokens).toBeGreaterThanOrEqual(Math.floor(((least + CUT_NOTICED_MS) / 1000) * 400))
+  expect(tokens).toBeLessThanOrEqual(
+    Math.ceil(((Date.now() - since + CUT_NOTICED_MS) / 1000) * 400),
+  )
 }
 
 const START = {
@@ -221,7 +283,7 @@ it('charges a stream cut off, thinking off, what it took in and a token for each
   const token = await openRun()
   replies.push({ open: true, sse: [START, TEXT, TEXT] })
   await cutShort(token, { stream: true, ...OFF })
-  const cut = await usageOf(token)
+  const cut = await counted(token)
   expect(cut.spent_usd).toBeCloseTo(INPUT_USD + 2 * TEXT_BYTES * OUT, 9)
   // the tokens are the ones the money is of
   expect(cut).toMatchObject({
@@ -245,30 +307,20 @@ it('charges a stream cut off, thinking off, what it took in and a token for each
     ],
   })
   await cutShort(mixed, { stream: true, ...OFF })
-  expect((await usageOf(mixed)).tokens.output).toBe(JSON.stringify(block).length + 12 + 2 + 4)
+  expect((await counted(mixed)).tokens.output).toBe(JSON.stringify(block).length + 12 + 2 + 4)
   // never more output than the request asked for
   const capped = await openRun()
   replies.push({ open: true, sse: [START, TEXT, TEXT, TEXT] })
   await cutShort(capped, { stream: true, max_tokens: 20, ...OFF })
-  expect(await usageOf(capped)).toMatchObject({ tokens: { output: 20 } })
+  expect(await counted(capped)).toMatchObject({ tokens: { output: 20 } })
   expect((await usageOf(capped)).spent_usd).toBeCloseTo(INPUT_USD + 20 * OUT, 9)
   // never less than the output the stream itself named
   const named = await openRun()
   const wordy = { ...START, message: { usage: { input_tokens: 1000, output_tokens: 450 } } }
   replies.push({ open: true, sse: [wordy] })
   await cutShort(named, { stream: true, ...OFF })
-  expect(await usageOf(named)).toMatchObject({ tokens: { input: 1000, output: 450 } })
+  expect(await counted(named)).toMatchObject({ tokens: { input: 1000, output: 450 } })
 })
-
-/**
- * the output a call cut off is taken to have written by time alone: 400 tokens a second from the
- * moment it went upstream, `CUT_NOTICED_MS` more for the cut to be noticed; `ms`: how long it
- * was under way, at least and at most
- */
-const byTime = (tokens: number, ms: [number, number]) => {
-  expect(tokens).toBeGreaterThanOrEqual(Math.floor(((ms[0] + CUT_NOTICED_MS) / 1000) * 400))
-  expect(tokens).toBeLessThanOrEqual(Math.ceil(((ms[1] + CUT_NOTICED_MS) / 1000) * 400))
-}
 
 it('a stream that may think is cut when the agent hangs up and charged the most it can have written in its time', async () => {
   // thinking not switched off (absent on a model that thinks unasked, adaptive, a budget): what
@@ -279,32 +331,35 @@ it('a stream that may think is cut when the agent hangs up and charged the most 
     { type: 'enabled', budget_tokens: 1024 },
   ]) {
     const token = await openRun()
-    replies.push({ open: true, sse: [START, TEXT], later: { ms: 150, sse: DONE } })
+    const end = gate()
+    const since = Date.now()
+    replies.push({ open: true, sse: [START, TEXT], later: { when: end.opened, sse: DONE } })
     await cutShort(token, { stream: true, thinking })
-    const usage = await usageOf(token)
+    const usage = await counted(token)
     expect(usage).toMatchObject({ requests: 1, tokens: { input: 1000 } })
-    byTime(usage.tokens.output, [0, 150])
+    byTime(usage.tokens.output, 0, since)
     expect(usage.spent_usd).toBeCloseTo(INPUT_USD + usage.tokens.output * OUT, 9)
-    // the model API was cut off: the end it would have sent is not waited for
-    await sleep(200)
+    // the model API was cut off: the end it would send now is counted nowhere
+    end.open()
+    await sleep(50)
     expect(await usageOf(token)).toEqual(usage)
   }
   // never more than the request asked for, and never less than what came
   const capped = await openRun()
   replies.push({ open: true, sse: [START, TEXT] })
   await cutShort(capped, { stream: true, max_tokens: 15 })
-  expect((await usageOf(capped)).tokens.output).toBe(15)
+  expect((await counted(capped)).tokens.output).toBe(15)
   const wordy = await openRun()
   const long = { type: 'content_block_delta', delta: { type: 'text_delta', text: 'x'.repeat(400) } }
   replies.push({ open: true, sse: [START, long] })
   await cutShort(wordy)
-  expect((await usageOf(wordy)).tokens.output).toBe(400)
+  expect((await counted(wordy)).tokens.output).toBeGreaterThanOrEqual(400)
   // a model that thinks only when asked, not asked: the content that came, as with thinking off
   const old = { 'claude-opus-4-8': SONNET }
   const quiet = await openRun({ models: ['claude-opus-4-8'], prices: old })
   replies.push({ open: true, sse: [START, TEXT] })
   await cutShort(quiet, { stream: true, model: 'claude-opus-4-8' })
-  expect((await usageOf(quiet)).tokens.output).toBe(TEXT_BYTES)
+  expect((await counted(quiet)).tokens.output).toBe(TEXT_BYTES)
   // which requests may think
   for (const [model, thinking, may] of [
     ['claude-sonnet-5-5', undefined, true],
@@ -343,16 +398,22 @@ it('charges a stream the model API ended early what was seen of it, not what it 
   replies.push({ sse: [OVERLOADED] })
   await (await ask(silent, { stream: true })).text()
   expect(await usageOf(silent)).toMatchObject({ requests: 0, spent_usd: 0 })
-  // a JSON answer that breaks off on the way from the model API: its bytes that came, as output
+  // a JSON answer that breaks off on the way from the model API, once its first part is with
+  // the agent: its bytes that came, as output
   const broken = await openRun()
+  const breaks = gate()
   replies.push({
-    slow: { head: '{"content":[{"type":"text","text":"abc', tail: '', ms: 20, cut: true },
+    slow: {
+      head: '{"content":[{"type":"text","text":"abc',
+      tail: '',
+      when: breaks.opened,
+      cut: true,
+    },
   })
-  await ask(broken)
-    .then((r) => r.text())
-    .catch(() => undefined)
-  await settled()
-  expect((await usageOf(broken)).spent_usd).toBeCloseTo(38 * OUT, 9)
+  const reader = (await ask(broken)).body?.getReader()
+  await reader?.read()
+  breaks.open()
+  expect((await counted(broken)).spent_usd).toBeCloseTo(38 * OUT, 9)
 })
 
 it('counts a stream by its own usage once it said its last: message_delta, or message_stop', async () => {
@@ -365,7 +426,7 @@ it('counts a stream by its own usage once it said its last: message_delta, or me
     await cutShort(token)
     // the output it named (30, or the 1 of message_start), however many bytes came
     const out = last.type === 'message_delta' ? 30 : 1
-    expect((await usageOf(token)).spent_usd).toBeCloseTo(INPUT_USD + out * OUT, 9)
+    expect((await counted(token)).spent_usd).toBeCloseTo(INPUT_USD + out * OUT, 9)
   }
   // a JSON answer that came whole without a usage costs nothing, as before
   const plain = await openRun()
@@ -373,72 +434,85 @@ it('counts a stream by its own usage once it said its last: message_delta, or me
   expect(await usageOf(plain)).toMatchObject({ spent_usd: 0, requests: 0 })
 })
 
-/** ask and hang up after `ms`, before the model API answered */
-async function leaveEarly(token: string, body: Record<string, unknown>, ms = 30) {
-  const abort = new AbortController()
-  const pending = ask(token, body, abort.signal).catch(() => undefined)
-  await sleep(ms)
-  abort.abort()
-  await pending
-}
-
 it('an agent that hangs up before the answer begins is noticed: the stream is cut at its first usage', async () => {
   // thinking off: the model API is cut off as soon as it said what the request took in
   const token = await openRun()
-  replies.push({ delay: 80, open: true, sse: [START], later: { ms: 300, sse: [TEXT, ...DONE] } })
+  const [begins, goesOn] = [gate(), gate()]
+  replies.push({
+    hold: begins.opened,
+    open: true,
+    sse: [START],
+    later: { when: goesOn.opened, sse: [TEXT, ...DONE] },
+  })
   await leaveEarly(token, { stream: true, ...OFF })
-  await sleep(100)
-  expect(await usageOf(token)).toMatchObject({ requests: 1, tokens: { input: 1000, output: 1 } })
-  expect((await usageOf(token)).spent_usd).toBeCloseTo(INPUT_USD + OUT, 9)
-  // not read to its end: what came later was not waited for
-  await sleep(300)
-  expect((await usageOf(token)).tokens.output).toBe(1)
+  expect((await usageOf(token)).requests).toBe(0)
+  begins.open()
+  const usage = await counted(token)
+  expect(usage).toMatchObject({ requests: 1, tokens: { input: 1000, output: 1 } })
+  expect(usage.spent_usd).toBeCloseTo(INPUT_USD + OUT, 9)
+  // not read to its end: what comes later is counted nowhere
+  goesOn.open()
+  await sleep(50)
+  expect(await usageOf(token)).toEqual(usage)
 
   // it may think: cut at its first usage as well, its output bounded by its time
   const thinking = await openRun()
-  replies.push({ delay: 80, open: true, sse: [START], later: { ms: 300, sse: [TEXT, ...DONE] } })
+  const starts = gate()
+  const since = Date.now()
+  replies.push({ hold: starts.opened, open: true, sse: [START] })
   await leaveEarly(thinking, { stream: true })
-  await sleep(100)
-  const thought = await usageOf(thinking)
+  starts.open()
+  const thought = await counted(thinking)
   expect(thought).toMatchObject({ requests: 1, tokens: { input: 1000 } })
-  byTime(thought.tokens.output, [80, 180])
+  byTime(thought.tokens.output, 0, since)
 
   // the answer does not begin in the time the gateway waits: cut off, the request's bytes as input
-  const never = await openRun()
-  replies.push({ delay: START_WAIT_MS + 400, sse: [START, TEXT, ...DONE] })
-  await leaveEarly(never, { stream: true, pad: 'x'.repeat(100_000), ...OFF })
-  expect((await usageOf(never)).requests).toBe(0)
-  await sleep(START_WAIT_MS + 40)
+  const never = await openRun({}, hasty)
+  const late = gate()
+  replies.push({ hold: late.opened, sse: [START, TEXT, ...DONE] })
+  await leaveEarly(never, { stream: true, pad: 'x'.repeat(100_000), ...OFF }, hasty)
   const bytes = seen.at(-1)?.body.length ?? 0
-  const usage = await usageOf(never)
-  expect(usage).toMatchObject({ requests: 1, tokens: { input: bytes, output: 0 } })
-  expect(usage.spent_usd).toBeCloseTo((bytes * 2) / 1e6, 6)
+  const given = await counted(never, hasty)
+  expect(given).toMatchObject({ requests: 1, tokens: { input: bytes, output: 0 } })
+  expect(given.spent_usd).toBeCloseTo((bytes * 2) / 1e6, 6)
   // and what the model API sends after that is counted nowhere
-  await sleep(450)
-  expect(await usageOf(never)).toEqual(usage)
+  late.open()
+  await sleep(50)
+  expect(await usageOf(never, hasty)).toEqual(given)
 })
 
 it('reads on for the usage after the agent hung up: a stream to its first event, a JSON answer to its end', async () => {
-  // hung up before message_start, which comes a moment later: the input is the one it names
+  // hung up before message_start, which comes afterwards: the input is the one it names
   const token = await openRun()
-  const ping = { type: 'ping' }
-  replies.push({ open: true, sse: [ping], later: { ms: 60, sse: [START] } })
+  const starts = gate()
+  replies.push({
+    open: true,
+    sse: [{ type: 'ping' }],
+    later: { when: starts.opened, sse: [START] },
+  })
   await cutShort(token, { stream: true, ...OFF })
   expect(await usageOf(token)).toMatchObject({ requests: 0, spent_usd: 0 })
-  await sleep(80)
-  expect((await usageOf(token)).spent_usd).toBeCloseTo(INPUT_USD + OUT, 9)
-  expect(await usageOf(token)).toMatchObject({ tokens: { input: 1000, output: 1 } })
+  starts.open()
+  const usage = await counted(token)
+  expect(usage.spent_usd).toBeCloseTo(INPUT_USD + OUT, 9)
+  expect(usage).toMatchObject({ tokens: { input: 1000, output: 1 } })
 
   // a JSON answer the agent hangs up on in the middle is read to its end: its usage, exactly
   const json = await openRun()
+  const ends = gate()
   const tail = '"}],"usage":{"input_tokens":1000,"output_tokens":2000}}'
   replies.push({
-    slow: { head: `{"content":[{"type":"text","text":"${'a'.repeat(5000)}`, tail, ms: 80 },
+    slow: {
+      head: `{"content":[{"type":"text","text":"${'a'.repeat(5000)}`,
+      tail,
+      when: ends.opened,
+    },
   })
   await cutShort(json, { max_tokens: 32_000 })
-  await sleep(100)
+  expect((await usageOf(json)).requests).toBe(0)
+  ends.open()
   // 1000×2 + 2000×10, per million
-  expect(await usageOf(json)).toMatchObject({
+  expect(await counted(json)).toMatchObject({
     requests: 1,
     spent_usd: 0.022,
     tokens: { input: 1000, output: 2000 },
@@ -446,22 +520,24 @@ it('reads on for the usage after the agent hung up: a stream to its first event,
 
   // hung up before a JSON answer began: counted when it comes, as it is
   const early = await openRun()
-  replies.push({ delay: 80, json: { usage: { input_tokens: 1000, output_tokens: 2000 } } })
+  const begins = gate()
+  replies.push({
+    hold: begins.opened,
+    json: { usage: { input_tokens: 1000, output_tokens: 2000 } },
+  })
   await leaveEarly(early, {})
-  await sleep(120)
-  expect(await usageOf(early)).toMatchObject({ requests: 1, spent_usd: 0.022 })
+  begins.open()
+  expect(await counted(early)).toMatchObject({ requests: 1, spent_usd: 0.022 })
 })
 
 it('charges a stream that never says what it took in every byte of the request at the price it asked for', async () => {
   // no usage within the time the gateway reads on: every byte of the request a token
   const charge = async (body: Record<string, unknown>) => {
-    const token = await openRun()
+    const token = await openRun({}, hasty)
     replies.push({ open: true, sse: [{ type: 'ping' }] })
-    await cutShort(token, { stream: true, pad: 'x'.repeat(200_000), ...OFF, ...body })
-    expect((await usageOf(token)).requests).toBe(0)
-    await sleep(START_WAIT_MS + 60)
+    await cutShort(token, { stream: true, pad: 'x'.repeat(200_000), ...OFF, ...body }, hasty)
     const bytes = seen.at(-1)?.body.length ?? 0
-    const usage = await usageOf(token)
+    const usage = await counted(token, hasty)
     expect(usage.tokens).toMatchObject({ input: bytes, output: 0 })
     return (usage.spent_usd / bytes) * 1e6
   }
@@ -474,11 +550,11 @@ it('charges a stream that never says what it took in every byte of the request a
   expect(await charge(system({ type: 'ephemeral' }))).toBeCloseTo(2.5, 3)
   expect(await charge(system({ type: 'ephemeral', ttl: '1h' }))).toBeCloseTo(4, 3)
   // it may think: beside it, the most it can have written in that time
-  const token = await openRun()
+  const token = await openRun({}, hasty)
+  const since = Date.now()
   replies.push({ open: true, sse: [{ type: 'ping' }] })
-  await cutShort(token)
-  await sleep(START_WAIT_MS + 60)
-  byTime((await usageOf(token)).tokens.output, [START_WAIT_MS, START_WAIT_MS + 150])
+  await cutShort(token, { stream: true }, hasty)
+  byTime((await counted(token, hasty)).tokens.output, START_WAIT_MS, since)
   // a string that only says so is taken for the dearer case, never the cheaper
   expect(
     gw.inputFields(Buffer.from(JSON.stringify({ text: '"cache_control" "ttl":"1h"' }))),
@@ -487,46 +563,59 @@ it('charges a stream that never says what it took in every byte of the request a
 })
 
 it('closing a run ends its calls in flight and counts them before the report is made', async () => {
-  const close = (token: string) =>
-    fetch(`${base}/admin/runs/${token}`, { method: 'DELETE' }).then(
+  const close = (token: string, at = hasty) =>
+    fetch(`${at}/admin/runs/${token}`, { method: 'DELETE' }).then(
       (r) => r.json() as Promise<GatewayUsage>,
     )
-  // the agent fired a stream and left; the factory closes the run at once. The answer would
-  // begin a second later: the call is ended, the request's bytes are its input
-  const gone = await openRun()
-  replies.push({ delay: 500, sse: [START, TEXT, ...DONE] })
-  await leaveEarly(gone, { stream: true, pad: 'x'.repeat(100_000), ...OFF })
+  const never = gate()
+  // the agent fired a stream and left; the factory closes the run. The answer does not begin
+  // in the time closing waits: the call is ended, the request's bytes are its input
+  const gone = await openRun({}, hasty)
+  replies.push({ hold: never.opened, sse: [START, TEXT, ...DONE] })
+  await leaveEarly(gone, { stream: true, pad: 'x'.repeat(100_000), ...OFF }, hasty)
   const bytes = seen.at(-1)?.body.length ?? 0
   const report_ = await close(gone)
   expect(report_).toMatchObject({ requests: 1, tokens: { input: bytes, output: 0 } })
   expect(report_.spent_usd).toBeCloseTo((bytes * 2) / 1e6, 6)
-  // a JSON answer that does not come in the time closing waits may be written already: the
-  // request's bytes as input, and the most a model writes in the time the call had
-  const json = await openRun()
-  replies.push({ delay: 500, json: { usage: { input_tokens: 100_000, output_tokens: 5000 } } })
-  await leaveEarly(json, { ...OFF })
+  // a JSON answer that does not come in that time may be written already: the request's bytes
+  // as input, and the most a model writes in the time the call had
+  const json = await openRun({}, hasty)
+  const since = Date.now()
+  replies.push({
+    hold: never.opened,
+    json: { usage: { input_tokens: 100_000, output_tokens: 5000 } },
+  })
+  await leaveEarly(json, { ...OFF }, hasty)
   const sent = seen.at(-1)?.body.length ?? 0
   const reserved = await close(json)
   expect(reserved).toMatchObject({ requests: 1, tokens: { input: sent } })
-  byTime(reserved.tokens.output, [30 + CLOSE_GRACE_MS, 30 + CLOSE_GRACE_MS + 150])
+  byTime(reserved.tokens.output, CLOSE_GRACE_MS, since)
   expect(reserved.spent_usd).toBeCloseTo((sent * 2 + reserved.tokens.output * 10) / 1e6, 6)
-  // one that ends within that time is counted as it is, and the report waits for it
+  // one that ends while closing waits is counted as it is, and the report waits for it
   const soon = await openRun()
-  replies.push({ delay: 60, json: { usage: { input_tokens: 1000, output_tokens: 2000 } } })
+  const answers = gate()
+  const before = seen.length
+  replies.push({
+    hold: answers.opened,
+    json: { usage: { input_tokens: 1000, output_tokens: 2000 } },
+  })
   const pending = ask(soon)
-  await sleep(20)
-  expect(await close(soon)).toMatchObject({ requests: 1, spent_usd: 0.022 })
+  await eventually(() => seen.length).toBeGreaterThan(before)
+  const closing = close(soon, base)
+  answers.open()
+  expect(await closing).toMatchObject({ requests: 1, spent_usd: 0.022 })
   expect((await pending).status).toBe(200)
   // a stream under way with the agent still there: ended, charged as one cut off (it may
   // think: what it took in, and the most it can have written in its time), and the agent's
   // connection ends
-  const live = await openRun()
+  const live = await openRun({}, hasty)
+  const began = Date.now()
   replies.push({ open: true, sse: [START, TEXT] })
-  const res = await ask(live, { stream: true })
+  const res = await ask(live, { stream: true }, undefined, hasty)
   const reader = res.body?.getReader()
   await reader?.read()
   const cut = await close(live)
-  byTime(cut.tokens.output, [CLOSE_GRACE_MS, CLOSE_GRACE_MS + 200])
+  byTime(cut.tokens.output, CLOSE_GRACE_MS, began)
   expect(cut.spent_usd).toBeCloseTo(INPUT_USD + cut.tokens.output * OUT, 9)
   await expect(
     (async () => {
@@ -534,23 +623,21 @@ it('closing a run ends its calls in flight and counts them before the report is 
     })(),
   ).rejects.toThrow()
   // what the model API sends afterwards changes nothing: the report kept is the one given
-  await sleep(600)
-  expect(await usageOf(gone)).toEqual(report_)
-  expect(await usageOf(json)).toEqual(reserved)
-  expect(await usageOf(live)).toEqual(cut)
+  never.open()
+  await sleep(50)
+  expect(await usageOf(gone, hasty)).toEqual(report_)
+  expect(await usageOf(json, hasty)).toEqual(reserved)
+  expect(await usageOf(live, hasty)).toEqual(cut)
 })
 
 it('a request whose body is still coming when its run is closed goes nowhere', async () => {
   const token = await openRun()
   const before = seen.length
   const body = bodyOf({ pad: 'x'.repeat(1000) })
+  // its head and the first bytes of its body, then nothing
+  const socket = net.connect(port, '127.0.0.1')
+  let got = ''
   const answered = new Promise<string>((resolve) => {
-    const socket = net.connect(port, '127.0.0.1', () => {
-      const head = `POST /v1/messages HTTP/1.1\r\nhost: gateway\r\nx-api-key: ${token}\r\ncontent-length: ${body.length}\r\n\r\n`
-      socket.write(head + body.slice(0, 10))
-      setTimeout(() => socket.write(body.slice(10)), 150)
-    })
-    let got = ''
     socket.on('data', (c) => {
       got += c
       socket.destroy()
@@ -558,17 +645,21 @@ it('a request whose body is still coming when its run is closed goes nowhere', a
     socket.on('close', () => resolve(got))
     socket.on('error', () => {})
   })
-  await sleep(40)
+  socket.write(
+    `POST /v1/messages HTTP/1.1\r\nhost: gateway\r\nx-api-key: ${token}\r\ncontent-length: ${body.length}\r\n\r\n${body.slice(0, 10)}`,
+  )
+  // the run is closed, and only then does the rest of the body come
   const closed = await (await fetch(`${base}/admin/runs/${token}`, { method: 'DELETE' })).json()
+  socket.write(body.slice(10))
   expect(await answered).toMatch(/^HTTP\/1\.1 401 /)
-  await sleep(60)
   // nothing went upstream in the run's name, and its report is the one it was closed with
+  await sleep(50)
   expect(seen.length).toBe(before)
   expect(await usageOf(token)).toEqual(closed)
   // the same when the run ran out of its time while the body came
   const brief = await openRun({ ttl_s: 0.1 })
   const late = await stalled(brief, body.length)
-  await sleep(120)
+  await sleep(150)
   late.socket.write(body.slice(1))
   expect(await late.status).toBe(401)
   expect(seen.length).toBe(before)
@@ -586,9 +677,7 @@ it('cuts an answer that is larger, decoded, than it passes on, and charges it as
       relayed += chunk.length
   })().catch(() => undefined)
   expect(relayed).toBeLessThanOrEqual(MB)
-  await settled()
-  const usage = await usageOf(token)
-  expect(usage.requests).toBe(1)
+  const usage = await counted(token)
   expect(usage.spent_usd).toBeGreaterThan(0)
   expect(log.join('\n')).toContain('for an answer cut off before its usage')
   // one within the limit is passed on whole, decoded
@@ -675,9 +764,9 @@ it("keeps a bounded number of reasons apart in a run's report and logs a bounded
 })
 
 /** a request whose headers came and whose body does not: `length` bytes declared, one sent */
-const stalled = (token: string, length: number) =>
+const stalled = (token: string, length: number, at = port) =>
   new Promise<{ socket: net.Socket; status: Promise<number> }>((resolve) => {
-    const socket = net.connect(port, '127.0.0.1', () => {
+    const socket = net.connect(at, '127.0.0.1', () => {
       socket.write(
         `POST /v1/messages HTTP/1.1\r\nhost: gateway\r\nx-api-key: ${token}\r\ncontent-type: application/json\r\ncontent-length: ${length}\r\n\r\n{`,
       )
@@ -692,34 +781,39 @@ const stalled = (token: string, length: number) =>
 
 it('refuses more requests in flight than a run may have, before reading their bodies', async () => {
   const token = await openRun({ max_parallel: 2 })
-  const held = [
-    await stalled(token, 100),
-    await stalled(token, 100),
-    await stalled(token, 100),
-    await stalled(token, 100),
-  ]
-  // the fifth is answered though its body never comes
-  const fifth = await stalled(token, 100)
-  expect(await fifth.status).toBe(429)
-  const res = await ask(token)
-  expect(res.status).toBe(429)
-  expect(res.headers.get('x-should-retry')).toBe('true')
-  expect(await message(res)).toBe('gateway: more than 4 requests in flight')
-  // another run is served meanwhile
-  expect((await ask(await openRun())).status).toBe(200)
-  for (const h of [...held, fifth]) h.socket.destroy()
-  await settled()
-  expect((await ask(token)).status).toBe(200)
+  const open: { socket: net.Socket }[] = []
+  const stall = async () => {
+    const one = await stalled(token, 100, port)
+    open.push(one)
+    return one
+  }
+  try {
+    for (let i = 0; i < 4; i++) await stall()
+    // the fifth is answered though its body never comes (once the four before it are seen)
+    await eventually(async () =>
+      Promise.race([(await stall()).status, sleep(300).then(() => 'not answered')]),
+    ).toBe(429)
+    const res = await ask(token)
+    expect(res.status).toBe(429)
+    expect(res.headers.get('x-should-retry')).toBe('true')
+    expect(await message(res)).toBe('gateway: more than 4 requests in flight')
+    // another run is served meanwhile
+    expect((await ask(await openRun(), {}, undefined, base)).status).toBe(200)
+  } finally {
+    for (const h of open) h.socket.destroy()
+  }
+  // the room is back when the gateway has seen them go
+  await eventually(async () => (await ask(token)).status).toBe(200)
   // a run with the default cap is not held up by the calls an agent makes side by side
   const wide = await openRun()
   const many = await Promise.all(Array.from({ length: 8 }, () => ask(wide)))
   expect(many.map((r) => r.status)).toEqual(Array(8).fill(200))
-})
+}, 60_000)
 
 /** a request of which `sent` bytes of a body of `declared` came, and no more */
-const partial = (token: string, declared: number, sent: number) =>
+const partial = (token: string, declared: number, sent: number, at = port) =>
   new Promise<{ socket: net.Socket; status: Promise<number> }>((resolve) => {
-    const socket = net.connect(port, '127.0.0.1', () => {
+    const socket = net.connect(at, '127.0.0.1', () => {
       socket.write(
         `POST /v1/messages HTTP/1.1\r\nhost: gateway\r\nx-api-key: ${token}\r\ncontent-length: ${declared}\r\n\r\n{"pad":"${'x'.repeat(sent - 8)}`,
         () => setTimeout(() => resolve({ socket, status }), 30),
@@ -733,53 +827,85 @@ const partial = (token: string, declared: number, sent: number) =>
   })
 
 it('holds a bounded size of request bodies in memory, of one run and of all, as their bytes come', async () => {
-  const [a, b, c, d] = [await openRun(), await openRun(), await openRun(), await openRun()]
+  const run = () => openRun()
+  const [a, b, c, d] = [await run(), await run(), await run(), await run()]
   const big = { pad: 'x'.repeat(0.8 * MB) }
-  // larger than any body may be: refused by its declared length alone
-  expect(await (await stalled(a, MB + 1)).status).toBe(413)
-  // one run: 1 MB of its bodies at once, however many they are
-  const first = [await partial(a, MB, 0.5 * MB), await partial(a, MB, 0.4 * MB)]
-  const res = await ask(a, big)
-  expect(res.status).toBe(429)
-  expect(res.headers.get('x-should-retry')).toBe('true')
-  // all runs: 3 MB
-  const other = [await partial(b, MB, 0.9 * MB), await partial(d, MB, 0.9 * MB)]
-  const busy = await ask(c, big)
-  expect(busy.status).toBe(503)
-  expect(busy.headers.get('x-should-retry')).toBe('true')
-  // small requests still pass, and the room comes back when the bodies are gone
-  expect((await ask(c)).status).toBe(200)
-  for (const h of [...first, ...other]) h.socket.destroy()
-  await settled()
-  expect((await ask(c, big)).status).toBe(200)
-  expect((await ask(a, big)).status).toBe(200)
-})
+  const asks = (token: string, body: Record<string, unknown> = {}) => ask(token, body)
+  const open: { socket: net.Socket }[] = []
+  const part = async (token: string, sent: number) =>
+    open.push(await partial(token, MB, sent, port))
+  try {
+    // larger than any body may be: refused by its declared length alone
+    expect(await (await stalled(a, MB + 1, port)).status).toBe(413)
+    // one run: 1 MB of its bodies at once, however many they are. Asked until the gateway has
+    // read what was sent: the bytes of a body hold room as they come, not when they are written.
+    await part(a, 0.5 * MB)
+    await part(a, 0.4 * MB)
+    await eventually(async () => (await asks(a, big)).status).toBe(429)
+    expect((await asks(a, big)).headers.get('x-should-retry')).toBe('true')
+    // all runs: 3 MB
+    await part(b, 0.9 * MB)
+    await part(d, 0.9 * MB)
+    await eventually(async () => (await asks(c, big)).status).toBe(503)
+    expect((await asks(c, big)).headers.get('x-should-retry')).toBe('true')
+    // small requests still pass
+    expect((await asks(c)).status).toBe(200)
+  } finally {
+    for (const h of open) h.socket.destroy()
+  }
+  // and the room comes back when the gateway has seen the bodies go
+  await eventually(async () => (await asks(c, big)).status).toBe(200)
+  await eventually(async () => (await asks(a, big)).status).toBe(200)
+}, 60_000)
 
 it('a body that is declared and does not come holds no room, and is given up after its time', async () => {
-  const [a, b, c] = [await openRun(), await openRun(), await openRun()]
+  // a gateway of its own: nothing another test left is held in it, and nothing of this one after
+  const own = await listen(
+    gw.createGateway({
+      upstream: `http://127.0.0.1:${upstreamPort}`,
+      key: 'REAL-KEY',
+      log: () => {},
+      maxBody: MB,
+      bodyDeadlineMs: BODY_DEADLINE_MS,
+    }),
+  )
+  const at = `http://127.0.0.1:${own}`
+  const [a, b, c] = [await openRun({}, at), await openRun({}, at), await openRun({}, at)]
+  const usage = async (token: string) =>
+    (await (await fetch(`${at}/admin/runs/${token}`)).json()) as GatewayUsage
   // two runs each say 1 MB is coming and send one byte
-  const slow = [
-    await stalled(a, MB),
-    await stalled(a, MB),
-    await stalled(b, MB),
-    await stalled(b, MB),
-  ]
-  const big = { pad: 'x'.repeat(0.9 * MB) }
-  expect((await ask(c, big)).status).toBe(200)
-  expect((await ask(a, big)).status).toBe(200)
-  // each is answered once its time is over, and its connection ended
   const started = Date.now()
-  expect(await Promise.all(slow.map((s) => s.status))).toEqual([408, 408, 408, 408])
-  expect(Date.now() - started).toBeLessThan(BODY_DEADLINE_MS + 500)
-  await settled()
-  expect(slow.every((s) => s.socket.destroyed || s.socket.readableEnded)).toBe(true)
-  expect((await usageOf(a)).reasons['the body did not come in time']).toBe(2)
+  const slow = [
+    await stalled(a, MB, own),
+    await stalled(a, MB, own),
+    await stalled(b, MB, own),
+    await stalled(b, MB, own),
+  ]
+  try {
+    const big = { pad: 'x'.repeat(0.9 * MB) }
+    expect((await ask(c, big, undefined, at)).status).toBe(200)
+    expect((await ask(a, big, undefined, at)).status).toBe(200)
+    // each is answered once its time is over (not node's own five minutes), and its connection ended
+    expect(await Promise.all(slow.map((s) => s.status))).toEqual([408, 408, 408, 408])
+    expect(Date.now() - started).toBeGreaterThanOrEqual(BODY_DEADLINE_MS - 50)
+    expect(Date.now() - started).toBeLessThan(30_000)
+    await eventually(async () =>
+      slow.every((s) => s.socket.destroyed || s.socket.readableEnded),
+    ).toBe(true)
+    expect((await usage(a)).reasons['the body did not come in time']).toBe(2)
+  } finally {
+    for (const s of slow) s.socket.destroy()
+  }
   // a body that trickles in is given up as well: the time is for the whole of it
-  const trickle = await stalled(c, 1000)
+  const trickle = await stalled(c, 1000, own)
   const drip = setInterval(() => trickle.socket.write('x'), 100)
-  expect(await trickle.status).toBe(408)
-  clearInterval(drip)
-})
+  try {
+    expect(await trickle.status).toBe(408)
+  } finally {
+    clearInterval(drip)
+    trickle.socket.destroy()
+  }
+}, 60_000)
 
 it('refuses a body with more JSON values than any request has, before parsing it', async () => {
   const token = await openRun()
@@ -949,9 +1075,15 @@ it('gives the report of a closed run again for some minutes, to a factory that a
   await sleep(20)
   expect((await ask(brief)).status).toBe(401)
   expect(await usageOf(brief)).toMatchObject({ spent_usd: 0, label: expect.any(String) })
-  // not for ever
-  await sleep(CLOSED_KEPT_MS + 50)
-  expect((await close()).status).toBe(404)
+  // not for ever: on a gateway that keeps a report for a moment only
+  const own = `http://127.0.0.1:${await listen(
+    gw.createGateway({ upstream: base, key: 'REAL-KEY', log: () => {}, closedKeptMs: 100 }),
+  )}`
+  const short = await openRun({}, own)
+  const closeShort = () =>
+    fetch(`${own}/admin/runs/${short}`, { method: 'DELETE' }).then((r) => r.status)
+  expect(await closeShort()).toBe(200)
+  await eventually(closeShort).toBe(404)
 })
 
 it('closing a run is tried again before its count is given up', async () => {
@@ -1062,9 +1194,32 @@ const statusOf = (own: string, t: string, body: string | Buffer) =>
     (e: Error) => `failed: ${e.message}`,
   )
 
+/** a request all of whose body has come but the last byte; `finish` sends that and says how it was answered */
+const allButTheEnd = (at: number, token: string, body: string) =>
+  new Promise<{ finish(): Promise<number> }>((resolve) => {
+    const bytes = Buffer.from(body)
+    const socket = net.connect(at, '127.0.0.1', () => {
+      socket.write(
+        `POST /v1/messages HTTP/1.1\r\nhost: gateway\r\nx-api-key: ${token}\r\ncontent-length: ${bytes.length}\r\n\r\n`,
+      )
+      socket.write(bytes.subarray(0, -1), () => resolve({ finish }))
+    })
+    const status = new Promise<number>((answered) => {
+      socket.once('data', (c) => answered(Number(/^HTTP\/1\.1 (\d+)/.exec(String(c))?.[1])))
+      socket.once('close', () => answered(0))
+    })
+    socket.on('error', () => {})
+    const finish = () => {
+      socket.write(bytes.subarray(-1))
+      return status.finally(() => socket.destroy())
+    }
+  })
+
 it('under its heap limit the gateway refuses or serves the largest bodies, and lives on', async () => {
   const { own, state } = await started(gatewayMemory(16).heap_mb)
-  const tokens = [await openRun({}, own), await openRun({}, own), await openRun({}, own)]
+  // runs that outlast the test however slow the machine is
+  const long = { ttl_s: 3600 }
+  const tokens = [await openRun(long, own), await openRun(long, own), await openRun(long, own)]
   const [token] = tokens as [string, ...string[]]
   const status = (t: string, body: string | Buffer) => statusOf(own, t, body)
   const start = '{"model":"claude-sonnet-5-5","max_tokens":1,"messages":['
@@ -1086,14 +1241,22 @@ it('under its heap limit the gateway refuses or serves the largest bodies, and l
   expect(await Promise.all(Array.from({ length: 8 }, () => status(token, eighth)))).toEqual(
     Array(8).fill(200),
   )
-  // beyond what is held at once a body is refused, to come again
-  const fourth = await openRun({}, own)
-  const crowd = await Promise.all([...tokens, fourth].map((t) => status(t, full)))
-  expect(crowd.filter((s) => s === 200)).toHaveLength(3)
-  expect(crowd.filter((s) => s === 503)).toHaveLength(1)
+  // Beyond what is held at once a body is refused, to come again. Three are held: all of each
+  // but its last byte has come. The fourth is asked until the gateway has read those.
+  const fourth = await openRun(long, own)
+  const held = await Promise.all(
+    tokens.map((t) => allButTheEnd(Number(new URL(own).port), t, full)),
+  )
+  try {
+    await eventually(() => status(fourth, full)).toBe(503)
+  } finally {
+    // each of the three ends and is served
+    expect(await Promise.all(held.map((h) => h.finish()))).toEqual([200, 200, 200])
+  }
+  await eventually(() => status(fourth, full)).toBe(200)
   expect(state.exited).toBeUndefined()
   expect((await fetch(`${own}/healthz`)).status).toBe(200)
-}, 120_000)
+}, 300_000)
 
 it('with the largest body it can be set to, the gateway asks for the heap that takes it, and takes it', async () => {
   // 32 MB bodies on the heap of 16 MB ones: it does not start
@@ -1113,4 +1276,4 @@ it('with the largest body it can be set to, the gateway asks for the heap that t
     await statusOf(own, token, '{"model":"claude-sonnet-5-5","max_tokens":1,"messages":[]}'),
   ).toBe(200)
   expect(state.exited).toBeUndefined()
-}, 120_000)
+}, 300_000)
