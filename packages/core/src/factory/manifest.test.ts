@@ -1,8 +1,8 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { sha256 } from '../util/hash.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import {
   checkManifest,
   MANIFEST_FILE,
@@ -95,7 +95,7 @@ it('reports each input that drifted or is gone', async () => {
 })
 
 it('the limits line of a run: with sources, without for older manifests, a warning when unreadable', async () => {
-  const dir = () => mkdtempSync(join(tmpdir(), 'tiller-manifest-'))
+  const dir = () => tempDir('tiller-manifest-')
   // no manifest (a run from before manifests): nothing to say
   expect(await manifestLimitsLine(dir())).toBeNull()
 

@@ -1,7 +1,7 @@
-import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { DockerSandbox } from './sandbox.js'
 
 it('builds docker args with limits, env by name only', () => {
@@ -67,7 +67,7 @@ it('after it stopped its containers a sandbox starts nothing new', async () => {
 
 it('stdout past maxOutput stops the container and the client, and says so', async () => {
   // a `docker` whose container prints without end; `docker kill` is written down
-  const dir = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
+  const dir = tempDir('tiller-fake-docker-')
   const killed = join(dir, 'killed')
   await writeFile(
     join(dir, 'docker'),
@@ -108,7 +108,7 @@ it('stdout past maxOutput stops the container and the client, and says so', asyn
 
 it('of an output longer than it keeps, a container leaves its start and its end, and runs on', async () => {
   // a `docker` whose container writes 1 MB and a last line to each, then says it came to its end
-  const dir = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
+  const dir = tempDir('tiller-fake-docker-')
   const done = join(dir, 'done')
   await writeFile(
     join(dir, 'docker'),

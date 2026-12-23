@@ -4,12 +4,10 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   type FollowupRound,
@@ -19,8 +17,8 @@ import {
   type Sandbox,
   Store,
 } from '@codetiller/core'
-import { Factory, WorkItems } from '@codetiller/core/testing'
-import { expect, it } from 'vitest'
+import { Factory, sharedTempDirs, tempDir, WorkItems } from '@codetiller/core/testing'
+import { beforeAll, expect, it, onTestFinished } from 'vitest'
 import { type FollowupReplayer, followupsCommand } from './followup-replay.js'
 
 const DONE = 'Changed it.\n\nTILLER-COMMIT: Change it\nTILLER: DONE'
@@ -36,12 +34,50 @@ interface Seen {
 
 /**
  * A task of a real factory over a git fixture, run twice (the second run started by a human's
- * message), with a stubbed sandbox and model gateway: write runs append to `b.txt` and to the
- * Claude Code session file of `sess-1` in the state dir; every test run passes; the second reader
- * answers `ok`. Then the stub records what the replay's containers get.
+ * message). Recording it takes some 75 git calls, so it is made once, before the tests: each test
+ * gets the files as they were then, at the path they were made at, and a factory of its own.
  */
-async function recordedRounds(opts: { configName?: string } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'followups-e2e-'))
+function recording(configName: string) {
+  const shared = sharedTempDirs()
+  let root = ''
+  let recorded = ''
+  let id = ''
+  beforeAll(async () => {
+    root = shared('followups-e2e-')
+    recorded = shared('followups-recorded-')
+    writeFixture(root, configName)
+    const { items, factory } = factoryAt(root)
+    const item = await factory.create({
+      title: 'Shelves',
+      body: 'Add shelves.',
+      repo: 'o/r',
+      dataset: 'p',
+      config: 'c',
+    })
+    id = item.id
+    await factory.enqueue(id, undefined, { skipPreflight: true })
+    await factory.execute(id)
+    await factory.enqueue(id, 'please also cover the empty shelf')
+    await factory.execute(id)
+    items.store.close()
+    cpSync(root, recorded, COPY)
+  })
+  return () => {
+    rmSync(root, { recursive: true, force: true })
+    cpSync(recorded, root, COPY)
+    const { items, factory, phase } = factoryAt(root)
+    onTestFinished(() => items.store.close())
+    phase.replay = true
+    const item = items.get(id)
+    const ws = factory.workspaceDir(id)
+    return { root, items, factory, item, phase, ws, state: `${ws}.state` }
+  }
+}
+/** links as they are, times kept: git's index still fits the files */
+const COPY = { recursive: true, verbatimSymlinks: true, preserveTimestamps: true }
+
+/** the repository, its cache, the profile, the config and the real prompts */
+function writeFixture(root: string, configName: string) {
   const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' })
   const remote = join(root, 'remote')
   mkdirSync(remote)
@@ -60,7 +96,7 @@ async function recordedRounds(opts: { configName?: string } = {}) {
   mkdirSync(join(root, 'configs'))
   writeFileSync(
     join(root, 'configs', 'c.yaml'),
-    `name: ${opts.configName ?? 'c'}\nharness: claude-code\nmodel: m\nskills: []\nprompt_template: prompts/default.md\nlimits: { max_turns: 60, timeout_s: 1200, budget_usd: 1 }\n`,
+    `name: ${configName}\nharness: claude-code\nmodel: m\nskills: []\nprompt_template: prompts/default.md\nlimits: { max_turns: 60, timeout_s: 1200, budget_usd: 1 }\n`,
   )
   // the real prompts: what the replay sends is what is tested
   cpSync(
@@ -68,7 +104,15 @@ async function recordedRounds(opts: { configName?: string } = {}) {
     join(root, 'prompts', 'factory'),
     { recursive: true },
   )
+}
 
+/**
+ * A factory over the files at `root` with a stubbed sandbox and model gateway: write runs append
+ * to `b.txt` and to the Claude Code session file of `sess-1` in the state dir; every test run
+ * passes; the second reader answers `ok`. With `phase.replay` the stub records what the replay's
+ * containers get.
+ */
+function factoryAt(root: string) {
   const phase = {
     replay: false,
     n: 0,
@@ -196,28 +240,18 @@ async function recordedRounds(opts: { configName?: string } = {}) {
     root,
     env: { ANTHROPIC_API_KEY: 'k' },
   })
-  const item = await factory.create({
-    title: 'Shelves',
-    body: 'Add shelves.',
-    repo: 'o/r',
-    dataset: 'p',
-    config: 'c',
-  })
-  await factory.enqueue(item.id, undefined, { skipPreflight: true })
-  await factory.execute(item.id)
-  await factory.enqueue(item.id, 'please also cover the empty shelf')
-  await factory.execute(item.id)
-  phase.replay = true
-  phase.readings = 0
-  const ws = factory.workspaceDir(item.id)
-  return { root, items, factory, item, phase, ws, state: `${ws}.state` }
+  return { items, factory, phase }
 }
+
+const recordedRounds = recording('c')
+// configs/c.yaml says `name: fast-sonnet`: there is no configs/fast-sonnet.yaml
+const roundsOfRenamedConfig = recording('fast-sonnet')
 
 /** stdout, stderr and the batch's artifacts directory of one call */
 function io() {
   const out: string[] = []
   const err: string[] = []
-  const artifacts = mkdtempSync(join(tmpdir(), 'followups-batch-'))
+  const artifacts = tempDir('followups-batch-')
   return {
     out,
     err,
@@ -236,7 +270,7 @@ const batchFile = (artifacts: string) =>
   join(artifacts, 'followups-2026-12-22T10-00-00-000Z', 'followups.json')
 
 it('followups --replay end to end: the recorded round runs again, resumed from the session before it and fresh, verified and read; nothing is recorded on the task', async () => {
-  const fx = await recordedRounds()
+  const fx = recordedRounds()
   const { items, factory, item, phase, ws, state } = fx
   const runs = items.runs(item.id)
   expect(runs).toHaveLength(2)
@@ -336,7 +370,7 @@ it('followups --replay end to end: the recorded round runs again, resumed from t
 })
 
 it('followups --replay: without the copy taken before the round the task state is cut back; without its session the round is skipped and said so', async () => {
-  const fx = await recordedRounds()
+  const fx = recordedRounds()
   const { factory, item, items, phase, state } = fx
   const [, second] = items.runs(item.id)
   // the copy before the follow-up run is gone (taken by an older factory, or cleaned up)
@@ -364,7 +398,7 @@ it('followups --replay: without the copy taken before the round the task state i
 })
 
 it('followups without --replay lists the rounds and the cache timing, runs nothing', async () => {
-  const fx = await recordedRounds()
+  const fx = recordedRounds()
   const t = io()
   await followupsCommand(fx.factory, undefined, { since: '2000-01-01' }, t.io)
   expect(fx.phase.seen).toEqual([])
@@ -482,8 +516,7 @@ it('refuses what it cannot do: no --since, --yes or --max-usd without --replay, 
 })
 
 it("followups --replay runs with the task's config file, whatever name the config gives itself", async () => {
-  // configs/c.yaml says `name: fast-sonnet`: there is no configs/fast-sonnet.yaml
-  const fx = await recordedRounds({ configName: 'fast-sonnet' })
+  const fx = roundsOfRenamedConfig()
   const t = io()
   await followupsCommand(
     fx.factory,
@@ -498,7 +531,7 @@ it("followups --replay runs with the task's config file, whatever name the confi
 })
 
 it('followups --replay: a round that cannot be set up is skipped and said; the batch is written and its record closed', async () => {
-  const fx = await recordedRounds()
+  const fx = recordedRounds()
   // the config file the run used is gone since
   rmSync(join(fx.root, 'configs', 'c.yaml'))
   const t = io()
@@ -509,7 +542,9 @@ it('followups --replay: a round that cannot be set up is skipped and said; the b
     t.io,
   )
   expect(fx.phase.seen).toEqual([])
-  expect(t.out[0]).toMatch(/: skipped: the round cannot be set up: .*c\.yaml/)
+  // the reason is cut to 200 characters: how much of the path is in it depends on the temp directory
+  const gone = `ENOENT: no such file or directory, open '${join(fx.root, 'configs', 'c.yaml')}'`
+  expect(t.out[0]).toContain(`: skipped: the round cannot be set up: ${gone.slice(0, 200)}`)
   const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
   expect(batch.summary).toMatchObject({ rounds: 0, skipped: 1 })
   expect(fx.items.costs.list()).toEqual([

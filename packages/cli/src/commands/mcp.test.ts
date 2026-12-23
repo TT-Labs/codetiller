@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs'
-import { mkdtemp, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { tempDir } from '@codetiller/core/testing'
 import { expect, it } from 'vitest'
 import { mcpToken } from './mcp.js'
 
 it('the token comes from TILLER_TOKEN, else from the file of `tiller ui`; none is made', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tiller-mcp-token-'))
+  const dir = tempDir('tiller-mcp-token-')
   const file = join(dir, 'ui-token')
   expect(() => mcpToken(file, {})).toThrow(/no API token: .*ui-token is missing.*TILLER_TOKEN/)
   await writeFile(file, 'abc123\n')

@@ -1,8 +1,7 @@
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type RereadCandidate, type RereadResult, type RereadSpend, Store } from '@codetiller/core'
-import { Factory, WorkItems } from '@codetiller/core/testing'
+import { Factory, tempDir, WorkItems } from '@codetiller/core/testing'
 import { expect, it } from 'vitest'
 import { type Rereader, rereadCommand } from './reread.js'
 
@@ -75,7 +74,7 @@ function io(confirm: (q: string) => Promise<boolean> = async () => true) {
   const out: string[] = []
   const err: string[] = []
   const asked: string[] = []
-  const artifacts = mkdtempSync(join(tmpdir(), 'reread-'))
+  const artifacts = tempDir('reread-')
   return {
     out,
     err,
@@ -311,7 +310,7 @@ it('--reread skips a reading whose base cannot be told: said on its line and in 
 
 /** the factory's record of the batches (`factory_costs`), as `Factory.recordReread` keeps it */
 function recorded() {
-  const dir = mkdtempSync(join(tmpdir(), 'reread-db-'))
+  const dir = tempDir('reread-db-')
   const items = new WorkItems(new Store(join(dir, 'tiller.db'), join(dir, 'artifacts')))
   const record = (spend: RereadSpend) =>
     Factory.prototype.recordReread.call({ items } as unknown as Factory, spend)

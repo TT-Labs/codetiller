@@ -1,9 +1,9 @@
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { sha256 } from '../util/hash.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { estimateTokens } from './context.js'
 import {
   layoutFingerprint,
@@ -141,14 +141,14 @@ it('a large repository keeps to the token budget', () => {
   const text = renderRepoMap(repoLayout(paths, profile()))
   expect(estimateTokens(text)).toBeGreaterThan(REPO_MAP_TOKEN_BUDGET)
   return repoMapFor({
-    cacheDir: mkdtempSync(join(tmpdir(), 'tiller-map-')),
+    cacheDir: tempDir('tiller-map-'),
     repo: 'o/big',
     paths,
   }).then((m) => expect(m.tokens).toBeLessThanOrEqual(REPO_MAP_TOKEN_BUDGET))
 })
 
 it('stored per repository, one file per layout: the same layout reads it, a new one adds one', async () => {
-  const cacheDir = mkdtempSync(join(tmpdir(), 'tiller-map-'))
+  const cacheDir = tempDir('tiller-map-')
   const first = await repoMapFor({ cacheDir, repo: 'o/r', paths: MONOREPO, profile: profile() })
   expect(first.path).toBe(join(repoMapDir(cacheDir, 'o/r'), `${first.fingerprint}.md`))
   expect(readFileSync(first.path, 'utf8')).toBe(first.text)

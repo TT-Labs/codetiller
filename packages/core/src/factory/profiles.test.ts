@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { goModModules, goSumModules, hasGo, withGoModules } from '../workspace/go-modules.js'
 import type { FactoryDeps } from './deps.js'
 import { Profiles } from './profiles.js'
@@ -12,7 +12,7 @@ const git = (cwd: string, ...args: string[]) =>
 
 /** a repository with one commit per set of files; the commits' ids */
 function repoOf(...commits: Record<string, string>[]) {
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-profiles-'))
+  const dir = tempDir('tiller-profiles-')
   git(dir, 'init', '-q')
   return {
     dir,

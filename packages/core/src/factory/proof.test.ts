@@ -1,17 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { ExecRequest, Sandbox } from '../sandbox/sandbox.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import {
   ASSERTION_MAX,
   ASSERTION_MIN,
@@ -50,7 +43,7 @@ const git = (cwd: string, ...a: string[]) =>
  * runner exit 0 whatever the report says; `noreport` makes it write none.
  */
 async function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-proof-'))
+  const root = tempDir('tiller-proof-')
   const src = join(root, 'src')
   mkdirSync(src)
   git(src, 'init', '-q')
@@ -268,7 +261,7 @@ it('only new test files are added: no runner configuration, no file of the head,
   expect(requests).toHaveLength(0)
 
   // a directory of the head that is a link out of the tree is not written through
-  const outside = mkdtempSync(join(tmpdir(), 'tiller-proof-out-'))
+  const outside = tempDir('tiller-proof-out-')
   symlinkSync(outside, join(ws, 'linked'))
   const linked = (await repo.commitAll('link')) as string
   const through = await proveFindings(
@@ -561,8 +554,8 @@ it("a proof runs only the reader's files: a command in another directory gets th
 })
 
 it("takes only the named test files out of a reader's export: inside it, no link, size-capped", async () => {
-  const tree = mkdtempSync(join(tmpdir(), 'tiller-take-'))
-  const outside = mkdtempSync(join(tmpdir(), 'tiller-outside-'))
+  const tree = tempDir('tiller-take-')
+  const outside = tempDir('tiller-outside-')
   writeFileSync(join(outside, 'secret.test.ts'), 'secret')
   mkdirSync(join(tree, 'src'))
   writeFileSync(join(tree, 'src', 'ok.test.ts'), 'ok pass\n')

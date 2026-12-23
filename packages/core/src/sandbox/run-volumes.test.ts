@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { ensureDeps } from './deps.js'
 import { KubernetesSandbox } from './kubernetes.js'
 import {
@@ -19,7 +19,7 @@ import type { ExecRequest, Sandbox } from './sandbox.js'
 
 const DAY = 24 * 3600 * 1000
 const NOW = Date.parse('2026-12-23T10:00:00.000Z')
-const tmp = () => mkdtempSync(join(tmpdir(), 'tiller-runvol-'))
+const tmp = () => tempDir('tiller-runvol-')
 
 /** a docker host in small: named volumes, which of them a container has, what was asked of it */
 function fakeHost(names: string[], mounted: string[] = []) {
