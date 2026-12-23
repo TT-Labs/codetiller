@@ -83,6 +83,7 @@ import {
   backoffSeconds,
   cutOffStreak,
   exhaustedEvent,
+  notRetriedEvent,
   preflightCutOffStreak,
   RATE_LIMIT_RETRIES,
   rateLimited,
@@ -1323,8 +1324,7 @@ export class Runs {
     const until = new Date(limits.now() + backoffSeconds(n, retryAfterS) * 1000)
     limits.hold(model, until.getTime())
     // on the timeline whether or not the task moves: the mark is the run's, and what it carried
-    // stays pending, the retries are counted and the model is held back by reading it. After a
-    // lost move its text may still say `retrying at`
+    // stays pending, the retries are counted and the model is held back by reading it
     const mark = (said: Said) => () => {
       items.say(id, 'state', said, runId)
     }
@@ -1333,8 +1333,11 @@ export class Runs {
       items.moves.fail(id, [from], { moved: note, missed: note })
       return false
     }
-    const note = mark(retryEvent(model, until, n))
-    items.moves.requeue(id, [from], { moved: note, missed: note })
+    items.moves.requeue(id, [from], {
+      moved: mark(retryEvent(model, until, n)),
+      // moved elsewhere meanwhile (a restarted worker failed it): no retry to promise
+      missed: mark(notRetriedEvent(model, until)),
+    })
     limits.holdTask(id, model, until.getTime())
     return true
   }

@@ -1259,8 +1259,16 @@ it('the mark of a cut-off run is kept though the task left RUNNING during the ru
   await t.factory.enqueue(t.item.id, 'use the existing hook', { skipPreflight: true })
   await t.factory.execute(t.item.id)
   expect(t.items.get(t.item.id)?.state).toBe('FAILED')
-  expect(t.lastState()).toBe(`model API rate limit on m; retrying at ${t.at(300)} (retry 1 of 5)`)
+  // no retry follows, so none is promised
+  expect(t.lastState()).toBe(
+    `model API rate limit on m; held until ${t.at(300)}; enqueue again to retry`,
+  )
   const [cut] = t.items.runs(t.item.id)
+  expect(t.items.events(t.item.id).findLast((e) => e.kind === 'state')).toMatchObject({
+    cause: 'rate_limited',
+    detail: { model: 'm', until: t.at(300) },
+    run_id: cut?.id,
+  })
   expect([...t.items.cutOffRuns(t.item.id)]).toEqual([cut?.id])
   expect(t.items.pendingMessages(t.item.id)).toEqual(['use the existing hook'])
   // the model is held back all the same
