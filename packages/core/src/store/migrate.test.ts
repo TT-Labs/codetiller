@@ -6,6 +6,7 @@ import Database from 'better-sqlite3'
 import { expect, it } from 'vitest'
 import { Pulls } from '../factory/pulls.js'
 import { ReviewLoops } from '../factory/review-loop.js'
+import { UserError } from '../util/errors.js'
 import { Db } from './db.js'
 import { BASE_VERSION, MIGRATIONS, type Migration, migrate, schemaVersion } from './migrate.js'
 
@@ -126,6 +127,8 @@ it('a database of a newer tiller is refused', () => {
   expect(() => migrate(db, 'tiller.db', [])).toThrow(
     'tiller.db has schema version 7, this tiller knows 1',
   )
+  // the operator's to put right: said in one line, without a stack
+  expect(() => migrate(db, 'tiller.db', [])).toThrow(UserError)
 })
 
 it('the released migrations run on a database from before versions began', () => {

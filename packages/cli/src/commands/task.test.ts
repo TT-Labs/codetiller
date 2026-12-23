@@ -2,7 +2,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { DockerSandbox, Factory, GitWorkspaces, Store, WorkItems } from '@codetiller/core'
+import {
+  DockerSandbox,
+  Factory,
+  GitWorkspaces,
+  Store,
+  UserError,
+  WorkItems,
+} from '@codetiller/core'
 import { Command } from 'commander'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findingsText, parseWhich, registerTask } from './task.js'
@@ -241,6 +248,27 @@ describe('the approach step', () => {
       'the corrected approach is empty',
     )
     expect(items.get(id)?.state).toBe('WAITING_FOR_HUMAN')
+  })
+
+  it('a task or a file that is not there is a user error, not a stack', async () => {
+    const thrown = (...args: string[]) =>
+      tiller(...args).then(
+        () => undefined,
+        (e) => e,
+      )
+    for (const [args, message] of [
+      [['show', 'T-404'], 'no task T-404'],
+      [['review', 'T-404'], 'no task T-404'],
+      [['approach', id, '--correct', join(root, 'none.md')], /^--correct .*none\.md: ENOENT/],
+      [
+        ['create', '--repo', 'o/r', '--title', 't', '--body-file', join(root, 'none.md')],
+        /^--body-file .*none\.md: ENOENT/,
+      ],
+    ] as const) {
+      const e = await thrown(...args)
+      expect(e).toBeInstanceOf(UserError)
+      expect((e as Error).message).toMatch(message)
+    }
   })
 })
 

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import Database from 'better-sqlite3'
+import { UserError } from '../util/errors.js'
 import { findingIds } from './migrate-findings.js'
 import { roundRows } from './migrate-rounds.js'
 import { verdictColumn } from './migrate-verdicts.js'
@@ -282,7 +283,7 @@ export function migrate(
   const latest = BASE_VERSION + migrations.length
   const found = version(db)
   if (found > latest)
-    throw new Error(
+    throw new UserError(
       `${dbPath} has schema version ${found}, this tiller knows ${latest}: it was written by a newer tiller; upgrade tiller or restore the copy made before the upgrade`,
     )
   const fresh =

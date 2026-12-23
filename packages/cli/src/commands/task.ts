@@ -303,7 +303,7 @@ async function taskCreate(opts: {
   enqueue?: boolean
 }) {
   await withFactory(async (factory) => {
-    const body = opts.bodyFile ? await readFile(resolve(opts.bodyFile), 'utf8') : opts.body
+    const body = opts.bodyFile ? await readText(opts.bodyFile, '--body-file') : opts.body
     let item = await factory.create({ ...opts, body })
     if (opts.enqueue) item = await factory.enqueue(item.id)
     console.log(
@@ -329,7 +329,7 @@ function taskList() {
 function taskShow(id: string) {
   return withFactory(async (factory, store) => {
     const item = factory.items.get(id)
-    if (!item) throw new Error(`no task ${id}`)
+    if (!item) throw new UserError(`no task ${id}`)
     console.log(
       `${item.id} ${item.state} · ${item.repo} · ${item.branch} · ${item.config}\n${item.title}\n`,
     )
@@ -428,9 +428,18 @@ function taskApproach(id: string, opts: { approve?: boolean; correct?: string })
   })
 }
 
+/** A file an option names; one that cannot be read is the user's to put right. */
+async function readText(file: string, option: string): Promise<string> {
+  try {
+    return await readFile(resolve(file), 'utf8')
+  } catch (e) {
+    throw new UserError(`${option} ${file}: ${(e as Error).message}`)
+  }
+}
+
 /** The text of `--correct`: a file, or standard input for `-`. */
 async function readCorrection(src: string): Promise<string> {
-  if (src !== '-') return readFile(resolve(src), 'utf8')
+  if (src !== '-') return readText(src, '--correct')
   const chunks: Buffer[] = []
   for await (const c of process.stdin) chunks.push(typeof c === 'string' ? Buffer.from(c) : c)
   return Buffer.concat(chunks).toString('utf8')
@@ -542,7 +551,7 @@ async function taskReview(
         return rereadCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir })
       if (!id) throw new UserError('which task: tiller task review <id>')
       const item = factory.items.get(id)
-      if (!item) throw new Error(`no task ${id}`)
+      if (!item) throw new UserError(`no task ${id}`)
       if (opts.prove && (opts.findings || opts.send !== undefined))
         throw new UserError(
           "--prove reads the change; --findings and --send are of the readers' last readings",
@@ -812,7 +821,7 @@ async function taskSync() {
 
 async function taskRun() {
   await withFactory(async (factory) => {
-    if (!factory.canRun) throw new Error('ANTHROPIC_API_KEY not set (.env)')
+    if (!factory.canRun) throw new UserError('ANTHROPIC_API_KEY not set (.env)')
     // what the worker could not start: it waits for other work, which a later run picks up
     const left = await factory.drain()
     if (left.length) {

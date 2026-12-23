@@ -80,6 +80,41 @@ export const own = (...rel: string[]) =>
 /** Where a skill `name@N` is looked for: the working dir first. */
 export const SKILL_DIRS = [resolve('skills'), resolve(DEFAULTS, 'skills')]
 
+/**
+ * tiller.yaml of the working dir as data; no file = nothing set. YAML that does not parse is the
+ * operator's to fix: one line that names the file, not a stack.
+ */
+function tillerYaml(): unknown {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  try {
+    return parse(raw)
+  } catch (e) {
+    throw new UserError(`tiller.yaml: ${(e as Error).message}`)
+  }
+}
+
+/** a schema of core, as far as `setting` needs it */
+interface Parses<T> {
+  safeParse(
+    value: unknown,
+  ):
+    | { success: true; data: T }
+    | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } }
+}
+
+/** A value of tiller.yaml read with its schema; what is wrong with it is said with its key. */
+function setting<T>(schema: Parses<T>, value: unknown, key: string): T {
+  const r = schema.safeParse(value)
+  if (r.success) return r.data
+  const issues = r.error.issues.map(
+    (i) => (i.path.length ? `${i.path.map(String).join('.')}: ` : '') + i.message,
+  )
+  throw new UserError(`tiller.yaml ${key}: ${issues.join('; ')}`)
+}
+
 export const loadProfile = async (dir: string) =>
   RepoProfileSchema.parse(parse(await readFile(resolve(dir, 'profile.yaml'), 'utf8')))
 
@@ -185,11 +220,7 @@ export function uiToken(): string {
  * client may do (`server.mcp`). A broken value of either is an error here.
  */
 export function loadServerConfig(): { proxy?: ProxyAuth; mcp: McpSettings } {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
-  const server = (parse(raw) as { server?: { auth?: { proxy?: unknown }; mcp?: unknown } } | null)
+  const server = (tillerYaml() as { server?: { auth?: { proxy?: unknown }; mcp?: unknown } } | null)
     ?.server
   const proxy = proxyAuthSetting(server?.auth?.proxy)
   const mcp = mcpSettings(server?.mcp)
@@ -215,12 +246,8 @@ export function readUiListen(): string | null {
 
 /** Model prices the gateway budgets with: the built-in list, with tiller.yaml `prices` on top. */
 export function loadPrices(): Prices {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
-  const own = (parse(raw) as { prices?: unknown } | null)?.prices
-  return { ...PRICES, ...PricesSchema.parse(own ?? {}) }
+  const own = (tillerYaml() as { prices?: unknown } | null)?.prices
+  return { ...PRICES, ...setting(PricesSchema, own ?? {}, 'prices') }
 }
 
 /**
@@ -228,11 +255,7 @@ export function loadPrices(): Prices {
  * undefined = off. A broken value is an error here, when the file is read.
  */
 export function loadLocalModels(): LocalModels | undefined {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
-  const factory = (parse(raw) as { factory?: { local_models?: unknown } } | null)?.factory
+  const factory = (tillerYaml() as { factory?: { local_models?: unknown } } | null)?.factory
   return localModelsSetting(factory?.local_models)
 }
 
@@ -269,7 +292,7 @@ export const registryProxy = () =>
 
 export function stringList(v: unknown, what: string): string[] {
   if (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))
-    throw new Error(`tiller.yaml ${what} must be a list of strings`)
+    throw new UserError(`tiller.yaml ${what} must be a list of strings`)
   return v as string[]
 }
 
@@ -306,12 +329,8 @@ export function loadFactoryConfig(): {
   repos: Record<string, RepoSettings>
   localModels: LocalModels | undefined
 } {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
   const factory = (
-    parse(raw) as {
+    tillerYaml() as {
       factory?: {
         projects?: unknown
         preflight?: unknown
@@ -333,8 +352,8 @@ export function loadFactoryConfig(): {
     } | null
   )?.factory
   return {
-    projects: ProjectSchema.array().parse(factory?.projects ?? []),
-    preflight: PreflightLimitsSchema.parse(factory?.preflight ?? {}),
+    projects: setting(ProjectSchema.array(), factory?.projects ?? [], 'factory.projects'),
+    preflight: setting(PreflightLimitsSchema, factory?.preflight ?? {}, 'factory.preflight'),
     // a person approves how a task will be done before its first run, where tasks want it
     // (factory.repos.<repo>.approach.paths, or asked for when queued); off unless enabled
     approach: approachSetting(factory?.approach),
