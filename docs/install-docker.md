@@ -154,7 +154,7 @@ The factory creates these Docker networks, all `--internal` (no route out):
 | --- | --- |
 | `tiller-run-<id>` | One agent container and the model gateway. Created when a run opens, removed when it closes. |
 | `tiller-install-<id>` | One dependency install (or one read of a registry) and the registry proxy. Created for the install, removed after it. |
-| `tiller-agents`, `tiller-install` | The gateway and the registry proxy alone. With `TILLER_NETWORKS=shared`, every agent and every install as well. |
+| `tiller-agents`, `tiller-install` | The gateway and the registry proxy alone; those of every installation on the host. With `TILLER_NETWORKS=shared`, every agent and every install as well. |
 
 A network per run is what keeps the containers of different runs apart: see [No credential, one way out](trust-boundary.md#no-credential-one-way-out).
 
@@ -182,7 +182,7 @@ A network per run is what keeps the containers of different runs apart: see [No 
 
 What is still left, after a crash or a `kill -9`, is found by its labels: every such network names the process that made it and a time after which nobody needs it. Every `tiller` process that opens a network first removes the ones whose time is over and the ones whose maker, a process on the same host, no longer runs. A worker also removes those of the worker before it when it starts, and looks again once a day. A network that a container other than the gateway or the registry proxy is still on is never touched.
 
-To see them: `docker network ls --filter label=tiller.network`. To remove one by hand while no task runs: `docker network disconnect -f <network> tiller-gateway` (for a `tiller-install-…` network: `tiller-registry`), then `docker network rm <network>`.
+To see them: `docker network ls --filter label=tiller.network`. To remove one by hand while no task runs: `docker network disconnect -f <network> <container>`, then `docker network rm <network>`. The container is the one `docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' <network>` prints: `tiller-gateway-<id>`, or `tiller-registry-<id>` for a `tiller-install-…` network.
 
 ## What the machine is trusted with
 
@@ -205,6 +205,8 @@ The script pulls the images of that release and restarts the factory; runs in fl
 A release may refuse a `tiller.yaml` that an older one took: a misspelled key used to be ignored and is now [an error](configuration.md#tilleryaml). If the factory does not come up after an upgrade, `docker compose logs tiller` names the key; correct it and run `docker compose restart`.
 
 Repositories onboarded without an image of their own move to the sandbox image of the new release with it.
+
+Up to release 0.3.0 all installations on a host shared one model gateway and one registry proxy, `tiller-gateway` and `tiller-registry`. Now each has its own, [named after its working directory](operations.md#stopping-and-crashes). The two old containers stay after the upgrade, because they may belong to another installation. The upgraded factory does not use them, and they do nothing by themselves, but the old gateway still holds the model key in its environment, and both keep an old sandbox image on the disk. Once no installation on the host runs 0.3.0 or older, remove them: `docker rm -f tiller-gateway tiller-registry`. `tiller gateway stop` reminds you while they are there.
 
 Before it pulls the new sandbox image, the script removes the `codetiller-factory` and `codetiller-base` images of older releases, about 3 GB each. It keeps the images of the release before the new one, so going back to it needs no pull, and it keeps any image that a container still uses. Without this, every upgrade would leave its images on Docker's disk until it ran full. `tiller doctor` checks that disk: [Operations](operations.md#disk). Nothing is removed in a [build from source](#build-from-source).
 

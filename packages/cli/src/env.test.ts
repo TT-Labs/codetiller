@@ -13,6 +13,7 @@ import {
   loadRunVolumeDays,
   loadServerConfig,
   loadWorkspaceGb,
+  serviceName,
 } from './env.js'
 
 let dir: string
@@ -185,4 +186,15 @@ it('every tiller.yaml the repository ships or documents is taken, and every key 
   )
   // `factory.yaml` is a file of a repository
   expect([...new Set(named)].filter((k) => k !== 'yaml').sort()).toEqual([...FACTORY_KEYS].sort())
+})
+
+it('names the gateway and the registry proxy after the working dir: two installations have two', async () => {
+  const [gateway, registry] = [serviceName('gateway'), serviceName('registry')]
+  expect(gateway).toMatch(/^tiller-gateway-[0-9a-f]{12}$/)
+  expect(registry).toMatch(/^tiller-registry-[0-9a-f]{12}$/)
+  // every command of one installation finds the same
+  expect(serviceName('gateway')).toBe(gateway)
+  vi.spyOn(process, 'cwd').mockReturnValue(join(dir, 'other'))
+  expect(serviceName('gateway')).not.toBe(gateway)
+  expect(serviceName('registry')).not.toBe(registry)
 })

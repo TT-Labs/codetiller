@@ -339,7 +339,7 @@ A database written by a newer factory is refused by an older one, with a message
 
 How to upgrade each installation: [Docker](install-docker.md#upgrade), [Kubernetes](install-kubernetes.md#upgrade).
 
-On a Docker host the factory replaces the model gateway itself when the gateway's script changes. On Kubernetes the gateway is a Deployment of its own and keeps running the old version until it is updated and restarted (`kubectl -n tiller rollout restart deploy/tiller-gateway`). An older gateway ignores settings it does not know: with [`factory.followup.cache_ttl: 1h`](configuration.md#factoryfollowup) its runs keep the five-minute cache, and the factory logs that the gateway does not know the setting.
+On a Docker host the factory replaces the model gateway itself when it starts and the gateway's script, the model key or a gateway setting has changed. If the container of a run that is still open uses the old gateway (a `tiller benchmark` in the same working directory, say), the gateway stays, and runs of the newly started process fail with an error that says so until that run has ended. On Kubernetes the gateway is a Deployment of its own and keeps running the old version until it is updated and restarted (`kubectl -n tiller rollout restart deploy/tiller-gateway`). An older gateway ignores settings it does not know: with [`factory.followup.cache_ttl: 1h`](configuration.md#factoryfollowup) its runs keep the five-minute cache, and the factory logs that the gateway does not know the setting.
 
 ## Stopping and crashes
 
@@ -349,7 +349,9 @@ After a crash, where the factory had no chance to clean up, the next start remov
 
 A restarted model gateway forgets the runs it had open and refuses their further calls. Those runs end as failed.
 
-On a Docker host, `tiller gateway stop` removes the model gateway and registry proxy containers; the next run starts fresh ones.
+On a Docker host the two containers are `tiller-gateway-<id>` and `tiller-registry-<id>`, where `<id>` is made from the path of the working directory. So two installations on one host each have their own. `tiller gateway stop` removes those of the working directory it runs in. The factory looks for them before every run and every install and starts fresh ones when they are gone or stopped, whoever removed them; it needs no restart. Runs that were open at that moment fail.
+
+Run `tiller gateway stop` before you delete a working directory or move it to another path: nothing else removes its two containers.
 
 ## A rejected model key
 

@@ -332,6 +332,7 @@ export function modelGateway(key: string, owner?: string): ModelGateway | undefi
   if (NETWORKS !== 'shared') removeOwnNetworksAtExit()
   return new DockerGateway({
     key,
+    name: serviceName('gateway'),
     script: resolve(ROOT, 'images', 'gateway', 'gateway.mjs'),
     // the local model server, when tiller.yaml names one: served at /local/v1
     localUpstream: loadLocalModels()?.url,
@@ -514,10 +515,18 @@ export function loadRunVolumeDays(): number {
 /** The worker of this working dir, as the label of the containers it starts. */
 export const workerName = () => createHash('sha256').update(resolve('.')).digest('hex').slice(0, 12)
 
+/**
+ * The containers of this installation that run beside its sandboxes, named after its working dir:
+ * with one name for the whole docker host, two installations with different keys or releases would
+ * replace each other's under running tasks.
+ */
+export const serviceName = (service: 'gateway' | 'registry') => `tiller-${service}-${workerName()}`
+
 export const registryProxy = (owner?: string) => {
   // every install gets a network: whatever ends this process, they go with it
   if (NETWORKS !== 'shared') removeOwnNetworksAtExit()
   return new DockerRegistryProxy({
+    name: serviceName('registry'),
     script: resolve(ROOT, 'images', 'gateway', 'registry.mjs'),
     owner,
     networks: NETWORKS,

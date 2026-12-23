@@ -7,8 +7,9 @@ import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import { DEFAULT_IMAGE } from './image.js'
 import { isLocalModel, type LocalModels, localModelRefusal } from './local-models.js'
-import { closeOwnNetwork, createInternalNetwork, openOwnNetwork } from './network.js'
+import { closeOwnNetwork, openOwnNetwork } from './network.js'
 import { type ModelPrice, PRICES, type Prices, priceFor } from './prices.js'
+import { type Docker, type ServiceContainer, ServiceKeeper } from './service-container.js'
 
 const exec = promisify(execFile)
 /**
@@ -209,8 +210,14 @@ export interface DockerGatewayOptions {
   script: string
   /** any image with node; the gateway has no dependencies. Default: the sandbox image of this factory, which `tiller setup` put on the host */
   image?: string
+  /**
+   * the container's name, and its host name for the agents. Two installations on one docker host
+   * need two: each replaces a container of its name that was made with another key or release
+   */
   name?: string
   network?: string
+  /** runs a docker command (tests); default: the `docker` CLI */
+  docker?: Docker
   /**
    * tiller.yaml `factory.local_models.url`: an OpenAI-compatible server the gateway serves at
    * `/local/v1`, reached from the gateway's outward network (`host.docker.internal` is the
@@ -353,26 +360,29 @@ export class ServiceGateway implements ModelGateway {
  * Gateway as a docker container on the default bridge (to reach the model API) and on internal
  * networks without a route out. Every run gets such a network of its own, joined by the gateway
  * and by the run's agent container and removed when the run is closed: an agent reaches the
- * gateway and no other run's container. One gateway serves every factory process on the host; it
- * is replaced when the script or the key changes.
+ * gateway and no other run's container. One gateway serves every process of an installation. It is
+ * looked at whenever a run opens: one that was removed is made again, and one made with another
+ * script or key is replaced by a process that starts with it (`ServiceKeeper`).
  */
 export class DockerGateway implements ModelGateway {
   private readonly name: string
   private readonly network: string
   private readonly image: string
-  private ready: Promise<Egress> | undefined
+  private readonly docker: Docker
+  private readonly keeper: ServiceKeeper
 
   constructor(private readonly opts: DockerGatewayOptions) {
     this.name = opts.name ?? 'tiller-gateway'
     this.network = opts.network ?? AGENTS_NETWORK
     this.image = opts.image ?? DEFAULT_IMAGE
-  }
-
-  private docker(args: string[], env?: Record<string, string>) {
-    return exec('docker', args, {
-      env: { ...process.env, ...env },
-      maxBuffer: ADMIN_MAX_BUFFER,
-    }).then((r) => r.stdout.trim())
+    this.docker =
+      opts.docker ??
+      ((args, env) =>
+        exec('docker', args, {
+          env: { ...process.env, ...env },
+          maxBuffer: ADMIN_MAX_BUFFER,
+        }).then((r) => r.stdout.trim()))
+    this.keeper = new ServiceKeeper(this.docker)
   }
 
   /**
@@ -444,74 +454,26 @@ export class DockerGateway implements ModelGateway {
     )
   }
 
-  ensure(): Promise<Egress> {
-    this.ready ??= this.start().catch((e) => {
-      this.ready = undefined
-      throw e
-    })
-    return this.ready
+  async ensure(): Promise<Egress> {
+    await this.keeper.ensure(() => this.container())
+    return { network: this.network, env: agentEnv(`http://${this.name}:${PORT}`) }
   }
 
-  private async start(): Promise<Egress> {
-    const egress: Egress = {
-      network: this.network,
-      env: agentEnv(`http://${this.name}:${PORT}`),
-    }
-    await this.ensureNetwork()
-    // script, key, local server or a limit changed → replace; the label holds a fingerprint, never the key
+  private async container(): Promise<ServiceContainer> {
+    const { key, script, localUpstream: local } = this.opts
     const maxBody = process.env[MAX_BODY_ENV]
-    const want = sha256(
-      `${await readFile(this.opts.script, 'utf8')}\n${this.opts.key}${this.opts.localUpstream ? `\n${this.opts.localUpstream}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${gatewayMemory().heap_mb}/${gatewayMemory().memory_mb}`,
-    ).slice(0, 16)
-    const state = await this.docker([
-      'inspect',
-      '-f',
-      '{{.State.Running}} {{index .Config.Labels "tiller.gateway"}}',
-      this.name,
-    ]).catch(() => '')
-    if (state !== `true ${want}`) {
-      await this.docker(['rm', '-f', this.name]).catch(() => {})
-      await this.run(want).catch(async (e) => {
-        // another factory process may have started the same gateway in between
-        const now = await this.docker([
-          'inspect',
-          '-f',
-          '{{index .Config.Labels "tiller.gateway"}}',
-          this.name,
-        ]).catch(() => '')
-        if (now !== want) throw e
-      })
-    }
-    await this.healthy()
-    return egress
-  }
-
-  /** The agents' network must have no route out: refuse a same-named network that has one. */
-  private async ensureNetwork() {
-    const internal = await this.docker([
-      'network',
-      'inspect',
-      '-f',
-      '{{.Internal}}',
-      this.network,
-    ]).catch(() => null)
-    // isolated where the daemon can: no address of the docker host on this bridge (docs: trust-boundary.md)
-    if (internal === null) await createInternalNetwork((args) => this.docker(args), this.network)
-    else if (internal !== 'true')
-      throw new Error(
-        `docker network ${this.network} exists but is not internal: agents on it could reach the internet`,
-      )
-  }
-
-  private async run(fingerprint: string) {
-    const local = this.opts.localUpstream
-    await this.docker(
-      [
-        'create',
-        '--name',
-        this.name,
-        '--label',
-        `tiller.gateway=${fingerprint}`,
+    const { heap_mb, memory_mb } = gatewayMemory()
+    return {
+      what: 'model gateway',
+      name: this.name,
+      network: this.network,
+      clients: 'agents',
+      label: 'tiller.gateway',
+      // script, key, local server or a limit changed → another container; a hash, never the key
+      fingerprint: sha256(
+        `${await readFile(script, 'utf8')}\n${key}${local ? `\n${local}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${heap_mb}/${memory_mb}`,
+      ).slice(0, 16),
+      create: [
         '--restart',
         'unless-stopped',
         '--user',
@@ -521,7 +483,7 @@ export class DockerGateway implements ModelGateway {
         '--security-opt',
         'no-new-privileges',
         '--memory',
-        `${gatewayMemory().memory_mb}m`,
+        `${memory_mb}m`,
         '--pids-limit',
         '128',
         // by name only: the key is not in argv
@@ -531,38 +493,20 @@ export class DockerGateway implements ModelGateway {
         ...(local
           ? ['-e', 'TILLER_LOCAL_UPSTREAM', '--add-host', 'host.docker.internal:host-gateway']
           : []),
-        ...(process.env[MAX_BODY_ENV] ? ['-e', MAX_BODY_ENV] : []),
+        ...(maxBody ? ['-e', MAX_BODY_ENV] : []),
         this.image,
         'node',
         // out of heap it refuses nothing, it dies: the heap is held below the container's memory
-        `--max-old-space-size=${gatewayMemory().heap_mb}`,
+        `--max-old-space-size=${heap_mb}`,
         '/gateway.mjs',
       ],
-      { ANTHROPIC_API_KEY: this.opts.key, ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}) },
-    )
-    // The script is copied in, not mounted: a mount names a path of the docker host, and the
-    // factory may itself run in a container whose files the host does not have.
-    await this.docker(['cp', this.opts.script, `${this.name}:/gateway.mjs`])
-    await this.docker(['network', 'connect', this.network, this.name])
-    await this.docker(['start', this.name])
-  }
-
-  private async healthy() {
-    const check = `fetch('http://127.0.0.1:${PORT}/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))`
-    for (let i = 0; i < 40; i++) {
-      const ok = await this.docker(['exec', this.name, 'node', '-e', check]).then(
-        () => true,
-        () => false,
-      )
-      if (ok) return
-      await new Promise((r) => setTimeout(r, 250))
+      env: { ANTHROPIC_API_KEY: key, ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}) },
+      script: { from: script, to: '/gateway.mjs' },
+      port: PORT,
     }
-    const logs = await this.docker(['logs', '--tail', '20', this.name]).catch(() => '')
-    throw new Error(`model gateway did not come up: ${logs.slice(-500)}`)
   }
 
-  async stop() {
-    this.ready = undefined
-    await this.docker(['rm', '-f', this.name]).catch(() => {})
+  stop() {
+    return this.keeper.stop(this.name)
   }
 }
