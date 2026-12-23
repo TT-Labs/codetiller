@@ -810,6 +810,151 @@ it('a run of the same repository that spends the rest of the day while a run sta
   expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
 })
 
+it('runs the factory started at the same time are together given no more than what is left of the day', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs'), alertOf(3, 'ws')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2', 'T-3'])
+  const base = new FactoryBase(t.deps, () => {})
+  const item = (id: string) => t.items.get(id) as WorkItem
+  const capped = { dailyCap: true }
+  const budget = async (id: string) =>
+    (await base.configFor(item(id), undefined, capped)).limits.budget_usd
+  // three runs leave the queue in the same tick, $1.50 left, each config asks for $1
+  const ids = ['T-1', 'T-2', 'T-3']
+  const given = await Promise.allSettled(ids.map(budget))
+  const usd = given.map((g) => (g.status === 'fulfilled' ? g.value : 0))
+  // whichever config was read first: together never more than the $1.50
+  expect([...usd].sort()).toEqual([0, 0.5, 1])
+  const refused = given.find((g) => g.status === 'rejected') as PromiseRejectedResult
+  expect(refused.reason).toMatchObject({
+    name: 'DailyBudgetReservedError',
+    message:
+      'what is left today (UTC) of tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is held by runs in flight',
+  })
+  const [full, rest, none] = [1, 0.5, 0].map((n) => ids[usd.indexOf(n)] as string)
+  expect(Object.fromEntries(base.securityDay.reservations())).toEqual({
+    [full]: { repo: 'o/r', usd: 1 },
+    [rest]: { repo: 'o/r', usd: 0.5 },
+  })
+  // a run's own share is not counted against it when it asks again (its next step)
+  expect(await budget(full)).toBe(1)
+  // it ends having spent $0.25 of its $1: what it did not spend is free for the one refused
+  spend(t, full, 'run', 0.25)
+  base.securityDay.release(full)
+  expect(await budget(none)).toBe(0.75)
+  // a run without the cap (a human's, a reader's) neither holds anything nor is held
+  expect((await base.configFor(item(none))).limits.budget_usd).toBe(1)
+  expect(base.securityDay.reservations().get(none)?.usd).toBe(0.75)
+  // another repository's day is its own
+  expect(base.securityDay.left('o/other', { max_cost_usd_per_day: 1.5 } as never)).toBe(1.5)
+  // after a restart nothing is in flight: the whole rest of the day is there again
+  const restarted = new FactoryBase(t.deps, () => {})
+  expect(restarted.securityDay.left('o/r', restarted.security('o/r'))).toBe(1.25)
+})
+
+it('a run that finds the rest of the day held by runs in flight stays queued and starts when one of them ends', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  const worker = t.factory as unknown as { base: FactoryBase; working: boolean }
+  const day = worker.base.securityDay
+  const held =
+    'waits in the queue: what is left today (UTC) of tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is held by runs in flight'
+  const said = () =>
+    t.items
+      .events('T-2')
+      .filter((e) => e.kind === 'state')
+      .map((e) => e.text)
+  // T-1 runs with the whole rest of the day as its budget
+  worker.base.active.add('T-1')
+  day.reserve('T-1', 'o/r', 1.5)
+  // the worker's passes: the first one real, a later one only counted (and the task taken off
+  // the queue, as a run would)
+  const started: string[] = []
+  const execute = t.factory.execute.bind(t.factory)
+  t.factory.execute = async (id) => {
+    if (started.push(id) === 1) await execute(id)
+    else t.items.transition(id, ['QUEUED'], 'RUNNING')
+  }
+  t.deps.env = { ANTHROPIC_API_KEY: 'k' }
+  worker.working = true
+  t.factory.kick()
+  expect(started).toEqual(['T-2'])
+  await vi.waitFor(() => expect(worker.base.active.has('T-2')).toBe(false))
+  // not spent, only held: neither IMPORTED nor waiting for a human
+  expect(t.items.get('T-2')?.state).toBe('QUEUED')
+  expect(said()).toEqual([held])
+  expect(notes(t, 'T-2')).toEqual([])
+  expect(day.reservations().has('T-2')).toBe(false)
+  // the worker does not try it again while nothing changed
+  t.factory.kick()
+  expect(started).toEqual(['T-2'])
+  // T-1 ends: T-2 is looked at again at once
+  day.release('T-1')
+  expect(started).toEqual(['T-2', 'T-2'])
+  await vi.waitFor(() => expect(worker.base.active.has('T-2')).toBe(false))
+  worker.working = false
+})
+
+it('a run that waits for the rest of the day is looked at again when the day turns, and does not start once the day is spent', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  const { base } = t.factory as unknown as { base: FactoryBase }
+  const day = base.securityDay
+  day.reserve('T-1', 'o/r', 1.5)
+  await t.factory.execute('T-2')
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('QUEUED')
+  // said once, however often the worker looks
+  expect(
+    t.items.events('T-2').filter((e) => e.text?.startsWith('waits in the queue')),
+  ).toHaveLength(1)
+  expect(day.waits('T-2')).toBe(true)
+  // a run still going over midnight keeps its share (its cost counts on the day it ends), but
+  // the task is looked at again
+  t.clock.at = '2026-12-20T00:00:00.000Z'
+  expect(day.waits('T-2')).toBe(false)
+  expect(day.left('o/r', base.security('o/r'), 'T-2')).toBe(0)
+  // T-1 ends having spent all of it: now the day is spent, and T-2 goes back to IMPORTED
+  spend(t, 'T-1', 'run', 1.5)
+  day.release('T-1')
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('IMPORTED')
+  expect(notes(t, 'T-2')).toEqual([
+    'not queued automatically: tiller.yaml factory.repos.o/r.security.max_cost_usd_per_day is spent for today (UTC); not started, stays IMPORTED',
+  ])
+})
+
+it('a run whose share of the day went to others while it was assessed goes back to the queue, not FAILED', async () => {
+  const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+    queue: 'auto',
+    max_cost_usd_per_day: 1.5,
+  })
+  expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+  t.deps.env = { ANTHROPIC_API_KEY: 'k' }
+  const { base } = t.factory as unknown as { base: FactoryBase }
+  // T-2 has left the queue with its share; before its config is read T-1 holds the whole day
+  const forTask = base.profiles.forTask.bind(base.profiles)
+  base.profiles.forTask = async (item) => {
+    base.securityDay.reserve('T-1', 'o/r', 1.5)
+    return forTask(item)
+  }
+  await t.factory.execute('T-2')
+  expect(t.items.get('T-2')?.state).toBe('QUEUED')
+  expect(t.items.events('T-2').map((e) => e.text)).not.toContainEqual(
+    expect.stringMatching(/run error|spent for today/),
+  )
+  // it holds nothing while it waits
+  expect([...base.securityDay.reservations().keys()]).toEqual(['T-1'])
+})
+
 it('who started the chain decides the daily cap: rounds after an automatic queueing are capped, after a human not', async () => {
   const t = alertIntake([alertOf(1, 'lodash')], undefined, {
     queue: 'auto',

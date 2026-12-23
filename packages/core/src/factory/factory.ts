@@ -957,6 +957,9 @@ export class Factory {
         this.recheckHold(item.id)
         continue
       }
+      // what is left of its repository's daily cost limit is held by runs in flight: tried
+      // again when one of them ends, or on the next day
+      if (this.base.securityDay.waits(item.id)) continue
       this.base.active.add(item.id)
       flight = undefined
       this.execute(item.id)

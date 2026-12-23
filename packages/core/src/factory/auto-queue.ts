@@ -38,7 +38,20 @@ const usd = (n: number) => `$${n.toFixed(2)}`
 
 /** What one repository's security tasks did on one UTC day. */
 export class SecurityDay {
-  constructor(private readonly items: WorkItems) {}
+  /**
+   * The budgets of the capped runs in flight, by task: money of the day that is given out and
+   * not yet recorded as spent. In memory: one worker runs a working dir's queue, and after a
+   * restart nothing is in flight.
+   */
+  private readonly reserved = new Map<string, { repo: string; usd: number }>()
+  /** queued tasks that found the rest of the day reserved, and the UTC day they found it so */
+  private readonly waiting = new Map<string, string>()
+
+  constructor(
+    private readonly items: WorkItems,
+    /** a reservation ended or shrank: the tasks that waited for it may start */
+    private readonly freed: () => void = () => {},
+  ) {}
 
   private get db() {
     return this.items.store.sql
@@ -119,12 +132,65 @@ export class SecurityDay {
   }
 
   /**
-   * What is left today of the repository's `max_cost_usd_per_day` (may be zero or less);
-   * undefined = the repository has no such limit.
+   * What is not yet spent today of the repository's `max_cost_usd_per_day` (may be zero or
+   * less), whatever of it runs in flight hold; undefined = the repository has no such limit.
    */
-  left(repo: string, s: SecuritySettings): number | undefined {
+  unspent(repo: string, s: SecuritySettings): number | undefined {
     if (s.max_cost_usd_per_day === undefined) return undefined
     return s.max_cost_usd_per_day - this.spent(repo, this.today())
+  }
+
+  /**
+   * What a run of task `id` may be given today of the repository's `max_cost_usd_per_day` (may
+   * be zero or less): what is not spent, less the budgets of the other capped runs in flight.
+   * Those count whatever day they started: a run's cost is recorded on the day it ends.
+   * Undefined = the repository has no such limit.
+   */
+  left(repo: string, s: SecuritySettings, id?: string): number | undefined {
+    const unspent = this.unspent(repo, s)
+    if (unspent === undefined) return undefined
+    let held = 0
+    for (const [task, r] of this.reserved) if (task !== id && r.repo === repo) held += r.usd
+    return unspent - held
+  }
+
+  /**
+   * Task `id` has a run in flight with a budget of `usd` out of the repository's day (in place
+   * of what it held before). Call it in the same tick as the `left` it was taken from.
+   */
+  reserve(id: string, repo: string, usd: number) {
+    const before = this.reserved.get(id)
+    this.reserved.set(id, { repo, usd })
+    if (before && (before.repo !== repo || before.usd > usd)) this.wake()
+  }
+
+  /** The run of task `id` ended, or its cost is recorded: it holds nothing of the day any more. */
+  release(id: string) {
+    if (this.reserved.delete(id)) this.wake()
+  }
+
+  /** what the capped runs in flight hold, by task (for tests and the log) */
+  reservations(): ReadonlyMap<string, { repo: string; usd: number }> {
+    return this.reserved
+  }
+
+  /** Queued task `id` found the rest of the day reserved: it is not tried again before {@link wake} or the next day. */
+  wait(id: string) {
+    this.waiting.set(id, this.today())
+  }
+
+  /** whether queued task `id` still waits for a reservation to end (never across a day's end) */
+  waits(id: string): boolean {
+    const day = this.waiting.get(id)
+    if (day === undefined) return false
+    if (day === this.today()) return true
+    this.waiting.delete(id)
+    return false
+  }
+
+  private wake() {
+    this.waiting.clear()
+    this.freed()
   }
 
   /**
