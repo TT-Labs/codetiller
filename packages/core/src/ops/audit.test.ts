@@ -1,15 +1,15 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, it } from 'vitest'
 import type { Config } from '../config/config.js'
 import type { ModelAccess } from '../sandbox/gateway.js'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import {
   auditSandbox,
   judgeProbes,
@@ -390,7 +390,7 @@ it.skipIf(!hasCurl)(
 )
 
 it('starts a container of a second run and of a second install, and probes each from the first', async () => {
-  const work = await mkdtemp(join(tmpdir(), 'tiller-audit-'))
+  const work = tempDir('tiller-audit-')
   const requests: ExecRequest[] = []
   const installs: { network: string; closed: boolean }[] = []
   /** how each peer answers: its address, or nothing at all */
@@ -454,43 +454,39 @@ it('starts a container of a second run and of a second install, and probes each 
       port: 4317,
       workDir: work,
     })
-  try {
-    const results = await audit()
-    const by = (cmd: string) => requests.filter((r) => r.cmd[0] === cmd)
-    // the peers: one on the second run's network, one on a second install's
-    // (started side by side: in either order)
-    expect(
-      by('node')
-        .map((r) => r.network)
-        .sort(),
-    ).toEqual(['tiller-install-2', 'tiller-run-peer'])
-    const probes = by('sh')
-    const peersOf = (network: string | undefined) =>
-      probes.find((r) => r.network === network)?.env?.TILLER_AUDIT_PEERS
-    // the agent (and verification) try the run peer; the install tries the install peer
-    expect(peersOf('tiller-run-first')).toBe('172.21.0.3')
-    expect(peersOf('none')).toBe('172.21.0.3')
-    // addresses only reach the probe's shell
-    expect(peersOf('tiller-install-1')).toBe('172.23.0.3')
-    expect(probes.every((r) => r.env?.TILLER_AUDIT_PEER_PORT === String(PEER_PORT))).toBe(true)
-    expect(results.filter((r) => r.probe === 'other_run').map((r) => r.status)).toEqual([
-      'ok',
-      'ok',
-      'ok',
-    ])
-    // everything it opened is over: both installs closed, the peers stopped, nothing left on disk
-    expect(installs.map((i) => i.closed)).toEqual([true, true])
-    expect(await readdir(work)).toEqual([])
-    // a peer that never says it listens: the probes are given none to try (they then report
-    // `no peer`, a failure), and the audit does not wait for ever
-    requests.length = 0
-    peerSays['tiller-run-peer'] = undefined
-    await audit()
-    expect(
-      requests.find((r) => r.cmd[0] === 'sh' && r.network === 'tiller-run-first')?.env
-        ?.TILLER_AUDIT_PEERS,
-    ).toBe('')
-  } finally {
-    await rm(work, { recursive: true, force: true })
-  }
+  const results = await audit()
+  const by = (cmd: string) => requests.filter((r) => r.cmd[0] === cmd)
+  // the peers: one on the second run's network, one on a second install's
+  // (started side by side: in either order)
+  expect(
+    by('node')
+      .map((r) => r.network)
+      .sort(),
+  ).toEqual(['tiller-install-2', 'tiller-run-peer'])
+  const probes = by('sh')
+  const peersOf = (network: string | undefined) =>
+    probes.find((r) => r.network === network)?.env?.TILLER_AUDIT_PEERS
+  // the agent (and verification) try the run peer; the install tries the install peer
+  expect(peersOf('tiller-run-first')).toBe('172.21.0.3')
+  expect(peersOf('none')).toBe('172.21.0.3')
+  // addresses only reach the probe's shell
+  expect(peersOf('tiller-install-1')).toBe('172.23.0.3')
+  expect(probes.every((r) => r.env?.TILLER_AUDIT_PEER_PORT === String(PEER_PORT))).toBe(true)
+  expect(results.filter((r) => r.probe === 'other_run').map((r) => r.status)).toEqual([
+    'ok',
+    'ok',
+    'ok',
+  ])
+  // everything it opened is over: both installs closed, the peers stopped, nothing left on disk
+  expect(installs.map((i) => i.closed)).toEqual([true, true])
+  expect(await readdir(work)).toEqual([])
+  // a peer that never says it listens: the probes are given none to try (they then report
+  // `no peer`, a failure), and the audit does not wait for ever
+  requests.length = 0
+  peerSays['tiller-run-peer'] = undefined
+  await audit()
+  expect(
+    requests.find((r) => r.cmd[0] === 'sh' && r.network === 'tiller-run-first')?.env
+      ?.TILLER_AUDIT_PEERS,
+  ).toBe('')
 })

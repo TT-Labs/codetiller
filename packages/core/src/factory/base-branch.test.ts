@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { ExecRequest, Sandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { GitWorkspaces } from '../workspace/git.js'
 import { FactoryBase } from './base.js'
 import type { FactoryDeps } from './deps.js'
@@ -24,7 +24,7 @@ checkEventRows()
  * says done; a test command that passes; a forge that records the pull requests it opens.
  */
 function nextFactory(settings: Record<string, unknown> = { 'o/r': { base: 'next' } }) {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-base-'))
+  const root = tempDir('tiller-base-')
   const remote = join(root, 'remote')
   const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
   mkdirSync(remote)

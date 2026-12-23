@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { UserError } from '@codetiller/core'
+import { tempDir } from '@codetiller/core/testing'
 import { Command } from 'commander'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
@@ -23,13 +23,12 @@ import {
 
 let dir: string
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'tiller-env-'))
+  dir = tempDir('tiller-env-')
   vi.spyOn(process, 'cwd').mockReturnValue(dir)
 })
 afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
-  await rm(dir, { recursive: true, force: true })
 })
 
 /** what reading tiller.yaml with this content throws */

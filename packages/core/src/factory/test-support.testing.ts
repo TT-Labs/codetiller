@@ -1,13 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { GatewayUsage, ModelGateway } from '../sandbox/gateway.js'
@@ -19,6 +11,7 @@ import {
   type Sandbox,
 } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { GitWorkspaces } from '../workspace/git.js'
 import { autoQueuedEvent } from './auto-queue.js'
 import { NO_PREFLIGHT } from './base.js'
@@ -58,7 +51,7 @@ export const alertOf = (number: number, pkg: string): DependabotAlert => ({
 
 /** Local remote + repo cache + profile, config and the real preflight prompt: a root a factory can run in. */
 export function fixtureRoot() {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-preflight-'))
+  const root = tempDir('tiller-preflight-')
   const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' })
   const remote = join(root, 'remote')
   mkdirSync(remote)
@@ -896,7 +889,7 @@ export function setup(env?: Record<string, string>) {
 
 /** a local "remote" cloned into the repo cache, so create() can resolve origin/HEAD offline */
 export function intakeRoot() {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-intake-'))
+  const root = tempDir('tiller-intake-')
   const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' })
   const remote = join(root, 'remote')
   mkdirSync(remote)

@@ -1,8 +1,8 @@
 import * as fs from 'node:fs/promises'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Store } from '@codetiller/core'
+import { sharedTempDirs } from '@codetiller/core/testing'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { BODY_MAX, createApi } from './app.js'
 import { createServer } from './serve.js'
@@ -15,8 +15,9 @@ vi.mock('node:fs/promises', async (original) => {
 let root: string
 let store: Store
 
+const shared = sharedTempDirs()
 beforeAll(async () => {
-  root = await mkdtemp(join(tmpdir(), 'tiller-serve-'))
+  root = shared('tiller-serve-')
   store = new Store(join(root, 'tiller.db'), join(root, 'artifacts'))
   await mkdir(join(root, 'web', 'assets'), { recursive: true })
   await writeFile(
@@ -27,7 +28,6 @@ beforeAll(async () => {
 })
 afterAll(async () => {
   store.close()
-  await rm(root, { recursive: true, force: true })
 })
 
 it('the page, its files and the API answer with the headers that confine the page', async () => {

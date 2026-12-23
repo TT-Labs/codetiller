@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { tempDir } from '@codetiller/core/testing'
 import { Command } from 'commander'
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import { register } from './dataset.js'
 
@@ -19,8 +19,7 @@ vi.mock('@codetiller/core', async (original) => ({
 afterEach(() => vi.restoreAllMocks())
 
 it('infer on a fresh dataset, with drafts and no tasks/ yet, writes its first task', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tiller-dataset-'))
-  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const dir = tempDir('tiller-dataset-')
   vi.spyOn(console, 'log').mockImplementation(() => {})
   await writeFile(
     join(dir, 'profile.yaml'),

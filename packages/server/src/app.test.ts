@@ -1,10 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { connect } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DockerSandbox, GitWorkspaces, repoSettings, Store } from '@codetiller/core'
-import { Factory, seedTasks, WorkItems } from '@codetiller/core/testing'
+import { Factory, seedTasks, sharedTempDirs, tempDir, WorkItems } from '@codetiller/core/testing'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApi } from './app.js'
 import { startServer } from './serve.js'
@@ -46,8 +45,9 @@ const run = (id: string, benchmark_id: string, outcome: string) => ({
   score: outcome === 'success' ? 1 : 0,
 })
 
+const shared = sharedTempDirs()
 beforeAll(async () => {
-  root = await mkdtemp(join(tmpdir(), 'tiller-server-'))
+  root = shared('tiller-server-')
   store = new Store(join(root, 'tiller.db'), join(root, 'artifacts'))
   store.upsertTask(task, 'ds')
   store.upsertConfig('cfg', config, 'p')
@@ -98,7 +98,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   store.close()
-  await rm(root, { recursive: true, force: true })
 })
 
 describe('api', () => {
@@ -1825,7 +1824,7 @@ describe('the JSON of a task', () => {
   let ids: ReturnType<typeof seedTasks>
 
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'tiller-json-'))
+    dir = tempDir('tiller-json-')
     await mkdir(join(dir, 'configs'))
     await writeFile(
       join(dir, 'configs', 'c0.yaml'),
@@ -1856,7 +1855,6 @@ describe('the JSON of a task', () => {
   })
   afterEach(async () => {
     own.close()
-    await rm(dir, { recursive: true, force: true })
   })
 
   const json = async (path: string, body?: unknown, method = 'POST') => {
