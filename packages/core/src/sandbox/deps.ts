@@ -5,6 +5,7 @@ import { type Ecosystem, installFile } from '../profile/install-files.js'
 import type { RepoProfile, Toolchain } from '../profile/profile.js'
 import { sha256, stableStringify } from '../util/hash.js'
 import type { InstallGrant } from './registry.js'
+import { RUN_PREFIX, runVolumesUsed } from './run-volumes.js'
 import type { Sandbox } from './sandbox.js'
 
 const WORKSPACE = '/workspace'
@@ -324,7 +325,9 @@ export interface DepsOptions {
 
 /** the volumes of the repository's own commits, and those of single trees: no name is both */
 const BASE_PREFIX = 'tiller-deps-'
-export const RUN_PREFIX = 'tiller-rundeps-'
+
+export { RUN_PREFIX }
+
 /** how long a volume seen complete is taken as complete without asking again */
 const READY_FOR_MS = 60_000
 
@@ -342,7 +345,9 @@ const READY_FOR_MS = 60_000
  *   code, and mounted read-only. It never writes it.
  * - When it is not there, the tree gets a volume of its own (`tiller-rundeps-…`), named by the
  *   tree itself: no other tree reads what this tree's code wrote. The same tree (the export of
- *   one commit, for verification and for a reader's tests) finds it again.
+ *   one commit, for verification and for a reader's tests) finds it again. Nothing says when
+ *   such a volume is done with, so its uses are written down and a worker removes those not
+ *   used for some days (`run-volumes.ts`).
  */
 const inflight = new Map<string, Promise<DepsMount['volumes']>>()
 /** volumes seen complete, and when: asked again after a while (a removed volume is installed again) */
@@ -428,7 +433,13 @@ export async function ensureDeps(
     // package cache (what this install's code could write there, later installs would read).
     tree ??= opts.tree ? Promise.resolve(`named:${opts.tree}`) : treeHash(ws, paths)
     const own = sha256(JSON.stringify([...what, await tree])).slice(0, 32)
-    volumes.push(...(await start(`${RUN_PREFIX}${slug}-${own}${label}`, false)))
+    const run = `${RUN_PREFIX}${slug}-${own}${label}`
+    // its use is written down (unused ones are removed after some days, `run-volumes.ts`); one
+    // removed just now is no longer complete, whatever was seen of it
+    const names = volumesOf(run, install).map((v) => v.name)
+    if (await runVolumesUsed(sandbox, names))
+      for (const name of names) readyOf(sandbox).delete(name)
+    volumes.push(...(await start(run, false)))
   }
   const scratch = volumes
     .filter((v) => v.container.endsWith('/node_modules'))

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
+import type { VolumeHost } from './run-volumes.js'
 
 export interface Mount {
   host: string
@@ -133,7 +134,7 @@ export interface WorkerSandbox extends Sandbox {
 
 const OWNER_LABEL = 'tiller.owner'
 
-export class DockerSandbox implements WorkerSandbox {
+export class DockerSandbox implements WorkerSandbox, VolumeHost {
   /** names of the containers this process started and that have not ended */
   private readonly running = new Set<string>()
   /** after `killAll`: nothing new is started */
@@ -184,6 +185,40 @@ export class DockerSandbox implements WorkerSandbox {
     if (ids.length) await this.docker(['kill', ...ids])
     return ids.length
   }
+
+  // --- named volumes, for cleaning up (`run-volumes.ts`) ---
+
+  /** a docker command's stdout, and whether it ended well */
+  private dockerDid(args: string[]): Promise<{ ok: boolean; out: string }> {
+    return new Promise((resolve) => {
+      const child = spawn('docker', args)
+      let out = ''
+      child.stdout.setEncoding('utf8').on('data', (c: string) => {
+        out += c
+      })
+      child.on('error', () => resolve({ ok: false, out: '' }))
+      child.on('close', (code) => resolve({ ok: code === 0, out }))
+    })
+  }
+
+  async volumes(prefix: string): Promise<string[]> {
+    // docker's name filter matches anywhere in the name
+    const { out } = await this.dockerDid(['volume', 'ls', '-q', '--filter', `name=${prefix}`])
+    return out.split('\n').filter((n) => n.startsWith(prefix))
+  }
+
+  /** any container, running or not, has it mounted; true also when docker does not answer */
+  async volumeInUse(name: string): Promise<boolean> {
+    const { ok, out } = await this.dockerDid(['ps', '-aq', '--filter', `volume=${name}`])
+    return !ok || out.trim() !== ''
+  }
+
+  /** docker itself refuses while a container has it */
+  async removeVolume(name: string): Promise<boolean> {
+    return (await this.dockerDid(['volume', 'rm', name])).ok
+  }
+
+  // --- end of named volumes ---
 
   async installAccess(grant?: InstallGrant): Promise<InstallAccess | undefined> {
     return this.opts.registry?.ensure(grant)

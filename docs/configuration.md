@@ -22,6 +22,9 @@ factory:
   # how many tasks run at once
   max_concurrent: 2
 
+  # days without a use after which the dependency volume of a single change is removed
+  run_volume_days: 7
+
   # read-only assessment before a task's first run
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
 
@@ -108,6 +111,10 @@ prices: {}
 ### factory.max_concurrent
 
 How many tasks the factory runs at once, a positive integer. Default `2`. Each run is a sandbox with its own agent session, so the right number depends on the host's CPUs and memory and on the model API's rate limits. A small host or a Claude subscription token may need `1`; a strong host can take more. Any other value is an error when `tiller.yaml` is read. `tiller doctor` shows the value in use.
+
+### factory.run_volume_days
+
+After how many days without a use the worker removes a dependency volume that holds the install of one change (`tiller-rundeps-…`), a number of at least `1`. Default `7`. See [Disk space](operations.md#disk) for what is removed and when. Any other value is an error when the worker starts.
 
 ### factory.preflight
 

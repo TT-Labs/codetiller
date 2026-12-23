@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import {
   type ApproachSettings,
   approachSetting,
+  claimVolumes,
   DockerGateway,
   DockerRegistryProxy,
   DockerSandbox,
@@ -46,19 +47,24 @@ import {
   proxyAuthSetting,
   type QueueSetting,
   queueSetting,
+  REAP_EVERY_MS,
   RepoProfileSchema,
   type RepoSettings,
   type ReviewSettings,
   readAppKey,
+  reapRunVolumes,
+  recordRunVolumeUse,
   repoMapSetting,
   repoSettings,
   reviewSettings,
+  runVolumeDaysSetting,
   ServiceGateway,
   ServiceRegistryProxy,
   Store,
   type Task,
   tokenAuth,
   UserError,
+  type VolumeHost,
   type WorkerSandbox,
   WorkItems,
 } from '@codetiller/core'
@@ -241,6 +247,15 @@ export function loadLocalModels(): LocalModels | undefined {
  * read-only proxy on a closed network (`TILLER_EGRESS=direct`: open network, without the gateway).
  */
 export function dockerSandbox(owner?: string): WorkerSandbox {
+  const sandbox = sandboxOf(owner)
+  // which change's dependency volumes are still used: the worker removes the others (`runWorker`)
+  recordRunVolumeUse(sandbox, RUN_VOLUMES_DIR())
+  return sandbox
+}
+
+const RUN_VOLUMES_DIR = () => resolve('.cache', 'run-volumes')
+
+function sandboxOf(owner?: string): WorkerSandbox {
   if (ON_KUBERNETES) {
     const k = kube()
     return new KubernetesSandbox({
@@ -261,6 +276,35 @@ export function dockerSandbox(owner?: string): WorkerSandbox {
   }
   if (process.env.TILLER_EGRESS === 'direct') return new DockerSandbox({ owner })
   return new DockerSandbox({ registry: registryProxy(), owner })
+}
+
+/**
+ * The named volumes of the sandbox backend: docker's, or on Kubernetes the directories of the
+ * claim (in use = a pod of the namespace mounts it).
+ */
+function volumeHost(sandbox: WorkerSandbox): VolumeHost | undefined {
+  if (sandbox instanceof DockerSandbox) return sandbox
+  if (!ON_KUBERNETES) return undefined
+  const k = kube()
+  return claimVolumes({
+    home: resolve('.'),
+    pods: async () => {
+      const res = await k.api.call('GET', `/api/v1/namespaces/${k.namespace}/pods`)
+      // anything but a list: not known, so nothing is removed
+      if (res.status !== 200) return null
+      return (res.body as { items?: unknown[] } | null)?.items ?? null
+    },
+  })
+}
+
+/** tiller.yaml `factory.run_volume_days`; a broken value is an error here, when the file is read. */
+export function loadRunVolumeDays(): number {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  const factory = (parse(raw) as { factory?: { run_volume_days?: unknown } } | null)?.factory
+  return runVolumeDaysSetting(factory?.run_volume_days)
 }
 
 /** The worker of this working dir, as the label of the containers it starts. */
@@ -485,12 +529,26 @@ export async function datasetTasks(dir: string): Promise<Task[]> {
  * on spending, or writing into a workspace, with nobody waiting for it.
  */
 export async function runWorker(factory: Factory, sandbox: WorkerSandbox) {
+  // a broken setting stops the start here, before this process is the worker
+  const days = loadRunVolumeDays()
   // before anything is removed: the containers of a live worker are its runs, not left-overs
   factory.claimWorker()
   const left = await sandbox.reap()
   if (left) console.log(`removed ${left} container(s) a previous run of the factory left behind`)
+  // dependency volumes of single changes nothing used for days: now, and once a day while the
+  // worker runs. Beside the runs, not before them: it only asks docker, and never fails a start
+  const host = volumeHost(sandbox)
+  const reapVolumes = () =>
+    host &&
+    void reapRunVolumes({ host, dir: RUN_VOLUMES_DIR(), days, log: console.log }).catch(
+      (e: Error) => console.log(`dependency volumes not cleaned up: ${e.message}`),
+    )
+  reapVolumes()
+  const daily = setInterval(reapVolumes, REAP_EVERY_MS)
+  daily.unref()
   factory.start()
   return async () => {
+    clearInterval(daily)
     factory.stop()
     const ended = await sandbox.killAll()
     if (ended) console.log(`stopped ${ended} running container(s)`)

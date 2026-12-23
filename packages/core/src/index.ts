@@ -211,6 +211,14 @@ export {
   ServiceRegistryProxy,
 } from './sandbox/registry.js'
 export {
+  claimVolumes,
+  REAP_EVERY_MS,
+  reapRunVolumes,
+  recordRunVolumeUse,
+  runVolumeDaysSetting,
+  type VolumeHost,
+} from './sandbox/run-volumes.js'
+export {
   DockerSandbox,
   type Sandbox,
   type WorkerSandbox,
