@@ -105,8 +105,17 @@ export function TaskPage() {
 
 function CloseActions({ item, pr }: { item: TaskDetail['item']; pr: TaskDetail['pr'] }) {
   const close = useCloseTask(item.id)
+  // what core's CANCELLABLE lists: a running preflight too (read-only, its result is dropped)
   if (
-    !['IMPORTED', 'QUEUED', 'WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED'].includes(item.state)
+    ![
+      'IMPORTED',
+      'QUEUED',
+      'PREFLIGHT',
+      'WAITING_FOR_HUMAN',
+      'REVIEW',
+      'PR_OPEN',
+      'FAILED',
+    ].includes(item.state)
   )
     return null
   return (

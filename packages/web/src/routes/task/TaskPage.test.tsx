@@ -7,12 +7,12 @@ import type { TaskDetail } from '../../api'
 import { TaskPage } from './TaskPage'
 
 /** a task waiting for an answer, as `GET /api/tasks/:id` answers */
-const detail = (id: string) =>
+const detail = (id: string, state = 'REVIEW') =>
   ({
     item: {
       id,
       title: `Task ${id}`,
-      state: 'REVIEW',
+      state,
       repo: 'o/r',
       branch: 'tiller/x',
       base_commit: 'abcdef0123',
@@ -44,8 +44,8 @@ afterEach(() => {
 })
 
 /** the page with both tasks already read, and a link from one to the other */
-const show = (client: QueryClient) => {
-  for (const id of ['T-1', 'T-2']) client.setQueryData(['task', id], detail(id))
+const show = (client: QueryClient, state?: string) => {
+  for (const id of ['T-1', 'T-2']) client.setQueryData(['task', id], detail(id, state))
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/tasks/T-1']}>
@@ -85,4 +85,16 @@ it('a draft typed on one task does not show on the next', () => {
   fireEvent.click(screen.getByText('other task'))
   expect(screen.getByText('Task T-2')).toBeTruthy()
   expect(draft().value).toBe('')
+})
+
+it('a task can be cancelled while its preflight runs, not while a write run does', () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => new Promise<Response>(() => {})),
+  )
+  show(new QueryClient(), 'PREFLIGHT')
+  expect(screen.getByText('Cancel task')).toBeTruthy()
+  cleanup()
+  show(new QueryClient(), 'RUNNING')
+  expect(screen.queryByText('Cancel task')).toBeNull()
 })
