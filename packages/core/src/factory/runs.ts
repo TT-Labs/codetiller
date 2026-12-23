@@ -1052,6 +1052,15 @@ export class Runs {
     return { prompt, implement, told, resume, approach, template: TEMPLATES.first }
   }
 
+  /** The task's config runs another harness now: it cannot resume the session of the one before. */
+  private dropForeignSession(id: string, harness: Config['harness']) {
+    const { items } = this.deps
+    const session = items.get(id)?.session_id
+    const of = session && items.runs(id).findLast((r) => r.session_id === session)
+    const ran = of && items.store.getConfig(of.config_id)?.harness
+    if (ran && ran !== harness) items.setSession(id, null)
+  }
+
   /**
    * Copy the task's agent state before a follow-up run (`followup.ts`). A copy that cannot be made
    * costs a replay of this round, not the run: it is logged and the run goes on.
@@ -1077,6 +1086,7 @@ export class Runs {
       items.moves.gate(queued.id, ['RUNNING'], { missed: () => {} })
       return
     }
+    this.dropForeignSession(queued.id, config.harness)
     // the facts may have gone into the task's text
     const item = this.base.mustGet(queued.id)
     const skills = await this.skillsFor(item, config, repo)
@@ -1196,16 +1206,22 @@ export class Runs {
     await writeFile(join(dir, 'diff.patch'), patch)
     const stats = diffStats(patch)
 
-    // A session the next run can resume. Not one of a run that failed before its first turn or
-    // ended without naming one: `--resume` of a session that is not there ends so (Claude Code
-    // names the id it was asked for), and every later run would end the same way. Without one the
-    // next run starts fresh, with what this one was told.
-    const failed = agent.exit !== 'ok' && !cut
-    const session =
-      failed && (!agent.session_id || (agent.exit === 'error' && agent.turns === 0))
-        ? null
-        : (agent.session_id ?? resume ?? null)
-    items.setSession(item.id, session)
+    // A run that failed before its first turn, or without a word, may not have got its prompt
+    // into the session: on record without one, so the next run is told the same (`endedEarly`).
+    // The session itself is not to blame (a container that did not start, a model server that is
+    // down) and stays the task's, unless the harness says it is gone or a second run in a row
+    // failed so on it: whatever a harness makes of a session it cannot resume, a task does not
+    // fail on it forever. Without a session the next run starts fresh.
+    const unheard = (exit: string | null, id: string | null | undefined) => exit !== 'ok' && !id
+    const deaf =
+      !cut &&
+      unheard(agent.exit, agent.exit === 'error' && agent.turns === 0 ? null : agent.session_id)
+    const session = deaf ? null : (agent.session_id ?? resume ?? null)
+    const cutOff = items.cutOffRuns(item.id)
+    const previous = items.runs(item.id).findLast((r) => r.id !== runId && !cutOff.has(r.id))
+    const again = previous?.finished_at && unheard(previous.agent_exit, previous.session_id)
+    if (!deaf) items.setSession(item.id, session)
+    else if (agent.session_lost || (resume && again)) items.setSession(item.id, null)
     items.finishRun(runId, {
       session_id: session,
       duration_s: agent.duration_s,

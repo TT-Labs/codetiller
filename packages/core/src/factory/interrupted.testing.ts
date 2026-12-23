@@ -8,10 +8,10 @@ import { answerWith, preflightFactory, RATE_LIMIT_TEXT } from './test-support.te
 
 /**
  * How a write run of {@link interruptible} ends: by itself (`done`; `asks` = with questions),
- * at its time limit, with the factory's process killed (the container never answers, and a worker
+ * at its time limit, on its first request to the model (`refused`: no turn), with the factory's process killed (the container never answers, and a worker
  * that starts recovers the task), cut off by the rate limit, or before Claude Code said a word.
  */
-export type Ending = 'done' | 'asks' | 'timeout' | 'killed' | 'cut' | 'dead'
+export type Ending = 'done' | 'asks' | 'timeout' | 'killed' | 'cut' | 'dead' | 'refused'
 
 /** what the agent of a run was started with, and what it left */
 export interface Started {
@@ -90,13 +90,16 @@ export async function interruptible(extra: Partial<FactoryDeps> = {}, assessed =
     }
     if (ending === 'timeout') return { ...result, exitCode: 137, timedOut: true, stdout: init }
     const end =
-      ending === 'cut'
-        ? { is_error: true, result: RATE_LIMIT_TEXT }
-        : {
-            result: ending === 'asks' ? '1. A or B?\nTILLER: NEEDS_HUMAN' : 'Did it.\nTILLER: DONE',
-          }
+      ending === 'refused'
+        ? { is_error: true, num_turns: 0, result: 'API Error: Connection refused' }
+        : ending === 'cut'
+          ? { is_error: true, result: RATE_LIMIT_TEXT }
+          : {
+              result:
+                ending === 'asks' ? '1. A or B?\nTILLER: NEEDS_HUMAN' : 'Did it.\nTILLER: DONE',
+            }
     const stdout = `${init}\n${JSON.stringify({ ...last, ...end, session_id })}`
-    return { ...result, exitCode: ending === 'cut' ? 1 : 0, stdout }
+    return { ...result, exitCode: ending === 'cut' || ending === 'refused' ? 1 : 0, stdout }
   }
   deps.sandbox = {
     ...inner,

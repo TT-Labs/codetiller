@@ -58,6 +58,14 @@ export function claudeSession(transcript: string, result?: ResultEvent): string 
   return typeof id === 'string' && SESSION_ID.test(id) ? id : undefined
 }
 
+/**
+ * `--resume` of a session that is not in the state dir: an error result before the first turn,
+ * under the id that was asked for, and no `init` event (checked with 2.1.352). A session that
+ * started and failed at once (no model API) has its `init`.
+ */
+const sessionLost = (transcript: string, result?: ResultEvent) =>
+  result?.is_error === true && result.num_turns === 0 && !claudeSession(transcript)
+
 const STATE_DIR = '/tiller/claude'
 
 /**
@@ -148,6 +156,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const res = await input.sandbox.exec(this.request(input))
     const ev = parseClaudeStream(res.stdout)
     const { version, stderr } = takeHarnessVersion(res.stderr)
+    const lost = Boolean(input.resumeSession) && sessionLost(res.stdout, ev)
     const exit = res.stopped
       ? 'error'
       : res.timedOut
@@ -175,7 +184,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           ? { limit: 'max_turns' as const }
           : {}),
       ...(ev?.is_error ? { result_is_error: true as const } : {}),
-      session_id: claudeSession(res.stdout, ev),
+      ...(lost ? { session_lost: true as const } : { session_id: claudeSession(res.stdout, ev) }),
     }
   }
 }

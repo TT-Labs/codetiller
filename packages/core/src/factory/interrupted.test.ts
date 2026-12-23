@@ -265,3 +265,35 @@ it('the saved context file is out of the reach of every container', async () => 
   expect(hosts).toContain(fx.ws)
   expect(hosts.filter((h) => saved === h || saved.startsWith(`${h}/`))).toEqual([])
 })
+
+it.each(['dead', 'refused'] as const)(
+  'a resumed run that failed before its first turn (%s) keeps the session, which is told again; a second in a row gives it up',
+  async (how) => {
+    const fx = await interruptible()
+    await fx.round('done', 'one')
+    await fx.round(how, 'two')
+    expect(fx.items.get(fx.item.id)).toMatchObject({ state: 'FAILED', session_id: 'sess-1' })
+    const next = await fx.round('done', 'three')
+    expect(next.resumed).toBe('sess-1')
+    expect(next.prompt).toContain(INTERRUPTED_RESUME)
+    expect(next.prompt).toContain('\n\n---\n\ntwo\n\n---\n\nthree\n')
+    // not in a row with the first
+    await fx.round(how, 'four')
+    expect((await fx.round(how, 'five')).resumed).toBe('sess-1')
+    const fresh = await fx.round('done')
+    expect(fresh.resumed).toBeUndefined()
+    expect(since(fresh)).toContain('\n\n---\n\nfour\n\n---\n\nfive\n')
+  },
+)
+
+it('a session of another harness than the config names now is not resumed', async () => {
+  const fx = await interruptible()
+  await fx.round('done', 'one')
+  const { store } = fx.items
+  const config = fx.items.runs(fx.item.id)[0]?.config_id as string
+  store.sql.run("UPDATE configs SET harness = 'opencode' WHERE id = ?", config)
+  const next = await fx.round('done', 'two')
+  expect(next.resumed).toBeUndefined()
+  expect(task(next)).toContain('## Additional instructions from the human\n\none\n')
+  expect(since(next)).toContain('two')
+})
