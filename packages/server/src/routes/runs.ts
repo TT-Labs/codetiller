@@ -17,6 +17,9 @@ export const RUN_FILES = {
 
 export type RunFile = keyof typeof RUN_FILES
 
+/** a name of the list itself: `constructor` or `toString` is in every object, and is not one */
+export const isRunFile = (name: string): name is RunFile => Object.hasOwn(RUN_FILES, name)
+
 const readArtifact = (ctx: ServerContext, runId: string, rel: string) =>
   readFile(join(ctx.store.artifactsDir, runId, rel), 'utf8').catch(() => null)
 
@@ -64,8 +67,8 @@ export const runRoutes = (ctx: ServerContext) =>
     })
     .get('/:id/files/:file', async (c) => {
       const id = c.req.param('id')
-      const file = c.req.param('file') as RunFile
-      if (!isSafeId(id) || !(file in RUN_FILES)) return c.json({ error: 'not found' }, 404)
+      const file = c.req.param('file')
+      if (!isSafeId(id) || !isRunFile(file)) return c.json({ error: 'not found' }, 404)
       const text = await readArtifact(ctx, id, RUN_FILES[file])
       if (text === null) return c.json({ error: 'not found' }, 404)
       return c.json({ file, text })

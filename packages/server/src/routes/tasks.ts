@@ -10,7 +10,7 @@ import {
 } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
 import { type ApiEnv, failed, isSafeId, type ServerContext } from '../context.js'
-import { RUN_FILES, type RunFile } from './runs.js'
+import { isRunFile, RUN_FILES, type RunFile } from './runs.js'
 
 const str = (v: unknown, max = 20_000) => (typeof v === 'string' && v.length <= max ? v : undefined)
 
@@ -483,8 +483,8 @@ export const taskRoutes = (ctx: ServerContext) => {
       })
       .get('/:id/runs/:runId/files/:file', async (c) => {
         const run = ownRun(c.req.param('id'), c.req.param('runId'))
-        const file = c.req.param('file') as RunFile
-        if (!run || !(file in RUN_FILES)) return c.json({ error: 'not found' }, 404)
+        const file = c.req.param('file')
+        if (!run || !isRunFile(file)) return c.json({ error: 'not found' }, 404)
         const text = await readRunFile(run.id, RUN_FILES[file])
         if (text === null) return c.json({ error: 'not found' }, 404)
         return c.json({ file, text })

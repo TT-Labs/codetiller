@@ -137,6 +137,9 @@ describe('api', () => {
   it('only serves allowlisted artifact files', async () => {
     expect((await api.request('/api/runs/r-b/files/diff')).status).toBe(200)
     expect((await api.request('/api/runs/r-b/files/transcript.jsonl')).status).toBe(404)
+    // names every object has are not names of the list
+    for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty'])
+      expect((await api.request(`/api/runs/r-b/files/${name}`)).status).toBe(404)
     expect((await api.request('/api/runs/..%2F..%2Fetc/files/diff')).status).toBe(404)
   })
 
@@ -1584,6 +1587,11 @@ describe("the approach before the first run: a person's, never an MCP client's",
       headers: { host: 'localhost', ...asToken },
     })
     expect(transcript.status).toBe(200)
+    // of its files only the listed ones are names: `constructor` is in every object
+    const noFile = await app.request(`/api/tasks/${id}/runs/ap-${id}/files/constructor`, {
+      headers: { host: 'localhost', ...asToken },
+    })
+    expect(noFile.status).toBe(404)
     // it ran on the task's harness, and is read as that harness writes it
     await mkdir(join(root, 'configs'), { recursive: true })
     await writeFile(
