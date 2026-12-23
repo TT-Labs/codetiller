@@ -20,7 +20,9 @@ import {
  * history then loses its held, merge and conflict counts (`tiller task metrics`) and its triggers
  * and times (`tiller analyze`), unless its causes are filled in first. The auto-merge patterns are
  * the exception: they stay for good. Without them a human's takeover from before the upgrade would
- * be forgotten, and auto-merge turned on again.
+ * be forgotten, and auto-merge turned on again. The lockfile pattern is of a later build than the
+ * rest: it can go once no task from before `lockfile_written` is open. Without it the second reader
+ * of such a task is no longer told which lockfiles the factory wrote.
  */
 
 /** the prefix of a rate-limit mark (`rate_limited`), for `LIKE` on rows without a cause */
@@ -98,6 +100,17 @@ const FACTORY: Partial<Record<string, Pattern[]>> = {
     [
       /^update [0-9a-f]+ → ([0-9a-f]+): (?:(merged without conflicts)|\d+ file\(s\) conflict)/,
       (m) => ({ cause: 'base_merged', detail: { head: m[1] as string, conflict: !m[2] } }),
+    ],
+    [
+      /^lockfile written by the factory through the registry proxy: (.+) \(`(.*)`\) → ([0-9a-f]+)$/s,
+      (m) => ({
+        cause: 'lockfile_written',
+        detail: {
+          files: (m[1] as string).split(', '),
+          commands: (m[2] as string).split('`, `'),
+          commit: m[3] as string,
+        },
+      }),
     ],
     // anywhere in the text: several messages end with it, or go on after it
     [

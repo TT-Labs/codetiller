@@ -44,12 +44,14 @@ const diffFlags = (reading = false) => [
 export class TaskRepo {
   private readonly gitDir: string
 
-  /** who the task's commits are by: a GitHub App's bot, so the forge ties them to its account */
-  author: GitIdentity = FACTORY_IDENTITY
-
   constructor(
     readonly holder: string,
     readonly workTree: string,
+    /**
+     * who the commits are by, asked as each is made: a GitHub App's bot, so the forge ties them to
+     * its account (`Paths.repo`); the factory itself in a clone nothing is pushed from
+     */
+    private readonly author: () => Promise<GitIdentity> = async () => FACTORY_IDENTITY,
   ) {
     this.gitDir = join(holder, '.git')
   }
@@ -136,8 +138,9 @@ export class TaskRepo {
     message: string,
   ): Promise<{ head: string } | { conflicts: string[] }> {
     const args = ['merge', '--no-ff', '--no-edit', '--no-verify', '--no-gpg-sign', '-m', message]
+    const author = await this.author()
     try {
-      await this.git([...ident(this.author), ...args, commit])
+      await this.git([...ident(author), ...args, commit])
       return { head: await this.head() }
     } catch (e) {
       const conflicts = await this.conflicts()
@@ -165,7 +168,7 @@ export class TaskRepo {
     const changed = (await this.git(['diff', '--cached', '--name-only'])).trim()
     if (!changed && !(await this.merging())) return undefined
     await this.git([
-      ...ident(this.author),
+      ...ident(await this.author()),
       'commit',
       '--quiet',
       '--no-verify',
@@ -190,7 +193,7 @@ export class TaskRepo {
     if (!changed) return undefined
     await this.git(
       [
-        ...ident(this.author),
+        ...ident(await this.author()),
         'commit',
         '--quiet',
         '--no-verify',

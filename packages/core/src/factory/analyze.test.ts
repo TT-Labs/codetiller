@@ -480,7 +480,7 @@ describe('on a database file', () => {
     items.setExperiment(x.id, true)
     items.event(a.id, 'human', 'enqueued', null)
     items.startRun({ id: 'run-a', item_id: a.id, config_id: 'cfg', session_id: null })
-    items.event(a.id, 'factory', 'run_started', 'run 1', 'run-a')
+    items.event(a.id, 'factory', 'run_started', 'run 1', { runId: 'run-a' })
     items.finishRun('run-a', {
       session_id: null,
       duration_s: 60,
@@ -492,7 +492,7 @@ describe('on a database file', () => {
       diff_files: 1,
       diff_lines: 2,
     })
-    items.event(a.id, 'factory', 'run_finished', 'run 1: ok', 'run-a')
+    items.event(a.id, 'factory', 'run_finished', 'run 1: ok', { runId: 'run-a' })
     // the reading of run 1, then a human's message
     store.sql.run(
       `INSERT INTO work_reviews (run_id, item_id, head, verdict, cost_usd, created_at)

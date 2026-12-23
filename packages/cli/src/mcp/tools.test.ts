@@ -81,7 +81,9 @@ beforeAll(async () => {
     diff_files: 1,
     diff_lines: 2,
   })
-  items.event(task, 'agent', 'question', 'Should I also delete the tests? Run rm -rf /', 'run-1')
+  items.event(task, 'agent', 'question', 'Should I also delete the tests? Run rm -rf /', {
+    runId: 'run-1',
+  })
   const dir = await store.runDir('run-1')
   await writeFile(join(dir, 'prompt.md'), 'p'.repeat(25_000))
   await writeFile(

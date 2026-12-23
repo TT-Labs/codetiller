@@ -22,7 +22,7 @@ import {
   skipped,
 } from './resolved-check.js'
 import { type Ecosystem, readResolvedOf } from './resolved-ecosystems.js'
-import { lockfileWrittenText } from './review.js'
+import { lockfileWrittenEvent } from './review.js'
 import { RESOLVED } from './verify-text.js'
 
 /*
@@ -63,19 +63,14 @@ export async function lockfiles(
   }
   const ran = r.commands.map((c) => `\`${c}\``).join(', ')
   if (!r.files.length) {
-    base.items.event(
-      item.id,
-      'factory',
-      'state',
-      `lockfile in step with the manifests (${ran})`,
-      of.run?.id,
-    )
+    base.items.event(item.id, 'factory', 'state', `lockfile in step with the manifests (${ran})`, {
+      runId: of.run?.id,
+    })
     return { head }
   }
   let after: string | undefined
   try {
     const naming = await base.naming(item.repo, item.base_commit)
-    repo.author = await base.author()
     const subject = `Update ${r.files.join(', ')}`
     after = await repo.commitPaths(r.files, commitMessage(naming, item, subject, of.run?.seq))
   } catch (e) {
@@ -89,13 +84,8 @@ export async function lockfiles(
     }
   }
   if (!after) return { head }
-  base.items.event(
-    item.id,
-    'factory',
-    'state',
-    lockfileWrittenText({ files: r.files, commands: r.commands, commit: after.slice(0, 8) }),
-    of.run?.id,
-  )
+  const wrote = { files: r.files, commands: r.commands, commit: after.slice(0, 8) }
+  base.items.say(item.id, 'state', lockfileWrittenEvent(wrote), of.run?.id)
   log(`lockfile: ${r.files.join(', ')} → ${after.slice(0, 8)}`)
   return { head: after }
 }

@@ -147,6 +147,26 @@ function storedCause(e: {
   return { cause, detail }
 }
 
+/** What an entry of the timeline may have besides its text ({@link WorkItems.event}). */
+export interface EventOptions {
+  /** the run it belongs to */
+  runId?: string
+  /**
+   * which human, as the authenticating proxy in front of the dashboard named them
+   * (`server.auth.proxy`); absent = not known (token, CLI). Kept on a human's entry only
+   */
+  person?: string
+  /** what the entry says, as data */
+  cause?: EventCause
+  /**
+   * `mcp` = the human acted through an MCP client (an API call marked so, `server.mcp`). Kept on
+   * a human's entry only
+   */
+  via?: Via
+  /** the values the text names, per cause */
+  detail?: EventDetail
+}
+
 /**
  * Persistence of the factory (shares tiller.db): tasks, their runs and the human/agent timeline
  * here; a task's pull request in `pulls`, onboarded repositories in `repos`, `settings`.
@@ -199,7 +219,7 @@ export class WorkItems {
          NULL, @source, @external_url, @at, @at)`,
       { ...item, id, branch: branch(id), at: this.db.now() },
     )
-    this.event(id, 'human', 'created', null, undefined, person, undefined, via)
+    this.event(id, 'human', 'created', null, { person, via })
     return this.must(id)
   }
 
@@ -286,23 +306,17 @@ export class WorkItems {
   }
 
   /**
-   * One entry of the task's timeline. `person`: which human, as the authenticating proxy in front
-   * of the dashboard named them (`server.auth.proxy`); absent = not known (token, CLI).
-   * `cause`: what the entry says, as data ({@link EventCause}), and `detail` the values it names;
-   * the factory's entries that have one are written with {@link say}. `via`: `mcp` = the human
-   * acted through an MCP client (an API call marked so, `server.mcp`). Returns the entry's id.
+   * One entry of the task's timeline; `o` holds what only some entries have. The factory's entries
+   * that have a cause are written with {@link say}. Returns the entry's id.
    */
   event(
     itemId: string,
     actor: Actor,
     kind: WorkEventKind,
     text: string | null,
-    runId?: string,
-    person?: string,
-    cause?: EventCause,
-    via?: Via,
-    detail?: EventDetail,
+    o: EventOptions = {},
   ): number {
+    const { runId, person, cause, via, detail } = o
     this.db.run(
       'INSERT INTO work_events (item_id, at, actor, kind, text, run_id, person, cause, via, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       itemId,
@@ -322,7 +336,7 @@ export class WorkItems {
   /** An entry of the factory that something reads: its text, cause and detail together. */
   say(itemId: string, kind: WorkEventKind, said: Said, runId?: string): number {
     const { text, cause, detail } = said
-    return this.event(itemId, 'factory', kind, text, runId, undefined, cause, undefined, detail)
+    return this.event(itemId, 'factory', kind, text, { runId, cause, detail })
   }
 
   /**

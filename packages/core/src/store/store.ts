@@ -317,7 +317,9 @@ export class Store {
       ?.dataset
   }
 
-  getConfig(id: string): ConfigRecord | undefined {
+  /** `id` null = none is recorded (a preflight's run, an approach's): undefined, as for an unknown one */
+  getConfig(id: string | null): ConfigRecord | undefined {
+    if (id === null) return undefined
     const c = this.sql.one<
       Omit<ConfigRecord, 'skills' | 'limits'> & { skills: string; limits: string }
     >('SELECT * FROM configs WHERE id = ?', id)

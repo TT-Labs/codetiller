@@ -1,7 +1,7 @@
 import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { FactoryDeps } from './deps.js'
-import { TaskRepo } from './repo.js'
+import { type GitIdentity, TaskRepo } from './repo.js'
 
 export const exists = (p: string) =>
   access(p).then(
@@ -14,7 +14,11 @@ export const exists = (p: string) =>
  * working dir first, then what ships), and a task's workspace, git dir and agent state.
  */
 export class Paths {
-  constructor(private readonly deps: Pick<FactoryDeps, 'root' | 'defaults' | 'workspaces'>) {}
+  constructor(
+    private readonly deps: Pick<FactoryDeps, 'root' | 'defaults' | 'workspaces'>,
+    /** who a task's commits are by (`FactoryBase.author`) */
+    private readonly author: () => Promise<GitIdentity>,
+  ) {}
 
   /** Where a factory skill `name@N` is looked for: the working dir, then what ships. */
   skillDirs() {
@@ -62,6 +66,7 @@ export class Paths {
     return new TaskRepo(
       join(this.deps.workspaces.cacheDir, 'work', `task-${id}.repo`),
       this.workspaceDir(id),
+      this.author,
     )
   }
 

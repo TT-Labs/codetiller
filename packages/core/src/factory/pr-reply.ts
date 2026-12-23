@@ -19,7 +19,7 @@ export async function replyOnPr(
     return true
   } catch (e) {
     const message = `PR comment failed: ${(e as Error).message.slice(0, 300)}`
-    base.items.event(item.id, 'factory', 'pr', message, runId)
+    base.items.event(item.id, 'factory', 'pr', message, { runId })
     return false
   }
 }

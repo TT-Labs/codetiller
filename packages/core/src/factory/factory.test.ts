@@ -530,7 +530,7 @@ it('who started the chain decides the daily cap: rounds after an automatic queue
   const round = (text: string, cause: EventCause) => {
     seedState(t.items, 'T-1', ['QUEUED'], 'REVIEW')
     seedState(t.items, 'T-1', ['REVIEW'], 'QUEUED')
-    t.items.event('T-1', 'factory', 'enqueued', text, undefined, undefined, cause)
+    t.items.event('T-1', 'factory', 'enqueued', text, { cause })
   }
   // queued automatically: its run is held to the day
   expect(by()).toBe(true)

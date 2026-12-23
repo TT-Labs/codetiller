@@ -111,7 +111,7 @@ export class Moves {
   ): boolean {
     const { by, text, person, cause, via } = entry
     const enqueued = () => {
-      this.items.event(id, by, 'enqueued', text, undefined, person, cause, via)
+      this.items.event(id, by, 'enqueued', text, { person, cause, via })
     }
     return this.move('queue', id, from, 'QUEUED', {
       moved: () => {
@@ -133,7 +133,7 @@ export class Moves {
    * which the round is tied to (`work_review_rounds.event_id`).
    */
   announceRound(id: string, text: string, runId: string | undefined): number {
-    return this.items.event(id, 'factory', 'enqueued', text, runId, undefined, 'review_round')
+    return this.items.event(id, 'factory', 'enqueued', text, { runId, cause: 'review_round' })
   }
 
   /** The second step of {@link announceRound}: no entry, there is one. */

@@ -68,7 +68,7 @@ function fixture() {
   ) => {
     clock.m = from
     const r = items.startRun({ id: `R${++n}`, item_id: id, config_id: 'cfg', session_id: null })
-    items.event(id, 'factory', 'run_started', `run ${r.seq}`, r.id)
+    items.event(id, 'factory', 'run_started', `run ${r.seq}`, { runId: r.id })
     if (to === undefined) return r
     clock.m = to
     items.finishRun(r.id, {
@@ -82,7 +82,8 @@ function fixture() {
       diff_files: 1,
       diff_lines: 1,
     })
-    if (opts.cut) items.event(id, 'factory', 'state', `${RATE_LIMITED} on m; retrying`, r.id)
+    if (opts.cut)
+      items.event(id, 'factory', 'state', `${RATE_LIMITED} on m; retrying`, { runId: r.id })
     return items.run(r.id) as WorkRun
   }
   const say = (id: string, m: number, actor: 'human' | 'factory', text: string) => {

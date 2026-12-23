@@ -330,7 +330,7 @@ export const taskRoutes = (ctx: ServerContext) => {
         if (!run) return c.json({ error: 'run not found' }, 404)
         const raw = (await readRunFile(run.id, 'transcript.jsonl')) ?? ''
         // a preflight's or an approach's run records no config of its own: it ran on the task's
-        const config = run.config_id === null ? undefined : ctx.store.getConfig(run.config_id)
+        const config = ctx.store.getConfig(run.config_id)
         const harness = (config?.harness ??
           (await taskHarness(c.req.param('id'))) ??
           'claude-code') as Config['harness']

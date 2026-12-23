@@ -102,9 +102,7 @@ it('a task in the middle of its loop at the upgrade: the rounds are its rows, th
         'factory',
         'enqueued',
         'second reader: 1 concern ([quality] x) sent to the agent (round 1 of 2)',
-        undefined,
-        undefined,
-        'review_round',
+        { cause: 'review_round' },
       )
       items.loops.addRound(item.id, 1, 'h0', e)
       items.loops.answer(item.id, 1, 'r0', 'h1', 'answered')
@@ -762,9 +760,7 @@ it('a person sends chosen findings to the agent: recorded with who, not counted 
     'factory',
     'enqueued',
     'second reader: 1 concern (…) sent to the agent (round 1 of 1)',
-    undefined,
-    undefined,
-    'review_round',
+    { cause: 'review_round' },
   )
   items.loops.addRound(item.id, 1, await repo.head(), roundEvent)
   expect(loopStep.reviewRounds(item.id)).toBe(1)

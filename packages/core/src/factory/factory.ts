@@ -90,6 +90,37 @@ export type CreateFactory = Omit<FactoryDeps, 'items'> & { store: Store }
 export const createFactory = ({ store, ...deps }: CreateFactory): Factory =>
   new Factory({ ...deps, items: new WorkItems(store) })
 
+/** What a person may ask for with a run ({@link Factory.enqueue}). */
+export interface EnqueueOptions {
+  /** start the first run without the assessment */
+  skipPreflight?: boolean
+  /**
+   * before its first write run, the task waits for an approach a person approves
+   * (`factory.approach`), whatever the repository's `approach.paths` say
+   */
+  approach?: boolean
+  /** run on this model from now on (null = back to the default); omitted = no change */
+  model?: string | null
+  /**
+   * the task starts without waiting: neither for the part before it in a split nor for running
+   * work and open pull requests its files overlap with. A task already queued and held back may be
+   * sent out of order too
+   */
+  outOfOrder?: boolean
+  /** at the preflight's gate, run a task it found too large as one task, not split */
+  asOne?: boolean
+  /** at the preflight's gate, answer each of its questions with the option the question recommends */
+  acceptRecommendations?: boolean
+  /** who, when the authenticating proxy said (here and in the other calls a human makes) */
+  person?: string
+  /** what the timeline's `enqueued` line says (findings a person sent), before any wait */
+  note?: string
+  /** what that line sent the agent, as data (findings a person sent) */
+  cause?: EventCause
+  /** `mcp`: the person acted through an MCP client; its entries say so */
+  via?: Via
+}
+
 /** What `tiller repo list` says of an onboarded repository besides `Factory.repositories`. */
 export interface OnboardedRepo {
   /** its sandbox profile is the one onboarding proposed; false = it carries its own */
@@ -296,7 +327,7 @@ export class Factory {
             item,
             runs,
             // a task counts under the model of its last run
-            model: store.getConfig(runs.at(-1)?.config_id ?? '')?.model,
+            model: store.getConfig(runs.at(-1)?.config_id ?? null)?.model,
             events: this.items.events(item.id),
             preflight: this.items.preflight(item.id),
             approachCost: this.items.approach(item.id)?.cost_usd ?? 0,
@@ -417,39 +448,8 @@ export class Factory {
 
   /**
    * Human queues a run, optionally with a message (answer, review feedback, extra instructions).
-   * `skipPreflight`: start the first run without the assessment. `person`: who, when the
-   * authenticating proxy said (here and in the other calls a human makes).
    */
-  async enqueue(
-    id: string,
-    message?: string,
-    /**
-     * `model`: run on this model from now on (null = back to the default); omitted = no change.
-     * `outOfOrder`: the task starts without waiting: neither for the part before it in a split
-     * nor for running work and open pull requests its files overlap with. A task already queued
-     * and held back may be sent out of order too.
-     * `asOne`: at the preflight's gate, run a task it found too large as one task, not split.
-     * `acceptRecommendations`: at the preflight's gate, answer each of its questions with the
-     * option the question recommends.
-     * `approach`: before its first write run, the task waits for an approach a person approves
-     * (`factory.approach`), whatever the repository's `approach.paths` say.
-     */
-    opts: {
-      skipPreflight?: boolean
-      approach?: boolean
-      model?: string | null
-      outOfOrder?: boolean
-      asOne?: boolean
-      acceptRecommendations?: boolean
-      person?: string
-      /** what the timeline's `enqueued` line says (findings a person sent), before any wait */
-      note?: string
-      /** what that line sent the agent, as data (findings a person sent) */
-      cause?: EventCause
-      /** `mcp`: the person acted through an MCP client; its entries say so */
-      via?: Via
-    } = {},
-  ) {
+  async enqueue(id: string, message?: string, opts: EnqueueOptions = {}) {
     const { person, via } = opts
     const item = this.base.mustGet(id)
     // queued and held back: sending it out of order is the one thing left to do with it
@@ -462,7 +462,7 @@ export class Factory {
     this.checkGateAnswer(id, opts)
     const gateAnswer = Boolean(opts.asOne || opts.acceptRecommendations)
     // a model is checked here, before anything changes; with an answer to the gate it is kept
-    // only with that answer (below), so an answer refused after the awaits leaves it unchanged
+    // only with that answer (`answerGate`), so an answer refused after the awaits leaves it unchanged
     const harness = opts.model === undefined ? undefined : await this.base.harnessOf(item)
     const setModel = () => {
       if (opts.model !== undefined && harness)
@@ -470,138 +470,110 @@ export class Factory {
     }
     if (opts.model && harness) this.base.models.check(opts.model, harness)
     if (!gateAnswer) setModel()
-    if (opts.outOfOrder && this.waitsFor(id)) {
-      const before = this.items.order(id)?.after_id
-      this.items.clearAfter(id)
-      this.items.event(
-        id,
-        'human',
-        'state',
-        `starts without waiting for ${before}`,
-        undefined,
-        person,
-        undefined,
-        via,
-      )
-    }
-    if (opts.outOfOrder && this.items.runs(id).length === 0 && !this.items.outOfOrder(id)) {
-      const hold = this.base.holds.fileHold(id)
-      this.items.setOutOfOrder(id)
-      this.items.event(
-        id,
-        'human',
-        'state',
-        hold
-          ? `starts without waiting for ${hold.id}, though both are expected to change ${hold.files.join(', ')}`
-          : 'sent out of order: does not wait for work its files overlap with',
-        undefined,
-        person,
-        undefined,
-        via,
-      )
-    }
+    if (opts.outOfOrder) this.sendOutOfOrder(id, opts)
     const text = message?.trim()
     const say = () => {
-      if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
+      if (text) this.items.event(id, 'human', 'message', text, { person, via })
     }
-    /** the move with everything said in it: `words`, what was asked for, `enqueued` last */
-    const queue = (from: readonly From<'queue'>[], words: () => void) => {
-      const waits = this.waitsFor(id)
-      const note = [opts.note, waits ? describeWait(waits) : ''].filter(Boolean).join('; ') || null
-      this.items.moves.queue(
-        id,
-        from,
-        { by: 'human', text: note, person, cause: opts.cause, via },
-        {
-          moved: () => {
-            words()
-            if (opts.approach) {
-              this.items.requestApproach(id)
-              this.items.event(
-                id,
-                'human',
-                'approach',
-                'asked for an approach: the first run waits until a person approves it',
-                undefined,
-                person,
-                undefined,
-                via,
-              )
-            }
-            if (opts.skipPreflight && this.base.gates.wantsPreflight(id)) {
-              // what an assessment the rate limit cut off spent is kept
-              const cut = this.items.preflight(id)
-              this.items.setPreflight(id, {
-                ...NO_PREFLIGHT,
-                verdict: 'skipped',
-                ...withCutOff({ cost_usd: null, turns: null, duration_s: null }, cut),
-              })
-              this.items.event(
-                id,
-                'human',
-                'preflight',
-                'skipped: run without the assessment',
-                undefined,
-                person,
-                undefined,
-                via,
-              )
-            }
-          },
-          missed: () => {
-            throw new UserError('task changed, retry')
-          },
-        },
-      )
-    }
-    if (gateAnswer) {
-      // An answer to the gate is given once, to the gate: from WAITING_FOR_HUMAN only, checked
-      // again after the awaits above, its words and the model chosen with it written with the
-      // transition or not at all. A second click, or a task that moved on meanwhile, gets nothing
-      // twice.
-      this.items.store.db.transaction(() => {
-        this.checkGateAnswer(id, opts)
-        setModel()
-        queue(['WAITING_FOR_HUMAN'], () => {
-          if (opts.asOne)
-            this.items.event(
-              id,
-              'human',
-              'preflight',
-              'run as one task: the proposed split is not taken',
-              undefined,
-              person,
-              undefined,
-              via,
-            )
-          if (opts.acceptRecommendations)
-            this.items.event(
-              id,
-              'human',
-              'message',
-              ACCEPTED_RECOMMENDATIONS,
-              undefined,
-              person,
-              undefined,
-              via,
-            )
-          say()
-        })
-      })()
-    } else {
+    if (gateAnswer) this.answerGate(id, opts, setModel, say)
+    else {
       // checked again after the awaits above: the approach may have been written meanwhile
       if (this.base.gates.awaitsApproval(id)) throw awaitingApprovalError(id)
       // in the queue already: no move, and no second `enqueued`
-      if (held) {
-        say()
-        this.kick()
-        return this.base.mustGet(id)
-      }
+      if (held) say()
       // the message with the move or not at all: a retry does not say it twice
-      queue(QUEUEABLE, say)
+      else this.queueRun(id, QUEUEABLE, opts, say)
     }
     this.kick()
     return this.base.mustGet(id)
+  }
+
+  /** {@link enqueue} with `outOfOrder`: the task waits neither for its split's order nor for files. */
+  private sendOutOfOrder(id: string, { person, via }: EnqueueOptions) {
+    if (this.waitsFor(id)) {
+      const before = this.items.order(id)?.after_id
+      this.items.clearAfter(id)
+      this.items.event(id, 'human', 'state', `starts without waiting for ${before}`, {
+        person,
+        via,
+      })
+    }
+    if (this.items.runs(id).length === 0 && !this.items.outOfOrder(id)) {
+      const hold = this.base.holds.fileHold(id)
+      this.items.setOutOfOrder(id)
+      const text = hold
+        ? `starts without waiting for ${hold.id}, though both are expected to change ${hold.files.join(', ')}`
+        : 'sent out of order: does not wait for work its files overlap with'
+      this.items.event(id, 'human', 'state', text, { person, via })
+    }
+  }
+
+  /**
+   * {@link enqueue} with an answer to the preflight's gate. It is given once, to the gate: from
+   * WAITING_FOR_HUMAN only, checked again after the awaits of `enqueue`, its words and the model
+   * chosen with it written with the transition or not at all. A second click, or a task that moved
+   * on meanwhile, gets nothing twice.
+   */
+  private answerGate(id: string, opts: EnqueueOptions, setModel: () => void, say: () => void) {
+    const { person, via } = opts
+    this.items.store.db.transaction(() => {
+      this.checkGateAnswer(id, opts)
+      setModel()
+      this.queueRun(id, ['WAITING_FOR_HUMAN'], opts, () => {
+        if (opts.asOne) {
+          const text = 'run as one task: the proposed split is not taken'
+          this.items.event(id, 'human', 'preflight', text, { person, via })
+        }
+        if (opts.acceptRecommendations)
+          this.items.event(id, 'human', 'message', ACCEPTED_RECOMMENDATIONS, { person, via })
+        say()
+      })
+    })()
+  }
+
+  /** The move with everything said in it: `words`, what was asked for, `enqueued` last. */
+  private queueRun(
+    id: string,
+    from: readonly From<'queue'>[],
+    opts: EnqueueOptions,
+    words: () => void,
+  ) {
+    const { person, via, cause } = opts
+    const waits = this.waitsFor(id)
+    const text = [opts.note, waits ? describeWait(waits) : ''].filter(Boolean).join('; ') || null
+    this.items.moves.queue(
+      id,
+      from,
+      { by: 'human', text, person, cause, via },
+      {
+        moved: () => {
+          words()
+          if (opts.approach) this.askForApproach(id, opts)
+          if (opts.skipPreflight && this.base.gates.wantsPreflight(id)) this.skipPreflight(id, opts)
+        },
+        missed: () => {
+          throw new UserError('task changed, retry')
+        },
+      },
+    )
+  }
+
+  private askForApproach(id: string, { person, via }: EnqueueOptions) {
+    this.items.requestApproach(id)
+    const text = 'asked for an approach: the first run waits until a person approves it'
+    this.items.event(id, 'human', 'approach', text, { person, via })
+  }
+
+  private skipPreflight(id: string, { person, via }: EnqueueOptions) {
+    // what an assessment the rate limit cut off spent is kept
+    const cut = this.items.preflight(id)
+    this.items.setPreflight(id, {
+      ...NO_PREFLIGHT,
+      verdict: 'skipped',
+      ...withCutOff({ cost_usd: null, turns: null, duration_s: null }, cut),
+    })
+    const text = 'skipped: run without the assessment'
+    this.items.event(id, 'human', 'preflight', text, { person, via })
   }
 
   /** An approach is asked for only while the factory writes them and before the first run. */
@@ -665,8 +637,7 @@ export class Factory {
               own === undefined
                 ? 'approach approved: the first run follows it'
                 : `approach corrected: the first run follows this text\n\n${own}`,
-              undefined,
-              person,
+              { person },
             )
           },
           missed: () => {
@@ -759,14 +730,9 @@ export class Factory {
           total: created.length,
         })
       })
-      this.items.event(
-        id,
-        'human',
-        'state',
-        `split into ${created.map((c) => c.id).join(', ')}`,
-        undefined,
+      this.items.event(id, 'human', 'state', `split into ${created.map((c) => c.id).join(', ')}`, {
         person,
-      )
+      })
       // a task that waited for the original builds on all of it: it waits for the last part
       const last = created.at(-1) as WorkItem
       this.moveWaits(id, last.id, `${id} was split: waits for ${last.id}, its last part`, person)
@@ -833,8 +799,7 @@ export class Factory {
           'human',
           'state',
           `attempt ${i + 1} of ${total}${models ? ` on ${models[i]}` : ''}; the others: ${others.join(', ')}`,
-          undefined,
-          opts.person,
+          { person: opts.person },
         )
       })
       return group.map((t) => this.base.mustGet(t.id))
@@ -866,7 +831,7 @@ export class Factory {
       if (isOneOf(CLOSABLE, other.state)) {
         const text = `CANCELLED: attempt ${named} was picked`
         const note = () => {
-          this.items.event(item_id, 'human', 'state', text, undefined, person)
+          this.items.event(item_id, 'human', 'state', text, { person })
         }
         this.items.moves.cancel(item_id, CLOSABLE, { moved: note, missed: note })
       }
@@ -895,7 +860,7 @@ export class Factory {
         this.moveWaits(item_id, id, `attempt ${id} of ${item_id} was picked: waits for it`, person)
     // the picked one delivers the work: it counts again
     this.items.setExperiment(id, false)
-    this.items.event(id, 'human', 'state', 'picked from its attempts', undefined, person)
+    this.items.event(id, 'human', 'state', 'picked from its attempts', { person })
     this.kick()
     return this.base.mustGet(id)
   }
@@ -930,7 +895,7 @@ export class Factory {
     const cause = to === 'COMPLETED' ? 'completed' : undefined
     const outcome = {
       moved: () => {
-        this.items.event(id, 'human', 'state', to, undefined, person, cause, via)
+        this.items.event(id, 'human', 'state', to, { person, cause, via })
       },
       missed: () => {
         const state = this.base.mustGet(id).state
@@ -965,7 +930,7 @@ export class Factory {
   /** The tasks that waited for `from` wait for `to`; the timeline of each says `why`. */
   private moveWaits(from: string, to: string, why: string, person?: string) {
     for (const waiting of this.items.moveWaits(from, to))
-      this.items.event(waiting, 'human', 'state', why, undefined, person)
+      this.items.event(waiting, 'human', 'state', why, { person })
   }
 
   /**
@@ -1015,8 +980,7 @@ export class Factory {
       'human',
       'state',
       on ? 'marked as an experiment: left out of the metrics' : 'no longer an experiment',
-      undefined,
-      person,
+      { person },
     )
     return item
   }

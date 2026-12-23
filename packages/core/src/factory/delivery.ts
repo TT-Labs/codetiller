@@ -169,7 +169,7 @@ export class Delivery {
       .recheckProven(item, head, of.run ? summary : '', log, run.id, dir)
       .catch((e: Error) => {
         const text = `proven findings not checked again: ${e.message.slice(0, 300)}`
-        items.event(item.id, 'factory', 'review', text, run.id)
+        items.event(item.id, 'factory', 'review', text, { runId: run.id })
         log(text)
       })
     // the tests pass: a second reader says what they cannot. Its word goes to the human with
@@ -267,7 +267,9 @@ export class Delivery {
       await repo.push(forge.remoteUrl(item.repo), item.branch, await forge.gitAuth(item.repo))
       const existing = items.pulls.pr(item.id)
       if (existing) {
-        items.event(item.id, 'factory', 'pr', `pushed ${of.label} to ${existing.url}`, run.id)
+        items.event(item.id, 'factory', 'pr', `pushed ${of.label} to ${existing.url}`, {
+          runId: run.id,
+        })
         // a push does not bring the branch the PR targets in: the PR is current only if the
         // task's base is where that branch was last seen (no network here; the next sync looks
         // properly)
@@ -305,7 +307,7 @@ export class Delivery {
       for (const f of stillOpen)
         if (f.proof.refusal)
           items.pulls.setRefusalSaid(f.proof.run_id, f.proof.finding_id, f.proof.refusal)
-      items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, run.id)
+      items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, { runId: run.id })
       log(`draft PR ${pr.url}`)
       return { pushed: true, note, status, reading }
     } catch (e) {
@@ -314,7 +316,7 @@ export class Delivery {
         e instanceof PushFailed
           ? pushFailedText(e, item.id)
           : `push / PR failed: ${(e as Error).message.slice(0, 500)}`
-      items.event(item.id, 'factory', 'pr', message, run.id)
+      items.event(item.id, 'factory', 'pr', message, { runId: run.id })
       return { pushed: false, note: `${note}\n\n${message}`, status, reading }
     }
   }

@@ -186,6 +186,7 @@ export const EVENT_CAUSES = [
   'completed', // the entry that made the task COMPLETED: a person's, or its pull request's merge
   'not_imported', // nothing in the repository imports the package (`import-scan.ts`)
   'now_imported',
+  'lockfile_written', // the lockfile step wrote lockfiles and committed them (`dependency-checks.ts`)
 ] as const
 export type EventCause = (typeof EVENT_CAUSES)[number]
 
@@ -266,6 +267,12 @@ export const EVENT_DETAILS = {
   base_merged: z.object({ head: z.string().min(1), conflict: z.boolean() }),
   not_imported: PackageDetail,
   now_imported: PackageDetail,
+  /** the lockfiles, the commands that wrote them, and the commit (abbreviated) */
+  lockfile_written: z.object({
+    files: z.array(z.string()),
+    commands: z.array(z.string()),
+    commit: z.string().min(1),
+  }),
 } satisfies Partial<Record<EventCause, z.ZodType>>
 type DetailedCause = keyof typeof EVENT_DETAILS
 type EventDetails = { [C in DetailedCause]: z.infer<(typeof EVENT_DETAILS)[C]> }

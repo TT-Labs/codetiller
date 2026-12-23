@@ -129,7 +129,7 @@ export class Models {
     if ((this.items.model(id) ?? null) === model) return item
     this.items.setModel(id, model)
     const text = model ? `model for the next runs: ${model}` : 'model for the next runs: default'
-    this.items.event(id, 'human', 'state', text, undefined, person)
+    this.items.event(id, 'human', 'state', text, { person })
     return item
   }
 

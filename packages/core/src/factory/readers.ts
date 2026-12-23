@@ -22,7 +22,7 @@ import type { WorkItems } from './items.js'
 import { spentOver } from './launcher.js'
 import { readManifest } from './manifest.js'
 import { issueText } from './messages.js'
-import type { WorkEvent, WorkItem, WorkRun } from './model.js'
+import { detailOf, type WorkEvent, type WorkItem, type WorkRun } from './model.js'
 import { replyOnPr } from './pr-reply.js'
 import { type ProofFile, type ProofResult, proveFindings, takeProofFiles } from './proof.js'
 import { readTwice } from './read-twice.js'
@@ -42,7 +42,6 @@ import {
   factorySection,
   guardedPathsJson,
   type LockfileWrite,
-  lockfileWritten,
   MAX_DIFF_CHARS,
   operatorReview,
   type ProofMark,
@@ -431,8 +430,9 @@ export class Readers {
 
   /** a reader's word on the timeline (its reading, or why there is none), with whose it is */
   readerSays(item: WorkItem, reader: Reader, text: string, runId?: string) {
-    this.items.event(item.id, 'factory', 'review', text, runId, undefined, undefined, undefined, {
-      reader,
+    this.items.event(item.id, 'factory', 'review', text, {
+      runId,
+      detail: { reader },
     })
   }
 
@@ -973,10 +973,7 @@ export class Readers {
     base: string,
     head: string,
   ): Promise<LockfileWrite[]> {
-    const written = this.items
-      .events(id)
-      .filter((e) => e.actor === 'factory' && e.kind === 'state')
-      .flatMap((e) => lockfileWritten(e.text ?? '') ?? [])
+    const written = this.items.events(id).flatMap((e) => detailOf(e, 'lockfile_written') ?? [])
     if (!written.length) return []
     const commits = (await repo.git(['rev-list', `${base}..${head}`])).split('\n').filter(Boolean)
     return written.filter((w) => commits.some((c) => c.startsWith(w.commit)))
@@ -1092,12 +1089,12 @@ export class Readers {
         ...(r.refusal ? { refusal: r.refusal } : {}),
       })
     const text = recheckedText(head, results)
-    items.event(item.id, 'factory', 'review', text, runId)
+    items.event(item.id, 'factory', 'review', text, { runId })
     log(text.split('\n')[0] as string)
     // a re-run that could not be made holds the merge as before, and is said once for the head
     const notRerun = notRerunText(head, results)
     if (notRerun) {
-      items.event(item.id, 'factory', 'review', notRerun, runId)
+      items.event(item.id, 'factory', 'review', notRerun, { runId })
       log(notRerun.split('\n')[0] as string)
     }
     // a finding the loop marked fixed whose test failed here is open again
@@ -1112,7 +1109,7 @@ export class Readers {
     for (const { row, reason } of reopened) {
       items.loops.setOutcome(row.id, 'open', { reason })
       const said = `review loop: "${row.title}" (${readerName(row.reader)}), fixed${row.round ? ` in round ${row.round}` : ''}, is open again: ${reason}`
-      items.event(item.id, 'factory', 'review', said, runId)
+      items.event(item.id, 'factory', 'review', said, { runId })
       log(said)
     }
     // before the pull request opens its body says them; after, each is a comment of its own

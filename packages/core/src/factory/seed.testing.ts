@@ -86,7 +86,7 @@ export function seedTasks(items: WorkItems) {
     duration_s: 9,
   })
   items.approveApproach(full, 'Sort by name.', true, 'alice')
-  items.event(full, 'human', 'message', 'go on', undefined, 'alice', undefined, 'mcp')
+  items.event(full, 'human', 'message', 'go on', { person: 'alice', via: 'mcp' })
   items.startRun({ id: 'run-1', item_id: full, config_id: 'cfg', session_id: null })
   items.finishRun('run-1', {
     session_id: 'sess-1',
@@ -100,7 +100,7 @@ export function seedTasks(items: WorkItems) {
     diff_lines: 2,
   })
   items.startRun({ id: 'run-2', item_id: full, config_id: 'cfg', session_id: null })
-  items.event(full, 'agent', 'summary', 'Sorted it.', 'run-1')
+  items.event(full, 'agent', 'summary', 'Sorted it.', { runId: 'run-1' })
   // an earlier verdict that names nothing: what only some verdicts have is absent
   items.verified(full, 'verification passed: 3 tests', bareVerdict('pass'))
   items.verified(
