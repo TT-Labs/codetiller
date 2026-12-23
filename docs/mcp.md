@@ -137,7 +137,7 @@ Read tools, with `read` in `server.mcp.tools`:
 | Tool | Call | What it may do |
 | --- | --- | --- |
 | `list_tasks` | `GET /api/tasks` | List tasks with state, repository, runs and cost, optionally of one state. |
-| `get_task` | `GET /api/tasks/:id` | One task: runs, timeline, verification verdict, pull request, CI, second reader, preflight, and whether it is [parked](tasks.md#park-a-task) (`parked`: since when, by whom and where; `null` = not). |
+| `get_task` | `GET /api/tasks/:id` | One task: runs, cost (runs, preflight, approach and second reader, with their `total`, the figure `list_tasks` gives), timeline, verification verdict, pull request, CI, second reader, preflight, and whether it is [parked](tasks.md#park-a-task) (`parked`: since when, by whom and where; `null` = not). |
 | `get_diff` | `GET /api/tasks/:id/diff` | The change of the task's branch, by range. |
 | `get_run_file` | `GET /api/tasks/:id/runs/:runId/files/:file`, or `…/transcript` | A file of a run (`prompt`, `context`, `diff`, `tests`, `stderr`, `verify`, `manifest`) or its transcript, one event per line, by range. |
 | `metrics` | `GET /api/tasks/metrics` | The factory's figures. |
