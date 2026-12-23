@@ -139,16 +139,18 @@ A change can also alter how it is checked: a test configuration that excludes a 
 
 The factory keeps a list of such files and reports every changed one in the verdict, in the pull request and on the task:
 
-- test runner configuration (vitest, jest, playwright, pytest, tox and others),
-- `Makefile`, `justfile`, `Taskfile`,
+- test runner configuration, by any case of the name: `vitest.config.*` and `vite.config.*`, `jest.config.*`, playwright, cypress, karma, ava, mocha, wdio, the coverage tools' (`nyc`, `c8`, `.coveragerc`), what test code is transformed with (`babel.config.*`, `.babelrc`, `.swcrc`), `pytest.ini`, `pytest.toml`, `tox.ini`, `tox.toml`, `conftest.py`, `noxfile.py`, `setup.cfg`, `pyproject.toml`,
+- task runners a test command goes through: `Makefile`, `makefile`, `GNUmakefile`, `justfile`, `.justfile`, `Taskfile.yml`, `Taskfile.dist.yml`, `nx.json`, `turbo.json`, `lerna.json`, `deno.json`,
 - CI definitions (`.github/workflows`, `.github/actions`, GitLab, CircleCI, Jenkins),
-- lint and type-check configuration (Biome, ESLint, golangci-lint, `tsconfig`),
+- lint and type-check configuration: Biome, ESLint (also `.eslintignore`), oxlint, Prettier, golangci-lint, ruff, flake8, mypy, pylint, pyright, `tsconfig*.json`, `jsconfig.json`,
 - `package.json` files whose scripts changed,
 - what a dependency install runs with, by any case of the name: `.pnpmfile.cjs`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, patch files beside a manifest (`patches/*.patch`), `binding.gyp`, `setup.py`, `uv.toml`, `pip.conf`, `.python-version`, mise's files, `.tool-versions` (the whole list: [Which install a tree gets](trust-boundary.md#which-install-a-tree-gets)). Not the lockfile, requirements files or Go module files: like the dependencies of a `package.json`, they belong to the change,
 - `pnpm-workspace.yaml` files whose settings changed: every key but `packages`, `catalog`, `catalogs` and `overrides`, which are the change's dependencies. A catalog bump alone is no change to the checks,
 - everything under `.factory/`,
 - what a coding agent loads, in any directory and any case of letters: `.claude`, `.claude-plugin`, `.codex`, `.opencode`, `.agents`, `.cursor`, `.gemini`, `.continue`, `.clinerules`, `.cursorrules` and `.windsurfrules` (a directory, a file or a link of that name), `.mcp.json`, `opencode.json`, `.aider.conf.yml`, `.github/copilot-instructions.md` and `.github/instructions/`, the context files `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md` and `GEMINI.md`, and `.ignore` and `.rgignore`, which hide files from an agent's search and from linters. A file that a context file pulls in by reference (`@path` in a `CLAUDE.md`) can be any file and is not on the list,
 - and the profile's own `sensitive_paths`.
+
+The list holds what a test, lint or type-check command reads by itself. A bundler's configuration (`rollup`, `webpack`, `tsup`) is not on it: a repository whose tests build first names it in `sensitive_paths`. Of a `package.json` only the `scripts` are compared: a runner configured by a key of `package.json` (`jest`, `mocha`, `eslintConfig`, `babel`) is not told apart from the change's dependencies, so such a repository keeps that configuration in the runner's own file.
 
 ```text
 This change modifies how it is checked:

@@ -543,22 +543,35 @@ export const AGENT_PATHS = [
   /(^|\/)\.(rg)?ignore$/i,
 ]
 
+/**
+ * Files a test, lint or type-check command reads by itself, in any directory. Case does not
+ * matter: on a host whose file system ignores it, a runner opens `Vitest.config.ts` or `MAKEFILE`
+ * as its config. The line is drawn at what such a command reads directly: a bundler's config that
+ * only a build step reads is not here (a repository whose tests build first names it in the
+ * profile's `sensitive_paths`).
+ */
 const SENSITIVE_PATHS = [
-  // test runners and what configures them
-  /(^|\/)(vitest|jest|playwright|cypress|karma|ava|mocha)\.(config|workspace)\.[cm]?[jt]sx?$/,
-  /(^|\/)\.mocharc(\.[\w.]+)?$/,
-  /(^|\/)(pytest\.ini|tox\.ini|conftest\.py|setup\.cfg|setup\.py|noxfile\.py|pyproject\.toml)$/,
-  /(^|\/)(Makefile|justfile|Taskfile\.ya?ml)$/,
+  // test runners and what configures them; vitest reads vite.config when it has no own
+  /(^|\/)(vitest|vite|jest|playwright|cypress|karma|ava|mocha|wdio|nyc|c8)\.(config|conf|workspace)\.([cm]?[jt]sx?|json)$/i,
+  /(^|\/)\.(mocharc|nycrc|c8rc)(\.[\w.]+)?$/i,
+  // what the runners transform test code with
+  /(^|\/)(babel\.config\.([cm]?[jt]s|json)|\.babelrc(\.[\w.]+)?|\.swcrc)$/i,
+  /(^|\/)(\.?pytest\.(ini|toml)|tox\.(ini|toml)|conftest\.py|setup\.cfg|setup\.py|noxfile\.py|pyproject\.toml|\.coveragerc)$/i,
+  // task runners a test command goes through
+  /(^|\/)(GNUmakefile|makefile|\.?justfile|taskfile(\.dist)?\.ya?ml)$/i,
+  /(^|\/)(nx|turbo|lerna|deno)\.jsonc?$/i,
   // CI
-  /^\.github\/(workflows|actions)\//,
-  /^\.gitlab-ci\.yml$/,
-  /^\.circleci\//,
-  /(^|\/)Jenkinsfile$/,
+  /^\.github\/(workflows|actions)\//i,
+  /^\.gitlab-ci\.yml$/i,
+  /^\.circleci\//i,
+  /(^|\/)Jenkinsfile$/i,
   // lint and type checks
-  /(^|\/)(biome\.jsonc?|\.eslintrc(\.[\w.]+)?|eslint\.config\.[cm]?[jt]s|\.golangci\.ya?ml)$/,
-  /(^|\/)tsconfig(\.[\w.-]+)?\.json$/,
+  /(^|\/)(biome\.jsonc?|\.eslintrc(\.[\w.]+)?|eslint\.config\.[cm]?[jt]s|\.eslintignore|\.oxlintrc\.json)$/i,
+  /(^|\/)(\.prettierrc(\.[\w.]+)?|prettier\.config\.[cm]?[jt]s|\.prettierignore)$/i,
+  /(^|\/)(\.golangci\.(ya?ml|toml|json)|\.?ruff\.toml|\.flake8|\.?mypy\.ini|\.?pylintrc|pyrightconfig\.json)$/i,
+  /(^|\/)[tj]sconfig(\.[\w.-]+)?\.json$/i,
   // the factory's own instructions and limits for this repository
-  /^\.factory\//,
+  /^\.factory\//i,
   // what configures the coding agents that write and read the change
   ...AGENT_PATHS,
 ]
