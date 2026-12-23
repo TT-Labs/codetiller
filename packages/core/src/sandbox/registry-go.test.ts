@@ -1,9 +1,9 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { isGoModulePath } from '../workspace/go-modules.js'
 import { DockerRegistryProxy, ServiceRegistryProxy } from './registry.js'
 
@@ -491,7 +491,7 @@ it('the end of an install revokes its grant at a proxy the factory does not run'
 
 it('a proxy container that is gone fails the grant, not the factory', async () => {
   // stands in for the docker CLI when the container is gone: fails at once, reads no stdin
-  const bin = mkdtempSync(join(tmpdir(), 'tiller-fake-docker-'))
+  const bin = tempDir('tiller-fake-docker-')
   writeFileSync(join(bin, 'docker'), '#!/bin/sh\necho "container is not running" >&2\nexit 1\n')
   chmodSync(join(bin, 'docker'), 0o755)
   const path = process.env.PATH

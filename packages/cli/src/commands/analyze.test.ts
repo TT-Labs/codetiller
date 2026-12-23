@@ -1,13 +1,12 @@
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { MessageAnalyst, Store } from '@codetiller/core'
-import { WorkItems } from '@codetiller/core/testing'
+import { tempDir, WorkItems } from '@codetiller/core/testing'
 import { afterEach, expect, it, vi } from 'vitest'
 import { analyzeCommand } from './analyze.js'
 
 function seed() {
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-analyze-cli-'))
+  const dir = tempDir('tiller-analyze-cli-')
   const db = join(dir, 'copy.db')
   const store = new Store(db, join(dir, 'artifacts'))
   const items = new WorkItems(store)

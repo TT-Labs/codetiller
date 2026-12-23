@@ -7,3 +7,4 @@
 export { Factory } from './factory/factory.js'
 export { WorkItems } from './factory/items.js'
 export { seedTasks } from './factory/seed.testing.js'
+export { sharedTempDirs, tempDir } from './util/temp-dir.testing.js'

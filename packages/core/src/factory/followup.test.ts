@@ -1,14 +1,7 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readlinkSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import {
   cappedDiff,
   DIFF_CAP,
@@ -139,7 +132,7 @@ describe('freshPrompt', () => {
 
 describe('snapshotState', () => {
   it('copies the state dir next to it, links as links', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tiller-followup-'))
+    const dir = tempDir('tiller-followup-')
     const state = join(dir, 'task-T-1.state')
     mkdirSync(join(state, 'projects'), { recursive: true })
     writeFileSync(join(state, 'projects', 's.jsonl'), 'turn 1\n')

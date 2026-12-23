@@ -1,21 +1,11 @@
-import {
-  chmod,
-  link,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  symlink,
-  truncate,
-  writeFile,
-} from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, link, mkdir, readFile, symlink, truncate, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { agentFailure, limitHit } from '../agents/agent.js'
 import { ClaudeCodeAdapter } from '../agents/claude-code.js'
 import { OpenCodeAdapter } from '../agents/opencode.js'
 import type { Config } from '../config/config.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import {
   containerGbSetting,
   gbQuantity,
@@ -33,7 +23,7 @@ import { DockerSandbox, type ExecResult, type Sandbox } from './sandbox.js'
 const MB = 1024 * 1024
 const GB = 1024 * MB
 const ANY = { bytes: 1000 * GB, entries: 1_000_000 }
-const tmp = () => mkdtemp(join(tmpdir(), 'tiller-disk-'))
+const tmp = () => tempDir('tiller-disk-')
 const fill = (path: string, bytes: number) => writeFile(path, Buffer.alloc(bytes, 1))
 const isRoot = process.getuid?.() === 0
 /** what a container that is over the limit when it is first looked at is told besides */
@@ -41,8 +31,8 @@ const FIRST =
   ' It was so at the first check: when the checkout alone is that large, the limit is too low for this repository.'
 
 it('measures what a directory holds on disk, without following a link out of it', async () => {
-  const dir = await tmp()
-  const outside = await tmp()
+  const dir = tmp()
+  const outside = tmp()
   await fill(join(outside, 'big'), 8 * MB)
   await mkdir(join(dir, 'a/b'), { recursive: true })
   await fill(join(dir, 'a/b/one'), 2 * MB)
@@ -71,7 +61,7 @@ it('measures what a directory holds on disk, without following a link out of it'
 })
 
 it('stops walking once the limit is passed, by bytes or by number of files', async () => {
-  const dir = await tmp()
+  const dir = tmp()
   for (let i = 0; i < 300; i++) await fill(join(dir, `f${i}`), 16 * 1024)
   const bytes = await measure([dir], { bytes: MB, entries: 1_000_000 })
   expect(bytes.over).toBe('bytes')
@@ -84,7 +74,7 @@ it('stops walking once the limit is passed, by bytes or by number of files', asy
 })
 
 it.skipIf(isRoot)('names a directory it cannot read instead of counting it as empty', async () => {
-  const dir = await tmp()
+  const dir = tmp()
   await mkdir(join(dir, 'hidden'))
   await fill(join(dir, 'hidden/big'), 2 * MB)
   await chmod(join(dir, 'hidden'), 0o000)
@@ -112,7 +102,7 @@ const waitFor = async (done: () => boolean, ms = 3000) => {
 }
 
 it('tells whoever watches once, with the reason, when a directory grows past its limit', async () => {
-  const dir = await tmp()
+  const dir = tmp()
   const said: string[] = []
   const stop = watchDisk([dir], (why) => said.push(why), { gb: 1 / 1024, every_ms: 20 })
   // under the limit nothing is said, however often it is measured
@@ -127,7 +117,7 @@ it('tells whoever watches once, with the reason, when a directory grows past its
   ])
   stop()
   // too many files, whatever their size: each takes an inode
-  const many = await tmp()
+  const many = tmp()
   for (let i = 0; i < 80; i++) await writeFile(join(many, `f${i}`), '')
   const files: string[] = []
   const stopFiles = watchDisk([many], (why) => files.push(why), { entries: 50, every_ms: 20 })
@@ -148,7 +138,7 @@ it('tells whoever watches once, with the reason, when a directory grows past its
 it.skipIf(isRoot)(
   'a directory the factory cannot read at two checks in a row stops the container as a full one does',
   async () => {
-    const dir = await tmp()
+    const dir = tmp()
     await mkdir(join(dir, 'hidden'))
     const said: string[] = []
     const stop = watchDisk([dir], (why) => said.push(why), { every_ms: 30 })
@@ -171,25 +161,37 @@ it.skipIf(isRoot)(
   },
 )
 
+/**
+ * What a fake `docker run` does: it ends once it was measured twice, or, with a file `over`,
+ * only when it is killed (or the test has long given up).
+ */
+const RUNS = `i=0
+while [ ! -e "$bin/killed" ] && [ "$i" -lt 200 ]; do
+  if [ ! -e "$bin/over" ] && [ "$(grep -c . "$bin/asked" 2>/dev/null)" -ge 2 ] 2>/dev/null; then break; fi
+  sleep 0.05; i=$((i+1))
+done`
+
 it('docker: a container whose workspace grows past the limit is killed, and the result says why', async () => {
   // a `docker` whose container runs until it is killed; `docker kill` ends it
-  const bin = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
+  const bin = tempDir('tiller-fake-docker-')
   const killed = join(bin, 'killed')
+  const asked = join(bin, 'asked')
   await writeFile(
     join(bin, 'docker'),
     `#!/bin/sh
+bin="${bin}"
 if [ "$1" = kill ]; then echo "$2" >> "${killed}"; exit 0; fi
 # what the container wrote to its own filesystem: little, unless \`layer\` says how much
-if [ "$1" = inspect ]; then cat "${bin}/layer" 2>/dev/null || echo 8192; exit 0; fi
+if [ "$1" = inspect ]; then echo "$*" >> "${asked}"; cat "${bin}/layer" 2>/dev/null || echo 8192; exit 0; fi
 echo started; echo "from the agent" >&2
-i=0; while [ ! -e "${killed}" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i+1)); done
+${RUNS}
 [ -e "${killed}" ] && exit 137
 exit 0
 `,
   )
   await chmod(join(bin, 'docker'), 0o755)
-  const ws = await tmp()
-  const prompt = await tmp()
+  const ws = tmp()
+  const prompt = tmp()
   const path = process.env.PATH
   process.env.PATH = `${bin}:${path}`
   try {
@@ -210,6 +212,7 @@ exit 0
     expect(fine).toMatchObject({ exitCode: 0, timedOut: false, stdout: 'started\n' })
     expect(fine.stopped).toBeUndefined()
     await fill(join(ws, 'core.dump'), 2 * MB)
+    await writeFile(join(bin, 'over'), '')
     const res = await sandbox.exec(req)
     const why = `its workspace holds more than ${1 / 1024} GB, the most it may (factory.workspace_gb in tiller.yaml).${FIRST}`
     expect(res.stopped).toBe(why)
@@ -220,12 +223,11 @@ exit 0
     expect((await readFile(killed, 'utf8')).trim()).toMatch(/^codetiller-/)
   } finally {
     process.env.PATH = path
-    await rm(bin, { recursive: true, force: true })
   }
 })
 
 it('kubernetes: a pod whose workspace grows past the limit is removed, and the result says why', async () => {
-  const home = await tmp()
+  const home = tmp()
   const calls: string[] = []
   // a pod that never ends by itself
   const api: KubeApi = {
@@ -322,7 +324,7 @@ it('an agent run that was stopped for its workspace fails with that reason, not 
 it('a path too long to name is skipped, and files that vanish mid-walk are nothing', {
   timeout: 30_000,
 }, async () => {
-  const dir = await tmp()
+  const dir = tmp()
   await fill(join(dir, 'kept'), MB)
   // deeper than the system takes as one path: made step by step, as a container would
   const seg = 'd'.repeat(200)
@@ -345,7 +347,6 @@ it('a path too long to name is skipped, and files that vanish mid-walk are nothi
   const one = await measure([join(dir, 'kept'), join(dir, 'gone')], ANY)
   expect(one).toMatchObject({ entries: 1, unreadable: [] })
   expect(one.failed).toBeUndefined()
-  await rm(dir, { recursive: true, force: true }).catch(() => {})
 })
 
 it('only the same path unreadable twice in a row stops a container; a failed walk says nothing', async () => {
@@ -459,15 +460,16 @@ it("a container's own filesystem past its limit stops it; a size that cannot be 
 })
 
 it('docker: a container that fills its own filesystem is killed, and the result says why', async () => {
-  const bin = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
+  const bin = tempDir('tiller-fake-docker-')
   const killed = join(bin, 'killed')
   const asked = join(bin, 'asked')
   await writeFile(
     join(bin, 'docker'),
     `#!/bin/sh
+bin="${bin}"
 if [ "$1" = kill ]; then echo "$2" >> "${killed}"; exit 0; fi
 if [ "$1" = inspect ]; then echo "$*" >> "${asked}"; cat "${bin}/layer"; exit 0; fi
-i=0; while [ ! -e "${killed}" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i+1)); done
+${RUNS}
 [ -e "${killed}" ] && exit 137
 exit 0
 `,
@@ -489,6 +491,7 @@ exit 0
       /^inspect --size -f \{\{\.SizeRw\}\} codetiller-/,
     )
     await writeFile(join(bin, 'layer'), `${300 * MB}\n`)
+    await writeFile(join(bin, 'over'), '')
     const res = await sandbox.exec(req)
     const why =
       'its own filesystem (what it wrote outside its workspace, /tmp included) holds more than 0.25 GB, the most it may (factory.container_gb in tiller.yaml).'
@@ -497,6 +500,5 @@ exit 0
     expect((await readFile(killed, 'utf8')).trim()).toMatch(/^codetiller-/)
   } finally {
     process.env.PATH = path
-    await rm(bin, { recursive: true, force: true })
   }
 })

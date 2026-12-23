@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import {
   type AppProbe,
   type DockerDaemonDisk,
@@ -45,7 +45,7 @@ const host = (opts: { sees?: boolean; writes?: boolean; freeKb?: number } = {}):
 })
 
 const input = async (over: Partial<DoctorInput> = {}): Promise<DoctorInput> => ({
-  home: await mkdtemp(join(tmpdir(), 'tiller-doctor-')),
+  home: tempDir('tiller-doctor-'),
   sandbox: host(),
   image: 'codetiller/base:dev',
   runtime: {
