@@ -143,8 +143,8 @@ it('a request becomes a pod: parts of the claim, no token, not root, no capabili
     capabilities: { drop: ['ALL'] },
   })
   expect(c.resources).toEqual({
-    limits: { cpu: '2', memory: '4Gi' },
-    requests: { cpu: '250m', memory: '256Mi' },
+    limits: { cpu: '2', memory: '4Gi', 'ephemeral-storage': '10Gi' },
+    requests: { cpu: '250m', memory: '256Mi', 'ephemeral-storage': '256Mi' },
   })
   expect(pod.spec).toMatchObject({
     restartPolicy: 'Never',
@@ -305,4 +305,43 @@ it('stdout past maxOutput stops the pod and says so, without waiting for it to e
   })
   expect(fine).toMatchObject({ exitCode: 0, stdout: 'ok' })
   expect(fine.overflow).toBeUndefined()
+})
+
+it('of an output longer than it keeps, a pod leaves its start and its end, and a line says so', async () => {
+  const out = `first line\n${'o'.repeat(5000)}\nthe error is here\n`
+  const { sandbox } = await setup(
+    async (io) => {
+      await writeFile(join(io, 'stdout'), out)
+      await writeFile(join(io, 'stderr'), out.replaceAll('oo', 'ee'))
+      return [ended(1)]
+    },
+    { maxOutput: 400 },
+  )
+  const live: string[] = []
+  const res = await sandbox.exec({
+    image: 'img',
+    cmd: ['run'],
+    limits: { timeout_s: 30 },
+    onStdout: (c) => live.push(c),
+  })
+  const left = out.length - 400
+  expect(res.truncated).toBe(true)
+  expect(res.stdout).toBe(
+    `${out.slice(0, 300)}\n[tiller: ${left} bytes of output left out here]\n${out.slice(-100)}`,
+  )
+  expect(res.stderr.startsWith('first line\neee')).toBe(true)
+  expect(res.stderr).toContain(`[tiller: ${left} bytes of output left out here]`)
+  expect(res.stderr.endsWith('e\nthe error is here\n')).toBe(true)
+  expect(live.join('')).toBe(out.slice(0, 300))
+  // an output that fits is whole, and is not marked
+  const { sandbox: roomy } = await setup(
+    async (io) => {
+      await writeFile(join(io, 'stdout'), out.slice(0, 350))
+      return [ended(0)]
+    },
+    { maxOutput: 400 },
+  )
+  const whole = await roomy.exec({ image: 'img', cmd: ['run'], limits: { timeout_s: 30 } })
+  expect(whole.stdout).toBe(out.slice(0, 350))
+  expect(whole.truncated).toBeUndefined()
 })

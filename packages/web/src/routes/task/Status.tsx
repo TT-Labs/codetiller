@@ -760,6 +760,11 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           <ErrorBox error={verify.error} />
         </div>
       ) : null}
+      {experiment.error ? (
+        <div className="border-line border-t px-4 py-3">
+          <ErrorBox error={experiment.error} />
+        </div>
+      ) : null}
       <Named
         title="Newly failing tests"
         tone="danger"

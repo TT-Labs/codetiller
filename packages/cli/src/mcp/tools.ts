@@ -1,5 +1,5 @@
 import { MCP_HEADER, MCP_MARK, type McpCreateTask, type McpTool } from '@codetiller/core'
-import { RUN_FILES } from '@codetiller/server'
+import { RUN_FILES, TEXT_MAX } from '@codetiller/server'
 
 /**
  * The tools of `tiller mcp`: each one HTTP call to the factory's API (`tiller ui`), marked
@@ -134,13 +134,20 @@ function idArg(args: Record<string, unknown>, key: string): string {
     throw new BadArgs(`${key} must be an id as list_tasks or get_task names it, e.g. T-12`)
   return v
 }
-function textArg(args: Record<string, unknown>, key: string, required: true): string
-function textArg(args: Record<string, unknown>, key: string, required?: false): string | undefined
-function textArg(args: Record<string, unknown>, key: string, required = false) {
+/** a text argument; one longer than `max` is refused here, so nothing is sent and no write is counted */
+function textArg(args: Record<string, unknown>, key: string, required: true, max?: number): string
+function textArg(
+  args: Record<string, unknown>,
+  key: string,
+  required?: false,
+  max?: number,
+): string | undefined
+function textArg(args: Record<string, unknown>, key: string, required = false, max = Infinity) {
   const v = args[key]
   if (v === undefined && !required) return undefined
   if (typeof v !== 'string' || (required && !v.trim()))
     throw new BadArgs(`${key} must be ${required ? 'a non-empty' : 'a'} string`)
+  if (v.length > max) throw new BadArgs(`${key} has ${v.length} characters; at most ${max} fit`)
   return v
 }
 /** only the keys the schema names: a client cannot slip another key into a body */
@@ -492,10 +499,15 @@ export const TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'short, as an issue title (at most 300 characters)' },
+        title: {
+          type: 'string',
+          maxLength: 300,
+          description: 'short, as an issue title (at most 300 characters)',
+        },
         body: {
           type: 'string',
-          description: 'what the agent should do and how to tell it is done',
+          maxLength: TEXT_MAX,
+          description: `what the agent should do and how to tell it is done (at most ${TEXT_MAX} characters)`,
         },
         repo: { type: 'string', description: 'owner/name of a repository the factory knows' },
       },
@@ -505,8 +517,8 @@ export const TOOLS: ToolDef[] = [
     async call(t, args) {
       onlyKeys(args, ['title', 'body', 'repo'])
       const body = {
-        title: textArg(args, 'title', true),
-        body: textArg(args, 'body', true),
+        title: textArg(args, 'title', true, 300),
+        body: textArg(args, 'body', true, TEXT_MAX),
         repo: textArg(args, 'repo', true),
       }
       const a = await callApi(t, 'POST', '/tasks', body)
@@ -530,7 +542,8 @@ export const TOOLS: ToolDef[] = [
         id: ID_PROP,
         message: {
           type: 'string',
-          description: 'optional: what the agent should know for this run',
+          maxLength: TEXT_MAX,
+          description: `optional: what the agent should know for this run (at most ${TEXT_MAX} characters)`,
         },
       },
       required: ['id'],
@@ -539,7 +552,7 @@ export const TOOLS: ToolDef[] = [
     async call(t, args) {
       onlyKeys(args, ['id', 'message'])
       const id = idArg(args, 'id')
-      const message = textArg(args, 'message')
+      const message = textArg(args, 'message', false, TEXT_MAX)
       const a = await callApi(
         t,
         'POST',
@@ -561,7 +574,8 @@ export const TOOLS: ToolDef[] = [
         id: ID_PROP,
         message: {
           type: 'string',
-          description: 'the reply the agent reads at the start of its next run',
+          maxLength: TEXT_MAX,
+          description: `the reply the agent reads at the start of its next run (at most ${TEXT_MAX} characters)`,
         },
       },
       required: ['id', 'message'],
@@ -570,7 +584,7 @@ export const TOOLS: ToolDef[] = [
     async call(t, args) {
       onlyKeys(args, ['id', 'message'])
       const id = idArg(args, 'id')
-      const message = textArg(args, 'message', true)
+      const message = textArg(args, 'message', true, TEXT_MAX)
       const a = await callApi(t, 'POST', `/tasks/${id}/enqueue`, { message })
       if (!a.ok) return refusal(a)
       return { facts: { task: pick(a.body.item, TASK_FACTS), next: 'get_task to follow the run' } }

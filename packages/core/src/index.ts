@@ -185,6 +185,7 @@ export {
   trustedPeer,
 } from './ops/proxy-auth.js'
 export { RepoProfileSchema } from './profile/profile.js'
+export { containerGbSetting, gbQuantity, workspaceGbSetting } from './sandbox/disk.js'
 export {
   DockerGateway,
   type ModelGateway,
@@ -201,6 +202,7 @@ export {
   type LocalModels,
   localModelsSetting,
 } from './sandbox/local-models.js'
+export { removeOwnNetworksAtExit } from './sandbox/network.js'
 export {
   PRICES,
   type Prices,
@@ -208,8 +210,18 @@ export {
 } from './sandbox/prices.js'
 export {
   DockerRegistryProxy,
+  REGISTRY_ADMIN_FIX,
+  registryAdminSecret,
   ServiceRegistryProxy,
 } from './sandbox/registry.js'
+export {
+  claimVolumes,
+  REAP_EVERY_MS,
+  reapRunVolumes,
+  recordRunVolumeUse,
+  runVolumeDaysSetting,
+  type VolumeHost,
+} from './sandbox/run-volumes.js'
 export {
   DockerSandbox,
   type Sandbox,

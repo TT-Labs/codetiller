@@ -1,3 +1,4 @@
+import { forgeLine } from './forge-text.js'
 import type { Verdict } from './verdict.js'
 /**
  * A work item (shown as "task") outlives its agent runs. Runs never start on their own:
@@ -177,14 +178,11 @@ export function parseSignal(finalText: string | undefined): {
 /**
  * a subject as git shows it: one line, no surrounding quotes, at most 100 characters. The forge
  * links `#123` and `@login` in commit messages and a squash merge carries them to the default
- * branch, where a closing keyword closes the issue: they lose their `#` and `@`.
+ * branch, where a closing keyword closes the issue: they are broken by a space that shows, as
+ * in every title and subject (`forgeLine`).
  */
 function oneLine(s: string): string | undefined {
-  const t = s
-    .replace(/^["'`]+|["'`]+$/g, '')
-    .replace(/(^|[^\w&])((?:[\w.-]+\/[\w.-]+)?)#(\d+)\b/g, '$1$2$3')
-    .replace(/(^|[^\w/.])@(?=[A-Za-z0-9])/g, '$1')
-    .trim()
+  const t = forgeLine(s.replace(/^["'`]+|["'`]+$/g, '')).trim()
   if (!t) return undefined
   return t.length > 100 ? `${t.slice(0, 99).trimEnd()}…` : t
 }

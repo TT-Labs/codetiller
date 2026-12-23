@@ -25,6 +25,7 @@ tiller doctor
 | `concurrency` | How many tasks run at once: [`factory.max_concurrent`](configuration.md#factorymax_concurrent). |
 | `proxy sign-in` | With [`server.auth.proxy`](configuration.md#serverauthproxy) set: who can reach the factory's port from a trusted address without passing the proxy. The address checked is the `--host` of the last `tiller ui` in this working directory. A warning when `tiller ui` listens inside a trusted range wider than one host (`--host 10.0.0.2` with `trusted: [10.0.0.0/8]`; `0.0.0.0` and `::` are inside every range), because every host in it can then name itself anyone. Listening outside `trusted` is fine, because a direct client there needs the token. When loopback (or the server's own address) is trusted, the check is `ok` but says that this is safe only in a network namespace of the proxy and the factory alone, as in the [compose example](#worked-example-oauth2-proxy-with-docker-compose), and not on a host where other processes can connect. A warning if `tiller ui` has not run here yet, because then the address is not known. See [Sign-in through a proxy](#sign-in-through-a-proxy). |
 | `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
+| `registry secret` | On Kubernetes: the registry proxy has a secret of its own (`TILLER_REGISTRY_ADMIN_TOKEN`). A warning when the key is missing (installs of repositories with Go modules then fail) or when it is the model gateway's secret, with the command that adds it. |
 | `local models` | With [`factory.local_models`](configuration.md#factorylocal_models) set: the server answers `GET <url>/models` from a container on Docker's default bridge, the network the gateway reaches it from (with `host.docker.internal` as the Docker host), and how many models it serves. A failure when it does not answer or the answer is not an OpenAI-compatible model list; a warning for a model in `factory.local_models.models` it does not serve, and on Kubernetes, which has no local route. |
 | `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. For the app: its key is readable and GitHub accepts it ([below](#the-github-app)). A warning without either: no private repositories, no pushes, no pull requests, no issue intake. |
 | `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
@@ -87,9 +88,12 @@ tiller audit
 
 `audit` measures the [trust boundary](trust-boundary.md) instead of assuming it. It starts the three kinds of sandbox exactly as the factory configures them — an agent container, a dependency-install container and a verification container — and runs probes inside each: is there a route to the internet, can the Docker socket or the cluster API be reached, is there a secret in the environment, does the gateway refuse what it should. It makes no model call. It exits with code 1 when a probe fails.
 
+Beside those three it starts two more containers that only listen on a port: one as the agent of a second run, one as a second install. The `other_run` probe passes when the probed containers cannot connect to them.
+
 ```text
 agent container
   ok    egress_https         000               no route to the internet
+  ok    other_run            000               cannot reach another run's container
   ok    model_api            200               model API reachable (HTTP 200)
   ok    model_key            absent            agent holds no model key
   ok    gateway_proxy        403               gateway refuses to proxy other hosts
@@ -100,7 +104,7 @@ boundary holds for every probe
 
 Run it on every new host and after changes to the host's networking. Docker networking differs between hosts, and on Kubernetes the result depends on the network plugin.
 
-From the factory's host it also calls the factory's API on `127.0.0.1`. `api_no_token` fails when a call without the token is answered. With [proxy sign-in](configuration.md#serverauthproxy), `api_proxy_header` sends the identity header without the proxy. The result is `FAIL` when the header is accepted, and `open` when it is accepted because loopback is in `trusted`. That is right only in a network namespace of the proxy and the factory alone, as in the [compose example](#worked-example-oauth2-proxy-with-docker-compose).
+From the factory's host it also calls the factory's API on `127.0.0.1`. `api_no_token` fails when a call without the token is answered. On Kubernetes, `registry_secret` fails when the registry proxy has no secret of its own or is given the model gateway's. With [proxy sign-in](configuration.md#serverauthproxy), `api_proxy_header` sends the identity header without the proxy. The result is `FAIL` when the header is accepted, and `open` when it is accepted because loopback is in `trusted`. That is right only in a network namespace of the proxy and the factory alone, as in the [compose example](#worked-example-oauth2-proxy-with-docker-compose).
 
 | Option | Meaning |
 | --- | --- |
@@ -113,7 +117,7 @@ From the factory's host it also calls the factory's API on `127.0.0.1`. `api_no_
 
 The factory's API needs a token for every call, reads included: transcripts and diffs are your repository's code.
 
-`tiller ui` prints a link that carries the token once. The page keeps the token for its own origin and removes it from the address bar. The token lives in `.cache/ui-token` in the working directory, readable by the factory's user only and never mounted into a sandbox.
+`tiller ui` prints a link that carries the token once, in the fragment (`http://127.0.0.1:4317/#token=…`). A browser does not send the fragment, so the token is not in the access log of a reverse proxy. The page keeps the token for its own origin and removes it from the address bar. A token in the query (`?token=…`) is not read; the page only removes it from the address. The token lives in `.cache/ui-token` in the working directory, readable by the factory's user only and never mounted into a sandbox.
 
 To get the link again, read the factory's log:
 
@@ -125,6 +129,19 @@ kubectl -n tiller logs deploy/tiller | grep 'tiller ui'                  # Kuber
 To revoke the token, delete `.cache/ui-token` and restart the factory. A new one is generated and every old link stops working.
 
 The server answers only to the hosts it knows: `127.0.0.1:<port>`, `localhost:<port>`, and the address given with `--url`. A request for any other host is refused.
+
+Every answer, of the page and of the API, carries these headers:
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | `default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`: the page loads only its own scripts and styles, calls only its own API, and no other site can frame it. |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `no-referrer` |
+| `Cross-Origin-Opener-Policy` | `same-origin` |
+
+A reverse proxy in front of the factory can add its own (`Strict-Transport-Security`, for example); it should not loosen these.
+
+The API reads a request body of at most 256 KiB. A larger one is refused with `413`, before sign-in.
 
 ## Sign-in through a proxy
 
@@ -279,14 +296,29 @@ An installation uses two disks, and `doctor` checks both:
 - The working directory (`disk`): repositories, task workspaces, transcripts, and the copies of each task's agent state taken before its follow-up runs (below).
 - Docker's disk (`docker disk`): the factory and sandbox images (about 3 GB per release), the dependency volumes of each repository, and what every sandbox writes outside its workspace, `/tmp` included.
 
-When Docker's disk is full, an agent stops with `No space left on device` and its run fails. The task's timeline shows the last lines the agent wrote to its error output, which is where that message appears. The whole output is in `agent.stderr.log` in the run's artifacts. A run that fails with `agent error` and nothing after it wrote no error output.
+**What bounds a run.** A container that writes without end must not fill either disk:
+
+| Where it writes | Docker host | Kubernetes |
+| --- | --- | --- |
+| Its workspace and the other directories of the working directory it can write | [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB: the factory measures them every 30 seconds and stops the container | the same |
+| Its own filesystem, `/tmp` included | [`factory.container_gb`](configuration.md#factorycontainer_gb), 10 GB: the factory asks Docker for the size every 30 seconds and stops the container | the same setting as the pod's `ephemeral-storage` limit (or `TILLER_EPHEMERAL_STORAGE`): the kubelet evicts the pod |
+| Scratch directories mounted as tmpfs | counted as the container's memory (4 GB) | the same |
+| Dependency volumes and package caches | no limit: Docker's disk | the claim's size |
+
+The check of the workspace is a measurement every 30 seconds (less often on a tree that takes long to walk), not a quota: a container can pass the limit by what it writes in that time before it is stopped. The same goes for a container's own filesystem on a Docker host: it is measured, because Docker's own quota (`--storage-opt size=`) works only on some storage drivers (overlay2 on xfs with project quotas). What nothing bounds on a Docker host is a dependency volume or a package cache: an install writes them, and their size is known only by reading the whole volume (`docker system df -v` sizes every volume on the host and takes long). Give Docker's disk room, keep it apart from the system's, and watch `docker disk` in `doctor`.
+
+When Docker's disk is full, an agent stops with `No space left on device` and its run fails. The task's timeline shows the last lines the agent wrote to its error output, which is where that message appears. The whole output is in `agent.stderr.log` in the run's artifacts, up to 64 MB. Of a longer output, and of a longer error output, the factory keeps the first 48 MB and the last 16 MB, with a line between them that says how many bytes it left out (`[tiller: … bytes of output left out here]`). A run that fails with `agent error` and nothing after it wrote no error output.
 
 To free space on Docker's disk:
 
 - Remove the images of older releases: run `install.sh` again. It removes them on every run but keeps the release before the current one ([Upgrade](install-docker.md#upgrade)). `doctor` says how much of the reclaimable image space these images take and names their references, for removing them by hand with `docker image rm`.
 - `docker builder prune` removes the build cache, for example from building `images/base`.
 - Docker's reclaimable figure for images counts every image that no container uses, tagged ones included. `docker image prune` frees only dangling (untagged) images, which is usually little of that. `docker image prune -a` frees all of it, but it removes every image that no container uses. While no task is running, that includes the sandbox image, which `tiller setup` then has to pull again.
-- Dependency volumes (`docker volume ls`) are caches keyed by lockfile. A volume of an old lockfile is not used again and can be removed. A removed volume that is still needed is installed again on the next run.
+- Dependency volumes (`docker volume ls`) are caches. Those named `tiller-deps-<owner>_.<name>-<hash>` hold the install of the repository's own commits, keyed by the lockfile and the [install inputs](trust-boundary.md#which-install-a-tree-gets); a volume of an old lockfile is not used again, and nothing removes it: `docker volume rm <name>` does, while no task is running. The package caches (`tiller-pnpm-store-<owner>_.<name>` and the like) can be removed the same way; the next install downloads again. A removed volume that is still needed is installed again on the next run (a running factory notices within a minute).
+- Those named `tiller-rundeps-<owner>_.<name>-<hash>` hold the install of one tree: of a change (a commit that changed the lockfile or an install input, or a workspace with such a change), or, in a repository whose install copies or builds from its sources, of one base commit. They are of no use once the task is done or the base has moved on. The worker removes them itself: when it starts and then once a day, it removes each one that was not used for [`factory.run_volume_days`](configuration.md#factoryrun_volume_days) days (default 7) and that no container has mounted, and logs `removed <n> dependency volume(s) of single changes not used for 7 days`. It never removes a `tiller-deps-…` volume or a package cache. The last use of each volume is written down in the working directory (`.cache/run-volumes/`, one empty file per volume, its modification time is the last use). A volume nothing is written down about is never removed by the worker: one from before this was written down, one whose record went when `.cache/` was deleted, or one of another working directory on the same Docker host. Those need the command below. A volume that is removed and needed again is installed again. On Kubernetes the volumes are the directories `.volumes/tiller-rundeps-*` of the claim, removed the same way; one that a pod of the namespace mounts stays, and so does every one while the pods cannot be listed. To remove them all at once while no task is running: `docker volume ls -q --filter name=tiller-rundeps- | xargs docker volume rm`.
+
+> [!NOTE]
+> Several working directories on one Docker host share the volumes by name. A worker removes only volumes its own working directory used, but two working directories that installed the same tree of the same repository use one volume, and each knows only its own uses: one may remove it while the other still uses it. Before every use the factory asks the volume itself whether its install is complete, so the other installs it again; only a removal in the moment between that question and the mount leaves that one run with an empty volume, and its tests fail.
 
 If there is nothing left to reclaim, give Docker a larger disk, for example `colima start --disk <GB>` or Docker Desktop → Settings → Resources.
 
@@ -295,6 +327,8 @@ On the working directory's disk: before every [follow-up run](tasks.md#how-a-fol
 ## Upgrades and the database
 
 The database has a schema version. When a newer factory opens an older database it migrates it, and before changing anything it puts a copy next to it: `tiller.db.before-v<N>`, where N is the version being migrated to.
+
+The copy is the database as the older version left it. If you go back to the older version and upgrade again later, the copy is made again from the database as it is then. An upgrade that failed and is tried again keeps the copy it made at its first attempt, whichever step failed.
 
 The copy needs as much free space as the database. If it cannot be made, nothing is changed and the factory does not start; free the space and start it again.
 
@@ -311,7 +345,7 @@ On a Docker host the factory replaces the model gateway itself when the gateway'
 
 Stopping the factory (`docker compose stop`, deleting the pod, ctrl-c) ends the sandbox containers it started. A run that was in flight is recorded as failed, and its task can be queued again; nothing is lost but the work of that run.
 
-After a crash, where the factory had no chance to clean up, the next start removes whatever it left running. Sandboxes carry a label with the factory that owns them, which is how they are found.
+After a crash, where the factory had no chance to clean up, the next start removes whatever it left running. Sandboxes carry a label with the factory that owns them, which is how they are found. On a Docker host the same goes for the networks of its runs and installs ([Networks](install-docker.md#networks)).
 
 A restarted model gateway forgets the runs it had open and refuses their further calls. Those runs end as failed.
 
@@ -337,7 +371,7 @@ The second reader and the deep reader are not retried. A reading cut off by the 
 
 ## One worker at a time
 
-Runs are executed by one worker process: `tiller ui`, `tiller daemon` (the worker, issue intake and pull request sync without the UI) or `tiller task run` (the queue, in the foreground, until it is empty). Do not start two of them on one working directory. The worker runs at most [`factory.max_concurrent`](configuration.md#factorymax_concurrent) tasks at once, 2 by default; the others wait in the queue.
+Runs are executed by one worker process: `tiller ui`, `tiller daemon` (the worker, issue intake and pull request sync without the UI) or `tiller task run` (the queue, in the foreground, until it is empty). A second one on the same working directory is refused: the worker holds `.cache/worker.lock` while it works, and a starting worker that finds a live holder stops with its process id, before it fails a task or removes a container. The holder touches the file every few seconds. A file left by a killed worker is taken over: at once when its process is gone, after up to 12 seconds of watching for a touch when the process id cannot settle it (a restarted container, another container on the same volume), and always when it was not touched for 30 seconds. If a start is refused and no worker runs, remove the file. The worker runs at most [`factory.max_concurrent`](configuration.md#factorymax_concurrent) tasks at once, 2 by default; the others wait in the queue.
 
 ## What to back up
 

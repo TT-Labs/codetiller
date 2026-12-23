@@ -35,6 +35,21 @@ export function parseClaudeStream(transcript: string): ResultEvent | undefined {
 const STATE_DIR = '/tiller/claude'
 
 /**
+ * Flags of a run on a tree another agent wrote (a reader's). Without them Claude Code loads the
+ * tree's `.claude/settings.json` and `.claude/settings.local.json` (hooks: commands run in this
+ * container on every prompt and tool call, able to block reads or add context), `.mcp.json`,
+ * `.claude/` skills, agents, commands and rules, and `CLAUDE.md`, `.claude/CLAUDE.md` and
+ * `CLAUDE.local.md`: the change under review would steer its own reading. `user` keeps the
+ * settings of the config dir, which the tree cannot reach; `--strict-mcp-config` leaves only MCP
+ * servers named on the command line (none).
+ * Checked against the pinned 2.1.325 (images/base) with each of these planted and the requests to
+ * the model API recorded: all of them run or reach the model without the flags, none with them.
+ * A `.env` or `bunfig.toml` in the tree is not read either way. Not checked by running: a
+ * `CLAUDE.md` in a subdirectory, which loads only when the agent reads there.
+ */
+export const NO_PROJECT_CONFIG = '--setting-sources user --strict-mcp-config'
+
+/**
  * Shell lines run before the agent in a container without internet. pnpm otherwise tries to fetch
  * the version a repo pins and to check the lockfile against the registry, and waits 70 s per call
  * before giving up (measured: vanilla zod runs 50 % slower). A wrapper earlier in PATH passes the
@@ -61,10 +76,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    */
   request(input: AgentRunInput): ExecRequest {
     const { image, workspace, promptFile, setup, volumes, tmpfs, config, env } = input
-    const { stateDir, resumeSession, onStdout, readOnly, network } = input
+    const { stateDir, resumeSession, onStdout, readOnly, network, untrustedTree } = input
     if (resumeSession && !/^[A-Za-z0-9-]+$/.test(resumeSession))
       throw new Error(`bad session id ${resumeSession}`)
-    // TODO verify flags against pinned CLI version
     const claude = [
       'claude -p "$(cat /tiller/prompt.md)"',
       '--output-format stream-json --verbose',
@@ -74,6 +88,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       // no web lookups: the fix is public on GitHub (benchmark leak). The network itself is
       // closed by the model gateway; this keeps the agent from trying.
       `--disallowedTools WebFetch WebSearch${readOnly ? ' Edit Write NotebookEdit' : ''}`,
+      ...(untrustedTree ? [NO_PROJECT_CONFIG] : []),
       ...(resumeSession ? [`--resume ${resumeSession}`] : []),
     ].join(' ')
     const steps = [
@@ -107,13 +122,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const res = await input.sandbox.exec(this.request(input))
     const ev = parseClaudeStream(res.stdout)
     const { version, stderr } = takeHarnessVersion(res.stderr)
-    const exit = res.timedOut
-      ? 'timeout'
-      : ev?.subtype === 'error_max_budget_usd'
-        ? 'budget'
-        : !ev || ev.is_error || res.exitCode !== 0
-          ? 'error'
-          : 'ok'
+    const exit = res.stopped
+      ? 'error'
+      : res.timedOut
+        ? 'timeout'
+        : ev?.subtype === 'error_max_budget_usd'
+          ? 'budget'
+          : !ev || ev.is_error || res.exitCode !== 0
+            ? 'error'
+            : 'ok'
     return {
       exit,
       cost_usd: ev?.total_cost_usd ?? null,
@@ -126,9 +143,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       transcript: res.stdout,
       finalText: ev?.result,
       stderr,
-      ...(exit === 'error' && ev?.subtype === 'error_max_turns'
-        ? { limit: 'max_turns' as const }
-        : {}),
+      ...(res.stopped
+        ? { limit: `stopped: ${res.stopped}` as const }
+        : exit === 'error' && ev?.subtype === 'error_max_turns'
+          ? { limit: 'max_turns' as const }
+          : {}),
       ...(ev?.is_error ? { result_is_error: true as const } : {}),
       session_id: ev?.session_id,
     }

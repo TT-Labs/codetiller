@@ -6,6 +6,8 @@
 # placeholder key, so only the probe that needs a real one (model_api) may fail.
 #   TILLER_VERSION  release to install (0.1.1 or v0.1.1); empty = the latest
 #   TILLER_BUILD=1  this checkout's deploy/ with the images built here, instead of a release
+#   TILLER_FILES    a dir that holds a release's install.sh and compose.yaml, used in place of the
+#                   published ones (a release checks itself before it is published); needs TILLER_VERSION
 #   TILLER_PORT     port of the dashboard on the host (default 4317)
 # Runs in CI (.github/workflows/install.yml); locally against any docker context:
 #   DOCKER_CONTEXT=colima-tiller-clean .github/scripts/install-check.sh
@@ -28,9 +30,15 @@ else
     base=https://github.com/TT-Labs/codetiller/releases/latest/download
     unset TILLER_VERSION
   fi
-  echo "== install from $base"
-  # as the docs say: the two release files, then sh install.sh
-  (cd "$dir" && curl -fsSLO "$base/install.sh" && curl -fsSLO "$base/compose.yaml")
+  if [ -n "${TILLER_FILES:-}" ]; then
+    [ -n "$version" ] || { echo "TILLER_FILES needs TILLER_VERSION" >&2; exit 1; }
+    echo "== install $version with the files in $TILLER_FILES"
+    cp "$TILLER_FILES/install.sh" "$TILLER_FILES/compose.yaml" "$dir/"
+  else
+    echo "== install from $base"
+    # as the docs say: the two release files, then sh install.sh
+    (cd "$dir" && curl -fsSLO "$base/install.sh" && curl -fsSLO "$base/compose.yaml")
+  fi
 fi
 
 started=$(date +%s)

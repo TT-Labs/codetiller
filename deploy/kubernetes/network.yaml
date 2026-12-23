@@ -2,6 +2,33 @@
 # k3s do; plain flannel does not). The factory does not take that on trust: every sandbox pod
 # first tries an address these rules forbid, and runs nothing while it answers.
 
+# Every pod of the namespace, whatever its labels: nothing in, nothing out. The policies below
+# add what each kind of pod needs. A pod that carries none of their labels (one the factory's
+# service account was made to create with other labels, say) has no network at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# The factory. In: nothing from other pods. `kubectl port-forward` and the kubelet's probes are
+# not connections from a pod and still work; an ingress controller needs a policy of its own that
+# admits its pods to port 4317 (docs/operations.md, "Other proxies, and Kubernetes").
+# Out: the policy `factory-egress`, in a file of its own: factory-egress-open.yaml (everything;
+# what the kustomization applies) or factory-egress.yaml (only what the factory needs, with your
+# API server's address filled in).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: factory
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tiller
+  policyTypes: [Ingress]
+---
 # every sandbox pod: nothing in, nothing out ...
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -91,7 +118,8 @@ spec:
       ports:
         - { protocol: TCP, port: 443 }
 ---
-# the registry proxy: asked by installs; out to the registries
+# the registry proxy: asked by installs, and by the factory (which Go modules an install may
+# read); out to the registries
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -107,6 +135,9 @@ spec:
             matchLabels:
               app.kubernetes.io/name: tiller-sandbox
               tiller-network: tiller-install
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tiller
       ports:
         - { protocol: TCP, port: 8081 }
   egress:

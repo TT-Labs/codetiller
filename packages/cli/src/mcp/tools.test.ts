@@ -306,6 +306,10 @@ describe('a call the HTTP API refuses is a refused tool call', () => {
       ['create_task', { title: 't', body: 'b', repo: 'o/r', config: 'c0' }],
       ['create_task', { title: 't', repo: 'o/r' }],
       ['answer', { id: task }],
+      // longer than the server takes: said here, not sent to be refused there
+      ['answer', { id: task, message: 'x'.repeat(20_001) }],
+      ['queue_task', { id: task, message: 'x'.repeat(20_001) }],
+      ['create_task', { title: 't', body: 'x'.repeat(20_001), repo: 'o/r' }],
       ['get_task', { id: '../etc' }],
       ['get_diff', { id: task, limit: 0 }],
       ['get_run_file', { id: task, run_id: 'run-1', file: 'secrets' }],

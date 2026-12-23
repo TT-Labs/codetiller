@@ -24,7 +24,7 @@ issue → preflight → queue → sandbox + workspace → agent
 
 ## What stays with humans
 
-A human queues a run, or an agent over [MCP](mcp.md) when you allow it writes. A human merges: no MCP tool merges, accepts removed tests or chooses a model. Importing an issue never starts work, and a comment on a pull request reaches the agent only when it comes from the repository's owner, a member of its organization or a collaborator.
+A human queues a run, or an agent over [MCP](mcp.md) when you allow it writes. A human merges: no MCP tool merges, accepts removed tests or chooses a model. Importing an issue never starts work, and a comment on a pull request reaches the agent only when it comes from someone who may push to the repository.
 
 Two exceptions are opt-in per repository, for tasks made from security alerts only. With [`security.queue: auto`](configuration.md#automatic-queueing) the factory queues them itself, within daily limits. With [`security.merge: auto`](configuration.md#auto-merge) it may turn on GitHub's auto-merge for a dependency bump that passes every rule; GitHub then merges it once the branch protection is satisfied. The factory never calls merge itself, and a human on the pull request switches auto-merge off.
 

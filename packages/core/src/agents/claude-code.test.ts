@@ -1,6 +1,11 @@
 import { expect, it } from 'vitest'
 import { versionProbe } from './agent.js'
-import { ClaudeCodeAdapter, OFFLINE_PRELUDE, parseClaudeStream } from './claude-code.js'
+import {
+  ClaudeCodeAdapter,
+  NO_PROJECT_CONFIG,
+  OFFLINE_PRELUDE,
+  parseClaudeStream,
+} from './claude-code.js'
 
 it('finds final result event', () => {
   const t = [
@@ -67,4 +72,46 @@ it('reports the CLI version the probe wrote, and leaves its line out of stderr',
   const unknown = await run('tiller-harness-version: \n')
   expect(unknown.harness_version).toBeUndefined()
   expect(unknown.exit).toBe('ok')
+})
+
+it('a run on a tree under review loads no project configuration; a run on the task tree does', () => {
+  const input = {
+    sandbox: {
+      exec: async () => ({ exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }),
+    },
+    image: 'img',
+    workspace: '/ws',
+    promptFile: '/p.md',
+    config: {
+      name: 'c',
+      harness: 'claude-code' as const,
+      model: 'm',
+      skills: [],
+      prompt_template: 'p',
+      limits: { max_turns: 5, timeout_s: 60, budget_usd: 1 },
+    },
+    env: {},
+  }
+  const claudeLine = (more: object) =>
+    (new ClaudeCodeAdapter().request({ ...input, ...more }).cmd[2] as string)
+      .trimEnd()
+      .split('\n')
+      .at(-1) as string
+  // the tree's .claude/settings.json (hooks), .mcp.json, skills and CLAUDE.md stay unread, for
+  // a reader with a shell as for one without
+  expect(NO_PROJECT_CONFIG).toBe('--setting-sources user --strict-mcp-config')
+  for (const reader of [{ readOnly: true }, { readOnly: false }]) {
+    const line = claudeLine({ ...reader, untrustedTree: true })
+    expect(line.startsWith('claude -p')).toBe(true)
+    expect(line).toContain(` ${NO_PROJECT_CONFIG}`)
+    // no MCP server is named on the command line, so strict leaves none
+    expect(line).not.toContain('--mcp-config')
+  }
+  // a write run, and a read-only run on the task's own tree (preflight, approach): the context
+  // file carries the skills, so project sources stay on
+  for (const own of [{}, { readOnly: true }, { resumeSession: 'abc-123' }]) {
+    const line = claudeLine(own)
+    expect(line).not.toContain('--setting-sources')
+    expect(line).not.toContain('--strict-mcp-config')
+  }
 })

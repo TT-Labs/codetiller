@@ -24,7 +24,8 @@ export function TaskPage() {
   const [tab, setTab] = useTabParam<TabId>(TABS, 'timeline')
   usePageTitle(data ? `${data.item.id} ${data.item.title}` : id)
   if (isLoading) return <Loading what="task" />
-  if (error || !data) return <ErrorBox error={error ?? 'not found'} />
+  // a failed refresh keeps the task on the page: what a person is typing below must not be lost
+  if (!data) return <ErrorBox error={error ?? 'not found'} />
   const { item, runs } = data
   const head = runs.at(-1)?.commit_sha ?? runs.at(-1)?.id ?? 'none'
 
@@ -75,9 +76,15 @@ export function TaskPage() {
         actions={<CloseActions item={item} pr={data.pr} />}
       />
       <div className="space-y-6">
-        <StatusBlock data={data} />
-        <ApproachGate data={data} />
-        <Composer data={data} />
+        {error ? (
+          <ErrorBox
+            error={`Could not refresh the task, showing it as last read: ${error.message}`}
+          />
+        ) : null}
+        {/* keyed by task: a draft or a tick of one task never shows on another */}
+        <StatusBlock key={`status-${item.id}`} data={data} />
+        <ApproachGate key={`approach-${item.id}`} data={data} />
+        <Composer key={`composer-${item.id}`} data={data} />
         <div className="space-y-4">
           <Tabs<TabId>
             label="Task views"
@@ -98,8 +105,17 @@ export function TaskPage() {
 
 function CloseActions({ item, pr }: { item: TaskDetail['item']; pr: TaskDetail['pr'] }) {
   const close = useCloseTask(item.id)
+  // what core's CANCELLABLE lists: a running preflight too (read-only, its result is dropped)
   if (
-    !['IMPORTED', 'QUEUED', 'WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED'].includes(item.state)
+    ![
+      'IMPORTED',
+      'QUEUED',
+      'PREFLIGHT',
+      'WAITING_FOR_HUMAN',
+      'REVIEW',
+      'PR_OPEN',
+      'FAILED',
+    ].includes(item.state)
   )
     return null
   return (

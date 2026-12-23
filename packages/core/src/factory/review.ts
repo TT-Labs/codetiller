@@ -6,6 +6,7 @@ import { UserError } from '../util/errors.js'
 import { globProblem, matchGlobs } from '../util/glob.js'
 import { factoryOnlyError } from './preflight.js'
 import type { ProofResult } from './proof.js'
+import { reportObject } from './report-json.js'
 
 /**
  * The second reader. After a change passed verification, a read-only agent reads it
@@ -143,7 +144,9 @@ export function parseReview(
   const blocks = [...(finalText ?? '').matchAll(FENCE)]
   const raw = blocks.at(-1)?.[1]
   if (!raw) throw new Error(`no JSON block in the ${readerName(reader)}'s answer`)
-  const report = withoutIds(ReviewReportSchema.parse(JSON.parse(raw)))
+  const report = withoutIds(
+    ReviewReportSchema.parse(reportObject(raw, ['findings'], `the ${readerName(reader)}'s report`)),
+  )
   // the deep reader's prompt always asks for a failing case: one it names is a concern (#209)
   return classified(report, reader === 'second' ? classify : 'scenario')
 }
@@ -913,15 +916,63 @@ export function provenTestText(p: ProvenTest): string {
   ].join('\n')
 }
 
+/** white space that does not end a line */
+const LINE_SPACE = String.raw`[^\S\n\r\u2028\u2029]`
+/**
+ * What may stand before an answer line of the agent's summary (`Fixed finding …`, `Refuse …`),
+ * as a pattern: a quote, a list marker (a numbered one too), emphasis, a backtick. White space
+ * of the line only, never a line's end: used after `^` over many lines, a class that crossed
+ * lines would read every run of blank lines once per line of it.
+ */
+export const ANSWER_START = String.raw`(?:${LINE_SPACE}|[>*_\`+-])*(?:\d+[.)](?:${LINE_SPACE}|[*_\`])*)?`
+/** what follows the answer's subject: a colon, emphasis around it */
+export const ANSWER_SEP = String.raw`[*_\`]*[ \t]*:[*_\`]*[ \t]*`
+/**
+ * A dash in the colon's place, with a space after it. Taken only where what stands around it
+ * cannot be plain prose: before a test's path, after a path in backticks. A refusal of a finding
+ * is final, so it needs its colon.
+ */
+export const ANSWER_DASH = String.raw`[*_\`]*[ \t]*[-–—](?=\s)[*_\`]*[ \t]*`
+
+/** does the word name a file: a directory in it, or an extension */
+export const pathLike = (word: string) => /\/|\.[A-Za-z0-9]+$/.test(word)
+
+/** an answer's words without the closing half of the emphasis or backticks around its line */
+export function answerWords(text: string): string {
+  let words = text.trim()
+  if ((words.match(/`/g)?.length ?? 0) % 2) words = words.replace(/`$/, '')
+  if ((words.match(/\*\*/g)?.length ?? 0) % 2) words = words.replace(/\*\*$/, '')
+  return words.trim()
+}
+
+/**
+ * A path as the agent wrote it, as the repository has it (and as a proof names its test, by
+ * file): no `./`, no `/workspace/`, no `:line`, no test name after `::`. Its own characters stay:
+ * an underscore is part of a name (`__tests__/`), never emphasis.
+ */
+export const answerPath = (path: string) =>
+  path
+    .replace(/::.*$/, '')
+    .replace(/:\d+(?::\d+)?$/, '')
+    .replace(/^(?:\/workspace\/|\.\/)+/, '')
+
+/** a path written outside backticks, without the bold, the stray backtick or the full stop around it */
+export const barePath = (word: string) => answerPath(word.replace(/^[*`]+|[*`.,;]+$/g, ''))
+
 /**
  * The proven tests the agent refused in its summary: one line each, `Refuse test <path>:
- * <reason>` (the path also in backticks, the line also as a list item or quote), by path; a
- * later line for the same path wins.
+ * <reason>` (the path also in backticks, the line also as a list item, numbered or not, a quote,
+ * or in emphasis), by path; a later line for the same path wins. A `:line` or a test's name
+ * (`::name`) after the path belongs to it, not to the reason.
  */
 export function parseRefusals(summary: string): Map<string, string> {
   const out = new Map<string, string>()
-  const line = /^[\s>*-]*refuse(?:d)?\s+(?:the\s+)?test\s+`?([^`\s:]+)`?\s*:\s*(\S.*)$/gim
-  for (const m of summary.matchAll(line)) out.set(m[1] as string, (m[2] as string).trim())
+  const line = new RegExp(
+    String.raw`^${ANSWER_START}refuse(?:d)?\s+(?:the\s+)?test\s+\**(?:\`([^\`]+)\`(?:${ANSWER_SEP}|${ANSWER_DASH})|([^\`\s:*]+(?:::[^\`\s:*]+)*(?::\d+){0,2})${ANSWER_SEP})(\S.*)$`,
+    'gim',
+  )
+  for (const m of summary.matchAll(line))
+    out.set(answerPath((m[1] ?? m[2]) as string), answerWords(m[3] as string))
   return out
 }
 
@@ -1058,6 +1109,7 @@ export type RoundAnswer = z.infer<typeof RoundAnswerSchema>
 export function parseRoundAnswer(finalText: string | undefined): RoundAnswer {
   const raw = [...(finalText ?? '').matchAll(FENCE)].at(-1)?.[1]
   if (!raw) throw new Error("no JSON block in the second reader's answer")
+  // no strictness here: an answer that names nothing resolves nothing, and every sent finding stays open
   const answer = RoundAnswerSchema.parse(JSON.parse(raw))
   return { ...answer, findings: withoutIds({ summary: '', findings: answer.findings }).findings }
 }

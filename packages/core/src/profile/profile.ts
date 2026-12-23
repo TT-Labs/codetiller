@@ -89,4 +89,12 @@ export const RepoProfileSchema = z.object({
   sensitive_paths: z.array(z.string()).default([]),
 })
 
-export type RepoProfile = z.infer<typeof RepoProfileSchema>
+export type RepoProfile = z.infer<typeof RepoProfileSchema> & {
+  /**
+   * The Go modules an install of this profile may read through the registry proxy
+   * (workspace/go-modules.ts). Not part of the file: the factory sets it from git at the task's
+   * base commit, and whatever a file says under this name is dropped when it is read. Absent =
+   * nothing of Go is served.
+   */
+  goModules?: string[]
+}

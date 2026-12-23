@@ -1,5 +1,11 @@
 # The factory's whole reach into the cluster: pods of its own namespace. Sandbox pods get no
 # service account token at all.
+#
+# The right to create pods in a namespace is the right to mount what the namespace holds: whoever
+# has this service account's token could ask for a pod that mounts tiller-secrets (the model key,
+# which the factory itself never gets). admission.yaml closes that where the cluster has
+# ValidatingAdmissionPolicy (Kubernetes 1.30); it is applied apart from the rest, by a cluster
+# admin. See docs/install-kubernetes.md#the-factorys-reach-into-the-cluster.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

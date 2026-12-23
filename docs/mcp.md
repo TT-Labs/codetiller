@@ -154,11 +154,13 @@ Write tools, with `write` in `server.mcp.tools` as well. Each counts toward `wri
 | `sync_prs` | `POST /api/tasks/sync` | Read the factory's pull requests now. |
 | `cancel_task` | `POST /api/tasks/:id/cancel` | Cancel a task that is not running. |
 
+A message (`queue_task`, `answer`) and a task's body (`create_task`) take at most 20,000 characters, a title 300. A longer one is refused by the tool before anything is sent, and by the API with `400` and the field's name: nothing is queued or created without it.
+
 `get_task` and `queue_task` tell the client how long the stages take (a preflight a few minutes, a run 5–15 minutes, verification a few minutes more) and not to ask more often than every few minutes, but to stop and report what it queued.
 
 ### New tasks are issues
 
-With `server.mcp.create_task: issue` (the default and the recommended value), `create_task` does what a person would: the factory opens an issue in the repository's tracker with the client's title and body, adds the repository's factory label and imports it at once. The task's source is `github` and its `external_url` is the issue, so it can be found, commented on and closed in the tracker like other work. The issue ends with a line saying it was opened through MCP. Only the title, the body and the label reach the tracker.
+With `server.mcp.create_task: issue` (the default and the recommended value), `create_task` does what a person would: the factory opens an issue in the repository's tracker with the client's title and body, adds the repository's factory label and imports it at once. The task's source is `github` and its `external_url` is the issue, so it can be found, commented on and closed in the tracker like other work. The issue ends with a line saying it was opened through MCP. Only the title, the body and the label reach the tracker. Mentions, issue references, images and HTML in the body are made inert first (see [`create_task`](configuration.md#servermcp)).
 
 - A repository without a label (onboarded with `--label none`), or a factory without a GitHub token, is refused with the next step: set a label with `tiller repo add <owner/name> --label tiller`, or set `create_task: local`.
 - `local` makes a task in the factory only, with no issue: for repositories without a tracker.

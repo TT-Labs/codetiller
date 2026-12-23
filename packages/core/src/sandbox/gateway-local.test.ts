@@ -371,9 +371,7 @@ it('without a local server the route answers 503 and says what to set', async ()
   expect(await message(res)).toBe(
     'gateway: local models are not configured (factory.local_models.url)',
   )
-  expect((await fetch(`${bare}/healthz`).then((r) => r.json())) as object).toMatchObject({
-    local: null,
-  })
+  expect(await fetch(`${bare}/healthz`).then((r) => r.json())).toEqual({ ok: true })
   expect(seen.length).toBe(before)
 })
 

@@ -52,6 +52,15 @@ export class DailyBudgetSpentError extends UserError {
 }
 
 /**
+ * `configFor` of a run the factory started on its own found the rest of the day not spent but
+ * held by other runs in flight (`SecurityDay.reserve`). The run does not start now;
+ * `Runs.execute` puts the task back in the queue, where it waits for one of them to end.
+ */
+export class DailyBudgetReservedError extends UserError {
+  override name = 'DailyBudgetReservedError'
+}
+
+/**
  * A task whose base commit is on neither the branch its pull request would target nor the
  * default branch: its run does not start (`FactoryBase.startedOn`).
  */
@@ -146,7 +155,7 @@ export class FactoryBase {
     this.paths = new Paths(deps)
     this.profiles = new Profiles(deps)
     this.launcher = new Launcher(deps)
-    this.securityDay = new SecurityDay(deps.items)
+    this.securityDay = new SecurityDay(deps.items, kick)
     this.rateLimits = new RateLimits(deps.items)
   }
 
@@ -517,7 +526,9 @@ export class FactoryBase {
     /**
      * `dailyCap`: the run is one the factory started on its own (decided when it left the queue,
      * `SecurityDay.startedByFactory`): its budget is at most what is left of the repository's
-     * `max_cost_usd_per_day` today, and none left is an error. Never for the second reader.
+     * `max_cost_usd_per_day` today, less what the other such runs in flight were given, and
+     * too little left to be of use (`SecurityDay.share`) is an error. What it is given is held for the task (`SecurityDay.reserve`) until
+     * the caller releases it. Never for the second reader.
      */
     opts: { dailyCap?: boolean } = {},
   ): Promise<Config> {
@@ -529,18 +540,22 @@ export class FactoryBase {
     if (source !== 'config') this.models.check(model, config.harness)
     const limits = runLimits(config, this.deps.modelLimits?.[model])
     // a run the factory started on its own may spend no more than is left of the day's limit
-    const left = opts.dailyCap
-      ? this.securityDay.left(item.repo, this.security(item.repo))
-      : undefined
-    if (left !== undefined && left <= 0)
-      throw new DailyBudgetSpentError(
-        `${securitySetting(item.repo, 'max_cost_usd_per_day')} is spent for today (UTC)`,
-      )
+    // (no await from here to `reserve`: two runs must not be given the same money)
+    const security = this.security(item.repo)
     const out = { ...config, model, limits }
-    if (left !== undefined && left < limits.budget_usd) {
-      out.limits = { ...limits, budget_usd: left }
+    if (!opts.dailyCap || security.max_cost_usd_per_day === undefined) return out
+    const setting = securitySetting(item.repo, 'max_cost_usd_per_day')
+    const share = this.securityDay.share(item.repo, security, item.id, limits.budget_usd)
+    if (share === 'spent') throw new DailyBudgetSpentError(`${setting} is spent for today (UTC)`)
+    if (share === 'held')
+      throw new DailyBudgetReservedError(
+        `what is left today (UTC) of ${setting} is held by runs in flight`,
+      )
+    if (share < limits.budget_usd) {
+      out.limits = { ...limits, budget_usd: share }
       this.capped.add(out)
     }
+    this.securityDay.reserve(item.id, item.repo, share)
     return out
   }
 

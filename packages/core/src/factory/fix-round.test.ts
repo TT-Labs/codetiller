@@ -159,6 +159,36 @@ it("the agent's refusals are read from its summary, by path", () => {
     ['src/p3.test.ts', 'out of scope'],
   ])
   expect(parseRefusals('').size).toBe(0)
+  // underscores are the path's own
+  const under = ['Refuse test `__tests__/a.test.ts`: r', '**Refuse test _internal/a_test.py**: r']
+  expect([...parseRefusals(under.join('\n')).keys()]).toEqual([
+    '__tests__/a.test.ts',
+    '_internal/a_test.py',
+  ])
+  // a line number or a test's name after the path is not the reason
+  const placed = [
+    '**Refuse test `./src/a.test.ts:10`** — it asserts what the task never asked for',
+    'Refuse test src/b.test.ts:12:3: reason here',
+    'Refuse test tests/test_c.py::test_x: r',
+    'Refuse test `tests/test_d.py::TestD::test_y`: r',
+  ]
+  expect([...parseRefusals(placed.join('\n'))]).toEqual([
+    ['src/a.test.ts', 'it asserts what the task never asked for'],
+    ['src/b.test.ts', 'reason here'],
+    ['tests/test_c.py', 'r'],
+    ['tests/test_d.py', 'r'],
+  ])
+  // as a numbered item, in emphasis, with the path as the container has it
+  const marked = [
+    '1. **Refuse test `./src/p4.test.ts`**: not asked for',
+    '2. Refuse test /workspace/src/p5.test.ts: the caller checks it',
+    // a dash is the colon only after a path in backticks
+    'Refuse test src/p6.test.ts - later maybe',
+  ].join('\n')
+  expect([...parseRefusals(marked)]).toEqual([
+    ['src/p4.test.ts', 'not asked for'],
+    ['src/p5.test.ts', 'the caller checks it'],
+  ])
 })
 
 const MID = 'm'.repeat(40)
@@ -301,8 +331,8 @@ it('a refusal before the pull request opens is in its body, with the test', () =
   expect(body).toContain(
     'The agent refused the test of the second reader\'s proven finding "audit", `src/p2.test.ts` › `p > x`: the task never asked for an audit line',
   )
-  // the test as written, in a code block: a mention in it notifies nobody
-  expect(body).toContain("```ts\nit('logs @someone', …)\n```")
+  // the test reads as written, in a code block; the mention in it is broken there too
+  expect(body).toContain("```ts\nit('logs @\u200Bsomeone', …)\n```")
   expect(body).not.toContain('token')
   // nothing open: no section, the body as before
   expect(provenSection([])).toBe('')
@@ -435,4 +465,17 @@ it("a round reading that carries a proven finding shows that finding's proof, wi
   ])
   // a proof of a reading not of this task's readings is not shown
   expect(proofStatus(round, [round], proofs, [], NEW, EVERY)).toEqual([])
+})
+
+it('a summary of blank lines is read in a moment', () => {
+  const blank = '\n'.repeat(200_000)
+  const t0 = performance.now()
+  expect(parseRefusals(blank).size).toBe(0)
+  expect(parseRefusals(`${'\r\n \t'.repeat(50_000)}Refuse test src/a.test.ts: no`).size).toBe(1)
+  expect(performance.now() - t0).toBeLessThan(100)
+  // what stands before an answer is still taken, on its own line
+  expect([
+    ...parseRefusals('\n\n  > - **Refuse test `src/__tests__/a.test.ts:12`: no**\n'),
+  ]).toEqual([['src/__tests__/a.test.ts', 'no']])
+  expect(parseRefusals('1. Refuse test src/a.test.ts no colon').size).toBe(0)
 })

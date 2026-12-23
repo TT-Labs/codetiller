@@ -18,6 +18,7 @@ import type { Store } from '../store/store.js'
 import { runIdFor } from '../util/ids.js'
 import { runTests } from '../verify/tests.js'
 import { applyPatch, diffStats, type GitWorkspaces } from '../workspace/git.js'
+import { withGoModules } from '../workspace/go-modules.js'
 import type { Task } from './dataset/task.js'
 
 export interface RunDeps {
@@ -80,7 +81,15 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
   const repo = new TaskRepo(`${ws}.repo`, ws)
   await rm(ws, { recursive: true, force: true })
   await repo.init(workspaces.repoCache(task.repo), task.base_commit, 'run')
-  const nm = await ensureDeps(sandbox, profile, ws, task.repo, log)
+  // of Go, installs read the modules this commit names (workspace/go-modules.ts)
+  const nm = await ensureDeps(
+    sandbox,
+    await withGoModules(profile, workspaces.repoCache(task.repo), task.base_commit),
+    ws,
+    task.repo,
+    log,
+    { base: true },
+  )
   // context pack: untracked file written after the base commit, removed before diffing
   const contextFile = contextFileFor(config.harness)
   // the repository map: only on a config that asks for it (benchmarks never read tiller.yaml)

@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import type Database from 'better-sqlite3'
+import Database from 'better-sqlite3'
+import { UserError } from '../util/errors.js'
 import { findingIds } from './migrate-findings.js'
 import { roundRows } from './migrate-rounds.js'
 import { verdictColumn } from './migrate-verdicts.js'
@@ -282,7 +283,7 @@ export function migrate(
   const latest = BASE_VERSION + migrations.length
   const found = version(db)
   if (found > latest)
-    throw new Error(
+    throw new UserError(
       `${dbPath} has schema version ${found}, this tiller knows ${latest}: it was written by a newer tiller; upgrade tiller or restore the copy made before the upgrade`,
     )
   const fresh =
@@ -292,17 +293,20 @@ export function migrate(
         n: number
       }
     ).n === 0
-  db.exec(SCHEMA)
   // a new database is at the latest schema already; one from before versions began is at the base
   const from = fresh ? latest : Math.max(found, BASE_VERSION)
+  let backup: string | undefined
+  // before the first change: the copy is the database as the build before left it, with no table
+  // or index of this one
+  if (from !== latest && dbPath !== ':memory:' && dbPath !== '') {
+    backup = `${dbPath}.before-v${latest}`
+    // no copy kept and none there: another process upgraded the database first
+    if (!fromFailedAttempt(db, backup, from) && !copyTo(db, backup, found) && !existsSync(backup))
+      backup = undefined
+  }
+  db.exec(SCHEMA)
   if (found !== from) db.pragma(`user_version = ${from}`)
   if (from === latest) return { from, to: latest }
-  let backup: string | undefined
-  if (dbPath !== ':memory:' && dbPath !== '') {
-    backup = `${dbPath}.before-v${latest}`
-    // an earlier attempt that failed left the same copy: the oldest one is the one to keep
-    if (!existsSync(backup)) copyTo(db, backup)
-  }
   // another process may be upgrading the same database: wait for it instead of failing
   db.pragma('busy_timeout = 60000')
   try {
@@ -329,14 +333,43 @@ export function migrate(
   return { from, to: latest, backup }
 }
 
+const objects = (db: Database.Database) =>
+  db.prepare('SELECT name FROM sqlite_master').pluck().all() as string[]
+
 /**
- * A copy of the database as it is, at `path`. Written under another name and renamed when it is
+ * Is the copy at `path` from an attempt at this upgrade that failed? Then the copy, the older one,
+ * is the one to keep. Such an attempt left its mark on the database: steps that held moved it past
+ * the copy's version, and where the very first step failed, the database still has the tables and
+ * indexes this build created before it, which the copy lacks. A copy with neither difference is
+ * from an upgrade that was taken back since (the copy restored, the older build run again): the
+ * database has changed after it, so it is replaced.
+ */
+function fromFailedAttempt(db: Database.Database, path: string, from: number): boolean {
+  if (!existsSync(path)) return false
+  try {
+    const copy = new Database(path, { readonly: true, fileMustExist: true })
+    try {
+      if (Math.max(version(copy), BASE_VERSION) < from) return true
+      const had = new Set(objects(copy))
+      return objects(db).some((name) => !had.has(name))
+    } finally {
+      copy.close()
+    }
+  } catch {
+    // not a database: nothing to keep
+    return false
+  }
+}
+
+/**
+ * A copy of the database as it is, at `path`; false when the database is no longer at the schema
+ * version `found`, and no copy was kept. Written under another name and renamed when it is
  * whole: a file at `path` is a complete copy, whatever interrupted an earlier attempt, and two
  * processes upgrading at once do not write into each other's.
  */
 const STALE_PART_MS = 60 * 60 * 1000
 
-function copyTo(db: Database.Database, path: string) {
+function copyTo(db: Database.Database, path: string, found: number): boolean {
   const part = `${path}.${process.pid}-${randomBytes(4).toString('hex')}.part`
   try {
     // what an upgrade killed long ago left of its copy; one that is being written now is younger
@@ -347,7 +380,14 @@ function copyTo(db: Database.Database, path: string) {
       if (age > STALE_PART_MS) rmSync(file, { force: true })
     }
     db.prepare('VACUUM INTO ?').run(part)
-    renameSync(part, path)
+    // another process upgrading at the same moment got there first: what was copied is its result,
+    // not the database from before, and must not take the place of the copy it made
+    const copy = new Database(part, { readonly: true })
+    const same = version(copy) === found
+    copy.close()
+    if (same) renameSync(part, path)
+    else rmSync(part, { force: true })
+    return same
   } catch (e) {
     rmSync(part, { force: true })
     rmSync(`${part}-journal`, { force: true })

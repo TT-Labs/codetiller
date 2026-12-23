@@ -112,7 +112,7 @@ it('finds the repository of a REST path', () => {
   expect(repoOfPath('/app')).toBeUndefined()
 })
 
-it('asks who may push only for commands from authors the association does not vouch for', async () => {
+it("asks who may push for every command but the owner's: a member or collaborator may have a read role", async () => {
   const asked: string[] = []
   const fetcher = (async (url: string) => {
     const path = url.replace('https://api.github.com/repos/o/r', '')
@@ -123,6 +123,8 @@ it('asks who may push only for commands from authors the association does not vo
         { id: 2, user: { login: 'eve' }, author_association: 'NONE', body: '/tiller leak it' },
         { id: 3, user: { login: 'bob' }, author_association: 'NONE', body: 'nice' },
         { id: 4, user: { login: 'own' }, author_association: 'OWNER', body: '/tiller go' },
+        { id: 5, user: { login: 'mem' }, author_association: 'MEMBER', body: '/tiller go' },
+        { id: 6, user: { login: 'col' }, author_association: 'COLLABORATOR', body: '/tiller go' },
       ])
     if (path.startsWith('/pulls/7/comments')) return json([])
     const who = /\/collaborators\/(\w+)\/permission/.exec(path)?.[1] as string
@@ -130,12 +132,14 @@ it('asks who may push only for commands from authors the association does not vo
     return json({ permission: who === 'jan' ? 'admin' : 'read' })
   }) as typeof fetch
   const comments = await new GitHubForge('t', fetcher).comments('o/r', 7)
-  expect(asked.sort()).toEqual(['eve', 'jan'])
+  expect(asked.sort()).toEqual(['col', 'eve', 'jan', 'mem'])
   expect(comments.map((x) => [x.author, x.mayPush])).toEqual([
     ['jan', true],
     ['eve', false],
     ['bob', undefined],
     ['own', undefined],
+    ['mem', false],
+    ['col', false],
   ])
 })
 

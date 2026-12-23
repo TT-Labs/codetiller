@@ -1,4 +1,4 @@
-import { COMMAND, MAINTAINER_ASSOCIATIONS } from './feedback.js'
+import { COMMAND, OWNER_ASSOCIATION } from './feedback.js'
 import { GitHubApi, GraphQLError } from './github.js'
 import type { GitHubAuth } from './github-auth.js'
 import type { GitIdentity } from './repo.js'
@@ -70,8 +70,8 @@ export interface PrComment {
   /** GitHub author_association: OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE, … */
   association: string
   /**
-   * the author may push to the repository, asked of the forge when the association does not say
-   * so. A GitHub App sees a member whose membership is private as CONTRIBUTOR.
+   * the author may push to the repository, asked of the forge for every author of a command but
+   * the owner: no other association says so (a member or a collaborator may have a read role).
    */
   mayPush?: boolean
   body: string
@@ -718,12 +718,12 @@ export class GitHubForge implements Forge {
     // only commands are worth a call: who wrote any other comment does not matter
     const ask = new Set(
       all
-        .filter((c) => !MAINTAINER_ASSOCIATIONS.has(c.association) && COMMAND.test(c.body))
+        .filter((c) => c.association !== OWNER_ASSOCIATION && COMMAND.test(c.body))
         .map((c) => c.author)
         .filter(Boolean),
     )
     const may = new Map<string, boolean>()
-    for (const user of ask) may.set(user, await this.mayPush(repo, user))
+    for (const user of ask) may.set(user, await this.mayPushLately(repo, user))
     return all.map((c) => (may.has(c.author) ? { ...c, mayPush: may.get(c.author) } : c))
   }
 
@@ -772,6 +772,23 @@ export class GitHubForge implements Forge {
       })
     }
     return out
+  }
+
+  /** answers of `mayPush`, kept for a few minutes: every sync pass reads every comment again */
+  private readonly pushers = new Map<string, { may: boolean; until: number }>()
+
+  /**
+   * `mayPush`, asked at most once in five minutes per person and repository. Only a "yes" is
+   * kept: a "no" may be a call that failed, or a permission just granted.
+   */
+  private async mayPushLately(repo: string, user: string): Promise<boolean> {
+    const key = `${repo} ${user}`
+    const known = this.pushers.get(key)
+    if (known && known.until > Date.now()) return known.may
+    const may = await this.mayPush(repo, user)
+    if (may) this.pushers.set(key, { may, until: Date.now() + 5 * 60_000 })
+    else this.pushers.delete(key)
+    return may
   }
 
   /** The person's permission on the repository allows a push (write, maintain, admin). */

@@ -1,0 +1,69 @@
+# Optional, and not part of the kustomization: apply it as a cluster admin with
+#   kubectl apply -f kubernetes/admission.yaml
+# It needs ValidatingAdmissionPolicy (admissionregistration.k8s.io/v1: Kubernetes 1.30 or later).
+#
+# What it closes: the factory's service account may create pods in the namespace that also holds
+# the Secrets. Without this policy, whoever has that account's token can ask for a pod that mounts
+# tiller-secrets, or that runs with a service account, or that carries the factory's labels and so
+# its network. With it, the only pod that account can create is a sandbox pod as the factory
+# builds one: labelled as a sandbox (the network policies then apply), without a service account
+# token, with no volume but the working directory's claim and scratch space, and with no
+# environment variable taken from a Secret or a ConfigMap.
+#
+# The names below are those of the manifests: namespace `tiller`, service account `tiller`. Change
+# both places if you changed them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tiller-sandbox-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    # pods the factory asks for; the Deployments' own pods are created by the cluster's controllers
+    - name: by-the-factory
+      expression: request.userInfo.username == "system:serviceaccount:tiller:tiller"
+  validations:
+    - expression: >-
+        has(object.metadata.labels) &&
+        "app.kubernetes.io/name" in object.metadata.labels &&
+        object.metadata.labels["app.kubernetes.io/name"] == "tiller-sandbox"
+      message: "the factory creates sandbox pods only (label app.kubernetes.io/name: tiller-sandbox)"
+    - expression: >-
+        has(object.spec.automountServiceAccountToken) &&
+        object.spec.automountServiceAccountToken == false
+      message: "a sandbox pod gets no service account token (automountServiceAccountToken: false)"
+    - expression: >-
+        !has(object.spec.serviceAccountName) ||
+        object.spec.serviceAccountName == "" ||
+        object.spec.serviceAccountName == "default"
+      message: "a sandbox pod runs with no service account of its own"
+    - expression: >-
+        !has(object.spec.volumes) ||
+        object.spec.volumes.all(v, has(v.persistentVolumeClaim) || has(v.emptyDir))
+      message: "a sandbox pod mounts the working directory's claim and scratch space only: no Secret, ConfigMap or projected volume"
+    - expression: >-
+        !has(object.spec.initContainers) && !has(object.spec.ephemeralContainers)
+      message: "a sandbox pod has one kind of container: no init containers, no ephemeral containers"
+    - expression: >-
+        object.spec.containers.all(c,
+          (!has(c.envFrom) || size(c.envFrom) == 0) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom))))
+      message: "a sandbox pod's environment is given by value: nothing from a Secret or a ConfigMap"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tiller-sandbox-pods
+spec:
+  policyName: tiller-sandbox-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: tiller

@@ -1,7 +1,7 @@
 import { chmod, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { RepoProfile } from '../profile/profile.js'
-import { type Install, installsOf } from '../sandbox/deps.js'
+import { type Install, installGrant, installsOf } from '../sandbox/deps.js'
 import type { InstallAccess } from '../sandbox/registry.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { linkFree } from '../util/links.js'
@@ -320,8 +320,26 @@ async function run(
   steps: Step[],
   files: string[],
 ): Promise<LockfileResult> {
-  // the same way out as the dependency install of verification: the registry proxy alone
-  const access = await deps.sandbox.installAccess?.()
+  // the same way out as the dependency install of verification: the registry proxy alone, and
+  // of Go the modules the base commit names (a module the change adds is not served)
+  const access = await deps.sandbox.installAccess?.(installGrant(deps.profile))
+  try {
+    return await runSteps(deps, tree, head, steps, files, access)
+  } finally {
+    // the steps are over: so is what they were granted
+    await access?.close?.()
+  }
+}
+
+/** The steps of {@link run}, on the install access it got for them. */
+async function runSteps(
+  deps: LockfileDeps,
+  tree: string,
+  head: string,
+  steps: Step[],
+  files: string[],
+  access: InstallAccess | undefined,
+): Promise<LockfileResult> {
   for (const s of steps) {
     deps.log?.(`lockfile: ${s.command}`)
     const res = await deps.sandbox.exec({

@@ -1,3 +1,4 @@
+import { parse as parseToml } from 'smol-toml'
 import { isPep440 } from './pep440.js'
 import type { LockReading } from './resolved-go.js'
 
@@ -6,7 +7,7 @@ import type { LockReading } from './resolved-go.js'
  * (`requirements*.txt`, pinned with `==`), poetry.lock and uv.lock. Names compare normalized
  * (PEP 503: case and runs of `-`, `_`, `.` do not count). Fails closed: an unpinned requirement,
  * a package from a directory, a URL or git rather than an index, and text that does not parse
- * each say why the version cannot be told. Pure: the caller reads the file.
+ * (the lockfiles are read by a TOML parser, as uv and poetry read them) each say why the version cannot be told. Pure: the caller reads the file.
  */
 
 export const normalizeName = (name: string) => name.toLowerCase().replace(/[-_.]+/g, '-')
@@ -61,68 +62,36 @@ export function requirementsVersions(
   return { versions: [...new Set(versions)] }
 }
 
-export interface Table {
-  /** the table's name, '' = the root; `package` for each `[[package]]` */
-  name: string
-  keys: Map<string, string>
-}
+type Toml = Record<string, unknown>
 
-/** how deep `[` and `{` nest at the end of `text`, strings and comments skipped */
-function depth(text: string, start: number): number {
-  let d = start
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]
-    if (c === '#') break
-    if (c === '"' || c === "'") {
-      for (i++; i < text.length && text[i] !== c; i++) if (c === '"' && text[i] === '\\') i++
-      continue
-    }
-    if (c === '[' || c === '{') d++
-    else if (c === ']' || c === '}') d--
-  }
-  return d
+const isTable = (v: unknown): v is Toml => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** a parsed value as plain data: a date as a tagged string, so two dates do not compare alike */
+function plain(v: unknown): unknown {
+  if (v instanceof Date) return { '<date>': v.toISOString() }
+  if (Array.isArray(v)) return v.map(plain)
+  if (isTable(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)]))
+  if (typeof v === 'bigint' || (typeof v === 'number' && !Number.isFinite(v)))
+    throw new Error(`a number it cannot hold: ${String(v)}`)
+  return v
 }
 
 /**
- * The tables of a TOML lockfile, each key's value as its raw text. Enough TOML for the files
- * poetry and uv write (tables, arrays of tables, keys whose values span lines in arrays, inline
- * tables or multi-line strings); anything else throws.
+ * A TOML lockfile (uv.lock, poetry.lock) as a TOML parser reads it, the way uv and poetry do:
+ * quoted keys, dotted keys, multi-line strings and inline tables are what TOML says they are.
+ * Every reader of these files starts here, so no two of them read a file differently. Throws on
+ * what the parser rejects (a key given twice too).
  */
-export function tomlTables(text: string): Table[] {
-  const tables: Table[] = [{ name: '', keys: new Map() }]
-  const lines = text.split(/\r?\n/)
-  for (let i = 0; i < lines.length; i++) {
-    const line = (lines[i] ?? '').trim()
-    if (!line || line.startsWith('#')) continue
-    const header =
-      /^\[\[\s*([A-Za-z0-9_.-]+)\s*\]\]\s*(?:#.*)?$/.exec(line) ??
-      /^\[\s*([A-Za-z0-9_.-]+)\s*\]\s*(?:#.*)?$/.exec(line)
-    if (header?.[1]) {
-      tables.push({ name: header[1], keys: new Map() })
-      continue
-    }
-    const kv = /^([A-Za-z0-9_-]+|"[^"]*")\s*=\s*(.*)$/.exec(line)
-    if (!kv?.[1] || !kv[2]?.trim()) throw new Error(`not a TOML line: ${line.slice(0, 80)}`)
-    let value = kv[2]
-    const triple = /^("""|''')/.exec(value)?.[1]
-    if (triple) {
-      while (value.indexOf(triple, 3) < 0) {
-        i++
-        if (i >= lines.length) throw new Error('unclosed string')
-        value += `\n${lines[i]}`
-      }
-    } else {
-      for (let d = depth(value, 0); d > 0; ) {
-        i++
-        if (i >= lines.length) throw new Error('unclosed array or table')
-        const next = lines[i] ?? ''
-        value += `\n${next}`
-        d = depth(next, d)
-      }
-    }
-    tables.at(-1)?.keys.set(kv[1].replace(/^"(.*)"$/, '$1'), value.trim())
-  }
-  return tables
+export function lockToml(text: string): Toml {
+  return plain(parseToml(text)) as Toml
+}
+
+/** each `[[package]]` of a parsed lockfile; throws when `package` is not an array of tables */
+export function lockedPackages(data: Toml): Toml[] {
+  const packages = data.package ?? []
+  if (!Array.isArray(packages) || !packages.every(isTable))
+    throw new Error('package is not an array of tables')
+  return packages
 }
 
 /** a TOML basic or literal string's value; null = not one */
@@ -138,52 +107,33 @@ export function tomlString(raw: string | undefined): string | null {
   return /^'([^']*)'\s*(?:#.*)?$/.exec(raw ?? '')?.[1] ?? null
 }
 
-interface LockedPackage {
-  name: string | null
-  version: string | null
-  keys: Map<string, string>
-  /** the keys of its sub-tables (`[package.source]`), by sub-table name */
-  sub: Map<string, Map<string, string>>
-}
-
-function lockedPackages(tables: Table[]): LockedPackage[] {
-  const out: LockedPackage[] = []
-  for (const t of tables) {
-    if (t.name === 'package')
-      out.push({
-        name: tomlString(t.keys.get('name')),
-        version: tomlString(t.keys.get('version')),
-        keys: t.keys,
-        sub: new Map(),
-      })
-    else if (t.name.startsWith('package.')) out.at(-1)?.sub.set(t.name.slice(8), t.keys)
-  }
-  return out
-}
-
 function fromLock(
   text: string,
   name: string,
-  is: (tables: Table[]) => boolean,
+  is: (data: Toml) => boolean,
   kind: string,
-  from: (p: LockedPackage) => string | null,
+  from: (p: Toml) => string | null,
 ): LockReading {
-  let tables: Table[]
+  let data: Toml
+  let packages: Toml[]
   try {
-    tables = tomlTables(text)
+    data = lockToml(text)
+    packages = lockedPackages(data)
   } catch (e) {
-    return { why: `it does not parse: ${(e as Error).message}` }
+    return { why: `it does not parse: ${(e as Error).message.split('\n')[0]}` }
   }
-  if (!is(tables)) return { why: `it is not a ${kind}` }
+  if (!is(data)) return { why: `it is not a ${kind}` }
   const want = normalizeName(name)
   const versions: string[] = []
-  for (const p of lockedPackages(tables)) {
-    if (p.name === null || normalizeName(p.name) !== want) continue
+  for (const p of packages) {
+    // a package without a name may be the one asked about
+    if (typeof p.name !== 'string') return { why: 'it holds a package without a name' }
+    if (normalizeName(p.name) !== want) continue
     const notIndex = from(p)
     if (notIndex) return { why: `it locks ${name} ${notIndex}, not a release from an index` }
-    if (p.version === null || !isPep440(p.version))
+    if (typeof p.version !== 'string' || !isPep440(p.version))
       return {
-        why: `it locks ${name} at ${p.version ?? 'no version'}, which is not a PEP 440 version`,
+        why: `it locks ${name} at ${typeof p.version === 'string' ? p.version : 'no version'}, which is not a PEP 440 version`,
       }
     versions.push(p.version)
   }
@@ -195,13 +145,13 @@ export function poetryLockVersions(text: string, name: string): LockReading {
   return fromLock(
     text,
     name,
-    (tables) => tables.some((t) => t.name === 'metadata'),
+    (data) => isTable(data.metadata),
     'poetry.lock (no [metadata])',
     (p) => {
-      const type = tomlString(p.sub.get('source')?.get('type'))
-      return type && ['git', 'directory', 'file', 'url'].includes(type)
-        ? `from a ${type} source`
-        : null
+      if (p.source === undefined) return null
+      const type = isTable(p.source) ? p.source.type : undefined
+      if (typeof type !== 'string') return 'from a source it cannot read'
+      return ['git', 'directory', 'file', 'url'].includes(type) ? `from a ${type} source` : null
     },
   )
 }
@@ -211,13 +161,13 @@ export function uvLockVersions(text: string, name: string): LockReading {
   return fromLock(
     text,
     name,
-    (tables) => tables[0]?.keys.has('version') === true,
+    (data) => 'version' in data,
     'uv.lock (no version at its top)',
     (p) => {
-      const source = p.keys.get('source') ?? ''
-      if (/^\{\s*registry\s*=/.test(source)) return null
-      const kind = /^\{\s*([A-Za-z-]+)\s*=/.exec(source)?.[1]
-      return kind ? `from a ${kind} source` : 'without a source'
+      if (!isTable(p.source)) return 'without a source'
+      const kinds = Object.keys(p.source)
+      if (kinds.length === 1 && kinds[0] === 'registry') return null
+      return kinds.length ? `from a ${kinds[0]} source` : 'without a source'
     },
   )
 }

@@ -40,7 +40,20 @@ Tiller-Run: 1
 Refs: #74
 ```
 
-Text written by the agent is neutralized before it is posted: images, raw HTML, mentions and issue references are removed, because each of them could carry data out or notify people. The same goes for the commit subject.
+Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its first character (`@`, `#`, `<`, `!`, `&`, or the `/` before the number in a URL), in prose and in code alike, so the text reads as written.
+
+> [!WARNING]
+> Posted text carries an invisible character at these places, also inside code blocks. Take a command, a package name or a link from the code or the diff, not by copying it from a comment: `npm i @scope/pkg` copied from one does not run, and the URL of an issue or pull request does not open.
+
+A break is made only where GitHub's syntax can begin one of these, so most text has none:
+
+- `@` at the start of a word (`@name`, `@scope/pkg`, `@decorator`), not inside one: `user@example.com`, `git@github.com:o/r.git` and `pkg@1.2.3` stay.
+- `#` and `GH-` before a number that ends there (`#12`, `o/r#12`): `#1f2937` and `#fff` stay.
+- `<` where a tag, a comment or a declaration can start (`<img`, `</a>`, `<!--`, `<?`, also `Array<string>` and `<<EOF`): `a < b` and `a <= b` stay.
+- `&` where an entity is complete (`&#64;`, `&amp;`): `?a=1&b=2` in a URL and `&mut x` stay.
+- The language of a code fence GitHub draws instead of showing (`mermaid`, `geojson`, `topojson`, `stl`), because a diagram can fetch an image or a style sheet: the block shows as text. Mathematics (`$…$`) is left as it is.
+
+A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space at the same places, for mentions and references only: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. A `#` before a word gets the space too (`PROJ-9 #close` becomes `PROJ-9 # close`: the commands other trackers read in commit messages), except a colour (`#fff`); `C#` stays. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
 
 The task's state tells you where the verified work is:
 
@@ -70,12 +83,12 @@ The worker polls pull requests; `tiller task sync` does it now.
 
 ### Who may command the agent
 
-Only a comment from someone who **may push to the repository** queues a run: its owner, a member of its organization or a collaborator. GitHub does not always say so on the comment (a GitHub App sees a member whose membership is private as a contributor); then the factory asks GitHub for the author's permission on the repository. Comments from anyone else never reach the agent, and neither does a `/tiller` that appears later in a comment instead of at its start.
+Only a comment from someone who **may push to the repository** queues a run: its owner, or anyone whose permission on it is write, maintain or admin. Being a member of the organization or an invited collaborator is not enough: either may hold a read or triage role. So for every author but the owner the factory asks GitHub for that person's permission on the repository, and a permission it cannot read counts as none. Comments from anyone else never reach the agent, and neither does a `/tiller` that appears later in a comment instead of at its start.
 
 > [!WARNING]
 > **On public repositories**
 >
-> Anyone can comment on a public pull request. The rule above is what keeps a stranger's text out of the agent's context. Do not grant collaborator access to accounts you would not let queue paid runs.
+> Anyone can comment on a public pull request. The rule above is what keeps a stranger's text out of the agent's context. Do not grant write access to accounts you would not let queue paid runs.
 
 ## Merging and closing
 
@@ -119,7 +132,7 @@ tiller task ci T-1          # what CI says
 tiller task ci T-1 --fix    # send the failing checks and the end of their logs to the agent
 ```
 
-A failure can go back to the agent in three ways: `tiller task ci <id> --fix`, the button on the task, or `/tiller ci` on the pull request. The agent gets the names of the failing checks and the end of the failing jobs' logs.
+A failure can go back to the agent in three ways: `tiller task ci <id> --fix`, the button on the task, or `/tiller ci` on the pull request. The agent gets the names of the failing checks and the end of the failing jobs' logs. A `/tiller ci` that cannot be carried out (CI has not failed, or the pull request is at a commit the factory did not push) is answered on the pull request with the reason (`CI not sent to the agent: …`), and the timeline notes it.
 
 What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 

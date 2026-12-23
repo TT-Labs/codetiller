@@ -13,11 +13,14 @@ import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { ExecRequest, Sandbox } from '../sandbox/sandbox.js'
 import {
+  ASSERTION_MAX,
   ASSERTION_MIN,
   assertionMatches,
   assertionProblem,
   failureText,
   judgeProof,
+  MATCH_TEXT_MAX,
+  MATCH_TIMEOUT_MS,
   PROOF_FILE_MAX,
   type ProofFile,
   proofFiles,
@@ -376,6 +379,33 @@ it('blank, short and match-everything assertions prove nothing', () => {
     expect(
       judgeProof({ test: FILE, test_name: 'proof > t', assertion }, run('Error: anything')),
     ).toMatchObject({ state: 'claimed', reason: 'bad_assertion' })
+})
+
+it('a regular expression that backtracks without end is stopped and proves nothing', () => {
+  const slow = '/^(a+)+ is wrong$/'
+  const message = `${'a'.repeat(60)} is wrong!`
+  const t0 = Date.now()
+  expect(assertionMatches(message, slow)).toBe(false)
+  const exec = { exitCode: 1, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
+  // several failures of the same test: the slow match is paid once, not per failure
+  const cases = [1, 2, 3, 4].map(() => ({ id: `${FILE} > proof > t`, passed: false, message }))
+  const r = judgeProof({ test: FILE, test_name: 'proof > t', assertion: slow }, { cases, exec })
+  expect(r).toMatchObject({ state: 'claimed', reason: 'bad_assertion' })
+  expect(r.detail).toMatch(/takes too long/)
+  expect(Date.now() - t0).toBeLessThan(MATCH_TIMEOUT_MS * 2 + 2000)
+  // slow already on the samples every assertion is tried on
+  expect(assertionProblem('/^(.*)*(.*)*(.*)*(.*)*(.*)*(.*)*(.*)*(.*)*(.*)*(.*)*\\d{9}$/')).toMatch(
+    /takes too long/,
+  )
+})
+
+it('an assertion has a longest length and sees only the start of a long message', () => {
+  expect(assertionProblem('x'.repeat(ASSERTION_MAX + 1))).toMatch(/more than/)
+  expect(assertionProblem(`/${'x'.repeat(ASSERTION_MAX)}/`)).toMatch(/more than/)
+  const long = `${'-'.repeat(MATCH_TEXT_MAX)}expected 401 to be 200`
+  expect(assertionMatches(long, '/expected 401 to be 200/')).toBe(false)
+  expect(assertionMatches(long, 'expected 401 to be 200')).toBe(false)
+  expect(assertionMatches(long.slice(100), 'expected 401 to be 200')).toBe(true)
 })
 
 it('the assertion is matched against the message, not the stack or the file path', () => {

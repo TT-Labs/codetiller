@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { installCheckFile, isSettingsOnly } from '../profile/install-files.js'
 import type { Parser } from '../profile/profile.js'
 import type { CheckRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
@@ -518,32 +519,109 @@ export function cleanRuns(
   return clean
 }
 
-const SENSITIVE_PATHS = [
-  // test runners and what configures them
-  /(^|\/)(vitest|jest|playwright|cypress|karma|ava|mocha)\.(config|workspace)\.[cm]?[jt]sx?$/,
-  /(^|\/)\.mocharc(\.[\w.]+)?$/,
-  /(^|\/)(pytest\.ini|tox\.ini|conftest\.py|setup\.cfg|noxfile\.py|pyproject\.toml)$/,
-  /(^|\/)(Makefile|justfile|Taskfile\.ya?ml)$/,
-  // CI
-  /^\.github\/(workflows|actions)\//,
-  /^\.gitlab-ci\.yml$/,
-  /^\.circleci\//,
-  /(^|\/)Jenkinsfile$/,
-  // lint and type checks
-  /(^|\/)(biome\.jsonc?|\.eslintrc(\.[\w.]+)?|eslint\.config\.[cm]?[jt]s|\.golangci\.ya?ml)$/,
-  /(^|\/)tsconfig(\.[\w.-]+)?\.json$/,
-  // the factory's own instructions and limits for this repository
-  /^\.factory\//,
+/**
+ * The context files of coding agents: prose an agent reads as instructions, in any directory.
+ * No test runner, linter or build reads them, so they are named and never put back for a second
+ * run of the suite.
+ */
+export const AGENT_CONTEXT_FILES =
+  /(^|\/)(CLAUDE|CLAUDE\.local|AGENTS|AGENTS\.override|GEMINI)\.md$/i
+
+/**
+ * What a coding agent loads from the tree it starts in, at any depth. Case does not matter: a
+ * checkout on macOS or Windows opens `.Claude/` as `.claude/`. A name also matches as a plain
+ * path, which is how git lists a file or a symbolic link of that name.
+ */
+export const AGENT_PATHS = [
+  // settings with hooks, MCP servers, skills, commands, plugins, rules
+  /(^|\/)\.(claude|claude-plugin|codex|opencode|agents|cursor|gemini|continue|clinerules|cursorrules|windsurfrules)(\/|$)/i,
+  /(^|\/)(\.mcp\.json|opencode\.jsonc?|\.aider\.conf\.ya?ml)$/i,
+  /^\.github\/(copilot-instructions\.md$|instructions\/)/i,
+  AGENT_CONTEXT_FILES,
+  // what hides files from an agent's search tools (ripgrep reads both without a git directory);
+  // linters read them too (Biome's and ruff's ignore-file support)
+  /(^|\/)\.(rg)?ignore$/i,
 ]
 
 /**
- * Changed files that decide how a change is checked. `scripts` = the changed package.json files
- * whose scripts differ (the test command lives there); `extra` = patterns of the repo's profile.
+ * Files a test, lint or type-check command reads by itself, in any directory. Case does not
+ * matter: on a host whose file system ignores it, a runner opens `Vitest.config.ts` or `MAKEFILE`
+ * as its config. The line is drawn at what such a command reads directly: a bundler's config that
+ * only a build step reads is not here (a repository whose tests build first names it in the
+ * profile's `sensitive_paths`).
  */
-export function sensitivePaths(changed: string[], scripts: string[] = [], extra: string[] = []) {
+const SENSITIVE_PATHS = [
+  // test runners and what configures them; vitest reads vite.config when it has no own
+  /(^|\/)(vitest|vite|jest|playwright|cypress|karma|ava|mocha|wdio|nyc|c8)\.(config|conf|workspace)\.([cm]?[jt]sx?|json)$/i,
+  /(^|\/)\.(mocharc|nycrc|c8rc)(\.[\w.]+)?$/i,
+  // what the runners transform test code with
+  /(^|\/)(babel\.config\.([cm]?[jt]s|json)|\.babelrc(\.[\w.]+)?|\.swcrc)$/i,
+  /(^|\/)(\.?pytest\.(ini|toml)|tox\.(ini|toml)|conftest\.py|setup\.cfg|setup\.py|noxfile\.py|pyproject\.toml|\.coveragerc)$/i,
+  // task runners a test command goes through
+  /(^|\/)(GNUmakefile|makefile|\.?justfile|taskfile(\.dist)?\.ya?ml)$/i,
+  /(^|\/)(nx|turbo|lerna|deno)\.jsonc?$/i,
+  // CI
+  /^\.github\/(workflows|actions)\//i,
+  /^\.gitlab-ci\.yml$/i,
+  /^\.circleci\//i,
+  /(^|\/)Jenkinsfile$/i,
+  // lint and type checks
+  /(^|\/)(biome\.jsonc?|\.eslintrc(\.[\w.]+)?|eslint\.config\.[cm]?[jt]s|\.eslintignore|\.oxlintrc\.json)$/i,
+  /(^|\/)(\.prettierrc(\.[\w.]+)?|prettier\.config\.[cm]?[jt]s|\.prettierignore)$/i,
+  /(^|\/)(\.golangci\.(ya?ml|toml|json)|\.?ruff\.toml|\.flake8|\.?mypy\.ini|\.?pylintrc|pyrightconfig\.json)$/i,
+  /(^|\/)[tj]sconfig(\.[\w.-]+)?\.json$/i,
+  // the factory's own instructions and limits for this repository
+  /^\.factory\//i,
+  // what configures the coding agents that write and read the change
+  ...AGENT_PATHS,
+]
+
+/**
+ * The keys of a package.json that a test runner, a coverage tool, a linter or what they
+ * transform code with reads its configuration from: the same as the files of
+ * `SENSITIVE_PATHS` (`jest.config.js` there, `jest` here). `config` is what the scripts read as
+ * `npm_package_config_*`; `wireit` and `nx` say what a script runs. Not `type`, `exports`,
+ * `imports`, `main`, `module`: they are the code's.
+ */
+export const RUNNER_KEYS = [
+  ...['jest', 'jest-junit', 'mocha', 'ava', 'vitest', 'tap', 'c8', 'nyc', 'babel'],
+  ...['eslintConfig', 'eslintIgnore', 'prettier', 'stylelint', 'browserslist', 'lint-staged'],
+  ...['xo', 'standard', 'ts-standard', 'tsd', 'knip', 'wireit', 'nx', 'config'],
+]
+
+/** the parts of a file that are checks where the rest of it is the change's, by the suffix that names them */
+export const PARTS = { scripts: ' (scripts)', settings: ' (settings)', runner: ' (runner config)' }
+
+/**
+ * Changed files that decide how a change is checked. `scripts` = the changed package.json files
+ * whose scripts differ (the test command lives there); `extra` = patterns of the repo's profile;
+ * `settings` = the changed workspace files (pnpm-workspace.yaml) whose settings differ, the
+ * rest of such a file being the change's dependencies. Without `settings` the caller could not
+ * tell, and every changed workspace file counts whole. `runner` = the changed package.json
+ * files whose runner configuration differs (`RUNNER_KEYS`).
+ */
+export function sensitivePaths(
+  changed: string[],
+  scripts: string[] = [],
+  extra: string[] = [],
+  settings?: string[],
+  runner: string[] = [],
+) {
   const patterns = [...SENSITIVE_PATHS, ...extra.map((p) => new RegExp(p))]
-  const hit = changed.filter((f) => patterns.some((p) => p.test(f)))
-  return [...new Set([...hit, ...scripts.map((f) => `${f} (scripts)`)])].sort()
+  // and what a dependency install runs with (hooks, package manager settings, patches): it
+  // decides what the tests import
+  const hit = changed.filter(
+    (f) =>
+      patterns.some((p) => p.test(f)) || (installCheckFile(f) && !(settings && isSettingsOnly(f))),
+  )
+  return [
+    ...new Set([
+      ...hit,
+      ...scripts.map((f) => `${f}${PARTS.scripts}`),
+      ...runner.map((f) => `${f}${PARTS.runner}`),
+      ...(settings ?? []).filter((f) => !hit.includes(f)).map((f) => `${f}${PARTS.settings}`),
+    ]),
+  ].sort()
 }
 
 /** how many names of one list a stored verdict keeps: enough to act on, bounded for the row */

@@ -1,11 +1,67 @@
 import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
-import type { InstallAccess, RegistryProxy } from './registry.js'
+import { type DiskWatch, stoppedLine, watchDisk } from './disk.js'
+import { reapOwnNetworks } from './network.js'
+import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
+import type { VolumeHost } from './run-volumes.js'
 
 export interface Mount {
   host: string
   container: string
   readonly?: boolean
+}
+
+/**
+ * What one container may leave in the factory's memory as its output, stdout and stderr each: a
+ * container that writes without end must not end the factory. Of a longer output the start and
+ * the end are kept (`headOf`, the rest of it from the end) with a line between them that says
+ * how much was left out: an error is at the end, and what led to it at the start.
+ */
+export const MAX_OUTPUT = 64 * 1024 * 1024
+/** of the most that is kept of an output, the part kept from its start */
+export const headOf = (max: number) => Math.floor((max * 3) / 4)
+/** the line in place of what was left out of an output */
+export const leftOut = (bytes: number) => `\n[tiller: ${bytes} bytes of output left out here]\n`
+
+/** The end of a stream of chunks: the last `max` bytes of it, and how many came before them. */
+export class Tail {
+  private chunks: Buffer[] = []
+  private bytes = 0
+  /** bytes that came and are no longer kept */
+  dropped = 0
+  constructor(private readonly max: number) {}
+
+  push(chunk: Buffer) {
+    this.chunks.push(chunk)
+    this.bytes += chunk.length
+    // whole chunks that are no longer among the last `max` bytes
+    for (;;) {
+      const first = this.chunks[0] as Buffer
+      if (this.bytes - first.length < this.max) break
+      this.chunks.shift()
+      this.bytes -= first.length
+      this.dropped += first.length
+    }
+  }
+
+  /** the last `max` bytes */
+  end(): Buffer {
+    const all = Buffer.concat(this.chunks)
+    const over = Math.max(0, all.length - this.max)
+    this.dropped += over
+    this.chunks = []
+    this.bytes = 0
+    return all.subarray(over)
+  }
+}
+
+/**
+ * An output from its start (decoded so far by `decoder`) and its end: joined as they are when
+ * nothing was left out between them, else with the line that says how much was.
+ */
+export function joinEnds(decoder: StringDecoder, tail: Buffer, dropped: number): string {
+  if (!dropped) return decoder.write(tail) + decoder.end()
+  return decoder.end() + leftOut(dropped) + tail.toString('utf8')
 }
 
 export interface ExecLimits {
@@ -31,7 +87,8 @@ export interface ExecRequest {
   limits: ExecLimits
   /**
    * the most stdout may be, in bytes: past it the sandbox stops reading, stops the container and
-   * says so (`overflow`). Absent = the sandbox's own limit, if it has one.
+   * says so (`overflow`). Absent = the sandbox keeps MAX_OUTPUT bytes, the start and the end
+   * (`truncated`); the container runs on.
    */
   maxOutput?: number
   onStdout?: (chunk: string) => void
@@ -45,6 +102,16 @@ export interface ExecResult {
   duration_s: number
   /** stdout went past `maxOutput`: the container was stopped, `stdout` is what came before */
   overflow?: boolean
+  /**
+   * stdout or stderr was longer than the sandbox keeps (MAX_OUTPUT): its middle is left out, and
+   * a line in its place says so. `onStdout` got the start only.
+   */
+  truncated?: boolean
+  /**
+   * the sandbox stopped the container itself, and why: the directories it can write hold more than
+   * they may (`watchDisk`). `stderr` ends with the same reason.
+   */
+  stopped?: string
 }
 
 /** One interface; Docker now, E2B/Daytona/k8s later. */
@@ -56,7 +123,7 @@ export interface Sandbox {
    * How a dependency install reaches the package registries: a closed network and the registry
    * proxy's address. Absent (or undefined) = the install runs on the open network.
    */
-  installAccess?(): Promise<InstallAccess | undefined>
+  installAccess?(grant?: InstallGrant): Promise<InstallAccess | undefined>
   /**
    * Make new named volumes writable by the sandbox user. Absent = they start as root's and a
    * root container hands them over (docker); a backend that creates them itself does it here.
@@ -70,11 +137,13 @@ export interface WorkerSandbox extends Sandbox {
   killAll(): Promise<number>
   /** remove what a previous worker of the same installation left running */
   reap(): Promise<number>
+  /** docker: remove left-over networks of runs and installs (`reapOwnNetworks`); absent = none */
+  reapNetworks?(): Promise<number>
 }
 
 const OWNER_LABEL = 'tiller.owner'
 
-export class DockerSandbox implements WorkerSandbox {
+export class DockerSandbox implements WorkerSandbox, VolumeHost {
   /** names of the containers this process started and that have not ended */
   private readonly running = new Set<string>()
   /** after `killAll`: nothing new is started */
@@ -84,8 +153,18 @@ export class DockerSandbox implements WorkerSandbox {
    * `registry`: installs reach only this proxy; without it they get docker's default network.
    * `owner`: the worker of one installation. Its containers carry the name as a label, so the
    * next worker of that installation can remove what a killed one left running (`reap`).
+   * `maxOutput`: bytes of stdout, and of stderr, kept of one container (default MAX_OUTPUT).
+   * `disk`: how much a container may hold in the directories of the host it can write (its
+   * writable mounts), and how often that is measured; past it the container is stopped.
    */
-  constructor(private readonly opts: { registry?: RegistryProxy; owner?: string } = {}) {}
+  constructor(
+    private readonly opts: {
+      registry?: RegistryProxy
+      owner?: string
+      maxOutput?: number
+      disk?: DiskWatch
+    } = {},
+  ) {}
 
   private docker(args: string[]): Promise<string> {
     return new Promise((resolve) => {
@@ -96,6 +175,21 @@ export class DockerSandbox implements WorkerSandbox {
       })
       child.on('error', () => resolve(''))
       child.on('close', () => resolve(out))
+    })
+  }
+
+  /** as `docker`, for a caller that must know whether the command worked */
+  private dockerOrThrow(args: string[]): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const child = spawn('docker', args)
+      let out = ''
+      child.stdout.setEncoding('utf8').on('data', (c: string) => {
+        out += c
+      })
+      child.on('error', reject)
+      child.on('close', (code) =>
+        code === 0 ? resolve(out) : reject(new Error(`docker ${args[0]} ${args[1]}: exit ${code}`)),
+      )
     })
   }
 
@@ -120,11 +214,55 @@ export class DockerSandbox implements WorkerSandbox {
       .split('\n')
       .filter(Boolean)
     if (ids.length) await this.docker(['kill', ...ids])
+    // the networks its runs and installs were on, and those of anyone whose time is over
+    await reapOwnNetworks((args) => this.dockerOrThrow(args), this.opts.owner)
     return ids.length
   }
 
-  async installAccess(): Promise<InstallAccess | undefined> {
-    return this.opts.registry?.ensure()
+  /**
+   * Remove the networks of runs and installs that nobody needs any more: their time is over, or
+   * the process that made them is gone. A worker does it now and then while it runs.
+   */
+  reapNetworks(): Promise<number> {
+    return reapOwnNetworks((args) => this.dockerOrThrow(args), undefined)
+  }
+
+  // --- named volumes, for cleaning up (`run-volumes.ts`) ---
+
+  /** a docker command's stdout, and whether it ended well */
+  private dockerDid(args: string[]): Promise<{ ok: boolean; out: string }> {
+    return new Promise((resolve) => {
+      const child = spawn('docker', args)
+      let out = ''
+      child.stdout.setEncoding('utf8').on('data', (c: string) => {
+        out += c
+      })
+      child.on('error', () => resolve({ ok: false, out: '' }))
+      child.on('close', (code) => resolve({ ok: code === 0, out }))
+    })
+  }
+
+  async volumes(prefix: string): Promise<string[]> {
+    // docker's name filter matches anywhere in the name
+    const { out } = await this.dockerDid(['volume', 'ls', '-q', '--filter', `name=${prefix}`])
+    return out.split('\n').filter((n) => n.startsWith(prefix))
+  }
+
+  /** any container, running or not, has it mounted; true also when docker does not answer */
+  async volumeInUse(name: string): Promise<boolean> {
+    const { ok, out } = await this.dockerDid(['ps', '-aq', '--filter', `volume=${name}`])
+    return !ok || out.trim() !== ''
+  }
+
+  /** docker itself refuses while a container has it */
+  async removeVolume(name: string): Promise<boolean> {
+    return (await this.dockerDid(['volume', 'rm', name])).ok
+  }
+
+  // --- end of named volumes ---
+
+  async installAccess(grant?: InstallGrant): Promise<InstallAccess | undefined> {
+    return this.opts.registry?.ensure(grant)
   }
 
   buildArgs(req: ExecRequest, name: string): string[] {
@@ -176,43 +314,87 @@ export class DockerSandbox implements WorkerSandbox {
       let stderr = ''
       let timedOut = false
       let overflow = false
+      // why the container was stopped for what it wrote to the host's disk, when it was
+      let stopped: string | undefined
+      const unwatch = watchDisk(
+        (req.mounts ?? []).filter((m) => !m.readonly).map((m) => m.host),
+        (why) => {
+          stopped = why
+          spawn('docker', ['kill', name])
+        },
+        this.opts.disk,
+        // what it wrote to its own filesystem: docker's disk, asked of docker
+        async () => {
+          const { ok, out } = await this.dockerDid(['inspect', '--size', '-f', '{{.SizeRw}}', name])
+          return ok && /^\d+$/.test(out.trim()) ? Number(out.trim()) : undefined
+        },
+      )
+      // of stdout: all that came, and what is kept from its start
+      let total = 0
       let bytes = 0
+      let errBytes = 0
+      const max = this.opts.maxOutput ?? MAX_OUTPUT
+      const keep = headOf(max)
+      const outTail = new Tail(max - keep)
+      const errTail = new Tail(max - keep)
+      const errDecoder = new StringDecoder('utf8')
       const timer = setTimeout(() => {
         timedOut = true
         spawn('docker', ['kill', name])
       }, req.limits.timeout_s * 1000)
       child.stdout.on('data', (c: Buffer) => {
         if (overflow) return
-        if (req.maxOutput !== undefined && bytes + c.length > req.maxOutput) {
+        total += c.length
+        if (req.maxOutput !== undefined && total > req.maxOutput) {
           // nothing more is kept: the container is stopped, and the client that reads it
           overflow = true
           spawn('docker', ['kill', name])
           child.kill('SIGKILL')
           return
         }
-        bytes += c.length
-        const text = decoder.write(c)
+        // Past the start that is kept the pipe is still read (the container must not block on
+        // it): the end of it is kept, the middle dropped.
+        const room = Math.max(0, keep - bytes)
+        if (c.length > room) outTail.push(c.subarray(room))
+        if (room === 0) return
+        const kept = c.length > room ? c.subarray(0, room) : c
+        bytes += kept.length
+        const text = decoder.write(kept)
         stdout += text
         if (text) req.onStdout?.(text)
       })
-      child.stderr.setEncoding('utf8').on('data', (c: string) => {
-        stderr += c
+      child.stderr.on('data', (c: Buffer) => {
+        const room = Math.max(0, keep - errBytes)
+        if (c.length > room) errTail.push(c.subarray(room))
+        if (room === 0) return
+        const kept = c.length > room ? c.subarray(0, room) : c
+        errBytes += kept.length
+        stderr += errDecoder.write(kept)
       })
       child.on('error', (e) => {
         this.running.delete(name)
+        clearTimeout(timer)
+        unwatch()
         reject(e)
       })
       child.on('close', (exitCode) => {
         this.running.delete(name)
         clearTimeout(timer)
-        if (!overflow) stdout += decoder.end()
+        unwatch()
+        if (!overflow) stdout += joinEnds(decoder, outTail.end(), outTail.dropped)
+        stderr += joinEnds(errDecoder, errTail.end(), errTail.dropped)
+        if (stopped)
+          stderr += `${stderr && !stderr.endsWith('\n') ? '\n' : ''}${stoppedLine(stopped)}\n`
+        const truncated = (!overflow && outTail.dropped > 0) || errTail.dropped > 0
         resolve({
-          exitCode: overflow ? 137 : exitCode,
+          exitCode: overflow || stopped ? 137 : exitCode,
           timedOut,
           stdout,
           stderr,
           duration_s: (performance.now() - started) / 1000,
           ...(overflow ? { overflow } : {}),
+          ...(truncated ? { truncated } : {}),
+          ...(stopped ? { stopped } : {}),
         })
       })
     })

@@ -1,0 +1,16 @@
+# The factory's way out, open: it may connect to anything. This is what the kustomization applies,
+# because the one address the factory cannot do without, the cluster's API server, cannot be
+# named here in a way that holds on every cluster. factory-egress.yaml is the same policy, closed
+# to what the factory needs; it takes this file's place in kustomization.yaml once you have put
+# your API server's address into it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: factory-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tiller
+  policyTypes: [Egress]
+  egress:
+    - {}

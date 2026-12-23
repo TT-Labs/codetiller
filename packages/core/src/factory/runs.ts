@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
@@ -16,6 +16,7 @@ import { approachNext, parseApproach, renderApproach } from './approach.js'
 import { NOT_AUTO_QUEUED, securitySetting } from './auto-queue.js'
 import {
   branchWords,
+  DailyBudgetReservedError,
   DailyBudgetSpentError,
   type FactoryBase,
   NO_PREFLIGHT,
@@ -33,13 +34,14 @@ import {
   freshPrompt,
   resumePrompt,
   snapshotState,
+  stateSnapshotDir,
   TEMPLATES,
   workSoFar,
 } from './followup.js'
 import { forgeSafe } from './forge-text.js'
 import { notImportedText, scanImports } from './import-scan.js'
 import type { ApproachWritten, Preflight, WorkItems } from './items.js'
-import { spentOver } from './launcher.js'
+import { type FactoryRun, spentOver } from './launcher.js'
 import type { RunManifest } from './manifest.js'
 import { checks, issueText, openMergeMessage } from './messages.js'
 import {
@@ -94,6 +96,17 @@ const RUN_STARTS = 'a run of the task starts; the head it pushes is decided anew
 /** an agent that did not finish: its message is already what the timeline shows */
 class AgentFailed extends Error {}
 
+/** Is the work tree exactly its commit: no changed file, no new one the repository does not ignore? */
+export async function isClean(repo: Pick<TaskRepo, 'uncommitted'>): Promise<boolean> {
+  try {
+    const { diff, untracked } = await repo.uncommitted()
+    return !diff.trim() && untracked.length === 0
+  } catch {
+    // not known to be clean
+    return false
+  }
+}
+
 /** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 export class Runs {
   private readonly deps: FactoryDeps
@@ -108,8 +121,27 @@ export class Runs {
   }
 
   async execute(id: string) {
+    // the model API's rate limit holds runs on this model back: the task stays queued
+    if (await this.heldBack(id)) return
+    // who started this run decides its cap, once, as it leaves the queue
+    const dailyCap = this.base.securityDay.startedByFactory(this.base.mustGet(id))
+    if (!dailyCap) return this.start(id, false)
+    if (!(await this.reserveDaily(id))) return
+    try {
+      await this.start(id, true)
+    } finally {
+      // whatever it spent is recorded by now: it holds nothing of the day any more
+      this.base.securityDay.release(id)
+    }
+  }
+
+  /** {@link execute} once the run's cap is decided (and, with a cap, its share of the day held). */
+  private async start(id: string, dailyCap: boolean) {
     const limits = this.deps.preflight
     const fail = (e: unknown) => {
+      // the rest of the day is held by other runs in flight: back to the queue, behind them
+      if (e instanceof DailyBudgetReservedError)
+        return this.waitsForDay(id, ['PREFLIGHT', 'RUNNING'])
       // the day's limit was spent by a run of the same repository that finished after this one
       // left the queue: not a failure, the run does not start (as if checked at the queue)
       if (e instanceof DailyBudgetSpentError) return this.notStarted(id, ['PREFLIGHT', 'RUNNING'])
@@ -123,11 +155,6 @@ export class Runs {
       this.items.event(id, 'factory', 'state', `run error: ${(e as Error).message.slice(0, 500)}`)
       return false
     }
-    // the model API's rate limit holds runs on this model back: the task stays queued
-    if (await this.heldBack(id)) return
-    // who started this run decides its cap, once, as it leaves the queue
-    const dailyCap = this.base.securityDay.startedByFactory(this.base.mustGet(id))
-    if (dailyCap && this.dailyBudgetSpent(id, 'QUEUED')) return
     // the run may push another head: the factory's own auto-merge is not left on meanwhile (best
     // effort: nothing is pushed while it cannot be turned off)
     await this.delivery
@@ -226,9 +253,53 @@ export class Runs {
    */
   private dailyBudgetSpent(id: string, from: 'QUEUED' | 'PREFLIGHT'): boolean {
     const item = this.base.mustGet(id)
-    const left = this.base.securityDay.left(item.repo, this.base.security(item.repo))
-    if (left === undefined || left > 0) return false
+    const unspent = this.base.securityDay.unspent(item.repo, this.base.security(item.repo))
+    if (unspent === undefined || unspent > 0) return false
     return this.notStarted(id, [from])
+  }
+
+  /**
+   * A run the factory started on its own, as it leaves the queue: it is given its budget out of
+   * what is left of the repository's `security.max_cost_usd_per_day` today, and that share is
+   * held until the run ends (`SecurityDay.reserve`), so runs at the same time are never given
+   * the same money. False = it did not start: too little of the day is left unspent for a run
+   * to be of use (`SecurityDay.share`; as when the day is spent, `notStarted`), or enough is
+   * left but held by runs in flight, and the task stays QUEUED until one of them ends.
+   */
+  private async reserveDaily(id: string): Promise<boolean> {
+    const item = this.base.mustGet(id)
+    const security = this.base.security(item.repo)
+    if (security.max_cost_usd_per_day === undefined) return true
+    // what the run could spend at most; a config that does not load fails the run when it starts
+    const budget = await this.base
+      .configFor(item)
+      .then((c) => c.limits.budget_usd)
+      .catch(() => Number.POSITIVE_INFINITY)
+    // (no await from here to `reserve`: two runs must not be given the same money)
+    const day = this.base.securityDay
+    const share = day.share(item.repo, security, id, budget)
+    if (share === 'spent') return !this.notStarted(id, ['QUEUED'])
+    if (share === 'held') return !this.waitsForDay(id, ['QUEUED'])
+    day.reserve(id, item.repo, share)
+    return true
+  }
+
+  /**
+   * What is left of the day is not spent but held by other runs in flight: the task waits in
+   * the queue (an assessment it has stays) and is tried again when one of them ends or the day
+   * does. True.
+   */
+  private waitsForDay(id: string, from: readonly WorkState[]): true {
+    const item = this.base.mustGet(id)
+    if (item.state !== 'QUEUED' && !this.items.transition(id, from, 'QUEUED')) return true
+    this.base.securityDay.wait(id)
+    const text = `waits in the queue: what is left today (UTC) of ${securitySetting(item.repo, 'max_cost_usd_per_day')} is held by runs in flight`
+    // said once per wait, not each time it is looked at again
+    if (this.items.events(id).at(-1)?.text !== text) {
+      this.items.event(id, 'factory', 'state', text)
+      this.base.log(`${id}: ${text}`)
+    }
+    return true
   }
 
   /** The daily cost limit is spent: the run does not start (see `dailyBudgetSpent`). True. */
@@ -383,7 +454,11 @@ export class Runs {
       if (!made || current.base_commit !== item.base_commit)
         await repo.init(cache, current.base_commit, current.branch)
     } else if (waited) current = await this.catchUp(item, repo, waited)
-    return { ws: this.base.paths.workspaceDir(item.id), repo, item: current }
+    // made here at the base commit, or seen by the read-only assessment alone: no run wrote in it
+    // and nothing is in it that the commit does not have: a run that was dropped before it said
+    // a word may have written all the same
+    const fresh = (!made || untouched) && (await isClean(repo))
+    return { ws: this.base.paths.workspaceDir(item.id), repo, item: current, fresh }
   }
 
   /**
@@ -873,7 +948,8 @@ Asking once more.`
     const fresh = followup && this.deps.followup?.continue === 'fresh'
     const resume = fresh ? undefined : (item.session_id ?? undefined)
     // The agent's last commit did not pass verification and a human sends it back: it has to
-    // know what failed, whatever the human wrote. (An update or a CI failure says so itself.)
+    // know what failed, whatever the human wrote. (An update or a CI failure says so itself, in
+    // the factory's own message.)
     // a run the rate limit cut off said nothing: the one before it is the last
     const cutOff = items.cutOffRuns(item.id)
     const runs = items.runs(item.id)
@@ -883,7 +959,8 @@ Asking once more.`
       verdict?.text &&
       verdict.run_id === lastRun?.id &&
       (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
-    if (followup && failedLast && !messages.some((m) => m.includes('verification')))
+    const said = pending.some((m) => m.actor === 'factory' && m.text.includes('verification'))
+    if (followup && failedLast && !said)
       notes.push(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
       )
@@ -988,8 +1065,13 @@ Asking once more.`
     const skills = await this.skillsFor(item, config, repo)
     const stateDir = this.base.paths.stateDir(item.id)
     await mkdir(stateDir, { recursive: true })
-    const nm = await ensureDeps(sandbox, profile, ws, item.repo, (m) =>
-      this.base.log(`${item.id}: ${m}`),
+    const nm = await ensureDeps(
+      sandbox,
+      profile,
+      ws,
+      item.repo,
+      (m) => this.base.log(`${item.id}: ${m}`),
+      { base: prepared.fresh },
     )
 
     const { prompt, implement, pending, resume, approach, template } = await this.promptFor(
@@ -1045,7 +1127,7 @@ Asking once more.`
       `${item.id}: run ${run.seq} (${config.harness} ${config.model}${resume ? ', resumed' : template === TEMPLATES.fresh ? ', fresh session' : ''})`,
     )
 
-    const { agent, usage, record } = await this.base.launcher.launch(item, {
+    const { agent, usage, record } = await this.launched(item, overlay.restore, {
       id: runId,
       dir,
       kind: 'run',
@@ -1108,6 +1190,8 @@ Asking once more.`
       diff_files: stats.files,
       diff_lines: stats.lines,
     })
+    // its cost counts as spent from here on: the checks and readings that follow hold nothing
+    this.base.securityDay.release(item.id)
     const cost = agent.cost_usd === null ? '?' : `$${agent.cost_usd.toFixed(2)}`
     items.event(
       item.id,
@@ -1159,6 +1243,34 @@ Asking once more.`
     if (openPr)
       await this.delivery.reply(item, openPr.number, `${reply}\n\n— codetiller · ${item.id}`, runId)
     this.base.log(`${item.id}: run ${run.seq} → ${this.base.mustGet(item.id).state}`)
+  }
+
+  /**
+   * Start the agent of a write run. When it does not start (the gateway or the sandbox is down,
+   * the harness cannot run) the run is taken back: the context overlay leaves the work tree, the
+   * run's directory and its copy of the agent state go, and the messages stay pending for the
+   * next run. A failure after the agent ran (it wrote output, or ended) is not that: the agent
+   * may have read the messages and changed the work tree, so the run stays on record.
+   */
+  private async launched(item: WorkItem, restore: () => Promise<unknown>, run: FactoryRun) {
+    let ran = false
+    const onOutput = () => {
+      ran = true
+    }
+    try {
+      return await this.base.launcher.launch(item, { ...run, onOutput })
+    } catch (e) {
+      await restore()
+      if (!ran) {
+        this.items.dropRun(run.id)
+        await rm(run.dir, { recursive: true, force: true }).catch(() => {})
+        if (run.stateDir)
+          await rm(stateSnapshotDir(run.stateDir, run.id), { recursive: true, force: true }).catch(
+            () => {},
+          )
+      }
+      throw e
+    }
   }
 
   /**

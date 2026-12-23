@@ -606,8 +606,8 @@ export class FollowupReplay {
 
   /**
    * The factory's notes of the round's prompt, as `Runs.promptFor` added them then: the
-   * verification of the last run the rate limit did not cut off did not pass (unless a message
-   * speaks of it), and, when the run just before was cut off, the cut-off note in each arm's
+   * verification of the last run the rate limit did not cut off did not pass (unless a message of
+   * the factory's speaks of it), and, when the run just before was cut off, the cut-off note in each arm's
    * wording. The open merge's note is not: the replay starts from a commit, with no merge open.
    */
   private notes(round: FollowupRound, events: WorkEvent[]): Record<FollowupArm, string[]> {
@@ -625,7 +625,8 @@ export class FollowupReplay {
       verdict.run_id === lastRun?.id &&
       (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
     const notes =
-      failed && !round.messages.some((m) => m.text.includes('verification'))
+      failed &&
+      !round.messages.some((m) => m.actor === 'factory' && m.text.includes('verification'))
         ? [
             `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
           ]

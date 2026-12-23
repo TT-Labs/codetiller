@@ -11,6 +11,9 @@ resources:
   - gateway.yaml
   - registry.yaml
   - network.yaml
+  # The factory's way out: open. For only what it needs, put your API server's address into
+  # factory-egress.yaml and name that file here instead (docs/install-kubernetes.md).
+  - factory-egress-open.yaml
 # The factory image. In kubernetes.tar.gz of a release, newTag is already that release (the
 # release workflow writes it); set it yourself only when you apply from a checkout. Set newName
 # only when your cluster pulls from a registry of its own.
