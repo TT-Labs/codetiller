@@ -225,9 +225,13 @@ export async function readResolved(
       out.unreadable.push({ path, why: unreadableWhy(path) })
       return false
     }
-    out.read.push(path)
-    for (const version of found) out.found.push({ version, from: path })
-    return found.length > 0
+    // an entry that cannot be read: the other versions the file holds are still told
+    const odd = !Array.isArray(found)
+    if (odd) out.unreadable.push({ path, why: found.why })
+    else out.read.push(path)
+    const versions = odd ? found.versions : found
+    for (const version of versions) out.found.push({ version, from: path })
+    return odd || versions.length > 0
   }
   for (const manifest of manifests) {
     const file = basename(manifest)

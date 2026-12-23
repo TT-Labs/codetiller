@@ -252,6 +252,41 @@ it('resolved-version check: an allowed version other than the target passes with
   expect(prs[0]).toContain(note)
 })
 
+const GIT_URL = 'https://codeload.github.com/lodash/lodash/tar.gz/f299b52f'
+const GIT_LOCK = T22_LOCK.replace('{integrity: sha512-x}', `{tarball: ${GIT_URL}}`).replace(
+  'lodash@4.17.20',
+  `lodash@${GIT_URL}`,
+)
+
+it('resolved-version check: a lockfile that takes the package from git fails, naming the entry, not "removed"', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: (tree) => writeFileSync(join(tree, 'pnpm-lock.yaml'), GIT_LOCK),
+    passes: true,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('fail')
+  expect(verdict?.verdict?.proof).toBe('unproven')
+  expect(verdict?.text).toContain(`cannot read pnpm-lock.yaml: its entry lodash@${GIT_URL}`)
+  expect(verdict?.text).not.toContain('removed')
+})
+
+it('resolved-version check: a change from a git source to a fixed version of the registry passes', async () => {
+  const { items, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': GIT_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    write: resolvesTo('4.18.1'),
+    passes: true,
+  })
+  const verdict = items.lastVerified(item.id)
+  expect(verdict?.verdict?.status).toBe('pass')
+  expect(verdict?.verdict?.proof).toBe('proven')
+  expect(verdict?.text).toContain('resolved lodash 4.18.1: allowed')
+})
+
 it('resolved-version check: the target passes, and is said so', async () => {
   const prs: string[] = []
   const { items, item } = await lockfileTask({

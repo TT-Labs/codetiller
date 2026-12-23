@@ -212,7 +212,10 @@ it('reads pnpm-lock.yaml v9', () => {
   expect(resolvedVersions('pnpm-lock.yaml', PNPM_V9, 'lodash')).toEqual(['4.17.15', '4.17.21'])
   expect(resolvedVersions('pnpm-lock.yaml', PNPM_V9, '@babel/core')).toEqual(['7.24.0'])
   expect(resolvedVersions('pnpm-lock.yaml', PNPM_V9, 'react-dom')).toEqual(['18.2.0'])
-  expect(resolvedVersions('pnpm-lock.yaml', PNPM_V9, 'local-thing')).toEqual([])
+  expect(resolvedVersions('pnpm-lock.yaml', PNPM_V9, 'local-thing')).toEqual({
+    why: expect.stringContaining('local-thing@file:vendor/local-thing'),
+    versions: [],
+  })
   expect(resolvedVersions('pnpm-lock.yaml', PNPM_V9, 'absent')).toEqual([])
 })
 
@@ -234,7 +237,10 @@ it('reads package-lock.json, nested and aliased entries too', () => {
   ])
   expect(resolvedVersions('package-lock.json', PACKAGE_LOCK, '@babel/core')).toEqual(['7.24.0'])
   expect(resolvedVersions('package-lock.json', PACKAGE_LOCK, 'workspace-pkg')).toEqual([])
-  expect(resolvedVersions('package-lock.json', PACKAGE_LOCK, 'git-dep')).toEqual([])
+  expect(resolvedVersions('package-lock.json', PACKAGE_LOCK, 'git-dep')).toEqual({
+    why: expect.stringContaining('git-dep@git+https://example.com/x.git#abc'),
+    versions: [],
+  })
 })
 
 it('does not read package-lock.json v1', () => {
@@ -381,4 +387,341 @@ it('package-lock.json: a key given twice, or a legacy tree that says another ver
       'lodash',
     ),
   ).toBeNull()
+})
+
+const SHA = 'f299b52f39486275a9e6483b60a410e06520c538'
+const TGZ = 'https://example.com/lodash-4.18.1.tgz'
+const CODELOAD = `https://codeload.github.com/lodash/lodash/tar.gz/${SHA}`
+
+const pnpm9 = (key: string, entry: string, version = key.slice('lodash@'.length)) =>
+  `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      lodash:
+        specifier: x
+        version: ${version}
+
+packages:
+
+  '${key}':
+    ${entry}
+
+  qs@6.11.0:
+    resolution: {integrity: sha512-q}
+
+snapshots:
+
+  '${key}': {}
+
+  qs@6.11.0: {}
+`
+const pnpm6 = (key: string, entry: string) =>
+  `lockfileVersion: '6.0'
+
+dependencies:
+  lodash:
+    specifier: x
+    version: ${key}
+
+packages:
+
+  /qs@6.11.0:
+    resolution: {integrity: sha512-q}
+    dev: false
+
+  ${key}:
+    ${entry}
+    name: lodash
+    version: 4.18.1
+    dev: false
+`
+const pnpmLink = (to: string) =>
+  `lockfileVersion: '9.0'
+
+importers:
+
+  apps/web:
+    dependencies:
+      lodash:
+        specifier: ${to}
+        version: ${to}
+
+  packages/lodash: {}
+
+packages:
+
+  qs@6.11.0:
+    resolution: {integrity: sha512-q}
+
+snapshots:
+
+  qs@6.11.0: {}
+`
+const berryLock = (resolution: string, version = '4.18.1') =>
+  `__metadata:
+  version: 8
+  cacheKey: 10c0
+
+"${resolution.replace(/#.*/, '')}":
+  version: ${version}
+  resolution: "${resolution}"
+  checksum: 10c0/abc
+  languageName: node
+  linkType: hard
+
+"qs@npm:^6.11.0":
+  version: 6.11.0
+  resolution: "qs@npm:6.11.0"
+  languageName: node
+  linkType: hard
+`
+const bunLock = (id: string, rest: string) =>
+  `{
+  "lockfileVersion": 1,
+  "workspaces": { "": { "name": "app", "dependencies": { "lodash": "x", "qs": "^6.11.0" } } },
+  "packages": {
+    "lodash": ["${id}", ${rest}],
+    "qs": ["qs@6.11.0", "", {}, "sha512-q"],
+  }
+}
+`
+const npmLock = (spec: string, entry: object, more: object = {}) =>
+  JSON.stringify({
+    name: 'app',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'app', dependencies: { lodash: spec, qs: '^6.11.0' } },
+      'node_modules/lodash': entry,
+      'node_modules/qs': { version: '6.11.0', resolved: 'https://registry.npmjs.org/q.tgz' },
+      ...more,
+    },
+  })
+const yarn1 = (descriptor: string, resolved: string) =>
+  `# yarn lockfile v1
+
+
+"${descriptor}":
+  version "4.18.1"
+${resolved && `  resolved "${resolved}"\n`}
+qs@^6.11.0:
+  version "6.11.0"
+  resolved "https://registry.yarnpkg.com/qs/-/qs-6.11.0.tgz#abc"
+`
+
+it.each([
+  [
+    'pnpm v9 git',
+    'pnpm-lock.yaml',
+    pnpm9(`lodash@${CODELOAD}`, `resolution: {tarball: ${CODELOAD}}`),
+    CODELOAD,
+  ],
+  [
+    'pnpm v9 git over ssh',
+    'pnpm-lock.yaml',
+    pnpm9(
+      `lodash@git+ssh://git@git.example/l.git#${SHA}`,
+      `resolution: {commit: ${SHA}, repo: x, type: git}`,
+    ),
+    'git+ssh://',
+  ],
+  [
+    'pnpm v9 tarball',
+    'pnpm-lock.yaml',
+    pnpm9(`lodash@${TGZ}`, `resolution: {tarball: ${TGZ}}`),
+    TGZ,
+  ],
+  [
+    'pnpm v9 file',
+    'pnpm-lock.yaml',
+    pnpm9('lodash@file:vendor/lodash', 'resolution: {directory: vendor/lodash, type: directory}'),
+    'file:vendor/lodash',
+  ],
+  [
+    'pnpm v9 link',
+    'pnpm-lock.yaml',
+    pnpmLink('link:../../vendor/lodash'),
+    'link:../../vendor/lodash',
+  ],
+  [
+    'pnpm v6 git',
+    'pnpm-lock.yaml',
+    pnpm6(`github.com/lodash/lodash/${SHA}`, `resolution: {tarball: ${CODELOAD}}`),
+    `github.com/lodash/lodash/${SHA}`,
+  ],
+  [
+    'pnpm v6 tarball',
+    'pnpm-lock.yaml',
+    pnpm6("'@example.com/lodash-4.18.1.tgz'", `resolution: {tarball: ${TGZ}}`),
+    '@example.com/lodash-4.18.1.tgz',
+  ],
+  [
+    'pnpm v6 file',
+    'pnpm-lock.yaml',
+    pnpm6('file:vendor/lodash', 'resolution: {directory: vendor/lodash, type: directory}'),
+    'file:vendor/lodash',
+  ],
+  [
+    'berry git',
+    'yarn.lock',
+    berryLock(`lodash@https://github.com/lodash/lodash.git#commit=${SHA}`),
+    `#commit=${SHA}`,
+  ],
+  ['berry tarball', 'yarn.lock', berryLock(`lodash@${TGZ}`), TGZ],
+  [
+    'berry file',
+    'yarn.lock',
+    berryLock(
+      'lodash@file:./vendor/lodash#./vendor/lodash::hash=1a2b3c&locator=app%40workspace%3A.',
+    ),
+    'lodash@file:./vendor/lodash',
+  ],
+  [
+    'berry link',
+    'yarn.lock',
+    berryLock('lodash@link:./vendor/lodash::locator=app%40workspace%3A.', '0.0.0-use.local'),
+    'lodash@link:./vendor/lodash',
+  ],
+  [
+    'berry portal',
+    'yarn.lock',
+    berryLock('lodash@portal:./vendor/lodash::locator=app%40workspace%3A.', '0.0.0-use.local'),
+    'lodash@portal:',
+  ],
+  [
+    'bun git',
+    'bun.lock',
+    bunLock('lodash@github:lodash/lodash#f299b52', '{}, "lodash-lodash-f299b52"'),
+    'lodash@github:lodash/lodash#f299b52',
+  ],
+  ['bun tarball', 'bun.lock', bunLock(`lodash@${TGZ}`, '{}, "sha512-e"'), TGZ],
+  ['bun file', 'bun.lock', bunLock('lodash@file:vendor/lodash', '{}'), 'lodash@file:vendor/lodash'],
+  ['bun link', 'bun.lock', bunLock('lodash@link:lodash', '{}'), 'lodash@link:lodash'],
+  [
+    'npm git',
+    'package-lock.json',
+    npmLock('github:lodash/lodash', {
+      version: '4.18.1',
+      resolved: `git+ssh://git@github.com/lodash/lodash.git#${SHA}`,
+    }),
+    'git+ssh://git@github.com/lodash/lodash.git',
+  ],
+  ['npm tarball', 'package-lock.json', npmLock(TGZ, { version: '4.18.1', resolved: TGZ }), TGZ],
+  [
+    'npm file',
+    'package-lock.json',
+    npmLock(
+      'file:vendor/lodash',
+      { resolved: 'vendor/lodash', link: true },
+      { 'vendor/lodash': { version: '4.18.1' } },
+    ),
+    'file:vendor/lodash',
+  ],
+  [
+    'yarn v1 git',
+    'yarn.lock',
+    yarn1(
+      'lodash@git+https://github.com/lodash/lodash.git',
+      `git+https://github.com/lodash/lodash.git#${SHA}`,
+    ),
+    'lodash@git+https://',
+  ],
+  [
+    'yarn v1 github shorthand',
+    'yarn.lock',
+    yarn1('lodash@lodash/lodash', CODELOAD),
+    'lodash@lodash/lodash',
+  ],
+  [
+    'yarn v1 file',
+    'yarn.lock',
+    yarn1('lodash@file:vendor/lodash', ''),
+    'lodash@file:vendor/lodash',
+  ],
+])(
+  '%s: an entry of the package from elsewhere cannot be read, and is named; others stay fine',
+  (_what, file, text, entry) => {
+    expect(resolvedVersions(file, text, 'lodash')).toEqual({
+      why: expect.stringContaining(entry),
+      versions: [],
+    })
+    expect(resolvedVersions(file, text, 'qs')).toEqual(['6.11.0'])
+  },
+)
+
+it("the repository's own package of that name, linked or copied in, is no entry of the registry's", () => {
+  expect(
+    resolvedVersions('pnpm-lock.yaml', pnpmLink('link:../../packages/lodash'), 'lodash'),
+  ).toEqual([])
+  const injected = pnpmLink('file:packages/lodash').replace(
+    'packages:\n\n',
+    'packages:\n\n  lodash@file:packages/lodash:\n    resolution: {directory: packages/lodash, type: directory}\n\n',
+  )
+  expect(resolvedVersions('pnpm-lock.yaml', injected, 'lodash')).toEqual([])
+  expect(
+    resolvedVersions(
+      'yarn.lock',
+      berryLock('lodash@workspace:packages/lodash', '0.0.0-use.local'),
+      'lodash',
+    ),
+  ).toEqual([])
+  expect(
+    resolvedVersions('bun.lock', bunLock('lodash@workspace:packages/lodash', '{}'), 'lodash'),
+  ).toEqual([])
+  expect(
+    resolvedVersions(
+      'package-lock.json',
+      npmLock(
+        '*',
+        { resolved: 'packages/lodash', link: true },
+        { 'packages/lodash': { version: '1.0.0' } },
+      ),
+      'lodash',
+    ),
+  ).toEqual([])
+})
+
+it('the versions of the other entries are still told; prereleases and patched versions are versions', () => {
+  const mixed = PNPM_V9.replaceAll('lodash@4.17.21:', `lodash@${CODELOAD}:`)
+  expect(resolvedVersions('pnpm-lock.yaml', mixed, 'lodash')).toEqual({
+    why: expect.stringContaining(CODELOAD),
+    versions: ['4.17.15'],
+  })
+  const nested = npmLock(
+    'github:lodash/lodash',
+    { version: '4.18.1', resolved: `git+ssh://git@github.com/lodash/lodash.git#${SHA}` },
+    {
+      'node_modules/a/node_modules/lodash': { version: '4.17.15' },
+    },
+  )
+  expect(resolvedVersions('package-lock.json', nested, 'lodash')).toMatchObject({
+    versions: ['4.17.15'],
+  })
+  expect(
+    resolvedVersions(
+      'pnpm-lock.yaml',
+      pnpm9('lodash@5.0.0-beta.1(patch_hash=abc)(qs@6.11.0)', 'resolution: {integrity: sha512-x}'),
+      'lodash',
+    ),
+  ).toEqual(['5.0.0-beta.1'])
+  // a patch of what is not from the registry is not a version of it either
+  expect(
+    resolvedVersions(
+      'yarn.lock',
+      berryLock(`lodash@patch:lodash@https%3A//example.com/l.tgz#./p.patch::version=4.18.1&hash=a`),
+      'lodash',
+    ),
+  ).toMatchObject({ why: expect.stringContaining('lodash@patch:') })
+})
+
+it('pnpm-lock.yaml from before v6: its keys are not read, and not taken for "not there"', () => {
+  const v5 =
+    'lockfileVersion: 5.4\npackages:\n  /lodash/4.17.20:\n    resolution: {integrity: sha512-x}\n'
+  expect(resolvedVersions('pnpm-lock.yaml', v5, 'lodash')).toEqual({
+    why: expect.stringContaining('/lodash/4.17.20'),
+    versions: [],
+  })
+  expect(resolvedVersions('pnpm-lock.yaml', v5, 'qs')).toEqual([])
 })
