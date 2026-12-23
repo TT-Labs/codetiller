@@ -1,6 +1,21 @@
-import { basename } from 'node:path'
+import { basename, posix } from 'node:path'
 import { isScalar, parseAllDocuments, visit } from 'yaml'
+import { globHas } from '../sandbox/deps.js'
 import { compareVersions, isVersion } from './npm-versions.js'
+
+/** One entry of a lockfile under the package's name. */
+interface Entry {
+  /** as the lockfile names it, for the reason it cannot be read */
+  entry: string
+  /** null = not a version of the registry (git, a URL, a tarball, a directory) */
+  version: string | null
+}
+
+/** A lockfile with an entry whose version cannot be told; `versions` = those of its other entries. */
+export interface UnreadableEntry {
+  why: string
+  versions: string[]
+}
 
 /**
  * The version(s) a JavaScript lockfile resolves a package to (#138), read from the lockfile's text:
@@ -8,13 +23,20 @@ import { compareVersions, isVersion } from './npm-versions.js'
  * text bun.lock. Pure: the caller reads the file.
  *
  * Result: the distinct versions, ascending ([] = the lockfile has no such package); null = a
- * lockfile this cannot read (bun.lockb, package-lock.json v1, another name, text that does not
+ * lockfile this cannot read (bun.lockb, package-lock.json v1, pnpm-lock.yaml before v6, another name, text that does not
  * parse, and text the package manager may read another way: a JSON key given twice, a YAML
- * anchor, alias, merge key or tag). Only strict npm versions count: a `workspace:`, `file:` or
- * git resolution does not.
+ * anchor, alias, merge key or tag). Only strict npm versions of the registry count: an entry of
+ * the package from git, a URL, a tarball or a directory is an {@link UnreadableEntry}, never
+ * "not there". The repository's own package of that name (a workspace) is no entry of it.
  */
-export function resolvedVersions(path: string, text: string, name: string): string[] | null {
-  let found: string[] | null
+export function resolvedVersions(
+  path: string,
+  text: string,
+  name: string,
+  /** the package.json beside an npm lockfile: its overrides are in no lockfile */
+  manifest: string | null = null,
+): string[] | UnreadableEntry | null {
+  let found: Entry[] | null
   try {
     switch (basename(path)) {
       case 'pnpm-lock.yaml':
@@ -22,7 +44,7 @@ export function resolvedVersions(path: string, text: string, name: string): stri
         break
       case 'package-lock.json':
       case 'npm-shrinkwrap.json':
-        found = fromPackageLock(text, name)
+        found = fromPackageLock(text, name, manifest)
         break
       case 'yarn.lock':
         found = /^__metadata:/m.test(text) ? fromYarnBerry(text, name) : fromYarnClassic(text, name)
@@ -37,7 +59,15 @@ export function resolvedVersions(path: string, text: string, name: string): stri
     return null
   }
   if (found === null) return null
-  return [...new Set(found.filter(isVersion))].sort(compareVersions)
+  const known = found.flatMap((e) => (e.version !== null && isVersion(e.version) ? e.version : []))
+  const versions = [...new Set(known)].sort(compareVersions)
+  const odd = found.filter((e) => e.version === null || !isVersion(e.version))
+  if (!odd.length) return versions
+  const entries = [...new Set(odd.map((e) => e.entry.replace(/\s+/g, ' ').slice(0, 200)))]
+  return {
+    why: `its ${entries.length > 1 ? 'entries' : 'entry'} ${entries.slice(0, 3).join(', ')} of ${name} ${entries.length > 1 ? 'are' : 'is'} not a version from the registry: which version it installs cannot be told`,
+    versions,
+  }
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -76,24 +106,52 @@ export function lockYaml(text: string): unknown[] {
   })
 }
 
+const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies']
+
 /**
  * pnpm-lock.yaml: the keys of `packages:` (and v9's `snapshots:`), `/name@1.2.3(peer@1.0.0)` in
- * v6 and `name@1.2.3` in v9. A lockfile may hold more than one YAML document (pnpm's config
+ * v6 and `name@1.2.3` in v9. A package from elsewhere is `name@https://…` or `name@file:…` in v9;
+ * in v6 its key is the address alone and its `name` says what it is. A `link:` has no entry at
+ * all, only the dependency that names it. A directory that is an importer is a workspace package,
+ * the repository's own. A lockfile may hold more than one YAML document (pnpm's config
  * dependencies come first).
  */
-function fromPnpm(text: string, name: string): string[] | null {
-  const out: string[] = []
+function fromPnpm(text: string, name: string): Entry[] | null {
+  const out: Entry[] = []
   let read = false
   for (const data of lockYaml(text)) {
     if (!isObject(data)) continue
+    // `/lodash/4.17.21`, `/a/1.0.0_b@2.0.0`: keys of another form
+    if (Number.parseFloat(String(data.lockfileVersion)) < 6) return null
+    const importers = isObject(data.importers) ? data.importers : { '.': data }
+    const own = (from: string, dir: string) =>
+      Object.hasOwn(importers, posix.join(from, dir).replace(/(.)\/$/, '$1'))
+    /** the links to `name` among the dependencies of `holder`, relative to `from` */
+    const links = (holder: unknown, from: string) => {
+      if (!isObject(holder)) return
+      for (const field of DEP_FIELDS) {
+        const deps = holder[field]
+        const dep = isObject(deps) && Object.hasOwn(deps, name) ? deps[name] : undefined
+        const to = isObject(dep) ? dep.version : dep
+        if (typeof to === 'string' && to.startsWith('link:') && !own(from, to.slice(5)))
+          out.push({ entry: `${name}@${to}`, version: null })
+      }
+    }
+    for (const [dir, importer] of Object.entries(importers)) links(importer, dir)
     for (const section of ['packages', 'snapshots']) {
       const pkgs = data[section]
       if (!isObject(pkgs)) continue
       read = true
-      for (const key of Object.keys(pkgs)) {
+      for (const [key, entry] of Object.entries(pkgs)) {
+        links(entry, '.')
         const plain = key.replace(/^\//, '').replace(/\(.*$/, '')
         const parts = splitAt(plain)
-        if (parts && parts[0] === name) out.push(parts[1])
+        const named = isObject(entry) && entry.name === name ? plain : null
+        const version = parts?.[0] === name ? parts[1] : named
+        if (version === null) continue
+        // a workspace package pnpm copies in (`injected`)
+        if (version.startsWith('file:') && own('.', version.slice(5))) continue
+        out.push({ entry: key, version })
       }
     }
     if ('lockfileVersion' in data) read = true
@@ -202,9 +260,85 @@ export function packageLockVersions(
   return { versions: out }
 }
 
-function fromPackageLock(text: string, name: string): string[] | null {
-  const read = packageLockVersions(parseJson(text), name)
-  return 'versions' in read ? read.versions : null
+/** a spec that names a tarball or a directory, not a range of the registry */
+const SOURCE_SPEC = /^(https?|file|link):/
+/** where a forge serves an archive of a repository: no registry has its tarballs there */
+const ARCHIVE = /^https?:\/\/(codeload\.github\.com|github\.com|bitbucket\.org)\/|\/-\/archive\//
+
+/** The sources a package.json's `overrides` give `name`: `{lodash: "https://…"}`, `{a: {"lodash@^4": …}}`. */
+function overrideSources(overrides: unknown, name: string, of = ''): string[] {
+  if (!isObject(overrides)) return []
+  return Object.entries(overrides).flatMap(([key, value]) => {
+    // `.` = the package the object is for
+    const pkg = key === '.' ? of : (splitAt(key)?.[0] ?? key)
+    if (typeof value !== 'string') return overrideSources(value, name, pkg)
+    return pkg === name && SOURCE_SPEC.test(value) ? [value] : []
+  })
+}
+
+/**
+ * {@link packageLockVersions}, with the entries that are not from the registry. npm keeps the
+ * version such a package gives itself, so its `resolved` tells: git, a file, a forge's archive, or
+ * the very URL that a manifest of the lockfile or an override of the package.json beside it
+ * (`manifest`; npm does not lock overrides) asks for. Any other URL is a registry's, on whatever
+ * host. A link is the repository's own package only when the root's `workspaces` take it in.
+ */
+function fromPackageLock(text: string, name: string, manifest: string | null): Entry[] | null {
+  const data = parseJson(text)
+  const read = packageLockVersions(data, name)
+  const all = isObject(data) && isObject(data.packages) ? data.packages : {}
+  const packages = Object.entries(all)
+  const asked = new Set(
+    overrideSources(manifest === null ? null : overridesOf(manifest), name).map(plainUrl),
+  )
+  for (const [, entry] of packages)
+    for (const field of DEP_FIELDS) {
+      const deps = isObject(entry) ? entry[field] : undefined
+      const spec = isObject(deps) && Object.hasOwn(deps, name) ? deps[name] : undefined
+      if (typeof spec === 'string' && SOURCE_SPEC.test(spec)) asked.add(plainUrl(spec))
+    }
+  const own = workspacesOf(all[''])
+  const odd: Entry[] = []
+  const good: Entry[] = []
+  for (const [key, entry] of packages) {
+    if (!isObject(entry) || !key.includes('node_modules/')) continue
+    const real = typeof entry.name === 'string' ? entry.name : key.split('node_modules/').at(-1)
+    if (real !== name) continue
+    const from = typeof entry.resolved === 'string' ? entry.resolved : null
+    if (entry.link === true) {
+      if (from === null || !own(from))
+        odd.push({ entry: `${key} (a link to ${from ?? 'no place it names'})`, version: null })
+    } else if (
+      from === null
+        ? asked.size > 0
+        : /^(git[+:@]|file:)/.test(from) || ARCHIVE.test(from) || asked.has(plainUrl(from))
+    )
+      odd.push({ entry: `${key} (${from ?? [...asked].join(', ')})`, version: null })
+    else if (typeof entry.version === 'string') good.push({ entry: key, version: entry.version })
+  }
+  // before `read`: the two trees of a v2 file differ on such an entry, which would not name it
+  if (odd.length) return [...odd, ...good]
+  return 'versions' in read
+    ? read.versions.map((v) => ({ entry: `${name}@${v}`, version: v }))
+    : null
+}
+
+const plainUrl = (spec: string) => spec.replace(/#.*$/, '')
+
+function overridesOf(manifest: string): unknown {
+  const pkg: unknown = JSON.parse(manifest)
+  return isObject(pkg) ? pkg.overrides : undefined
+}
+
+/** Is a directory a workspace of the lockfile's root entry (or the root itself)? */
+function workspacesOf(root: unknown): (dir: string) => boolean {
+  const field = isObject(root) ? root.workspaces : undefined
+  const list = isObject(field) ? field.packages : field
+  const globs = Array.isArray(list) ? list.filter((g) => typeof g === 'string') : []
+  return (dir) =>
+    dir === '' ||
+    (globs.some((g) => globHas('', g, dir)) &&
+      !globs.some((g) => g.startsWith('!') && globHas('', g.slice(1), dir)))
 }
 
 const unquote = (s: string) => s.trim().replace(/^"(.*)"$/, '$1')
@@ -223,22 +357,24 @@ export function descriptorName(descriptor: string): string | null {
 
 /**
  * yarn.lock v1: entries start at column 0 with their descriptors (`lodash@^4.17.20, lodash@^4.17.21:`)
- * and carry an indented `version "4.17.21"`.
+ * and carry an indented `version "4.17.21"`. For a package from git, a URL or a directory that is
+ * the version it gives itself: its descriptor (`lodash@git+https://…`, `lodash@user/repo`) tells.
  */
-function fromYarnClassic(text: string, name: string): string[] {
-  const out: string[] = []
+function fromYarnClassic(text: string, name: string): Entry[] {
+  const out: Entry[] = []
   let current = false
+  let odd: string | undefined
   for (const line of text.split(/\r?\n/)) {
     if (line === '' || line.startsWith('#')) continue
     if (!/^\s/.test(line)) {
-      const header = line.replace(/:\s*$/, '')
-      const first = header.split(',')[0] ?? ''
-      current = descriptorName(first) === name
+      const descriptors = line.replace(/:\s*$/, '').split(',').map(unquote)
+      current = descriptorName(descriptors[0] ?? '') === name
+      odd = descriptors.find((d) => /^(?!npm:).*[:/]/.test(splitAt(d)?.[1] ?? ''))
       continue
     }
     if (!current) continue
     const m = /^ {2}version:? +"?([^"\s]+)"?\s*$/.exec(line)
-    if (m?.[1]) out.push(m[1])
+    if (m?.[1]) out.push({ entry: odd ?? `${name}@${m[1]}`, version: odd ? null : m[1] })
   }
   return out
 }
@@ -261,24 +397,24 @@ export function berryVersion(resolution: string): string | null {
 
 /**
  * yarn.lock of Yarn Berry (YAML, with `__metadata:`): an entry's `resolution` names what it
- * installs (`lodash@npm:4.17.21`, or a `patch:` of it); `workspace:`, `link:` and the like are no
- * registry version. Yarn installs the resolution, so the version is read from it, and an entry
+ * installs (`lodash@npm:4.17.21`, or a `patch:` of it); `workspace:` is the repository's own
+ * package, `link:`, `file:`, git and the like are no registry version. Yarn installs the resolution, so the version is read from it, and an entry
  * whose `version` says another cannot be read.
  */
-function fromYarnBerry(text: string, name: string): string[] | null {
+function fromYarnBerry(text: string, name: string): Entry[] | null {
   const [data, ...more] = lockYaml(text)
   if (!isObject(data) || more.length) return null
-  const out: string[] = []
+  const out: Entry[] = []
   for (const [key, entry] of Object.entries(data)) {
     if (key === '__metadata' || !isObject(entry)) continue
     const { resolution, version } = entry
     if (typeof resolution !== 'string') continue
     const parts = splitAt(resolution)
     if (!parts || parts[0] !== name) continue
-    if (!parts[1].startsWith('npm:') && !parts[1].startsWith('patch:')) continue
+    if (parts[1].startsWith('workspace:')) continue
     const locked = berryVersion(resolution)
-    if (locked === null || version !== locked) return null
-    out.push(locked)
+    if (locked !== null && version !== locked) return null
+    out.push({ entry: resolution, version: locked })
   }
   return out
 }
@@ -307,16 +443,18 @@ export function stripTrailingCommas(text: string): string {
 
 /**
  * bun.lock: `packages` maps an install path to an array whose first element is the package's
- * identifier, `lodash@4.17.21` (an alias's names the real package).
+ * identifier, `lodash@4.17.21` (an alias's names the real package); `lodash@workspace:…` and
+ * `lodash@root:` are the repository's own.
  */
-function fromBun(text: string, name: string): string[] | null {
+function fromBun(text: string, name: string): Entry[] | null {
   const data: unknown = parseJson(stripTrailingCommas(text))
   if (!isObject(data) || !isObject(data.packages)) return null
-  const out: string[] = []
+  const out: Entry[] = []
   for (const entry of Object.values(data.packages)) {
     if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue
     const parts = splitAt(entry[0])
-    if (parts && parts[0] === name) out.push(parts[1])
+    if (parts?.[0] !== name || /^(workspace|root):/.test(parts[1])) continue
+    out.push({ entry: entry[0], version: parts[1] })
   }
   return out
 }

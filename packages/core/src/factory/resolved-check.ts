@@ -258,7 +258,7 @@ export function checkResolved(input: {
       : []),
     ...(bad.length && !unranged.length
       ? [
-          `A version inside a vulnerable range of the alerts${eco.id === 'npm' ? ', or a deprecated version the change brings in,' : ''} is not allowed. Change what the manifest asks for so that ${name} resolves to ${to}; the factory writes the lockfile again after your next commit.`,
+          `A version inside a vulnerable range of the alerts${eco.id === 'npm' ? ', or a deprecated version the change brings in,' : ''} is not allowed. Change what the manifest asks for so that ${name} resolves to ${to}; the factory writes the lockfile again after your next commit. A package that only a dependency needs is held in the manifest too (an override, a constraint): when a manifest changed, an edit of the lockfile itself is not kept.`,
         ]
       : []),
   ]
