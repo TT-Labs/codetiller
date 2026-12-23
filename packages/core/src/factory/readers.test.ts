@@ -1629,7 +1629,7 @@ it('the second reader is told which files the factory wrote and what the resolve
   expect(review).toBeDefined()
   expect(review).toContain('## What the factory wrote and checked after the agent')
   expect(review).toContain(
-    `- \`pnpm-lock.yaml\`: the factory, with \`pnpm install --lockfile-only --ignore-scripts\` through the registry proxy, made from the base commit's lockfile and the manifests of the change, commit ${head.slice(0, 8)}`,
+    `- \`pnpm-lock.yaml\`: the factory, with \`pnpm install --lockfile-only --ignore-scripts\` through the registry proxy, made from the base commit's lockfile (none where it had none) and the manifests of the change, with the package manager's settings and hooks at that commit, commit ${head.slice(0, 8)}`,
   )
   expect(review).toContain('- resolved lodash 4.18.1: allowed (target)')
   // the section comes before the diff, which carries the lockfile

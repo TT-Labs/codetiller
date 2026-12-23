@@ -355,7 +355,7 @@ export function factorySection(input: { lockfiles: LockfileNote[]; resolved?: st
         if (!by.commands.length)
           return `- \`${file}\`: the factory, put back as the base commit has it, commit ${by.commit}`
         const from = by.derived?.includes(file)
-          ? "made from the base commit's lockfile and the manifests of the change"
+          ? "made from the base commit's lockfile (none where it had none) and the manifests of the change, with the package manager's settings and hooks at that commit"
           : "run on the change as it was, the agent's version of this file included"
         const ran = by.commands.map((c) => `\`${c}\``).join(', ')
         return `- \`${file}\`: the factory, with ${ran} through the registry proxy, ${from}, commit ${by.commit}`
