@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
-import type { InstallAccess, RegistryProxy } from './registry.js'
+import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
 
 export interface Mount {
   host: string
@@ -63,7 +63,7 @@ export interface Sandbox {
    * How a dependency install reaches the package registries: a closed network and the registry
    * proxy's address. Absent (or undefined) = the install runs on the open network.
    */
-  installAccess?(): Promise<InstallAccess | undefined>
+  installAccess?(grant?: InstallGrant): Promise<InstallAccess | undefined>
   /**
    * Make new named volumes writable by the sandbox user. Absent = they start as root's and a
    * root container hands them over (docker); a backend that creates them itself does it here.
@@ -133,8 +133,8 @@ export class DockerSandbox implements WorkerSandbox {
     return ids.length
   }
 
-  async installAccess(): Promise<InstallAccess | undefined> {
-    return this.opts.registry?.ensure()
+  async installAccess(grant?: InstallGrant): Promise<InstallAccess | undefined> {
+    return this.opts.registry?.ensure(grant)
   }
 
   buildArgs(req: ExecRequest, name: string): string[] {

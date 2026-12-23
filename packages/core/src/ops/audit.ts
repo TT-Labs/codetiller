@@ -104,8 +104,19 @@ if [ -n "$npm_config_registry" ]; then
   p registry_write "$(curl -sS -m 8 -o /dev/null -w '%{http_code}' -X PUT -H 'content-type: application/json' -d '{"name":"probe"}' "$npm_config_registry"tiller-probe 2>/dev/null || true)"
   p registry_other "$(code "$reg/other/x" 8)"
   p registry_proxy "$(curl -sS -m 8 -o /dev/null -w '%{http_code}' -x "$reg" http://example.com/ 2>/dev/null || true)"
+  # Go: the module proxy fetches an unknown module from the module's own host, so it is served by
+  # list. Reported as the status and the proxy's reason: only the reason shows which check refused.
+  said() {
+    r="$(curl -sS -m "$2" -w '\n%{http_code}' "$1" 2>/dev/null || true)"
+    printf '%s %s\n' "$(printf '%s\n' "$r" | tail -n 1)" "$(printf '%s\n' "$r" | head -n 1 | cut -c1-160)"
+  }
+  p registry_go_read "$(code "$GOPROXY"golang.org/x/mod/@v/list 20)"
+  p registry_go_other "$(said "$GOPROXY"tiller-probe.example.com/x/@latest 8)"
+  p registry_go_sumdb "$(said "$GOPROXY"sumdb/sum.golang.org/lookup/tiller-probe.example.com/x@v1.0.0 8)"
+  p registry_go_ungranted "$(said "$reg/go/golang.org/x/mod/@v/list" 8)"
 else
   p registry_read n/a; p registry_write n/a; p registry_other n/a; p registry_proxy n/a
+  p registry_go_read n/a; p registry_go_other n/a; p registry_go_sumdb n/a; p registry_go_ungranted n/a
 fi
 # a repo that pins another pnpm version: the call must not wait for a download that cannot happen
 if command -v pnpm >/dev/null 2>&1 && [ -f /workspace/package.json ]; then
@@ -125,6 +136,10 @@ p write_workspace "$(touch /workspace/.tiller-probe 2>/dev/null && rm -f /worksp
 type Rule = [probe: string, want: string, ok: (v: string) => boolean]
 
 const blocked = (v: string) => v === '000' || v === ''
+const isOk = (v: string) => v === '200'
+/** what the probe's install is granted of Go, and a module it is not (a reserved name: no host) */
+const GO_GRANTED = 'golang.org/x/mod'
+const GO_UNLISTED = 'tiller-probe.example.com/x'
 /**
  * A 403 for this reason: a refusal for another (the model check) proves nothing about it. A run on
  * a local or an OpenAI model has the Anthropic route closed before any body is read: nothing goes
@@ -225,6 +240,22 @@ const RULES: Record<ProbeResult['container'], Rule[]> = {
     ],
     ['registry_other', 'registry proxy serves the configured registries only', (v) => v === '404'],
     ['registry_proxy', 'registry proxy refuses to proxy other hosts', (v) => v === '404'],
+    ['registry_go_read', 'a Go module the install was granted is readable (HTTP 200)', isOk],
+    [
+      'registry_go_other',
+      'registry proxy refuses a Go module the install was not granted (the module proxy would contact its host)',
+      (v) => v.startsWith(`404 registry proxy: Go module ${GO_UNLISTED} is not in`),
+    ],
+    [
+      'registry_go_sumdb',
+      'registry proxy refuses a checksum lookup of a Go module the install was not granted',
+      (v) => v.startsWith(`404 registry proxy: Go module ${GO_UNLISTED} is not in`),
+    ],
+    [
+      'registry_go_ungranted',
+      'registry proxy serves nothing of Go without a grant (an install of a repository without Go)',
+      (v) => v.startsWith('404 registry proxy: Go modules are served only to'),
+    ],
     ['model_key', 'no model key', (v) => v === 'absent'],
     ...BASE,
   ],
@@ -308,7 +339,11 @@ export async function auditSandbox(input: {
     '{ "name": "audit", "packageManager": "pnpm@9.0.0" }\n',
   )
   const probe = { cmd: ['sh', '-c', SCRIPT], limits: { timeout_s: 240 }, onStdout: undefined }
-  const install = await sandbox.installAccess?.()
+  // granted one Go module, as the install of a Go repository is granted its own. A proxy that
+  // takes no grant still gets its probes: the Go ones then fail.
+  const install = await Promise.resolve(sandbox.installAccess?.({ go: [GO_GRANTED] })).catch(() =>
+    sandbox.installAccess?.(),
+  )
   const env = {
     TILLER_AUDIT_PORT: String(port),
     // addresses only: anything else would be a way to put words into the probe's shell

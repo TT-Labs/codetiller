@@ -31,6 +31,10 @@ spec:
           env:
             - name: PORT
               value: "8081"
+            # the factory grants each install its Go modules with this secret; an install has none
+            - name: TILLER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef: { name: tiller-secrets, key: TILLER_GATEWAY_ADMIN_TOKEN }
           ports:
             - name: http
               containerPort: 8081

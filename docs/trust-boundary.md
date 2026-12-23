@@ -129,6 +129,29 @@ The proxy allows `GET` and `HEAD` to the configured registries — the npm regis
 - no writes: publishing a package would be a way out,
 - no other host. Tarball addresses in package metadata are pointed back at the proxy.
 
+### Go modules are served by list
+
+The Go module proxy (`proxy.golang.org`) fetches a module it does not know from the module's own host. A module path an install made up would therefore be a message to any host on the internet, and the answer a reply. So the registry proxy serves Go differently from the other registries:
+
+- **Only to an install the factory granted Go.** The factory grants it when the repository's sandbox profile has a Go toolchain: a toolchain or a suite whose `lockfile` is a `go.mod` or `go.sum`. The grant is a random name in the install's `GOPROXY` address. Every other request under `/go/` is refused, so an install of a repository without Go reads nothing of Go.
+- **Only the modules the base commit names.** The factory reads every `go.mod` (what it requires, and what it replaces a module with) and every `go.sum` in the repository from git at the task's base commit, never from the workspace. A task made from Dependabot alerts of the Go ecosystem also gets the alerted module. Another major version of a listed module (`example.com/m/v2` for `example.com/m`) is at the same host and is served too.
+- **Only the requests a `go` command makes for a released version**: the version list, `@latest`, and a version's `.info`, `.mod` and `.zip`. A branch name or a commit as the version is refused. The path is matched as it was sent: a request with `%`, `..`, an empty path element or a query is refused, and the protocol's spelling of upper case (`!a` for `A`) is undone before the comparison.
+- **The checksum database the same way.** A lookup (`/go/<grant>/sumdb/sum.golang.org/lookup/<module>@<version>`) is served for a listed module only. The database's tree files (`latest`, `tile/…`) name no module and are passed on. No other checksum database is served.
+
+A refusal is a `404` with the reason in its text, which the `go` command prints: `registry proxy: Go module example.com/new is not in a go.mod or go.sum of the base commit`.
+
+The consequence: **a change cannot bring in a Go module the base commit does not name.** That is so for a module the agent adds to `go.mod`, and for a module that only a newer version of a listed one depends on. The [lockfile step](tasks.md#from-dependabot-alerts) (`go mod tidy`) or the install then fails with the reason above, and the verification fails with it. Add the module to `go.mod` and `go.sum` on the base branch yourself; a task that starts from that commit can then use it.
+
+The factory makes a grant where the agent and the install cannot: on a Docker host from inside the proxy's own container, on Kubernetes over the network with the secret it shares with the proxy (`TILLER_GATEWAY_ADMIN_TOKEN`). A grant ends after two hours. A restarted proxy forgets its grants, and a Go install running at that moment fails.
+
+### What an install can still tell the registries
+
+The proxy closes the way to other hosts, not to the registries themselves:
+
+- **An install can ask a registry for any package name** (npm, PyPI), and for any version-shaped text of a listed Go module. The registry sees those requests. Somebody who publishes packages there can see less: registries publish download counts, so code in an install could signal a few bits by which published files it downloads. That is a slow channel out, and it is open.
+- **An install can read anything published on a registry**, so code in it can fetch more code or instructions from a package somebody published. Nothing in an install is trusted for that reason: it has no credentials and no model key, and only the dependency volumes and the lockfiles come back from it.
+- **The hosts of listed Go modules.** When the Go module proxy is asked for a version it does not have, it asks the module's host. For a module with an address of its own (not a code host such as GitHub), the owner of that address sees the versions asked for. These are hosts the repository already depended on at the base commit.
+
 The agent's own container has no access to the registries. It works with the dependencies the install produced, mounted read-only.
 
 A lockfile is written the same way. The agent edits only the manifest. The factory runs the repository's package manager in an install container on an export of the commit, and commits the lockfile to the task branch. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
@@ -224,9 +247,12 @@ Some of what it checks, per container:
 | `gateway_url_source` | The gateway refuses an image or document whose source is a URL. |
 | `gateway_model`, `gateway_admin`, `gateway_no_run` | Only the run's model; no opening of runs or raising of budgets; no key that is not an open run. |
 | `registry_read`, `registry_write`, `registry_other` | The install container can read the registries, cannot write, and reaches no other registry. |
+| `registry_go_read`, `registry_go_other`, `registry_go_sumdb`, `registry_go_ungranted` | The probe's install is granted one Go module. It can read that one; another module and its checksum lookup are refused; without the grant in the address nothing of Go is served. |
 | `write_prompt`, `write_workspace` | The prompt is read-only; the workspace is writable. |
 
 `gateway_server_tool` and `gateway_url_source` pass only on a 403 that gives their own reason: a refusal for another reason does not show the check works. They name a model no run has, and the gateway checks the body before the model, so neither call is forwarded even if the check under test is broken: the model check then refuses it, and the probe fails. For a run on a [local model](#a-local-model-server) or an [OpenAI model](#the-openai-responses-api) the gateway refuses the Anthropic route before reading any body; that refusal passes too.
+
+The three Go refusals pass only on a `404` with the registry proxy's own reason: a `404` from the Go module proxy itself would mean the request got through.
 
 Run it on every host. Container networking differs between hosts, and a boundary that held on one machine is not evidence for another.
 
@@ -236,6 +262,7 @@ The boundary is described here as it is, including where it is not closed.
 
 - **Verification still runs the agent's code** and reads a test report from a place that code can write. What is closed is each way found so far — removed tests, changed configuration, a rewritten report — not the whole class. Read the verdict's list of changed check files when it is not empty.
 - **A restarted gateway forgets its open runs.** They are refused from then on and end as failed.
+- **An install can signal through the registries themselves**: by the package names it asks for, and slowly to anybody through public download counts. See [What an install can still tell the registries](#what-an-install-can-still-tell-the-registries).
 - **The factory is trusted.** On a Docker host it holds the Docker socket, which is root on that host. Give it a machine of its own.
 - **On Kubernetes there is no limit on processes per pod**, and the network check costs each pod about two seconds.
 - **`TILLER_EGRESS=direct`** turns the gateway and the registry proxy off. It exists for debugging and must not be set on a real installation.

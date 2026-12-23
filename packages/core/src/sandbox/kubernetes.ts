@@ -3,7 +3,7 @@ import { mkdir, open, rm } from 'node:fs/promises'
 import https from 'node:https'
 import { isAbsolute, join, relative } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import type { InstallAccess, RegistryProxy } from './registry.js'
+import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
 import { type ExecRequest, type ExecResult, MAX_OUTPUT, type WorkerSandbox } from './sandbox.js'
 
 /** The few calls the sandbox makes to the Kubernetes API: pods of one namespace. */
@@ -190,8 +190,8 @@ export class KubernetesSandbox implements WorkerSandbox {
     this.pods = `/api/v1/namespaces/${opts.namespace}/pods`
   }
 
-  async installAccess(): Promise<InstallAccess | undefined> {
-    return this.opts.registry?.ensure()
+  async installAccess(grant?: InstallGrant): Promise<InstallAccess | undefined> {
+    return this.opts.registry?.ensure(grant)
   }
 
   /**

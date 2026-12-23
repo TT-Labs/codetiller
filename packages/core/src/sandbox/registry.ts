@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { sha256 } from '../util/hash.js'
@@ -21,6 +22,15 @@ export interface InstallAccess {
   upstreams?: Record<string, string>
 }
 
+/**
+ * What one install may read beyond the registries that serve everything by name. `go`: the
+ * module paths the Go module proxy is asked for (it fetches an unknown module from the module's
+ * own host, so a free module path is a message to any host). Absent = nothing of Go.
+ */
+export interface InstallGrant {
+  go?: string[]
+}
+
 /** What the proxy serves by default, by name: `images/gateway/registry.mjs` has the same list. */
 export const DEFAULT_REGISTRIES: Record<string, string> = {
   npm: 'https://registry.npmjs.org',
@@ -34,7 +44,7 @@ export const DEFAULT_REGISTRIES: Record<string, string> = {
  * to the internet, only this proxy, which reads from the configured registries and nothing else.
  */
 export interface RegistryProxy {
-  ensure(): Promise<InstallAccess>
+  ensure(grant?: InstallGrant): Promise<InstallAccess>
   stop(): Promise<void>
 }
 
@@ -77,7 +87,8 @@ export function installAccess(
       YARN_NPM_REGISTRY_SERVER: `${base}/npm`,
       YARN_UNSAFE_HTTP_WHITELIST: host,
       COREPACK_NPM_REGISTRY: `${base}/npm`,
-      // Go modules and, through the proxy's /sumdb/, their checksums
+      // Go modules and, through the proxy's /sumdb/, their checksums. Served by grant only
+      // (`granted`): at this address every request is refused, with the reason.
       GOPROXY: `${base}/go/`,
       // Python: pip and uv; the index is plain http inside the closed network
       PIP_INDEX_URL: `${base}/pypi/simple/`,
@@ -92,15 +103,50 @@ export function installAccess(
   }
 }
 
+/** A grant as the proxy takes it, under a name of its own: random, one per install. */
+function newGrant(go: string[]) {
+  const token = `tiller-install-${randomBytes(24).toString('hex')}`
+  return { token, body: JSON.stringify({ token, go }) }
+}
+
+/** `access` for the install the proxy knows as `token`: its Go requests carry the grant's name. */
+const granted = (access: InstallAccess, token: string): InstallAccess => ({
+  ...access,
+  env: { ...access.env, GOPROXY: `${access.env.GOPROXY}${token}/` },
+})
+
 /**
  * A proxy somebody else runs (a Deployment and a Service in Kubernetes). Installs reach it by
- * address: they have no DNS.
+ * address: they have no DNS. The factory cannot enter its container, so it makes grants over the
+ * network with the secret the two share (`admin`); without one, no install is granted Go.
  */
 export class ServiceRegistryProxy implements RegistryProxy {
-  constructor(private readonly host: () => Promise<string>) {}
+  constructor(
+    private readonly host: () => Promise<string>,
+    private readonly admin?: {
+      /** how the factory reaches it, e.g. `http://tiller-registry:8081` */
+      url: string
+      token: string
+      fetcher?: typeof fetch
+    },
+  ) {}
 
-  async ensure(): Promise<InstallAccess> {
-    return installAccess(await this.host())
+  async ensure(grant?: InstallGrant): Promise<InstallAccess> {
+    const access = installAccess(await this.host())
+    if (!grant?.go) return access
+    if (!this.admin)
+      throw new Error('registry proxy: no admin secret, so no install can be granted Go modules')
+    const { token, body } = newGrant(grant.go)
+    const res = await (this.admin.fetcher ?? fetch)(`${this.admin.url}/admin/installs`, {
+      method: 'POST',
+      headers: { 'x-tiller-admin': this.admin.token },
+      body,
+    })
+    if (!res.ok)
+      throw new Error(
+        `registry proxy did not take the grant of Go modules: ${res.status} ${(await res.text()).slice(0, 200)} (a proxy of an older release, or without TILLER_ADMIN_TOKEN: apply deploy/kubernetes again)`,
+      )
+    return granted(access, token)
   }
 
   /** not the factory's to stop */
@@ -128,12 +174,32 @@ export class DockerRegistryProxy implements RegistryProxy {
     return exec('docker', args, { env: { ...process.env, ...env } }).then((r) => r.stdout.trim())
   }
 
-  ensure(): Promise<InstallAccess> {
+  async ensure(grant?: InstallGrant): Promise<InstallAccess> {
     this.ready ??= this.start().catch((e) => {
       this.ready = undefined
       throw e
     })
-    return this.ready
+    const access = await this.ready
+    if (!grant?.go) return access
+    const { token, body } = newGrant(grant.go)
+    await this.grant(body)
+    return granted(access, token)
+  }
+
+  /**
+   * Grants are taken from the proxy's own loopback only, so they are made from inside its
+   * container: nothing on the installs' network, and no port on the host, can make one. The list
+   * goes in on stdin: it can be longer than an argument or a variable may be.
+   */
+  private async grant(body: string) {
+    const call = `let b='';process.stdin.on('data',c=>{b+=c}).on('end',()=>fetch('http://127.0.0.1:${PORT}/admin/installs',{method:'POST',body:b}).then(async r=>{process.stdout.write(await r.text());process.exit(r.ok?0:1)},e=>{console.error(e.message);process.exit(1)}))`
+    const run = exec('docker', ['exec', '-i', this.name, 'node', '-e', call])
+    run.child.stdin?.end(body)
+    await run.catch((e: { stdout?: string; stderr?: string; message: string }) => {
+      throw new Error(
+        `registry proxy did not take the grant of Go modules: ${(e.stdout || e.stderr || e.message).trim().slice(0, 200)}`,
+      )
+    })
   }
 
   private async start(): Promise<InstallAccess> {

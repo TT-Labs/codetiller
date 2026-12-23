@@ -236,3 +236,44 @@ it('a volume still not writable at install time is reported by name, not as the 
     /^deps: volume tiller-deps-o-r-[0-9a-f]{12} \(\/workspace\/node_modules\) is not writable by uid 1000/,
   )
 })
+
+it('an install is granted the Go modules of its profile, and nothing of Go without them', async () => {
+  const asked: unknown[] = []
+  const sandboxOf = () => {
+    const { sandbox, requests } = recorder()
+    sandbox.installAccess = async (grant) => {
+      asked.push(grant)
+      const go = grant?.go ? 'tiller-install-x/' : ''
+      return { network: 'tiller-install', env: { GOPROXY: `http://tiller-registry:8081/go/${go}` } }
+    }
+    return { sandbox, requests }
+  }
+  const go = RepoProfileSchema.parse({
+    image: 'i',
+    toolchains: [
+      { lockfile: 'go.sum', setup: 'go mod download', test: 't', deps: ['/go/pkg/mod'] },
+    ],
+    parser: 'go-test-json',
+  })
+  const ws = mkdtempSync(join(tmpdir(), 'tiller-deps-'))
+  writeFileSync(join(ws, 'go.sum'), 'sum-a')
+  // the list the factory read from git at the base commit goes to the proxy as it is
+  const granted = sandboxOf()
+  await ensureDeps(granted.sandbox, { ...go, goModules: ['golang.org/x/text'] }, ws, 'o/go')
+  expect(asked).toEqual([{ go: ['golang.org/x/text'] }])
+  const install = granted.requests.find((r) => r.cmd.join(' ').includes('go mod download'))
+  expect(install?.env?.GOPROXY).toBe('http://tiller-registry:8081/go/tiller-install-x/')
+  // no list (a profile nobody read the base commit for): no grant, whatever the workspace holds
+  writeFileSync(join(ws, 'go.sum'), 'sum-b')
+  writeFileSync(join(ws, 'go.mod'), 'module m\nrequire evil.tld/x v1.0.0\n')
+  const plain = sandboxOf()
+  await ensureDeps(plain.sandbox, go, ws, 'o/go')
+  expect(asked[1]).toBeUndefined()
+  expect(
+    plain.requests.find((r) => r.cmd.join(' ').includes('go mod download'))?.env?.GOPROXY,
+  ).toBe('http://tiller-registry:8081/go/')
+  // a repository without Go
+  const js = sandboxOf()
+  await ensureDeps(js.sandbox, profile, workspace('lock-go'), 'o/js')
+  expect(asked[2]).toBeUndefined()
+})

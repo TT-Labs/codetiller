@@ -91,7 +91,8 @@ spec:
       ports:
         - { protocol: TCP, port: 443 }
 ---
-# the registry proxy: asked by installs; out to the registries
+# the registry proxy: asked by installs, and by the factory (which Go modules an install may
+# read); out to the registries
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -107,6 +108,9 @@ spec:
             matchLabels:
               app.kubernetes.io/name: tiller-sandbox
               tiller-network: tiller-install
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tiller
       ports:
         - { protocol: TCP, port: 8081 }
   egress:

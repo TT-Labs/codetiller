@@ -5,6 +5,7 @@ import { ensureDeps } from '../../sandbox/deps.js'
 import type { Sandbox } from '../../sandbox/sandbox.js'
 import { runTests } from '../../verify/tests.js'
 import { applyPatch, type GitWorkspaces, git } from '../../workspace/git.js'
+import { withGoModules } from '../../workspace/go-modules.js'
 import { isTestFile } from '../dataset/mine.js'
 import type { Task } from '../dataset/task.js'
 import type { FailureEvidence } from './improve.js'
@@ -47,7 +48,9 @@ export async function collectEvidence(
     try {
       await applyPatch(ws, patchFile)
       await deps.workspaces.checkoutFiles(ws, task.fix_commit, task.hidden_tests)
-      const nm = await ensureDeps(deps.sandbox, deps.profile, ws, task.repo)
+      // of Go, the modules the base names: the tree has the agent's patch in it
+      const granted = await withGoModules(deps.profile, cache, task.base_commit)
+      const nm = await ensureDeps(deps.sandbox, granted, ws, task.repo)
       const t = await runTests(deps.sandbox, deps.profile, ws, task.hidden_tests, { deps: nm })
       const fails = (t.cases ?? []).filter((c) => !c.passed)
       failing = fails.length

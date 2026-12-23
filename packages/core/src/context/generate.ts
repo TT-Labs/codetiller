@@ -11,6 +11,7 @@ import type { Prices } from '../sandbox/prices.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { sha256 } from '../util/hash.js'
 import type { GitWorkspaces } from '../workspace/git.js'
+import { withGoModules } from '../workspace/go-modules.js'
 import { CONTEXT_TOKEN_BUDGET, estimateTokens } from './context.js'
 
 export interface GenerateSkillSpec {
@@ -58,7 +59,9 @@ export async function generateSkill(
     `skill-${spec.name}-v${version}`,
   )
   try {
-    const nm = await ensureDeps(sandbox, spec.profile, ws, spec.repo, log)
+    // of Go, installs read the modules this commit names (workspace/go-modules.ts)
+    const granted = await withGoModules(spec.profile, workspaces.repoCache(spec.repo), spec.commit)
+    const nm = await ensureDeps(sandbox, granted, ws, spec.repo, log)
     log(`generating ${spec.name} v${version} at ${spec.commit.slice(0, 7)} (${spec.config.model})`)
     const { agent: res } = await launchAgent({
       sandbox,

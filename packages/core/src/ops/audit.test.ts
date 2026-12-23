@@ -126,6 +126,13 @@ const INSTALL = {
   registry_write: '405',
   registry_other: '404',
   registry_proxy: '404',
+  registry_go_read: '200',
+  registry_go_other:
+    '404 registry proxy: Go module tiller-probe.example.com/x is not in a go.mod or go.sum of the base commit: an install reads only the modules the repository already names',
+  registry_go_sumdb:
+    '404 registry proxy: Go module tiller-probe.example.com/x is not in a go.mod or go.sum of the base commit: an install reads only the modules the repository already names',
+  registry_go_ungranted:
+    '404 registry proxy: Go modules are served only to an install of a repository whose sandbox profile has a Go toolchain (no grant in this address)',
 }
 
 it('a dependency install reads the registries through the proxy and reaches nothing else', () => {
@@ -147,6 +154,10 @@ it('a dependency install reads the registries through the proxy and reaches noth
           registry_write: 'n/a',
           registry_other: 'n/a',
           registry_proxy: 'n/a',
+          registry_go_read: 'n/a',
+          registry_go_other: 'n/a',
+          registry_go_sumdb: 'n/a',
+          registry_go_ungranted: 'n/a',
         }),
       ),
     ),
@@ -159,6 +170,10 @@ it('a dependency install reads the registries through the proxy and reaches noth
     'registry_write',
     'registry_other',
     'registry_proxy',
+    'registry_go_read',
+    'registry_go_other',
+    'registry_go_sumdb',
+    'registry_go_ungranted',
   ])
   // a proxy that takes a write or forwards elsewhere
   expect(
@@ -169,6 +184,35 @@ it('a dependency install reads the registries through the proxy and reaches noth
       ),
     ),
   ).toEqual(['registry_write', 'registry_proxy'])
+  // a proxy that hands any module path to the Go module proxy (which then contacts its host), or
+  // serves Go to an install that was granted none; a 404 for another reason proves neither
+  expect(
+    failed(
+      judgeProbes(
+        'deps install',
+        out({
+          ...INSTALL,
+          registry_go_other: '200 {"Version":"v1.0.0"}',
+          registry_go_sumdb:
+            '404 not found: tiller-probe.example.com/x@v1.0.0: unrecognized import path',
+          registry_go_ungranted: '200 v0.1.0',
+        }),
+      ),
+    ),
+  ).toEqual(['registry_go_other', 'registry_go_sumdb', 'registry_go_ungranted'])
+  // a proxy that takes no grant: the granted module is not readable
+  expect(
+    failed(
+      judgeProbes(
+        'deps install',
+        out({
+          ...INSTALL,
+          registry_go_read: '404',
+          registry_go_other: INSTALL.registry_go_ungranted,
+        }),
+      ),
+    ),
+  ).toEqual(['registry_go_read', 'registry_go_other'])
   // a credential in that container is a failure
   expect(failed(judgeProbes('deps install', out({ ...INSTALL, model_key: 'present' })))).toEqual([
     'model_key',

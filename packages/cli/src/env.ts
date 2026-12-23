@@ -248,7 +248,11 @@ export function dockerSandbox(owner?: string): WorkerSandbox {
       namespace: k.namespace,
       home: resolve('.'),
       claim: k.claim,
-      registry: new ServiceRegistryProxy(async () => k.registry.hostname),
+      // grants of Go modules are made with the secret the gateway's runs are opened with
+      registry: new ServiceRegistryProxy(async () => k.registry.hostname, {
+        url: k.registry.origin,
+        token: k.adminToken,
+      }),
       owner,
       // next to the factory's own pod: one node mounts the claim
       colocate: { 'app.kubernetes.io/name': 'tiller' },

@@ -47,7 +47,7 @@ kubectl -n tiller create secret generic tiller-secrets \
   --from-literal=TILLER_GATEWAY_ADMIN_TOKEN="$(openssl rand -hex 32)"
 ```
 
-`TILLER_GATEWAY_ADMIN_TOKEN` is a secret shared by the factory and the model gateway. It must be at least 32 characters; the command above generates one.
+`TILLER_GATEWAY_ADMIN_TOKEN` is a secret shared by the factory, the model gateway and the registry proxy. It must be at least 32 characters; the command above generates one.
 
 Then the factory's GitHub credential: a GitHub App, or a personal token.
 
@@ -125,11 +125,11 @@ Sandbox pods get no service account token, no capabilities and no service links,
 
 ### The model key
 
-The model key is the gateway's alone. The factory's pod does not have it. The factory opens and closes runs on the gateway over the network with the shared secret; an agent pod has the gateway's address and no secret.
+The model key is the gateway's alone. The factory's pod does not have it. The factory opens and closes runs on the gateway over the network with the shared secret; an agent pod has the gateway's address and no secret. The same secret is how the factory tells the registry proxy which [Go modules](trust-boundary.md#go-modules-are-served-by-list) an install may read; an install pod has the proxy's address and no secret.
 
 ### Network isolation
 
-Isolation is done by the cluster's NetworkPolicy, selected by pod label: a sandbox pod may reach nothing, an agent pod only the gateway, an install pod only the registry proxy.
+Isolation is done by the cluster's NetworkPolicy, selected by pod label: a sandbox pod may reach nothing, an agent pod only the gateway, an install pod only the registry proxy. The gateway and the registry proxy take connections from those pods and from the factory's pod only.
 
 The factory does not take this on trust. Measured on k3s, a new pod has the open network for a second or two before its policy is in place. So every sandbox pod first checks that it cannot connect to the cluster's API, twice in a row, and that its one allowed route works. Only then does it run its command. A pod that can still reach the API after 20 seconds runs nothing and says why. A cluster that does not enforce policies at all is caught the same way.
 
@@ -145,7 +145,7 @@ Sandbox pods mount parts of the factory's claim. They are therefore scheduled on
 
 Download the archive of the new release as in [step 1](#1-get-the-manifests) (it overwrites the files in `kubernetes`, so keep your edits elsewhere first), carry over what you changed in your copy (`--url`, `newName`, `TILLER_BASE_IMAGE`, if you set them; for a copied sandbox image use the new release's tag), and apply again. Repositories onboarded without an image of their own move to the new sandbox image. The database is migrated when the new factory opens it: see [Operations](operations.md#upgrades-and-the-database).
 
-The gateway and the registry proxy are Deployments of the factory image; restart them with `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`.
+The gateway and the registry proxy are Deployments of the factory image; restart them with `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`. The factory and the registry proxy must be of the same release, with `registry.yaml` and `network.yaml` of that release applied: the factory grants each Go install its modules at the proxy, and a proxy that takes no grant (no `TILLER_ADMIN_TOKEN`, or a policy that keeps the factory out) fails those installs with `registry proxy did not take the grant of Go modules`.
 
 Nothing removes the images of the old release from the nodes: the kubelet does that. Its image garbage collection deletes unused images, least recently used first, once a node's image filesystem is more than `imageGCHighThresholdPercent` full (85 % by default). It stops when usage is below `imageGCLowThresholdPercent` (80 %). The old images are about 3 GB per release. On nodes with small disks, lower these thresholds in the kubelet configuration, or let the node pressure eviction of your provider handle it. A sandbox pod that runs out of space while the kubelet catches up fails with `No space left on device`. The task's timeline shows that line: see [Operations](operations.md#disk). `tiller doctor` does not check node disks; `kubectl describe node` shows `DiskPressure`.
 

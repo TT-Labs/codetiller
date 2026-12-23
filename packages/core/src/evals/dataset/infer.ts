@@ -3,6 +3,7 @@ import { ensureDeps } from '../../sandbox/deps.js'
 import type { Sandbox } from '../../sandbox/sandbox.js'
 import { runTests, type TestRun } from '../../verify/tests.js'
 import type { GitWorkspaces } from '../../workspace/git.js'
+import { withGoModules } from '../../workspace/go-modules.js'
 import type { Draft } from './mine.js'
 
 export interface InferResult {
@@ -38,7 +39,13 @@ export async function inferFailToPass(
   const ws = await workspaces.create(draft.repo, draft.base_commit, `infer-${draft.id}`)
   try {
     const runAll = async (label: string) => {
-      const nm = await ensureDeps(sandbox, profile, ws, draft.repo, log)
+      // of Go, installs read the modules this commit names (workspace/go-modules.ts)
+      const granted = await withGoModules(
+        profile,
+        workspaces.repoCache(draft.repo),
+        draft.base_commit,
+      )
+      const nm = await ensureDeps(sandbox, granted, ws, draft.repo, log)
       const runs: TestRun[] = []
       for (let i = 0; i < repeats; i++) {
         log(`  ${label} ${i + 1}/${repeats}`)

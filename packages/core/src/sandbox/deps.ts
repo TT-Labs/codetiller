@@ -2,6 +2,7 @@ import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { RepoProfile, Toolchain } from '../profile/profile.js'
 import { sha256 } from '../util/hash.js'
+import type { InstallGrant } from './registry.js'
 import type { Sandbox } from './sandbox.js'
 
 const WORKSPACE = '/workspace'
@@ -72,6 +73,10 @@ export async function installsOf(
   return { toolchain, installs }
 }
 
+/** What the installs of `profile` may read beyond the registries that serve everything by name. */
+export const installGrant = (profile: RepoProfile): InstallGrant | undefined =>
+  profile.goModules ? { go: profile.goModules } : undefined
+
 /** a dependency path of the profile as a path in the container */
 const inContainer = (p: string) => (p.startsWith('/') ? p : `${WORKSPACE}/${p}`)
 
@@ -138,7 +143,6 @@ async function installDeps(
     : []
   // An install runs code the agent chose (install scripts, an edited lockfile): it reaches the
   // registries through the proxy and nothing else. Without a proxy (tests, opt-out): open network.
-  const access = await sandbox.installAccess?.()
   const check = await sandbox.exec({
     image: profile.image,
     cmd: ['test', '-f', marker],
@@ -149,6 +153,8 @@ async function installDeps(
   })
   if (check.exitCode !== 0) {
     log(`deps: ${install.lockfile} → volume ${base} (one-off install)`)
+    // Go by list: the modules the base commit names (profile.goModules), or nothing of Go
+    const access = await sandbox.installAccess?.(installGrant(profile))
     // fresh volumes are root-owned, the cache's too when the image has no such directory
     const owned = [...volumes, ...cache]
     if (sandbox.ownVolumes) await sandbox.ownVolumes(owned)
