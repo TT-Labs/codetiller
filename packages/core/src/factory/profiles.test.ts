@@ -67,7 +67,10 @@ github.com/Azure/azure-sdk-for-go v68.0.0+incompatible/go.mod h1:def=
 golang.org/x/sys v0.15.0/go.mod h1:ghi=
 `
 
-function profiles(dir: string, alerts: { ecosystem: string; package: string }[] = []) {
+function profiles(
+  dir: string,
+  alerts: { source: string; ecosystem: string; package: string }[] = [],
+) {
   return new Profiles({
     items: { alerts: { forItem: () => alerts }, repos: { get: () => undefined } },
     root: dir,
@@ -104,6 +107,11 @@ it("a Go repository's installs are granted the modules of the base commit, whate
       'go.mod': GO_MOD,
       'go.sum': GO_SUM,
       'tools/go.mod': 'module example.com/tools\nrequire example.com/tool v1.0.0\n',
+      // a workspace: the modules it uses have a go.mod of their own; its replacements and its
+      // checksums are read like a go.mod's and a go.sum's
+      'go.work':
+        'go 1.22\n\nuse (\n\t.\n\t./tools\n)\n\nreplace example.com/w => example.com/work v1.0.0\n',
+      'go.work.sum': 'example.com/worksum v1.0.0/go.mod h1:abc=\n',
     },
     // what an agent, or anybody after the base, adds
     { 'go.mod': `${GO_MOD}require repo-content-as-hex.attacker.tld/x v1.0.0\n` },
@@ -113,6 +121,8 @@ it("a Go repository's installs are granted the modules of the base commit, whate
   expect(atBase.goModules).toEqual([
     'example.com/new',
     'example.com/tool',
+    'example.com/work',
+    'example.com/worksum',
     'github.com/Azure/azure-sdk-for-go',
     'github.com/fork/text',
     'golang.org/x/sys',
@@ -125,9 +135,11 @@ it("a Go repository's installs are granted the modules of the base commit, whate
   )
   // a task made of security alerts: the alerted Go module too, and no other ecosystem's package
   const alerted = await profiles(dir, [
-    { ecosystem: 'go', package: 'example.com/alerted' },
-    { ecosystem: 'npm', package: 'lodash' },
-    { ecosystem: 'go', package: 'not a module path' },
+    { source: 'dependabot', ecosystem: 'go', package: 'example.com/alerted' },
+    { source: 'dependabot', ecosystem: 'npm', package: 'lodash' },
+    { source: 'dependabot', ecosystem: 'go', package: 'not a module path' },
+    // a code scanning row has its tool's name and its rule id there: a tool named `go` is no module
+    { source: 'code-scanning', ecosystem: 'go', package: 'rule.attacker.tld/x' },
   ]).forTask(task(base))
   expect(alerted.goModules).toEqual([...(atBase.goModules ?? []), 'example.com/alerted'].sort())
 })

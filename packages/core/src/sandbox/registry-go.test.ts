@@ -1,8 +1,11 @@
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { isGoModulePath } from '../workspace/go-modules.js'
-import { ServiceRegistryProxy } from './registry.js'
+import { DockerRegistryProxy, ServiceRegistryProxy } from './registry.js'
 
 // the proxy is a dependency-free script that runs in its own container (images/gateway)
 type Asked = { module: string | null } | { refused: string }
@@ -16,6 +19,7 @@ interface ProxyModule {
   goRequest(path: string): Asked
   goUnescape(text: string): string | null
   isGoModulePath(path: unknown): boolean
+  isGoVersion(version: unknown): boolean
   withAdminToken(token: unknown): (req: http.IncomingMessage) => boolean
 }
 const script = new URL('../../../../images/gateway/registry.mjs', import.meta.url).href
@@ -25,6 +29,7 @@ let proxy: http.Server
 let base: string
 let clock = 1_000_000
 const seen: string[] = []
+const logs: string[] = []
 const TOKEN = `tiller-install-${'ab'.repeat(24)}`
 
 const listen = (s: http.Server) =>
@@ -57,7 +62,7 @@ beforeAll(async () => {
   })
   proxy = mod.createRegistryProxy({
     registries: { go: `http://127.0.0.1:${await listen(upstream)}/goproxy` },
-    log: () => {},
+    log: (m) => logs.push(m),
     now: () => clock,
   })
   base = `http://127.0.0.1:${await listen(proxy)}`
@@ -217,6 +222,16 @@ it('serves nothing of Go without a grant: an install of a repository without Go 
   expect(await (await fetch(`${base}/go/golang.org/x/text/@latest`)).text()).toMatch(
     /^registry proxy: Go modules are served only to an install of a repository whose sandbox profile has a Go toolchain/,
   )
+  // an install that ended has none either: the factory revokes its grant
+  const over = `tiller-install-${'0a'.repeat(24)}`
+  await grant({ token: over, go: ['golang.org/x/text'] })
+  expect((await fetch(`${base}/go/${over}/golang.org/x/text/@latest`)).status).toBe(200)
+  const end = () => fetch(`${base}/admin/installs/${over}`, { method: 'DELETE' })
+  expect((await end()).status).toBe(200)
+  expect((await fetch(`${base}/go/${over}/golang.org/x/text/@latest`)).status).toBe(404)
+  // ended twice (its time ran out in between) is ended
+  expect((await end()).status).toBe(200)
+  seen.pop()
   // a grant ends: longer than any install runs, not for ever
   const late = `tiller-install-${'ef'.repeat(24)}`
   expect((await grant({ token: late, go: ['golang.org/x/text'] })).status).toBe(200)
@@ -332,4 +347,166 @@ it('a proxy the factory does not run is given the grant with the shared secret',
   await expect(
     new ServiceRegistryProxy(async () => '10.0.0.9').ensure({ go: ['golang.org/x/text'] }),
   ).rejects.toThrow(/no admin secret/)
+})
+
+it('passes on a version only as Go writes one, and a short one', () => {
+  for (const v of [
+    'v1.2.3',
+    'v0.14.0',
+    'v68.0.0+incompatible',
+    'v1.0.0-rc.1',
+    'v1.0.0-RC1',
+    'v2.0.0-beta.3+incompatible',
+    // the three shapes of a pseudo-version
+    'v0.0.0-20240102150405-abcdef123456',
+    'v1.2.3-pre.0.20240102150405-abcdef123456',
+    'v1.2.4-0.20240102150405-abcdef123456',
+    'v2.0.0-20240102150405-abcdef123456+incompatible',
+  ])
+    expect([v, mod.isGoVersion(v)]).toEqual([v, true])
+  for (const v of [
+    // text of the install's choosing, by the kilobyte
+    `v1.0.0-${'x'.repeat(8000)}`,
+    `v1.0.0-${'x'.repeat(122)}`,
+    `v1.0.0+${'x'.repeat(5000)}`,
+    'v1.0.0+build',
+    'v1.0.0+incompatible.more',
+    // a timestamp and a revision, but not a pseudo-version: a whole commit id, other text in it
+    'v0.0.0-20240102150405-abcdef123456abcdef123456abcdef123456abcd',
+    'v0.0.0-20240102150405-abcdef12345',
+    'v0.0.0-20240102150405-ABCDEF123456',
+    'v0.0.0-20240102150405-repo-content',
+    'v1.2.3-pre.20240102150405-abcdef123456',
+    'v1.2.3-0.20240102150405-abcdef123456.more',
+    'master',
+    'v1',
+    'v1.2',
+    '',
+    null,
+  ])
+    expect([String(v).slice(0, 70), mod.isGoVersion(v)]).toEqual([String(v).slice(0, 70), false])
+  // as a request, for a granted module too
+  expect('refused' in mod.goRequest(`/golang.org/x/text/@v/v1.0.0-${'x'.repeat(200)}.info`)).toBe(
+    true,
+  )
+  expect(
+    'refused' in mod.goRequest('/sumdb/sum.golang.org/lookup/golang.org/x/text@v1.0.0+b'),
+  ).toBe(true)
+})
+
+it("keeps a grant's name out of its log and its answers, and a loop of refusals out of the log", async () => {
+  logs.length = 0
+  // a path the proxy echoes in its reason: here the whole address, the grant's name in it
+  const answer = await raw(`/go/${TOKEN}/golang.org/x/../text/@latest`)
+  expect(answer).toMatch(/^HTTP\/1\.1 404/)
+  expect(answer).toContain('/go/tiller-install-…/golang.org/x is not a configured registry')
+  await raw(`http://evil.tld/go/${TOKEN}/x`)
+  await fetch(`${base}/go/${TOKEN}/evil.tld/x/@latest`)
+  expect(logs).toHaveLength(3)
+  for (const text of [answer, ...logs]) expect(text).not.toMatch(/tiller-install-[0-9a-f]/)
+  // one install's lines are told from another's by a label that is no use in an address
+  expect(logs[2]).toMatch(/^refused 404 \[install [0-9a-f]{8}\]: Go module evil\.tld\/x is not in/)
+
+  // 60 lines a minute for an install, and as many for requests without a grant
+  logs.length = 0
+  clock += 60_000
+  for (let i = 0; i < 100; i++) await fetch(`${base}/go/${TOKEN}/evil.tld/m${i}/@latest`)
+  for (let i = 0; i < 70; i++) await fetch(`${base}/go/evil.tld/m${i}/@latest`)
+  expect(logs.filter((l) => l.includes('[install '))).toHaveLength(60)
+  expect(logs.filter((l) => !l.includes('[install '))).toHaveLength(60)
+  // every one of them was refused all the same
+  expect((await fetch(`${base}/go/${TOKEN}/evil.tld/x/@latest`)).status).toBe(404)
+  expect(logs).toHaveLength(120)
+  // the next minute's first line says what was left out
+  clock += 60_000
+  await fetch(`${base}/go/${TOKEN}/evil.tld/x/@latest`)
+  await fetch(`${base}/other/x`)
+  expect(logs.at(-2)).toMatch(/\(41 refusals before it not logged\)$/)
+  expect(logs.at(-1)).toMatch(/\(10 refusals before it not logged\)$/)
+})
+
+it('never drops the grant of an install that may be running for a new one', async () => {
+  const full = mod.createRegistryProxy({
+    registries: { go: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/goproxy` },
+    log: () => {},
+    now: () => clock,
+  })
+  const at = `http://127.0.0.1:${await listen(full)}`
+  const name = (i: number) => `tiller-install-${i.toString(16).padStart(48, '0')}`
+  try {
+    for (let i = 0; i < 1000; i++)
+      expect((await grant({ token: name(i), go: ['golang.org/x/text'] }, at)).status).toBe(200)
+    // the table is full of grants in their time: no more, and the reason
+    const res = await grant({ token: name(1000), go: ['golang.org/x/text'] }, at)
+    expect(res.status).toBe(503)
+    expect(((await res.json()) as { error: string }).error).toMatch(/1000 installs hold a grant/)
+    expect((await fetch(`${at}/go/${name(1000)}/golang.org/x/text/@latest`)).status).toBe(404)
+    // the first is still served
+    expect((await fetch(`${at}/go/${name(0)}/golang.org/x/text/@latest`)).status).toBe(200)
+    // an install that ends makes room
+    await fetch(`${at}/admin/installs/${name(5)}`, { method: 'DELETE' })
+    expect((await grant({ token: name(1000), go: ['golang.org/x/text'] }, at)).status).toBe(200)
+    expect((await grant({ token: name(1001), go: [] }, at)).status).toBe(503)
+    // and so do grants whose time ran out
+    clock += 2 * 60 * 60 * 1000
+    expect((await grant({ token: name(1001), go: [] }, at)).status).toBe(200)
+    expect((await fetch(`${at}/healthz`).then((r) => r.json())) as object).toMatchObject({
+      installs: 1,
+    })
+  } finally {
+    full.close()
+    // the grant the other tests use is as old
+    await grant({ token: TOKEN, go: ['golang.org/x/text'] })
+  }
+})
+
+it('the end of an install revokes its grant at a proxy the factory does not run', async () => {
+  const calls: [string, string][] = []
+  const fetcher = (async (url: string, init: RequestInit) => {
+    calls.push([init.method ?? '', url])
+    if (init.method === 'DELETE') throw new Error('proxy is away')
+    return new Response('{"ok":true}')
+  }) as typeof fetch
+  const service = new ServiceRegistryProxy(async () => '10.0.0.9', {
+    url: 'http://10.0.0.9:8081',
+    token: 'k'.repeat(40),
+    fetcher,
+  })
+  // nothing granted, nothing to end
+  expect((await service.ensure()).close).toBeUndefined()
+  const access = await service.ensure({ go: [] })
+  const token = access.env.GOPROXY?.split('/').at(-2)
+  // a proxy that is away does not fail the install that just ended: the grant runs out by itself
+  await access.close?.()
+  expect(calls).toEqual([
+    ['POST', 'http://10.0.0.9:8081/admin/installs'],
+    ['DELETE', `http://10.0.0.9:8081/admin/installs/${token}`],
+  ])
+})
+
+it('a proxy container that is gone fails the grant, not the factory', async () => {
+  // stands in for the docker CLI when the container is gone: fails at once, reads no stdin
+  const bin = mkdtempSync(join(tmpdir(), 'tiller-fake-docker-'))
+  writeFileSync(join(bin, 'docker'), '#!/bin/sh\necho "container is not running" >&2\nexit 1\n')
+  chmodSync(join(bin, 'docker'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${bin}${delimiter}${path}`
+  const uncaught: unknown[] = []
+  const note = (e: unknown) => uncaught.push(e)
+  process.on('uncaughtException', note)
+  try {
+    const proxy = new DockerRegistryProxy({ script: '/dev/null' }) as unknown as {
+      admin(method: string, path: string, body?: string): Promise<void>
+    }
+    // a list far larger than a pipe holds: the write fails after the process is gone
+    const go = Array.from({ length: 20_000 }, (_, i) => `github.com/some/module${i}`)
+    await expect(
+      proxy.admin('POST', '/admin/installs', JSON.stringify({ token: 'x', go })),
+    ).rejects.toThrow(/did not take the grant of Go modules: container is not running/)
+    await new Promise((r) => setTimeout(r, 200))
+    expect(uncaught).toEqual([])
+  } finally {
+    process.off('uncaughtException', note)
+    process.env.PATH = path
+  }
 })

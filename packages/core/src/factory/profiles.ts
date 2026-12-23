@@ -59,7 +59,8 @@ export class Profiles {
     if (!hasGo(profile)) return profile
     const alerted = this.deps.items.alerts
       .forItem(item.id)
-      .filter((a) => a.ecosystem === 'go')
+      // a code scanning row keeps its tool's name and rule id in these columns: not a module
+      .filter((a) => a.source === 'dependabot' && a.ecosystem === 'go')
       .map((a) => a.package)
     return withGoModules(
       profile,

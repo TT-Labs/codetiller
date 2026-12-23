@@ -268,12 +268,19 @@ it('a volume still not writable at install time is reported by name, not as the 
 
 it('an install is granted the Go modules of its profile, and nothing of Go without them', async () => {
   const asked: unknown[] = []
+  const closed: number[] = []
   const sandboxOf = () => {
     const { sandbox, requests } = recorder()
     sandbox.installAccess = async (grant) => {
       asked.push(grant)
       const go = grant?.go ? 'tiller-install-x/' : ''
-      return { network: 'tiller-install', env: { GOPROXY: `http://tiller-registry:8081/go/${go}` } }
+      return {
+        network: 'tiller-install',
+        env: { GOPROXY: `http://tiller-registry:8081/go/${go}` },
+        close: async () => {
+          closed.push(requests.length)
+        },
+      }
     }
     return { sandbox, requests }
   }
@@ -292,19 +299,36 @@ it('an install is granted the Go modules of its profile, and nothing of Go witho
   expect(asked).toEqual([{ go: ['golang.org/x/text'] }])
   const install = granted.requests.find((r) => r.cmd.join(' ').includes('go mod download'))
   expect(install?.env?.GOPROXY).toBe('http://tiller-registry:8081/go/tiller-install-x/')
+  // the grant ends with the install, after it ran
+  expect(closed).toEqual([granted.requests.length])
+  // and with one that failed
+  writeFileSync(join(ws, 'go.sum'), 'sum-failing')
+  const failing = sandboxOf()
+  failing.sandbox.exec = async (req) => ({
+    exitCode: req.cmd[0] === 'chown' ? 0 : 1,
+    timedOut: false,
+    stdout: '',
+    stderr: '',
+    duration_s: 0,
+  })
+  await expect(
+    ensureDeps(failing.sandbox, { ...go, goModules: ['golang.org/x/text'] }, ws, 'o/go'),
+  ).rejects.toThrow(/deps install failed/)
+  expect(closed).toHaveLength(2)
+  asked.length = 0
   // no list (a profile nobody read the base commit for): no grant, whatever the workspace holds
   writeFileSync(join(ws, 'go.sum'), 'sum-b')
   writeFileSync(join(ws, 'go.mod'), 'module m\nrequire evil.tld/x v1.0.0\n')
   const plain = sandboxOf()
   await ensureDeps(plain.sandbox, go, ws, 'o/go')
-  expect(asked[1]).toBeUndefined()
+  expect(asked[0]).toBeUndefined()
   expect(
     plain.requests.find((r) => r.cmd.join(' ').includes('go mod download'))?.env?.GOPROXY,
   ).toBe('http://tiller-registry:8081/go/')
   // a repository without Go
   const js = sandboxOf()
   await ensureDeps(js.sandbox, profile, workspace('lock-go'), 'o/js')
-  expect(asked[2]).toBeUndefined()
+  expect(asked[1]).toBeUndefined()
 })
 
 it('a volume is named by what the install reads and runs, not by the lockfile alone', async () => {

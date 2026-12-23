@@ -10,6 +10,9 @@ import { git } from './git.js'
  */
 
 const GO_FILES = ['go.mod', 'go.sum']
+// a workspace's file is read as a go.mod (its `replace`; the modules it uses have their own
+// go.mod in the tree), the workspace's checksums as a go.sum
+const LISTS = [...GO_FILES, 'go.work', 'go.work.sum']
 const ELEMENT = /^[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/
 
 /** A module path as the registry proxy accepts it (`isGoModulePath` in images/gateway/registry.mjs). */
@@ -64,7 +67,7 @@ export const goSumModules = (text: string) =>
 // a commit's files do not change: read once per commit (the last few, a task asks many times)
 const read = new Map<string, Promise<string[]>>()
 
-/** Every module that a go.mod or go.sum anywhere in `commit` names, sorted. */
+/** Every module that a go.mod, go.sum, go.work or go.work.sum anywhere in `commit` names, sorted. */
 export function goModulesAt(cache: string, commit: string): Promise<string[]> {
   const key = `${cache}\n${commit}`
   const known = read.get(key)
@@ -72,11 +75,11 @@ export function goModulesAt(cache: string, commit: string): Promise<string[]> {
   const p = (async () => {
     const paths = (await git(cache, 'ls-tree', '-r', '-z', '--name-only', commit))
       .split('\0')
-      .filter((f) => GO_FILES.includes(basename(f)))
+      .filter((f) => LISTS.includes(basename(f)))
     const found = new Set<string>()
     for (const path of paths) {
       const text = await git(cache, 'show', `${commit}:${path}`)
-      const modules = basename(path) === 'go.mod' ? goModModules(text) : goSumModules(text)
+      const modules = basename(path).endsWith('.sum') ? goSumModules(text) : goModModules(text)
       for (const m of modules) found.add(m)
     }
     return [...found].sort()

@@ -391,6 +391,7 @@ export async function auditSandbox(input: {
     )
     return results.flat()
   } finally {
+    await install?.close?.()
     await rm(dir, { recursive: true, force: true })
   }
 }

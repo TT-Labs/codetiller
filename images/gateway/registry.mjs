@@ -61,6 +61,34 @@ const GRANT = /^tiller-install-[0-9a-f]{48}$/
 // longer than any install runs (30 minutes); a grant is worth its own modules and nothing more
 const GRANT_TTL_MS = 2 * 60 * 60 * 1000
 const MAX_GRANTS = 1000
+// refusals logged per minute, for each grant and for requests without one: an install that asks
+// in a loop must not fill the disk
+const REFUSALS_LOGGED = 60
+const GRANT_IN_TEXT = /tiller-install-[0-9a-f]+/g
+/** A grant's name is what makes a request the install's: never in a log or an answer. */
+export const withoutGrant = (text) => text.replace(GRANT_IN_TEXT, 'tiller-install-…')
+
+/** at most `max` calls pass per minute; the next one that passes is told how many did not */
+function perMinute(max, now) {
+  let since = Number.NEGATIVE_INFINITY
+  let passed = 0
+  let dropped = 0
+  return () => {
+    const at = now()
+    if (at - since >= 60_000) {
+      since = at
+      passed = 0
+    }
+    if (passed >= max) {
+      dropped++
+      return undefined
+    }
+    passed++
+    const missed = dropped
+    dropped = 0
+    return missed
+  }
+}
 const MAX_MODULES = 50_000
 
 const GO_ELEMENT = /^[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/
@@ -85,8 +113,21 @@ export function goUnescape(text) {
  */
 export const goRoot = (module) => module.replace(/\/v[0-9]+$/, '')
 
-// released and pseudo-versions only: a branch or a commit is a free text sent to the module's host
-const GO_VERSION = /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/
+// Released versions only: a branch or a commit is a free text sent to the module's host. Of build
+// metadata Go itself writes `+incompatible` and nothing else.
+const GO_RELEASE = /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+incompatible)?$/
+// what looks like a pseudo-version (a timestamp, then a revision) is one, in Go's own shape:
+// vX.0.0-yyyymmddhhmmss-<12 hex>, vX.Y.Z-pre.0.yyyymmddhhmmss-…, vX.Y.Z-0.yyyymmddhhmmss-…
+const GO_TIMESTAMP = /(^|[.-])[0-9]{14}-/
+const GO_PSEUDO =
+  /^v[0-9]+\.[0-9]+\.[0-9]+-(?:(?:[0-9A-Za-z.-]+\.)?0\.)?[0-9]{14}-[0-9a-f]{12}(\+incompatible)?$/
+const GO_VERSION_MAX = 128
+/** A version (in its own spelling) the proxy passes on: short, released, a pseudo-version only as Go writes it. */
+export const isGoVersion = (v) =>
+  typeof v === 'string' &&
+  v.length <= GO_VERSION_MAX &&
+  GO_RELEASE.test(v) &&
+  (!GO_TIMESTAMP.test(v.slice(v.indexOf('-') + 1)) || GO_PSEUDO.test(v))
 const GO_SUMDB = '/sumdb/sum.golang.org/'
 // a tile of the checksum tree: numbers only, no module in it
 const GO_TILE = /^tile\/[0-9]+\/(data|[0-9]+)\/(x[0-9]{3}\/)*[0-9]{3}(\.p\/[0-9]+)?$/
@@ -107,7 +148,7 @@ export function goRequest(path) {
     const m = goUnescape(module)
     if (m === null || !isGoModulePath(m)) return NOT_GO
     // `@latest` and `@v/list` name no version
-    if (version !== undefined && !GO_VERSION.test(goUnescape(version) ?? '')) return NOT_GO
+    if (version !== undefined && !isGoVersion(goUnescape(version))) return NOT_GO
     return { module: m }
   }
   if (path.startsWith(GO_SUMDB)) {
@@ -150,18 +191,40 @@ export function createRegistryProxy({
   }
   let forwarded = 0
   let refused = 0
-  const refuse = (res, status, why, headers = {}) => {
+  const loggedOfNoGrant = perMinute(REFUSALS_LOGGED, now)
+  const grantOf = (url) => {
+    const g = grants.get(/^\/go\/(tiller-install-[0-9a-f]+)/.exec(url)?.[1])
+    return g && g.expires > now() ? g : undefined
+  }
+  const refuse = (req, res, status, reason, headers = {}) => {
     refused++
-    log(`refused ${status}: ${why}`)
+    // a path is echoed in some reasons: the grant's name in it stays out of logs and answers
+    const why = withoutGrant(reason)
+    const grant = grantOf(req.url ?? '')
+    const missed = (grant ? grant.logged : loggedOfNoGrant)()
+    if (missed !== undefined)
+      log(
+        `refused ${status}${grant ? ` [install ${grant.label}]` : ''}: ${why}${missed ? ` (${missed} refusals before it not logged)` : ''}`,
+      )
     res.writeHead(status, { 'content-type': 'text/plain', ...headers })
     res.end(`registry proxy: ${why}\n`)
   }
 
-  /** `POST /admin/installs` `{ token, go: [module paths] }`: what one install may read of Go. */
+  /**
+   * `POST /admin/installs` `{ token, go: [module paths] }`: what one install may read of Go.
+   * `DELETE /admin/installs/<token>`: that install is over.
+   */
   const adminCall = (req, res, url) => {
     const json = (status, body) => {
       res.writeHead(status, { 'content-type': 'application/json' })
       res.end(JSON.stringify(body))
+    }
+    const ended = /^\/admin\/installs\/(tiller-install-[0-9a-f]+)$/.exec(url)?.[1]
+    if (req.method === 'DELETE' && ended) {
+      req.resume()
+      // gone already (its time ran out, the proxy started again) is the same end
+      if (grants.delete(ended)) log('install ended: its grant is revoked')
+      return json(200, { ok: true })
     }
     if (req.method !== 'POST' || url !== '/admin/installs') {
       req.resume()
@@ -185,13 +248,24 @@ export function createRegistryProxy({
         if (bad !== undefined) throw new Error(`go: not a module path: ${String(bad).slice(0, 80)}`)
         const at = now()
         for (const [name, g] of grants) if (g.expires <= at) grants.delete(name)
-        // the oldest goes first: its install is the likeliest to be over
-        while (grants.size >= MAX_GRANTS) grants.delete(grants.keys().next().value)
-        grants.set(token, { go: new Set(go.map(goRoot)), expires: at + GRANT_TTL_MS })
+        // a grant in its time is an install that may be running: none is dropped for a new one
+        if (grants.size >= MAX_GRANTS && !grants.has(token)) {
+          log(`grant refused: ${MAX_GRANTS} installs hold one`)
+          return json(503, {
+            error: `${MAX_GRANTS} installs hold a grant of Go modules, none of them ended or older than two hours: no more are made`,
+          })
+        }
+        grants.set(token, {
+          go: new Set(go.map(goRoot)),
+          expires: at + GRANT_TTL_MS,
+          logged: perMinute(REFUSALS_LOGGED, now),
+          // tells one install's lines from another's, and is no use in an address
+          label: crypto.createHash('sha256').update(token).digest('hex').slice(0, 8),
+        })
         log(`install granted: ${go.length} Go modules`)
         return json(200, { ok: true })
       } catch (e) {
-        return json(400, { error: e.message })
+        return json(400, { error: withoutGrant(String(e.message)) })
       }
     })
   }
@@ -222,7 +296,7 @@ export function createRegistryProxy({
     if (url.startsWith('/admin/')) {
       if (admin(req)) return adminCall(req, res, url)
       req.resume()
-      return refuse(res, 403, 'grants are not made from here')
+      return refuse(req, res, 403, 'grants are not made from here')
     }
     req.resume()
     if (req.method === 'GET' && url === '/healthz') {
@@ -239,19 +313,19 @@ export function createRegistryProxy({
     }
     // reading only: a write to a registry is a way to publish what the install can see
     if (req.method !== 'GET' && req.method !== 'HEAD')
-      return refuse(res, 405, `${req.method} is not allowed: registries are read-only here`, {
+      return refuse(req, res, 405, `${req.method} is not allowed: registries are read-only here`, {
         allow: 'GET, HEAD',
       })
     const match = /^\/([a-z0-9-]+)(\/.*)$/.exec(url)
     const target = match && upstreams.get(match[1])
     // origin-form paths under a configured registry only: no absolute URLs (proxy use), no traversal
     if (!match || !target || url.includes('..'))
-      return refuse(res, 404, `${url.split('?')[0].slice(0, 80)} is not a configured registry`)
+      return refuse(req, res, 404, `${url.split('?')[0].slice(0, 80)} is not a configured registry`)
     let path = match[2]
     if (match[1] === 'go') {
       const go = goPath(path)
       // 404: what a `go` command reads as "no such module", and prints the reason of
-      if (go.refused) return refuse(res, 404, go.refused)
+      if (go.refused) return refuse(req, res, 404, go.refused)
       path = go.path
     }
     const transport = target.protocol === 'http:' ? http : https
@@ -303,7 +377,7 @@ export function createRegistryProxy({
             const text = (encoding === 'gzip' ? gunzipSync(raw) : raw).toString('utf8')
             body = Buffer.from(pointBack(text, req.headers.host))
           } catch {
-            return refuse(res, 502, 'unreadable answer from the registry')
+            return refuse(req, res, 502, 'unreadable answer from the registry')
           }
           if (gzip) {
             body = gzipSync(body)
@@ -316,7 +390,7 @@ export function createRegistryProxy({
     )
     up.on('error', (e) => {
       if (res.headersSent) res.destroy()
-      else refuse(res, 502, `upstream error: ${e.code ?? e.message}`)
+      else refuse(req, res, 502, `upstream error: ${e.code ?? e.message}`)
     })
     up.end()
   })

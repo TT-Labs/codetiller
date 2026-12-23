@@ -20,6 +20,11 @@ export interface InstallAccess {
    * names files by the proxy's address; this turns them back into the registries' own.
    */
   upstreams?: Record<string, string>
+  /**
+   * The install is over: what it was granted (its Go modules) ends with it. There when a grant
+   * was made; called by whoever ran the install, whether it worked or not.
+   */
+  close?(): Promise<void>
 }
 
 /**
@@ -110,9 +115,19 @@ function newGrant(go: string[]) {
 }
 
 /** `access` for the install the proxy knows as `token`: its Go requests carry the grant's name. */
-const granted = (access: InstallAccess, token: string): InstallAccess => ({
+const granted = (
+  access: InstallAccess,
+  token: string,
+  revoke: () => Promise<unknown>,
+): InstallAccess => ({
   ...access,
   env: { ...access.env, GOPROXY: `${access.env.GOPROXY}${token}/` },
+  // a grant that could not be revoked ends by itself (two hours): not the install's failure
+  close: () =>
+    revoke().then(
+      () => {},
+      () => {},
+    ),
 })
 
 /**
@@ -136,17 +151,17 @@ export class ServiceRegistryProxy implements RegistryProxy {
     if (!grant?.go) return access
     if (!this.admin)
       throw new Error('registry proxy: no admin secret, so no install can be granted Go modules')
+    const { url, token: secret, fetcher = fetch } = this.admin
+    const headers = { 'x-tiller-admin': secret }
     const { token, body } = newGrant(grant.go)
-    const res = await (this.admin.fetcher ?? fetch)(`${this.admin.url}/admin/installs`, {
-      method: 'POST',
-      headers: { 'x-tiller-admin': this.admin.token },
-      body,
-    })
+    const res = await fetcher(`${url}/admin/installs`, { method: 'POST', headers, body })
     if (!res.ok)
       throw new Error(
         `registry proxy did not take the grant of Go modules: ${res.status} ${(await res.text()).slice(0, 200)} (a proxy of an older release, or without TILLER_ADMIN_TOKEN: apply deploy/kubernetes again)`,
       )
-    return granted(access, token)
+    return granted(access, token, () =>
+      fetcher(`${url}/admin/installs/${token}`, { method: 'DELETE', headers }),
+    )
   }
 
   /** not the factory's to stop */
@@ -182,8 +197,8 @@ export class DockerRegistryProxy implements RegistryProxy {
     const access = await this.ready
     if (!grant?.go) return access
     const { token, body } = newGrant(grant.go)
-    await this.grant(body)
-    return granted(access, token)
+    await this.admin('POST', '/admin/installs', body)
+    return granted(access, token, () => this.admin('DELETE', `/admin/installs/${token}`))
   }
 
   /**
@@ -191,15 +206,28 @@ export class DockerRegistryProxy implements RegistryProxy {
    * container: nothing on the installs' network, and no port on the host, can make one. The list
    * goes in on stdin: it can be longer than an argument or a variable may be.
    */
-  private async grant(body: string) {
-    const call = `let b='';process.stdin.on('data',c=>{b+=c}).on('end',()=>fetch('http://127.0.0.1:${PORT}/admin/installs',{method:'POST',body:b}).then(async r=>{process.stdout.write(await r.text());process.exit(r.ok?0:1)},e=>{console.error(e.message);process.exit(1)}))`
-    const run = exec('docker', ['exec', '-i', this.name, 'node', '-e', call])
-    run.child.stdin?.end(body)
-    await run.catch((e: { stdout?: string; stderr?: string; message: string }) => {
-      throw new Error(
-        `registry proxy did not take the grant of Go modules: ${(e.stdout || e.stderr || e.message).trim().slice(0, 200)}`,
-      )
+  private async admin(method: string, path: string, body = '') {
+    const call = `let b='';process.stdin.on('data',c=>{b+=c}).on('end',()=>fetch('http://127.0.0.1:${PORT}'+process.env.TILLER_PATH,{method:process.env.TILLER_METHOD,body:b||undefined}).then(async r=>{process.stdout.write(await r.text());process.exit(r.ok?0:1)},e=>{console.error(e.message);process.exit(1)}))`
+    const run = exec(
+      'docker',
+      ['exec', '-i', '-e', 'TILLER_PATH', '-e', 'TILLER_METHOD', this.name, 'node', '-e', call],
+      { env: { ...process.env, TILLER_PATH: path, TILLER_METHOD: method } },
+    )
+    // a container that is gone closes the pipe before the list is written: that is this call's
+    // failure, not an error nobody listens to (which would end the factory)
+    let unwritten: Error | undefined
+    run.child.stdin?.on('error', (e) => {
+      unwritten = e
     })
+    run.child.stdin?.end(body)
+    const failed = (why: string) =>
+      new Error(
+        `registry proxy did not take the ${method === 'POST' ? 'grant of Go modules' : 'end of a grant'}: ${why.trim().slice(0, 200)}`,
+      )
+    await run.catch((e: { stdout?: string; stderr?: string; message: string }) => {
+      throw failed(e.stdout || e.stderr || e.message)
+    })
+    if (unwritten) throw failed(`the list did not reach it (${unwritten.message})`)
   }
 
   private async start(): Promise<InstallAccess> {

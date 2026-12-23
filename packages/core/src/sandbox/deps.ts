@@ -409,8 +409,6 @@ async function installDeps(
     log(
       `deps: ${install.lockfile} → volume ${base} (one-off install${cacheSlug === undefined ? ', for this tree, without the package cache' : ''})`,
     )
-    // Go by list: the modules the base commit names (profile.goModules), or nothing of Go
-    const access = await sandbox.installAccess?.(installGrant(profile))
     // fresh volumes are root-owned, the cache's too when the image has no such directory
     const owned = [...volumes, ...cache]
     if (sandbox.ownVolumes) await sandbox.ownVolumes(owned)
@@ -442,24 +440,33 @@ async function installDeps(
         `{ test -w ${quote(v.container)} || { echo ${quote(`tiller: volume ${v.name} (${v.container}) is not writable by uid 1000; its ownership was not handed over`)} >&2; exit ${UNWRITABLE}; }; }`,
     )
     const after = [...(scratch.length ? [`mkdir -p ${scratch.join(' ')}`] : []), `touch ${marker}`]
-    const res = await sandbox.exec({
-      image: profile.image,
-      // subshell: a setup that ends with `exit` must not skip the marker
-      cmd: ['sh', '-c', `${writable.join(' && ')} && (${install.setup}) && ${after.join(' && ')}`],
-      mounts,
-      volumes: owned,
-      workdir: WORKSPACE,
-      network: access?.network,
-      env: {
-        ...access?.env,
-        // pnpm 12 reads its own prefix: without this its store is a directory of the container
-        // that goes away with it, and the store volume stays empty
-        ...(install.cache && install.lockfile.endsWith('pnpm-lock.yaml')
-          ? { pnpm_config_store_dir: install.cache.path }
-          : {}),
-      },
-      limits: { timeout_s: 1800 },
-    })
+    // Go by list: the modules the base commit names (profile.goModules), or nothing of Go
+    const access = await sandbox.installAccess?.(installGrant(profile))
+    const res = await sandbox
+      .exec({
+        image: profile.image,
+        // subshell: a setup that ends with `exit` must not skip the marker
+        cmd: [
+          'sh',
+          '-c',
+          `${writable.join(' && ')} && (${install.setup}) && ${after.join(' && ')}`,
+        ],
+        mounts,
+        volumes: owned,
+        workdir: WORKSPACE,
+        network: access?.network,
+        env: {
+          ...access?.env,
+          // pnpm 12 reads its own prefix: without this its store is a directory of the container
+          // that goes away with it, and the store volume stays empty
+          ...(install.cache && install.lockfile.endsWith('pnpm-lock.yaml')
+            ? { pnpm_config_store_dir: install.cache.path }
+            : {}),
+        },
+        limits: { timeout_s: 1800 },
+      })
+      // the install is over: so is what it was granted
+      .finally(() => access?.close?.())
     const unwritable = res.stderr.match(/^tiller: volume .*$/m)
     if (res.exitCode === UNWRITABLE && unwritable)
       throw new Error(`deps: ${unwritable[0].slice(8)}`)
