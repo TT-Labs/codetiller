@@ -1270,7 +1270,9 @@ export class Runs {
     const limits = this.base.rateLimits
     const until = new Date(limits.now() + backoffSeconds(n, retryAfterS) * 1000)
     limits.hold(model, until.getTime())
-    // on the timeline whether or not the task moves: the mark is the run's
+    // on the timeline whether or not the task moves: the mark is the run's, and what it carried
+    // stays pending, the retries are counted and the model is held back by reading it. After a
+    // lost move its text may still say `retrying at`
     const mark = (said: Said) => () => {
       items.say(id, 'state', said, runId)
     }
@@ -1331,6 +1333,7 @@ export class Runs {
     }
     if (signal === 'needs_human') {
       const question = text || '(no question text)'
+      // said even when the task has left RUNNING meanwhile: nothing else keeps what the run asked
       const ask = () => {
         items.event(item.id, 'agent', 'question', question, { runId })
       }

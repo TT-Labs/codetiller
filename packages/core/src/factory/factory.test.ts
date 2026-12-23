@@ -267,6 +267,32 @@ it('a run of the same repository that spends the rest of the day while a run sta
   expect((await t.factory.importIssues()).queued).toEqual(['T-2'])
 })
 
+it('RUNNING goes to IMPORTED when the day is spent before the agent starts, only on a task that has not run', async () => {
+  for (const hasRun of [false, true]) {
+    const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, {
+      queue: 'auto',
+      max_cost_usd_per_day: 1.5,
+    })
+    expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
+    if (hasRun) t.ran('T-2')
+    const runs = t.items.runs('T-2').length
+    t.deps.env = { ANTHROPIC_API_KEY: 'k' }
+    const { base } = t.factory as unknown as { base: FactoryBase }
+    const forTask = base.profiles.forTask.bind(base.profiles)
+    base.profiles.forTask = async (item) => {
+      expect(t.items.get('T-2')?.state).toBe('RUNNING')
+      spend(t, 'T-1', 'run', 1.5)
+      return forTask(item)
+    }
+    await t.factory.execute('T-2')
+    expect(t.items.get('T-2')?.state).toBe(hasRun ? 'WAITING_FOR_HUMAN' : 'IMPORTED')
+    expect(t.items.runs('T-2')).toHaveLength(runs)
+    // the next day the factory queues what has not run; the other is a person's
+    t.clock.at = '2026-12-20T00:00:00.000Z'
+    expect((await t.factory.importIssues()).queued).toEqual(hasRun ? [] : ['T-2'])
+  }
+})
+
 it('runs the factory started at the same time are together given no more than what is left of the day', async () => {
   const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs'), alertOf(3, 'ws')], undefined, {
     queue: 'auto',
@@ -1198,6 +1224,48 @@ it("a write run cut off by the model API's rate limit goes back to the queue, is
   expect(items.pendingMessages(item.id)).toEqual([])
 })
 
+/** a restarted server fails the task while its agent runs */
+function restartDuringRun(t: Awaited<ReturnType<typeof rateLimitedTask>>) {
+  const { deps } = t.factory as unknown as { deps: { sandbox: Sandbox } }
+  const inner = deps.sandbox
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const done = await inner.exec(req)
+      if (req.mounts?.some((m) => m.container === '/tiller/prompt.md')) t.items.recoverInterrupted()
+      return done
+    },
+  }
+}
+
+it("the agent's question is kept though the task left RUNNING during the run", async () => {
+  const t = await rateLimitedTask(0, { answer: ['By date or title?\n\nTILLER: NEEDS_HUMAN'] })
+  restartDuringRun(t)
+  await t.factory.enqueue(t.item.id, undefined, { skipPreflight: true })
+  await t.factory.execute(t.item.id)
+  expect(t.items.get(t.item.id)?.state).toBe('FAILED')
+  expect(t.items.events(t.item.id).at(-1)).toMatchObject({
+    actor: 'agent',
+    kind: 'question',
+    text: 'By date or title?',
+    run_id: t.items.runs(t.item.id)[0]?.id,
+  })
+})
+
+it('the mark of a cut-off run is kept though the task left RUNNING during the run: its messages stay pending', async () => {
+  const t = await rateLimitedTask(1)
+  restartDuringRun(t)
+  await t.factory.enqueue(t.item.id, 'use the existing hook', { skipPreflight: true })
+  await t.factory.execute(t.item.id)
+  expect(t.items.get(t.item.id)?.state).toBe('FAILED')
+  expect(t.lastState()).toBe(`model API rate limit on m; retrying at ${t.at(300)} (retry 1 of 5)`)
+  const [cut] = t.items.runs(t.item.id)
+  expect([...t.items.cutOffRuns(t.item.id)]).toEqual([cut?.id])
+  expect(t.items.pendingMessages(t.item.id)).toEqual(['use the existing hook'])
+  // the model is held back all the same
+  expect(t.limits.until('m')).toBe(Date.parse(t.at(300)))
+})
+
 it('a run whose agent did not start leaves no run behind, and the next one carries its messages', async () => {
   const t = await rateLimitedTask(0)
   const { factory, items, item, prompts } = t
@@ -2013,6 +2081,23 @@ it('parts of a split run in order: a part queued early starts when the one befor
   expect(factory.waitsFor(second.id)).toBeUndefined()
   await factory.drain()
   expect(items.get(second.id)?.state).toBe('FAILED')
+})
+
+it('a task is completed without a run, from IMPORTED and from QUEUED: the next part is released', async () => {
+  for (const from of ['IMPORTED', 'QUEUED'] as const) {
+    const { items, factory, item } = await preflightFactory(answerWith(BIG))
+    seedState(items, item.id, ['IMPORTED'], 'QUEUED')
+    await factory.execute(item.id)
+    const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
+    if (from === 'QUEUED') await factory.enqueue(first.id, undefined, { skipPreflight: true })
+    expect(items.get(first.id)?.state).toBe(from)
+    expect(factory.waitsFor(second.id)?.id).toBe(first.id)
+    // done elsewhere
+    expect(factory.complete(first.id, 'jan').state).toBe('COMPLETED')
+    expect(items.runs(first.id)).toEqual([])
+    expect(items.events(first.id).at(-1)).toMatchObject({ actor: 'human', cause: 'completed' })
+    expect(factory.waitsFor(second.id)).toBeUndefined()
+  }
 })
 
 it('a part split again: the task that waited for it waits for its last part; a waiting task split passes its wait to its first part', async () => {

@@ -25,10 +25,10 @@ Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the fac
 
 | State | Meaning |
 | --- | --- |
-| `IMPORTED` | Created, nothing queued. |
+| `IMPORTED` | Created, nothing queued. A task that has not run yet also comes back here when the factory queued it by itself and [the day's cost limit](configuration.md#automatic-queueing) is spent before its agent starts; the factory queues it again on a later day. |
 | `QUEUED` | A human asked for a run (or the factory did, with `security.queue: auto`); the worker will pick it up. A part of a split, or a task whose files overlap with work in flight (not a failed task, nor one in `REVIEW` or `WAITING_FOR_HUMAN` without activity for `factory.queue.overlap_stale_days`), waits here for its turn; a run or a preflight cut off by the model API's rate limit also comes back here to wait. |
 | `PREFLIGHT` | The read-only assessment before the first run is in progress. |
-| `RUNNING` | The agent is working. |
+| `RUNNING` | Work on the branch is in progress: the agent is working, the factory is [updating the branch from the base branch](pull-requests.md#when-the-base-branch-moves), or it is [verifying the branch again](cli.md#pull-requests-verification-ci). In all three the task cannot be cancelled until the work ends, and a restart of the worker sets it to `FAILED`. |
 | `WAITING_FOR_HUMAN` | The preflight stopped the task, or the agent asked a question. |
 | `REVIEW` | The agent is done but nothing was pushed: there is no GitHub token, or verification failed. A human looks at it locally. |
 | `PR_OPEN` | The verified commit is on the pull request. Review happens there. |

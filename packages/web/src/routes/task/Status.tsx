@@ -583,8 +583,8 @@ function Reading({ label, reading }: { label: string; reading: StoredReading }) 
   )
 }
 
-// a branch exists and no run is in flight
-const UPDATABLE = ['WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']
+// a branch exists, no run is in flight and none waits for an answer (core's UPDATABLE)
+const UPDATABLE = ['REVIEW', 'PR_OPEN', 'FAILED']
 
 export function StatusBlock({ data }: { data: TaskDetail }) {
   const { runs, pr, verification, preflight } = data

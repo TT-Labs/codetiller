@@ -9,7 +9,6 @@ import {
   UPDATABLE,
   VERIFIABLE,
   type Via,
-  WORK_STATES,
   type WorkState,
 } from './model.js'
 
@@ -26,9 +25,10 @@ interface Edges {
 }
 
 /**
- * The table: what each move may leave and enter. RUNNING means three things, told apart by the move
- * that enters it (`startRun`, `update`, `verify`); QUEUED is entered by three, told apart by who
- * writes `enqueued`. Edges marked ODD are taken today and look wrong; they are kept, not endorsed.
+ * The table: what each move may leave and enter. QUEUED is entered by three moves, told apart by who
+ * writes `enqueued`. RUNNING means three things, told apart by the move that enters it (`startRun`,
+ * `update`, `verify`). It stays one state: cancel, the pull request sync, the overlap of files and
+ * the recovery after a restart treat all three alike, so a split would decide nothing differently.
  */
 export const MOVES = {
   /** a run is asked for: always with its `enqueued` entry. From RUNNING: an update that needs the agent */
@@ -45,23 +45,30 @@ export const MOVES = {
   assess: { from: ['QUEUED'], to: ['PREFLIGHT'] },
   /** RUNNING, an agent run */
   startRun: { from: ['QUEUED', 'PREFLIGHT'], to: ['RUNNING'] },
-  /** RUNNING, an update from the base branch. ODD from WAITING_FOR_HUMAN: drops an unanswered question */
+  /**
+   * RUNNING, an update from the base branch. Not from WAITING_FOR_HUMAN: it would publish the
+   * half-done work of an agent that asked, and nobody would wait for the answer any more.
+   */
   update: { from: UPDATABLE, to: ['RUNNING'] },
   /** RUNNING, a repeated verification */
   verify: { from: VERIFIABLE, to: ['RUNNING'] },
-  /**
-   * a verification that was refused goes back to where the task was. ODD to the states `verify`
-   * does not leave: the state was read before an await and may be stale, even RUNNING.
-   */
-  restore: { from: ['RUNNING'], to: WORK_STATES },
+  /** a verification that was refused goes back to the state its `verify` left */
+  restore: { from: ['RUNNING'], to: VERIFIABLE },
   /** a person decides what happens next */
   gate: { from: ['QUEUED', 'PREFLIGHT', 'RUNNING'], to: ['WAITING_FOR_HUMAN'] },
-  /** the day's cost limit is spent: intake queues it another day. ODD from RUNNING */
+  /**
+   * the day's cost limit is spent, so a run the factory queued on its own does not start: from
+   * IMPORTED intake queues the task another day. From RUNNING too: the budget is read once more
+   * after `startRun`, before the agent starts, and other runs may have spent it meanwhile.
+   */
   unstart: { from: ['QUEUED', 'PREFLIGHT', 'RUNNING'], to: ['IMPORTED'], unrun: true },
   /** delivered: on its pull request, or for a person to look at locally */
   finish: { from: ['RUNNING'], to: ['PR_OPEN', 'REVIEW'] },
   fail: { from: ['PREFLIGHT', 'RUNNING'], to: ['FAILED'] },
-  /** ODD from IMPORTED and QUEUED: done without a run */
+  /**
+   * From IMPORTED and QUEUED too: a person closes work that was done elsewhere (which releases the
+   * next part of a split), or the pull request is merged while a follow-up run is queued.
+   */
   complete: { from: CLOSABLE, to: ['COMPLETED'] },
   cancel: { from: CANCELLABLE, to: ['CANCELLED'] },
   /** intake cancels a task whose alerts are gone */
@@ -100,25 +107,18 @@ export class Moves {
   constructor(private readonly items: WorkItems) {}
 
   /**
-   * `entry` is written last, after `moved`. A site that says it even when the move was lost calls
-   * what `missed` is given.
+   * `entry` is written last, after `moved`, and never when the move was lost: an `enqueued` without
+   * a queued run would start the count of runs cut off in a row anew, and make the chain of runs
+   * the person's it names (`SecurityDay.startedByFactory`).
    */
-  queue(
-    id: string,
-    from: readonly From<'queue'>[],
-    entry: Enqueued,
-    o: Omit<Outcome, 'missed'> & { missed: (enqueued: () => void) => void },
-  ): boolean {
+  queue(id: string, from: readonly From<'queue'>[], entry: Enqueued, o: Outcome): boolean {
     const { by, text, person, cause, via } = entry
-    const enqueued = () => {
-      this.items.event(id, by, 'enqueued', text, { person, cause, via })
-    }
     return this.move('queue', id, from, 'QUEUED', {
       moved: () => {
         o.moved?.()
-        enqueued()
+        this.items.event(id, by, 'enqueued', text, { person, cause, via })
       },
-      missed: () => o.missed(enqueued),
+      missed: o.missed,
     })
   }
 
@@ -158,7 +158,7 @@ export class Moves {
   }
 
   restore(id: string, to: To<'restore'>, o: Outcome): boolean {
-    // the one target known only as it runs: a value read from the database
+    // the one target read from the database
     if (!MOVES.restore.to.includes(to)) throw new Error(`${id}: no move restore to ${to}`)
     return this.move('restore', id, MOVES.restore.from, to, o)
   }

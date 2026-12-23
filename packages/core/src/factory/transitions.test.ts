@@ -67,23 +67,9 @@ const TABLE: Record<Move, { from: WorkState[]; to: WorkState[]; unrun?: true }> 
   startRound: { from: ['RUNNING'], to: ['QUEUED'] },
   assess: { from: ['QUEUED'], to: ['PREFLIGHT'] },
   startRun: { from: ['QUEUED', 'PREFLIGHT'], to: ['RUNNING'] },
-  update: { from: ['WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED'], to: ['RUNNING'] },
+  update: { from: ['REVIEW', 'PR_OPEN', 'FAILED'], to: ['RUNNING'] },
   verify: { from: ['REVIEW', 'PR_OPEN', 'FAILED'], to: ['RUNNING'] },
-  restore: {
-    from: ['RUNNING'],
-    to: [
-      'IMPORTED',
-      'QUEUED',
-      'PREFLIGHT',
-      'RUNNING',
-      'WAITING_FOR_HUMAN',
-      'REVIEW',
-      'PR_OPEN',
-      'COMPLETED',
-      'FAILED',
-      'CANCELLED',
-    ],
-  },
+  restore: { from: ['RUNNING'], to: ['REVIEW', 'PR_OPEN', 'FAILED'] },
   gate: { from: ['QUEUED', 'PREFLIGHT', 'RUNNING'], to: ['WAITING_FOR_HUMAN'] },
   unstart: { from: ['QUEUED', 'PREFLIGHT', 'RUNNING'], to: ['IMPORTED'], unrun: true },
   finish: { from: ['RUNNING'], to: ['PR_OPEN', 'REVIEW'] },
@@ -111,7 +97,7 @@ const CALL: Record<Move, (m: Moves, id: string, to: WorkState, o: Outcome) => bo
   startRun: (m, id, _, o) => m.startRun(id, MOVES.startRun.from, o),
   update: (m, id, _, o) => m.update(id, o),
   verify: (m, id, _, o) => m.verify(id, o),
-  restore: (m, id, to, o) => m.restore(id, to, o),
+  restore: (m, id, to, o) => m.restore(id, to as 'REVIEW', o),
   gate: (m, id, _, o) => m.gate(id, MOVES.gate.from, o),
   unstart: (m, id, _, o) => m.unstart(id, MOVES.unstart.from, o),
   finish: (m, id, to, o) => m.finish(id, to as 'REVIEW', o),
@@ -147,12 +133,13 @@ describe('the table', () => {
     expect(state()).toBe('RUNNING')
   })
 
-  it('a state no build knows is no target: refused before any write', () => {
+  it('a state no build knows, or one `verify` does not leave, is no target: refused before any write', () => {
     const { moves, id, state } = setup('RUNNING')
     const missed = vi.fn()
-    expect(() => moves.restore(id, 'PAUSED' as WorkState, { missed })).toThrow(
-      `${id}: no move restore to PAUSED`,
-    )
+    for (const to of ['PAUSED', 'RUNNING', 'QUEUED'])
+      expect(() => moves.restore(id, to as 'REVIEW', { missed })).toThrow(
+        `${id}: no move restore to ${to}`,
+      )
     expect(missed).not.toHaveBeenCalled()
     expect(state()).toBe('RUNNING')
   })
@@ -169,11 +156,28 @@ describe('the table', () => {
     }
   })
 
-  it('finding, kept: an update of a task that waits for an answer drops the question', () => {
+  it('an update of a task that waits for an answer is no move: it went to RUNNING, dropping the question', () => {
     const { items, moves, id, state } = setup('WAITING_FOR_HUMAN')
     items.event(id, 'agent', 'question', 'By date or title?')
-    expect(moves.update(id, { missed: () => {} })).toBe(true)
-    expect(state()).toBe('RUNNING')
+    expect(moves.update(id, { missed: () => {} })).toBe(false)
+    expect(state()).toBe('WAITING_FOR_HUMAN')
+  })
+
+  it('RUNNING is one state for an agent run, an update and a verification: a restart fails each alike', () => {
+    for (const [move, from] of [
+      ['startRun', 'QUEUED'],
+      ['update', 'PR_OPEN'],
+      ['verify', 'PR_OPEN'],
+    ] as const) {
+      const { items, moves, id, state } = setup(from)
+      expect(CALL[move](moves, id, 'RUNNING', { missed: () => {} })).toBe(true)
+      expect([move, state()]).toEqual([move, 'RUNNING'])
+      expect(items.recoverInterrupted()).toEqual([id])
+      expect([move, state()]).toEqual([move, 'FAILED'])
+      expect(items.events(id).at(-1)?.text).toBe(
+        'factory restarted during a run; enqueue again to retry',
+      )
+    }
   })
 })
 
@@ -269,12 +273,14 @@ describe('the ways into the queue', () => {
     expect(rest).toEqual([])
   })
 
-  it('a lost queue says `enqueued` only where the site asks for it', () => {
-    const { moves, id, state, kinds } = setup('CANCELLED')
-    moves.queue(id, ['RUNNING'], ENTRY, { missed: () => {} })
-    expect(kinds()).toEqual(['created'])
-    moves.queue(id, ['RUNNING'], ENTRY, { missed: (enqueued) => enqueued() })
-    expect(kinds()).toEqual(['created', 'enqueued'])
+  it('a lost queue never says `enqueued`: `missed` is given no way to', () => {
+    const { items, moves, id, state, kinds } = setup('CANCELLED')
+    const missed = vi.fn(() => {
+      items.event(id, 'factory', 'message', 'the merge')
+    })
+    expect(moves.queue(id, ['RUNNING'], ENTRY, { missed })).toBe(false)
+    expect(missed.mock.calls).toEqual([[]])
+    expect(kinds()).toEqual(['created', 'message'])
     expect(state()).toBe('CANCELLED')
   })
 
@@ -349,7 +355,7 @@ describe('the lists of states', () => {
       'FAILED',
     ])
     expect(CANCELLABLE).toEqual([...CLOSABLE, 'PREFLIGHT'])
-    expect(UPDATABLE).toEqual(['WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED'])
+    expect(UPDATABLE).toEqual(['REVIEW', 'PR_OPEN', 'FAILED'])
     expect(VERIFIABLE).toEqual(['REVIEW', 'PR_OPEN', 'FAILED'])
     expect(NOT_STARTED).toEqual(['IMPORTED', 'QUEUED'])
   })
