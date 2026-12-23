@@ -36,7 +36,7 @@ import {
   type PrReview,
   type PrStatus,
 } from './forge.js'
-import { fileAt, hasCommit, isAncestor } from './git-read.js'
+import { fileAt } from './git-read.js'
 import type { WorkItems } from './items.js'
 import {
   ciForDecision,
@@ -276,10 +276,12 @@ export class MergeSwitch {
 
   /**
    * Who is on the pull request besides the factory, in words (`humanOnPr`); undefined = nobody.
-   * A head the factory did not record pushing was pushed by someone else ({@link factoryPushed}).
-   * A `/tiller park` or `/tiller unpark` comment (`parkingOf`) from someone who may push is a switch,
-   * not a person on the pull request: else parking by comment would end auto-merge for the task. Throws when
-   * GitHub could not be read.
+   * A head the factory did not record pushing was pushed by someone else (`Pulls.pushed`). The
+   * task's repository is no witness: a task that moves to its branch's head is made again from a
+   * new base, and a run that then pushes nothing leaves the pull request at a commit of the
+   * factory's that repository no longer holds. A `/tiller park` or `/tiller unpark` comment
+   * (`parkingOf`) from someone who may push is a switch, not a person on the pull request: else
+   * parking by comment would end auto-merge for the task. Throws when GitHub could not be read.
    */
   private async humanOn(
     item: WorkItem,
@@ -288,9 +290,8 @@ export class MergeSwitch {
     comments: () => Promise<PrComment[]>,
     reviews: () => Promise<PrReview[]>,
   ): Promise<string | undefined> {
-    const pushed = await this.factoryPushed(item, head)
-    if (pushed === false)
-      return humanOnPr({ head, pushed, self: status.author, comments: [], reviews: [] })
+    const pushed = this.items.pulls.pushed(item.id, head)
+    if (!pushed) return humanOnPr({ head, pushed, self: status.author, comments: [], reviews: [] })
     return humanOnPr({
       head,
       pushed,
@@ -310,25 +311,6 @@ export class MergeSwitch {
       (command === 'park' || command === 'unpark') &&
       (mayCommand(c) || this.items.pulls.feedbackSeen(item.id, c.source, c.id))
     )
-  }
-
-  /**
-   * `head` is a commit the factory pushed: one of the heads it recorded pushing to the task's
-   * branch. The task's repository is no witness: a task that moves to its branch's head is made
-   * again from a new base, and a run that then pushes nothing leaves the pull request at a commit
-   * of the factory's that repository no longer holds. A task with no push recorded (a pull
-   * request from before pushes were recorded) is told from its repository: a commit of its task
-   * branch there (the branch may be ahead, with commits not pushed yet). false = not pushed by the
-   * factory; undefined = cannot be told (nothing recorded, and no repository).
-   */
-  private async factoryPushed(item: WorkItem, head: string): Promise<boolean | undefined> {
-    const recorded = this.items.pulls.pushed(item.id, head)
-    if (recorded !== undefined) return recorded
-    // compat: remove in release 0.4.0: the rest, for a pull request from before pushes were recorded
-    const repo = this.base.paths.repo(item.id)
-    if (!(await repo.exists())) return undefined
-    if (!(await hasCommit(repo, head))) return false
-    return isAncestor(repo, head, 'HEAD').catch(() => undefined)
   }
 
   /**

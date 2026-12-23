@@ -15,7 +15,9 @@ import {
   tolerated,
 } from './preflight.js'
 
-const limits = PreflightLimitsSchema.parse({})
+const defaults = PreflightLimitsSchema.parse({})
+/** as a task without limits of its own is judged */
+const limits = resolveLimits(defaults)
 const report = (over: Partial<PreflightReport> = {}): PreflightReport =>
   PreflightReportSchema.parse({
     summary: 'Add a thing.',
@@ -61,7 +63,7 @@ it('accepts list entries the agent structured on its own', () => {
 })
 
 it('defaults: enabled, 10 files, 3 concepts, 20 % tolerance', () => {
-  expect(limits).toEqual({
+  expect(defaults).toEqual({
     enabled: true,
     max_files: 10,
     max_concepts: 3,
@@ -191,7 +193,7 @@ it('renders the verdict with its numbers and the next steps', () => {
     'Next: accept the recommendations, enqueue with your answers, or cancel.',
   )
   const answered = renderPreflight(recommended, 'answered', {
-    ...resolveLimits(limits, { accept_recommendations: true }),
+    ...resolveLimits(defaults, { accept_recommendations: true }),
   })
   expect(answered.split('\n')[0]).toBe(
     'Preflight passed: questions answered with their recommendations · 1 files (limit 10) · 1 concepts (limit 3) · limits set for this project (tiller.yaml)',
@@ -209,8 +211,8 @@ it('renders the verdict with its numbers and the next steps', () => {
 })
 
 it('resolves limits per repository: repo file over project entry over default, field by field', () => {
-  expect(resolveLimits(limits)).toMatchObject({ ...limits, source: 'default', model: null })
-  expect(resolveLimits(limits, { max_files: 15 })).toMatchObject({
+  expect(resolveLimits(defaults)).toMatchObject({ ...defaults, source: 'default', model: null })
+  expect(resolveLimits(defaults, { max_files: 15 })).toMatchObject({
     enabled: true,
     max_files: 15,
     max_concepts: 3,
@@ -219,7 +221,7 @@ it('resolves limits per repository: repo file over project entry over default, f
   })
   // the repository sets one number: the other still comes from the project
   expect(
-    resolveLimits(limits, { max_files: 15, max_concepts: 5 }, 'preflight:\n  max_files: 25\n'),
+    resolveLimits(defaults, { max_files: 15, max_concepts: 5 }, 'preflight:\n  max_files: 25\n'),
   ).toMatchObject({
     enabled: true,
     max_files: 25,
@@ -234,20 +236,22 @@ it('resolves limits per repository: repo file over project entry over default, f
     },
   })
   // tolerance is set per level like the limits
-  expect(resolveLimits(limits, { tolerance: 0.5 }, 'preflight: { tolerance: 0 }').tolerance).toBe(0)
-  expect(resolveLimits(limits, { tolerance: 0.5 }).tolerance).toBe(0.5)
-  expect(resolveLimits(limits, undefined, 'preflight: { enabled: false }').enabled).toBe(false)
+  expect(resolveLimits(defaults, { tolerance: 0.5 }, 'preflight: { tolerance: 0 }').tolerance).toBe(
+    0,
+  )
+  expect(resolveLimits(defaults, { tolerance: 0.5 }).tolerance).toBe(0.5)
+  expect(resolveLimits(defaults, undefined, 'preflight: { enabled: false }').enabled).toBe(false)
   // tiller.yaml lets recommendations answer the questions: for all, or for one project
-  expect(resolveLimits(limits, { accept_recommendations: true })).toMatchObject({
+  expect(resolveLimits(defaults, { accept_recommendations: true })).toMatchObject({
     accept_recommendations: true,
     from: { accept_recommendations: 'project' },
   })
   expect(
-    resolveLimits({ ...limits, accept_recommendations: true }, undefined, 'preflight: {}'),
+    resolveLimits({ ...defaults, accept_recommendations: true }, undefined, 'preflight: {}'),
   ).toMatchObject({ accept_recommendations: true, from: { accept_recommendations: 'default' } })
   // a file without a preflight section, or an empty one, changes nothing
-  expect(resolveLimits(limits, { max_files: 15 }, 'other: 1\n').source).toBe('project')
-  expect(resolveLimits(limits, undefined, '').source).toBe('default')
+  expect(resolveLimits(defaults, { max_files: 15 }, 'other: 1\n').source).toBe('project')
+  expect(resolveLimits(defaults, undefined, '').source).toBe('default')
 })
 
 it('resolves size limits: repository > project > model > factory.preflight, field by field', () => {
@@ -256,7 +260,7 @@ it('resolves size limits: repository > project > model > factory.preflight, fiel
     limits: { max_files: 20, max_concepts: 5, max_turns: 200 },
   }
   // the model's entry over factory.preflight
-  expect(resolveLimits(limits, undefined, undefined, opus)).toEqual({
+  expect(resolveLimits(defaults, undefined, undefined, opus)).toEqual({
     enabled: true,
     max_files: 20,
     max_concepts: 5,
@@ -273,7 +277,7 @@ it('resolves size limits: repository > project > model > factory.preflight, fiel
     },
   })
   // the project's entry over the model's; what it leaves out still comes from the model
-  expect(resolveLimits(limits, { max_files: 12 }, undefined, opus)).toMatchObject({
+  expect(resolveLimits(defaults, { max_files: 12 }, undefined, opus)).toMatchObject({
     max_files: 12,
     max_concepts: 5,
     source: 'project',
@@ -281,7 +285,7 @@ it('resolves size limits: repository > project > model > factory.preflight, fiel
   })
   // the repository's own file over everything
   expect(
-    resolveLimits(limits, { max_files: 12 }, 'preflight: { max_concepts: 2 }', opus),
+    resolveLimits(defaults, { max_files: 12 }, 'preflight: { max_concepts: 2 }', opus),
   ).toMatchObject({
     max_files: 12,
     max_concepts: 2,
@@ -290,8 +294,8 @@ it('resolves size limits: repository > project > model > factory.preflight, fiel
   })
   // a model without an entry (or one with run limits only) keeps today's behaviour
   for (const model of [{ name: 'local-7b' }, { name: 'm', limits: { max_turns: 60 } }])
-    expect(resolveLimits(limits, undefined, undefined, model)).toMatchObject({
-      ...limits,
+    expect(resolveLimits(defaults, undefined, undefined, model)).toMatchObject({
+      ...defaults,
       source: 'default',
       model: model.name,
     })
@@ -301,7 +305,7 @@ it("a repository cannot switch off the human gate: accept_recommendations is the
   for (const value of ['true', 'false'])
     expect(() =>
       resolveLimits(
-        { ...limits, accept_recommendations: true },
+        { ...defaults, accept_recommendations: true },
         undefined,
         `preflight:\n  max_files: 20\n  accept_recommendations: ${value}\n`,
       ),
@@ -309,17 +313,17 @@ it("a repository cannot switch off the human gate: accept_recommendations is the
       ".factory/factory.yaml: preflight.accept_recommendations is a setting of the factory's tiller.yaml only (factory.preflight, or preflight: of the repository's entry in factory.projects); a repository cannot set it",
     )
   // the limits next to it stay the repository's to set
-  expect(resolveLimits(limits, undefined, 'preflight: { max_files: 20 }').max_files).toBe(20)
+  expect(resolveLimits(defaults, undefined, 'preflight: { max_files: 20 }').max_files).toBe(20)
 })
 
 it('an empty preflight: in the repository file sets nothing, as review: does', () => {
   for (const file of ['preflight:\n', 'preflight:\nreview:\n', 'preflight: null\n', ''])
-    expect(resolveLimits(limits, { max_files: 15 }, file)).toMatchObject({
+    expect(resolveLimits(defaults, { max_files: 15 }, file)).toMatchObject({
       max_files: 15,
       source: 'project',
       from: { max_files: 'project', max_concepts: 'default' },
     })
-  expect(resolveLimits(limits, undefined, 'preflight:\n').source).toBe('default')
+  expect(resolveLimits(defaults, undefined, 'preflight:\n').source).toBe('default')
 })
 
 it('the factory-only keys of preflight: and review: are refused in one wording, naming each key and where tiller.yaml sets it', () => {
@@ -335,13 +339,15 @@ it('the factory-only keys of preflight: and review: are refused in one wording, 
 })
 
 it('a broken repository config is an error that names the file, not a silent default', () => {
-  expect(() => resolveLimits(limits, undefined, 'preflight:\n  max_fiels: 25\n')).toThrow(
+  expect(() => resolveLimits(defaults, undefined, 'preflight:\n  max_fiels: 25\n')).toThrow(
     /^\.factory\/factory\.yaml: /,
   )
-  expect(() => resolveLimits(limits, undefined, 'preflight: { max_files: 0 }')).toThrow(
+  expect(() => resolveLimits(defaults, undefined, 'preflight: { max_files: 0 }')).toThrow(
     /\.factory\/factory\.yaml/,
   )
-  expect(() => resolveLimits(limits, undefined, 'preflight: [')).toThrow(/\.factory\/factory\.yaml/)
+  expect(() => resolveLimits(defaults, undefined, 'preflight: [')).toThrow(
+    /\.factory\/factory\.yaml/,
+  )
 })
 
 it('says where non-default limits came from', () => {
@@ -358,7 +364,7 @@ it('says where non-default limits came from', () => {
 
 it("says which model's limits the size was judged by", () => {
   const r = report({ files: Array.from({ length: 15 }, (_, i) => `f${i}.ts`) })
-  const opus = resolveLimits(limits, undefined, undefined, {
+  const opus = resolveLimits(defaults, undefined, undefined, {
     name: 'claude-opus-5-5',
     limits: { max_files: 20 },
   })
@@ -366,7 +372,7 @@ it("says which model's limits the size was judged by", () => {
     'Preflight passed · 15 files (limit 20) · 1 concepts (limit 3) · limits of claude-opus-5-5 (factory.model_limits)',
   )
   // the repository's limit wins over the model's: only what the model set is said to be its
-  const mixed = resolveLimits(limits, undefined, 'preflight: { max_files: 30 }', {
+  const mixed = resolveLimits(defaults, undefined, 'preflight: { max_files: 30 }', {
     name: 'claude-opus-5-5',
     limits: { max_files: 20, max_concepts: 5 },
   })
@@ -374,16 +380,16 @@ it("says which model's limits the size was judged by", () => {
     'limits set by the repository (.factory/factory.yaml) · limits of claude-opus-5-5',
   )
   // no entry for the model: nothing said, as before
-  const none = resolveLimits(limits, undefined, undefined, { name: 'local-7b' })
+  const none = resolveLimits(defaults, undefined, undefined, { name: 'local-7b' })
   expect(renderPreflight(report(), 'pass', none).split('\n')[0]).not.toContain('limits')
   expect(describeSizeLimits(opus)).toBe(
     '20 files (model claude-opus-5-5) · 3 concepts (default) · tolerance 0.2 (default) · judged for claude-opus-5-5',
   )
-  // an older record: no sources, no model
-  expect(describeSizeLimits({ ...limits, source: 'project' })).toBe(
-    '10 files · 3 concepts · tolerance 0.2',
+  // no model known, as in the records of older builds after the migration
+  expect(describeSizeLimits(limits)).toBe(
+    '10 files (default) · 3 concepts (default) · tolerance 0.2 (default)',
   )
-  expect(describeSizeLimits(resolveLimits(limits, { accept_recommendations: true }))).toBe(
+  expect(describeSizeLimits(resolveLimits(defaults, { accept_recommendations: true }))).toBe(
     '10 files (default) · 3 concepts (default) · tolerance 0.2 (default) · accepts recommendations (project)',
   )
 })

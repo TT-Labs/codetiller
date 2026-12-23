@@ -183,6 +183,9 @@ export function afterPrSkip(
   return `review.after_pr_budget_usd (${usd(cap)}) is spent for this task (${usd(spent)} of readings since the pull request opened)`
 }
 
+/** own prompts that were said not to be read ({@link Readers.warnUnreadPrompt}): once a process */
+const unreadTold = new Set<string>()
+
 /**
  * The readers of a verified change: the second reader, the deep reader of the paths `review.deep`
  * lists, the tests that prove their findings, and the proven findings still open at a head. What
@@ -660,6 +663,20 @@ export class Readers {
   }
 
   /**
+   * With `review.classify: weight`, the working dir's own `name` (`review.md`, `review-round.md`)
+   * is not read. One without a `weightName` next to it may be from before the two were apart and
+   * meant for these readings: said once, with the copy to make.
+   */
+  private async warnUnreadPrompt(name: string, weightName: string) {
+    const own = await this.base.paths.ownPrompt(name)
+    if (!own || unreadTold.has(own) || (await this.base.paths.ownPrompt(weightName))) return
+    unreadTold.add(own)
+    this.base.log(
+      `warning: ${own} is not read with review.classify: weight, which reads ${weightName}: to keep your prompt for it, copy ${name} to ${weightName} in the same directory`,
+    )
+  }
+
+  /**
    * One reading of `base..head` of a task's repo, on a clean read-only export of `head`. Used
    * after verification, and on its own to try the reader on a change of the past. With `round`,
    * `base` is the head the previous reading read: the reader gets only that round's change and the
@@ -736,17 +753,15 @@ export class Readers {
       resolved: opts.resolved,
     })
     const classify = deep ? undefined : (opts.classify ?? (await this.reviewFor(item)).classify)
-    // the failing case is asked for by the prompt: `weight` reads with the prompts of before. A
-    // working dir overrides either one by its own name; for `weight`, a working dir's own
-    // review.md (or review-round.md) from before the split is still its prompt, unless it has a
-    // review-weight.md (review-round-weight.md) as well.
-    // compat: remove in release 0.4.0: `${stem}.md` as a prompt of `weight`
+    // the failing case is asked for by the prompt: `weight` reads with prompts of its own
     const stem = round ? 'review-round' : 'review'
-    const { name: template, text: prompt } = deep
-      ? { name: 'review-deep.md', text: await this.base.paths.prompt('review-deep.md') }
+    const template = deep
+      ? 'review-deep.md'
       : classify === 'weight'
-        ? await this.base.paths.promptOf([`${stem}-weight.md`, `${stem}.md`])
-        : { name: `${stem}.md`, text: await this.base.paths.prompt(`${stem}.md`) }
+        ? `${stem}-weight.md`
+        : `${stem}.md`
+    if (classify === 'weight') await this.warnUnreadPrompt(`${stem}.md`, template)
+    const prompt = await this.base.paths.prompt(template)
     const guarded = guardedPathsJson(opts.paths ?? [])
     // one pass: text put in (a path name, the task, the diff) is never read as a placeholder
     const brief = prove

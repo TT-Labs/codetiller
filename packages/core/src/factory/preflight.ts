@@ -74,13 +74,12 @@ export type LimitsSource = (typeof LIMITS_SOURCES)[number]
 
 type SizeKey = keyof PreflightLimits
 
-// compat: remove in release 0.4.0: `model` and `from` (and each key of it) are then always there
 export interface ResolvedLimits extends PreflightLimits {
   source: LimitsSource
-  /** the model of the run the size was judged for; absent on older records */
-  model?: string | null
-  /** where each limit came from; absent on older records (and `accept_recommendations` on some) */
-  from?: Partial<Record<SizeKey, LimitsSource>>
+  /** the model of the run the size was judged for; null = not known */
+  model: string | null
+  /** where each limit came from */
+  from: Record<SizeKey, LimitsSource>
 }
 
 /**
@@ -302,7 +301,7 @@ const listed = (files: string[]) =>
 export function renderPreflight(
   r: PreflightReport,
   verdict: GateVerdict,
-  l: PreflightLimits & Partial<Pick<ResolvedLimits, 'source' | 'model' | 'from'>>,
+  l: ResolvedLimits,
 ): string {
   const from =
     (l.source === 'repository'
@@ -341,7 +340,7 @@ export function renderPreflight(
     )
   if (verdict === 'answered')
     parts.push(
-      `Each question is answered with its recommendation (accept_recommendations${l.from?.accept_recommendations ? `, ${settingAt(l.from.accept_recommendations)}` : ''}). The run starts.`,
+      `Each question is answered with its recommendation (accept_recommendations, ${settingAt(l.from.accept_recommendations)}). The run starts.`,
     )
   return parts.filter(Boolean).join('\n\n')
 }
@@ -358,17 +357,16 @@ const settingAt = (s: LimitsSource) =>
 
 /**
  * One line for `tiller task show`: the size limits a task was judged by, each with where it came
- * from (`model` named with the model), when the record says.
+ * from (`model` named with the model).
  */
 export function describeSizeLimits(l: ResolvedLimits): string {
   const at = (k: SizeKey) => {
-    const s = l.from?.[k]
-    if (!s) return ''
+    const s = l.from[k]
     return s === 'model' && l.model ? ` (model ${l.model})` : ` (${s})`
   }
   if (!l.enabled) return `off${at('enabled')}`
   const judged = l.model ? ` · judged for ${l.model}` : ''
-  // said only when on: older records have no such key
+  // said only when on
   const accepts = l.accept_recommendations
     ? ` · accepts recommendations${at('accept_recommendations')}`
     : ''
@@ -379,9 +377,9 @@ export function describeSizeLimits(l: ResolvedLimits): string {
  * Which model's limits applied: said when its entry in `factory.model_limits` set a limit the
  * task was judged by, so a pass or a stop reads against the model that will run it.
  */
-function modelPart(l: { model?: string | null; from?: Partial<Record<SizeKey, LimitsSource>> }) {
-  if (!l.model || !l.from) return ''
-  const used = (['max_files', 'max_concepts'] as const).filter((k) => l.from?.[k] === 'model')
+function modelPart(l: ResolvedLimits) {
+  if (!l.model) return ''
+  const used = (['max_files', 'max_concepts'] as const).filter((k) => l.from[k] === 'model')
   return used.length ? ` · limits of ${l.model} (factory.model_limits)` : ''
 }
 
