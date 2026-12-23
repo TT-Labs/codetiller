@@ -113,7 +113,7 @@ From the factory's host it also calls the factory's API on `127.0.0.1`. `api_no_
 
 The factory's API needs a token for every call, reads included: transcripts and diffs are your repository's code.
 
-`tiller ui` prints a link that carries the token once, in the fragment (`http://127.0.0.1:4317/#token=…`). A browser does not send the fragment, so the token is not in the access log of a reverse proxy. The page keeps the token for its own origin and removes it from the address bar. A token in the query (`?token=…`) is not read. The token lives in `.cache/ui-token` in the working directory, readable by the factory's user only and never mounted into a sandbox.
+`tiller ui` prints a link that carries the token once, in the fragment (`http://127.0.0.1:4317/#token=…`). A browser does not send the fragment, so the token is not in the access log of a reverse proxy. The page keeps the token for its own origin and removes it from the address bar. A token in the query (`?token=…`) is not read; the page only removes it from the address. The token lives in `.cache/ui-token` in the working directory, readable by the factory's user only and never mounted into a sandbox.
 
 To get the link again, read the factory's log:
 

@@ -17,12 +17,19 @@ it('takes the token from the link once, keeps it, and removes it from the addres
   expect(location.pathname + location.search + location.hash).toBe('/tasks/T-1?tab=diff')
 })
 
-it("a token in the query is not read (it would be in a proxy's log); another fragment stays", async () => {
-  history.replaceState(null, '', '/tasks/T-1?token=s3cret#run-2')
+it("a token in the query is not read (it would be in a proxy's log) and is removed; the rest stays", async () => {
+  history.replaceState(null, '', '/tasks/T-1?token=s3cret&tab=diff#run-2')
   const { authHeaders } = await load()
   expect(authHeaders()).toEqual({})
   expect(localStorage.getItem('tiller-token')).toBeNull()
-  expect(location.hash).toBe('#run-2')
+  expect(location.pathname + location.search + location.hash).toBe('/tasks/T-1?tab=diff#run-2')
+})
+
+it('a fragment that does not decode is no token and does not stop the page', async () => {
+  history.replaceState(null, '', '/#token=%E0')
+  const { authHeaders } = await load()
+  expect(authHeaders()).toEqual({})
+  expect(location.hash).toBe('')
 })
 
 it('uses the stored token on a later visit; without one it sends no header', async () => {
