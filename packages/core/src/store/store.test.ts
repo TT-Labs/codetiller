@@ -97,3 +97,39 @@ it('read-only, a database of an older schema is refused with how to upgrade a co
   )
   expect(version()).toBe(latest + 1)
 })
+
+const INDEXED = [
+  ['SELECT * FROM work_events WHERE item_id = ? ORDER BY id', 'work_events_item'],
+  ['SELECT * FROM work_runs WHERE item_id = ? ORDER BY seq', 'work_runs_item'],
+  ['SELECT SUM(cost_usd) FROM work_reviews WHERE item_id = ?', 'work_reviews_item'],
+  ['SELECT * FROM work_proofs WHERE item_id = ?', 'work_proofs_item'],
+  ['SELECT * FROM work_proof_checks WHERE item_id = ?', 'work_proof_checks_item'],
+  ['SELECT * FROM work_alerts WHERE item_id = ?', 'work_alerts_item'],
+  ['SELECT * FROM work_items WHERE external_url = ?', 'work_items_external_url'],
+  ['SELECT item_id FROM work_order WHERE after_id = ?', 'work_order_after'],
+  ['SELECT * FROM runs WHERE benchmark_id = ?', 'runs_benchmark'],
+] as const
+
+const plan = (db: Database.Database, sql: string) =>
+  (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all('x') as { detail: string }[])
+    .map((r) => r.detail)
+    .join('; ')
+
+it('what is read per task or per benchmark is found by an index, not by reading the whole table', () => {
+  const s = new Store(':memory:', '/tmp/unused')
+  for (const [sql, index] of INDEXED) expect(plan(s.db, sql)).toContain(`INDEX ${index}`)
+  s.close()
+})
+
+it('a database from before the indexes gets them when it is opened, at the same schema version', async () => {
+  const path = join(await mkdtemp(join(tmpdir(), 'tiller-index-')), 'tiller.db')
+  const first = new Store(path, '/tmp/unused')
+  const version = schemaVersion(first.db)
+  for (const [, index] of INDEXED) first.db.exec(`DROP INDEX ${index}`)
+  expect(plan(first.db, INDEXED[0][0])).toContain('SCAN work_events')
+  first.close()
+  const again = new Store(path, '/tmp/unused')
+  for (const [sql, index] of INDEXED) expect(plan(again.db, sql)).toContain(`INDEX ${index}`)
+  expect(schemaVersion(again.db)).toBe(version)
+  again.close()
+})

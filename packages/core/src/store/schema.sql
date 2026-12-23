@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS runs (
   outcome TEXT,
   score REAL
 );
+CREATE INDEX IF NOT EXISTS runs_benchmark ON runs (benchmark_id);
 
 CREATE TABLE IF NOT EXISTS checks (
   run_id TEXT NOT NULL REFERENCES runs(id),
@@ -94,6 +95,7 @@ CREATE TABLE IF NOT EXISTS work_items (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS work_items_external_url ON work_items (external_url);
 
 CREATE TABLE IF NOT EXISTS work_runs (
   id TEXT PRIMARY KEY,
@@ -112,6 +114,7 @@ CREATE TABLE IF NOT EXISTS work_runs (
   diff_files INTEGER,
   diff_lines INTEGER
 );
+CREATE INDEX IF NOT EXISTS work_runs_item ON work_runs (item_id);
 
 CREATE TABLE IF NOT EXISTS work_events (
   id INTEGER PRIMARY KEY,
@@ -139,6 +142,9 @@ CREATE TABLE IF NOT EXISTS work_events (
   -- mcp`, tiller.yaml `server.mcp`); NULL = otherwise (the dashboard, the CLI, an entry from before)
   via TEXT
 );
+-- A task's timeline is read on every poll and sync. An index names only columns its table has
+-- had from its first shape: this file runs on an older database before its migrations do.
+CREATE INDEX IF NOT EXISTS work_events_item ON work_events (item_id);
 
 -- One draft PR per work item; later runs push to the same branch.
 -- `target` = the branch the PR was opened against (tiller.yaml `factory.repos.<repo>.base`);
@@ -249,6 +255,7 @@ CREATE TABLE IF NOT EXISTS work_order (
   position INTEGER NOT NULL,
   total INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS work_order_after ON work_order (after_id);
 
 -- A task a human sent out of order: its first run does not wait for the work in flight its
 -- preflight estimate overlaps with (a running task, an open pull request of the factory).
@@ -297,6 +304,8 @@ CREATE TABLE IF NOT EXISTS work_reviews (
   sent TEXT,
   base TEXT
 );
+-- with the cost: the task list sums it per task without reading the reports
+CREATE INDEX IF NOT EXISTS work_reviews_item ON work_reviews (item_id, cost_usd);
 
 -- Every finding a reader raised on a task, one id for as long as it is followed
 -- (`factory/finding-ids.ts`): proofs (work_proofs, work_proof_checks), the findings sent from a
@@ -354,6 +363,7 @@ CREATE TABLE IF NOT EXISTS work_proofs (
   refusal_said TEXT,
   PRIMARY KEY (run_id, finding_id)
 );
+CREATE INDEX IF NOT EXISTS work_proofs_item ON work_proofs (item_id);
 
 -- What a proven test (work_proofs, `state` proven) did when it ran again after a fix, one row per
 -- head it ran on (the latest run on that head): `run_id` and `finding_id` as in work_proofs,
@@ -369,6 +379,7 @@ CREATE TABLE IF NOT EXISTS work_proof_checks (
   at TEXT NOT NULL,
   PRIMARY KEY (run_id, finding_id, head)
 );
+CREATE INDEX IF NOT EXISTS work_proof_checks_item ON work_proof_checks (item_id);
 
 -- The review loop (`factory/review-loop.ts`, `review.fix: auto`): the rounds in which the readers'
 -- findings went back to the agent before the pull request opened, one row per round. `n` = 1, 2,
@@ -539,6 +550,7 @@ CREATE TABLE IF NOT EXISTS work_alerts (
   first_patched TEXT,
   PRIMARY KEY (repo, source, number, item_id)
 );
+CREATE INDEX IF NOT EXISTS work_alerts_item ON work_alerts (item_id);
 
 -- Registry facts of a dependency task (#138), read before its first run. `base` = the commit
 -- they were read at: when the run starts from another one they are read again. `status`:
