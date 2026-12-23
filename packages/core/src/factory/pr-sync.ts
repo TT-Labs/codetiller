@@ -10,7 +10,7 @@ import type { CiStatus, PrComment, PrReview } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { MergeSwitch } from './merge-switch.js'
 import { ciMessage } from './messages.js'
-import { CLOSABLE, QUEUEABLE, saysTheSame, type WorkItem } from './model.js'
+import { CLOSABLE, detailOf, QUEUEABLE, saysTheSame, type WorkItem } from './model.js'
 import { type Parking, STILL_ON, StaysParkedError } from './parking.js'
 import { replyOnPr } from './pr-reply.js'
 import type { PrSyncState } from './pulls.js'
@@ -18,6 +18,9 @@ import type { PrSyncState } from './pulls.js'
 /** the reply to a comment that starts like the parking command and is not it (`parkingOf`) */
 const HOW_TO_PARK =
   '**Not parked or unparked:** the comment has more in it than the command, so it counts as any comment by a person, and the agent does not get it. To park or unpark the task, write a new comment whose first line is exactly `/tiller park` or `/tiller unpark`. Below it there may be blank lines and one signature line that starts with `—` and has at most 80 characters.'
+
+/** how long the CI of a repository the credential may not read is left alone */
+const CI_ASK_AGAIN_MS = 60 * 60_000
 
 /** The forge: what happens on the pull requests of the tasks (state, comments, CI) in. */
 export class PullSync {
@@ -55,13 +58,26 @@ export class PullSync {
     if (!forge) throw new UserError('no forge configured (TILLER_GITHUB_TOKEN)')
     const out: PrSync = { queued: [], closed: [], errors: [] }
     const heads = new Map<string, string>()
+    // asked once per pass, also when it fails: the opener's account is still known then
+    let asked: Promise<string | undefined> | undefined
+    const account = () => {
+      asked ??= Promise.resolve(forge.account?.()).catch((e: Error) => {
+        this.base.log(`the factory's account not read: ${e.message}`)
+        return undefined
+      })
+      return asked
+    }
     for (const { item: listed, pr } of this.items.pulls.open()) {
       // as it is now: the list was read before the tasks ahead of this one took their time
       const item = this.items.get(listed.id) ?? listed
       // a running item is picked up on the next pass: its comments stay unseen until then
       if (item.state === 'RUNNING') continue
       try {
-        const status = await forge.status(item.repo, pr.number)
+        const live = await forge.status(item.repo, pr.number)
+        // whose words are the factory's: the account it acts as now, and the one that opened the
+        // pull request (another one before the credential changed), unless a person had opened it
+        const me = await account()
+        const status = this.personOpened(item.id, pr.number) ? { ...live, author: me } : live
         if (status.state === 'closed') {
           const what = status.merged ? 'merged' : 'closed without merge'
           const text = `PR #${pr.number} ${what}`
@@ -104,11 +120,17 @@ export class PullSync {
               ? 'behind'
               : 'current'
         if (sync) this.items.pulls.setState(item.id, sync)
-        if (sync === 'conflict' && before !== 'conflict')
+        if (sync === 'conflict' && before !== 'conflict') {
+          // an update is refused while the task waits for a person (`BranchOps.update`)
+          const waits = this.items.get(item.id)?.state === 'WAITING_FOR_HUMAN'
+          const next = waits
+            ? 'the task waits for a person: answer first, then update it to resolve the conflict'
+            : 'update the task to resolve it'
           this.items.say(item.id, 'pr', {
-            text: `PR #${pr.number} conflicts with ${branchWords(branch)}: update the task to resolve it`,
+            text: `PR #${pr.number} conflicts with ${branchWords(branch)}: ${next}`,
             cause: 'pr_conflict',
           })
+        }
         // what the repository's own CI says about the commit on the PR; a failure can go back
         // to the agent (on its own with `ci.fix: auto`, else when a human asks)
         const { failed, ci } = await this.syncCi(item, pr.number, status.head)
@@ -130,7 +152,10 @@ export class PullSync {
         if (unparked && !out.queued.includes(item.id)) out.queued.push(item.id)
         // unparked, and its update is under way: the rest waits for the next pass, as for a run
         if (this.items.get(item.id)?.state === 'RUNNING') continue
-        await this.mergeSwitch.autoMerge(item, pr.number, status, ci, comments, reviews)
+        // without the words of the factory's present account; the opener's are told by `status`
+        const others = async () => (await comments()).filter((c) => !me || c.author !== me)
+        const othersReviews = async () => (await reviews()).filter((r) => !me || r.author !== me)
+        await this.mergeSwitch.autoMerge(item, pr.number, status, ci, others, othersReviews)
         if (failed && (this.deps.ci?.fix ?? 'ask') === 'auto') {
           const sent = await this.fixCi(item.id, 'factory').catch((e: Error) => {
             this.base.log(`${item.id}: CI failure not sent to the agent: ${e.message}`)
@@ -141,7 +166,7 @@ export class PullSync {
             continue
           }
         }
-        await this.noteActivity(item, status.author, await comments(), reviews)
+        await this.noteActivity(item, status.author, await others(), othersReviews)
         for (const comment of await comments()) {
           const message = feedbackMessage(comment)
           if (!message || this.items.pulls.feedbackSeen(item.id, comment.source, comment.id))
@@ -287,6 +312,14 @@ export class PullSync {
     return updated
   }
 
+  /** the factory adopted pull request `number`, which a person had opened */
+  private personOpened(id: string, number: number): boolean {
+    return this.items.events(id).some((e) => {
+      const adopted = detailOf(e, 'pr_adopted')
+      return adopted?.pr === number && !adopted.own
+    })
+  }
+
   /**
    * Remember when a person last wrote on the pull request of a PR_OPEN task: a comment or review by
    * an account that is neither a bot nor `self` (the factory's). It is what keeps a pull request
@@ -321,8 +354,11 @@ export class PullSync {
     this.items.pulls.setActivity(item.id, latest)
   }
 
-  /** set when the forge token turned out to lack permission to read CI: not asked again */
-  private ciUnreadable: string | undefined
+  /**
+   * the repositories whose CI the credential may not read, and when (ms) each is asked again: a
+   * permission granted meanwhile is taken up without a restart
+   */
+  private readonly ciUnreadable = new Map<string, number>()
 
   /**
    * Read the repository's CI for the commit on the PR and remember it; a change goes on the
@@ -338,19 +374,23 @@ export class PullSync {
     const { forge } = this.deps
     // `ci.fix: off` sends nothing to the agent; CI is still read where it decides a merge
     const off = this.deps.ci?.fix === 'off'
-    if (!forge?.ci || !head || this.ciUnreadable || (off && !this.mergeSwitch.decidesMerge(item)))
+    if (!forge?.ci || !head || (off && !this.mergeSwitch.decidesMerge(item)))
       return { failed: false }
+    if (Date.now() < (this.ciUnreadable.get(item.repo) ?? 0)) return { failed: false }
     let ci: CiStatus
     try {
       ci = await forge.ci(item.repo, head)
+      if (this.ciUnreadable.delete(item.repo)) this.base.log(`CI of ${item.repo} is followed again`)
     } catch (e) {
-      // A token without permission to read CI must not stop the rest of the sync (the PR's
-      // comments are read right after this): said once, then CI is left alone in this process.
+      // A credential without permission to read CI must not stop the rest of the sync (the PR's
+      // comments are read right after this): said once, then the repository's CI is left alone
+      // for a while.
       if (/not readable with this token/.test((e as Error).message)) {
-        this.ciUnreadable = (e as Error).message
-        this.base.log(
-          `CI is not followed: the GitHub token may not read check runs or commit statuses (it needs Checks: read and Commit statuses: read; Actions: read for job logs)`,
-        )
+        if (!this.ciUnreadable.has(item.repo))
+          this.base.log(
+            `CI of ${item.repo} is not followed: the GitHub credential may not read its check runs or commit statuses (it needs Checks: read and Commit statuses: read; Actions: read for job logs); asked again every hour`,
+          )
+        this.ciUnreadable.set(item.repo, Date.now() + CI_ASK_AGAIN_MS)
       } else this.base.log(`${item.id}: CI not read: ${(e as Error).message}`)
       return { failed: false }
     }
