@@ -1,6 +1,9 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { UserError } from '../util/errors.js'
+import type { FactoryBase } from './base.js'
+import { repoFactoryFile } from './git-read.js'
+import type { WorkItem } from './model.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
 import type { UnstableMode } from './verdict.js'
 
@@ -43,6 +46,25 @@ export function verifySettings(repoFile?: string): VerifySettings {
     throw new UserError(
       `${REPO_FACTORY_FILE} verify: ${(e as Error).message.replace(/\s+/g, ' ').slice(0, 300)}`,
     )
+  }
+}
+
+/**
+ * The repository's known-unstable tests for a task's verification, and `verify.unstable` of
+ * its `.factory/factory.yaml` at the task's base commit (from git, never the workspace), with
+ * `verify.unstable_clear_after` of the same file.
+ * undefined = none known. The file is read and checked first: an invalid `verify` section is an
+ * error of the verification also when no unstable test is known.
+ */
+export async function unstableFor(base: FactoryBase, item: WorkItem) {
+  const file = await repoFactoryFile(base.paths.repo(item.id), item.base_commit)
+  const settings = verifySettings(file)
+  const tests = base.items.repos.unstable(item.repo)
+  if (!tests.length) return undefined
+  return {
+    tests: tests.map((t) => ({ suite: t.suite, id: t.test_id })),
+    mode: settings.unstable,
+    clearAfter: settings.unstable_clear_after,
   }
 }
 

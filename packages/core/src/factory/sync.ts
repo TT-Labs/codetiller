@@ -22,6 +22,7 @@ import {
   unreachedEvent,
   waitEvent,
 } from './auto-merge.js'
+import { settleUnconfirmed } from './auto-merge-off.js'
 import {
   AUTO_QUEUE_SOURCES,
   AUTO_QUEUED,
@@ -78,7 +79,9 @@ import {
   type WorkState,
 } from './model.js'
 import { exists } from './paths.js'
+import { replyOnPr } from './pr-reply.js'
 import type { PrSyncState } from './pulls.js'
+import type { Readers } from './readers.js'
 import type { TaskRepo } from './repo.js'
 import type { Project } from './tracker.js'
 import { acceptChecks, acceptRemoved } from './verify.js'
@@ -117,6 +120,7 @@ export class Sync {
   constructor(
     private readonly base: FactoryBase,
     private readonly delivery: Delivery,
+    private readonly readers: Readers,
     private readonly create: (input: CreateWorkItem) => Promise<WorkItem>,
   ) {
     this.deps = base.deps
@@ -678,7 +682,8 @@ export class Sync {
                 e instanceof CiNotFailedError
                   ? "CI has not failed on this pull request's latest commit"
                   : e.message
-              await this.delivery.reply(
+              await replyOnPr(
+                this.base,
                 item,
                 pr.number,
                 `**CI not sent to the agent:** ${why}.\n\n— codetiller · ${item.id}`,
@@ -704,7 +709,8 @@ export class Sync {
                 e instanceof OpenUpdateError
                   ? 'an earlier update is still open: its conflicts are not resolved yet. Comment `/tiller` to have the agent finish it, then `/tiller update` again for what the base branch got since.'
                   : `${e.message}.`
-              await this.delivery.reply(
+              await replyOnPr(
+                this.base,
                 item,
                 pr.number,
                 `**Update refused:** ${why}\n\n— codetiller · ${item.id}`,
@@ -842,22 +848,22 @@ export class Sync {
   }
 
   /**
-   * The proven findings open at `head` (`Delivery.provenOpen`): a reader's test that failed on
+   * The proven findings open at `head` (`Readers.provenOpen`): a reader's test that failed on
    * the branch and has not passed since holds the merge back, whatever the agent said of it; with
    * `review.prove_after_fix` off, only one a reading of `head` itself proved.
    */
   private async provenFor(item: WorkItem, head: string): Promise<Pick<MergeInput, 'proven'>> {
-    const proven = await this.delivery.provenOpen(item, head)
+    const proven = await this.readers.provenOpen(item, head)
     return proven ? { proven } : {}
   }
 
   /**
    * Why no reader read `head`, when a setting left it unread after the pull request opened
-   * (`review.after_pr_budget_usd`, `review.skip_base_update_readings`; `Delivery.unreadBy`): the
+   * (`review.after_pr_budget_usd`, `review.skip_base_update_readings`; `Readers.unreadBy`): the
    * decision's `review` step names the setting instead of a reading that is merely missing.
    */
   private unreadFor(item: WorkItem, head: string): Pick<MergeInput, 'unread'> {
-    const unread = this.delivery.unreadBy(item, head)
+    const unread = this.readers.unreadBy(item, head)
     return unread ? { unread } : {}
   }
 
@@ -870,7 +876,7 @@ export class Sync {
   private async deepFor(item: WorkItem, head: string): Promise<Pick<MergeInput, 'deep'>> {
     let needed: { paths: string[]; off: boolean }
     try {
-      needed = await this.delivery.deepNeeded(item, head)
+      needed = await this.readers.deepNeeded(item, head)
     } catch {
       return { deep: 'unknown' }
     }
@@ -927,7 +933,7 @@ export class Sync {
           // GitHub shows it off: someone turned it off, GitHub never turned it on (decided again
           // below, up to the cap), or it cannot be told (the head left to a human)
           const was = mine.head
-          const verdict = await this.delivery.unconfirmedOff(item, number, mine, status)
+          const verdict = await settleUnconfirmed(this.base, item, number, mine, status)
           if (verdict === 'human') return
           if (
             verdict === 'retry' &&
@@ -1491,7 +1497,8 @@ export class Sync {
       this.items.moves.finish(id, d.pushed ? 'PR_OPEN' : 'REVIEW', { missed: () => {} })
       const pr = this.items.pulls.pr(id)
       if (pr)
-        await this.delivery.reply(
+        await replyOnPr(
+          this.base,
           item,
           pr.number,
           `**Verified again${accepted.length ? `, ${accepted.length} removed test(s) accepted by a human` : ''}.**${d.pushed ? '' : ' Nothing pushed.'}\n\n${checks(d)}\n\n— codetiller · ${id}`,

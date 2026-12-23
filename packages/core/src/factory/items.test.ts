@@ -1,10 +1,10 @@
 import { afterAll, expect, it } from 'vitest'
 import { onUnreadable } from '../store/db.js'
 import { Store } from '../store/store.js'
-import { answersSentFindings } from './delivery.js'
 import { checkEventRows, oldRow, reword } from './event-rows.testing.js'
 import { WorkItems } from './items.js'
 import { exhaustedEvent } from './rate-limit.js'
+import { answersSentFindings } from './readers.js'
 
 checkEventRows()
 

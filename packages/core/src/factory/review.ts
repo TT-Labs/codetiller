@@ -88,7 +88,7 @@ export type ReviewReport = z.infer<typeof ReviewReportSchema>
 export type ReviewVerdict = 'ok' | 'notes' | 'concerns' | 'error'
 /**
  * `full`: the whole change against the task's base commit; `round`: only the change of one round,
- * against the findings that round was sent to answer (see {@link Delivery} for when).
+ * against the findings that round was sent to answer (see `Readers` for when).
  */
 export type ReviewScope = 'full' | 'round'
 
