@@ -170,7 +170,7 @@ Isolation is done by the cluster's NetworkPolicy. A first policy (`default-deny`
 
 A sandbox pod lets nothing in, so the pod of one run cannot reach a port the pod of another run opens.
 
-The factory lets no pod in. `kubectl port-forward` still works, because it does not arrive as a connection from a pod, and so do the kubelet's probes. An ingress controller does need to be let in: add a policy that admits its pods to port 4317, as in [Other proxies, and Kubernetes](operations.md#other-proxies-and-kubernetes). Policies add up, so yours and the shipped ones apply together.
+The factory lets no pod in. `kubectl port-forward` still works, because it does not arrive as a connection from a pod, and so do the kubelet's probes. An ingress controller does need to be let in: add a policy that admits its pods to port 4317, as in [Other proxies, and Kubernetes](operations.md#other-proxies-and-kubernetes). So does anything else that connects to the `tiller` Service from outside the pod, such as a `LoadBalancer` or `NodePort` in front of it: admit its source addresses with an `ipBlock`. Policies add up, so yours and the shipped ones apply together.
 
 The factory's way out is not narrowed. It talks to the cluster's API server, DNS, GitHub, the gateway and the registry proxy, and the API server's address cannot be written into a policy in a way that holds on every cluster: it is a node or provider address, usually in a private range, and some network plugins do not match node addresses with `ipBlock` at all. To narrow it on your cluster, replace the `factory` policy's `egress` with rules for the gateway's and the registry proxy's pods (ports 8080 and 8081), `kube-dns` (port 53), your API server's address and port, and port 443 for GitHub; then run `tiller doctor`, which fails on `kubernetes` if the API is out of reach.
 
@@ -183,6 +183,11 @@ What a pod prints is written to files on the claim and read by the factory, neve
 ## Storage
 
 Sandbox pods mount parts of the factory's claim. They are therefore scheduled onto the node the factory runs on, and a `ReadWriteOnce` claim is enough. The consequence: all runs share one node. Size that node for the number of runs you want in parallel.
+
+What a pod may write:
+
+- **To the claim** (its workspace): the factory measures it while the pod runs and stops the pod past [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB by default. The claim's size (`storage.yaml`, 50 GiB) is the bound for everything on it together, the dependency volumes and package caches included; where the storage class enforces the size, a full claim fails writes with `No space left on device`, for the factory's database too.
+- **To the node's disk** (the container's own filesystem, `/tmp`): every sandbox pod has an `ephemeral-storage` limit of 10 GiB and a request of 256 MiB. A pod that writes more is evicted by the kubelet, and its run fails with the kubelet's message. Change the limit with `TILLER_EPHEMERAL_STORAGE` on the factory's container.
 
 ## Upgrade
 

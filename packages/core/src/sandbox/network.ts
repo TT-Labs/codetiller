@@ -80,6 +80,14 @@ export interface OwnNetwork {
   ttl_s: number
 }
 
+/** a daemon that refuses the isolated option refuses it for every run: said for the first only */
+let refusalSaid = false
+const sayOnce = (message: string) => {
+  if (refusalSaid) return
+  refusalSaid = true
+  console.warn(message)
+}
+
 /** docker's words for "no address range left for another network" */
 const NO_ADDRESSES = /address pools? have been fully subnetted|non-overlapping IPv4 address pool/i
 
@@ -98,7 +106,7 @@ export async function openOwnNetwork(
   net: OwnNetwork,
   id: string,
   now = Date.now(),
-  log?: (message: string) => void,
+  log: (message: string) => void = sayOnce,
 ): Promise<string> {
   const name = `tiller-${net.kind}-${id}`
   if (!OWN_NAME.test(name)) throw new Error(`bad network name ${name}`)
