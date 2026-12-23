@@ -296,6 +296,8 @@ On the working directory's disk: before every [follow-up run](tasks.md#how-a-fol
 
 The database has a schema version. When a newer factory opens an older database it migrates it, and before changing anything it puts a copy next to it: `tiller.db.before-v<N>`, where N is the version being migrated to.
 
+The copy is the database as the older version left it. If you go back to the older version and upgrade again later, the copy is made again from the database as it is then. Only an upgrade that failed part-way keeps the copy it made at its first attempt.
+
 The copy needs as much free space as the database. If it cannot be made, nothing is changed and the factory does not start; free the space and start it again.
 
 > [!WARNING]

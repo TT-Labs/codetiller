@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -65,6 +65,58 @@ it('a failed migration leaves the version where it was and says where the copy i
   // the first step held, the second did not
   expect(schemaVersion(db)).toBe(2)
   expect(existsSync(`${path}.before-v3`)).toBe(true)
+})
+
+it('the copy is the database as the build before left it: no table or index of this build', async () => {
+  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  // as a build from before this table and this index wrote it
+  db.exec('DROP TABLE mcp_writes; DROP INDEX work_events_item')
+  migrate(db, path, STEPS.slice(0, 1))
+  const names = (d: Database.Database) =>
+    d.prepare('SELECT name FROM sqlite_master').pluck().all() as string[]
+  expect(names(db)).toEqual(expect.arrayContaining(['mcp_writes', 'work_events_item']))
+  const copy = new Database(`${path}.before-v2`, { readonly: true })
+  expect(names(copy)).not.toContain('mcp_writes')
+  expect(names(copy)).not.toContain('work_events_item')
+  expect(schemaVersion(copy)).toBe(1)
+})
+
+it('an upgrade taken back and made again copies the database as it is then, not as it was the first time', async () => {
+  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const one = STEPS.slice(0, 1)
+  const set = (d: Database.Database, value: string) =>
+    d
+      .prepare(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('k', ?, 't') ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      )
+      .run(value)
+  const first = new Database(path)
+  migrate(first, path, [])
+  set(first, 'before the first upgrade')
+  migrate(first, path, one)
+  first.close()
+  // the way back: the copy over the database, and the older build writes on
+  copyFileSync(`${path}.before-v2`, path)
+  const back = new Database(path)
+  expect(schemaVersion(back)).toBe(1)
+  set(back, 'written after going back')
+  migrate(back, path, one)
+  const copy = new Database(`${path}.before-v2`, { readonly: true })
+  expect(copy.prepare('SELECT value FROM settings').pluck().get()).toBe('written after going back')
+})
+
+it('a second attempt after a step failed keeps the copy from before the first', async () => {
+  const path = join(await mkdtemp(join(tmpdir(), 'tiller-migrate-')), 'tiller.db')
+  const db = new Database(path)
+  migrate(db, path, [])
+  expect(() => migrate(db, path, STEPS)).toThrow(/migration 2 → 3/)
+  // the first step held: the database is at 2, the copy at 1
+  expect(() => migrate(db, path, STEPS)).toThrow(/a copy from before the upgrade is at .*before-v3/)
+  const copy = new Database(`${path}.before-v3`, { readonly: true })
+  expect(schemaVersion(copy)).toBe(1)
+  expect(columns(copy, 'repos')).not.toContain('note')
 })
 
 it('a database of a newer tiller is refused', () => {
