@@ -1063,6 +1063,7 @@ it('restoring a check file never writes through a link the change planted', asyn
     sensitive: ['conf/vitest.config.ts'],
     baseChecks: { status: 'error' },
   })
+  expect(verdictOf(v)).toMatchObject({ baseChecks: [], baseChecksUnread: true })
   expect(verificationSummary(v).split('\n')[0]).toBe(
     'verification failed: no test report with the checks as they were before this change',
   )

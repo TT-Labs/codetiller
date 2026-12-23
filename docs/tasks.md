@@ -29,7 +29,7 @@ The task is created in state `IMPORTED` and gets an id such as `T-1`. Nothing ru
 
 ### From GitHub issues
 
-Open issues that carry the repository's label (`tiller` by default, set at [onboarding](repositories.md)) are imported as tasks, once each. The worker polls for them; `tiller task import` does it now.
+Open issues that carry the repository's label (`tiller` by default, set at [onboarding](repositories.md)) are imported as tasks, once each. The worker polls for them; `tiller task import` does it now. A repository with more than 1000 open issues and pull requests under the label is an error of the import, and none of its issues are imported; other repositories are. Take the label off some of them, or use a narrower one: `tiller repo add <owner/name> --label <label>`.
 
 Import never queues a run. An imported task waits in `IMPORTED` until a human queues it. Its pull request will say `Closes #N` for the issue it came from.
 

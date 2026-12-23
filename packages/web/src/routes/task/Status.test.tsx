@@ -176,23 +176,26 @@ it('removed tests are accepted by the human, after a confirmation, and the branc
   })
 })
 
-it('changed checks can be accepted only when the change fails with the old ones', () => {
+it('changed checks can be accepted only when the change fails with the old ones, told from the data', () => {
   const sensitive = ['vitest.config.ts']
-  const view = show(
-    detail({ verification: verified('pass', 'verification passed: 3 tests', { sensitive }) }),
-  )
-  expect(screen.queryByText('Accept changed checks')).toBeNull()
-  view.unmount()
-  show(
-    detail({
-      verification: verified(
-        'fail',
-        'verification failed: 1 test fails with the checks as they were before this change',
-        { sensitive, baseChecks: ['x.test.ts > subtracts'] },
-      ),
-    }),
-  )
-  expect(screen.getByText('Accept changed checks')).toBeTruthy()
+  const offered = (status: string, lists: Record<string, unknown>) => {
+    // the words of the verdict say nothing to the button
+    const text = 'verification: some words'
+    const view = show(detail({ verification: verified(status, text, { sensitive, ...lists }) }))
+    const button = screen.queryByText('Accept changed checks')
+    view.unmount()
+    return button !== null
+  }
+  expect(offered('pass', {})).toBe(false)
+  expect(offered('error', {})).toBe(false)
+  expect(offered('fail', { baseChecks: ['x.test.ts > subtracts'] })).toBe(true)
+  // the run with the old checks gave no report: it names no test, and nothing else failed
+  expect(offered('fail', {})).toBe(true)
+  expect(offered('fail', { failing: ['a.test.ts > adds'] })).toBe(false)
+  // nor does it hide behind the tests that fail or are gone besides
+  expect(offered('fail', { failing: ['a.test.ts > adds'], baseChecksUnread: true })).toBe(true)
+  expect(offered('fail', { removed: ['a.test.ts > adds'], baseChecksUnread: true })).toBe(true)
+  expect(offered('fail', { sensitive: [] })).toBe(false)
 })
 
 it('nothing can be verified or accepted while the agent is running', () => {
@@ -273,12 +276,16 @@ it('a pull request behind or in conflict names the branch it targets', () => {
   expect(screen.getByText(/The pull request conflicts with the default branch\./)).toBeTruthy()
 })
 
-it('a task that waits for an answer has no Update button, though its pull request is behind', () => {
+it('a task that waits for an answer has no Update button though its pull request is behind, and says why', () => {
   const pr = { number: 7, url: 'https://github.com/o/r/pull/7' }
   const item = { id: 'T-1', title: 'Fix upload', state: 'WAITING_FOR_HUMAN', repo: 'o/r' }
   show(detail({ item, pr, prState: { sync: 'behind' }, prTarget: null }))
   expect(screen.getByText('behind the default branch')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Update' })).toBeNull()
+  expect(screen.getByText('answer first, then update')).toBeTruthy()
+  cleanup()
+  show(detail({ item, pr, prState: { sync: 'current' }, prTarget: null }))
+  expect(screen.queryByText('answer first, then update')).toBeNull()
 })
 
 const stored = (verdict: string, findings: unknown[]) => ({
