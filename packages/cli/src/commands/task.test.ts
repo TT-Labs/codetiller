@@ -382,4 +382,16 @@ describe('errors of an import and of a sync', () => {
     expect(err).toEqual([])
     expect(process.exitCode).toBe(1)
   })
+
+  it('`task ci` on a task that is not there says so before it reads any pull request', async () => {
+    const syncPrs = vi.fn(async () => ({ queued: [], closed: [], errors: [] }))
+    env.factory = { items: { get: () => undefined }, syncPrs }
+    const e = await tiller('ci', 'T-404').then(
+      () => undefined,
+      (x) => x,
+    )
+    expect(e).toBeInstanceOf(UserError)
+    expect((e as Error).message).toBe('no task T-404')
+    expect(syncPrs).not.toHaveBeenCalled()
+  })
 })

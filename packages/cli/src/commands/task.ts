@@ -678,6 +678,8 @@ function deepScopeLine(s: { globs: string[]; paths: string[]; changed: string[] 
 
 async function taskCi(id: string, opts: { fix?: boolean }) {
   await withFactory(async (factory) => {
+    // before the sync: a mistyped id is said at once, not after every pull request was read
+    if (!factory.items.get(id)) throw new UserError(`no task ${id}`)
     await factory.syncPrs()
     const ci = factory.items.pulls.ci(id)
     if (!ci) return console.log('no CI seen for this task (no pull request, or no token)')
