@@ -264,7 +264,7 @@ Options of `tiller analyze`:
 | `--repo <name>` | | Only tasks of this repository (`owner/name`). |
 | `--db <file>` | `tiller.db` | The database to read, e.g. a copy. It must be at the schema version of this tiller. A database from an older tiller is refused, with how to [upgrade a copy](#reading-a-database-of-an-older-tiller); one from a newer tiller is refused with `upgrade tiller`. |
 | `--artifacts <dir>` | `artifacts` | Where the run transcripts are. |
-| `--json` | | Print the report as JSON, a stable shape for scripts. With `--messages`, the groups and proposals are under `messages`. |
+| `--json` | | Print the report as JSON, a stable shape for scripts. With `--messages`, `messages` holds the number of messages (`count`), of groups (`groups`) and of removed passages (`removed`), the proposals, and `dir`: the groups themselves are in its `messages.json`. |
 | `--messages` | | An agent groups the human messages sent after work started by what they ask for, and proposes what belongs in the factory prompt, a skill or a repository setting. Needs `ANTHROPIC_API_KEY`. |
 | `--out <dir>` | `<artifacts>/analyze-<time>` | Where `--messages` writes `messages.md` and `messages.json`: next to the `--artifacts` that were read. |
 
