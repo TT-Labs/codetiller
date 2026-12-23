@@ -440,6 +440,17 @@ export class WorkItems {
     return started
   }
 
+  /**
+   * A run whose agent did not start leaves nothing behind: no run, and no `run_started` entry, so
+   * the messages it would have carried stay pending for the next one.
+   */
+  dropRun(id: string) {
+    this.store.db.transaction(() => {
+      this.db.run("DELETE FROM work_events WHERE run_id = ? AND kind = 'run_started'", id)
+      this.db.run('DELETE FROM work_runs WHERE id = ? AND finished_at IS NULL', id)
+    })()
+  }
+
   finishRun(
     id: string,
     r: Pick<

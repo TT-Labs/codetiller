@@ -2152,6 +2152,37 @@ it("a write run cut off by the model API's rate limit goes back to the queue, is
   expect(items.pendingMessages(item.id)).toEqual([])
 })
 
+it('a run whose agent did not start leaves no run behind, and the next one carries its messages', async () => {
+  const t = await rateLimitedTask(0)
+  const { factory, items, item, prompts } = t
+  const deps = (factory as unknown as { deps: { sandbox: Sandbox } }).deps
+  const inner = deps.sandbox
+  let down = true
+  deps.sandbox = {
+    ...inner,
+    exec: async (req) => {
+      const agent = req.mounts?.some((m) => m.container === '/tiller/prompt.md')
+      if (agent && down) throw new Error('spawn docker ENOENT')
+      return inner.exec(req)
+    },
+  }
+  await factory.enqueue(item.id, 'use the existing hook', { skipPreflight: true })
+  await expect(factory.execute(item.id)).rejects.toThrow('spawn docker ENOENT')
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  expect(t.lastState()).toBe('run error: spawn docker ENOENT')
+  expect(items.runs(item.id)).toEqual([])
+  expect(items.events(item.id).some((e) => e.kind === 'run_started')).toBe(false)
+  expect(items.pendingMessages(item.id)).toEqual(['use the existing hook'])
+
+  down = false
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).toContain('use the existing hook')
+  expect(items.runs(item.id)).toMatchObject([{ seq: 1, agent_exit: 'ok' }])
+  expect(items.pendingMessages(item.id)).toEqual([])
+})
+
 it("a preflight cut off by the model API's rate limit goes back to the queue and assesses again after the back-off", async () => {
   // the cut-off agent's answer slot is never read; then the assessment, then the write run
   const t = await rateLimitedTask(1, { answer: ['', answerWith(SMALL), DONE] })

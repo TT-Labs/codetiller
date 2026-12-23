@@ -39,7 +39,7 @@ import {
 import { forgeSafe } from './forge-text.js'
 import { notImportedText, scanImports } from './import-scan.js'
 import type { ApproachWritten, Preflight, WorkItems } from './items.js'
-import { spentOver } from './launcher.js'
+import { type FactoryRun, spentOver } from './launcher.js'
 import type { RunManifest } from './manifest.js'
 import { checks, issueText, openMergeMessage } from './messages.js'
 import {
@@ -1045,7 +1045,7 @@ Asking once more.`
       `${item.id}: run ${run.seq} (${config.harness} ${config.model}${resume ? ', resumed' : template === TEMPLATES.fresh ? ', fresh session' : ''})`,
     )
 
-    const { agent, usage, record } = await this.base.launcher.launch(item, {
+    const { agent, usage, record } = await this.launched(item, overlay.restore, {
       id: runId,
       dir,
       kind: 'run',
@@ -1159,6 +1159,21 @@ Asking once more.`
     if (openPr)
       await this.delivery.reply(item, openPr.number, `${reply}\n\n— codetiller · ${item.id}`, runId)
     this.base.log(`${item.id}: run ${run.seq} → ${this.base.mustGet(item.id).state}`)
+  }
+
+  /**
+   * Start the agent of a write run. When it does not start (the gateway or the sandbox is down,
+   * the harness cannot run) the run is taken back: the context overlay leaves the work tree, and
+   * the messages stay pending for the next run.
+   */
+  private async launched(item: WorkItem, restore: () => Promise<unknown>, run: FactoryRun) {
+    try {
+      return await this.base.launcher.launch(item, run)
+    } catch (e) {
+      await restore()
+      this.items.dropRun(run.id)
+      throw e
+    }
   }
 
   /**
