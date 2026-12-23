@@ -478,6 +478,7 @@ function sandboxOf(owner?: string): WorkerSandbox {
       disk,
       // one setting for both hosts; the variable, where it is set, says it for this cluster
       ephemeralStorage: ephemeralStorage() ?? gbQuantity(disk.container_gb),
+      log: console.log,
       // on stderr: a first pull takes minutes, in which `tiller doctor` says nothing else
       onPull: (image, s) =>
         console.error(

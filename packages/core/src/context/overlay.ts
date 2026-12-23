@@ -19,6 +19,10 @@ export interface OverlayRepo {
   readonly holder: string
   readonly workTree: string
   git(args: string[]): Promise<string>
+  /** what may still write into the work tree; undefined = nothing */
+  writer(): Promise<string | undefined>
+  /** throws while something may */
+  free(): Promise<void>
 }
 
 /** The repository's own context file as it was before an overlay; both null = there was none. */
@@ -38,8 +42,8 @@ const atHead = (repo: OverlayRepo, file: string) =>
   repo.git(['ls-tree', 'HEAD', '--', `:(top,literal)${file}`])
 
 /** on disk when it returns: what follows relies on it even when the host goes down */
-async function writeSynced(path: string, data: string | Buffer) {
-  const file = await open(path, 'w')
+async function writeSynced(path: string, data: string | Buffer, flags: 'w' | 'wx' = 'w') {
+  const file = await open(path, flags)
   try {
     await file.writeFile(data)
     await file.sync()
@@ -62,7 +66,8 @@ async function putBack(path: string, own: Buffer | null, link: string | null) {
   // whatever the agent left at this path (file, link, directory) goes; never write through it
   await rm(path, { force: true, recursive: true })
   if (link !== null) await symlink(link, path)
-  else if (own !== null) await writeSynced(path, own)
+  // made anew or not at all: a link that is there again by now is not followed
+  else if (own !== null) await writeSynced(path, own, 'wx')
 }
 
 /**
@@ -72,6 +77,8 @@ async function putBack(path: string, own: Buffer | null, link: string | null) {
  * killed half way, the next call does it again.
  */
 export async function restoreContext(repo: OverlayRepo): Promise<void> {
+  // here, whether or not there is one to take back: whoever takes the workspace calls this first
+  await repo.free()
   const saved = savedIn(repo)
   const text = await readFile(saved, 'utf8').catch((e: NodeJS.ErrnoException) => {
     if (e.code === 'ENOENT') return null
@@ -148,6 +155,9 @@ export async function overlayContext(
   return {
     rendered,
     restore: async () => {
+      // left as it is beside a container that did not stop: the next to take the workspace
+      // restores it from the saved copy
+      if (await repo?.writer()) return
       await putBack(path, own, link)
       if (repo) await rm(savedIn(repo), { force: true })
     },

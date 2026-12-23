@@ -59,7 +59,15 @@ export const treeEnv = (): NodeJS.ProcessEnv => ({
   GIT_CONFIG_COUNT: undefined,
   GIT_CONFIG_PARAMETERS: undefined,
   GIT_EXTERNAL_DIFF: undefined,
+  // what a new repository is made from may hold a config as well
+  GIT_TEMPLATE_DIR: undefined,
 })
+
+/**
+ * A clone of a repo cache whose files are checked out later. No template: the host's
+ * (`init.templateDir`) may hold a config, which would be the clone's own.
+ */
+export const LOCAL_CLONE = ['clone', '--quiet', '--local', '--no-checkout', '--template=']
 
 const FORGE = 'https://github.com/'
 
@@ -223,7 +231,7 @@ export class GitWorkspaces {
     await rm(ws, { recursive: true, force: true })
     await mkdir(join(this.cacheDir, 'work'), { recursive: true })
     await rm(this.holder(ws), { recursive: true, force: true })
-    await exec('git', ['clone', '--quiet', '--local', '--no-checkout', src, this.holder(ws)])
+    await exec('git', [...LOCAL_CLONE, src, this.holder(ws)])
     await mkdir(ws)
     await this.onTree(ws, ['checkout', '--quiet', '--detach', commit])
     return ws

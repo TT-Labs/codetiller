@@ -309,14 +309,76 @@ it('a pod that failed by its phase alone is waited for as well', async () => {
   expect(api.calls.map((c) => c.split(' ')[0])).toEqual(['POST', 'GET', 'DELETE', 'GET', 'GET'])
 })
 
-it('a pod that does not stop fails the run, and the start of the next worker', async () => {
-  const stuck = await setup(async () => [running], { owner: 'w1', stop_s: 0.05 }, [running])
+it('a pod that does not stop fails the run', async () => {
+  const stuck = await setup(async () => [running], { stop_s: 0.05 }, [running])
   await expect(
     stuck.sandbox.exec({ image: 'i', cmd: ['x'], limits: { timeout_s: 0.05 } }),
   ).rejects.toThrow(/^the pod tiller-\S+ did not stop within 0.05 s: nothing more is done/)
   // its output directory is one of the files it can write
   expect(await readdir(join(stuck.home, '.cache', 'io'))).toHaveLength(1)
-  await expect(stuck.sandbox.reap()).rejects.toThrow('the pod left-1 did not stop within')
+})
+
+it('a pod a killed worker left that does not stop is said, and does not hold the start up', async () => {
+  const lines: string[] = []
+  const log = (line: string) => lines.push(line)
+  const next = await setup(async () => [], { owner: 'w1', stop_s: 0.05, log }, [running])
+  expect(await next.sandbox.reap()).toBe(0)
+  expect(lines).toEqual([
+    '1 pod(s) of a previous run of the factory did not stop: left-1. Tasks whose workspace they can write are refused until they are gone',
+  ])
+})
+
+it('who may still write into a workspace is asked of the cluster, for a pod of any process', async () => {
+  const { home, api, sandbox } = await setup(async () => [running], { stop_s: 0.05 }, [running])
+  const work = (name: string) => join(home, '.cache', 'work', name)
+  const run = (name: string, readonly = false) =>
+    sandbox
+      .exec({
+        image: 'i',
+        cmd: ['x'],
+        mounts: [{ host: work(name), container: '/workspace', readonly }],
+        limits: { timeout_s: 0.02 },
+      })
+      .catch(() => {})
+  await run('task-1')
+  await run('task-2', true)
+  const [writes, reads] = api.pods
+  // as the API lists them; the worker that asks started none of them
+  const listed = (pod: Pod | undefined, status: unknown) => ({ ...pod, status })
+  let items: unknown[] = [listed(writes, running), listed(reads, running)]
+  let status = 200
+  const queries: string[] = []
+  api.call = async (_, path) => {
+    queries.push(path)
+    return { status, body: { items } }
+  }
+  const next = new KubernetesSandbox({
+    api,
+    namespace: 'ns',
+    home,
+    claim: 'tiller-home',
+    poll_ms: 5,
+    stop_s: 0.05,
+  })
+  expect(await next.writer(work('task-1'))).toBe(`the pod ${writes?.metadata.name}`)
+  expect(queries).toEqual([
+    '/api/v1/namespaces/ns/pods?labelSelector=app.kubernetes.io%2Fname%3Dtiller-sandbox',
+  ])
+  // mounted read-only, another task's, one whose name starts the same
+  for (const other of ['task-2', 'task-3', 'task-10', 'task-1.repo'])
+    expect(await next.writer(work(other))).toBeUndefined()
+  // not started yet, or failed by its phase alone: it may still run
+  for (const s of [{ phase: 'Pending' }, { ...running, phase: 'Failed' }]) {
+    items = [listed(writes, s)]
+    expect(await next.writer(work('task-1'))).toBeDefined()
+  }
+  items = [listed(writes, ended(137))]
+  expect(await next.writer(work('task-1'))).toBeUndefined()
+  // no answer is not "nobody"
+  status = 503
+  await expect(next.writer(work('task-1'))).rejects.toThrow(
+    'the cluster did not say within 0.05 s whether a pod still writes into .cache/work/task-1',
+  )
 })
 
 it('a request to stop that the cluster did not take is made again', async () => {

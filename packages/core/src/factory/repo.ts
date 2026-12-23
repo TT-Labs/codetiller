@@ -10,6 +10,7 @@ import {
   commandOf,
   forgeAuth,
   GIT_TIMEOUT_MS,
+  LOCAL_CLONE,
   NO_PROGRAMS,
   timedOut,
   treeEnv,
@@ -64,14 +65,38 @@ export class TaskRepo {
      * its account (`Paths.repo`); the factory itself in a clone nothing is pushed from
      */
     private readonly author: () => Promise<GitIdentity> = async () => FACTORY_IDENTITY,
-    /** `log`: what was taken out of the work tree; `timeout_ms`: of one git call */
-    private readonly opts: { log?: (m: string) => void; timeout_ms?: number } = {},
+    /**
+     * `log`: what was taken out of the work tree; `timeout_ms`: of one git call; `writer`: what
+     * may still write into the work tree (`Sandbox.writer`)
+     */
+    private readonly opts: {
+      log?: (m: string) => void
+      timeout_ms?: number
+      writer?: () => Promise<string | undefined>
+    } = {},
   ) {
     this.gitDir = join(holder, '.git')
   }
 
   exists() {
     return exists(this.gitDir)
+  }
+
+  /** What may still write into the work tree, in words: a container that did not stop. */
+  async writer(): Promise<string | undefined> {
+    return this.opts.writer?.()
+  }
+
+  /**
+   * Refuse to go on while something may still write into the work tree. Asked each time, of the
+   * sandbox: a run that gave up on its container, or a worker that was killed, leaves no note.
+   */
+  async free() {
+    const who = await this.writer()
+    if (who)
+      throw new UserError(
+        `${who} may still write into the task's workspace: nothing is done in it until that has ended. Try again then`,
+      )
   }
 
   /**
@@ -105,8 +130,12 @@ export class TaskRepo {
     return stdout
   }
 
-  /** Before git reads the work tree: nothing in it to wait on, and no other repository to enter. */
+  /**
+   * Before git reads the work tree: nobody else at work in it, nothing in it to wait on, and no
+   * other repository to enter.
+   */
   private async prepare(gone?: '--skip-worktree') {
+    await this.free()
     await this.clearSpecial()
     await this.stayOut(gone)
   }
@@ -188,7 +217,7 @@ export class TaskRepo {
       )
     await rm(this.holder, { recursive: true, force: true })
     await mkdir(dirname(this.holder), { recursive: true })
-    await exec('git', ['clone', '--quiet', '--local', '--no-checkout', src, this.holder])
+    await exec('git', [...LOCAL_CLONE, src, this.holder])
     await this.git(['update-ref', `refs/heads/${branch}`, base])
     await this.git(['symbolic-ref', 'HEAD', `refs/heads/${branch}`])
     await mkdir(this.workTree, { recursive: true })
@@ -467,6 +496,7 @@ export class TaskRepo {
 
   /** Remove the git dir and the workspace. */
   async dispose() {
+    await this.free()
     await rm(this.workTree, { recursive: true, force: true })
     await rm(this.holder, { recursive: true, force: true })
   }
