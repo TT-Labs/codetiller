@@ -74,3 +74,15 @@ it('a refresh that fails keeps the task and the draft on the page, and says so',
   )
   expect(draft().value).toBe('half an answer')
 })
+
+it('a draft typed on one task does not show on the next', () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => new Promise<Response>(() => {})),
+  )
+  show(new QueryClient())
+  fireEvent.change(draft(), { target: { value: 'for T-1 only' } })
+  fireEvent.click(screen.getByText('other task'))
+  expect(screen.getByText('Task T-2')).toBeTruthy()
+  expect(draft().value).toBe('')
+})

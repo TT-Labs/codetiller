@@ -81,9 +81,10 @@ export function TaskPage() {
             error={`Could not refresh the task, showing it as last read: ${error.message}`}
           />
         ) : null}
-        <StatusBlock data={data} />
-        <ApproachGate data={data} />
-        <Composer data={data} />
+        {/* keyed by task: a draft or a tick of one task never shows on another */}
+        <StatusBlock key={`status-${item.id}`} data={data} />
+        <ApproachGate key={`approach-${item.id}`} data={data} />
+        <Composer key={`composer-${item.id}`} data={data} />
         <div className="space-y-4">
           <Tabs<TabId>
             label="Task views"
