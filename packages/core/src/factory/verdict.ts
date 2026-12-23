@@ -522,7 +522,10 @@ const SENSITIVE_PATHS = [
   // test runners and what configures them
   /(^|\/)(vitest|jest|playwright|cypress|karma|ava|mocha)\.(config|workspace)\.[cm]?[jt]sx?$/,
   /(^|\/)\.mocharc(\.[\w.]+)?$/,
-  /(^|\/)(pytest\.ini|tox\.ini|conftest\.py|setup\.cfg|noxfile\.py|pyproject\.toml)$/,
+  /(^|\/)(pytest\.ini|tox\.ini|conftest\.py|setup\.cfg|setup\.py|noxfile\.py|pyproject\.toml)$/,
+  // code and settings a dependency install runs with: they decide what the tests import
+  /(^|\/)(\.pnpmfile\.[cm]js|\.npmrc|\.yarnrc(\.yml)?)$/,
+  /(^|\/)\.yarn\/(plugins|releases)\//,
   /(^|\/)(Makefile|justfile|Taskfile\.ya?ml)$/,
   // CI
   /^\.github\/(workflows|actions)\//,

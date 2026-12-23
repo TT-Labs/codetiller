@@ -110,16 +110,20 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
 /**
  * Full suite on a clean export of `commit`, offline, in a fresh container (never the workspace).
  * `restore`: with the files that decide the checks put back to their content at that base.
+ * `isBase`: `commit` is the task's base commit, whose install the trees of the change may share.
  */
 async function suite(
   deps: VerifyDeps,
   commit: string,
   restore?: { base: string; sensitive: string[] },
+  isBase = false,
 ) {
   const tree = await deps.repo.exportTree(commit)
   try {
     if (restore) await restoreChecks(deps, tree, restore.base, restore.sensitive)
-    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log)
+    const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log, {
+      base: isBase && !restore,
+    })
     // main toolchain suite, then the profile's extra suites (polyglot repos); any suite without a
     // report makes the whole result unknown
     const runs: { name: string; command: string; parser: Parser; t: TestRun }[] = [
@@ -479,7 +483,7 @@ export async function verifyCommit(
     (baseline.at !== undefined && baseline.at !== base)
   if (!baseline || stale) {
     deps.log?.('verify: baseline suite at base commit (once per task)')
-    const b = await suite(deps, base)
+    const b = await suite(deps, base, undefined, true)
     if (!b.cases)
       return judge(
         null,

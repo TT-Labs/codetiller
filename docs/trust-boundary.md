@@ -158,6 +158,21 @@ A lockfile is written the same way. The agent edits only the manifest. The facto
 
 That package manager runs code of the repository, whatever its flags say: pnpm loads `.pnpmfile.cjs` even with `--ignore-scripts`, Yarn Berry runs the `yarnPath` and plugins named in `.yarnrc.yml`, bun's `--lockfile-only` takes no `--ignore-scripts`, and `uv lock` builds source distributions. The exposure is exactly that of the dependency install above: the install network with the registry proxy as its only exit, no credentials, no model key, and of what the container wrote only the lockfiles come back, as regular files reached without a link on the way.
 
+### Which install a tree gets
+
+Installed dependencies are kept in volumes and used again, and an install runs code of the tree it installs for: lifecycle scripts of a `package.json`, a `.pnpmfile.cjs`, a Yarn plugin, a Python build backend. That code could leave anything in the volume, a test runner that always passes included. So a volume is never used for a tree whose install could have done something else:
+
+- **A volume is named by everything that decides the install.** The repository, the lockfile, the profile's `setup` and `deps`, and the tree's install inputs: of every `package.json` all fields an install reads (scripts, `pnpm`, `overrides`, `resolutions`, `workspaces`, `packageManager`, `bin`, the dependency lists; not `version`, `description`, `exports` and the like), `.npmrc`, `.pnpmfile.cjs`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarn/plugins`, `.yarn/releases`, `patches`, `bunfig.toml`, `binding.gyp`; `pyproject.toml`, `setup.py`, `setup.cfg`, requirements and constraints files, `uv.toml`; `go.mod`, `go.work`. Each install counts the files of its own ecosystem, or all of them when its `setup` is more than a package manager's install.
+- **Only the repository's own commits fill the volume that others share.** That is the install for a task's base commit (the workspace before the first run, the baseline of verification), for onboarding and for evals. A tree with anything of a run in it (the workspace of a later run, the export a verification or a reader gets, that export [with the check files as at the base commit](verification.md#changed-files-that-decide-the-checks)) uses that volume when its lockfile and install inputs are the same, which is the usual case: nothing is installed.
+- **A tree whose lockfile or install inputs differ gets an install of its own**, into a volume the repository's own commits never read. Where the install runs no code of the tree (no lifecycle script, no hook file, a plain `setup`), trees with the same lockfile and inputs share it. Where it does, the code may read any file, so the volume is named by the whole tree: every different tree is installed again. A Python project counts as running code (its build backend does).
+- **The package cache belongs to the repository's own commits.** An install for any other tree gets no cache volume: what it downloads goes away with its container, and nothing it wrote is read by a later install.
+
+A change that edits a package script or adds a hook file therefore cannot have its hook's work show up where the base checks run: with those files put back, that tree's inputs are the base's again and it gets the base volume, or, with a lockfile of the change, an install of its own that the change's hook has no part in.
+
+Hook files and package manager settings (`.pnpmfile.cjs`, `.npmrc`, `.yarnrc.yml`, Yarn plugins and releases, `setup.py`) are check files too: the rerun has them as at the base commit.
+
+This covers what an install leaves behind for other trees. It does not make an install of the change's own tree harmless to that tree: a hook the repository already had, running a file the change rewrote, runs when that tree is installed, also for the rerun with the base checks unless the file is on the [list](verification.md#changed-files-that-decide-the-checks) (the profile's `sensitive_paths` adds to it).
+
 ## Verification runs offline
 
 Tests run the agent's code. The verification container has no network at all and no model key. See [Verification](verification.md).

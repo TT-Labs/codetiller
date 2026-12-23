@@ -383,7 +383,9 @@ export class Runs {
       if (!made || current.base_commit !== item.base_commit)
         await repo.init(cache, current.base_commit, current.branch)
     } else if (waited) current = await this.catchUp(item, repo, waited)
-    return { ws: this.base.paths.workspaceDir(item.id), repo, item: current }
+    // made here at the base commit, or seen by the read-only assessment alone: no run wrote in it
+    const fresh = !made || untouched
+    return { ws: this.base.paths.workspaceDir(item.id), repo, item: current, fresh }
   }
 
   /**
@@ -988,8 +990,13 @@ Asking once more.`
     const skills = await this.skillsFor(item, config, repo)
     const stateDir = this.base.paths.stateDir(item.id)
     await mkdir(stateDir, { recursive: true })
-    const nm = await ensureDeps(sandbox, profile, ws, item.repo, (m) =>
-      this.base.log(`${item.id}: ${m}`),
+    const nm = await ensureDeps(
+      sandbox,
+      profile,
+      ws,
+      item.repo,
+      (m) => this.base.log(`${item.id}: ${m}`),
+      { base: prepared.fresh },
     )
 
     const { prompt, implement, pending, resume, approach, template } = await this.promptFor(

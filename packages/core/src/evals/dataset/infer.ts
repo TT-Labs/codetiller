@@ -45,7 +45,7 @@ export async function inferFailToPass(
         workspaces.repoCache(draft.repo),
         draft.base_commit,
       )
-      const nm = await ensureDeps(sandbox, granted, ws, draft.repo, log)
+      const nm = await ensureDeps(sandbox, granted, ws, draft.repo, log, { base: true })
       const runs: TestRun[] = []
       for (let i = 0; i < repeats; i++) {
         log(`  ${label} ${i + 1}/${repeats}`)

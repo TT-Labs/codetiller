@@ -40,7 +40,7 @@ export async function validateTask(
   // of Go, installs read the modules this commit names (workspace/go-modules.ts)
   const cache = workspaces.repoCache(task.repo)
   const at = (commit: string) => withGoModules(profile, cache, commit)
-  let nm = await ensureDeps(sandbox, await at(task.base_commit), ws, task.repo, log)
+  let nm = await ensureDeps(sandbox, await at(task.base_commit), ws, task.repo, log, { base: true })
   const run = () => runTests(sandbox, profile, ws, task.hidden_tests, { deps: nm })
 
   try {
@@ -52,7 +52,7 @@ export async function validateTask(
     }
     await workspaces.switchTo(ws, task.fix_commit)
     // the fix is a commit of the repository's own history, as the base is
-    nm = await ensureDeps(sandbox, await at(task.fix_commit), ws, task.repo, log)
+    nm = await ensureDeps(sandbox, await at(task.fix_commit), ws, task.repo, log, { base: true })
     const fix: TestRun[] = []
     for (let i = 0; i < repeats; i++) {
       log(`  fix commit, repeat ${i + 1}/${repeats}`)

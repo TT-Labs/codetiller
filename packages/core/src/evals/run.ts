@@ -88,6 +88,7 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
     ws,
     task.repo,
     log,
+    { base: true },
   )
   // context pack: untracked file written after the base commit, removed before diffing
   const contextFile = contextFileFor(config.harness)

@@ -78,7 +78,7 @@ export async function onboardRepo(
       log(`installing dependencies (${profile.toolchains.map((t) => t.lockfile).join(' | ')})`)
       // of Go, installs read the modules this commit names (workspace/go-modules.ts)
       const granted = await withGoModules(profile, workspaces.repoCache(repo), head)
-      const nm = await ensureDeps(sandbox, granted, ws, repo, log)
+      const nm = await ensureDeps(sandbox, granted, ws, repo, log, { base: true })
       const runs = [undefined, ...profile.suites]
       // the deps volumes mounted inside the tree: their mountpoints survive the reset
       const keep = nm.volumes

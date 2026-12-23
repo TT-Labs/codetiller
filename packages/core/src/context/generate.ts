@@ -61,7 +61,7 @@ export async function generateSkill(
   try {
     // of Go, installs read the modules this commit names (workspace/go-modules.ts)
     const granted = await withGoModules(spec.profile, workspaces.repoCache(spec.repo), spec.commit)
-    const nm = await ensureDeps(sandbox, granted, ws, spec.repo, log)
+    const nm = await ensureDeps(sandbox, granted, ws, spec.repo, log, { base: true })
     log(`generating ${spec.name} v${version} at ${spec.commit.slice(0, 7)} (${spec.config.model})`)
     const { agent: res } = await launchAgent({
       sandbox,

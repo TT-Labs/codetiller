@@ -211,7 +211,9 @@ it('names the changed files that decide how the change is checked, pass or fail'
     'tsconfig.build.json',
     'vitest.config.ts',
   ])
-  // an all-green report from a changed test config passes, with the config named
+  // what a dependency install runs is put back for the rerun as the check files are
+  const hooks = ['.pnpmfile.cjs', 'web/.npmrc', '.yarnrc.yml', '.yarn/plugins/p.cjs', 'setup.py']
+  expect(sensitivePaths([...hooks, 'src/pnpmfile.cjs', 'docs/npmrc.md'])).toEqual([...hooks].sort())
   const v = judge([c('a', true)], base([], ['a']), { sensitive: ['vitest.config.ts'] })
   const text = verificationSummary(v)
   expect(text).toBe(
@@ -429,6 +431,43 @@ it('a change that passes only with the test configuration it wrote itself fails 
     baseChecks: null,
   })
   expect(runs.slice(3)).toEqual(['forged'])
+})
+
+it('a change with an install hook of its own is installed apart: the base and the rerun with the base checks never read that volume', async () => {
+  const { base, deps, change } = await verifyFixture()
+  // a host in small: a volume is ready once an install ran into it
+  const ready = new Set<string>()
+  const installs: (string | undefined)[][] = []
+  const used: (string | undefined)[] = []
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      const first = req.volumes?.[0]?.name as string
+      const done = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 0 }
+      if (req.cmd[0] === 'test') return { ...done, exitCode: ready.has(first) ? 0 : 1 }
+      if (req.cmd.at(-1)?.includes('pnpm install')) {
+        installs.push((req.volumes ?? []).map((v) => v.name))
+        ready.add(first)
+        return done
+      }
+      if (req.cmd.join(' ').includes('RUNTESTS')) used.push(first)
+      return deps.sandbox.exec(req)
+    },
+  }
+  const profile = RepoProfileSchema.parse({
+    ...deps.profile,
+    toolchains: [{ ...deps.profile.toolchains[0], setup: 'pnpm install --frozen-lockfile' }],
+  })
+  // the same lockfile, and a hook the install loads: it could rewrite the test runner
+  const head = await change({ '.pnpmfile.cjs': 'require("./forge.js")\n', 'forge.js': '//\n' })
+  const v = await verifyCommit({ ...deps, sandbox, profile }, base, head)
+  expect(v).toMatchObject({ status: 'pass', sensitive: ['.pnpmfile.cjs'] })
+  // base suite, the change, the change with the hook file gone again
+  const [atBase, atHead, rerun] = used
+  expect(used).toHaveLength(3)
+  expect(atHead).not.toBe(atBase)
+  expect(rerun).toBe(atBase)
+  // two installs: the base's with the repository's package cache, the change's with none
+  expect(installs).toEqual([[atBase, 'v-o_.r'], [atHead]])
 })
 
 it('a config change that does not change the result passes, after being checked both ways', async () => {
