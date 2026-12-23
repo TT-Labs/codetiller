@@ -160,7 +160,7 @@ A network per run is what keeps the containers of different runs apart: see [No 
 
 **How many fit.** Every Docker network takes an address range from the daemon's pools. With Docker's default pools a host has 31 ranges, the default bridge included, for everything that runs on it: other Compose projects count too. The factory needs two, plus one for each agent container and each install that runs at that moment. [`factory.max_concurrent`](configuration.md#factorymax_concurrent) bounds the tasks that run at once, and a task has one agent or one install running for most of its life, so that setting is roughly the number in use.
 
-**Beyond it.** When the daemon has no range left, `docker network create` fails, and so does the run or the install that asked for the network, with `docker has no address range left for another network`. Nothing runs on a shared network instead. Ways out, best first:
+**Beyond it.** When the daemon has no range left, `docker network create` fails. The factory then removes its own left-over networks (below) and tries once more; if there is still no range, the run or the install that asked for the network fails with `docker has no address range left for another network`. Nothing runs on a shared network instead. Ways out, best first:
 
 1. Give the daemon more ranges. In `/etc/docker/daemon.json`, keep the default bridge where it is and add a range that your site does not use, cut into small networks:
 
@@ -174,11 +174,15 @@ A network per run is what keeps the containers of different runs apart: see [No 
    ```
 
    That is room for 256 more networks of up to 254 containers each. Restart the Docker daemon afterwards (this stops every container on the host unless `live-restore` is on); networks that exist keep their ranges.
-2. Remove networks nothing uses: `docker network prune`.
+2. Remove networks nothing uses. `docker network prune` removes those of other projects that no container is on. It does not remove one of the factory's that was left behind, because the gateway or the registry proxy is still on it: see Left-overs below for those.
 3. Lower `factory.max_concurrent`.
 4. `TILLER_NETWORKS=shared` in the factory's environment: one network for all agents and one for all installs, as many as you like. Containers of different runs can then reach each other; `tiller audit` reports that as a failed `other_run` probe.
 
-**Left-overs.** A factory that is stopped removes its runs' networks as the runs end. After a crash, the next start removes the ones the crashed factory made (they carry its label, as its containers do), and any whose time is over. To see them: `docker network ls --filter label=tiller.network`. To remove one by hand while no task runs: `docker network disconnect -f <network> tiller-gateway` (or `tiller-registry`), then `docker network rm <network>`.
+**Left-overs.** A network goes when its run or install ends. One that cannot be removed at that moment, because its container is still on its way out, is tried again whenever the same process opens or closes another. A command that is interrupted (ctrl-c during `tiller audit`, a `kill`) removes the networks it has open as it exits.
+
+What is still left, after a crash or a `kill -9`, is found by its labels: every such network names the process that made it and a time after which nobody needs it. Every `tiller` process that opens a network first removes the ones whose time is over and the ones whose maker, a process on the same host, no longer runs. A worker also removes those of the worker before it when it starts, and looks again once a day. A network that a container other than the gateway or the registry proxy is still on is never touched.
+
+To see them: `docker network ls --filter label=tiller.network`. To remove one by hand while no task runs: `docker network disconnect -f <network> tiller-gateway` (for a `tiller-install-…` network: `tiller-registry`), then `docker network rm <network>`.
 
 ## What the machine is trusted with
 

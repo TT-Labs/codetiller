@@ -202,6 +202,7 @@ export {
   type LocalModels,
   localModelsSetting,
 } from './sandbox/local-models.js'
+export { removeOwnNetworksAtExit } from './sandbox/network.js'
 export {
   PRICES,
   type Prices,

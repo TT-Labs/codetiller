@@ -108,8 +108,8 @@ export interface ExecResult {
    */
   truncated?: boolean
   /**
-   * the sandbox stopped the container itself, and why: the directories it can write grew past
-   * what they may hold (`watchDisk`). `stderr` ends with the same reason.
+   * the sandbox stopped the container itself, and why: the directories it can write hold more than
+   * they may (`watchDisk`). `stderr` ends with the same reason.
    */
   stopped?: string
 }
@@ -137,6 +137,8 @@ export interface WorkerSandbox extends Sandbox {
   killAll(): Promise<number>
   /** remove what a previous worker of the same installation left running */
   reap(): Promise<number>
+  /** docker: remove left-over networks of runs and installs (`reapOwnNetworks`); absent = none */
+  reapNetworks?(): Promise<number>
 }
 
 const OWNER_LABEL = 'tiller.owner'
@@ -215,6 +217,14 @@ export class DockerSandbox implements WorkerSandbox, VolumeHost {
     // the networks its runs and installs were on, and those of anyone whose time is over
     await reapOwnNetworks((args) => this.dockerOrThrow(args), this.opts.owner)
     return ids.length
+  }
+
+  /**
+   * Remove the networks of runs and installs that nobody needs any more: their time is over, or
+   * the process that made them is gone. A worker does it now and then while it runs.
+   */
+  reapNetworks(): Promise<number> {
+    return reapOwnNetworks((args) => this.dockerOrThrow(args), undefined)
   }
 
   // --- named volumes, for cleaning up (`run-volumes.ts`) ---

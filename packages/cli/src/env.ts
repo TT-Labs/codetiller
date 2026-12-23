@@ -56,6 +56,7 @@ import {
   reapRunVolumes,
   recordRunVolumeUse,
   registryAdminSecret,
+  removeOwnNetworksAtExit,
   repoMapSetting,
   repoSettings,
   reviewSettings,
@@ -205,6 +206,8 @@ export function modelGateway(key: string, owner?: string): ModelGateway | undefi
     console.error('TILLER_EGRESS=direct: agents get the model key and open network access')
     return undefined
   }
+  // every run gets a network: whatever ends this process, they go with it
+  if (NETWORKS !== 'shared') removeOwnNetworksAtExit()
   return new DockerGateway({
     key,
     script: resolve(ROOT, 'images', 'gateway', 'gateway.mjs'),
@@ -387,12 +390,15 @@ export function loadRunVolumeDays(): number {
 /** The worker of this working dir, as the label of the containers it starts. */
 export const workerName = () => createHash('sha256').update(resolve('.')).digest('hex').slice(0, 12)
 
-export const registryProxy = (owner?: string) =>
-  new DockerRegistryProxy({
+export const registryProxy = (owner?: string) => {
+  // every install gets a network: whatever ends this process, they go with it
+  if (NETWORKS !== 'shared') removeOwnNetworksAtExit()
+  return new DockerRegistryProxy({
     script: resolve(ROOT, 'images', 'gateway', 'registry.mjs'),
     owner,
     networks: NETWORKS,
   })
+}
 
 export function stringList(v: unknown, what: string): string[] {
   if (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))
@@ -648,7 +654,12 @@ export async function runWorker(factory: Factory, sandbox: WorkerSandbox) {
       (e: Error) => console.log(`dependency volumes not cleaned up: ${e.message}`),
     )
   reapVolumes()
-  const daily = setInterval(reapVolumes, REAP_EVERY_MS)
+  // the networks of runs and installs whose time is over (those of a killed worker went above)
+  const reapNetworks = () => void sandbox.reapNetworks?.().catch(() => 0)
+  const daily = setInterval(() => {
+    reapVolumes()
+    reapNetworks()
+  }, REAP_EVERY_MS)
   daily.unref()
   factory.start()
   return async () => {

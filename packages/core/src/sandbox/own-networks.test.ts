@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest'
 import { DockerGateway, type RunGrant } from './gateway.js'
-import { ISOLATED_GATEWAY } from './network.js'
+import { forgetOwnNetworks, ISOLATED_GATEWAY } from './network.js'
 import { PRICES } from './prices.js'
 import { DockerRegistryProxy } from './registry.js'
 
@@ -31,15 +31,21 @@ const GRANT: RunGrant = {
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
-  // `fail-post`: opening a run (making a grant) fails; `busy`: a network cannot be removed
+  // `fail-post`: opening a run (making a grant) fails; `busy`: a container is still on every network
   await writeFile(
     join(dir, 'docker'),
     `#!/bin/sh
 echo "$*" >> "${dir}/log"
 case "$1 $2" in
   "version "*) echo 28.3.0 ;;
-  "network inspect") echo true ;;
-  "network rm") [ -e "${dir}/busy" ] && { echo "has active endpoints" >&2; exit 1; } ;;
+  "network inspect")
+    case "$*" in
+      *Containers*)
+        # who is on it: its service, and while \`busy\` a container that has not ended yet
+        case "$5" in tiller-run-*) printf 'tiller-gateway ' ;; *) printf 'tiller-registry ' ;; esac
+        [ -e "${dir}/busy" ] && printf 'codetiller-agent ' ;;
+      *) echo true ;;
+    esac ;;
   exec*)
     case " $* " in *" -i "*) cat >/dev/null ;; esac
     if [ "$TILLER_METHOD" = POST ] && [ -e "${dir}/fail-post" ]; then echo refused >&2; exit 1; fi
@@ -53,6 +59,7 @@ exit 0
   process.env.PATH = `${dir}:${path}`
 })
 beforeEach(async () => {
+  forgetOwnNetworks()
   for (const f of ['log', 'fail-post', 'busy']) await rm(join(dir, f), { force: true })
 })
 afterAll(() => {
@@ -106,14 +113,19 @@ it('leaves no network behind for a run that could not be opened, and gives the c
   expect(made).toHaveLength(1)
   expect(await networkCalls()).toContainEqual(['network', 'rm', made[0]])
   await rm(join(dir, 'fail-post'))
-  // a network that cannot be removed yet (the agent's container is still on it): tried again,
-  // and the run's count is not lost over it
+  // a network the agent's container is still on: left as it is, and the run's count is not lost
+  // over it
   const run = await gateway.open(GRANT)
   await writeFile(join(dir, 'busy'), '')
   expect((await run.close())?.spent_usd).toBe(0.5)
-  expect((await networkCalls()).filter((c) => c[1] === 'rm' && c[2] === run.network)).toHaveLength(
-    2,
-  )
+  const of = async (network: string) =>
+    (await networkCalls()).filter((c) => c.includes(network)).map((c) => c[1])
+  expect(await of(run.network)).toEqual(['create', 'connect'])
+  // the container is gone: the next run's open takes the network away
+  await rm(join(dir, 'busy'))
+  const next = await gateway.open(GRANT)
+  expect(await of(run.network)).toEqual(['create', 'connect', 'disconnect', 'rm'])
+  await next.close()
 })
 
 it('TILLER_NETWORKS=shared: every agent on the one network, none made', async () => {

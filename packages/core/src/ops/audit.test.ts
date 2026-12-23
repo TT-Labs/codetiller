@@ -458,7 +458,12 @@ it('starts a container of a second run and of a second install, and probes each 
     const results = await audit()
     const by = (cmd: string) => requests.filter((r) => r.cmd[0] === cmd)
     // the peers: one on the second run's network, one on a second install's
-    expect(by('node').map((r) => r.network)).toEqual(['tiller-run-peer', 'tiller-install-2'])
+    // (started side by side: in either order)
+    expect(
+      by('node')
+        .map((r) => r.network)
+        .sort(),
+    ).toEqual(['tiller-install-2', 'tiller-run-peer'])
     const probes = by('sh')
     const peersOf = (network: string | undefined) =>
       probes.find((r) => r.network === network)?.env?.TILLER_AUDIT_PEERS
