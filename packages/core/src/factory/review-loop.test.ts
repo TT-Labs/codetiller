@@ -163,6 +163,33 @@ it("the agent's answers by number: fixed with a test, refused with a reason", ()
   expect(parseFindingAnswers('')).toEqual({ fixed: new Map(), refused: new Map() })
 })
 
+it("the agent's answers are read in the shapes Markdown gives them", () => {
+  const a = parseFindingAnswers(
+    [
+      '1. Fixed finding 1: `src/a.test.ts`',
+      '2) **Refuse finding 2**: the task asks for 10',
+      '`Fixed finding 3: ./src/c.test.ts`',
+      '**Fixed finding 4:** added `/workspace/src/d.test.ts:12`.',
+      '- **Refuse finding 5: out of scope**',
+      'Refuse finding 6 - the caller checks it',
+      '`Refuse finding 7: `x` is never null`',
+      '- Fixed finding 8.',
+      'Fixed finding 9-10 were easy',
+    ].join('\n'),
+  )
+  expect([...a.fixed]).toEqual([
+    [1, 'src/a.test.ts'],
+    [3, 'src/c.test.ts'],
+    [4, 'src/d.test.ts'],
+  ])
+  expect([...a.refused]).toEqual([
+    [2, 'the task asks for 10'],
+    [5, 'out of scope'],
+    [6, 'the caller checks it'],
+    [7, '`x` is never null'],
+  ])
+})
+
 it('the loop goes on while a finding counts, and stops at the round limit, the budget, a halt', () => {
   const settings = { ...REVIEW_DEFAULTS, counts: 'evidence' as const }
   const real = c(f('real', { scenario: 'x → y' }))

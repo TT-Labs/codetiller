@@ -914,14 +914,41 @@ export function provenTestText(p: ProvenTest): string {
 }
 
 /**
+ * What may stand before an answer line of the agent's summary (`Fixed finding …`, `Refuse …`),
+ * as a pattern: a quote, a list marker (a numbered one too), emphasis, a backtick.
+ */
+export const ANSWER_START = String.raw`[\s>*_\`+-]*(?:\d+[.)][\s*_\`]*)?`
+/** what follows the answer's subject: a colon, or a dash with a space after it; emphasis around it */
+export const ANSWER_SEP = String.raw`[*_\`]*[ \t]*(?::|[-–—](?=\s))[*_\`]*[ \t]*`
+
+/** an answer's words without the closing half of the emphasis or backticks around its line */
+export function answerWords(text: string): string {
+  let words = text.trim()
+  if ((words.match(/`/g)?.length ?? 0) % 2) words = words.replace(/`$/, '')
+  if ((words.match(/\*\*/g)?.length ?? 0) % 2) words = words.replace(/\*\*$/, '')
+  return words.trim()
+}
+
+/** a path as the agent wrote it, as the repository has it: no `./`, no `/workspace/`, no `:line` */
+export const answerPath = (path: string) =>
+  path
+    .replace(/^[*_`]+|[*_`.,;]+$/g, '')
+    .replace(/:\d+(?::\d+)?$/, '')
+    .replace(/^(?:\/workspace\/|\.\/)+/, '')
+
+/**
  * The proven tests the agent refused in its summary: one line each, `Refuse test <path>:
- * <reason>` (the path also in backticks, the line also as a list item or quote), by path; a
- * later line for the same path wins.
+ * <reason>` (the path also in backticks, the line also as a list item, numbered or not, a quote,
+ * or in emphasis), by path; a later line for the same path wins.
  */
 export function parseRefusals(summary: string): Map<string, string> {
   const out = new Map<string, string>()
-  const line = /^[\s>*-]*refuse(?:d)?\s+(?:the\s+)?test\s+`?([^`\s:]+)`?\s*:\s*(\S.*)$/gim
-  for (const m of summary.matchAll(line)) out.set(m[1] as string, (m[2] as string).trim())
+  const line = new RegExp(
+    String.raw`^${ANSWER_START}refuse(?:d)?\s+(?:the\s+)?test\s+[*_]*\`?([^\`\s:*]+)\`?${ANSWER_SEP}(\S.*)$`,
+    'gim',
+  )
+  for (const m of summary.matchAll(line))
+    out.set(answerPath(m[1] as string), answerWords(m[2] as string))
   return out
 }
 

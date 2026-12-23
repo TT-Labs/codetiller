@@ -159,6 +159,15 @@ it("the agent's refusals are read from its summary, by path", () => {
     ['src/p3.test.ts', 'out of scope'],
   ])
   expect(parseRefusals('').size).toBe(0)
+  // as a numbered item, in emphasis, with the path as the container has it
+  const marked = [
+    '1. **Refuse test `./src/p4.test.ts`**: not asked for',
+    '2. Refuse test /workspace/src/p5.test.ts - the caller checks it',
+  ].join('\n')
+  expect([...parseRefusals(marked)]).toEqual([
+    ['src/p4.test.ts', 'not asked for'],
+    ['src/p5.test.ts', 'the caller checks it'],
+  ])
 })
 
 const MID = 'm'.repeat(40)

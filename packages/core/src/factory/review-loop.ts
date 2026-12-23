@@ -1,6 +1,10 @@
 import type { Db } from '../store/db.js'
 import type { ProofOutcome } from './proof.js'
 import {
+  ANSWER_SEP,
+  ANSWER_START,
+  answerPath,
+  answerWords,
   blocking,
   type Classify,
   type LoopCounts,
@@ -181,8 +185,9 @@ export const counts = (
 /**
  * The agent's answers to the numbered findings of a round, from its summary: `Fixed finding <n>:
  * <test path>` (the path also in backticks, or left out) and `Refuse finding <n>: <reason>`, each
- * on a line of its own, also as a list item or quote. A later line for the same number wins; a
- * refusal wins over a fix of the same number.
+ * on a line of its own, also as a list item (numbered or not), a quote, in emphasis or in
+ * backticks. A path in backticks is the test, whatever words stand around it. A later line for
+ * the same number wins; a refusal wins over a fix of the same number.
  */
 export function parseFindingAnswers(summary: string): {
   fixed: Map<number, string | null>
@@ -190,13 +195,20 @@ export function parseFindingAnswers(summary: string): {
 } {
   const fixed = new Map<number, string | null>()
   const refused = new Map<number, string>()
-  const fix = /^[\s>*-]*fix(?:ed)?\s+finding\s+#?(\d+)\b[ \t]*(?::[ \t]*(.*))?$/gim
+  const fix = new RegExp(
+    String.raw`^${ANSWER_START}fix(?:ed)?\s+finding\s+#?(\d+)\b(?:${ANSWER_SEP}(.*)|[*_\`]*[ \t]*)$`,
+    'gim',
+  )
   for (const m of summary.matchAll(fix)) {
-    const path = /`([^`]+)`|(\S+)/.exec((m[2] ?? '').trim())
-    fixed.set(Number(m[1]), (path?.[1] ?? path?.[2] ?? '').replace(/[.,;]$/, '') || null)
+    const words = answerWords(m[2] ?? '')
+    const path = /`([^`]+)`/.exec(words)?.[1] ?? /\S+/.exec(words)?.[0] ?? ''
+    fixed.set(Number(m[1]), answerPath(path) || null)
   }
-  const refuse = /^[\s>*-]*refuse(?:d)?\s+finding\s+#?(\d+)\s*:\s*(\S.*)$/gim
-  for (const m of summary.matchAll(refuse)) refused.set(Number(m[1]), (m[2] as string).trim())
+  const refuse = new RegExp(
+    String.raw`^${ANSWER_START}refuse(?:d)?\s+finding\s+#?(\d+)\b${ANSWER_SEP}(\S.*)$`,
+    'gim',
+  )
+  for (const m of summary.matchAll(refuse)) refused.set(Number(m[1]), answerWords(m[2] as string))
   return { fixed, refused }
 }
 
