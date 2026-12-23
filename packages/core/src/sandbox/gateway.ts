@@ -106,6 +106,8 @@ export interface GatewayUsage {
   label: string
   /** a run on a local model: tokens counted, nothing spent */
   local?: boolean
+  /** a run on an OpenAI model: its calls carry the gateway's OPENAI_API_KEY */
+  openai?: boolean
   budget_usd: number
   spent_usd: number
   /** answered model calls */
@@ -131,6 +133,14 @@ export interface GatewayUsage {
    * after it
    */
   retry_after_s?: number
+  /**
+   * answers of the model API (of OpenAI, for an `openai` run) with 401: it refuses the gateway's
+   * key; absent from a gateway older
+   * than this count
+   */
+  key_refused?: number
+  /** the run's last model call was answered so: the run ended on the refused key */
+  key_refused_last?: boolean
   tokens: { input: number; output: number; cache_read: number; cache_write: number }
   models: Record<string, { requests: number; usd: number }>
   /**

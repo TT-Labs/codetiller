@@ -11,23 +11,23 @@ Commands on this page are written as `tiller …`. See [how commands are invoked
 tiller doctor
 ```
 
-`doctor` measures what an installation needs before its first task. It makes no model call and changes nothing outside a scratch directory. It exits with code 1 when a check fails.
+`doctor` measures what an installation needs before its first task. It makes no billed model call and changes nothing outside a scratch directory. It exits with code 1 when a check fails.
 
 | Check | What is measured |
 | --- | --- |
 | `docker` or `kubernetes` | The runtime answers. On Kubernetes also: the service account may list pods, the model gateway answers. |
 | `git` | Git runs. |
-| `sandbox image` | The sandbox base image is on the Docker host. On Kubernetes the next check proves it instead. |
+| `sandbox image` | The sandbox base image is on the Docker host. On Kubernetes a pod that does nothing is started with it. The first one on a node waits for the pull, up to 12 minutes ([how long that takes](install-kubernetes.md#4-apply-and-check)); a pod that does not come up is reported with the cluster's reason. |
 | `workspaces` | A real sandbox is started on a scratch directory: it sees the file the factory wrote, can write its own, and the factory can read and remove what it wrote. |
 | `database` | The schema version the database is at. |
 | `disk` | Free space in the working directory. A warning under 10 GB. |
 | `docker disk` | On a Docker host: free space where the daemon keeps images, containers and volumes (`docker info` → `DockerRootDir`, usually `/var/lib/docker`). That is often another filesystem than the working directory, and on Colima or Docker Desktop it is the disk of their VM, which the factory cannot see. It is measured through the daemon: `df` in a short-lived sandbox container, whose root filesystem lies on that disk. A warning under 15 GB, with what can be reclaimed (`docker system df`, images of older tiller releases) and the commands that do it. If the container cannot start because the disk is full, that counts as a full disk. If it cannot start for another reason, or `docker system df` takes longer than 20 seconds (it sizes every volume), the check warns that it was not measured and still reports what the daemon did answer. See [Disk](#disk). |
 | `concurrency` | How many tasks run at once: [`factory.max_concurrent`](configuration.md#factorymax_concurrent). |
 | `proxy sign-in` | With [`server.auth.proxy`](configuration.md#serverauthproxy) set: who can reach the factory's port from a trusted address without passing the proxy. The address checked is the `--host` of the last `tiller ui` in this working directory. A warning when `tiller ui` listens inside a trusted range wider than one host (`--host 10.0.0.2` with `trusted: [10.0.0.0/8]`; `0.0.0.0` and `::` are inside every range), because every host in it can then name itself anyone. Listening outside `trusted` is fine, because a direct client there needs the token. When loopback (or the server's own address) is trusted, the check is `ok` but says that this is safe only in a network namespace of the proxy and the factory alone, as in the [compose example](#worked-example-oauth2-proxy-with-docker-compose), and not on a host where other processes can connect. A warning if `tiller ui` has not run here yet, because then the address is not known. See [Sign-in through a proxy](#sign-in-through-a-proxy). |
-| `model key` | `ANTHROPIC_API_KEY` is set. On Kubernetes the gateway holds it and the factory has none. |
+| `model key` | `ANTHROPIC_API_KEY` is set, and the model API accepts it: `doctor` asks for the list of models, which costs nothing. On Kubernetes the gateway holds the key and the factory has none, so the question goes through the gateway. A failure when the model API refuses the key (401), or a warning where [local models](configuration.md#factorylocal_models) can still run without it. A warning when the model API does not answer, or answers something else. |
 | `registry secret` | On Kubernetes: the registry proxy has a secret of its own (`TILLER_REGISTRY_ADMIN_TOKEN`). A warning when the key is missing (installs of repositories with Go modules then fail) or when it is the model gateway's secret, with the command that adds it. |
 | `local models` | With [`factory.local_models`](configuration.md#factorylocal_models) set: the server answers `GET <url>/models` from a container on Docker's default bridge, the network the gateway reaches it from (with `host.docker.internal` as the Docker host), and how many models it serves. A failure when it does not answer or the answer is not an OpenAI-compatible model list; a warning for a model in `factory.local_models.models` it does not serve, and on Kubernetes, which has no local route. |
-| `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. For the app: its key is readable and GitHub accepts it ([below](#the-github-app)). A warning without either: no private repositories, no pushes, no pull requests, no issue intake. |
+| `forge` | Who the factory is on GitHub: a [GitHub App](configuration.md#github-app) or a personal token. For the app: its key is readable and GitHub accepts it ([below](#the-github-app)). For the token: GitHub says whose it is. A failure when GitHub refuses the token (401: invalid, expired or revoked) or does not answer; the repositories are then not checked. A warning without either: no private repositories, no pushes, no pull requests, no issue intake. |
 | `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
 | `repo <owner/name>` | For each onboarded repository: the credential reaches it, it may push, and its CI is readable. For an app: it is installed there, the installation is not suspended, and it has accepted the permissions a task uses ([below](#the-github-app)). |
 | `dependabot <owner/name>` | For each repository with `dependabot` in [`security.sources`](configuration.md#security): its Dependabot alerts are readable. For an app: it was granted `Dependabot alerts: read`. For a personal token: reading the alerts works. A warning when not: no task comes from them. |
@@ -78,7 +78,7 @@ FAIL forge           GitHub App 123456: GitHub refuses the app's key (401): the 
                      → TILLER_GITHUB_APP_ID must be the App ID of the app whose private key TILLER_GITHUB_APP_KEY_FILE is (the app's settings → General → About); if it is, generate a new private key there, or set this host's clock right (the key signs tokens valid for 10 minutes)
 ```
 
-With a personal token, `doctor` cannot read which permissions the token has. It reads the repository's role for pushing and tries to read CI and the Dependabot and code scanning alerts.
+With a personal token, `doctor` asks GitHub whose it is, but cannot read which permissions it has. It reads the repository's role for pushing and tries to read CI and the Dependabot and code scanning alerts.
 
 ## Audit
 
@@ -350,6 +350,14 @@ After a crash, where the factory had no chance to clean up, the next start remov
 A restarted model gateway forgets the runs it had open and refuses their further calls. Those runs end as failed.
 
 On a Docker host, `tiller gateway stop` removes the model gateway and registry proxy containers; the next run starts fresh ones.
+
+## A rejected model key
+
+When the model API refuses the factory's key (HTTP 401), every run fails at its first call. The timeline of the task then says `the model API refused the factory's key (401)` in place of `agent error`, for a write run and for a preflight. The factory knows it from the model gateway's count of the 401 answers: did the run's last model call end on one? Without a gateway, or with one older than that count (on Kubernetes, one that was not restarted after the upgrade), the timeline says `agent error` as before. The gateway's log says it when the run closes: `run closed […]: $0.0000 in 0 requests, 0 refused, 3 answered 401: the model API refuses the key`.
+
+A comment on a pull request may be public, so there the factory says only that its access to the model API is not working and that its operator sees why on the task's timeline.
+
+Replace the key where it is kept (`.env`, on Kubernetes the Secret `tiller-secrets`), restart what reads it (the factory, on Kubernetes the gateway), check it with `tiller doctor`, and enqueue the task again.
 
 ## Model API rate limits
 

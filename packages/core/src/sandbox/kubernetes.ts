@@ -1,5 +1,5 @@
 import { constants, readFileSync } from 'node:fs'
-import { mkdir, open, rm } from 'node:fs/promises'
+import { mkdir, open, readdir, rm, rmdir } from 'node:fs/promises'
 import https from 'node:https'
 import { isAbsolute, join, relative } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -112,6 +112,13 @@ export interface KubernetesSandboxOptions {
    * Kubernetes quantity; past it the kubelet evicts the pod. Default EPHEMERAL_STORAGE.
    */
   ephemeralStorage?: string
+  /** how long a pull may take on top of the probe pod's own time (s); default PULL_WAIT_S */
+  pullWait_s?: number
+  /**
+   * `imageId` waits for a pull: called once it has taken some seconds, then every minute, with the
+   * seconds it took so far
+   */
+  onPull?: (image: string, seconds: number) => void
 }
 
 /** what a sandbox pod may write to its node's disk outside its mounts, unless configured */
@@ -125,6 +132,17 @@ const STUCK =
   /^(ErrImagePull|ImagePullBackOff|InvalidImageName|ErrImageNeverPull|CreateContainerConfigError|CreateContainerError|RunContainerError)$/
 /** how long a pod may sit in such a state, or unscheduled, before it is given up (s) */
 const STUCK_S = 60
+/**
+ * How long the pod that asks for an image may wait for its pull. The sandbox image is some 3.75 GB
+ * unpacked, and the first pod on a node waits for all of it.
+ */
+export const PULL_WAIT_S = 600
+/** what that pod has beside the pull: to be scheduled, checked and run (s) */
+const PROBE_S = 120
+/** when `onPull` is first told of a pull, and how often after that (s) */
+const PULL_NOTE_S = { first: 5, every: 60 }
+/** an output directory whose pod is gone is left alone this long: its pod may be being made */
+const IO_LEFT_MS = 5 * 60_000
 
 /**
  * Run before anything of the request, in the pod itself: $1 must not be reachable, $2 must be
@@ -237,6 +255,7 @@ async function readEnds(path: string, most: number) {
 export class KubernetesSandbox implements WorkerSandbox {
   private readonly running = new Set<string>()
   private readonly imageIds = new Map<string, string>()
+  private readonly imageProblems = new Map<string, { detail: string; fix?: string }>()
   private closed = false
   private readonly pods: string
 
@@ -250,14 +269,35 @@ export class KubernetesSandbox implements WorkerSandbox {
 
   /**
    * A cluster cannot be asked for an image without starting a pod with it: the first question
-   * about an image starts one that does nothing. Null = the cluster could not get the image.
+   * about an image starts one that does nothing, and waits while the node pulls the image. Null =
+   * no pod with it came up; `imageProblem` says why.
    */
   async imageId(image: string): Promise<string | null> {
-    if (!this.imageIds.has(image))
-      await this.exec({ image, cmd: ['true'], network: 'none', limits: { timeout_s: 120 } }).catch(
-        () => null,
+    const known = this.imageIds.get(image)
+    if (known) return known
+    this.imageProblems.delete(image)
+    const wait_s = this.opts.pullWait_s ?? PULL_WAIT_S
+    const res = await this.runPod(
+      { image, cmd: ['true'], network: 'none', limits: { timeout_s: PROBE_S } },
+      wait_s,
+    ).catch((e: Error) => ({ stderr: e.message, pulling: false }))
+    await this.sweepIo()
+    const id = this.imageIds.get(image) ?? null
+    if (id === null)
+      this.imageProblems.set(
+        image,
+        res.pulling
+          ? {
+              detail: `the cluster is still pulling ${image}: its container was not created within ${Math.round((PROBE_S + wait_s) / 60)} minutes`,
+              fix: `run it again in a few minutes; if it stays so, kubectl -n ${this.opts.namespace} get events says what the node is doing`,
+            }
+          : { detail: `no pod with ${image} came up: ${res.stderr.trim() || 'it said nothing'}` },
       )
-    return this.imageIds.get(image) ?? null
+    return id
+  }
+
+  imageProblem(image: string) {
+    return this.imageProblems.get(image)
   }
 
   /** A directory of the working dir as a path inside the claim. */
@@ -285,7 +325,7 @@ export class KubernetesSandbox implements WorkerSandbox {
   }
 
   /** The pod of a request; its first lines are the checks of `KubernetesSandboxOptions.networks`. */
-  podFor(req: ExecRequest, name: string): Record<string, unknown> {
+  podFor(req: ExecRequest, name: string, pull_s = 0): Record<string, unknown> {
     const [uid, gid] = (req.user ?? '1000:1000').split(':').map(Number) as [number, number]
     const network = req.network ?? 'default'
     const checks = { ...this.opts.networks?.['*'], ...this.opts.networks?.[network] }
@@ -324,7 +364,7 @@ export class KubernetesSandbox implements WorkerSandbox {
         automountServiceAccountToken: false,
         enableServiceLinks: false,
         // the cluster stops it even when the factory is gone
-        activeDeadlineSeconds: l.timeout_s + 60,
+        activeDeadlineSeconds: l.timeout_s + pull_s + 60,
         terminationGracePeriodSeconds: 2,
         // No DNS: a name is a way to send data out, and a pod reaches the gateway and the
         // registry proxy by address. Lookups fail at once instead of waiting for an answer.
@@ -399,11 +439,39 @@ export class KubernetesSandbox implements WorkerSandbox {
     return join(this.opts.home, '.cache', 'io', name)
   }
 
+  /**
+   * Output directories of pods that are gone. `runPod` removes its own, but a kubelet that was
+   * still pulling when the pod was removed makes the directory (a sub-path of the claim) once
+   * more when the pull ends. Such a directory is empty; one with something in it stays.
+   */
+  private async sweepIo() {
+    const dir = join(this.opts.home, '.cache', 'io')
+    const old = (await readdir(dir).catch(() => [] as string[])).filter((name) => {
+      const made = Number.parseInt(/^tiller-([0-9a-z]+)-[0-9a-z]+$/.exec(name)?.[1] ?? '', 36)
+      return Date.now() - made > IO_LEFT_MS && !this.running.has(name)
+    })
+    if (!old.length) return
+    const res = await this.opts.api.call('GET', this.pods).catch(() => null)
+    const items = (res?.body as { items?: { metadata: { name: string } }[] } | null)?.items
+    // anything but a list: not known which pods there are, so nothing is removed
+    if (res?.status !== 200 || !Array.isArray(items)) return
+    const there = new Set(items.map((p) => p.metadata.name))
+    for (const name of old) if (!there.has(name)) await rmdir(join(dir, name)).catch(() => {})
+  }
+
   private async remove(name: string) {
     await this.opts.api.call('DELETE', `${this.pods}/${name}?gracePeriodSeconds=0`).catch(() => {})
   }
 
-  async exec(req: ExecRequest): Promise<ExecResult> {
+  exec(req: ExecRequest): Promise<ExecResult> {
+    return this.runPod(req)
+  }
+
+  /**
+   * One pod, from its creation to its end. `pull_s`: how long its image may take to be pulled on
+   * top of the request's own time. `pulling`: the time ran out before the container was created.
+   */
+  private async runPod(req: ExecRequest, pull_s = 0): Promise<ExecResult & { pulling?: boolean }> {
     if (this.closed) throw new Error('the factory is shutting down')
     const name = `tiller-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
     const started = performance.now()
@@ -428,7 +496,7 @@ export class KubernetesSandbox implements WorkerSandbox {
       this.opts.disk,
     )
     try {
-      const made = await this.opts.api.call('POST', this.pods, this.podFor(req, name))
+      const made = await this.opts.api.call('POST', this.pods, this.podFor(req, name, pull_s))
       if (made.status >= 300) {
         const why = (made.body as { message?: string } | null)?.message ?? JSON.stringify(made.body)
         // as docker answers a container it cannot start
@@ -474,7 +542,14 @@ export class KubernetesSandbox implements WorkerSandbox {
           ...(end.dropped || dropped ? { truncated: true } : {}),
         }
       }
-      const deadline = started + req.limits.timeout_s * 1000
+      // Scheduled, and its container not created yet: the node pulls the image. The factory may
+      // not read events (its Role is pods only), and the pod's status says no more than this; what
+      // else a pod waits for there, the claim, the factory's own pod has mounted on that node.
+      let creatingSince: number | null = null
+      let pulled = 0
+      let nextNote = PULL_NOTE_S.first
+      const late = () =>
+        performance.now() > started + req.limits.timeout_s * 1000 + Math.min(pulled, pull_s * 1000)
       let stuckSince: number | null = null
       for (;;) {
         await new Promise((r) => setTimeout(r, this.opts.poll_ms ?? 400))
@@ -485,7 +560,7 @@ export class KubernetesSandbox implements WorkerSandbox {
         const res = await this.opts.api.call('GET', `${this.pods}/${name}`).catch(() => null)
         // the API not answering for a moment says nothing about the pod
         if (!res || res.status >= 500) {
-          if (performance.now() > deadline) return await finish(137, true)
+          if (late()) return await finish(137, true)
           continue
         }
         if (res.status === 404)
@@ -501,16 +576,28 @@ export class KubernetesSandbox implements WorkerSandbox {
             ended.reason === 'OOMKilled' ? 'out of memory' : '',
           )
         if (status.phase === 'Failed' || status.phase === 'Succeeded') {
-          const late = status.reason === 'DeadlineExceeded'
+          const overdue = status.reason === 'DeadlineExceeded'
           return await finish(
-            late ? 137 : status.phase === 'Succeeded' ? 0 : 1,
-            late,
+            overdue ? 137 : status.phase === 'Succeeded' ? 0 : 1,
+            overdue,
             status.message ?? '',
           )
         }
-        if (performance.now() > deadline) return await finish(137, true)
-        // a pod that cannot start: no image, no node for it
         const waiting = container?.state?.waiting
+        if (waiting?.reason === 'ContainerCreating') {
+          creatingSince ??= performance.now()
+          pulled = performance.now() - creatingSince
+          if (pull_s > 0 && pulled > nextNote * 1000) {
+            this.opts.onPull?.(req.image, Math.round(pulled / 1000))
+            nextNote += PULL_NOTE_S.every
+          }
+        } else creatingSince = null
+        if (late()) {
+          if (creatingSince === null) return await finish(137, true)
+          const note = `the container was not created in time: the node may still be pulling ${req.image}`
+          return { ...(await finish(137, true, note)), pulling: true }
+        }
+        // a pod that cannot start: no image, no node for it
         const unscheduled = status.conditions?.find(
           (c) => c.type === 'PodScheduled' && c.status === 'False',
         )
@@ -554,6 +641,7 @@ export class KubernetesSandbox implements WorkerSandbox {
       .catch(() => null)
     const items = (res?.body as { items?: { metadata: { name: string } }[] } | null)?.items ?? []
     await Promise.all(items.map((p) => this.remove(p.metadata.name)))
+    await this.sweepIo()
     return items.length
   }
 }

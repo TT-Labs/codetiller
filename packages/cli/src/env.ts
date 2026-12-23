@@ -368,6 +368,11 @@ function sandboxOf(owner?: string): WorkerSandbox {
       disk,
       // one setting for both hosts; the variable, where it is set, says it for this cluster
       ephemeralStorage: ephemeralStorage() ?? gbQuantity(disk.container_gb),
+      // on stderr: a first pull takes minutes, in which `tiller doctor` says nothing else
+      onPull: (image, s) =>
+        console.error(
+          `waiting for the cluster to pull ${image} (${s} s; a first pull takes minutes)`,
+        ),
     })
   }
   if (process.env.TILLER_EGRESS === 'direct') return new DockerSandbox({ owner, disk })
@@ -567,6 +572,19 @@ export function githubAuth(): GitHubAuth | undefined {
   return token ? tokenAuth(token) : undefined
 }
 
+/** The factory's GitHub credential in the message that GitHub refuses it, and what to do then. */
+export const REFUSED_CREDENTIAL: Record<GitHubAuth['kind'], { name: string; fix: string }> = {
+  token: {
+    name: 'the token in TILLER_GITHUB_TOKEN',
+    fix: 'replace it, or remove it if only public repositories are read',
+  },
+  // the factory asks GitHub for these itself, with the app's key, and keeps one for up to an hour
+  app: {
+    name: "the GitHub App's installation token",
+    fix: "run tiller doctor, which checks the app's key and its installation on the repository; when both are fine, restart the factory: it then asks GitHub for a new token",
+  },
+}
+
 /**
  * Factory over tiller.db; agents run only when ANTHROPIC_API_KEY is set. With a GitHub
  * credential (`githubAuth`, never passed to the agent) branches are pushed, draft PRs opened and
@@ -590,6 +608,7 @@ export function openFactory(
     // clones and fetches as the factory, not as whoever's git is configured on this machine
     workspaces: new GitWorkspaces(resolve('.cache'), {
       auth: forge && ((repo) => forge.gitAuth(repo)),
+      credential: REFUSED_CREDENTIAL[github?.kind ?? 'token'],
     }),
     root: resolve('.'),
     defaults: DEFAULTS,

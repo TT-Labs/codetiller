@@ -1,6 +1,6 @@
 import { UserError } from '@codetiller/core'
 import { expect, it } from 'vitest'
-import { uiPort, uiSite } from './ops.js'
+import { secretPlace, uiPort, uiSite } from './ops.js'
 
 it('`tiller ui --url` and `--port` that cannot be one are user errors, said before anything starts', () => {
   expect(uiSite(undefined)).toBeUndefined()
@@ -11,4 +11,13 @@ it('`tiller ui --url` and `--port` that cannot be one are user errors, said befo
   expect(uiPort('4317')).toBe(4317)
   for (const bad of ['', 'http', '-1', '70000', '43.17'])
     expect(() => uiPort(bad)).toThrow(UserError)
+})
+
+it('on Kubernetes a credential goes into its Secret, and the pod that reads it is restarted', () => {
+  expect(secretPlace('TILLER_GITHUB_TOKEN', 'tiller')).toBe(
+    `the Secret tiller-secrets: kubectl -n tiller patch secret tiller-secrets --type merge -p '{"stringData":{"TILLER_GITHUB_TOKEN":"..."}}' && kubectl -n tiller rollout restart deploy/tiller`,
+  )
+  // the model key is the gateway's alone
+  expect(secretPlace('ANTHROPIC_API_KEY', 'ns')).toMatch(/-n ns .*restart deploy\/tiller-gateway$/)
+  expect(secretPlace('TILLER_GITHUB_APP_ID', 'ns')).toContain('the Secret tiller-github-app')
 })

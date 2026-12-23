@@ -68,10 +68,13 @@ export async function onboardRepo(
     check: null,
   }
   if (profile && opts.check !== false) {
-    if ((await sandbox.imageId?.(profile.image)) === null)
+    if ((await sandbox.imageId?.(profile.image)) === null) {
+      const known = sandbox.imageProblem?.(profile.image)
+      if (known) throw new UserError(`${known.detail}${known.fix ? ` → ${known.fix}` : ''}`)
       throw new UserError(
         `sandbox image ${profile.image} is not on this host: \`tiller setup\` gets the factory's own, an image of the repository is built or pulled by hand`,
       )
+    }
     const ws = await workspaces.create(repo, head, `onboard-${repo.replace('/', '-')}`)
     const suites: SuiteCheck[] = []
     const baseline: Parameters<typeof base.items.repos.recordBaseline>[1] = []

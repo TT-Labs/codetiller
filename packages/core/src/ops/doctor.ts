@@ -5,11 +5,13 @@ import type { AppAbout, AppInstallation } from '../factory/github-auth.js'
 import { pendingRepoWarning } from '../factory/security.js'
 import { RELEASE_REPOS } from '../sandbox/image.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { type KeyAnswer, plain } from './model-key.js'
 import { listenExposure, type ProxyAuth } from './proxy-auth.js'
 
 /**
  * `tiller doctor`: what an installation needs before its first task, each measured, none assumed.
- * No model call, no change outside a scratch directory of the working dir.
+ * No billed model call (the model key is checked by listing the models), no change outside a
+ * scratch directory of the working dir.
  */
 export interface DoctorCheck {
   name: string
@@ -69,6 +71,13 @@ export interface DoctorInput {
   uid: number
   /** is the model key set (a text = where it is, when not with the factory); never the value */
   modelKey: boolean | string
+  /** asks the model API whether it takes the key; absent = not asked */
+  askModelKey?: () => Promise<KeyAnswer>
+  /**
+   * where a variable that holds a credential is set, as `put it into …` goes on; default the
+   * `.env` of the working dir
+   */
+  secretPlace?: (variable: string) => string
   /**
    * who the factory is on GitHub: a GitHub App, a personal token, none, or why it cannot be read
    * (`fix`: what to do about it, when the reader knows)
@@ -76,6 +85,11 @@ export interface DoctorInput {
   forge?: 'app' | 'token' | { problem: string; fix?: string }
   /** with `forge: 'app'`: what GitHub says about the app and its installations */
   app?: AppProbe
+  /**
+   * with `forge: 'token'`: the account GitHub says the token belongs to; rejects when GitHub does
+   * not answer or refuses it (an error with `status`)
+   */
+  tokenUser?: () => Promise<string>
   /** onboarded repositories, and what the forge token may do in one */
   repos: string[]
   /** of those, the ones with `security.sources: [dependabot]`: their alerts must be readable */
@@ -293,6 +307,13 @@ function appFailure(e: unknown, id: string): { detail: string; fix: string } {
       detail: `GitHub refuses the app's calls (${status}): ${why}`,
       fix: 'if the message says rate limit, wait for the hour to turn and run tiller doctor again; otherwise the app may be blocked by its owner: open its settings on GitHub',
     }
+  return githubDown(e)
+}
+
+/** GitHub answered with an error of its own, or not at all: whatever the credential is. */
+function githubDown(e: unknown): { detail: string; fix: string } {
+  const status = (e as { status?: unknown })?.status
+  const why = message(e)
   if (typeof status === 'number')
     return {
       detail: `GitHub answered ${status}: ${why}`,
@@ -398,8 +419,23 @@ const MIN_FREE_GB = 10
  */
 export const MIN_DOCKER_FREE_GB = 15
 
-const message = (e: unknown) =>
-  (e instanceof Error ? e.message : String(e)).trim().split('\n').pop()?.slice(0, 300) ?? ''
+/** GitHub's answer as our errors carry it: the call, the status, and a JSON body of several lines */
+const GITHUB_ANSWER = /^(GitHub[^\n{]*: \d{3}) \{[\s\S]*?"message"\s*:\s*"((?:[^"\\]|\\.)*)"/
+
+/** an error in one line: what GitHub said, else its last line, where git and docker say why */
+const message = (e: unknown) => {
+  const text = (e instanceof Error ? e.message : String(e)).trim()
+  const answer = GITHUB_ANSWER.exec(text)
+  if (answer) return `${answer[1]} ${answer[2]}`.slice(0, 300)
+  return text.split('\n').pop()?.slice(0, 300) ?? ''
+}
+
+/**
+ * The first 12 digits of an image's digest, as docker shows an id: `sha256:<hex>` on a docker
+ * host, `<registry>/<name>@sha256:<hex>` on a cluster, with `docker-pullable://` before it under
+ * the docker runtime.
+ */
+export const shortImageId = (id: string) => /sha256:([0-9a-f]{1,12})/.exec(id)?.[1] ?? id
 
 /**
  * A workspace is a directory of the factory, mounted into containers by its path. That holds
@@ -691,6 +727,7 @@ export function olderImages(
 export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = []
   const add = (c: DoctorCheck) => checks.push(c)
+  const place = input.secretPlace ?? (() => join(input.home, '.env'))
 
   const daemon = await input.runtime.version().then(
     (v) => ({ ok: true, text: v.trim() }),
@@ -721,15 +758,16 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
 
   // where the image can be asked for, a missing one is said plainly; elsewhere the probe pod says it
   const image = daemon.ok && input.imageFix ? await input.sandbox.imageId?.(input.image) : undefined
+  const missing = image === null ? input.sandbox.imageProblem?.(input.image) : undefined
   if (daemon.ok && input.imageFix)
     add(
       image
-        ? { name: 'sandbox image', status: 'ok', detail: `${input.image} (${image.slice(7, 19)})` }
+        ? { name: 'sandbox image', status: 'ok', detail: `${input.image} (${shortImageId(image)})` }
         : {
             name: 'sandbox image',
             status: 'FAIL',
-            detail: `${input.image} is not on this ${input.runtime.name} host`,
-            fix: input.imageFix,
+            detail: missing?.detail ?? `${input.image} is not on this ${input.runtime.name} host`,
+            fix: missing?.fix ?? input.imageFix,
           },
     )
   if (daemon.ok && (image || !input.imageFix)) add(await workspaceCheck(input))
@@ -756,20 +794,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
 
   if (input.proxyAuth) add(proxyAuthCheck(input.proxyAuth))
 
-  add(
-    input.modelKey
-      ? {
-          name: 'model key',
-          status: 'ok',
-          detail: typeof input.modelKey === 'string' ? input.modelKey : 'ANTHROPIC_API_KEY is set',
-        }
-      : {
-          name: 'model key',
-          status: 'FAIL',
-          detail: 'ANTHROPIC_API_KEY is not set: tasks can be queued, not run',
-          fix: `put it into ${join(input.home, '.env')}`,
-        },
-  )
+  add(await modelKeyCheck(input, place))
   if (input.localModels) add(await localModelsCheck(input.localModels))
   if (input.registrySecret)
     add(
@@ -789,7 +814,8 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
   const forge = input.forge
   // the app as GitHub knows it: its slug names the pages to install and configure it on
   let about: AppAbout | undefined
-  let appUp = true
+  // GitHub takes the credential: without that every repository would fail for the same reason
+  let forgeUp = true
   async function appCheck(app: AppProbe | undefined): Promise<DoctorCheck> {
     const name = 'forge'
     if (!app)
@@ -806,7 +832,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
         detail: `GitHub App ${about.slug} (App ID ${app.id}${about.owner ? ` of ${about.owner}` : ''}): key accepted, a token per repository`,
       }
     } catch (e) {
-      appUp = false
+      forgeUp = false
       const f = appFailure(e, app.id)
       return {
         name,
@@ -816,11 +842,37 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
       }
     }
   }
+  async function tokenCheck(whoami: DoctorInput['tokenUser']): Promise<DoctorCheck> {
+    const name = 'forge'
+    if (!whoami) return { name, status: 'ok', detail: 'personal token (TILLER_GITHUB_TOKEN)' }
+    try {
+      const login = await whoami()
+      return { name, status: 'ok', detail: `personal token of ${login} (TILLER_GITHUB_TOKEN)` }
+    } catch (e) {
+      const status = (e as { status?: unknown })?.status
+      // a token that is no person's (an installation token) may not ask who it is, and still works
+      if (status === 403 || status === 429)
+        return {
+          name,
+          status: 'warn',
+          detail: `personal token (TILLER_GITHUB_TOKEN); GitHub does not say whose it is: ${message(e)}`,
+          fix: 'if the message says rate limit, wait for the hour to turn and run tiller doctor again; otherwise the lines of the repositories say whether the token works',
+        }
+      forgeUp = false
+      const f = status === 401 ? tokenRefused(place) : githubDown(e)
+      return {
+        name,
+        status: 'FAIL',
+        detail: `${f.detail}${input.repos.length ? '; repositories not checked' : ''}`,
+        fix: f.fix,
+      }
+    }
+  }
   add(
     forge === 'app'
       ? await appCheck(input.app)
       : forge === 'token'
-        ? { name: 'forge', status: 'ok', detail: 'personal token (TILLER_GITHUB_TOKEN)' }
+        ? await tokenCheck(input.tokenUser)
         : forge
           ? {
               name: 'forge',
@@ -828,14 +880,14 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
               detail: forge.problem,
               fix:
                 forge.fix ??
-                `check TILLER_GITHUB_APP_ID and TILLER_GITHUB_APP_KEY_FILE in ${join(input.home, '.env')}`,
+                `check TILLER_GITHUB_APP_ID and TILLER_GITHUB_APP_KEY_FILE in ${place('TILLER_GITHUB_APP_ID')}`,
             }
           : {
               name: 'forge',
               status: 'warn',
               detail:
                 'no GitHub credential: no private repositories, no pushes, no pull requests, no issue intake',
-              fix: `set up a GitHub App or put TILLER_GITHUB_TOKEN into ${join(input.home, '.env')}`,
+              fix: `set up a GitHub App or put TILLER_GITHUB_TOKEN into ${place('TILLER_GITHUB_TOKEN')}`,
             },
   )
   for (const repo of input.pendingRepoSettings ?? [])
@@ -845,7 +897,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
       detail: pendingRepoWarning(repo),
       fix: `tiller repo add ${repo}, or remove the entry from tiller.yaml if it is a typo`,
     })
-  if ((forge === 'app' || forge === 'token') && input.repoAccess && appUp)
+  if ((forge === 'app' || forge === 'token') && input.repoAccess && forgeUp)
     for (const repo of input.repos) {
       const name = `repo ${repo}`
       const dependabot = input.dependabotRepos?.includes(repo) ?? false
@@ -867,6 +919,10 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
         ...(autoMerge ? { autoMerge } : {}),
       }
       const access = await input.repoAccess(repo, asked).catch((e: unknown) => {
+        if (forge === 'token' && (e as { status?: unknown })?.status === 401) {
+          add({ name, status: 'FAIL', ...tokenRefused(place) })
+          return undefined
+        }
         add({
           name,
           status: 'FAIL',
@@ -968,6 +1024,51 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
         )
     }
   return checks
+}
+
+/** GitHub answered 401 to the personal token: it is no token of anyone, whatever it may access */
+const tokenRefused = (place: (variable: string) => string) => ({
+  detail:
+    'GitHub refuses the personal token (401): TILLER_GITHUB_TOKEN is invalid, expired or revoked',
+  fix: `make a new token on GitHub (Settings → Developer settings → Personal access tokens) and put it into ${place('TILLER_GITHUB_TOKEN')}`,
+})
+
+/** The model key is there, and the model API takes it. */
+async function modelKeyCheck(
+  input: DoctorInput,
+  place: (variable: string) => string,
+): Promise<DoctorCheck> {
+  const name = 'model key'
+  if (!input.modelKey)
+    return {
+      name,
+      status: 'FAIL',
+      detail: 'ANTHROPIC_API_KEY is not set: tasks can be queued, not run',
+      fix: `put it into ${place('ANTHROPIC_API_KEY')}`,
+    }
+  const set = typeof input.modelKey === 'string' ? input.modelKey : 'ANTHROPIC_API_KEY is set'
+  if (!input.askModelKey) return { name, status: 'ok', detail: set }
+  const answer = await input
+    .askModelKey()
+    .catch((e: unknown): KeyAnswer => ({ unknown: plain(message(e), 300) }))
+  if (answer === 'accepted')
+    return { name, status: 'ok', detail: `${set}; the model API accepts it` }
+  if (answer === 'refused') {
+    // the gateway starts only with a key: one that runs local models alone may be a placeholder
+    const local = Boolean(input.localModels?.probe)
+    return {
+      name,
+      status: local ? 'warn' : 'FAIL',
+      detail: `the model API refuses the key (401): it is invalid, expired or revoked; ${local ? 'only runs on local models work' : 'every run fails'} (${set})`,
+      fix: `put a valid key into ${place('ANTHROPIC_API_KEY')}`,
+    }
+  }
+  return {
+    name,
+    status: 'warn',
+    detail: `${set}; whether the model API accepts it is not known: ${answer.unknown}`,
+    fix: 'run tiller doctor again; when it persists, let the factory (on Kubernetes the gateway) reach https://api.anthropic.com: DNS, firewall, proxy',
+  }
 }
 
 /** what marking a pull request ready and enabling auto-merge on it needs of an app */

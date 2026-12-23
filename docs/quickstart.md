@@ -69,8 +69,8 @@ ok   docker disk    48.2 GB free in /var/lib/docker (docker's images, containers
 ok   database       schema version 4
 ok   disk           212.4 GB free in /home/you/codetiller
 ok   concurrency    at most 2 tasks at once (factory.max_concurrent)
-ok   model key      ANTHROPIC_API_KEY is set
-ok   forge          personal token (TILLER_GITHUB_TOKEN)
+ok   model key      ANTHROPIC_API_KEY is set; the model API accepts it
+ok   forge          personal token of your-login (TILLER_GITHUB_TOKEN)
 
 ready
 ```

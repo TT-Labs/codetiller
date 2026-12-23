@@ -580,6 +580,38 @@ it("counts the model API's own 429 answers, the retry-after of the last, and whe
   expect(headed.retry_after_s).toBeUndefined()
 })
 
+it("counts the model API's 401 answers: a run on a dead key does not read as one that asked nothing", async () => {
+  const token = await openRun()
+  const dead = {
+    type: 'error',
+    error: { type: 'authentication_error', message: 'invalid x-api-key' },
+  }
+  replies.push({ status: 401, json: dead }, { status: 401, json: dead })
+  const res = await ask(token)
+  expect(res.status).toBe(401)
+  expect(await res.json()).toEqual(dead)
+  expect((await ask(token)).status).toBe(401)
+  expect(await usageOf(token)).toMatchObject({
+    key_refused: 2,
+    key_refused_last: true,
+    requests: 0,
+    spent_usd: 0,
+  })
+  await admin('DELETE', `/admin/runs/${token}`)
+  expect(refusals.at(-1)).toMatch(
+    /^run closed \[.*\]: \$0\.0000 in 0 requests, 0 refused, 2 answered 401: the model API refuses the key$/,
+  )
+
+  // the key was replaced while the run went on: it did not end on it
+  const other = await openRun()
+  replies.push({ status: 401, json: dead }, { json: { usage: { output_tokens: 10 } } })
+  await ask(other)
+  await ask(other)
+  expect(await usageOf(other)).toMatchObject({ key_refused: 1, key_refused_last: false })
+  // the gateway's own 401 (a run it does not know) is not the model API's
+  expect((await ask('tiller-run-unknown-000000000000')).status).toBe(401)
+})
+
 it('a 429 that is no passing rate limit is not counted as one', async () => {
   const token = await openRun()
   // out of credit: no retry passes it, whatever headers it carries

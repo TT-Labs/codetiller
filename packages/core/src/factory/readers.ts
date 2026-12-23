@@ -1,5 +1,6 @@
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { keyRefusedText } from '../agents/agent.js'
 import { configHash } from '../config/config.js'
 import { type DepsMount, ensureDeps } from '../sandbox/deps.js'
 import { runIdFor } from '../util/ids.js'
@@ -832,7 +833,9 @@ export class Readers {
         return { report, verdict: reviewVerdict(report), word: renderReview(report, reader) }
       },
       failure: ({ agent }, limited) =>
-        `agent ${agent.exit}${limited ? " (the model API's rate limit)" : ''}`,
+        agent.key_refused
+          ? keyRefusedText(agent.key_refused)
+          : `agent ${agent.exit}${limited ? " (the model API's rate limit)" : ''}`,
       again: (why, run) => {
         retried = {
           text: `${who}'s report could not be read: ${why}; reading once more`,

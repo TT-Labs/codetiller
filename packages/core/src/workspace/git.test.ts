@@ -1,8 +1,11 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { UserError } from '../util/errors.js'
 import { forgeAuth, GitWorkspaces } from './git.js'
 
 const g = (cwd: string, ...a: string[]) =>
@@ -129,4 +132,44 @@ it('a fetch that fails for another reason is not retried', async () => {
   const { ws, dir } = remoteAndCache()
   g(dir, 'remote', 'set-url', 'origin', join(dir, 'nowhere.git'))
   await expect(ws.fetch('o/r')).rejects.toThrow(/nowhere/)
+})
+
+it('a credential the forge refuses is named in one line, for a clone and for a fetch', async () => {
+  // GitHub answers a bad token 401, for a public repository too; git's own words are a prompt
+  const forge = http.createServer((_, res) => {
+    res.writeHead(401, { 'www-authenticate': 'Basic realm="GitHub"' })
+    res.end()
+  })
+  await new Promise<void>((r) => forge.listen(0, '127.0.0.1', r))
+  const root = mkdtempSync(join(tmpdir(), 'tiller-git-'))
+  const config = join(root, 'gitconfig')
+  const url = `http://127.0.0.1:${(forge.address() as AddressInfo).port}/`
+  writeFileSync(config, `[url "${url}"]\n\tinsteadOf = https://github.com/\n`)
+  vi.stubEnv('GIT_CONFIG_GLOBAL', config)
+  try {
+    const auth = async () => 'Authorization: Basic abc'
+    const ws = new GitWorkspaces(join(root, 'cache'), {
+      auth,
+      credential: { name: 'the token in TILLER_GITHUB_TOKEN', fix: 'replace it' },
+    })
+    const failure = (p: Promise<unknown>) => p.then(String, (e: Error) => e)
+    const cloned = await failure(ws.ensureRepo('o/r', []))
+    expect(cloned).toBeInstanceOf(UserError)
+    expect((cloned as Error).message).toBe(
+      'GitHub rejects the token in TILLER_GITHUB_TOKEN (401) for o/r: it is invalid, expired or revoked; replace it',
+    )
+    // a cache from before the token went bad
+    const dir = ws.repoCache('o/r')
+    execFileSync('mkdir', ['-p', dir])
+    g(dir, 'init', '-q')
+    g(dir, 'remote', 'add', 'origin', 'https://github.com/o/r.git')
+    expect(await failure(ws.fetch('o/r'))).toBeInstanceOf(UserError)
+    expect(await failure(ws.ensureRepo('o/r', ['a'.repeat(40)]))).toBeInstanceOf(UserError)
+    // without a credential there is none to blame: git's error as it is
+    const bare = await failure(new GitWorkspaces(join(root, 'bare')).ensureRepo('o/r', []))
+    expect(bare).not.toBeInstanceOf(UserError)
+  } finally {
+    vi.unstubAllEnvs()
+    forge.close()
+  }
 })
