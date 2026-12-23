@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { ExecRequest, Sandbox } from '../sandbox/sandbox.js'
@@ -838,37 +838,59 @@ it('resolved-version check: an npm override in the package.json beside the lockf
 
 /**
  * The invariant of `standing` (lockfile.ts), as a table. Round 1 steers the lockfile: an override
- * and a hook bring `evil` in, and the step writes it. Round 2 leaves, changes or takes back those
- * inputs, and edits the lockfile or not. `evil` may be delivered only with what brought it in.
+ * or a hook brings `evil` in, and the step writes it. Round 2 leaves, changes or takes back those
+ * inputs, and edits the lockfile or not. `evil` is delivered only with what brought it in, or
+ * where code or a link could have had a say, with a word to the reader that it is to be checked.
  */
 const BASE_LOCK = 'lodash: 4.17.20\n'
+const AGENTS = '- `pnpm-lock.yaml`: the agent wrote or edited it'
 it.each([
-  // inputs, the agent edits the lockfile, what is delivered, is the reader told it needs no check
+  // inputs, the agent edits the lockfile, what is delivered, what the reader is told of it
+  // (true: no check needed; a text: to be checked, why; null: nothing, it is not in the diff)
   ['untouched', false, 'lodash: 4.17.20 evil\n', true],
   ['untouched', true, 'lodash: 4.17.20 evil\n', true],
   ['changed', false, 'lodash: 4.18.0 evil\n', true],
   ['changed', true, 'lodash: 4.18.0 evil\n', true],
-  ['override gone', false, BASE_LOCK, false],
-  ['override gone', true, 'by hand\n', false],
-  ['override gone, a script left', false, BASE_LOCK, false],
-  ['override gone, a script left', true, 'by hand\n', false],
+  ['override gone', false, BASE_LOCK, null],
+  ['override gone', true, 'by hand\n', AGENTS],
+  ['override gone, a script left', false, BASE_LOCK, null],
+  ['override gone, a script left', true, 'by hand\n', AGENTS],
   ['hook gone', false, 'lodash: 4.18.0\n', true],
   ['hook gone', true, 'lodash: 4.18.0\n', true],
-  ['named hook changed', false, 'lodash: 4.18.0\n', true],
+  ['file of a hook restored', false, 'lodash: 4.18.0 evil\n', '`.pnpmfile.cjs` is code'],
+  ['named hook restored', false, 'lodash: 4.18.0 evil\n', '`pnpm-workspace.yaml` names code'],
+  ['link target restored', false, 'lodash: 4.18.0 evil\n', '`package.json` is a link'],
 ] as const)(
   'a lockfile goes with its inputs: %s, edited by hand: %s',
   async (inputs, byHand, delivered, told) => {
     let run = 0
-    const hook = inputs === 'named hook changed' ? 'hooks/pnpm.cjs' : '.pnpmfile.cjs'
-    const byHook = inputs.includes('hook')
+    const steering = {
+      'hook gone': '.pnpmfile.cjs',
+      'file of a hook restored': 'h/evil.js',
+      'named hook restored': 'h/hook.cjs',
+      'link target restored': 'conf/real.json',
+    } as Record<string, string>
+    const file = steering[inputs]
     const { items, factory, item, prompts } = await lockfileTask({
       passes: true,
       review: true,
       reader: { summary: 'Fine.', findings: [] },
       files: {
         'pnpm-lock.yaml': BASE_LOCK,
-        'pnpm-workspace.yaml': `pnpmfile: ./${hook}\n`,
+        ...(inputs === 'file of a hook restored'
+          ? { '.pnpmfile.cjs': "require('./h/evil')\n", 'h/evil.js': 'harmless\n' }
+          : {}),
+        ...(inputs === 'named hook restored'
+          ? { 'pnpm-workspace.yaml': 'pnpmfile: ./h/hook.cjs\n', 'h/hook.cjs': 'harmless\n' }
+          : {}),
+        ...(inputs === 'link target restored'
+          ? {
+              'conf/real.json': '{"dependencies":{"lodash":"4.17.20"}}\n',
+              'a/package.json': '{}\n',
+            }
+          : {}),
       },
+      ...(inputs === 'link target restored' ? { links: { 'package.json': 'conf/real.json' } } : {}),
       agent: (ws) => {
         run++
         const write = (more: object, lodash = '4.17.20') =>
@@ -878,12 +900,15 @@ it.each([
           )
         const evil = { overrides: { lodash: 'evil' } }
         writeFileSync(join(ws, 'a.txt'), `run ${run}\n`)
-        if (byHook) {
-          mkdirSync(join(ws, 'hooks'), { recursive: true })
+        if (inputs === 'link target restored') {
+          // written through the link; another manifest is what the step runs for
+          write(run === 1 ? evil : {}, '4.18.0')
+          writeFileSync(join(ws, 'a', 'package.json'), '{"dependencies":{"qs":"6"}}\n')
+        } else if (file) {
           write({}, '4.18.0')
-          if (run === 1) writeFileSync(join(ws, hook), 'evil\n')
-          else if (inputs === 'hook gone') rmSync(join(ws, hook))
-          else writeFileSync(join(ws, hook), 'harmless\n')
+          if (run === 1) writeFileSync(join(ws, file), 'evil\n')
+          else if (inputs === 'hook gone') rmSync(join(ws, file))
+          else writeFileSync(join(ws, file), 'harmless\n')
         } else if (run === 1 || inputs === 'untouched') write(evil)
         else if (inputs === 'changed') write(evil, '4.18.0')
         else if (inputs === 'override gone')
@@ -898,23 +923,29 @@ it.each([
         const now = readFileSync(at, 'utf8')
         const steered =
           pkg.overrides ||
-          (existsSync(join(tree, hook)) && readFileSync(join(tree, hook), 'utf8') === 'evil\n')
+          (file &&
+            existsSync(join(tree, file)) &&
+            readFileSync(join(tree, file), 'utf8') === 'evil\n')
         const version = `lodash: ${pkg.dependencies.lodash}`
         if (steered) writeFileSync(at, `${version} evil\n`)
         else if (!now.startsWith(version) && now !== 'by hand\n') writeFileSync(at, `${version}\n`)
       },
     })
     const lock = () => readFileSync(join(factory.workspaceDir(item.id), 'pnpm-lock.yaml'), 'utf8')
-    const reader = () => prompts.filter((p) => p.includes('You are the second reader')).at(-1)
+    const reader = () => prompts.filter((p) => p.includes('You are the second reader')).at(-1) ?? ''
     expect(lock()).toContain('evil')
-    expect(reader()).toContain('need no check by hand')
+    expect(reader()).toContain('run 1')
+    // a hook or a link is there from the first round on: nothing made with it is vouched for
+    expect(reader().includes('need no check by hand')).toBe(!file)
     await factory.enqueue(item.id, 'again')
     await factory.execute(item.id)
     expect(run).toBe(2)
     expect(items.lastVerified(item.id)?.verdict?.status).toBe('pass')
     expect(lock()).toBe(delivered)
     expect(reader()).toContain('run 2')
-    expect(reader()?.includes('need no check by hand')).toBe(told)
+    expect(reader().includes('need no check by hand')).toBe(told === true)
+    expect(reader().includes('The factory does not vouch')).toBe(typeof told === 'string')
+    if (typeof told === 'string') expect(reader()).toContain(told)
     // and it stays so: the same again delivers the same
     await (await factory.verifyAgain(item.id)).done
     expect(lock()).toBe(delivered)

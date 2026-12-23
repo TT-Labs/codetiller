@@ -1673,7 +1673,8 @@ it("a lockfile the agent edited after the factory wrote it is not passed to the 
   expect(items.lastVerified(item.id)?.verdict?.status).toBe('pass')
   expect(reviews().length).toBeGreaterThan(before)
   expect(reviews().at(-1)).toContain('evil.example')
-  expect(reviews().at(-1)).not.toContain('## What the factory')
+  expect(reviews().at(-1)).toContain('- `pnpm-lock.yaml`: the agent wrote or edited it')
+  expect(reviews().at(-1)).not.toContain('need no check by hand')
 }, 30_000)
 
 it('without a lockfile step the second reader gets no section on what the factory wrote', async () => {

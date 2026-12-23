@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -587,6 +588,8 @@ export async function lockfileTask(
     failOn?: RegExp
     /** more files of the default branch; `null` profile = the repository's own */
     files?: Record<string, string>
+    /** links of the default branch, in place of what is there: path → target */
+    links?: Record<string, string>
     profile?: string | null
     /** what the agent changes besides lodash in package.json */
     agent?: (ws: string, fx: { items: WorkItems }) => void
@@ -640,6 +643,10 @@ export async function lockfileTask(
   for (const [p, t] of Object.entries(pm.files ?? {})) {
     mkdirSync(join(remote, p, '..'), { recursive: true })
     writeFileSync(join(remote, p), t)
+  }
+  for (const [p, target] of Object.entries(pm.links ?? {})) {
+    rmSync(join(remote, p), { force: true })
+    symlinkSync(target, join(remote, p))
   }
   const g = (...a: string[]) => execFileSync('git', a, { cwd: remote, encoding: 'utf8' }).trim()
   g('add', '-A')

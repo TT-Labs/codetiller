@@ -12,6 +12,7 @@ import { isAncestor } from './git-read.js'
 import { detailOf, type WorkEvent } from './model.js'
 import type { TaskRepo } from './repo.js'
 import { parseJson } from './resolved-version.js'
+import type { LockfileNote } from './review.js'
 import { shellQuote } from './verdict.js'
 
 /**
@@ -374,40 +375,6 @@ async function decides(repo: TaskRepo, from: string, to: string, paths: string[]
   return false
 }
 
-/** the words of a settings file that could name a file: `pnpmfile=./hooks/pnpm.cjs` */
-const NAMES = /[^\s"'`,;=:()[\]{}<>|&]+/g
-/** Is `path` a file whose text may name others the package manager loads: its settings, a hook? */
-const naming = (path: string) =>
-  !!installFile(path)?.names || /(^|\/)\.pnpmfile\.[cm]?js$/.test(path)
-
-/**
- * Those of the changed `paths` that the package manager reads when it writes `lockfile`: the
- * manifests, its settings and hooks, and a file that one of those names, at either commit.
- */
-async function inputsAmong(
-  repo: TaskRepo,
-  lockfile: string,
-  from: string,
-  to: string,
-  paths: string[],
-): Promise<string[]> {
-  const reads = (p: string) => readsFor({ lockfile }, p)
-  const rest = paths.filter((p) => !reads(p) && !isLockfile(p))
-  if (!rest.length) return paths.filter(reads)
-  const named = new Set<string>()
-  for (const commit of [from, to])
-    for (const p of await repo.paths(commit)) {
-      if (!reads(p)) continue
-      // of the manifests only the one beside the lockfile: a large workspace has hundreds
-      const manifest = MANIFESTS.includes(basename(p)) && dirOf(p) === dirOf(lockfile)
-      if (!manifest && !naming(p)) continue
-      const text = (await regularAt(repo, commit, p)) ?? ''
-      for (const word of (manifest ? dependencyPart(p, text) : text).match(NAMES) ?? [])
-        named.add(basename(word))
-    }
-  return paths.filter((p) => reads(p) || (rest.includes(p) && named.has(basename(p))))
-}
-
 /** the newest record that speaks of the lockfile: it replaces every older one */
 const newest = (records: LockfileRecord[] | undefined, file: string) =>
   records
@@ -418,8 +385,9 @@ const newest = (records: LockfileRecord[] | undefined, file: string) =>
  * Whose is the lockfile at `head`? The invariant of the step and of what the second reader is told:
  *
  *   a lockfile is vouched for only while it is what the step makes of the base's lockfile and of
- *   the inputs AT THIS HEAD. The inputs are all that the diff shows of what steered it, so once
- *   one of them is changed or taken back, what it brought in must go as well.
+ *   the inputs AT THIS HEAD: once one of them is changed or taken back, what it brought in must
+ *   go as well. The inputs are the files of the list; where a file outside it could have a say
+ *   ({@link steeredBy}: code, a link), the lockfile is kept all the same, but never vouched for.
  *
  * `null`: not the step's (never made by it, edited since, or its newest record says it was not made
  * from the base's). Else the step's, and its inputs since then are the `same`, `edited` in what
@@ -438,23 +406,81 @@ async function standing(
   const paths = await differing(repo, r.commit, head)
   if (paths.includes(file)) return null
   if (r.base !== base) return 'stale'
-  const inputs = await inputsAmong(repo, file, r.commit, head, paths)
+  const inputs = paths.filter((p) => readsFor({ lockfile: file }, p))
   if (!inputs.length) return 'same'
   return (await decides(repo, r.commit, head, inputs)) ? 'stale' : 'edited'
 }
 
-/** Those of `files` that hold no entry of the agent's at `head`: see {@link standing}. */
-export async function vouchedFor(
+/** a file of the install that is code */
+const HOOK = /(^|\/)(\.pnpmfile\.[cm]?js|setup\.py|\.yarn\/(plugins|releases)\/.*)$/i
+/** a setting that names code, or a path to a script */
+const NAMES_CODE =
+  /pnpmfile|yarn[-_]?path|plugins|config[-_]?dependencies|node[-_]?options|script[-_]?shell|_\.source|\/[^\s"']*\.([cm]?[jt]s|sh|py)\b/i
+
+/**
+ * Why what the package manager wrote into `lockfile` may come from more than the files that
+ * {@link readsFor} knows: a hook runs code, which reads what it likes, and a link leads elsewhere.
+ * Not followed: said. null = manifests and settings are plain files that name no code.
+ */
+async function steeredBy(
   repo: TaskRepo,
-  records: LockfileRecord[],
-  files: string[],
+  commit: string,
+  tree: { mode: string; path: string }[],
+  lockfile: string,
+): Promise<string | null> {
+  for (const { mode, path } of tree) {
+    if (!readsFor({ lockfile }, path)) continue
+    if (!mode.startsWith('100')) return `\`${path}\` is a link, not a file`
+    if (HOOK.test(path)) return `\`${path}\` is code that decides what goes into it`
+    let code: RegExp | undefined
+    if (basename(path) === 'pyproject.toml') code = /^\s*dynamic\s*=/m
+    else if (basename(path) === 'package.json') {
+      if (dirOf(path) === dirOf(lockfile)) code = /"packageManager"\s*:\s*"[^"]*:\/\//
+    } else if (!installFile(path)?.manifest && !/(^|\/)patches\//.test(path)) code = NAMES_CODE
+    if (code?.test(await repo.git(['show', `${commit}:${path}`])))
+      return `\`${path}\` names code that decides what goes into it`
+  }
+  return null
+}
+
+/**
+ * The lockfiles that differ between `base` and `head`, for the second reader: by whom each was last
+ * written, and why it is to be checked (null = vouched for).
+ */
+export async function lockfileNotes(
+  repo: TaskRepo,
+  events: WorkEvent[],
   base: string,
   head: string,
-): Promise<string[]> {
-  const out: string[] = []
-  for (const f of files) {
-    const is = await standing(repo, records, f, base, head)
-    if (is === 'same' || is === 'edited') out.push(f)
+): Promise<LockfileNote[]> {
+  const writes = events.flatMap((e) => detailOf(e, 'lockfile_written') ?? [])
+  const files = (await differing(repo, base, head)).filter(
+    (f) => isLockfile(f) || writes.some((w) => w.files.includes(f)),
+  )
+  if (!files.length) return []
+  const tree = (await repo.git(['ls-tree', '-r', '-z', '--full-tree', head]))
+    .split('\0')
+    .filter(Boolean)
+    .map((e) => ({ mode: e.slice(0, 6), path: e.slice(e.indexOf('\t') + 1) }))
+  const out: LockfileNote[] = []
+  for (const file of files) {
+    if (!tree.some((e) => e.path === file)) continue
+    const by = writes.filter((w) => w.files.includes(file)).at(-1)
+    const still =
+      by &&
+      (await isAncestor(repo, by.commit, head).catch(() => false)) &&
+      !(await differing(repo, by.commit, head)).includes(file)
+    if (!still) {
+      // a manifest (go.mod) is the agent's anyway
+      if (isLockfile(file)) out.push({ file, check: 'the agent wrote or edited it' })
+      continue
+    }
+    const is = await standing(repo, lockfileRecords(events), file, base, head)
+    const check =
+      is === 'same' || is === 'edited'
+        ? await steeredBy(repo, head, tree, file)
+        : "it was not made from the base's lockfile alone, so an entry the agent wrote may be in it"
+    out.push({ file, by, check })
   }
   return out
 }
@@ -505,7 +531,7 @@ async function startOf(deps: LockfileDeps, s: Step, base: string, head: string):
       : { keep: true, reset: false, derived: true }
   const paths = await differing(repo, base, head)
   // one lockfile stands for all of a step: they are made from the same files
-  const inputs = await inputsAmong(repo, s.derived[0] as string, base, head, paths)
+  const inputs = paths.filter((p) => readsFor({ lockfile: s.derived[0] as string }, p))
   if (await decides(repo, base, head, inputs)) return { reset: true, derived: true }
   return { reset: false, derived: untouched }
 }

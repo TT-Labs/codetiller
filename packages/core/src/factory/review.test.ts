@@ -230,51 +230,45 @@ it("the lockfile step's timeline entry: its text, and what the text names as dat
 })
 
 it("the reader's factory section: what the factory wrote and checked, nothing when it did neither", () => {
-  expect(factorySection({ written: [] })).toBe('')
-  expect(factorySection({ written: [], resolved: [] })).toBe('')
-  const written = [
-    {
-      files: ['pnpm-lock.yaml'],
-      commands: ['pnpm i'],
-      commit: 'abcdef12',
-      derived: ['pnpm-lock.yaml'],
-    },
-  ]
+  expect(factorySection({ lockfiles: [] })).toBe('')
+  expect(factorySection({ lockfiles: [], resolved: [] })).toBe('')
+  const by = { commands: ['pnpm i'], commit: 'abcdef12' }
+  const lockfiles = [{ file: 'pnpm-lock.yaml', by, check: null }]
   const both = factorySection({
-    written,
+    lockfiles,
     resolved: ['resolved lodash 4.18.1: allowed (target)'],
   })
   expect(both).toContain('## What the factory wrote and checked after the agent')
-  expect(both).toContain('- `pnpm-lock.yaml`: `pnpm i`, commit abcdef12')
+  expect(both).toContain('- `pnpm-lock.yaml`: `pnpm i`, commit abcdef12\n')
   expect(both).toContain('need no check by hand')
   expect(both).toContain('Whether the manifest change that caused them is right is still yours')
+  expect(both).not.toContain('does not vouch')
   expect(both).toContain('- resolved lodash 4.18.1: allowed (target)')
   // the heading names only what is there
-  const wrote = factorySection({ written })
+  const wrote = factorySection({ lockfiles })
   expect(wrote).toMatch(/^## What the factory wrote after the agent\n/)
   expect(wrote).not.toContain('checked')
   expect(wrote).not.toContain('resolved-version')
-  const checked = factorySection({ written: [], resolved: ['resolved lodash 4.18.1: allowed'] })
+  const checked = factorySection({ lockfiles: [], resolved: ['resolved lodash 4.18.1: allowed'] })
   expect(checked).toMatch(/^## What the factory checked after the agent\n/)
   expect(checked).not.toContain('need no check by hand')
 })
 
-it("the reader's factory section vouches only for files made from the base's lockfile", () => {
-  const go = { files: ['go.mod', 'go.sum'], commands: ['go mod tidy'], commit: 'abcdef12' }
-  const [vouched, rest] = factorySection({ written: [{ ...go, derived: ['go.sum'] }] }).split(
-    'An entry the agent wrote may still be in these files',
-  )
-  expect(vouched).toContain('need no check by hand')
-  expect(vouched).toContain('- `go.sum`: `go mod tidy`, commit abcdef12')
-  expect(vouched).not.toContain('- `go.mod`')
-  expect(rest).toContain('- `go.mod`: `go mod tidy`, commit abcdef12')
-  expect(rest).not.toContain('go.sum')
-  // written by a build that started from the change's own lockfile, or by a `lock` of the profile
-  for (const w of [go, { ...go, derived: [] }]) {
-    const text = factorySection({ written: [w] })
-    expect(text).toContain('- `go.mod`, `go.sum`: `go mod tidy`, commit abcdef12')
-    expect(text).not.toContain('need no check by hand')
-  }
+it("the reader's factory section says which lockfiles are to be checked, and why", () => {
+  const by = { commands: ['go mod tidy'], commit: 'abcdef12' }
+  const [vouched, rest] = factorySection({
+    lockfiles: [
+      { file: 'go.sum', by, check: null },
+      { file: 'go.mod', by, check: 'a reason' },
+    ],
+  }).split('The factory does not vouch for these files')
+  expect(vouched).toContain('- `go.sum`: `go mod tidy`, commit abcdef12\n')
+  expect(vouched).not.toContain('go.mod')
+  expect(rest).toContain('- `go.mod`: `go mod tidy`, commit abcdef12; a reason\n')
+  const edited = factorySection({ lockfiles: [{ file: 'uv.lock', check: 'the agent edited it' }] })
+  expect(edited).toMatch(/^## Lockfiles to check\n/)
+  expect(edited).toContain('- `uv.lock`: the agent edited it\n')
+  expect(edited).not.toContain('need no check by hand')
 })
 
 const auto = { enabled: true, fix: 'auto' as const, level: 'concerns' as const, max_rounds: 1 }
