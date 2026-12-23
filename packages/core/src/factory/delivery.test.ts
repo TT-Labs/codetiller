@@ -150,6 +150,7 @@ async function openedBefore(
   open: (head: string, body: string) => OpenPullRequest | undefined,
   comment: (body: string) => void = () => {},
   account: () => Promise<string | undefined> = async () => 'tiller[bot]',
+  before: (items: WorkItems) => void = () => {},
 ) {
   let items: WorkItems | undefined
   let body = ''
@@ -158,6 +159,7 @@ async function openedBefore(
     prs: [],
     before: (i) => {
       items = i
+      before(i)
     },
     forge: {
       openDraft: async (pr) => {
@@ -246,6 +248,37 @@ it("an adopted pull request is a person's when the factory's account cannot be r
   )
   expect(fx.items.pulls.pr(fx.item.id)?.number).toBe(9)
   expect(settled(fx.items.events(fx.item.id), 9, 'any')).toBe('pull request')
+})
+
+it("a person's pull request is never on record without the entries that say so, wherever adopting stops", async () => {
+  // what a crash at that moment would leave behind
+  const left = () => {
+    const pr = store?.sql.one('SELECT number FROM work_prs')
+    const causes = store?.sql
+      .all<{ cause: string }>('SELECT cause FROM work_events WHERE cause IS NOT NULL')
+      .map((e) => e.cause)
+    return { pr, entries: ['pr_adopted', 'auto_merge_human'].filter((c) => causes?.includes(c)) }
+  }
+  let store: WorkItems['store'] | undefined
+  const seen: ReturnType<typeof left>[] = []
+  await openedBefore(
+    (head) => ({ number: 9, url: URL_9, head, author: 'alice', body: 'My own words' }),
+    () => {
+      seen.push(left())
+      throw new Error('502')
+    },
+    async () => {
+      seen.push(left())
+      return 'tiller[bot]'
+    },
+    (items) => {
+      store = items.store
+    },
+  )
+  expect(seen).toEqual([
+    { pr: undefined, entries: [] },
+    { pr: { number: 9 }, entries: ['pr_adopted', 'auto_merge_human'] },
+  ])
 })
 
 it('a pull request at a commit the factory did not push is not adopted', async () => {

@@ -308,9 +308,10 @@ export class Delivery {
       const pr: PullRequest | OpenPullRequest = await forge
         .openDraft(wanted)
         .catch((e: Error) => this.alreadyOpen(item, wanted, e))
-      items.pulls.setPr(item.id, pr, target ?? null)
       const found = 'head' in pr ? pr : undefined
-      const said = !found || (await this.adopted(item, found, wanted.body, head, run.id))
+      if (!found) items.pulls.setPr(item.id, pr, target ?? null)
+      const said =
+        !found || (await this.adopt(item, found, target ?? null, wanted.body, head, run.id))
       // a refusal in the body is said: a later run that repeats it gets no comment
       for (const f of stillOpen)
         if (said && f.proof.refusal)
@@ -364,9 +365,10 @@ export class Delivery {
    * alone can be a person's (a personal token is a person's account, and anyone can write the
    * line). A person's is a pull request a human is on: the factory never turns auto-merge on for it. Returns whether the pull request has the text.
    */
-  private async adopted(
+  private async adopt(
     item: WorkItem,
     pr: OpenPullRequest,
+    target: string | null,
     body: string,
     head: string,
     runId: string | undefined,
@@ -379,23 +381,27 @@ export class Delivery {
     const own =
       account !== undefined && pr.author === account && pr.body.includes(openedFor(item.id))
     const by = own ? 'by the factory' : `by ${pr.author ?? 'someone else'}`
-    items.say(
-      item.id,
-      'pr',
-      {
-        text: `adopted PR #${pr.number}: ${pr.url} (already open for the branch, opened ${by}; its title, description and draft state stay as they are)`,
-        cause: 'pr_adopted',
-        detail: { pr: pr.number, own },
-      },
-      runId,
-    )
-    if (!own)
+    // together: a person's pull request on record without its entries would pass for the factory's
+    items.store.db.transaction(() => {
+      items.pulls.setPr(item.id, pr, target)
       items.say(
         item.id,
         'pr',
-        humanEvent(pr.number, head, `the pull request was opened ${by}`, false),
+        {
+          text: `adopted PR #${pr.number}: ${pr.url} (already open for the branch, opened ${by}; its title, description and draft state stay as they are)`,
+          cause: 'pr_adopted',
+          detail: { pr: pr.number, own },
+        },
         runId,
       )
+      if (!own)
+        items.say(
+          item.id,
+          'pr',
+          humanEvent(pr.number, head, `the pull request was opened ${by}`, false),
+          runId,
+        )
+    })()
     const plain = (text: string) => text.replaceAll('\r\n', '\n').trim()
     if (plain(pr.body) === plain(body)) return true
     // without the closing line: the factory did not open this one with this text

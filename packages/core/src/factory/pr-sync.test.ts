@@ -770,6 +770,46 @@ it("after a switch from a personal token to an app, the old account's words on i
   expect(items.events(item.id).some((e) => e.cause === 'auto_merge_human')).toBe(true)
 })
 
+it("while the factory's account cannot be read, a comment that may be its own ends no auto-merge and turns none on", async () => {
+  const head = 'a'.repeat(40)
+  const { items, factory, item, live } = withPr([], {
+    state: 'open',
+    merged: false,
+    conflict: false,
+    head,
+    author: 'tiller[bot]',
+  })
+  items.pulls.addPush(item.id, head)
+  items.store.sql.run("UPDATE work_items SET source = 'dependabot' WHERE id = ?", item.id)
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  deps.repos = repoSettings({ 'o/r': { security: { sources: ['dependabot'], merge: 'auto' } } })
+  let known = false
+  let enabled = 0
+  Object.assign(deps.forge as Forge, {
+    account: async () => {
+      if (!known) throw new Error('502')
+      return 'jan'
+    },
+    autoMergeGate: async () => ({ branch: 'main', allowed: true, squash: true, required: ['ci'] }),
+    enableAutoMerge: async () => {
+      enabled++
+      return { readied: true, enabled: true, state: 'BLOCKED' }
+    },
+    disableAutoMerge: async () => {},
+  })
+  const taken = () => items.events(item.id).some((e) => e.cause === 'auto_merge_human')
+  live.comments = [prComment(1, 'Run 1 pushed', { author: 'jan' })]
+  expect((await factory.syncPrs()).errors).toEqual([])
+  expect(taken()).toBe(false)
+  known = true
+  await factory.syncPrs()
+  expect(taken()).toBe(false)
+  live.comments.push(prComment(2, 'wait', { author: 'alice' }))
+  await factory.syncPrs()
+  expect(taken()).toBe(true)
+  expect(enabled).toBe(0)
+})
+
 it("the factory's account is asked for once per pass, also when that fails", async () => {
   const { items, factory, item } = withPr([])
   const second = items.create({ ...item, title: 'Second' })
