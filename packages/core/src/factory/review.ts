@@ -916,11 +916,15 @@ export function provenTestText(p: ProvenTest): string {
   ].join('\n')
 }
 
+/** white space that does not end a line */
+const LINE_SPACE = String.raw`[^\S\n\r\u2028\u2029]`
 /**
  * What may stand before an answer line of the agent's summary (`Fixed finding …`, `Refuse …`),
- * as a pattern: a quote, a list marker (a numbered one too), emphasis, a backtick.
+ * as a pattern: a quote, a list marker (a numbered one too), emphasis, a backtick. White space
+ * of the line only, never a line's end: used after `^` over many lines, a class that crossed
+ * lines would read every run of blank lines once per line of it.
  */
-export const ANSWER_START = String.raw`[\s>*_\`+-]*(?:\d+[.)][\s*_\`]*)?`
+export const ANSWER_START = String.raw`(?:${LINE_SPACE}|[>*_\`+-])*(?:\d+[.)](?:${LINE_SPACE}|[*_\`])*)?`
 /** what follows the answer's subject: a colon, emphasis around it */
 export const ANSWER_SEP = String.raw`[*_\`]*[ \t]*:[*_\`]*[ \t]*`
 /**

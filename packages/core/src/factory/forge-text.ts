@@ -22,7 +22,7 @@
  */
 export function forgeSafe(text: string): string {
   return (
-    refs(text)
+    refs(text.replace(CONTROL, ''))
       // `![alt](url)`: a link text, nothing is fetched until a human clicks
       .replace(/!(?=\[)/g, `!${BREAK}`)
       .replace(HTML, `<${BREAK}`)
@@ -133,10 +133,20 @@ const ENTITY = /&(?=[A-Za-z][A-Za-z0-9]{1,31};|#\d{1,7};|#[xX][0-9A-Fa-f]{1,6};)
  * `mermaid`, `geojson`, `topojson`, `stl`): a diagram can name an image or a style sheet, which
  * the reader's browser then fetches. The language is the first word of the info string
  * (CommonMark 4.5; spaces before it are dropped, so the break goes inside the word). Taken
- * wherever backticks or tildes are followed by such a word, not only where a fence may open.
+ * wherever backticks or tildes are followed by such a word, not only where a fence may open,
+ * and whatever but a letter stands between them (`{mermaid}`, `.mermaid`, `{.mermaid}`), so that
+ * nothing rests on which of those the forge reads as the language. Only a run's first backtick
+ * is tried, so a long run is read once.
  * Mathematics (`$…$`, a `math` fence) is left: it draws from the text alone, as far as is known.
  */
-const DRAWN_FENCE = /((?:`{3,}|~{3,})[ \t]*)(mermaid|geojson|topojson|stl)/gi
+const DRAWN_FENCE = /((?:(?<!`)`{3,}|(?<!~)~{3,})[^A-Za-z\r\n`~]*)(mermaid|geojson|topojson|stl)/gi
+/**
+ * Control characters other than tab and the ends of a line: they show as nothing, and a parser
+ * may take one for white space (a form feed before a fence's language) where a pattern here does
+ * not. Dropped from a body before anything else.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is dropped
+const CONTROL = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g
 /**
  * what shows as nothing: format characters (but U+200C and U+200D, the joiners), and control
  * characters other than the white space a line is made of

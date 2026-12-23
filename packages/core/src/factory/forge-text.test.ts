@@ -210,3 +210,27 @@ it('no mix of backticks, newlines, escapes and entities leaves anything active',
     expect(seen(out), JSON.stringify(text)).toBe(text)
   }
 })
+
+it('a drawn fence is broken whatever stands before its language, and a long run is read once', () => {
+  const Z = '​'
+  for (const info of [
+    '\fmermaid',
+    '\vmermaid',
+    '\u0000mermaid',
+    '{mermaid}',
+    '.mermaid',
+    ' {.mermaid}',
+    ' mermaid',
+    ' = geojson',
+  ])
+    expect(forgeSafe(`\`\`\`${info}\nx\n\`\`\``), JSON.stringify(info)).not.toMatch(
+      /mermaid|geojson/i,
+    )
+  expect(forgeSafe('```\fmermaid')).toBe(`\`\`\`m${Z}ermaid`)
+  expect(forgeSafe('~~~{.Mermaid}')).toBe(`~~~{.M${Z}ermaid}`)
+  // control characters show as nothing and are dropped; tabs and line ends stay
+  expect(forgeSafe('a\u0007b\tc\r\nd\u001b[31m')).toBe('ab\tc\r\nd[31m')
+  const t0 = performance.now()
+  forgeSafe(`${'`'.repeat(200_000)} ${'~'.repeat(200_000)}`)
+  expect(performance.now() - t0).toBeLessThan(200)
+})

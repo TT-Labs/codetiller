@@ -466,3 +466,16 @@ it("a round reading that carries a proven finding shows that finding's proof, wi
   // a proof of a reading not of this task's readings is not shown
   expect(proofStatus(round, [round], proofs, [], NEW, EVERY)).toEqual([])
 })
+
+it('a summary of blank lines is read in a moment', () => {
+  const blank = '\n'.repeat(200_000)
+  const t0 = performance.now()
+  expect(parseRefusals(blank).size).toBe(0)
+  expect(parseRefusals(`${'\r\n \t'.repeat(50_000)}Refuse test src/a.test.ts: no`).size).toBe(1)
+  expect(performance.now() - t0).toBeLessThan(100)
+  // what stands before an answer is still taken, on its own line
+  expect([
+    ...parseRefusals('\n\n  > - **Refuse test `src/__tests__/a.test.ts:12`: no**\n'),
+  ]).toEqual([['src/__tests__/a.test.ts', 'no']])
+  expect(parseRefusals('1. Refuse test src/a.test.ts no colon').size).toBe(0)
+})
