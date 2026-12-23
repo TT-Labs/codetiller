@@ -1,6 +1,5 @@
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AgentResult } from '../agents/agent.js'
 import { configHash } from '../config/config.js'
 import { type DepsMount, ensureDeps } from '../sandbox/deps.js'
 import { UserError } from '../util/errors.js'
@@ -32,6 +31,7 @@ import {
 } from './fix-round.js'
 import type { PrStatus } from './forge.js'
 import { forgeSafe } from './forge-text.js'
+import { fileAt, hasCommit, isAncestor, repoFactoryFile } from './git-read.js'
 import {
   lastSaidNotImported,
   notImportedEvent,
@@ -43,14 +43,13 @@ import type { WorkItems } from './items.js'
 import { spentOver } from './launcher.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
 import { readManifest } from './manifest.js'
-import { attemptNote, issueText, prBody } from './messages.js'
+import { attemptNote, issueText, markersRemain, prBody } from './messages.js'
 import type { EventCause, WorkEvent, WorkItem, WorkRun } from './model.js'
 import { commitMessage, prTitle } from './naming.js'
-import { REPO_FACTORY_FILE } from './preflight.js'
 import { type ProofFile, type ProofResult, proveFindings, takeProofFiles } from './proof.js'
 import { PushFailed, pushFailedText } from './push-text.js'
-import { rateLimited } from './rate-limit.js'
-import { blocked, describeFacts, type RegistryFacts, registryFacts } from './registry-facts.js'
+import { readTwice } from './read-twice.js'
+import { blocked, describeFacts, type RegistryFacts, taskRegistryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 import type { RereadCandidate, RereadResult } from './reread.js'
 import {
@@ -336,7 +335,7 @@ export class Delivery {
     // a merge committed with its conflict markers is not something to run tests on, let alone push
     const unresolved = await repo.markers(head)
     if (unresolved.length) {
-      const note = `verification failed: conflict markers remain in ${unresolved.slice(0, 10).join(', ')}`
+      const note = markersRemain(unresolved)
       items.verified(item.id, note, bareVerdict('fail', item.source), run.id)
       return { pushed: false, note, status: 'fail' }
     }
@@ -700,11 +699,8 @@ export class Delivery {
       const facts = covered.ecosystem.id === 'npm' ? await this.factsAtBase(item, repo, log) : null
       const manifests = [...new Set(alerts.map((a) => a.manifest))].sort()
       const name = alerts[0]?.package ?? ''
-      // not in the tree = not there; there but `git show` fails = cannot be read
-      const at = (commit: string) => async (path: string) => {
-        const listed = await repo.git(['ls-tree', '--name-only', commit, '--', path])
-        return listed.trim() ? repo.git(['show', `${commit}:${path}`]) : null
-      }
+      // null = not there; a file that is there and fails to read is one that cannot be read
+      const at = (commit: string) => (path: string) => fileAt(repo, commit, path)
       const eco = covered.ecosystem
       const headReading = await readResolvedOf(eco, at(head), manifests, name)
       // the base as verification measures the change: where `head` left the base branch
@@ -764,19 +760,7 @@ export class Delivery {
     // read at this base: used as they are, unless the last read failed in a way that may pass
     if (last?.base === item.base_commit && last.status !== 'retry') return last.facts
     const profile = await this.base.profiles.forTask(item)
-    const api = this.deps.tracker?.dependabot
-    const alert = api?.alert?.bind(api)
-    const result = await registryFacts(
-      {
-        sandbox: this.deps.sandbox,
-        image: profile.image,
-        read: (path) => repo.git(['show', `${item.base_commit}:${path}`]).catch(() => null),
-        alert: alert && ((n) => alert(item.repo, n)),
-        refreshed: (a) => this.items.alerts.setRange(item.repo, item.source, a),
-        log,
-      },
-      this.items.alerts.forItem(item.id),
-    )
+    const result = await taskRegistryFacts(this.deps, item, { repo, image: profile.image, log })
     const was = last
       ? ` (read at ${last.base.slice(0, 8)}, the base is ${item.base_commit.slice(0, 8)} now)`
       : ''
@@ -1220,11 +1204,10 @@ export class Delivery {
     const cutOff = this.items.cutOffRuns(item.id)
     if (!answersSentFindings(this.items.events(item.id), run.id, cutOff)) return undefined
     const repo = this.base.paths.repo(item.id)
-    const ancestor = await repo
-      .git(['merge-base', '--is-ancestor', previous.head, head])
-      .then(() => true)
-      .catch(() => false)
-    if (!ancestor) return undefined
+    // a branch made again from a new base: its repository no longer has the commit read last.
+    // Any other failure to tell is an error of the reading, not a "no"
+    if (!(await hasCommit(repo, previous.head))) return undefined
+    if (!(await isAncestor(repo, previous.head, head))) return undefined
     return { from: previous.head, previous: previous.report, sent: previous.sent }
   }
 
@@ -1276,10 +1259,8 @@ export class Delivery {
    * error of the verification also when no unstable test is known.
    */
   private async unstableFor(item: WorkItem) {
-    const file = (await this.base.paths.repo(item.id).files(item.base_commit, '.factory')).find(
-      (f) => f.path === REPO_FACTORY_FILE,
-    )
-    const settings = verifySettings(file?.text)
+    const file = await repoFactoryFile(this.base.paths.repo(item.id), item.base_commit)
+    const settings = verifySettings(file)
     const tests = this.items.repos.unstable(item.repo)
     if (!tests.length) return undefined
     return {
@@ -1327,10 +1308,7 @@ export class Delivery {
     const factory = this.operatorReviewFor(item)
     const repo = this.base.paths.repo(item.id)
     if (!(await repo.exists())) return factory
-    const file = (await repo.files(item.base_commit, '.factory')).find(
-      (f) => f.path === REPO_FACTORY_FILE,
-    )
-    return resolveReview(factory, file?.text)
+    return resolveReview(factory, await repoFactoryFile(repo, item.base_commit))
   }
 
   /**
@@ -1476,11 +1454,7 @@ export class Delivery {
     log: (m: string) => void,
   ): Promise<{ status: 'pass' | 'fail' | 'error'; note: string }> {
     const unresolved = await repo.markers(head)
-    if (unresolved.length)
-      return {
-        status: 'fail',
-        note: `verification failed: conflict markers remain in ${unresolved.slice(0, 10).join(', ')}`,
-      }
+    if (unresolved.length) return { status: 'fail', note: markersRemain(unresolved) }
     try {
       const profile = await this.base.profiles.forTask(item)
       const unstable = await this.unstableFor(item)
@@ -1943,78 +1917,53 @@ export class Delivery {
       })
       return { runId, dir, agent, usage, tree: prove ? tree : undefined }
     }
-    let report: ReviewReport | null = null
-    let verdict: ReviewVerdict = 'error'
-    let word = ''
     /** why the first report was read once more, and that first reading's run; null = it was not */
-    let retried: { text: string; run_id: string } | null = null
-    /** the model API's rate limit ended the reading (`rateLimited`): how long it asked to wait */
-    let limited: { retryAfterS?: number } | undefined
+    let retried = null as { text: string; run_id: string } | null
     /** the report did not parse and was not read once more: the review budget is spent */
     let budget = false
-    const agents: AgentResult[] = []
-    let runId = ''
-    let runDir = ''
     /** the test files the reading's findings name, taken out of its export */
     let taken: Awaited<ReturnType<typeof takeProofFiles>> | undefined
-    // A report that does not parse (cut off, malformed JSON) is a fault of the model's output:
-    // the change is read once more before the reading counts as failed.
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const run = await readOnce()
+    const reading = await readTwice({
+      read: readOnce,
+      parse: ({ agent }) => {
+        const report = round
+          ? classified(
+              roundReport(round.previous, round.sent, parseRoundAnswer(agent.finalText), base),
+              classify ?? 'scenario',
+            )
+          : parseReview(agent.finalText, reader, classify)
+        return { report, verdict: reviewVerdict(report), word: renderReview(report, reader) }
+      },
+      failure: ({ agent }, limited) =>
+        `agent ${agent.exit}${limited ? " (the model API's rate limit)" : ''}`,
+      again: (why, run) => {
+        retried = {
+          text: `${who}'s report could not be read: ${why}; reading once more`,
+          run_id: run.runId,
+        }
+      },
+      notAgain: (cost_usd) => {
+        // the budget is spent: not read once more, and the reading stays failed
+        budget = opts.budgetSpent?.(cost_usd ?? 0) ?? false
+        // `review.after_pr_cap_per_reading`: the cap after the pull request opened, likewise
+        return budget ? stopText('budget') : opts.afterPrCap?.(cost_usd)
+      },
       // a proving reading's export goes whatever happens: only the named test files leave it
-      try {
-        agents.push(run.agent)
-        runId = run.runId
-        runDir = run.dir
-        if (run.agent.exit !== 'ok') {
-          verdict = 'error'
-          limited = rateLimited(run.agent, run.usage)
-          word = `${who} failed: agent ${run.agent.exit}${limited ? " (the model API's rate limit)" : ''}`
-          break
-        }
+      settle: async ({ tree }, read) => {
+        if (!tree) return
         try {
-          report = round
-            ? classified(
-                roundReport(
-                  round.previous,
-                  round.sent,
-                  parseRoundAnswer(run.agent.finalText),
-                  base,
-                ),
-                classify ?? 'scenario',
-              )
-            : parseReview(run.agent.finalText, reader, classify)
-          verdict = reviewVerdict(report)
-          word = renderReview(report, reader)
-        } catch (e) {
-          verdict = 'error'
-          const why = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
-          word = `${who} failed: ${why}`
-          if (attempt === 1 && opts.budgetSpent?.(spentOver(agents).cost_usd ?? 0)) {
-            // the budget is spent: not read once more, and the reading stays failed
-            budget = true
-            word = `${who} failed: ${why}; not read once more: ${stopText('budget')}`
-            break
-          }
-          // `review.after_pr_cap_per_reading`: the cap after the pull request opened, likewise
-          const capped = attempt === 1 ? opts.afterPrCap?.(spentOver(agents).cost_usd) : undefined
-          if (capped) {
-            word = `${who} failed: ${why}; not read once more: ${capped}`
-            break
-          }
-          if (attempt === 1)
-            retried = {
-              text: `${who}'s report could not be read: ${why}; reading once more`,
-              run_id: runId,
-            }
-          continue
+          if (read) taken = await takeProofFiles(tree, read.report.findings)
+        } finally {
+          await rm(tree, { recursive: true, force: true })
         }
-        if (run.tree) taken = await takeProofFiles(run.tree, report.findings)
-        break
-      } finally {
-        if (run.tree) await rm(run.tree, { recursive: true, force: true })
-      }
-    }
+      },
+      now: () => this.base.rateLimits.now(),
+    })
+    const { agents, limited } = reading
+    const { runId, dir: runDir } = reading.run
+    const verdict: ReviewVerdict = reading.report?.verdict ?? 'error'
+    let report: ReviewReport | null = reading.report?.report ?? null
+    let word = reading.report?.word ?? `${who} failed: ${reading.failed}`
     // ids before anything refers to the findings (their proofs): the task's, for a reading that
     // is recorded; else their places
     if (report)

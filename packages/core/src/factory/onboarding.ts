@@ -8,6 +8,7 @@ import { git } from '../workspace/git.js'
 import { withGoModules } from '../workspace/go-modules.js'
 import type { FactoryBase } from './base.js'
 import { detectProfile } from './detect.js'
+import { repoFactoryFile } from './git-read.js'
 import {
   cutShort,
   type Onboarding,
@@ -48,11 +49,11 @@ export async function onboardRepo(
   const cache = await workspaces.ensureRepo(repo, [])
   await workspaces.fetch(repo)
   const head = (await git(cache, 'rev-parse', '--verify', 'origin/HEAD^{commit}')).trim()
-  const show = (path: string) => git(cache, 'show', `${head}:${path}`).catch(() => null)
-  const own = repoSandbox((await show(REPO_FACTORY_FILE)) ?? undefined)
+  const own = repoSandbox(await repoFactoryFile(cache, head))
   let profile: RepoProfile | null = own ?? null
   let notes: string[] = own ? [`${REPO_FACTORY_FILE} of the repository is used as it is`] : []
   if (!own) {
+    const show = (path: string) => git(cache, 'show', `${head}:${path}`).catch(() => null)
     const paths = (await git(cache, 'ls-tree', '-r', '--name-only', '-z', head))
       .split('\0')
       .filter(Boolean)

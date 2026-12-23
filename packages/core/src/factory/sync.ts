@@ -54,6 +54,7 @@ import {
   type PrStatus,
 } from './forge.js'
 import { forgeSafe } from './forge-text.js'
+import { fileAt, hasCommit, isAncestor } from './git-read.js'
 import type { WorkItems } from './items.js'
 import {
   ciForDecision,
@@ -1017,15 +1018,8 @@ export class Sync {
     if (recorded !== undefined) return recorded
     const repo = this.base.paths.repo(item.id)
     if (!(await repo.exists())) return undefined
-    const known = await repo.git(['cat-file', '-e', `${head}^{commit}`]).then(
-      () => true,
-      () => false,
-    )
-    if (!known) return false
-    return repo.git(['merge-base', '--is-ancestor', head, 'HEAD']).then(
-      () => true,
-      (e: { code?: unknown }) => (e.code === 1 ? false : undefined),
-    )
+    if (!(await hasCommit(repo, head))) return false
+    return isAncestor(repo, head, 'HEAD').catch(() => undefined)
   }
 
   /**
@@ -1163,16 +1157,12 @@ export class Sync {
     const paths = (await repo.git(['diff', '--name-only', '--no-renames', '-z', from, head]))
       .split('\0')
       .filter(Boolean)
-    // not in the tree = not there; there but `git show` fails = the whole reading fails
-    const at = async (commit: string, path: string) => {
-      const listed = await repo.git(['ls-tree', '--name-only', commit, '--', path])
-      return listed.trim() ? repo.git(['show', `${commit}:${path}`]) : null
-    }
+    // a file that is there and cannot be read fails the whole reading
     return Promise.all(
       paths.map(async (path) => ({
         path,
-        base: await at(from, path),
-        head: await at(head, path),
+        base: await fileAt(repo, from, path),
+        head: await fileAt(repo, head, path),
       })),
     )
   }

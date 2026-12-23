@@ -4,9 +4,9 @@ import { parse } from 'yaml'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { currentImage } from '../sandbox/image.js'
 import { UserError } from '../util/errors.js'
-import { git } from '../workspace/git.js'
 import { hasGo, withGoModules } from '../workspace/go-modules.js'
 import type { FactoryDeps } from './deps.js'
+import { repoFactoryFile } from './git-read.js'
 import type { WorkItem } from './model.js'
 import { type ProfileSource, repoSandbox } from './onboard.js'
 import { REPO_FACTORY_FILE } from './preflight.js'
@@ -26,9 +26,7 @@ export class Profiles {
     commit: string,
     dataset: string,
   ): Promise<{ profile: RepoProfile; source: ProfileSource }> {
-    const cache = this.deps.workspaces.repoCache(repo)
-    const file = await git(cache, 'show', `${commit}:${REPO_FACTORY_FILE}`).catch(() => undefined)
-    const own = repoSandbox(file)
+    const own = repoSandbox(await repoFactoryFile(this.deps.workspaces.repoCache(repo), commit))
     if (own) return { profile: own, source: 'repository' }
     const onboarded = this.deps.items.repos.get(repo)?.profile
     if (onboarded)
