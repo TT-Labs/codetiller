@@ -55,6 +55,15 @@ A break is made only where GitHub's syntax can begin one of these, so most text 
 
 A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space at the same places, for mentions and references only: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. A `#` before a word gets the space too (`PROJ-9 #close` becomes `PROJ-9 # close`: the commands other trackers read in commit messages), except a colour (`#fff`); `C#` stays. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
 
+### When a pull request is already open for the branch
+
+GitHub takes one open pull request per branch and base. When opening one fails, the factory looks for the one that is open for the task's branch into the branch the task targets, and **adopts** it. This happens when the factory stopped, or GitHub's answer was lost, before the pull request was recorded, and when a person opened one by hand. The timeline says `adopted PR #7: <link> (already open for the branch, opened by alice; …)`. From then on it is the task's pull request like any other: merging it completes the task, and closing it cancels the task.
+
+- Its title, description and draft state stay as they are. What the factory would have written in the description is posted as a comment, unless it is there already. A `Closes #N` is not part of the comment: add it to the description yourself if merging should close the issue.
+- A pull request a person opened gets no [auto-merge](configuration.md#auto-merge) from the factory: a human merges it. It counts as the factory's own only when the factory's account opened it and its description has the factory's line `Opened by codetiller for T-1; …`.
+- Not adopted: a pull request from a fork, and one at a commit the factory did not push. For the latter the timeline says so, and the task stops at `REVIEW`; `tiller task verify <id>` tries again.
+- A pull request from the branch into another base is left alone. The factory opens its own.
+
 The task's state tells you where the verified work is:
 
 | State | Meaning |
@@ -136,7 +145,7 @@ The merge decision fails closed. One case to know: a head that touches a path of
 
 Otherwise the pull request stays a draft for a human, and the timeline says why (`auto-merge refused on PR #7 at 1a2b3c4: the repository does not allow auto-merge …`). While a required check has not reported yet, the timeline says `auto-merge waits …`. If GitHub could merge the pull request right away, it takes no auto-merge. The factory then marks the pull request ready and leaves one comment that a human may merge it; it does not merge it either. When the factory turns auto-merge on, the timeline names the setting that allowed it: `auto-merge enabled on PR #7 at 1a2b3c4 (squash): tiller.yaml factory.repos.acme/shop.security.merge is auto, merge_only allows patch`. See [Auto-merge](configuration.md#auto-merge) for when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
 
-A human on the pull request switches auto-merge off for that task. Any comment or review by an account that is not a bot (and not the factory's own), or a push by anyone other than the factory, makes the factory turn its auto-merge off on GitHub and record it on the timeline (`auto-merge stays off on PR #7 at 1a2b3c4: alice commented on the pull request (comment 42); …`). It does this once, and it never turns auto-merge on again for that task, on any later commit. A `/tiller` comment counts too, except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark). So to stop an auto-merge, comment on the pull request or push to it.
+A human on the pull request switches auto-merge off for that task. Any comment or review by an account that is not a bot (and not the factory's own: the account it acts as now, or the one it opened the pull request with), or a push by anyone other than the factory, makes the factory turn its auto-merge off on GitHub and record it on the timeline (`auto-merge stays off on PR #7 at 1a2b3c4: alice commented on the pull request (comment 42); …`). It does this once, and it never turns auto-merge on again for that task, on any later commit. A `/tiller` comment counts too, except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark). So to stop an auto-merge, comment on the pull request or push to it.
 
 - A merged pull request sets its task to `COMPLETED`, whether it was merged into the default branch or into the repository's `base`.
 - A pull request merged into `base` does not close its issue: GitHub ignores `Closes #N` outside the default branch. The issue closes when `base` reaches the default branch.
@@ -153,7 +162,7 @@ A human asks for the update — the button on the task, `tiller task update T-1`
 
 From then on the task is measured against the new base.
 
-A task in `WAITING_FOR_HUMAN` is not updated: the agent's question would be dropped and its unfinished work might be pushed. The task page shows no **Update** button then, `tiller task update` ends with an error, and `/tiller update` gets the reply `Update refused` on the pull request. Queue the task's run first, with the answer if the agent asked a question, and update after it. This also holds for a task that waits because the day's cost limit was spent.
+A task in `WAITING_FOR_HUMAN` is not updated: the agent's question would be dropped and its unfinished work might be pushed. The task page then shows `answer first, then update` instead of the **Update** button, a conflict the sync finds is noted on the timeline with the same advice, `tiller task update` ends with an error, and `/tiller update` gets the reply `Update refused` on the pull request. Queue the task's run first, with the answer if the agent asked a question, and update after it. This also holds for a task that waits because the day's cost limit was spent.
 
 If the agent's run on the conflicts did not finish, the merge stays open. This happens when the [model API's rate limit](tasks.md#what-a-run-does) cut off every retry, or when the worker restarted during the run. The task is then `FAILED`. A further update is refused: `tiller task update` says `an update is still open: enqueue the task to finish it`, and `/tiller update` gets a reply on the pull request. To finish the merge, queue the task again: comment `/tiller` on the pull request, use the task page, or run `tiller task enqueue T-1`. Every run while a merge is open is told so, with the files git still records as conflicting. Its commit concludes the merge. After that, an update can bring in what the base branch got since.
 
@@ -188,9 +197,9 @@ What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 | `auto` | The factory sends it itself, at most `max_attempts` times per task (default 2). |
 | `off` | CI is not read. With [`security.merge: auto`](configuration.md#auto-merge) it is still read for the merge decision of a security task, but no failure goes to the agent. |
 
-A failure is never sent twice for the same commit.
+A failure is never sent twice for the same commit. With `auto`, a failure at a commit the factory did not push is not sent; the timeline says so once per commit (`CI failure at 1a2b3c4 not sent to the agent: …`).
 
-The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` for the job logs. Without them CI is not followed and the rest of the sync goes on. `tiller doctor` tells you per repository whether CI is readable.
+The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` for the job logs. Without them the CI of that repository is not followed, the log names it, and the rest of the sync goes on, the CI of other repositories included. The factory asks again every hour, so a permission you grant later needs no restart. `tiller doctor` tells you per repository whether CI is readable.
 
 ## Limits
 
@@ -199,4 +208,5 @@ The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` 
 - The GitHub App is created by hand.
 - A change under `.github/workflows/` is not pushed: the factory's credential has no `Workflows` permission, on purpose. The task stops at `REVIEW` with GitHub's reason and what to do next. See [Secrets](configuration.md#secrets) for the permissions.
 - Pull requests are opened as drafts; marking one ready for review is up to you.
+- A pull request with more than 1000 comments (conversation or inline) is not read further: the sync reports an error for it, and its `/tiller` comments are not taken. Other pull requests are synced as usual.
 - Review comments reach the agent only through `/tiller`. A regular review without the command is for humans.

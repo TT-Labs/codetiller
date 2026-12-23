@@ -63,15 +63,10 @@ export class BranchOps {
     /** who asked, when the authenticating proxy said */
     person?: string,
   ): Promise<{ result: 'current' | 'merged' | 'conflict'; done: Promise<void> }> {
-    const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
-    if (await this.unrun(item, repo))
+    if (await this.unrun(this.base.mustGet(id), repo))
       throw new UpdateRefused('the task has not run yet: there is nothing to update', 'unrun')
-    if (item.state === 'WAITING_FOR_HUMAN')
-      throw new UpdateRefused(
-        "can't update a task that waits for a person: queue its run first (with the answer, if it asked a question), then update",
-        'waits',
-      )
+    let item = this.notWaiting(id)
     // An earlier update's merge is still open: its agent run was cut off by the model API's rate
     // limit until the retries ran out, or a worker restart ended it. Committing the work in
     // progress below would conclude that merge with the conflict markers in the history; the
@@ -88,16 +83,18 @@ export class BranchOps {
       branch = started.branch
     }
     const head = await this.targetHead(item.repo, branch)
+    // read again after the awaits, with no other before the move: a run may have ended meanwhile
+    // with a question, or another update moved the base
+    item = this.notWaiting(id)
     if (head === item.base_commit) {
       this.items.pulls.setState(id, 'current')
       return { result: 'current', done: Promise.resolve() }
     }
     this.items.moves.update(id, {
       missed: () => {
-        throw new UpdateRefused(
-          `can't update a ${this.items.get(id)?.state ?? item.state} task`,
-          'state',
-        )
+        // another process may have moved it since
+        const { state } = this.notWaiting(id)
+        throw new UpdateRefused(`can't update a ${state} task`, 'state')
       },
     })
     // in flight from here, as a run is: a shutdown waits for the merge, and nothing else takes
@@ -139,6 +136,17 @@ export class BranchOps {
       })
       .finally(() => this.base.active.delete(id))
     return { result: 'merged', done }
+  }
+
+  /** The task as it is now, for an update: refused while it waits for a person. */
+  private notWaiting(id: string): WorkItem {
+    const item = this.base.mustGet(id)
+    if (item.state === 'WAITING_FOR_HUMAN')
+      throw new UpdateRefused(
+        "can't update a task that waits for a person: queue its run first (with the answer, if it asked a question), then update",
+        'waits',
+      )
+    return item
   }
 
   /**
@@ -282,10 +290,13 @@ export class BranchOps {
       })
       .immediate()
     let accepted: string[] = []
+    // what was accepted, in words for the pull request
+    const said: string[] = []
     try {
       if (opts.acceptRemoved) {
         accepted = await acceptRemoved(repo.holder)
         if (!accepted.length) throw new UserError('the last verification found no removed tests')
+        said.push(`${accepted.length} removed test(s)`)
         const names = accepted.slice(0, 10).map((t) => `- ${t}`)
         const more = accepted.length > 10 ? [`- … ${accepted.length - 10} more`] : []
         const head = `accepted: ${accepted.length} test(s) that no longer run may go`
@@ -298,6 +309,7 @@ export class BranchOps {
         const files = await acceptChecks(repo.holder)
         if (!files.length) throw new UserError('the last verification named no changed check files')
         accepted = [...accepted, ...files]
+        said.push(`${files.length} changed check file(s)`)
         const head = `accepted: ${files.length} changed file(s) that decide how the change is checked`
         this.items.event(
           id,
@@ -324,7 +336,7 @@ export class BranchOps {
           this.base,
           item,
           pr.number,
-          `**Verified again${accepted.length ? `, ${accepted.length} removed test(s) accepted by a human` : ''}.**${d.pushed ? '' : ' Nothing pushed.'}\n\n${checks(d)}\n\n— codetiller · ${id}`,
+          `**Verified again${said.length ? `, ${said.join(' and ')} accepted by a human` : ''}.**${d.pushed ? '' : ' Nothing pushed.'}\n\n${checks(d)}\n\n— codetiller · ${id}`,
           undefined,
         )
       this.base.log(`${id}: verified again → ${this.base.mustGet(id).state}`)

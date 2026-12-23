@@ -18,7 +18,8 @@ const failing = (r: TestRun) => (r.cases ?? []).filter((c) => !c.passed).map((c)
 
 /**
  * Task valid iff
- *  1. base + hidden tests → every fail_to_pass fails, pass_to_pass passes
+ *  1. base + hidden tests → every fail_to_pass fails, pass_to_pass passes (and, when listed by
+ *     name, is there at base and fix: a run fails when one is missing)
  *  2. fix_commit → every test in hidden files passes
  *  3. same result over `repeats`
  */
@@ -73,6 +74,11 @@ export async function validateTask(
     if (reasons.length === 0) {
       const ids = new Set(base[0]?.cases?.map((c) => c.id))
       for (const id of f2p) if (!ids.has(id)) reasons.push(`fail_to_pass not found: ${id}`)
+      for (const r of [...base, ...fix]) {
+        const ran = new Set(r.cases?.map((c) => c.id))
+        for (const id of p2p)
+          if (!f2p.has(id) && !ran.has(id)) reasons.push(`pass_to_pass not found: ${id}`)
+      }
       for (const r of base) {
         for (const c of r.cases ?? []) {
           if (f2p.has(c.id) && c.passed) reasons.push(`base: fail_to_pass passes: ${c.id}`)

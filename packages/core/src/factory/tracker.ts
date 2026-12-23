@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { CodeScanningAlerts } from './code-scanning.js'
 import { DependabotAlerts } from './dependabot.js'
-import { GitHubApi } from './github.js'
+import { GitHubApi, ListTooLongError, MAX_ENTRIES } from './github.js'
 import type { GitHubAuth } from './github-auth.js'
 import { PreflightOverrideSchema } from './preflight.js'
 
@@ -67,7 +67,14 @@ export class GitHubIssues implements Tracker {
 
   async ready(repo: string, label: string): Promise<TrackerIssue[]> {
     const q = `state=open&labels=${encodeURIComponent(label)}`
-    const issues = await this.api.list<GitHubIssue>(`/repos/${repo}/issues?${q}`)
+    const issues = await this.api
+      .list<GitHubIssue>(`/repos/${repo}/issues?${q}`)
+      .catch((e: Error) => {
+        if (!(e instanceof ListTooLongError)) throw e
+        throw new Error(
+          `more than ${MAX_ENTRIES} open issues and pull requests have the label ${label}, none imported: take the label off some of them, or use a narrower one (\`tiller repo add ${repo} --label <label>\`)`,
+        )
+      })
     return (
       issues
         // the issues endpoint also returns pull requests

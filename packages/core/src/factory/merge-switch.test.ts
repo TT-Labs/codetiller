@@ -542,7 +542,7 @@ it('a head the factory recorded pushing is its own, though its repository was ma
   const { factory, calls, timeline, kinds, pr, item, items, repo, push, root } =
     await eligibleTask()
   const head = pr.head
-  items.pulls.addPush(item.id, head)
+  expect(items.pulls.pushed(item.id, head)).toBe(true)
   // a run of a task that moves to its branch's head: the base moved, the task's git dir is made
   // again from it, and the run pushes nothing; the pull request stays at the factory's commit
   const main = push('other.txt', 'added on main\n')
@@ -566,50 +566,59 @@ it('a head the factory recorded pushing is its own, though its repository was ma
   )
 })
 
-it('the heads the factory pushed: undefined until one is recorded, then whether it is one', async () => {
+it('the heads the factory pushed are those it recorded: none before the first', async () => {
   const { items, item } = await taskWithPr()
-  expect(items.pulls.pushed(item.id, 'a'.repeat(40))).toBeUndefined()
+  expect(items.pulls.pushed(item.id, 'a'.repeat(40))).toBe(false)
   items.pulls.addPush(item.id, 'a'.repeat(40))
   items.pulls.addPush(item.id, 'a'.repeat(40))
   expect(items.pulls.pushed(item.id, 'a'.repeat(40))).toBe(true)
   expect(items.pulls.pushed(item.id, 'b'.repeat(40))).toBe(false)
 })
 
-it('the pull request moved to another head no one can be named for: the factory auto-merge is turned off, decided anew', async () => {
-  // no push recorded, and the task's repository is gone: who pushed cannot be told
-  const gone = await eligibleTask()
-  await gone.factory.syncPrs()
-  expect(gone.pr.autoMerge).toBe(true)
-  await gone.repo.dispose()
-  gone.pr.head = 'f'.repeat(40)
-  await gone.factory.syncPrs()
-  expect(gone.calls.at(-1)).toBe('disable #7')
-  expect(gone.timeline().at(-1)).toBe(
-    `auto-merge disabled on PR #7 at ${gone.head.slice(0, 7)}: the pull request moved to fffffff; the new head is decided anew`,
-  )
-  const n = gone.calls.length
-  await gone.factory.syncPrs()
-  expect(gone.calls).toHaveLength(n)
+it("a pull request with no push recorded is not the factory's: auto-merge is not turned on, one it had turned on is turned off once", async () => {
+  const none = (fx: { items: WorkItems }) => fx.items.store.sql.run('DELETE FROM work_pushes')
+  const why = (at: string) =>
+    `auto-merge stays off on PR #7 at ${at}: the head ${at} was not pushed by the factory;`
+  // never on: the head is on the task's branch in the factory's own repository, which says nothing
+  const fresh = await eligibleTask()
+  none(fresh)
+  expect(await fresh.repo.head()).toBe(fresh.head)
+  await fresh.factory.syncPrs()
+  await fresh.factory.syncPrs()
+  expect(fresh.calls).toEqual([])
+  expect(fresh.pr).toMatchObject({ draft: true, autoMerge: false })
+  expect(fresh.timeline()).toEqual([
+    `${why(fresh.head.slice(0, 7))} the factory does not turn auto-merge on for this task, a human merges`,
+  ])
+  // for good, as any takeover by a human: a push recorded later does not bring it back
+  fresh.items.pulls.addPush(fresh.item.id, fresh.head)
+  await fresh.factory.syncPrs()
+  expect(fresh.calls).toEqual([])
 
-  // no push recorded: a force-push back to a commit already on the task's local branch
-  const back = await eligibleTask()
-  await back.factory.syncPrs()
-  expect(back.pr.autoMerge).toBe(true)
-  back.pr.head = back.item.base_commit
-  await back.factory.syncPrs()
-  expect(back.calls.at(-1)).toBe('disable #7')
-  expect(back.timeline().at(-1)).toBe(
-    `auto-merge disabled on PR #7 at ${back.head.slice(0, 7)}: the pull request moved to ${back.item.base_commit.slice(0, 7)}; the new head is decided anew`,
-  )
+  // turned on by the build before the upgrade, with the task's repository there or gone
+  for (const gone of [false, true]) {
+    const on = await eligibleTask()
+    await on.factory.syncPrs()
+    expect(on.pr.autoMerge).toBe(true)
+    none(on)
+    if (gone) await on.repo.dispose()
+    await on.factory.syncPrs()
+    await on.factory.syncPrs()
+    expect(on.calls).toEqual(['gate main', `enable #7 ${on.head}`, 'disable #7'])
+    expect(on.kinds()).toEqual(['enabling', 'enabled', 'human'])
+    expect(on.timeline().at(-1)).toBe(
+      `${why(on.head.slice(0, 7))} the factory turned its auto-merge off and does not turn it on again for this task, a human merges`,
+    )
+  }
+})
 
-  // pushes recorded: a force-push back to an earlier head the factory pushed
+it('a force-push back to an earlier head the factory pushed turns its auto-merge off, decided anew; to one it did not, for good', async () => {
   const fx = await eligibleTask()
   const { factory, calls, timeline, pr, item, items, repo, ws } = fx
   const first = fx.head
   writeFileSync(join(ws, 'a.txt'), 'task version, again\n')
   await repo.commitAll('tiller: run 2')
   const second = await repo.head()
-  items.pulls.addPush(item.id, first)
   items.pulls.addPush(item.id, second)
   items.verified(
     item.id,
@@ -641,6 +650,14 @@ it('the pull request moved to another head no one can be named for: the factory 
   expect(timeline().at(-1)).toBe(
     `auto-merge disabled on PR #7 at ${second.slice(0, 7)}: the pull request moved to ${first.slice(0, 7)}; the new head is decided anew`,
   )
+
+  // a commit of the task's local branch the factory did not record pushing: someone else's push
+  const back = await eligibleTask()
+  await back.factory.syncPrs()
+  back.pr.head = back.item.base_commit
+  await back.factory.syncPrs()
+  expect(back.calls.at(-1)).toBe('disable #7')
+  expect(back.kinds()).toEqual(['enabling', 'enabled', 'human'])
 })
 
 it('a comment or review by a person turns the factory auto-merge off once and for good; bots and the factory do not', async () => {
@@ -1062,7 +1079,9 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   })
   expect(refused.texts.some((t) => t.startsWith('pushed run'))).toBe(false)
   expect(refused.texts.at(-1)).toContain('push / PR failed: GitHub GraphQL: Something went wrong')
-  expect(refused.items.pulls.pushed(refused.item.id, 'f'.repeat(40))).toBeUndefined()
+  const notPushed = refused.items.lastVerified(refused.item.id)?.verdict?.head
+  expect(notPushed).toMatch(/^[0-9a-f]{40}$/)
+  expect(refused.items.pulls.pushed(refused.item.id, notPushed as string)).toBe(false)
 
   // someone turned it off on GitHub already: recorded as theirs (never on again), then pushed
   const human = await deliver(async () => {}, false)

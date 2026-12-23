@@ -51,6 +51,7 @@ import {
   readUiListen,
   registryProxy,
   runWorker,
+  serviceName,
   uiToken,
   writeUiListen,
 } from '../env.js'
@@ -83,6 +84,29 @@ export function secretPlace(variable: string, namespace: string): string {
     return `the Secret tiller-github-app (keys app-id and private-key.pem), then kubectl -n ${namespace} rollout restart deploy/tiller`
   const reads = variable === 'ANTHROPIC_API_KEY' ? 'tiller-gateway' : 'tiller'
   return `the Secret tiller-secrets: kubectl -n ${namespace} patch secret tiller-secrets --type merge -p '{"stringData":{"${variable}":"..."}}' && kubectl -n ${namespace} rollout restart deploy/${reads}`
+}
+
+/**
+ * The gateway and the registry proxy of releases before the containers were named after the working
+ * dir, as far as they are on this docker host. There was one of each for the whole host, so
+ * whose they are cannot be told: they are named to the person, never removed.
+ */
+export async function olderServices(docker: (args: string[]) => Promise<string>) {
+  const found = await Promise.all(
+    ['gateway', 'registry'].map((s) =>
+      docker([
+        'ps',
+        '-a',
+        '--filter',
+        `name=^/?tiller-${s}$`,
+        '--filter',
+        `label=tiller.${s}`,
+        '--format',
+        '{{.Names}}',
+      ]).catch(() => ''),
+    ),
+  )
+  return found.map((name) => name.trim()).filter(Boolean)
 }
 
 export function register(program: Command) {
@@ -176,7 +200,7 @@ export function register(program: Command) {
   program
     .command('gateway <action>')
     .description(
-      'model gateway and registry proxy containers: `stop` removes them (the next run starts fresh ones)',
+      'model gateway and registry proxy containers of this working dir: `stop` removes them (the next run starts fresh ones, also in a factory that is running)',
     )
     .action(async (action: string) => {
       if (action !== 'stop') throw new Error('usage: tiller gateway stop')
@@ -185,9 +209,14 @@ export function register(program: Command) {
           'on Kubernetes the gateway and the proxy are Deployments: kubectl rollout restart',
         )
       const key = process.env.ANTHROPIC_API_KEY ?? ''
-      await new DockerGateway({ key, script: '' }).stop()
+      await new DockerGateway({ key, name: serviceName('gateway'), script: '' }).stop()
       await registryProxy().stop()
       console.log('model gateway and registry proxy stopped')
+      const older = await olderServices((args) => docker(args))
+      if (older.length)
+        console.log(
+          `${older.join(' and ')}: of an older release, which shared them between all installations on this host. Once none runs such a release: docker rm -f ${older.join(' ')}`,
+        )
     })
 
   /** IPv4 addresses of this machine (or of tiller's own container) other than loopback. */

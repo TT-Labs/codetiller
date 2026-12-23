@@ -251,6 +251,23 @@ it('base: next: a push to an open pull request is current when next has not move
   expect(items.pulls.state(item.id)?.sync).toBe('current')
 })
 
+it('verifying a task again records the head of a pull request with no push recorded, without an agent run: CI fixes are back', async () => {
+  const { items, factory, delivered } = nextFactory()
+  const item = await delivered()
+  const head = items.lastVerified(item.id)?.verdict?.head as string
+  items.store.sql.run('DELETE FROM work_pushes')
+  items.pulls.setCi(item.id, { head, state: 'failed', failing: [], total: 1 })
+  await expect(factory.fixCi(item.id, 'human')).rejects.toThrow('the factory did not push')
+  // an update while the base has not moved records nothing
+  expect((await factory.update(item.id)).result).toBe('current')
+  expect(items.pulls.pushed(item.id, head)).toBe(false)
+  const runs = items.runs(item.id).length
+  await (await factory.verifyAgain(item.id)).done
+  expect(items.runs(item.id)).toHaveLength(runs)
+  expect(items.pulls.pushed(item.id, head)).toBe(true)
+  expect(await factory.fixCi(item.id, 'human')).toBe(true)
+})
+
 it('base: next: a task from the tracker starts its first run from where next is then', async () => {
   const { items, factory, create, push } = nextFactory()
   const item = await create({ source: 'dependabot' })

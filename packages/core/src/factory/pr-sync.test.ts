@@ -1,12 +1,16 @@
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { DockerSandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
-import { checkEventRows } from './event-rows.testing.js'
+import { enablingEvent } from './auto-merge.js'
+import type { FactoryDeps } from './deps.js'
+import { checkEventRows, reword } from './event-rows.testing.js'
 import { Factory } from './factory.js'
-import type { Forge, PrComment, PrReview, PrStatus } from './forge.js'
+import { type Forge, GitHubForge, type PrComment, type PrReview, type PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
+import { repoSettings } from './security.js'
 import { seedState } from './state.testing.js'
 import { FAILED_CI, prComment, taskWithPr, withCi } from './test-support.testing.js'
 
@@ -197,6 +201,18 @@ it('sync records how a PR stands against the default branch and says once when i
   expect(items.events(item.id).filter((e) => e.cause === 'pr_conflict')).toHaveLength(1)
 })
 
+it('a conflict found while the task waits for a person says to answer first: an update is refused then', async () => {
+  const { root, items, factory, item } = await taskWithPr()
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  seedState(items, item.id, ['PR_OPEN'], 'WAITING_FOR_HUMAN')
+  forge.status = async () => ({ state: 'open', merged: false, conflict: true })
+  await factory.syncPrs()
+  expect(items.events(item.id).findLast((e) => e.cause === 'pr_conflict')?.text).toBe(
+    'PR #7 conflicts with the default branch: the task waits for a person: answer first, then update it to resolve the conflict',
+  )
+})
+
 it('/tiller update on the PR runs the update instead of sending the word to the agent', async () => {
   const { items, factory, item, push } = await taskWithPr()
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
@@ -251,6 +267,7 @@ it('/tiller update on a task queued while the sync pass was reading its pull req
 
 it('follows CI on the pull request; a human sends a failure to the agent with the logs, once per commit', async () => {
   const { items, factory, item, repo } = await taskWithPr()
+  items.pulls.addPush(item.id, await repo.head())
   const live = withCi(factory, await repo.head())
   await factory.syncPrs()
   expect(items.pulls.ci(item.id)).toMatchObject({ state: 'pending', attempts: 0, sent_head: null })
@@ -303,14 +320,53 @@ it('CI failure goes to the agent on a head the factory recorded pushing, though 
   await expect(other.factory.fixCi(other.item.id, 'human')).rejects.toThrow(
     'the pull request is at a commit the factory did not push',
   )
+})
 
-  // nothing recorded (a pull request from before): told from the repository's head, as before
-  const legacy = await taskWithPr()
-  withCi(legacy.factory, 'f'.repeat(40)).ci = FAILED_CI
-  await legacy.factory.syncPrs()
-  await expect(legacy.factory.fixCi(legacy.item.id, 'human')).rejects.toThrow(
+it('CI failure on a pull request with no push recorded is not sent, though its head is the one in the repository: said once per head; a recorded push changes that', async () => {
+  const { items, factory, item, repo } = await taskWithPr()
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
+  deps.ci = { fix: 'auto', max_attempts: 2 }
+  const logged: string[] = []
+  deps.log = (m) => {
+    if (m.includes('not sent to the agent')) logged.push(m)
+  }
+  const head = await repo.head()
+  const why = 'the pull request is at a commit the factory did not push'
+  const said = (at: string) => `CI failure at ${at.slice(0, 7)} not sent to the agent: ${why}`
+  const notes = () => items.events(item.id).filter((e) => e.text?.includes('not sent to the agent'))
+  const pass = async (at: string) => {
+    withCi(factory, at).ci = FAILED_CI
+    expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  }
+  // not by the factory itself: on the timeline and in the log, once
+  for (const _ of [1, 2, 3]) await pass(head)
+  expect(notes()).toEqual([
+    expect.objectContaining({
+      actor: 'factory',
+      kind: 'state',
+      text: said(head),
+      cause: 'ci_not_sent',
+      detail: { head },
+    }),
+  ])
+  // another head is said too; back at the first, nothing is said again, whatever the words were
+  const other = 'e'.repeat(40)
+  for (const _ of [1, 2]) await pass(other)
+  expect(notes().map((e) => e.text)).toEqual([said(head), said(other)])
+  reword(items)
+  await pass(head)
+  expect(notes()).toEqual([])
+  expect(logged).toEqual([`${item.id}: ${said(head)}`, `${item.id}: ${said(other)}`])
+  // nor for a human
+  await expect(factory.fixCi(item.id, 'human')).rejects.toThrow(
     'the pull request is at a commit the factory did not push',
   )
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(items.pulls.ci(item.id)).toMatchObject({ attempts: 0, sent_head: null })
+  // neither an attempt nor a sent failure: with the push recorded the next pass sends it
+  items.pulls.addPush(item.id, head)
+  expect((await factory.syncPrs()).queued).toEqual([item.id])
+  expect(items.pulls.ci(item.id)).toMatchObject({ attempts: 1, sent_head: head })
 })
 
 it('with ci.fix auto the factory sends a failure itself, at most max_attempts times', async () => {
@@ -318,6 +374,7 @@ it('with ci.fix auto the factory sends a failure itself, at most max_attempts ti
   const deps = (factory as unknown as { deps: { ci?: object } }).deps
   deps.ci = { fix: 'auto', max_attempts: 1 }
   const head = await repo.head()
+  items.pulls.addPush(item.id, head)
   const live = withCi(factory, head)
   live.ci = FAILED_CI
   expect((await factory.syncPrs()).queued).toEqual([item.id])
@@ -347,6 +404,7 @@ it('with ci.fix auto the factory sends a failure itself, at most max_attempts ti
 
 it('/tiller ci on the pull request sends the failing checks to the agent', async () => {
   const { items, factory, item, repo } = await taskWithPr()
+  items.pulls.addPush(item.id, await repo.head())
   const live = withCi(factory, await repo.head())
   live.ci = FAILED_CI
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
@@ -393,11 +451,82 @@ it('a token that may not read CI does not stop the sync: comments on the PR are 
   forge.comments = async () => [prComment(41, '/tiller rename the helper')]
   expect(await factory.syncPrs()).toEqual({ queued: [item.id], closed: [], errors: [] })
   expect(items.pendingMessages(item.id)).toEqual(['rename the helper'])
-  // not asked again in this process
+  // not asked again on the next pass
   seedState(items, item.id, ['QUEUED'], 'PR_OPEN')
   await factory.syncPrs()
   expect(asked).toBe(1)
   expect(items.pulls.ci(item.id)).toBeUndefined()
+})
+
+it('a pull request with more comments than are read is an error of its own: the others are still synced', async () => {
+  const { items, factory, item } = withPr([])
+  const second = items.create({ ...item, title: 'Second' })
+  items.pulls.setPr(second.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
+  seedState(items, second.id, ['IMPORTED'], 'PR_OPEN')
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  const go = { id: 1, user: { login: 'jan' }, author_association: 'OWNER', body: '/tiller go' }
+  deps.forge = new GitHubForge('tok', (async (url: string) => {
+    const { pathname } = new URL(url)
+    if (pathname === '/user') return Response.json({ login: 'tiller' })
+    if (/\/pulls\/\d+$/.test(pathname))
+      return Response.json({ state: 'open', merged: false, mergeable: true })
+    if (pathname.endsWith('/issues/7/comments'))
+      return Response.json(Array(100).fill({ ...go, body: 'chat' }), {
+        headers: { link: `<${url}>; rel="next"` },
+      })
+    if (pathname.endsWith('/issues/8/comments')) return Response.json([go])
+    return Response.json([])
+  }) as typeof fetch)
+  const out = await factory.syncPrs()
+  expect(out.queued).toEqual([second.id])
+  expect(out.errors).toEqual([
+    `${item.id}: GitHub GET /repos/o/r/issues/7/comments: more than 1000 entries`,
+  ])
+})
+
+it('CI one repository does not let the factory read is still followed in the others, and asked again after an hour', async () => {
+  const { items, factory, item, live } = withPr([], {
+    state: 'open',
+    merged: false,
+    conflict: false,
+    head: 'a'.repeat(40),
+  })
+  live.comments = []
+  const other = items.create({ ...item, title: 'Other', repo: 'o/other' })
+  items.pulls.setPr(other.id, { number: 8, url: 'https://github.com/o/other/pull/8' })
+  seedState(items, other.id, ['IMPORTED'], 'PR_OPEN')
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  const log: string[] = []
+  deps.log = (m) => log.push(m)
+  const asked: string[] = []
+  let granted = false
+  ;(deps.forge as Forge).ci = async (repo) => {
+    asked.push(repo)
+    if (repo === 'o/r' && !granted)
+      throw new Error('CI is not readable with this token: GitHub GET …: 403')
+    return { state: 'passed', failing: [], total: 1 }
+  }
+  const now = vi.spyOn(Date, 'now')
+  onTestFinished(() => now.mockRestore())
+  const start = Date.now()
+  const at = (minutes: number) => now.mockReturnValue(start + minutes * 60_000)
+  at(0)
+  await factory.syncPrs()
+  expect(items.pulls.ci(other.id)?.state).toBe('passed')
+  await factory.syncPrs()
+  expect(asked).toEqual(['o/r', 'o/other', 'o/other'])
+  // still refused after an hour: asked, and not said again
+  at(61)
+  await factory.syncPrs()
+  expect(asked.filter((r) => r === 'o/r')).toHaveLength(2)
+  expect(log.filter((m) => m.includes('not followed'))).toEqual([
+    expect.stringMatching(/^CI of o\/r is not followed: /),
+  ])
+  granted = true
+  at(122)
+  await factory.syncPrs()
+  expect(items.pulls.ci(item.id)?.state).toBe('passed')
+  expect(log).toContain('CI of o/r is followed again')
 })
 
 it('/tiller park and /tiller unpark on the PR switch the task and queue nothing for the agent, also on a queued task', async () => {
@@ -623,6 +752,114 @@ it('the sync keeps when a person last wrote on a PR; the factory, bots, CI and f
     await factory.syncPrs()
   }
   expect(asked).toBe(before)
+})
+
+it('on a pull request a person opened and the factory adopted, that person counts as one', async () => {
+  const { items, factory, item, live } = withPr([], {
+    state: 'open',
+    merged: false,
+    conflict: false,
+    author: 'alice',
+  })
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  forge.account = async () => 'tiller-bot'
+  items.say(item.id, 'pr', {
+    text: 'adopted PR #7',
+    cause: 'pr_adopted',
+    detail: { pr: 7, own: false },
+  })
+  items.store.sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', ago(10), item.id)
+  const at = ago(4)
+  live.comments = [
+    prComment(1, 'still on it', { author: 'alice', at }),
+    prComment(2, 'Run 1 pushed', { author: 'tiller-bot', at: ago(1) }),
+  ]
+  await factory.syncPrs()
+  expect(items.lastActivity([item.id]).get(item.id)).toBe(at)
+})
+
+it("after a switch from a personal token to an app, the old account's words on its pull requests stay the factory's; its /tiller is still taken", async () => {
+  const { items, factory, item, live } = withPr([], {
+    state: 'open',
+    merged: false,
+    conflict: false,
+    head: 'a'.repeat(40),
+    author: 'jan',
+  })
+  items.pulls.addPush(item.id, 'a'.repeat(40))
+  items.store.sql.run("UPDATE work_items SET source = 'dependabot' WHERE id = ?", item.id)
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  deps.repos = repoSettings({ 'o/r': { security: { sources: ['dependabot'], merge: 'auto' } } })
+  Object.assign(deps.forge as Forge, {
+    account: async () => 'tiller[bot]',
+    autoMergeGate: async () => ({ branch: 'main', allowed: true, squash: true, required: ['ci'] }),
+    enableAutoMerge: async () => ({ readied: true, enabled: true, state: 'BLOCKED' }),
+    disableAutoMerge: async () => {},
+  })
+  items.store.sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', ago(10), item.id)
+  const quiet = items.lastActivity([item.id]).get(item.id)
+  live.comments = [prComment(1, 'Run 1 pushed', { author: 'jan', at: ago(1) })]
+  await factory.syncPrs()
+  expect(items.lastActivity([item.id]).get(item.id)).toBe(quiet)
+  expect(items.events(item.id).some((e) => e.cause === 'auto_merge_human')).toBe(false)
+
+  live.comments.push(prComment(2, '/tiller rename it', { author: 'jan', at: ago(1) }))
+  expect((await factory.syncPrs()).queued).toEqual([item.id])
+  expect(items.pendingMessages(item.id)).toEqual(['rename it'])
+  // anyone else is a person, as before
+  seedState(items, item.id, ['QUEUED'], 'PR_OPEN')
+  live.comments.push(prComment(3, 'wait', { author: 'alice', at: ago(1) }))
+  await factory.syncPrs()
+  expect(items.events(item.id).some((e) => e.cause === 'auto_merge_human')).toBe(true)
+})
+
+it("a person's comment turns the factory's auto-merge off also while the factory's account cannot be read", async () => {
+  const head = 'a'.repeat(40)
+  const { items, factory, item, live } = withPr([], {
+    state: 'open',
+    merged: false,
+    conflict: false,
+    head,
+    author: 'tiller[bot]',
+    autoMerge: true,
+  })
+  items.pulls.addPush(item.id, head)
+  items.say(item.id, 'pr', enablingEvent(7, head))
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  let off = 0
+  Object.assign(deps.forge as Forge, {
+    account: async () => {
+      throw new Error('502')
+    },
+    autoMergeGate: async () => ({ branch: 'main', allowed: true, squash: true, required: ['ci'] }),
+    enableAutoMerge: async () => ({ readied: true, enabled: true, state: 'BLOCKED' }),
+    disableAutoMerge: async () => {
+      off++
+    },
+  })
+  live.comments = [prComment(1, 'stop', { author: 'alice' })]
+  expect((await factory.syncPrs()).errors).toEqual([])
+  expect(off).toBe(1)
+  expect(items.events(item.id).findLast((e) => e.cause === 'auto_merge_human')?.text).toContain(
+    'alice commented on the pull request (comment 1); the factory turned its auto-merge off',
+  )
+})
+
+it("the factory's account is asked for once per pass, also when that fails", async () => {
+  const { items, factory, item } = withPr([])
+  const second = items.create({ ...item, title: 'Second' })
+  items.pulls.setPr(second.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
+  seedState(items, second.id, ['IMPORTED'], 'PR_OPEN')
+  let asked = 0
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  ;(deps.forge as Forge).account = async () => {
+    asked++
+    throw new Error('502')
+  }
+  expect((await factory.syncPrs()).errors).toEqual([])
+  expect(asked).toBe(1)
+  await factory.syncPrs()
+  expect(asked).toBe(2)
 })
 
 it('a sync that read a pull request nobody wrote on says so; one that could not read the reviews does not', async () => {

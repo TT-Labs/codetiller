@@ -27,6 +27,16 @@ export class GitHubStatusError extends Error {
   }
 }
 
+/** the most entries of one list that are read */
+export const MAX_ENTRIES = MAX_PAGES * PAGE
+
+/** A list has more entries than are read. */
+export class ListTooLongError extends Error {
+  constructor(path: string) {
+    super(`GitHub GET ${path}: more than ${MAX_ENTRIES} entries`)
+  }
+}
+
 /** Minimal GitHub REST client shared by the forge and tracker adapters; the token never leaves the host. */
 export class GitHubApi {
   readonly auth: GitHubAuth
@@ -115,16 +125,20 @@ export class GitHubApi {
     return res.text()
   }
 
-  /** Every item of a list endpoint (100 per page, at most 10 pages). */
+  /** Every item of a list endpoint (100 per page, at most 10 pages); more than that is an error. */
   async list<T>(path: string): Promise<T[]> {
     const out: T[] = []
     const sep = path.includes('?') ? '&' : '?'
-    for (let page = 1; page <= MAX_PAGES; page++) {
-      const batch = await this.call<T[]>('GET', `${path}${sep}per_page=${PAGE}&page=${page}`)
+    for (let page = 1; ; page++) {
+      const res = await this.request('GET', `${path}${sep}per_page=${PAGE}&page=${page}`)
+      const batch = (await res.json()) as T[]
       out.push(...batch)
-      if (batch.length < PAGE) break
+      if (batch.length < PAGE) return out
+      if (page < MAX_PAGES) continue
+      // full to the last entry: whether there are more is what GitHub's next link says
+      if (nextLink(res.headers.get('link'), this.base) === undefined) return out
+      throw new ListTooLongError(path)
     }
-    return out
   }
 
   /**
@@ -139,8 +153,7 @@ export class GitHubApi {
     // with the token of the repository of the first one (a GitHub App's is per repository)
     const repo = repoOfPath(path)
     for (let page = 1; next !== undefined; page++) {
-      if (page > MAX_PAGES)
-        throw new Error(`GitHub GET ${path}: more than ${MAX_PAGES * PAGE} entries`)
+      if (page > MAX_PAGES) throw new ListTooLongError(path)
       const res = await this.request('GET', next, undefined, repo)
       out.push(...((await res.json()) as T[]))
       next = nextLink(res.headers.get('link'), this.base)
