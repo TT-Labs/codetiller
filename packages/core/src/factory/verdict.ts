@@ -520,18 +520,27 @@ export function cleanRuns(
 }
 
 /**
+ * The context files of coding agents: prose an agent reads as instructions, in any directory.
+ * No test runner, linter or build reads them, so they are named and never put back for a second
+ * run of the suite.
+ */
+export const AGENT_CONTEXT_FILES =
+  /(^|\/)(CLAUDE|CLAUDE\.local|AGENTS|AGENTS\.override|GEMINI)\.md$/i
+
+/**
  * What a coding agent loads from the tree it starts in, at any depth. Case does not matter: a
- * checkout on macOS or Windows opens `.Claude/` as `.claude/`. A directory name also matches as a
- * plain path, which is how git lists a symbolic link of that name.
+ * checkout on macOS or Windows opens `.Claude/` as `.claude/`. A name also matches as a plain
+ * path, which is how git lists a file or a symbolic link of that name.
  */
 export const AGENT_PATHS = [
   // settings with hooks, MCP servers, skills, commands, plugins, rules
-  /(^|\/)\.(claude|claude-plugin|codex|opencode|agents|cursor|gemini)(\/|$)/i,
-  /(^|\/)(\.mcp\.json|opencode\.jsonc?)$/i,
-  // the context files: instructions to every later run on the repository
-  /(^|\/)(CLAUDE|CLAUDE\.local|AGENTS|GEMINI)\.md$/i,
-  // what hides files from an agent's search tools (ripgrep reads both without a git directory)
-  /(^|\/)\.(rg)?ignore$/,
+  /(^|\/)\.(claude|claude-plugin|codex|opencode|agents|cursor|gemini|continue|clinerules|cursorrules|windsurfrules)(\/|$)/i,
+  /(^|\/)(\.mcp\.json|opencode\.jsonc?|\.aider\.conf\.ya?ml)$/i,
+  /^\.github\/(copilot-instructions\.md$|instructions\/)/i,
+  AGENT_CONTEXT_FILES,
+  // what hides files from an agent's search tools (ripgrep reads both without a git directory);
+  // linters read them too (Biome's and ruff's ignore-file support)
+  /(^|\/)\.(rg)?ignore$/i,
 ]
 
 const SENSITIVE_PATHS = [

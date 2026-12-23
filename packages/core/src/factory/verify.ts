@@ -7,7 +7,7 @@ import { type CheckRun, runCheck, runTests, type TestRun } from '../verify/tests
 import { goBuildNotes } from './gobuild.js'
 import type { TaskRepo } from './repo.js'
 import {
-  AGENT_PATHS,
+  AGENT_CONTEXT_FILES,
   type Baseline,
   changedFor,
   cleanRuns,
@@ -60,9 +60,13 @@ export interface VerifyDeps {
 const NOT_READ_BY_THE_SUITE =
   /^(\.github\/|\.gitlab-ci\.yml$|\.circleci\/|\.factory\/)|(^|\/)Jenkinsfile$/
 
-/** the same holds for what only a coding agent reads */
+/**
+ * The same holds for an agent's context files, which are prose. Everything else an agent loads is
+ * put back like any check file: a linter reads `.ignore`, and a runner's or compiler's config can
+ * sit in `.claude/` or `.agents/` with a root config that extends it.
+ */
 const notReadByTheSuite = (path: string) =>
-  NOT_READ_BY_THE_SUITE.test(path) || AGENT_PATHS.some((p) => p.test(path))
+  NOT_READ_BY_THE_SUITE.test(path) || AGENT_CONTEXT_FILES.test(path)
 
 /** Is `target` inside `root` once links are followed? A path of the change may run through a symlink. */
 async function inside(root: string, target: string): Promise<boolean> {

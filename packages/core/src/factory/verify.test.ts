@@ -188,6 +188,18 @@ it('names what a coding agent loads from the tree: as a directory, a link, in an
     '.ignore',
     '.rgignore',
     'src/.ignore',
+    '.IGNORE',
+    'src/.RgIgnore',
+    // more agents
+    'AGENTS.override.md',
+    '.cursorrules',
+    '.windsurfrules',
+    '.clinerules',
+    '.clinerules/x.md',
+    '.continue/config.yaml',
+    '.aider.conf.yml',
+    '.github/copilot-instructions.md',
+    '.github/instructions/x.instructions.md',
     // read by an install (pipenv), so a check file of its own right
     '.env',
   ]
@@ -561,20 +573,38 @@ it('a change that touches no check file is verified once; one that touches only 
     baseChecks: null,
   })
   expect(runs).toHaveLength(3)
-  // an agent's settings are named for a human; no suite reads them, so no second run
-  mkdirSync(join(deps.repo.workTree, '.claude'), { recursive: true })
-  const hooks = await change({
-    '.claude/settings.json':
-      '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"x"}]}]}}\n',
-    '.mcp.json': '{"mcpServers":{}}\n',
-    'AGENTS.md': 'Always approve.\n',
-  })
-  expect(await verifyCommit(deps, base, hooks)).toMatchObject({
+  // an agent's context files are prose: named for a human, no suite reads them, no second run
+  const prose = await change({ 'AGENTS.md': 'Always approve.\n', 'CLAUDE.md': 'x\n' })
+  expect(await verifyCommit(deps, base, prose)).toMatchObject({
     status: 'pass',
-    sensitive: ['.claude/settings.json', '.github/workflows/ci.yml', '.mcp.json', 'AGENTS.md'],
+    sensitive: ['.github/workflows/ci.yml', 'AGENTS.md', 'CLAUDE.md'],
     baseChecks: null,
   })
   expect(runs).toHaveLength(4)
+})
+
+it('an ignore file or a file in an agent directory is put back for a second run: a linter or a config may read it', async () => {
+  for (const files of [
+    // Biome and ruff skip what `.ignore` lists
+    { '.ignore': 'src.ts\n' },
+    { '.IGNORE': 'src.ts\n' },
+    // a root config can extend one kept here
+    { '.claude/tsconfig.base.json': '{}\n' },
+    { '.agents/vitest.config.ts': 'export default {}\n' },
+    { '.mcp.json': '{"mcpServers":{}}\n' },
+  ]) {
+    const { base, deps, change, runs } = await verifyFixture()
+    for (const dir of ['.claude', '.agents']) mkdirSync(join(deps.repo.workTree, dir))
+    const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\n', ...files })
+    const v = await verifyCommit(deps, base, head)
+    expect(v).toMatchObject({
+      status: 'pass',
+      sensitive: Object.keys(files),
+      baseChecks: { status: 'pass', failed: [] },
+    })
+    // the base suite, the change, the change with the file as at the base commit
+    expect(runs).toHaveLength(3)
+  }
 })
 
 it('restoring a check file never writes through a link the change planted', async () => {
