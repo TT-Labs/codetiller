@@ -38,8 +38,9 @@ import {
   workSoFar,
 } from './followup.js'
 import { forgeSafe } from './forge-text.js'
+import { repoFactoryFile } from './git-read.js'
 import { notImportedEvent, scanImports } from './import-scan.js'
-import type { ApproachWritten, Preflight, WorkItems } from './items.js'
+import type { ApproachWritten, WorkItems } from './items.js'
 import { type FactoryRun, spentOver } from './launcher.js'
 import type { RunManifest } from './manifest.js'
 import { checks, issueText, openMergeMessage } from './messages.js'
@@ -76,11 +77,12 @@ import {
   rateLimited,
   retryEvent,
 } from './rate-limit.js'
+import { readTwice } from './read-twice.js'
 import {
   blocked,
   describeFacts,
   type RegistryFactsResult,
-  registryFacts,
+  taskRegistryFacts,
 } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
 import type { From } from './transitions.js'
@@ -94,9 +96,6 @@ const MOVES_TO_HEAD = ['github', 'split', 'dependabot', 'code-scanning']
 
 /** why the factory's auto-merge is turned off as a run starts: the run may push another head */
 const RUN_STARTS = 'a run of the task starts; the head it pushes is decided anew'
-
-/** an agent that did not finish: its message is already what the timeline shows */
-class AgentFailed extends Error {}
 
 /** Is the work tree exactly its commit: no changed file, no new one the repository does not ignore? */
 export async function isClean(repo: Pick<TaskRepo, 'uncommitted'>): Promise<boolean> {
@@ -361,19 +360,11 @@ export class Runs {
     if (!last && !first) return true
     let result: RegistryFactsResult
     try {
-      const api = this.deps.tracker?.dependabot
-      const alert = api?.alert?.bind(api)
-      result = await registryFacts(
-        {
-          sandbox: this.deps.sandbox,
-          image,
-          read: (path) => repo.git(['show', `${item.base_commit}:${path}`]).catch(() => null),
-          alert: alert && ((n) => alert(item.repo, n)),
-          refreshed: (a) => this.items.alerts.setRange(item.repo, item.source, a),
-          log: (m) => this.base.log(`${id}: ${m}`),
-        },
-        this.items.alerts.forItem(id),
-      )
+      result = await taskRegistryFacts(this.deps, item, {
+        repo,
+        image,
+        log: (m) => this.base.log(`${id}: ${m}`),
+      })
     } catch (e) {
       result = { none: (e as Error).message.replace(/\s+/g, ' ').slice(0, 300), permanent: false }
     }
@@ -590,11 +581,9 @@ export class Runs {
     defaults: PreflightLimits,
     model: string,
   ): Promise<ResolvedLimits> {
-    const file = (await repo.files(item.base_commit, '.factory')).find(
-      (f) => f.path === REPO_FACTORY_FILE,
-    )
+    const file = await repoFactoryFile(repo, item.base_commit)
     const project = this.base.repos.projects().find((p) => p.repo === item.repo)?.preflight
-    return resolveLimits(defaults, project, file?.text, {
+    return resolveLimits(defaults, project, file, {
       name: model,
       limits: this.deps.modelLimits?.[model],
     })
@@ -664,60 +653,32 @@ export class Runs {
         repo,
         messages: messages.map((m) => m.id),
       })
-    let verdict: Preflight['verdict'] = 'error'
-    let text = ''
-    let report: Preflight['report'] = null
-    const agents: AgentResult[] = []
-    let runId = ''
-    /** the model API's rate limit ended the assessment: how long it asked to wait */
-    let limited: { retryAfterS?: number } | undefined
-    // A report that does not parse (cut off, malformed JSON) is a fault of the model's output, not
-    // a finding about the task: the assessment runs once more before the gate closes on it.
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      // no second assessment for a task cancelled meanwhile
-      if (attempt > 1 && this.cancelled(item.id)) break
-      const run = await assessOnce()
-      agents.push(run.agent)
-      runId = run.runId
-      const { agent } = run
-      if (this.cancelled(item.id)) {
-        // its answer is not read; what it spent is stored below
-        await run.record()
-        break
-      }
-      // not the assessment's answer: it runs again after the back-off
-      limited = rateLimited(agent, run.usage, this.base.rateLimits.now())
-      if (limited) {
-        await run.record()
-        break
-      }
-      try {
-        // what the agent left on stderr is the cause (a full disk, a sandbox that did not start)
-        if (agent.exit !== 'ok')
-          throw new AgentFailed(
-            agentFailure(agent, assess.limits, { from: assessFrom, model: config.model }),
-          )
-        report = parsePreflight(agent.finalText)
-        verdict = gate(report, limits)
-        text = renderPreflight(report, verdict, limits)
-      } catch (e) {
-        verdict = 'error'
-        const why =
-          e instanceof AgentFailed
-            ? e.message
-            : (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
-        if (!(e instanceof AgentFailed) && attempt === 1) {
-          const again = `Preflight report could not be read: ${why}\n\nAssessing once more.`
-          items.event(item.id, 'factory', 'preflight', again, runId)
-          this.base.log(`${item.id}: preflight report unreadable, assessing once more`)
-          await run.record()
-          continue
-        }
-        text = `Preflight failed: ${why}\n\nNext: enqueue again to run without it, or cancel.`
-      }
-      await run.record()
-      break
-    }
+    const {
+      report: assessed,
+      failed,
+      limited,
+      run: { runId },
+      agents,
+    } = await readTwice({
+      read: assessOnce,
+      parse: ({ agent }) => {
+        const report = parsePreflight(agent.finalText)
+        const verdict = gate(report, limits)
+        return { report, verdict, text: renderPreflight(report, verdict, limits) }
+      },
+      // what the agent left on stderr is the cause (a full disk, a sandbox that did not start)
+      failure: ({ agent }) =>
+        agentFailure(agent, assess.limits, { from: assessFrom, model: config.model }),
+      again: (why, run) => {
+        const again = `Preflight report could not be read: ${why}\n\nAssessing once more.`
+        items.event(item.id, 'factory', 'preflight', again, run.runId)
+        this.base.log(`${item.id}: preflight report unreadable, assessing once more`)
+      },
+      // a cancelled task's answer is not read; what it spent is stored below
+      stopped: () => this.cancelled(item.id),
+      settle: (run) => run.record(),
+      now: () => this.base.rateLimits.now(),
+    })
     // what an assessment the rate limit cut off before this one spent counts as well
     const earlier = items.preflight(item.id)
     // cancelled while it ran: no verdict, but what it spent counts (the daily cost limit reads it)
@@ -747,6 +708,11 @@ export class Runs {
         `${item.id}: preflight cut off by the rate limit → ${this.base.mustGet(item.id).state}`,
       )
       return 'cut_off'
+    }
+    const { report, verdict, text } = assessed ?? {
+      report: null,
+      verdict: 'error' as const,
+      text: `Preflight failed: ${failed}\n\nNext: enqueue again to run without it, or cancel.`,
     }
     // every attempt counts: the stored run is the one whose report decided
     items.setPreflight(item.id, {
@@ -872,47 +838,36 @@ export class Runs {
     this.base.log(`${id}: approach (${config.harness} ${config.model}; ${decision.why})`)
     const run = { ...config, limits: { ...config.limits, ...PREFLIGHT_RUN } }
     const limitsFrom = readOnlyLimitsFrom(this.base.limitsFrom(config.model, config))
-    const agents: AgentResult[] = []
-    let runId = ''
-    let text: string | null = null
-    let failed = ''
-    let limited: { retryAfterS?: number } | undefined
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      if (attempt > 1 && this.cancelled(id)) break
-      const once = await this.readOnlyOnce(item, {
-        kind: 'approach',
-        config: run,
-        limitsFrom,
-        prompt,
-        skills,
-        image: profile.image,
-        ws,
-        repo,
-        messages: messages.map((m) => m.id),
-      })
-      agents.push(once.agent)
-      runId = once.runId
-      await once.record()
-      if (this.cancelled(id)) break
-      limited = rateLimited(once.agent, once.usage, this.base.rateLimits.now())
-      if (limited) break
-      if (once.agent.exit !== 'ok') {
-        failed = agentFailure(once.agent, run.limits, { from: limitsFrom, model: config.model })
-        break
-      }
-      try {
-        text = renderApproach(parseApproach(once.agent.finalText))
-        break
-      } catch (e) {
-        failed = (e as Error).message.replace(/\s+/g, ' ').slice(0, 300)
-        if (attempt === 1) {
-          const again = `Approach could not be read: ${failed}
-
-Asking once more.`
-          items.event(id, 'factory', 'approach', again, runId)
-        }
-      }
-    }
+    const {
+      report: text,
+      failed,
+      limited,
+      run: { runId },
+      agents,
+    } = await readTwice({
+      read: () =>
+        this.readOnlyOnce(item, {
+          kind: 'approach',
+          config: run,
+          limitsFrom,
+          prompt,
+          skills,
+          image: profile.image,
+          ws,
+          repo,
+          messages: messages.map((m) => m.id),
+        }),
+      parse: ({ agent }) => renderApproach(parseApproach(agent.finalText)),
+      failure: ({ agent }) =>
+        agentFailure(agent, run.limits, { from: limitsFrom, model: config.model }),
+      again: (why, once) => {
+        const again = `Approach could not be read: ${why}\n\nAsking once more.`
+        items.event(id, 'factory', 'approach', again, once.runId)
+      },
+      stopped: () => this.cancelled(id),
+      settle: (once) => once.record(),
+      now: () => this.base.rateLimits.now(),
+    })
     // what every attempt spent counts, whatever came of it
     const written: ApproachWritten = { agent_text: text, run_id: runId, ...spentOver(agents) }
     items.setApproachWritten(id, written)

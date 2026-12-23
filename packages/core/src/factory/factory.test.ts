@@ -10187,6 +10187,55 @@ it('a base update left unread between the findings sent and the run that answers
   expect(prompt.slice(prompt.indexOf('```diff'))).not.toContain('merged.txt')
 })
 
+it('the commit read last is gone from the repository (made again from a new base): read in full; a git failure is not a "no" but fails the reading', async () => {
+  const sent = async () => {
+    let fixes = 0
+    const t = await lockfileTask({
+      passes: true,
+      review: true,
+      reader: () => ({
+        summary: 'Full.',
+        findings: [{ kind: 'quality', weight: 'change', file: 'a.txt', title: 'x', detail: '' }],
+      }),
+      prs: [],
+      agent: (ws) => writeFileSync(join(ws, 'fix.txt'), `fix ${++fixes}\n`),
+    })
+    const first = t.items.pulls.review(t.item.id)
+    await t.factory.sendReview(t.item.id, 'all', { reading: first?.run_id as string })
+    return { ...t, first }
+  }
+  const gone = await sent()
+  gone.items.store.db
+    .prepare('UPDATE work_reviews SET head = ? WHERE run_id = ?')
+    .run('f'.repeat(40), gone.first?.run_id)
+  await gone.factory.execute(gone.item.id)
+  const read = gone.items.pulls.review(gone.item.id)
+  expect(read?.run_id).not.toBe(gone.first?.run_id)
+  expect(read).toMatchObject({ scope: 'full', verdict: 'concerns' })
+
+  const broken = await sent()
+  const real = TaskRepo.prototype.git
+  const git = vi.spyOn(TaskRepo.prototype, 'git').mockImplementation(function (
+    this: TaskRepo,
+    args,
+    env,
+  ) {
+    if (args.includes('--is-ancestor'))
+      return Promise.reject(Object.assign(new Error('fatal: bad object'), { code: 128 }))
+    return real.call(this, args, env)
+  })
+  try {
+    await broken.factory.execute(broken.item.id)
+  } finally {
+    git.mockRestore()
+  }
+  // nothing was read as if the answer were known, and the timeline says why
+  expect(broken.items.pulls.review(broken.item.id)?.run_id).toBe(broken.first?.run_id)
+  expect(broken.items.events(broken.item.id).map((e) => e.text)).toContain(
+    'second reader failed: fatal: bad object',
+  )
+})
+
 it('review.round_reading: false reads the run that answered sent findings in full, too', async () => {
   let fixes = 0
   const { items, factory, item, prompts } = await lockfileTask({

@@ -45,6 +45,10 @@ export function ciMessage(head: string, logs: { check: CiCheck; log: string | nu
   ].join('\n\n')
 }
 
+/** Why a head is not verified: `files` still carry conflict markers (`TaskRepo.markers`). */
+export const markersRemain = (files: string[]) =>
+  `verification failed: conflict markers remain in ${files.slice(0, 10).join(', ')}`
+
 /** the branch an update merged, in words: `branch` undefined = the default branch */
 const merged = (branch: string | undefined) =>
   branch ? `the base branch \`${branch}\`` : 'the default branch'

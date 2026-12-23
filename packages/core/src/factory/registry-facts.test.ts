@@ -5,6 +5,7 @@ import { expect, it } from 'vitest'
 import type { InstallAccess } from '../sandbox/registry.js'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
 import type { AlertRow } from './dependabot.js'
+import type { FactoryDeps } from './deps.js'
 import {
   blocked,
   describeFacts,
@@ -15,6 +16,7 @@ import {
   type RegistryFactsDeps,
   readRegistryDocument,
   registryFacts,
+  taskRegistryFacts,
 } from './registry-facts.js'
 
 const row = (over: Partial<AlertRow> = {}): AlertRow => ({
@@ -483,4 +485,50 @@ it('keeps every deprecated version from the lowest resolved one up, for the chec
   expect(r.facts.allDeprecated).toEqual(['4.17.19', '4.18.0', '5.0.0-beta.1'])
   // the task's section is as before: the deprecated versions that would otherwise be allowed
   expect(r.facts.deprecated).toEqual(['4.18.0'])
+})
+
+it("a task's facts: its files at the base commit, its alerts, asked of GitHub again and kept", async () => {
+  const { sandbox, requests } = fake(LODASH)
+  const read: string[] = []
+  const kept: unknown[] = []
+  const asked: unknown[] = []
+  const now = { number: 1, range: '< 4.17.22', patched: '4.17.22' }
+  const dependabot = {
+    // `this` is the client's: the helper must not lose it
+    client: 'github',
+    async alert(this: { client: string }, repo: string, n: number) {
+      asked.push([this.client, repo, n])
+      return now
+    },
+  }
+  const deps = {
+    sandbox,
+    tracker: { dependabot },
+    items: {
+      alerts: {
+        forItem: (id: string) => (id === 'T-1' ? [row({ vulnerable_range: null })] : []),
+        setRange: (...a: unknown[]) => kept.push(a),
+      },
+    },
+  } as unknown as FactoryDeps
+  const repo = {
+    git: async ([, at = '']: string[]) => {
+      read.push(at)
+      if (at === 'abc:pnpm-lock.yaml') return PNPM_LOCK
+      throw new Error('not in the tree')
+    },
+  }
+  const item = { id: 'T-1', repo: 'o/r', source: 'dependabot', base_commit: 'abc' }
+  const r = await taskRegistryFacts(deps, item, { repo, image: 'img', log: () => {} })
+  expect(r).toMatchObject({ facts: { package: 'lodash', resolved: ['3.10.1', '4.17.20'] } })
+  expect(requests[0]?.image).toBe('img')
+  expect(read.every((p) => p.startsWith('abc:'))).toBe(true)
+  expect(asked).toEqual([['github', 'o/r', 1]])
+  expect(kept).toEqual([['o/r', 'dependabot', now]])
+
+  // no tracker: the alert cannot be asked again, and that is no crash
+  const alone = { ...deps, tracker: undefined } as FactoryDeps
+  expect(
+    await taskRegistryFacts(alone, item, { repo, image: 'img', log: () => {} }),
+  ).toHaveProperty('none')
 })

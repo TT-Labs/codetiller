@@ -1,10 +1,10 @@
 import { type Config, type Harness, loadConfig } from '../config/config.js'
 import { UserError } from '../util/errors.js'
-import { git } from '../workspace/git.js'
 import { SecurityDay, securitySetting } from './auto-queue.js'
 import { Branches } from './branches.js'
 import type { FactoryDeps, ModelChoice } from './deps.js'
 import { Gates } from './gates.js'
+import { repoFactoryFile } from './git-read.js'
 import { Holds } from './holds.js'
 import type { WorkItems } from './items.js'
 import { Launcher } from './launcher.js'
@@ -13,7 +13,6 @@ import { type RunLimitSources, runLimitSources, runLimits } from './model-limits
 import { Models } from './models.js'
 import { NAMING_DEFAULTS, type NamingSettings, resolveNaming } from './naming.js'
 import { Paths } from './paths.js'
-import { REPO_FACTORY_FILE } from './preflight.js'
 import { Profiles } from './profiles.js'
 import { RateLimits } from './rate-limit.js'
 import { FACTORY_IDENTITY, type GitIdentity } from './repo.js'
@@ -100,20 +99,14 @@ export class FactoryBase {
   /**
    * How a task's branch, commits and pull request are named: tiller.yaml `factory.git`, and the
    * repository's `.factory/factory.yaml` `git:` over it, read from git at the task's base commit.
-   * `strict` (creating a task): a mask the repository got wrong is an error. Otherwise (a run is
-   * being committed) the factory's masks are used and the problem is logged.
+   * `strict` (creating a task): a mask the repository got wrong, or a file that cannot be read, is
+   * an error. Otherwise (a run is being committed) the factory's masks are used and the problem is
+   * logged.
    */
   async naming(repo: string, base: string, strict = false): Promise<NamingSettings> {
     const factory = this.deps.naming ?? NAMING_DEFAULTS
-    const file = await git(
-      this.deps.workspaces.repoCache(repo),
-      'show',
-      `${base}:${REPO_FACTORY_FILE}`,
-    ).then(
-      (text) => text,
-      () => undefined,
-    )
     try {
+      const file = await repoFactoryFile(this.deps.workspaces.repoCache(repo), base)
       return resolveNaming(factory, file)
     } catch (e) {
       if (strict) throw e

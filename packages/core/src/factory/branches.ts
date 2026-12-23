@@ -1,6 +1,7 @@
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import type { FactoryDeps } from './deps.js'
+import { hasCommit, isAncestor } from './git-read.js'
 import type { WorkItems } from './items.js'
 import type { WorkItem } from './model.js'
 import type { Paths } from './paths.js'
@@ -18,24 +19,6 @@ export class StartedElsewhereError extends UserError {
 /** The remote-tracking ref of `branch` in a repo cache; undefined = the default branch. */
 export const originRef = (branch: string | undefined) =>
   branch ? `origin/${branch}` : 'origin/HEAD'
-
-/**
- * `git merge-base --is-ancestor a b` through `run`: exit 1 is "no"; any other failure (a missing
- * object, say) is an error, not an answer.
- */
-async function isAncestor(
-  run: (args: string[]) => Promise<string>,
-  a: string,
-  b: string,
-): Promise<boolean> {
-  return run(['merge-base', '--is-ancestor', a, b]).then(
-    () => true,
-    (e: { code?: unknown }) => {
-      if (e.code === 1) return false
-      throw e
-    },
-  )
-}
 
 /** A task that started from `from` cannot have its pull request against `target`: what to do. */
 const startedElsewhere = (from: string, target: string) =>
@@ -82,13 +65,12 @@ export class Branches {
     const target = this.branchOf(item)
     if (!target) return { branch: undefined }
     const cache = this.deps.workspaces.repoCache(item.repo)
-    const run = (args: string[]) => git(cache, ...args)
     try {
       // a target the cache does not know: the forge says what is wrong with it
       if (!(await this.branchHead(item.repo, target).then(Boolean, () => false)))
         return { branch: target }
-      if (await isAncestor(run, item.base_commit, originRef(target))) return { branch: target }
-      if (await isAncestor(run, item.base_commit, originRef(undefined)))
+      if (await isAncestor(cache, item.base_commit, originRef(target))) return { branch: target }
+      if (await isAncestor(cache, item.base_commit, originRef(undefined)))
         return { branch: undefined }
       return { refused: startedElsewhere(await this.startedFrom(item), target) }
     } catch (e) {
@@ -142,7 +124,6 @@ export class Branches {
   ): Promise<boolean> {
     const at = await this.branchHead(item.repo, branch)
     await repo.fetch(this.deps.workspaces.repoCache(item.repo), at)
-    const run = (args: string[]) => repo.git(args)
     const log = await repo.git([
       'log',
       '--format=%H %P%x09%(trailers:key=Tiller-Task,valueonly,separator=%x2C)',
@@ -153,7 +134,7 @@ export class Branches {
       if (tasks.split(',').some((t) => t.trim() === item.id)) continue
       const [, , ...merged] = shas.trim().split(' ')
       let ofBranch = false
-      for (const p of merged) if (await isAncestor(run, p, at)) ofBranch = true
+      for (const p of merged) if (await isAncestor(repo, p, at)) ofBranch = true
       if (!ofBranch) return false
     }
     return true
@@ -193,11 +174,8 @@ export class Branches {
     const repo = this.paths.repo(item.id)
     await repo.git(['cat-file', '-e', `${head}^{commit}`])
     const at = item.base_commit.slice(0, 8)
-    const present = await repo.git(['cat-file', '-e', `${item.base_commit}^{commit}`]).then(
-      () => true,
-      () => false,
-    )
-    if (!present) return { why: `the task's base commit ${at} is not in the task's repository` }
+    if (!(await hasCommit(repo, item.base_commit)))
+      return { why: `the task's base commit ${at} is not in the task's repository` }
     const base = await repo
       .git(['merge-base', item.base_commit, head])
       .then((out) => out.trim())

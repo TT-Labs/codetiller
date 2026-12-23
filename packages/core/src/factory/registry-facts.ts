@@ -2,6 +2,8 @@ import { basename, posix } from 'node:path'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import type { Db } from '../store/db.js'
 import type { AlertRow, DependabotAlert } from './dependabot.js'
+import type { FactoryDeps } from './deps.js'
+import type { WorkItem } from './model.js'
 import {
   allowedVersions,
   chooseTarget,
@@ -12,6 +14,7 @@ import {
   parseVersion,
   type Target,
 } from './npm-versions.js'
+import type { TaskRepo } from './repo.js'
 import { resolvedVersions } from './resolved-version.js'
 
 /**
@@ -281,6 +284,31 @@ export async function registryFacts(
   } catch (e) {
     return { none: (e as Error).message.replace(/\s+/g, ' ').slice(0, 300), permanent: false }
   }
+}
+
+/**
+ * {@link registryFacts} of a task's alerts, read at its base commit in its repository `repo`; an
+ * alert GitHub is asked again about is kept with the task's.
+ */
+export function taskRegistryFacts(
+  deps: Pick<FactoryDeps, 'items' | 'sandbox' | 'tracker'>,
+  item: Pick<WorkItem, 'id' | 'repo' | 'source' | 'base_commit'>,
+  o: { repo: Pick<TaskRepo, 'git'>; image: string; log: (m: string) => void },
+): Promise<RegistryFactsResult> {
+  const { alerts } = deps.items
+  const api = deps.tracker?.dependabot
+  const alert = api?.alert?.bind(api)
+  return registryFacts(
+    {
+      sandbox: deps.sandbox,
+      image: o.image,
+      read: (path) => o.repo.git(['show', `${item.base_commit}:${path}`]).catch(() => null),
+      alert: alert && ((n) => alert(item.repo, n)),
+      refreshed: (a) => alerts.setRange(item.repo, item.source, a),
+      log: o.log,
+    },
+    alerts.forItem(item.id),
+  )
 }
 
 const stays = (none: string) => ({ none, permanent: true })

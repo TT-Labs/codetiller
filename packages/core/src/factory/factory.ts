@@ -12,6 +12,7 @@ import { Delivery, provenRules, type ReadChangeOptions } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
 import { type ProofStatus, proofStatus } from './fix-round.js'
 import { type FollowupFilter, FollowupReplay, type FollowupRound } from './followup-replay.js'
+import { hasCommit } from './git-read.js'
 import type { WorkItems } from './items.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
@@ -142,11 +143,7 @@ export class Factory {
     const { workspaces, sandbox } = this.deps
     const nothing = () => null
     const checks = await checkManifest(manifest, {
-      hasCommit: (repo, commit) =>
-        git(workspaces.repoCache(repo), 'cat-file', '-e', `${commit}^{commit}`).then(
-          () => true,
-          () => false,
-        ),
+      hasCommit: (repo, commit) => hasCommit(workspaces.repoCache(repo), commit),
       factorySkill: (ref) =>
         loadSkill(this.base.paths.skillDirs(), ref).then((s) => s.body, nothing),
       repoSkill: (repo, commit, path) =>
