@@ -2,6 +2,35 @@
 # k3s do; plain flannel does not). The factory does not take that on trust: every sandbox pod
 # first tries an address these rules forbid, and runs nothing while it answers.
 
+# Every pod of the namespace, whatever its labels: nothing in, nothing out. The policies below
+# add what each kind of pod needs. A pod that carries none of their labels (one the factory's
+# service account was made to create with other labels, say) has no network at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# The factory. In: nothing from other pods. `kubectl port-forward` and the kubelet's probes are
+# not connections from a pod and still work; an ingress controller needs a policy of its own that
+# admits its pods to port 4317 (docs/operations.md, "Other proxies, and Kubernetes").
+# Out: everything, as before. It talks to the cluster's API, DNS, GitHub, the gateway and the
+# registry proxy, and the API server's address cannot be named here in a way that holds on every
+# cluster and network plugin. docs/install-kubernetes.md has a narrower policy to adapt.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: factory
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tiller
+  policyTypes: [Ingress, Egress]
+  egress:
+    - {}
+---
 # every sandbox pod: nothing in, nothing out ...
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

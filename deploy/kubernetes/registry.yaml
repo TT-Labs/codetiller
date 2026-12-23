@@ -31,10 +31,14 @@ spec:
           env:
             - name: PORT
               value: "8081"
-            # the factory grants each install its Go modules with this secret; an install has none
+            # The factory grants each install its Go modules with this secret; an install has none.
+            # It is the proxy's own: the gateway's secret (which opens runs) is not given to this
+            # pod. Optional, so that a Secret without the key does not keep the pod from starting:
+            # the proxy then takes no grant, and `tiller doctor` says how to add the key.
             - name: TILLER_ADMIN_TOKEN
               valueFrom:
-                secretKeyRef: { name: tiller-secrets, key: TILLER_GATEWAY_ADMIN_TOKEN }
+                secretKeyRef:
+                  { name: tiller-secrets, key: TILLER_REGISTRY_ADMIN_TOKEN, optional: true }
           ports:
             - name: http
               containerPort: 8081

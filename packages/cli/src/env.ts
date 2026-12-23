@@ -48,12 +48,14 @@ import {
   type QueueSetting,
   queueSetting,
   REAP_EVERY_MS,
+  REGISTRY_ADMIN_FIX,
   RepoProfileSchema,
   type RepoSettings,
   type ReviewSettings,
   readAppKey,
   reapRunVolumes,
   recordRunVolumeUse,
+  registryAdminSecret,
   repoMapSetting,
   repoSettings,
   reviewSettings,
@@ -108,7 +110,14 @@ export async function kubernetes() {
   const gatewayUrl = process.env.TILLER_GATEWAY_URL ?? 'http://tiller-gateway:8080'
   const registryUrl = process.env.TILLER_REGISTRY_URL ?? 'http://tiller-registry:8081'
   const adminToken = process.env.TILLER_GATEWAY_ADMIN_TOKEN ?? ''
-  const base = { gatewayUrl, adminToken, claim: process.env.TILLER_CLAIM ?? 'tiller-home' }
+  // the registry proxy's own secret: never the gateway's in its place
+  const registryAdmin = registryAdminSecret(process.env.TILLER_REGISTRY_ADMIN_TOKEN, adminToken)
+  const base = {
+    gatewayUrl,
+    adminToken,
+    registryAdmin,
+    claim: process.env.TILLER_CLAIM ?? 'tiller-home',
+  }
   try {
     if (adminToken.length < 32)
       throw new Error('TILLER_GATEWAY_ADMIN_TOKEN is not set (the secret the gateway also has)')
@@ -271,16 +280,19 @@ const RUN_VOLUMES_DIR = () => resolve('.cache', 'run-volumes')
 function sandboxOf(owner?: string): WorkerSandbox {
   if (ON_KUBERNETES) {
     const k = kube()
+    const { token, problem } = k.registryAdmin
+    // said where the factory starts (its worker), not by every command run in its pod
+    if (owner && problem) console.error(`warning: ${problem}. To fix: ${REGISTRY_ADMIN_FIX}`)
     return new KubernetesSandbox({
       api: k.api,
       namespace: k.namespace,
       home: resolve('.'),
       claim: k.claim,
-      // grants of Go modules are made with the secret the gateway's runs are opened with
-      registry: new ServiceRegistryProxy(async () => k.registry.hostname, {
-        url: k.registry.origin,
-        token: k.adminToken,
-      }),
+      // grants of Go modules are made with the proxy's own secret; without it, none is made
+      registry: new ServiceRegistryProxy(
+        async () => k.registry.hostname,
+        token ? { url: k.registry.origin, token } : undefined,
+      ),
       owner,
       // next to the factory's own pod: one node mounts the claim
       colocate: { 'app.kubernetes.io/name': 'tiller' },

@@ -806,7 +806,8 @@ On a Docker installation these go into `.env` in the working directory. On Kuber
 | `TILLER_GITHUB_APP_ID` | The ID of the factory's [GitHub App](#github-app). When it is set the factory acts as the app and `TILLER_GITHUB_TOKEN` is not used. |
 | `TILLER_GITHUB_APP_KEY_FILE` | The app's private key (`.pem`). A relative path is read from the working directory. Never given to a sandbox. |
 | `TILLER_GITHUB_TOKEN` | A personal GitHub token, used when no app is set: clone private repositories, push task branches, open pull requests, read issues and CI. Never given to a sandbox. Optional; without a GitHub credential nothing is pushed. |
-| `TILLER_GATEWAY_ADMIN_TOKEN` | Kubernetes only. The secret the factory shares with the gateway and the registry proxy, at least 32 characters. |
+| `TILLER_GATEWAY_ADMIN_TOKEN` | Kubernetes only. The secret the factory shares with the model gateway, at least 32 characters: with it the factory opens and closes runs. |
+| `TILLER_REGISTRY_ADMIN_TOKEN` | Kubernetes only. The secret the factory shares with the registry proxy, at least 32 characters and not the gateway's: with it the factory grants an install its Go modules. Without it those installs fail. |
 
 Permissions the factory needs on GitHub, for the app or for a fine-grained personal access token limited to the repositories the factory works on:
 

@@ -116,6 +116,11 @@ export interface DoctorInput {
    * no probe = it cannot be asked from here (Kubernetes); absent = off
    */
   localModels?: { url: string; models: string[]; probe?: () => Promise<string> }
+  /**
+   * Kubernetes: the factory's secret for the registry proxy as it was found (`problem`: missing,
+   * or the model gateway's own), and what to do about it; absent = not a cluster
+   */
+  registrySecret?: { problem?: string; fix: string }
 }
 
 /**
@@ -766,6 +771,21 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
         },
   )
   if (input.localModels) add(await localModelsCheck(input.localModels))
+  if (input.registrySecret)
+    add(
+      input.registrySecret.problem
+        ? {
+            name: 'registry secret',
+            status: 'warn',
+            detail: input.registrySecret.problem,
+            fix: input.registrySecret.fix,
+          }
+        : {
+            name: 'registry secret',
+            status: 'ok',
+            detail: "the registry proxy has a secret of its own, not the model gateway's",
+          },
+    )
   const forge = input.forge
   // the app as GitHub knows it: its slug names the pages to install and configure it on
   let about: AppAbout | undefined

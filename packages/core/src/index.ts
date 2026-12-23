@@ -208,6 +208,8 @@ export {
 } from './sandbox/prices.js'
 export {
   DockerRegistryProxy,
+  REGISTRY_ADMIN_FIX,
+  registryAdminSecret,
   ServiceRegistryProxy,
 } from './sandbox/registry.js'
 export {

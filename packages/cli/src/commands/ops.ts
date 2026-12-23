@@ -20,6 +20,7 @@ import {
   modelAccess,
   olderImages,
   proxyHeaderAudit,
+  REGISTRY_ADMIN_FIX,
   renderDoctor,
   type Sandbox,
   Store,
@@ -249,6 +250,7 @@ export function register(program: Command) {
         },
         fix: 'kubectl apply -k deploy/kubernetes, and create the secret it names',
       },
+      registrySecret: k && { problem: k.registryAdmin.problem, fix: REGISTRY_ADMIN_FIX },
       imageFix: 'the cluster must be able to pull it; TILLER_BASE_IMAGE names another one',
       sharedFix: `mount the claim ${k?.claim} at ${resolve('.')} in tiller's pod`,
     }
@@ -449,6 +451,14 @@ export function register(program: Command) {
         `\nhost\n  ${(apiOk ? 'ok' : 'FAIL').padEnd(5)} ${'api_no_token'.padEnd(21)}${api.padEnd(18)}factory API answers no call without the token`,
       )
       if (!apiOk) process.exitCode = 1
+      // Kubernetes: the registry proxy's secret is its own, not the one that opens runs
+      if (KUBE) {
+        const { problem } = KUBE.registryAdmin
+        console.log(
+          `  ${(problem ? 'FAIL' : 'ok').padEnd(5)} ${'registry_secret'.padEnd(21)}${(problem ? 'not its own' : 'its own').padEnd(18)}the registry proxy has a secret of its own, not the model gateway's${problem ? ` (${problem}; to fix: ${REGISTRY_ADMIN_FIX})` : ''}`,
+        )
+        if (problem) process.exitCode = 1
+      }
       // with proxy sign-in: the identity header sent from this host, without the proxy
       const { proxy } = loadServerConfig()
       if (proxy) {

@@ -118,6 +118,34 @@ export function installAccess(
   }
 }
 
+/** the key of the Secret `tiller-secrets` that holds the registry proxy's own admin secret */
+export const REGISTRY_ADMIN_KEY = 'TILLER_REGISTRY_ADMIN_TOKEN'
+/** adds that key to an installation that has none, and restarts the two that read it */
+export const REGISTRY_ADMIN_FIX = `kubectl -n tiller patch secret tiller-secrets --type merge -p "{\\"stringData\\":{\\"${REGISTRY_ADMIN_KEY}\\":\\"$(openssl rand -hex 32)\\"}}" && kubectl -n tiller rollout restart deploy/tiller-registry deploy/tiller`
+
+/**
+ * The secret the factory proves itself to the registry proxy with (Kubernetes), as the factory
+ * found it in its environment: `token` when it can be used, `problem` when something is wrong
+ * with it. It is the proxy's own, not the model gateway's: the proxy reads what the public
+ * registries answer and is reachable by install code, and whoever took it over would, with the
+ * gateway's secret, open runs on the gateway.
+ */
+export function registryAdminSecret(
+  own: string | undefined,
+  gateway: string | undefined,
+): { token?: string; problem?: string } {
+  if (!own || own.length < 32)
+    return {
+      problem: `${REGISTRY_ADMIN_KEY} is ${own ? 'shorter than 32 characters' : 'not set'}: the registry proxy takes no grant from the factory, so installs of repositories with Go modules fail`,
+    }
+  if (own === gateway)
+    return {
+      token: own,
+      problem: `${REGISTRY_ADMIN_KEY} is the model gateway's secret (TILLER_GATEWAY_ADMIN_TOKEN): whoever takes the registry proxy over can open runs on the gateway`,
+    }
+  return { token: own }
+}
+
 /** A grant as the proxy takes it, under a name of its own: random, one per install. */
 function newGrant(go: string[]) {
   const token = `tiller-install-${randomBytes(24).toString('hex')}`
@@ -143,7 +171,8 @@ const granted = (
 /**
  * A proxy somebody else runs (a Deployment and a Service in Kubernetes). Installs reach it by
  * address: they have no DNS. The factory cannot enter its container, so it makes grants over the
- * network with the secret the two share (`admin`); without one, no install is granted Go.
+ * network with the secret the two share (`admin`: the proxy's own, not the one the model gateway
+ * takes); without one, no install is granted Go.
  */
 export class ServiceRegistryProxy implements RegistryProxy {
   constructor(
@@ -160,14 +189,16 @@ export class ServiceRegistryProxy implements RegistryProxy {
     const access = installAccess(await this.host())
     if (!grant?.go) return access
     if (!this.admin)
-      throw new Error('registry proxy: no admin secret, so no install can be granted Go modules')
+      throw new Error(
+        `registry proxy: no admin secret (${REGISTRY_ADMIN_KEY} of the Secret tiller-secrets), so no install can be granted Go modules. Add it: ${REGISTRY_ADMIN_FIX}`,
+      )
     const { url, token: secret, fetcher = fetch } = this.admin
     const headers = { 'x-tiller-admin': secret }
     const { token, body } = newGrant(grant.go)
     const res = await fetcher(`${url}/admin/installs`, { method: 'POST', headers, body })
     if (!res.ok)
       throw new Error(
-        `registry proxy did not take the grant of Go modules: ${res.status} ${(await res.text()).slice(0, 200)} (a proxy of an older release, or without TILLER_ADMIN_TOKEN: apply deploy/kubernetes again)`,
+        `registry proxy did not take the grant of Go modules: ${res.status} ${(await res.text()).slice(0, 200)} (the proxy does not have the factory's secret, the key ${REGISTRY_ADMIN_KEY} of the Secret tiller-secrets: a proxy of an older release, one started before the key was added, or no such key. Apply deploy/kubernetes of this release, add the key if it is missing, and restart both: ${REGISTRY_ADMIN_FIX})`,
       )
     return granted(access, token, () =>
       fetcher(`${url}/admin/installs/${token}`, { method: 'DELETE', headers }),
