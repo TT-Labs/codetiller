@@ -779,36 +779,46 @@ const stalled = (token: string, length: number, at = port) =>
     socket.on('error', () => {})
   })
 
+/**
+ * What the gateway says it has of a run right now: its requests in flight and the bytes of their
+ * bodies it holds. A test that sets up bodies over other connections waits for these before it
+ * sends the request that is to be refused: a body holds room only once the gateway has read it,
+ * and a contender whose bytes come beside the rest of a body that is still coming can be the one
+ * that is served, the other the one refused.
+ */
+const holds = async (token: string, at = base) => {
+  const { in_flight, held_bytes } = await usageOf(token, at)
+  return { in_flight, held_bytes }
+}
+
 it('refuses more requests in flight than a run may have, before reading their bodies', async () => {
   const token = await openRun({ max_parallel: 2 })
   const open: { socket: net.Socket }[] = []
-  const stall = async () => {
-    const one = await stalled(token, 100, port)
-    open.push(one)
-    return one
-  }
   try {
-    for (let i = 0; i < 4; i++) await stall()
-    // the fifth is answered though its body never comes (once the four before it are seen)
-    await eventually(async () =>
-      Promise.race([(await stall()).status, sleep(300).then(() => 'not answered')]),
-    ).toBe(429)
+    for (let i = 0; i < 4; i++) open.push(await stalled(token, 100, port))
+    // four requests whose bodies do not come: a byte of each is all the gateway has
+    await eventually(() => holds(token)).toEqual({ in_flight: 4, held_bytes: 4 })
+    // the fifth is answered though its body never comes
+    const fifth = await stalled(token, 100, port)
+    open.push(fifth)
+    expect(await fifth.status).toBe(429)
     const res = await ask(token)
     expect(res.status).toBe(429)
     expect(res.headers.get('x-should-retry')).toBe('true')
     expect(await message(res)).toBe('gateway: more than 4 requests in flight')
     // another run is served meanwhile
-    expect((await ask(await openRun(), {}, undefined, base)).status).toBe(200)
+    expect((await ask(await openRun())).status).toBe(200)
   } finally {
     for (const h of open) h.socket.destroy()
   }
   // the room is back when the gateway has seen them go
-  await eventually(async () => (await ask(token)).status).toBe(200)
+  await eventually(() => holds(token)).toEqual({ in_flight: 0, held_bytes: 0 })
+  expect((await ask(token)).status).toBe(200)
   // a run with the default cap is not held up by the calls an agent makes side by side
   const wide = await openRun()
   const many = await Promise.all(Array.from({ length: 8 }, () => ask(wide)))
   expect(many.map((r) => r.status)).toEqual(Array(8).fill(200))
-}, 60_000)
+})
 
 /** a request of which `sent` bytes of a body of `declared` came, and no more */
 const partial = (token: string, declared: number, sent: number, at = port) =>
@@ -827,36 +837,98 @@ const partial = (token: string, declared: number, sent: number, at = port) =>
   })
 
 it('holds a bounded size of request bodies in memory, of one run and of all, as their bytes come', async () => {
-  const run = () => openRun()
-  const [a, b, c, d] = [await run(), await run(), await run(), await run()]
+  const [a, b, c, d] = [await openRun(), await openRun(), await openRun(), await openRun()]
   const big = { pad: 'x'.repeat(0.8 * MB) }
-  const asks = (token: string, body: Record<string, unknown> = {}) => ask(token, body)
   const open: { socket: net.Socket }[] = []
-  const part = async (token: string, sent: number) =>
-    open.push(await partial(token, MB, sent, port))
+  // `bytes` of a body of 1 MB come for a run, and the gateway has them all before the test goes on
+  const part = async (token: string, bytes: number, in_flight: number, held_bytes: number) => {
+    open.push(await partial(token, MB, bytes, port))
+    await eventually(() => holds(token)).toEqual({ in_flight, held_bytes })
+  }
+  const [half, less, most] = [500_000, 400_000, 900_000]
   try {
     // larger than any body may be: refused by its declared length alone
     expect(await (await stalled(a, MB + 1, port)).status).toBe(413)
-    // one run: 1 MB of its bodies at once, however many they are. Asked until the gateway has
-    // read what was sent: the bytes of a body hold room as they come, not when they are written.
-    await part(a, 0.5 * MB)
-    await part(a, 0.4 * MB)
-    await eventually(async () => (await asks(a, big)).status).toBe(429)
-    expect((await asks(a, big)).headers.get('x-should-retry')).toBe('true')
+    // one run: 1 MB of its bodies at once, however many they are
+    await part(a, half, 1, half)
+    await part(a, less, 2, half + less)
+    const res = await ask(a, big)
+    expect(res.status).toBe(429)
+    expect(res.headers.get('x-should-retry')).toBe('true')
     // all runs: 3 MB
-    await part(b, 0.9 * MB)
-    await part(d, 0.9 * MB)
-    await eventually(async () => (await asks(c, big)).status).toBe(503)
-    expect((await asks(c, big)).headers.get('x-should-retry')).toBe('true')
+    await part(b, most, 1, most)
+    await part(d, most, 1, most)
+    const busy = await ask(c, big)
+    expect(busy.status).toBe(503)
+    expect(busy.headers.get('x-should-retry')).toBe('true')
+    // the bodies that were held are held still: none of them was the one refused
+    expect(await Promise.all([a, b, d].map((t) => holds(t)))).toEqual([
+      { in_flight: 2, held_bytes: half + less },
+      { in_flight: 1, held_bytes: most },
+      { in_flight: 1, held_bytes: most },
+    ])
     // small requests still pass
-    expect((await asks(c)).status).toBe(200)
+    expect((await ask(c)).status).toBe(200)
   } finally {
     for (const h of open) h.socket.destroy()
   }
   // and the room comes back when the gateway has seen the bodies go
-  await eventually(async () => (await asks(c, big)).status).toBe(200)
-  await eventually(async () => (await asks(a, big)).status).toBe(200)
-}, 60_000)
+  for (const token of [a, b, d])
+    await eventually(() => holds(token)).toEqual({ in_flight: 0, held_bytes: 0 })
+  expect((await ask(c, big)).status).toBe(200)
+  expect((await ask(a, big)).status).toBe(200)
+})
+
+it('of a body and one whose bytes come beside the last of it, one is refused, never both, and never is more held than may be', async () => {
+  // Two runs hold 0.9 MB each, a third 0.3 MB of a body that is still coming. The bytes of a
+  // fourth run's body (0.8 MB) and the rest of the third's come by turns: all runs together may
+  // hold 3 MB, so one of the two is refused, whichever comes to the limit, and the other is whole.
+  const [a, b, c, d] = [await openRun(), await openRun(), await openRun(), await openRun()]
+  const open: net.Socket[] = []
+  const answer = (socket: net.Socket) =>
+    new Promise<number>((answered) => {
+      socket.once('data', (x) => answered(Number(/^HTTP\/1\.1 (\d+)/.exec(String(x))?.[1])))
+      socket.once('close', () => answered(0))
+      socket.on('error', () => {})
+    })
+  try {
+    for (const token of [a, b]) {
+      open.push((await partial(token, MB, 900_000, port)).socket)
+      await eventually(() => holds(token)).toEqual({ in_flight: 1, held_bytes: 900_000 })
+    }
+    const coming = (await partial(d, MB, 300_000, port)).socket
+    open.push(coming)
+    await eventually(() => holds(d)).toEqual({ in_flight: 1, held_bytes: 300_000 })
+    const body = bodyOf({ pad: 'x'.repeat(800_000) })
+    const contender = net.connect(port, '127.0.0.1')
+    open.push(contender)
+    const [served, held] = [answer(contender), answer(coming)]
+    contender.write(
+      `POST /v1/messages HTTP/1.1\r\nhost: gateway\r\nx-api-key: ${c}\r\ncontent-length: ${body.length}\r\n\r\n`,
+    )
+    const piece = Math.ceil(body.length / 20)
+    for (let i = 0; i < 20; i++) {
+      contender.write(body.slice(i * piece, (i + 1) * piece))
+      coming.write('x'.repeat(30_000))
+      await sleep(2)
+    }
+    // The contender is answered either way. Refused: the held body is whole and held. Served:
+    // the held body was the one refused, unless the contender had gone on to the model API
+    // before the rest of it came. Never are both refused.
+    const contended = await served
+    expect([200, 503]).toContain(contended)
+    if (contended === 503)
+      await eventually(() => holds(d)).toEqual({ in_flight: 1, held_bytes: 900_000 })
+    else expect([503, 'held']).toContain(await Promise.race([held, sleep(200).then(() => 'held')]))
+    // and at no time was more held than may be
+    const all = await Promise.all([a, b, c, d].map((t) => holds(t)))
+    expect(all.reduce((sum, h) => sum + (h.held_bytes ?? 0), 0)).toBeLessThanOrEqual(3 * MB)
+  } finally {
+    for (const socket of open) socket.destroy()
+  }
+  for (const token of [a, b, c, d])
+    await eventually(() => holds(token)).toEqual({ in_flight: 0, held_bytes: 0 })
+})
 
 it('a body that is declared and does not come holds no room, and is given up after its time', async () => {
   // a gateway of its own: nothing another test left is held in it, and nothing of this one after
@@ -1242,18 +1314,23 @@ it('under its heap limit the gateway refuses or serves the largest bodies, and l
     Array(8).fill(200),
   )
   // Beyond what is held at once a body is refused, to come again. Three are held: all of each
-  // but its last byte has come. The fourth is asked until the gateway has read those.
+  // but its last byte has come, and the gateway says it has them before the fourth is sent.
   const fourth = await openRun(long, own)
+  const most = Buffer.byteLength(full) - 1
   const held = await Promise.all(
     tokens.map((t) => allButTheEnd(Number(new URL(own).port), t, full)),
   )
   try {
-    await eventually(() => status(fourth, full)).toBe(503)
+    for (const t of tokens)
+      await eventually(() => holds(t, own)).toEqual({ in_flight: 1, held_bytes: most })
+    expect(await status(fourth, full)).toBe(503)
   } finally {
     // each of the three ends and is served
     expect(await Promise.all(held.map((h) => h.finish()))).toEqual([200, 200, 200])
   }
-  await eventually(() => status(fourth, full)).toBe(200)
+  for (const t of tokens)
+    await eventually(() => holds(t, own)).toEqual({ in_flight: 0, held_bytes: 0 })
+  expect(await status(fourth, full)).toBe(200)
   expect(state.exited).toBeUndefined()
   expect((await fetch(`${own}/healthz`)).status).toBe(200)
 }, 300_000)
