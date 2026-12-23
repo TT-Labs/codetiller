@@ -113,6 +113,10 @@ prices: {}
 #   mcp: { enabled: false, tools: [read], write_calls_per_day: 50, create_task: issue }
 ```
 
+A key that is no setting, at the top level or directly under `factory`, is an error that names it and, when one is close, the key it was probably meant to be: `tiller.yaml: unknown key factory.reviw (did you mean factory.review?)`. So is YAML that does not parse. Every command that reads the file stops there, `tiller ui`, `tiller daemon` and `tiller doctor` included, with exit code 1 and nothing started. Check a file you edited with `tiller doctor` before you restart the factory.
+
+Four keys of the first example file are the exception: `paths`, `env`, `concurrency` and `defaults`. Nothing ever read them, so they are ignored with a warning, and you can remove them. For `concurrency`, set `factory.max_concurrent`.
+
 ### factory.max_concurrent
 
 How many tasks the factory runs at once, a positive integer. Default `2`. Each run is a sandbox with its own agent session, so the right number depends on the host's CPUs and memory and on the model API's rate limits. A small host or a Claude subscription token may need `1`; a strong host can take more. Any other value is an error when `tiller.yaml` is read. `tiller doctor` shows the value in use.

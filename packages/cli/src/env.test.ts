@@ -1,9 +1,19 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { UserError } from '@codetiller/core'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { loadFactoryConfig, loadPrices } from './env.js'
+import { parse } from 'yaml'
+import {
+  FACTORY_KEYS,
+  loadContainerGb,
+  loadFactoryConfig,
+  loadLocalModels,
+  loadPrices,
+  loadRunVolumeDays,
+  loadServerConfig,
+  loadWorkspaceGb,
+} from './env.js'
 
 let dir: string
 beforeEach(async () => {
@@ -61,4 +71,118 @@ it('factory.ci takes fix and max_attempts; anything else is an error, not the de
 
 it('without a tiller.yaml the defaults apply', () => {
   expect(loadFactoryConfig()).toMatchObject({ projects: [], ci: { fix: 'ask', max_attempts: 2 } })
+})
+
+it('a key nobody reads is an error that names it and the one it is close to', async () => {
+  const known =
+    'approach, attempts, ci, container_gb, followup, git, local_models, max_concurrent, model_limits, models, preflight, projects, queue, repo_map, repos, review, run_volume_days, skills, workspace_gb'
+  for (const [yaml, message] of [
+    ['factory: { reviw: { enabled: true } }', 'factory.reviw (did you mean factory.review?)'],
+    ['factroy: { review: { enabled: true } }', 'factroy (did you mean factory?)'],
+    [
+      'factory: { max_concurent: 1 }',
+      'factory.max_concurent (did you mean factory.max_concurrent?)',
+    ],
+    [
+      'factory: { maxConcurrent: 1 }',
+      'factory.maxConcurrent (did you mean factory.max_concurrent?)',
+    ],
+    // the right key, one level off
+    ['review: { enabled: true }', 'review (did you mean factory.review?)'],
+    ['factory: { prices: {} }', 'factory.prices (did you mean prices?)'],
+    ['telemetry: on', 'telemetry (known: prices, factory, server)'],
+    ['factory: { colour: red }', `factory.colour (known under factory: ${known})`],
+    [
+      'sever: {}\nfactory: { skill: [] }',
+      'sever (did you mean server?); unknown key factory.skill (did you mean factory.skills?)',
+    ],
+  ] as const) {
+    const e = await refused(yaml)
+    expect(e).toBeInstanceOf(UserError)
+    expect((e as Error).message).toBe(`tiller.yaml: unknown key ${message}`)
+  }
+  for (const [yaml, message] of [
+    ['- factory', 'tiller.yaml: a mapping of settings, not a list'],
+    ['factory: on', 'tiller.yaml factory: a mapping of settings, not a string'],
+  ] as const)
+    expect(((await refused(yaml)) as Error).message).toBe(message)
+})
+
+const LOADERS = {
+  loadFactoryConfig,
+  loadPrices,
+  loadServerConfig,
+  loadLocalModels,
+  loadWorkspaceGb,
+  loadContainerGb,
+  loadRunVolumeDays,
+}
+
+it('whatever reads tiller.yaml says in one line that it is broken, or has a key that is none', async () => {
+  for (const [name, load] of Object.entries(LOADERS))
+    for (const [yaml, message] of [
+      ['factory:\n  projects: [\n', /^tiller\.yaml: .* at line \d+, column \d+$/],
+      ['factory: { reviw: {} }', /^tiller\.yaml: unknown key factory\.reviw /],
+    ] as const) {
+      const e = await refused(yaml, load)
+      expect(e, name).toBeInstanceOf(UserError)
+      expect((e as Error).message, name).toMatch(message)
+    }
+})
+
+it('the keys of the first example file, which nothing reads, are a warning said once', async () => {
+  const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+  // tiller.yaml as the first release shipped it
+  await writeFile(
+    join(dir, 'tiller.yaml'),
+    `paths: { datasets: datasets, db: tiller.db }
+env: { anthropic_api_key: ANTHROPIC_API_KEY }
+concurrency: 4
+defaults:
+  limits: { max_turns: 60, timeout_s: 1200, budget_usd: 5 }
+prices: {}
+factory: { max_concurrent: 1 }
+`,
+  )
+  for (const load of Object.values(LOADERS)) load()
+  expect(loadFactoryConfig().maxConcurrent).toBe(1)
+  expect(said.mock.calls.map(([line]) => String(line).split(':').slice(0, 2).join(':'))).toEqual(
+    ['paths', 'env', 'concurrency', 'defaults'].map(
+      (k) => `tiller.yaml: ${k} is not a setting and is ignored`,
+    ),
+  )
+  expect(said.mock.calls[2]?.[0]).toContain('factory.max_concurrent')
+})
+
+it('every tiller.yaml the repository ships or documents is taken, and every key it names is known', async () => {
+  const repo = new URL('../../../', import.meta.url)
+  const docs = new URL('docs/', repo)
+  const texts = new Map<string, string>()
+  for (const f of (await readdir(docs)).filter((f) => f.endsWith('.md')))
+    texts.set(f, await readFile(new URL(f, docs), 'utf8'))
+  const example = await readFile(new URL('defaults/tiller.example.yaml', repo), 'utf8')
+  // what the example only shows commented out: its last block, `server`
+  const files = [example, example.replace(/^# (server:)$/m, '$1').replace(/^# {3}(mcp:)/m, '  $1')]
+  for (const text of texts.values())
+    for (const [, indent = '', body = ''] of text.matchAll(
+      /^([ >]*)```yaml\n([\s\S]*?)^\1```$/gm,
+    )) {
+      const yaml = body
+        .split('\n')
+        .map((l) => (l.startsWith(indent) ? l.slice(indent.length) : l.trimStart()))
+        .join('\n')
+      // the other yaml in the docs: profiles, agent configs, manifests
+      if (/^(factory|prices|server):/m.test(yaml)) files.push(yaml)
+    }
+  expect(files.length).toBeGreaterThan(20)
+  for (const yaml of files) {
+    await writeFile(join(dir, 'tiller.yaml'), yaml)
+    for (const load of Object.values(LOADERS)) expect(load, yaml).not.toThrow()
+  }
+  expect(parse(files[1] as string)).toHaveProperty('server.mcp')
+  const named = [...texts.values(), example].flatMap((t) =>
+    [...t.matchAll(/`factory\.([a-z_]+)/g)].map((m) => m[1] as string),
+  )
+  // `factory.yaml` is a file of a repository
+  expect([...new Set(named)].filter((k) => k !== 'yaml').sort()).toEqual([...FACTORY_KEYS].sort())
 })

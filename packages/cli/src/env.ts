@@ -92,20 +92,140 @@ export const own = (...rel: string[]) =>
 /** Where a skill `name@N` is looked for: the working dir first. */
 export const SKILL_DIRS = [resolve('skills'), resolve(DEFAULTS, 'skills')]
 
+/** The keys of tiller.yaml and of its `factory`. A new setting is added here first: the loaders read no other key. */
+const TILLER_KEYS = ['prices', 'factory', 'server'] as const
+export const FACTORY_KEYS = [
+  'approach',
+  'attempts',
+  'ci',
+  'container_gb',
+  'followup',
+  'git',
+  'local_models',
+  'max_concurrent',
+  'model_limits',
+  'models',
+  'preflight',
+  'projects',
+  'queue',
+  'repo_map',
+  'repos',
+  'review',
+  'run_volume_days',
+  'skills',
+  'workspace_gb',
+] as const
+
 /**
- * tiller.yaml of the working dir as data; no file = nothing set. YAML that does not parse is the
- * operator's to fix: one line that names the file, not a stack.
+ * Keys the first example file had and nothing ever read, with what to do about each. Files copied
+ * from it are still around, so these are a warning: refusing them would stop a factory at its
+ * upgrade over a line that changes nothing.
  */
-function tillerYaml(): unknown {
+const FORMER_KEYS: Record<string, string> = {
+  concurrency: 'set factory.max_concurrent instead',
+  defaults: "limits are set in an agent config's `limits` and in factory.model_limits",
+  env: 'secrets are read from the variables of .env, under their own names',
+  paths: 'the directories of the working dir have fixed names',
+}
+
+type TillerYaml = {
+  prices?: unknown
+  factory?: Partial<Record<(typeof FACTORY_KEYS)[number], unknown>> | null
+  server?: { auth?: { proxy?: unknown }; mcp?: unknown } | null
+} | null
+
+/** How many letters apart two keys are (added, left out, changed, two swapped); case, `_` and `-` aside. */
+function lettersApart(one: string, other: string): number {
+  const plain = (s: string) => s.toLowerCase().replace(/[_-]/g, '')
+  const [a, b] = [plain(one), plain(other)]
+  const rows = [Array.from({ length: b.length + 1 }, (_, j) => j)]
+  const at = (i: number, j: number) => rows[i]?.[j] ?? 0
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i]
+    rows.push(row)
+    for (let j = 1; j <= b.length; j++) {
+      const swapped = i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]
+      row.push(
+        Math.min(
+          at(i - 1, j) + 1,
+          at(i, j - 1) + 1,
+          at(i - 1, j - 1) + (a[i - 1] === b[j - 1] ? 0 : 1),
+          swapped ? at(i - 2, j - 2) + 1 : Number.POSITIVE_INFINITY,
+        ),
+      )
+    }
+  }
+  return at(a.length, b.length)
+}
+
+/** The key that was probably meant by `key`, as its full path: its own level first, then the other. */
+function meant(key: string, under: '' | 'factory.'): string | undefined {
+  const here = { '': TILLER_KEYS, 'factory.': FACTORY_KEYS }
+  const paths = (['', 'factory.'] as const)
+    .flatMap((level) => here[level].map((k) => ({ path: level + k, k, level })))
+    .map((c) => ({ ...c, apart: lettersApart(key, c.k) }))
+    // two letters of a long key, one of a short one: `ci` is not what `git` meant
+    .filter((c) => c.apart <= (c.k.length > 5 ? 2 : c.k.length > 3 ? 1 : 0))
+    .sort((a, b) => a.apart - b.apart || Number(b.level === under) - Number(a.level === under))
+  return paths[0]?.path
+}
+
+/** said once by a process, though it reads the file many times */
+const saidFormer = new Set<string>()
+
+/**
+ * A key nobody reads is an error, at the top and directly under `factory` (below that each setting
+ * checks its own): `reviw: { enabled: true }` would otherwise leave the review off without a word.
+ */
+function checkKeys(yaml: unknown): asserts yaml is TillerYaml {
+  const mapping = (value: unknown, what: string): string[] => {
+    if (value === undefined || value === null) return []
+    if (typeof value !== 'object' || Array.isArray(value))
+      throw new UserError(
+        `tiller.yaml${what}: a mapping of settings, not a ${Array.isArray(value) ? 'list' : typeof value}`,
+      )
+    return Object.keys(value)
+  }
+  const unknown: string[] = []
+  const check = (keys: string[], known: readonly string[], under: '' | 'factory.') => {
+    for (const key of keys) {
+      if (known.includes(key)) continue
+      if (!under && Object.hasOwn(FORMER_KEYS, key)) {
+        if (saidFormer.has(key)) continue
+        saidFormer.add(key)
+        console.error(`tiller.yaml: ${key} is not a setting and is ignored: ${FORMER_KEYS[key]}`)
+        continue
+      }
+      const near = meant(key, under)
+      unknown.push(
+        `unknown key ${under}${key} (${near ? `did you mean ${near}?` : `known${under ? ' under factory' : ''}: ${known.join(', ')}`})`,
+      )
+    }
+  }
+  check(mapping(yaml, ''), TILLER_KEYS, '')
+  const { factory } = (yaml ?? {}) as { factory?: unknown }
+  check(mapping(factory, ' factory'), FACTORY_KEYS, 'factory.')
+  if (unknown.length) throw new UserError(`tiller.yaml: ${unknown.join('; ')}`)
+}
+
+/**
+ * tiller.yaml of the working dir as data; no file = nothing set. YAML that does not parse, or a
+ * key that is no setting, is the operator's to fix: one line that names the file, not a stack.
+ */
+function tillerYaml(): TillerYaml {
   let raw = ''
   try {
     raw = readFileSync(resolve('tiller.yaml'), 'utf8')
   } catch {}
+  let yaml: unknown
   try {
-    return parse(raw)
+    yaml = parse(raw)
   } catch (e) {
-    throw new UserError(`tiller.yaml: ${(e as Error).message}`)
+    // the lines after the first draw the place, which the first one names
+    throw new UserError(`tiller.yaml: ${(e as Error).message.split('\n')[0]?.replace(/:$/, '')}`)
   }
+  checkKeys(yaml)
+  return yaml
 }
 
 /** a schema of core, as far as `setting` needs it */
@@ -254,8 +374,7 @@ export function uiToken(): string {
  * client may do (`server.mcp`). A broken value of either is an error here.
  */
 export function loadServerConfig(): { proxy?: ProxyAuth; mcp: McpSettings } {
-  const server = (tillerYaml() as { server?: { auth?: { proxy?: unknown }; mcp?: unknown } } | null)
-    ?.server
+  const server = tillerYaml()?.server
   const proxy = proxyAuthSetting(server?.auth?.proxy)
   const mcp = mcpSettings(server?.mcp)
   return proxy ? { proxy, mcp } : { mcp }
@@ -280,7 +399,7 @@ export function readUiListen(): string | null {
 
 /** Model prices the gateway budgets with: the built-in list, with tiller.yaml `prices` on top. */
 export function loadPrices(): Prices {
-  const own = (tillerYaml() as { prices?: unknown } | null)?.prices
+  const own = tillerYaml()?.prices
   return { ...PRICES, ...setting(PricesSchema, own ?? {}, 'prices') }
 }
 
@@ -289,8 +408,7 @@ export function loadPrices(): Prices {
  * undefined = off. A broken value is an error here, when the file is read.
  */
 export function loadLocalModels(): LocalModels | undefined {
-  const factory = (tillerYaml() as { factory?: { local_models?: unknown } } | null)?.factory
-  return localModelsSetting(factory?.local_models)
+  return localModelsSetting(tillerYaml()?.factory?.local_models)
 }
 
 /**
@@ -298,12 +416,7 @@ export function loadLocalModels(): LocalModels | undefined {
  * working dir it can write, before the sandbox stops it. A broken value is an error here.
  */
 export function loadWorkspaceGb(): number {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
-  const factory = (parse(raw) as { factory?: { workspace_gb?: unknown } } | null)?.factory
-  return workspaceGbSetting(factory?.workspace_gb)
+  return workspaceGbSetting(tillerYaml()?.factory?.workspace_gb)
 }
 
 /**
@@ -311,12 +424,7 @@ export function loadWorkspaceGb(): number {
  * outside its mounts, before it is stopped. A broken value is an error here.
  */
 export function loadContainerGb(): number {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
-  const factory = (parse(raw) as { factory?: { container_gb?: unknown } } | null)?.factory
-  return containerGbSetting(factory?.container_gb)
+  return containerGbSetting(tillerYaml()?.factory?.container_gb)
 }
 
 /**
@@ -400,12 +508,7 @@ function volumeHost(sandbox: WorkerSandbox): VolumeHost | undefined {
 
 /** tiller.yaml `factory.run_volume_days`; a broken value is an error here, when the file is read. */
 export function loadRunVolumeDays(): number {
-  let raw = ''
-  try {
-    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
-  } catch {}
-  const factory = (parse(raw) as { factory?: { run_volume_days?: unknown } } | null)?.factory
-  return runVolumeDaysSetting(factory?.run_volume_days)
+  return runVolumeDaysSetting(tillerYaml()?.factory?.run_volume_days)
 }
 
 /** The worker of this working dir, as the label of the containers it starts. */
@@ -487,28 +590,7 @@ export function loadFactoryConfig(): {
   repos: Record<string, RepoSettings>
   localModels: LocalModels | undefined
 } {
-  const factory = (
-    tillerYaml() as {
-      factory?: {
-        projects?: unknown
-        preflight?: unknown
-        approach?: unknown
-        model_limits?: unknown
-        skills?: unknown
-        repo_map?: unknown
-        models?: unknown
-        review?: unknown
-        git?: unknown
-        attempts?: { max?: unknown }
-        ci?: unknown
-        max_concurrent?: unknown
-        queue?: unknown
-        followup?: unknown
-        repos?: unknown
-        local_models?: unknown
-      }
-    } | null
-  )?.factory
+  const factory = tillerYaml()?.factory
   return {
     projects: setting(ProjectSchema.array(), factory?.projects ?? [], 'factory.projects'),
     preflight: setting(PreflightLimitsSchema, factory?.preflight ?? {}, 'factory.preflight'),
@@ -529,7 +611,9 @@ export function loadFactoryConfig(): {
     // masks for branches, commits and pull request titles
     naming: namingSettings(factory?.git),
     // how many attempts one task may have side by side; 1 = off
-    attempts: { max: attemptsMax(factory?.attempts?.max) },
+    attempts: {
+      max: attemptsMax((factory?.attempts as { max?: unknown } | null | undefined)?.max),
+    },
     // what to do when the repository's CI fails on a task's PR; a human decides unless told otherwise
     ci: ciSetting(factory?.ci),
     // how many tasks run at once: fewer on a small host or a rate-limited token

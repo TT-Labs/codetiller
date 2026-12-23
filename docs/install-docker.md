@@ -202,6 +202,8 @@ sh install.sh
 
 The script pulls the images of that release and restarts the factory; runs in flight are recorded as failed and can be queued again. The database is migrated when the new factory opens it, after a copy is put next to it. Details and how to go back: [Operations](operations.md#upgrades-and-the-database).
 
+A release may refuse a `tiller.yaml` that an older one took: a misspelled key used to be ignored and is now [an error](configuration.md#tilleryaml). If the factory does not come up after an upgrade, `docker compose logs tiller` names the key; correct it and run `docker compose restart`.
+
 Repositories onboarded without an image of their own move to the sandbox image of the new release with it.
 
 Before it pulls the new sandbox image, the script removes the `codetiller-factory` and `codetiller-base` images of older releases, about 3 GB each. It keeps the images of the release before the new one, so going back to it needs no pull, and it keeps any image that a container still uses. Without this, every upgrade would leave its images on Docker's disk until it ran full. `tiller doctor` checks that disk: [Operations](operations.md#disk). Nothing is removed in a [build from source](#build-from-source).
