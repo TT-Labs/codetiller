@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { type KubeApi, KubernetesSandbox } from './kubernetes.js'
 
 type Pod = {
@@ -344,4 +344,83 @@ it('of an output longer than it keeps, a pod leaves its start and its end, and a
   const whole = await roomy.exec({ image: 'img', cmd: ['run'], limits: { timeout_s: 30 } })
   expect(whole.stdout).toBe(out.slice(0, 350))
   expect(whole.truncated).toBeUndefined()
+})
+
+const creating = {
+  phase: 'Pending',
+  conditions: [{ type: 'PodScheduled', status: 'True' }],
+  containerStatuses: [{ state: { waiting: { reason: 'ContainerCreating' } } }],
+}
+
+it('asking for an image waits while the node pulls it, and says so when it takes too long', async () => {
+  // the pull takes a while: many polls of a container that is being created, then it ran
+  const states = [...Array.from({ length: 20 }, () => creating), ended(0)]
+  const slow = await setup(async () => [...states])
+  expect(await slow.sandbox.imageId('img')).toBe('sha256:abc')
+  expect(slow.sandbox.imageProblem('img')).toBeUndefined()
+  // the cluster's own deadline leaves room for the pull as well
+  expect(slow.api.pods[0]?.spec.activeDeadlineSeconds).toBe(120 + 600 + 60)
+
+  // a request's own time does not grow by a pull: only the question about the image waits for one
+  const run = await setup(async () => [creating])
+  const late = await run.sandbox.exec({ image: 'img', cmd: ['x'], limits: { timeout_s: 0.05 } })
+  expect(late).toMatchObject({ exitCode: 137, timedOut: true })
+  expect(late.stderr).toBe(
+    'the container was not created in time: the node may still be pulling img',
+  )
+})
+
+it('a pull that outlasts the wait is said as one, not as an image the cluster cannot get', async () => {
+  const { sandbox } = await setup(async () => [creating])
+  // the probe has 120 s and the wait of the pull: the clock runs 5 s with every look at it
+  const real = performance.now.bind(performance)
+  let looks = 0
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + looks++ * 5_000)
+  const pulls: number[] = []
+  Object.assign((sandbox as unknown as { opts: object }).opts, {
+    onPull: (_: string, s: number) => pulls.push(s),
+  })
+  expect(await sandbox.imageId('img')).toBeNull()
+  clock.mockRestore()
+  expect(sandbox.imageProblem('img')).toEqual({
+    detail: 'the cluster is still pulling img: its container was not created within 10 minutes',
+    fix: 'run it again in a few minutes; if it stays so, kubectl -n ns get events says what the node is doing',
+  })
+  expect(pulls.length).toBeGreaterThan(1)
+
+  // refused by the cluster: its own words
+  const refused = await setup(async () => [])
+  refused.api.call = async () => ({ status: 403, body: { message: 'violates PodSecurity' } })
+  expect(await refused.sandbox.imageId('img')).toBeNull()
+  expect(refused.sandbox.imageProblem('img')).toEqual({
+    detail: 'no pod with img came up: the cluster refused the pod (403): violates PodSecurity',
+  })
+})
+
+it('output directories a kubelet made again after their pod was removed are swept, no others', async () => {
+  const { home, api, sandbox } = await setup(async () => [ended(0)])
+  const io = join(home, '.cache', 'io')
+  const old = (Date.now() - 3_600_000).toString(36)
+  const dirs = {
+    left: `tiller-${old}-aaaaaa`,
+    alive: `tiller-${old}-bbbbbb`,
+    full: `tiller-${old}-cccccc`,
+    fresh: `tiller-${Date.now().toString(36)}-dddddd`,
+    other: 'something-else',
+  }
+  for (const d of Object.values(dirs)) await mkdir(join(io, d), { recursive: true })
+  await writeFile(join(io, dirs.full, 'stdout'), 'kept')
+  const call = api.call.bind(api)
+  let status = 500
+  api.call = async (method, path, body) =>
+    method === 'GET' && path.endsWith('/pods')
+      ? { status, body: { items: [{ metadata: { name: dirs.alive } }] } }
+      : call(method, path, body)
+  // which pods there are is not known: nothing goes
+  await sandbox.imageId('one')
+  expect((await readdir(io)).sort()).toEqual(Object.values(dirs).sort())
+  status = 200
+  await sandbox.imageId('two')
+  const { left: _, ...stay } = dirs
+  expect((await readdir(io)).sort()).toEqual(Object.values(stay).sort())
 })

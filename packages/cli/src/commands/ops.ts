@@ -4,6 +4,8 @@ import { networkInterfaces } from 'node:os'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
+  askThroughGateway,
+  askWithKey,
   auditSandbox,
   DEFAULT_IMAGE,
   DockerGateway,
@@ -70,6 +72,17 @@ export function uiPort(port: string): number {
   if (!/^\d+$/.test(port) || n > 65535)
     throw new UserError(`--port ${port}: not a port (0 to 65535)`)
   return n
+}
+
+/**
+ * On Kubernetes a credential is a key of a Secret, which a pod reads when it starts: where it goes
+ * and how, for doctor's `put it into …`. The model key is the gateway's, the rest the factory's.
+ */
+export function secretPlace(variable: string, namespace: string): string {
+  if (variable.startsWith('TILLER_GITHUB_APP_'))
+    return `the Secret tiller-github-app (keys app-id and private-key.pem), then kubectl -n ${namespace} rollout restart deploy/tiller`
+  const reads = variable === 'ANTHROPIC_API_KEY' ? 'tiller-gateway' : 'tiller'
+  return `the Secret tiller-secrets: kubectl -n ${namespace} patch secret tiller-secrets --type merge -p '{"stringData":{"${variable}":"..."}}' && kubectl -n ${namespace} rollout restart deploy/${reads}`
 }
 
 export function register(program: Command) {
@@ -271,7 +284,10 @@ export function register(program: Command) {
         fix: 'kubectl apply -k deploy/kubernetes, and create the secret it names',
       },
       registrySecret: k && { problem: k.registryAdmin.problem, fix: REGISTRY_ADMIN_FIX },
-      imageFix: 'the cluster must be able to pull it; TILLER_BASE_IMAGE names another one',
+      imageFix:
+        'the cluster must be able to pull it and to start a pod with it; TILLER_BASE_IMAGE names another one',
+      secretPlace: (variable: string) =>
+        secretPlace(variable, k && 'api' in k ? k.namespace : 'tiller'),
       sharedFix: `mount the claim ${k?.claim} at ${resolve('.')} in tiller's pod`,
     }
   }
@@ -304,6 +320,12 @@ export function register(program: Command) {
         modelKey: ON_KUBERNETES
           ? 'held by the model gateway; the factory has none'
           : modelKeyStatus(),
+        askModelKey: async () => {
+          const gateway = ON_KUBERNETES ? modelGateway('') : undefined
+          return gateway
+            ? askThroughGateway(gateway)
+            : askWithKey(process.env.ANTHROPIC_API_KEY ?? '')
+        },
         forge: github && ('problem' in github ? github : github.kind),
         ...(github instanceof GitHubAppAuth
           ? {
@@ -314,6 +336,7 @@ export function register(program: Command) {
               },
             }
           : {}),
+        tokenUser: forge && (() => forge.whoami()),
         repos,
         pendingRepoSettings: unknownRepos(config.repos, repos),
         dependabotRepos: repos.filter((r) =>

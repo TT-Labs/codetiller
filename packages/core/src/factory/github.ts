@@ -17,6 +17,16 @@ export class GraphQLError extends Error {
   }
 }
 
+/** GitHub answered a REST call with an error; `status` = its HTTP status. */
+export class GitHubStatusError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+  }
+}
+
 /** Minimal GitHub REST client shared by the forge and tracker adapters; the token never leaves the host. */
 export class GitHubApi {
   readonly auth: GitHubAuth
@@ -67,7 +77,10 @@ export class GitHubApi {
     })
     if (!res.ok) {
       const text = await res.text().catch(() => '')
-      throw new Error(`GitHub ${method} ${path}: ${res.status} ${text.slice(0, 300)}`)
+      throw new GitHubStatusError(
+        `GitHub ${method} ${path}: ${res.status} ${text.slice(0, 300)}`,
+        res.status,
+      )
     }
     return res
   }

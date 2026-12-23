@@ -1198,6 +1198,7 @@ export class Runs {
       exit: agent.exit,
       stderr: agent.stderr,
       limit: agent.limit,
+      key_refused: agent.key_refused,
       limits: config.limits,
       limitsFrom,
       model: config.model,
@@ -1301,6 +1302,8 @@ export class Runs {
       stderr?: string
       /** set when the run ended at its turn limit */
       limit?: AgentResult['limit']
+      /** set when the model API refused the factory's key */
+      key_refused?: AgentResult['key_refused']
       limits: Config['limits']
       /** where each of `limits` came from, and the model whose entry that is */
       limitsFrom: RunLimitSources
@@ -1315,7 +1318,7 @@ export class Runs {
     const { run, dir, signal, text } = r
     const runId = run.id
     if (r.exit !== 'ok') {
-      // a limit that ended the run is named with its value; otherwise the exit
+      // a limit that ended the run is named with its value, a refused key as such; else the exit
       const limit = limitHit(r, r.limits, { from: r.limitsFrom, model: r.model })
       const why = limit ?? `agent ${r.exit}`
       const tail = !limit && r.exit === 'error' ? stderrTail(r.stderr) : ''

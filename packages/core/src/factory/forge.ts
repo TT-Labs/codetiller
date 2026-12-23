@@ -314,6 +314,11 @@ export class GitHubForge implements Forge {
     return this.api.auth.identity?.()
   }
 
+  /** the account a personal token belongs to, asked of GitHub: `tiller doctor` proves the token */
+  async whoami(): Promise<string> {
+    return (await this.api.call<{ login: string }>('GET', '/user')).login
+  }
+
   async gitAuth(repo: string) {
     const token = await this.api.auth.token(repo)
     const basic = Buffer.from(`x-access-token:${token}`).toString('base64')

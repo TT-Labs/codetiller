@@ -131,6 +131,13 @@ export interface GatewayUsage {
    * after it
    */
   retry_after_s?: number
+  /**
+   * answers of the model API with 401: it refuses the gateway's key; absent from a gateway older
+   * than this count
+   */
+  key_refused?: number
+  /** the run's last model call was answered so: the run ended on the refused key */
+  key_refused_last?: boolean
   tokens: { input: number; output: number; cache_read: number; cache_write: number }
   models: Record<string, { requests: number; usd: number }>
   /**

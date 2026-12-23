@@ -120,6 +120,11 @@ export interface Sandbox {
   /** content id of an image (run manifest: which image exactly); null when unknown */
   imageId?(image: string): Promise<string | null>
   /**
+   * Why `imageId` last answered null for the image, and what to do about it, where the backend
+   * knows more than that the image is not there (a cluster still pulling it)
+   */
+  imageProblem?(image: string): { detail: string; fix?: string } | undefined
+  /**
    * How a dependency install reaches the package registries: a closed network and the registry
    * proxy's address. Absent (or undefined) = the install runs on the open network.
    */

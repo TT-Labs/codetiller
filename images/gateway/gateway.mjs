@@ -880,6 +880,8 @@ function runFrom(body, now, localServed = false, openaiServed = false) {
     rate_limited: 0,
     rate_limited_last: false,
     retry_after_s: undefined,
+    key_refused: 0,
+    key_refused_last: false,
     tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
     by_model: {},
   }
@@ -898,6 +900,8 @@ const report = (run) => ({
   rate_limited: run.rate_limited,
   rate_limited_last: run.rate_limited_last,
   ...(run.retry_after_s !== undefined ? { retry_after_s: run.retry_after_s } : {}),
+  key_refused: run.key_refused,
+  key_refused_last: run.key_refused_last,
   tokens: run.tokens,
   models: run.by_model,
   // what it holds for the run right now: requests being served, bytes of their bodies in memory
@@ -976,6 +980,16 @@ function noteRateLimit(run, answer, billed, plainBody = answer) {
     run.rate_limited++
     run.retry_after_s = retryAfterSeconds(answer.headers['retry-after'])
   })
+}
+
+/**
+ * The upstream API turned the gateway's key away (401, never one of the gateway's own): counted
+ * per run, and whether its last model call ended on one. Such a call is billed nothing and is no
+ * answered request, so without this a run on a dead key would read as one that asked nothing.
+ */
+function noteRefusedKey(run, status, billed) {
+  if (status === 401) run.key_refused++
+  if (billed) run.key_refused_last = status === 401
 }
 
 /** The base URL of a local model server: http(s), no credentials, no query; throws otherwise. */
@@ -1145,7 +1159,7 @@ export function createGateway({
     if (req.method === 'GET') return json(200, report(run))
     const final = await close(run)
     log(
-      `run closed [${run.label}]: $${final.spent_usd.toFixed(4)} in ${final.requests} requests, ${final.refused} refused`,
+      `run closed [${run.label}]: $${final.spent_usd.toFixed(4)} in ${final.requests} requests, ${final.refused} refused${final.key_refused ? `, ${final.key_refused} answered 401: the model API refuses the key` : ''}`,
     )
     return json(200, final)
   }
@@ -1534,6 +1548,8 @@ export function createGateway({
       (answer_) => {
         answer = answer_
         ok = (answer.statusCode ?? 502) < 300
+        // a local server is sent no key
+        if (!isLocal) noteRefusedKey(run, answer.statusCode, billed)
         // the body as plain bytes: what the usage is counted from and what the agent gets
         const decoder = bodyDecoder(answer.headers['content-encoding'])
         if (decoder === undefined) {

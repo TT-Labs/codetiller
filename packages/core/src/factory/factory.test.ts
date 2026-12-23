@@ -1538,6 +1538,27 @@ it('a run ended by a limit names the limit and its value, not agent error', asyn
   )
 })
 
+it('a rejected model key is named on the timeline of a run and of a preflight, not agent error', async () => {
+  const refused = JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    is_error: true,
+    result:
+      'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
+  })
+  const why =
+    "the model API refused the factory's key (401): it is invalid, expired or revoked; replace it (tiller doctor checks it)"
+  expect(await failedWriteRun({ stdout: refused, stderr: 'some noise' })).toBe(
+    `${why}; enqueue again to retry`,
+  )
+  const pre = await preflightFactory('unused', {}, { stdout: refused })
+  seedState(pre.items, pre.item.id, ['IMPORTED'], 'QUEUED')
+  await pre.factory.execute(pre.item.id)
+  expect(pre.items.events(pre.item.id).at(-1)?.text).toBe(
+    `Preflight failed: ${why}\n\nNext: enqueue again to run without it, or cancel.`,
+  )
+})
+
 it('an agent that fails on the sandbox shows the end of its stderr on the timeline', async () => {
   const pre = await preflightFactory('unused', {}, ENOSPC)
   seedState(pre.items, pre.item.id, ['IMPORTED'], 'QUEUED')

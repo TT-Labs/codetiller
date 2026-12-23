@@ -368,6 +368,11 @@ function sandboxOf(owner?: string): WorkerSandbox {
       disk,
       // one setting for both hosts; the variable, where it is set, says it for this cluster
       ephemeralStorage: ephemeralStorage() ?? gbQuantity(disk.container_gb),
+      // on stderr: a first pull takes minutes, in which `tiller doctor` says nothing else
+      onPull: (image, s) =>
+        console.error(
+          `waiting for the cluster to pull ${image} (${s} s; a first pull takes minutes)`,
+        ),
     })
   }
   if (process.env.TILLER_EGRESS === 'direct') return new DockerSandbox({ owner, disk })
@@ -590,6 +595,8 @@ export function openFactory(
     // clones and fetches as the factory, not as whoever's git is configured on this machine
     workspaces: new GitWorkspaces(resolve('.cache'), {
       auth: forge && ((repo) => forge.gitAuth(repo)),
+      credential:
+        github?.kind === 'app' ? "the GitHub App's token" : 'the token in TILLER_GITHUB_TOKEN',
     }),
     root: resolve('.'),
     defaults: DEFAULTS,

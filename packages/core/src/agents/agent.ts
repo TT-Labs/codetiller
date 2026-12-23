@@ -34,6 +34,8 @@ export interface AgentResult {
    * message (`API Error: …`), not the agent's prose. Set by the Claude Code adapter only.
    */
   result_is_error?: true
+  /** the model API refused the factory's key (401), and the run ended on that; exit stays `error` */
+  key_refused?: true
   session_id?: string // harness session, for resuming later (factory)
 }
 
@@ -102,15 +104,20 @@ export function stderrTail(stderr: string | undefined, lines = 6, max = 800): st
   return text.length > max ? `…${text.slice(-max)}` : text
 }
 
+/** how a run that ended on the factory's rejected model key reads on the timeline */
+export const KEY_REFUSED =
+  "the model API refused the factory's key (401): it is invalid, expired or revoked; replace it (tiller doctor checks it)"
+
 /**
- * Which of its limits ended a run, with the value: the timeline says so in place of
- * `agent error`. Undefined when no limit did.
+ * Which of its limits ended a run, with the value, or the rejected model key: the timeline says
+ * so in place of `agent error`. Undefined when neither did.
  */
 export function limitHit(
-  agent: Pick<AgentResult, 'exit' | 'limit'>,
+  agent: Pick<AgentResult, 'exit' | 'limit' | 'key_refused'>,
   limits: Config['limits'],
   origin?: LimitOrigin,
 ): string | undefined {
+  if (agent.key_refused) return KEY_REFUSED
   // not a limit of the agent config: the sandbox's own, said in its words
   if (agent.limit?.startsWith('stopped: '))
     return `the run's container was stopped: ${agent.limit.slice('stopped: '.length)}`
@@ -143,7 +150,7 @@ export interface LimitOrigin {
  * an error, what stderr ends with.
  */
 export function agentFailure(
-  agent: Pick<AgentResult, 'exit' | 'stderr' | 'limit'>,
+  agent: Pick<AgentResult, 'exit' | 'stderr' | 'limit' | 'key_refused'>,
   limits: Config['limits'],
   origin?: LimitOrigin,
 ): string {

@@ -178,6 +178,7 @@ export {
   mcpSettings,
   mcpWriteAllowed,
 } from './ops/mcp-settings.js'
+export { askThroughGateway, askWithKey } from './ops/model-key.js'
 export {
   identityOf,
   type ProxyAuth,
