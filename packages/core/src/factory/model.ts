@@ -177,6 +177,18 @@ export type EventCause = (typeof EVENT_CAUSES)[number]
 
 export type AutoMergeCause = Extract<EventCause, `auto_merge_${string}`>
 
+/** by its name: one this build does not know (a later build's) is about auto-merge too */
+export const isAutoMergeCause = (cause: string | null | undefined): cause is AutoMergeCause =>
+  cause?.startsWith('auto_merge_') ?? false
+
+/**
+ * A stored cause as this build reads it. One it does not know (a row of a later build, a damaged
+ * one) is none, so the entry is read from its text; but an unknown `auto_merge_*` stays: it has no
+ * detail that fits, and so counts as a human's takeover.
+ */
+export const knownCause = (cause: string | null | undefined): EventCause | null =>
+  isAutoMergeCause(cause) ? cause : (EVENT_CAUSES.find((c) => c === cause) ?? null)
+
 /** the daily limits of `security`, as the timeline names them */
 export const DAILY_LIMITS = ['max_per_day', 'max_cost_usd_per_day'] as const
 export type DailyLimit = (typeof DAILY_LIMITS)[number]
@@ -252,15 +264,18 @@ export const detailSchema = (
   kind: string,
 ): z.ZodType<EventDetail> | undefined => {
   if (cause === null) return kind === 'review' ? EVENT_DETAILS.reading_skipped : undefined
-  return cause in EVENT_DETAILS ? EVENT_DETAILS[cause as DetailedCause] : undefined
+  return Object.hasOwn(EVENT_DETAILS, cause) ? EVENT_DETAILS[cause as DetailedCause] : undefined
 }
 
-/** the detail of an entry of cause `cause`; undefined = another cause, or a detail that does not fit */
+/**
+ * the detail of an entry of cause `cause`; undefined = another cause, or a detail that does not fit
+ * (none does where the cause is an `auto_merge_*` this build does not know)
+ */
 export function detailOf<C extends DetailedCause>(
   e: { cause?: EventCause | null | undefined; detail?: unknown },
   cause: C,
 ): EventDetails[C] | undefined {
-  if (e.cause !== cause) return undefined
+  if (e.cause !== cause || !Object.hasOwn(EVENT_DETAILS, cause)) return undefined
   return EVENT_DETAILS[cause].safeParse(e.detail).data as EventDetails[C] | undefined
 }
 

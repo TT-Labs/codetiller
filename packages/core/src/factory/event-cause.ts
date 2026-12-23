@@ -1,4 +1,11 @@
-import type { AutoMergeCause, EventCause, EventDetail, WorkEvent } from './model.js'
+import {
+  type AutoMergeCause,
+  EVENT_CAUSES,
+  type EventCause,
+  type EventDetail,
+  knownCause,
+  type WorkEvent,
+} from './model.js'
 
 /*
  * Timeline entries without a cause: what they say, read from their text. Frozen: the patterns are
@@ -6,7 +13,8 @@ import type { AutoMergeCause, EventCause, EventDetail, WorkEvent } from './model
  * and nothing here is shared with the code that writes messages today. Read as they are met, not
  * filled in by a migration: a factory of that build, still running after the upgrade, goes on
  * writing rows without a cause, between rows of this build that have one. A row that has a cause
- * is never read by its text.
+ * this build knows is never read by its text; one whose cause it does not know is read as a row
+ * without one (`knownCause`).
  *
  * The patterns can go once no task from before the upgrade (schema version 20) is open. The older
  * history then loses its held, merge and conflict counts (`tiller task metrics`) and its triggers
@@ -19,6 +27,11 @@ import type { AutoMergeCause, EventCause, EventDetail, WorkEvent } from './model
 export const RATE_LIMITED_LIKE = 'model API rate limit%'
 /** the prefix of an `enqueued` entry of the factory's own queueing (`auto_queued`), likewise */
 export const AUTO_QUEUED_LIKE = 'queued automatically%'
+
+/** SQL for "`column` holds no cause this build knows", as `knownCause` tells it */
+export const noKnownCause = (column: string) =>
+  `(${column} IS NULL OR (${column} NOT IN (${EVENT_CAUSES.map((c) => `'${c}'`).join(', ')})
+     AND ${column} NOT GLOB 'auto_merge_*'))`
 
 export interface Classified {
   cause: EventCause | null
@@ -164,14 +177,14 @@ export function autoMergeOfText(text: string | null | undefined): Classified | u
 }
 
 /**
- * The cause and detail of a timeline entry: as stored where it has a cause, else what its text says
- * by the patterns above. A reader's `review` entry from before details were kept names its reader
+ * The cause and detail of a timeline entry: as stored where it has a cause this build knows, else what
+ * its text says by the patterns above. A reader's `review` entry from before details were kept names its reader
  * only in its text, also where it has the cause `reading_skipped`.
  */
 export function classified(
   e: Pick<WorkEvent, 'actor' | 'kind' | 'text'> & Partial<Classified>,
 ): Classified {
-  const stored = { cause: e.cause ?? null, detail: e.detail ?? null }
+  const stored = { cause: knownCause(e.cause), detail: e.detail ?? null }
   const { text } = e
   if (!text) return stored
   if (e.kind === 'review')

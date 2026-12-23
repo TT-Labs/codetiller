@@ -487,3 +487,24 @@ it("the cause an old entry lacks is read from its text: the factory's only, and 
     { text: held, cause: 'waits_for_budget', detail: null },
   ])
 })
+
+it('a cause this build does not know is none: the entry is read from its text; an auto_merge_* one stays', () => {
+  const { items, id } = setup()
+  const until = '2026-12-20T10:10:00.000Z'
+  const mark = `model API rate limit on m; retrying at ${until} (retry 1 of 5)`
+  items.event(id, 'human', 'message', 'do X')
+  items.event(id, 'factory', 'run_started', 'run 1', 'rA')
+  oldRow(items, id, 'state', mark, { run_id: 'rA', cause: 'later_build' as never })
+  // the name of something every object has is no cause either
+  oldRow(items, id, 'state', 'x', { cause: 'toString' as never })
+  oldRow(items, id, 'pr', 'x', { cause: 'auto_merge_paused' as never })
+  expect(items.events(id).slice(-3)).toMatchObject([
+    { cause: 'rate_limited', detail: { model: 'm', until } },
+    { cause: null, detail: null },
+    { cause: 'auto_merge_paused', detail: null },
+  ])
+  // in the queries too
+  expect(items.cutOffRuns(id)).toEqual(new Set(['rA']))
+  expect(items.rateLimitMarks()).toMatchObject([{ detail: { model: 'm', until } }])
+  expect(items.pendingMessages(id)).toEqual(['do X'])
+})

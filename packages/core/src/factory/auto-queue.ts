@@ -1,4 +1,4 @@
-import { AUTO_QUEUED_LIKE } from './event-cause.js'
+import { AUTO_QUEUED_LIKE, noKnownCause } from './event-cause.js'
 import type { WorkItems } from './items.js'
 import { type DailyLimit, detailOf, type Said, type WorkEvent } from './model.js'
 import type { SecuritySettings } from './security.js'
@@ -147,7 +147,7 @@ export class SecurityDay {
         `SELECT COUNT(DISTINCT e.item_id) AS n FROM work_events e
            JOIN work_items i ON i.id = e.item_id
          WHERE i.repo = ? AND e.actor = 'factory' AND e.kind = 'enqueued'
-           AND (e.cause = 'auto_queued' OR (e.cause IS NULL AND e.text LIKE ?))
+           AND (e.cause = 'auto_queued' OR (${noKnownCause('e.cause')} AND e.text LIKE ?))
            AND substr(e.at, 1, 10) = ?`,
         repo,
         AUTO_QUEUED_LIKE,

@@ -161,8 +161,32 @@ it('an auto-merge entry whose detail is missing or does not fit counts as a take
     const broken = { ...on, detail: detail as never }
     expect(settled([broken], 7, HEAD)).toBe('pull request')
     expect(settled([broken], 8, 'f'.repeat(40))).toBe('pull request')
-    expect(enabledAt([on, broken], 7)).toBeUndefined()
+    // what the factory turned on before it is still the factory's to turn off
+    expect(enabledAt([on, broken], 7)).toEqual({ head: HEAD, confirmed: true })
+    expect(enabledAt([f(enablingEvent(7, HEAD)), broken], 7)).toEqual({
+      head: HEAD,
+      confirmed: false,
+    })
+    // but not what is off by an entry that can be read, on another pull request, or unknown
+    expect(enabledAt([on, f(disabledEvent(7, HEAD, 'moved')), broken], 7)).toBeUndefined()
+    expect(enabledAt([on, broken], 8)).toBeUndefined()
+    expect(enabledAt([broken], 7)).toBeUndefined()
   }
+})
+
+it('an auto-merge cause this build does not know counts as a takeover, whatever its detail and text', () => {
+  const on = f(confirmedEvent(7, HEAD))
+  const unknown = {
+    ...on,
+    cause: 'auto_merge_paused' as never,
+    text: 'auto-merge disabled on PR #7 at abc1234: x',
+  }
+  expect(settled([unknown], 7, HEAD)).toBe('pull request')
+  expect(enabledAt([on, unknown], 7)).toEqual({ head: HEAD, confirmed: true })
+  // any other unknown cause is none: the text says what the entry is
+  const other = { ...unknown, cause: 'paused' as never }
+  expect(settled([other], 7, HEAD)).toBe('head')
+  expect(enabledAt([on, other], 7)).toBeUndefined()
 })
 
 it('a head left to a human, or a pull request whose auto-merge someone turned off, is settled', () => {

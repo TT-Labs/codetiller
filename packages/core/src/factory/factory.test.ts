@@ -7019,6 +7019,27 @@ it("auto-merge from before entries had a cause is still the factory's: turned of
   expect(said.timeline()).toEqual([refused])
 })
 
+it('an auto-merge entry that cannot be read keeps it from being turned on again, and the one that is on is still turned off', async () => {
+  for (const cause of ['auto_merge_enabled', 'auto_merge_paused']) {
+    const fx = await eligibleTask()
+    await fx.factory.syncPrs()
+    expect(fx.pr.autoMerge).toBe(true)
+    // without a detail, or of a later build
+    oldRow(fx.items, fx.item.id, 'pr', 'x', { cause: cause as EventCause })
+    // the same head: kept on
+    await fx.factory.syncPrs()
+    expect(fx.pr.autoMerge).toBe(true)
+    fx.pr.head = 'f'.repeat(40)
+    await fx.factory.syncPrs()
+    expect(fx.calls).toEqual(['gate main', `enable #7 ${fx.head}`, 'disable #7'])
+    expect(fx.kinds().at(-1)).toBe('disabled')
+    // back at a head that may merge: not turned on again
+    fx.pr.head = fx.head
+    await fx.factory.syncPrs()
+    expect(fx.calls).toHaveLength(3)
+  }
+})
+
 it('a head the factory recorded pushing is its own, though its repository was made again from a new base', async () => {
   const { factory, calls, timeline, kinds, pr, item, items, repo, push, root } =
     await eligibleTask()
@@ -9093,6 +9114,7 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
     disable: () => Promise<void>,
     onGitHub = true,
     entry = 'auto-merge enabled on PR #1 at abc1234 (squash): …',
+    damaged = false,
   ) => {
     const calls: string[] = []
     const fx = await lockfileTask({
@@ -9107,6 +9129,7 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
         items.pulls.setPr(item.id, { number: 1, url: 'https://github.com/o/r/pull/1' })
         // (by the build before the entries had a cause)
         oldRow(items, item.id, 'pr', entry)
+        if (damaged) oldRow(items, item.id, 'pr', 'x', { cause: 'auto_merge_enabled' })
       },
       forge: {
         status: async () => ({
@@ -9139,6 +9162,10 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   const verified = ok.items.lastVerified(ok.item.id)?.verdict?.head
   expect(verified).toMatch(/^[0-9a-f]{40}$/)
   expect(ok.items.pulls.pushed(ok.item.id, verified as string)).toBe(true)
+
+  // an entry after it that cannot be read does not make the factory forget it
+  const damaged = await deliver(async () => {}, true, undefined, true)
+  expect(damaged.calls).toEqual(['disable'])
 
   const refused = await deliver(async () => {
     throw new Error('GitHub GraphQL: Something went wrong')

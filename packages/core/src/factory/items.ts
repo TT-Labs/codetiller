@@ -4,7 +4,7 @@ import { verdictOfText } from '../store/migrate-verdicts.js'
 import type { Store } from '../store/store.js'
 import { UserError } from '../util/errors.js'
 import { Alerts } from './dependabot.js'
-import { classified, RATE_LIMITED_LIKE } from './event-cause.js'
+import { classified, noKnownCause, RATE_LIMITED_LIKE } from './event-cause.js'
 import { FactoryCosts } from './factory-costs.js'
 import { FindingIds } from './finding-ids.js'
 import {
@@ -13,6 +13,7 @@ import {
   detailSchema,
   type EventCause,
   type EventDetail,
+  knownCause,
   type Said,
   type Via,
   type WorkEvent,
@@ -125,16 +126,21 @@ export interface WorkOrder {
   total: number
 }
 
-/** the `detail` column of an entry, checked against its cause; null = none, or not readable */
-function storedDetail(e: {
-  cause: EventCause | null
+/**
+ * the cause and detail an entry is stored with: a cause this build knows (`knownCause`), and a
+ * detail that fits it; null = none, or not readable
+ */
+function storedCause(e: {
+  cause: string | null
   kind: string
   detail: string | null
-}): EventDetail | null {
-  const schema = detailSchema(e.cause, e.kind)
-  return schema
-    ? fromJson(e.detail, schema, `detail of a ${e.cause ?? e.kind} timeline entry`)
+}): Pick<WorkEvent, 'cause' | 'detail'> {
+  const cause = knownCause(e.cause)
+  const schema = detailSchema(cause, e.kind)
+  const detail = schema
+    ? fromJson(e.detail, schema, `detail of a ${cause ?? e.kind} timeline entry`)
     : null
+  return { cause, detail }
 }
 
 /**
@@ -369,7 +375,7 @@ export class WorkItems {
       .all<
         Omit<WorkEvent, 'verdict' | 'detail'> & { verdict: string | null; detail: string | null }
       >('SELECT * FROM work_events WHERE item_id = ? ORDER BY id', itemId)
-      .map((row) => ({ ...row, detail: storedDetail(row) }))
+      .map((row) => ({ ...row, ...storedCause(row) }))
       .map((e) => ({
         ...e,
         ...(e.actor === 'factory' && e.cause === null ? classified(e) : {}),
@@ -427,7 +433,7 @@ export class WorkItems {
          (SELECT MAX(r.id) FROM work_events r WHERE r.item_id = ? AND r.kind = 'run_started'
             AND NOT EXISTS (SELECT 1 FROM work_events m WHERE m.item_id = r.item_id
               AND m.run_id = r.run_id AND m.kind = 'state'
-              AND (m.cause = 'rate_limited' OR (m.cause IS NULL AND m.text LIKE ?)))), 0)
+              AND (m.cause = 'rate_limited' OR (${noKnownCause('m.cause')} AND m.text LIKE ?)))), 0)
        ORDER BY id`,
       itemId,
       itemId,
@@ -439,7 +445,7 @@ export class WorkItems {
   cutOffRuns(itemId: string): Set<string> {
     const rows = this.db.all<{ run_id: string }>(
       `SELECT run_id FROM work_events WHERE item_id = ? AND kind = 'state' AND run_id IS NOT NULL
-         AND (cause = 'rate_limited' OR (cause IS NULL AND text LIKE ?))`,
+         AND (cause = 'rate_limited' OR (${noKnownCause('cause')} AND text LIKE ?))`,
       itemId,
       RATE_LIMITED_LIKE,
     )
@@ -463,11 +469,11 @@ export class WorkItems {
       }>(
         `SELECT item_id, at, actor, kind, text, cause, detail FROM work_events
          WHERE kind = 'state' AND run_id IS NOT NULL
-           AND (cause = 'rate_limited' OR (cause IS NULL AND text LIKE ?)) ORDER BY id`,
+           AND (cause = 'rate_limited' OR (${noKnownCause('cause')} AND text LIKE ?)) ORDER BY id`,
         RATE_LIMITED_LIKE,
       )
       .flatMap((row) => {
-        const detail = detailOf(classified({ ...row, detail: storedDetail(row) }), 'rate_limited')
+        const detail = detailOf(classified({ ...row, ...storedCause(row) }), 'rate_limited')
         return detail ? [{ item_id: row.item_id, at: row.at, detail }] : []
       })
   }

@@ -3,6 +3,7 @@ import { DockerSandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
 import type { FactoryDeps } from './deps.js'
+import { checkEventRows } from './event-rows.testing.js'
 import { Factory } from './factory.js'
 import { WorkItems } from './items.js'
 import { repoSandbox } from './onboard.js'
@@ -15,6 +16,8 @@ import {
   securitySummary,
   unknownRepos,
 } from './security.js'
+
+checkEventRows()
 
 it('is all off without a block, and a missing block changes nothing', () => {
   expect(repoSettings(undefined)).toEqual({})

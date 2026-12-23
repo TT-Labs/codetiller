@@ -223,6 +223,8 @@ it.each(OLD)('an old %s entry of the factory: %s', (kind, text, cause, detail) =
   // nor is another kind of entry, or another's words
   expect(classified({ ...e, kind: 'message' }).cause).toBeNull()
   if (cause !== 'ci_failed') expect(classified({ ...e, actor: 'agent' }).cause).toBeNull()
+  // a cause this build does not know is none
+  expect(classified({ ...e, cause: 'later_build' as never })).toEqual({ cause, detail })
 })
 
 it("a person's entries: a completed task, a CI fix and an update they asked for", () => {
@@ -285,6 +287,10 @@ it('the daily limits count old entries with new ones: tasks queued today, and th
   // another cause: its words do not count
   oldRow(items, c, 'enqueued', 'queued automatically: x', { cause: 'review_round' })
   expect(day.queued('o/r', '2026-12-19')).toBe(2)
+  // a cause this build does not know is none: they do
+  const text = `queued automatically: ${PATH}.queue is auto`
+  oldRow(items, task(), 'enqueued', text, { cause: 'later_build' as never })
+  expect(day.queued('o/r', '2026-12-19')).toBe(3)
 
   const said = (id: string, setting: 'max_per_day' | 'max_cost_usd_per_day' = 'max_per_day') =>
     limitSaid(items.events(id), setting, '2026-12-19')

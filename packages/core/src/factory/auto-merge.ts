@@ -6,6 +6,8 @@ import {
   detailOf,
   type EventCause,
   type EventDetail,
+  isAutoMergeCause,
+  knownCause,
   type Said,
   sameHead,
 } from './model.js'
@@ -260,20 +262,17 @@ type Event = {
   at?: string | undefined
 }
 
-const isAutoMerge = (cause: EventCause | null | undefined): cause is AutoMergeCause =>
-  cause?.startsWith('auto_merge_') ?? false
-
 /**
  * The factory's own auto-merge entries, oldest first, each read on its own: by its cause, else (an
  * entry without one, from a build before causes) by its text. It fails closed: an entry whose
- * detail is missing or does not fit counts as a human's takeover. A refusal and a wait decide
- * nothing and are left out.
+ * detail is missing or does not fit, or whose `auto_merge_*` cause this build does not know, counts
+ * as a human's takeover. A refusal and a wait decide nothing and are left out.
  */
 function entries(events: Event[]): Entry[] {
   return events.flatMap((e): Entry[] => {
     if (e.actor !== 'factory') return []
-    const said = e.cause ? e : autoMergeOfText(e.text)
-    if (!isAutoMerge(said?.cause)) return []
+    const said = knownCause(e.cause) ? e : autoMergeOfText(e.text)
+    if (!isAutoMergeCause(said?.cause)) return []
     const detail = detailOf(said, said.cause)
     if (!detail) return [{ kind: 'human', head: '', at: e.at }]
     const kind = said.cause.slice('auto_merge_'.length) as Kind
@@ -290,13 +289,15 @@ const entriesOf = (events: Event[], number: number) =>
  * The head at which the factory turned auto-merge on for pull request `number` and has not
  * turned it off since, from its own timeline entries; undefined = none. `confirmed` = GitHub's
  * answer was recorded (else the factory stopped while asking). Auto-merge a human enabled is not
+ * the factory's to turn off. An entry that cannot be read says nothing here: it keeps auto-merge
+ * from being turned on again ({@link tookOver}), but what the factory turned on before it is still
  * the factory's to turn off.
  */
 export function enabledAt(
   events: Event[],
   number: number,
 ): { head: string; confirmed: boolean; since?: string | undefined } | undefined {
-  const all = entriesOf(events, number)
+  const all = entries(events).filter((e) => e.pr === number)
   const last = all.at(-1)
   // the `enabling` entry this auto-merge began with: GitHub's events about it come after it
   const since = all.findLast((e) => e.kind === 'enabling')?.at
