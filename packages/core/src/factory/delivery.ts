@@ -92,6 +92,8 @@ export class Delivery {
     const run = { id: of.run?.id }
     const dir = of.dir
     const repo = this.base.paths.repo(item.id)
+    // the lockfile step writes into the workspace, the import scan reads it
+    await repo.free()
     let head = await repo.head()
     if (head === item.base_commit) {
       const note = 'skipped: no changes on the branch'

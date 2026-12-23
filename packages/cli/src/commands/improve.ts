@@ -3,7 +3,6 @@ import { resolve } from 'node:path'
 import {
   collectEvidence,
   estimateTokens,
-  GitWorkspaces,
   IMPROVE_MODEL,
   Improver,
   leakWarnings,
@@ -14,7 +13,7 @@ import {
 import type { Command } from 'commander'
 import { parse, stringify } from 'yaml'
 
-import { dockerSandbox, loadProfile, SKILL_DIRS, withStore } from '../env.js'
+import { loadProfile, SKILL_DIRS, sandboxAndWorkspaces, withStore } from '../env.js'
 import { countOption } from './number-option.js'
 
 /** `tiller improve`: a learned skill proposed from failed runs. */
@@ -47,7 +46,7 @@ export function register(program: Command) {
         >
         const trainIds = new Set(split[opts.split] ?? [])
         // reads tiller.yaml: refused before the database is opened
-        const sandbox = dockerSandbox()
+        const { sandbox, workspaces } = sandboxAndWorkspaces()
         await withStore(async (store) => {
           const bm = store.findBenchmark(opts.benchmark)
           if (!bm) throw new Error(`benchmark not found: ${opts.benchmark}`)
@@ -61,7 +60,7 @@ export function register(program: Command) {
           if (failed.length === 0) return
           const deps = {
             sandbox,
-            workspaces: new GitWorkspaces(resolve('.cache')),
+            workspaces,
             profile,
             artifactsDir: resolve('artifacts'),
           }

@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { UserError } from '../util/errors.js'
+import { pipeAt } from '../util/pipe.testing.js'
 import { forgeAuth, GitWorkspaces } from './git.js'
 
 const g = (cwd: string, ...a: string[]) =>
@@ -172,4 +173,27 @@ it('a credential the forge refuses is named in one line, for a clone and for a f
     vi.unstubAllEnvs()
     forge.close()
   }
+})
+
+it('a checkout that containers ran on is switched past the pipes they left', async () => {
+  const cache = mkdtempSync(join(tmpdir(), 'tiller-git-'))
+  onTestFinished(() => rmSync(cache, { recursive: true, force: true, maxRetries: 5 }))
+  const repo = join(cache, 'repos', 'o__r')
+  mkdirSync(repo, { recursive: true })
+  g(repo, 'init', '-q')
+  writeFileSync(join(repo, 'a.txt'), 'base')
+  g(repo, 'add', '-A')
+  g(repo, 'commit', '-qm', 'base')
+  const base = g(repo, 'rev-parse', 'HEAD')
+  writeFileSync(join(repo, 'a.txt'), 'fix')
+  g(repo, 'commit', '-qam', 'the fix')
+  const fix = g(repo, 'rev-parse', 'HEAD')
+  const workspaces = new GitWorkspaces(cache)
+  const ws = await workspaces.create('o/r', base, 'v')
+  pipeAt(join(ws, '.gitattributes'))
+  await workspaces.checkoutFiles(ws, fix, ['a.txt'])
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('fix')
+  pipeAt(join(ws, '.gitattributes'))
+  await workspaces.switchTo(ws, base)
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('base')
 })

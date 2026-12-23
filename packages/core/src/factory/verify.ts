@@ -5,6 +5,7 @@ import type { Parser, RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { stableStringify } from '../util/hash.js'
+import { readInside } from '../util/read.js'
 import { type CheckRun, runCheck, runTests, type TestRun } from '../verify/tests.js'
 import { goBuildNotes } from './gobuild.js'
 import type { TaskRepo } from './repo.js'
@@ -35,13 +36,18 @@ import {
   withUnstable,
 } from './verdict.js'
 
+/** the largest go.mod that is read, as Go's own limit for one in a module (16 MB) */
+const GO_MOD_MAX = 16 * 1024 * 1024
+
 /**
  * The scope of the suite with `command` and report format `parser`, in the exported `tree` (its
  * go.mod names the module).
  */
 export async function scopeOf(command: string, tree: string, parser?: Parser): Promise<Scope> {
   const dir = commandDir(command)
-  const mod = await readFile(join(tree, dir, 'go.mod'), 'utf8').catch(() => '')
+  // the tree is the change's, and its tests ran in it: a go.mod that leads out of it is not read
+  const read = await readInside(tree, join(dir, 'go.mod'), GO_MOD_MAX)
+  const mod = 'bytes' in read ? read.bytes.toString('utf8') : ''
   const module = /^module\s+("?)(\S+?)\1\s*$/m.exec(mod)?.[2]
   return { ...(dir ? { dir } : {}), ...(module ? { module } : {}), ...(parser ? { parser } : {}) }
 }

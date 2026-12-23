@@ -3,8 +3,9 @@ import { join } from 'node:path'
 import type { RepoProfile } from '../../profile/profile.js'
 import { ensureDeps } from '../../sandbox/deps.js'
 import type { Sandbox } from '../../sandbox/sandbox.js'
+import { UserError } from '../../util/errors.js'
 import { runTests } from '../../verify/tests.js'
-import { applyPatch, type GitWorkspaces, git } from '../../workspace/git.js'
+import { type GitWorkspaces, git } from '../../workspace/git.js'
 import { withGoModules } from '../../workspace/go-modules.js'
 import { isTestFile } from '../dataset/mine.js'
 import type { Task } from '../dataset/task.js'
@@ -47,7 +48,7 @@ export async function collectEvidence(
     const ws = await deps.workspaces.create(task.repo, task.base_commit, `evidence-${run.id}`)
     let applied = false
     try {
-      await applyPatch(ws, patchFile)
+      await deps.workspaces.applyPatch(ws, patchFile)
       applied = true
       await deps.workspaces.checkoutFiles(ws, task.fix_commit, task.hidden_tests)
       // of Go, the modules the base names: the tree has the agent's patch in it
@@ -62,7 +63,8 @@ export async function collectEvidence(
           : `(no report) ${t.exec.stderr.slice(-1500)}`
     } catch (e) {
       // a sandbox or an install that failed says nothing about the patch
-      const what = applied ? 'tests could not be run again' : 'patch does not apply'
+      const what =
+        applied || e instanceof UserError ? 'tests could not be run again' : 'patch does not apply'
       failing = `(${what}: ${(e as Error).message.split('\n')[0]})`
     } finally {
       await deps.workspaces.dispose(ws)

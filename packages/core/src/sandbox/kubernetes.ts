@@ -1,8 +1,10 @@
-import { constants, readFileSync } from 'node:fs'
-import { mkdir, open, readdir, rm, rmdir } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { mkdir, readdir, rm, rmdir } from 'node:fs/promises'
 import https from 'node:https'
 import { isAbsolute, join, relative } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { UserError } from '../util/errors.js'
+import { openRegular, readFully } from '../util/read.js'
 import { type DiskWatch, stoppedLine, watchDisk } from './disk.js'
 import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
 import {
@@ -100,6 +102,10 @@ export interface KubernetesSandboxOptions {
   networks?: Record<string, { closed?: string; open?: string }>
   /** how often a pod is asked for its state (ms) */
   poll_ms?: number
+  /** what the operator should know of the pods a killed worker left */
+  log?: (line: string) => void
+  /** how long a pod that was told to stop, or an answer about the pods, may take (s); default STOP_S */
+  stop_s?: number
   /** bytes of stdout, and of stderr, kept of one pod (default MAX_OUTPUT) */
   maxOutput?: number
   /**
@@ -137,6 +143,10 @@ const STUCK_S = 60
  * unpacked, and the first pod on a node waits for all of it.
  */
 export const PULL_WAIT_S = 600
+/** how long a pod that was told to stop may take: its second of grace, and a node that is busy (s) */
+const STOP_S = 60
+/** how long a starting worker waits for the pods a killed one left (s) */
+const REAP_S = 10
 /** what that pod has beside the pull: to be scheduled, checked and run (s) */
 const PROBE_S = 120
 /** when `onPull` is first told of a pull, and how often after that (s) */
@@ -186,6 +196,19 @@ interface PodStatus {
   }[]
 }
 
+/** a pod as the API lists it, as far as `writer` reads it */
+interface ListedPod {
+  metadata: { name: string }
+  spec?: {
+    volumes?: { name: string; persistentVolumeClaim?: { claimName?: string } }[]
+    containers?: { volumeMounts?: { name: string; subPath?: string; readOnly?: boolean }[] }[]
+  }
+  status?: PodStatus
+}
+
+/** Its container ran and ended (it has one, never started again): not only what the phase says. */
+const hasEnded = (status?: PodStatus) => Boolean(status?.containerStatuses?.[0]?.state?.terminated)
+
 /** docker's `4g` / `256m` as a Kubernetes quantity */
 const quantity = (memory: string) => {
   const m = /^(\d+)([kmg])b?$/i.exec(memory)
@@ -197,19 +220,13 @@ const quantity = (memory: string) => {
  * factory) or a pipe in place of the file is not followed and not waited on.
  */
 async function readOutput(path: string, offset: number, max = MAX_OUTPUT): Promise<Buffer> {
-  const fh = await open(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  ).catch(() => null)
-  if (!fh) return Buffer.alloc(0)
+  const file = await openRegular(path)
+  if ('refused' in file) return Buffer.alloc(0)
+  const { fh, size } = file
   try {
-    const st = await fh.stat()
-    if (!st.isFile()) return Buffer.alloc(0)
-    const length = Math.min(st.size, max) - offset
+    const length = Math.min(size, max) - offset
     if (length <= 0) return Buffer.alloc(0)
-    const buf = Buffer.alloc(length)
-    const { bytesRead } = await fh.read(buf, 0, length, offset)
-    return buf.subarray(0, bytesRead)
+    return await readFully(fh, Buffer.alloc(length), offset)
   } finally {
     await fh.close()
   }
@@ -220,19 +237,15 @@ async function readOutput(path: string, offset: number, max = MAX_OUTPUT): Promi
  * and how many bytes between the two are left out. Read as `readOutput` reads.
  */
 async function readEnd(path: string, from: number, max: number) {
-  const fh = await open(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  ).catch(() => null)
   const none = { tail: Buffer.alloc(0), dropped: 0 }
-  if (!fh) return none
+  const file = await openRegular(path)
+  if ('refused' in file) return none
+  const { fh, size } = file
   try {
-    const st = await fh.stat()
-    if (!st.isFile() || st.size <= from) return none
-    const length = Math.min(st.size - from, max)
-    const buf = Buffer.alloc(length)
-    const { bytesRead } = await fh.read(buf, 0, length, st.size - length)
-    return { tail: buf.subarray(0, bytesRead), dropped: st.size - from - length }
+    if (size <= from) return none
+    const length = Math.min(size - from, max)
+    const tail = await readFully(fh, Buffer.alloc(length), size - length)
+    return { tail, dropped: size - from - length }
   } finally {
     await fh.close()
   }
@@ -459,8 +472,41 @@ export class KubernetesSandbox implements WorkerSandbox {
     for (const name of old) if (!there.has(name)) await rmdir(join(dir, name)).catch(() => {})
   }
 
-  private async remove(name: string) {
-    await this.opts.api.call('DELETE', `${this.pods}/${name}?gracePeriodSeconds=0`).catch(() => {})
+  /**
+   * Ask for the pod to be stopped and removed: whether the cluster took it. With a second of grace:
+   * with none it forgets the pod at once, while its processes still run on the node, and nothing
+   * can be asked about them any more.
+   */
+  private async remove(name: string): Promise<boolean> {
+    const res = await this.opts.api
+      .call('DELETE', `${this.pods}/${name}?gracePeriodSeconds=1`)
+      .catch(() => null)
+    return res !== null && (res.status < 300 || res.status === 404)
+  }
+
+  /**
+   * Remove the pod and wait until nothing of it runs: until then it may write into the workspace,
+   * where the factory's own git, copies and removals come next. One that does not end in time is an
+   * error: going on beside it is what must not happen.
+   */
+  private async stop(name: string, wait_s = this.opts.stop_s ?? STOP_S) {
+    const until = performance.now() + wait_s * 1000
+    let asked = false
+    for (;;) {
+      asked ||= await this.remove(name)
+      const res = await this.opts.api.call('GET', `${this.pods}/${name}`).catch(() => null)
+      if (res?.status === 404) return
+      if (res?.status === 200 && hasEnded((res.body as { status?: PodStatus }).status)) {
+        // the end was there before the cluster took the request: the pod itself still has to go
+        if (!asked) await this.remove(name)
+        return
+      }
+      if (performance.now() > until)
+        throw new UserError(
+          `the pod ${name} did not stop within ${wait_s} s: nothing more is done with the files it can write. kubectl -n ${this.opts.namespace} describe pod ${name} says what holds it`,
+        )
+      await new Promise((r) => setTimeout(r, this.opts.poll_ms ?? 400))
+    }
   }
 
   exec(req: ExecRequest): Promise<ExecResult> {
@@ -485,6 +531,8 @@ export class KubernetesSandbox implements WorkerSandbox {
       stderr,
       duration_s: (performance.now() - started) / 1000,
     })
+    // nothing of the pod runs (any more), so there is no end to wait for
+    let over = false
     // why the pod was stopped for what it wrote to the claim, when it was
     let stopped: string | undefined
     // its mounts, not its named volumes: those are caches of many runs and grow with them
@@ -498,6 +546,7 @@ export class KubernetesSandbox implements WorkerSandbox {
     try {
       const made = await this.opts.api.call('POST', this.pods, this.podFor(req, name, pull_s))
       if (made.status >= 300) {
+        over = true
         const why = (made.body as { message?: string } | null)?.message ?? JSON.stringify(made.body)
         // as docker answers a container it cannot start
         return done(125, false, '', `the cluster refused the pod (${made.status}): ${why}`)
@@ -563,12 +612,13 @@ export class KubernetesSandbox implements WorkerSandbox {
           if (late()) return await finish(137, true)
           continue
         }
-        if (res.status === 404)
-          return await finish(137, false, 'the pod is gone (deleted or evicted)')
+        over = res.status === 404
+        if (over) return await finish(137, false, 'the pod is gone (deleted or evicted)')
         const status = (res.body as { status?: PodStatus }).status ?? {}
         const container = status.containerStatuses?.[0]
         if (container?.imageID) this.imageIds.set(req.image, container.imageID)
         const ended = container?.state?.terminated
+        over = hasEnded(status)
         if (ended)
           return await finish(
             ended.exitCode,
@@ -617,12 +667,14 @@ export class KubernetesSandbox implements WorkerSandbox {
     } finally {
       unwatch()
       this.running.delete(name)
-      await this.remove(name)
+      // the pod that asks for an image has nothing of a workspace, and a pull may hold up its end
+      if (over || pull_s > 0) await this.remove(name)
+      else await this.stop(name)
       await rm(io, { recursive: true, force: true }).catch(() => {})
     }
   }
 
-  /** Stop every pod this process started; nothing new is started after. */
+  /** Stop every pod this process started (its run waits for the end); nothing new is started after. */
   async killAll(): Promise<number> {
     this.closed = true
     const names = [...this.running]
@@ -630,7 +682,54 @@ export class KubernetesSandbox implements WorkerSandbox {
     return names.length
   }
 
-  /** Remove pods a previous worker of this installation left running (it was killed). */
+  /**
+   * What the pods themselves say, so it holds for a pod an earlier process started too: one with
+   * `dir`, or a part of it, mounted writable from this claim whose container has not ended. As
+   * long as the cluster does not answer nothing is known, and after a while that is an error.
+   */
+  async writer(dir: string): Promise<string | undefined> {
+    const path = this.subPath(dir)
+    const labels = Object.entries(SANDBOX_LABEL).map(([k, v]) => `${k}=${v}`)
+    const query = `${this.pods}?labelSelector=${encodeURIComponent(labels.join(','))}`
+    const wait_s = this.opts.stop_s ?? STOP_S
+    const until = performance.now() + wait_s * 1000
+    for (;;) {
+      const res = await this.opts.api.call('GET', query).catch(() => null)
+      const items = (res?.body as { items?: ListedPod[] } | null)?.items
+      if (res?.status === 200 && Array.isArray(items)) {
+        const pod = items.find((p) => !hasEnded(p.status) && this.canWrite(p, path))
+        return pod && `the pod ${pod.metadata.name}`
+      }
+      if (performance.now() > until)
+        throw new UserError(
+          `the cluster did not say within ${wait_s} s whether a pod still writes into ${path}: nothing is done in it. Try again when its API answers`,
+        )
+      await new Promise((r) => setTimeout(r, this.opts.poll_ms ?? 400))
+    }
+  }
+
+  private canWrite(pod: ListedPod, path: string): boolean {
+    const claims = new Set(
+      (pod.spec?.volumes ?? [])
+        .filter((v) => v.persistentVolumeClaim?.claimName === this.opts.claim)
+        .map((v) => v.name),
+    )
+    const holds = (a: string, b: string) => `${b}/`.startsWith(`${a}/`)
+    return (pod.spec?.containers ?? []).some((c) =>
+      (c.volumeMounts ?? []).some(
+        ({ name, readOnly, subPath }) =>
+          claims.has(name) &&
+          !readOnly &&
+          (!subPath || holds(path, subPath) || holds(subPath, path)),
+      ),
+    )
+  }
+
+  /**
+   * Remove pods a previous worker of this installation left running (it was killed), and wait a
+   * moment for their end. One that does not end (its node is lost) is said and left: the start
+   * does not depend on it, and what it can write is refused as long as it is there (`writer`).
+   */
   async reap(): Promise<number> {
     if (!this.opts.owner) return 0
     const res = await this.opts.api
@@ -640,8 +739,16 @@ export class KubernetesSandbox implements WorkerSandbox {
       )
       .catch(() => null)
     const items = (res?.body as { items?: { metadata: { name: string } }[] } | null)?.items ?? []
-    await Promise.all(items.map((p) => this.remove(p.metadata.name)))
+    const left: string[] = []
+    const wait_s = Math.min(this.opts.stop_s ?? STOP_S, REAP_S)
+    await Promise.all(
+      items.map(({ metadata: { name } }) => this.stop(name, wait_s).catch(() => left.push(name))),
+    )
+    if (left.length)
+      this.opts.log?.(
+        `${left.length} pod(s) of a previous run of the factory did not stop: ${left.sort().join(', ')}. Tasks whose workspace they can write are refused until they are gone`,
+      )
     await this.sweepIo()
-    return items.length
+    return items.length - left.length
   }
 }

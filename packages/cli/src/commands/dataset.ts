@@ -19,7 +19,7 @@ import {
 import type { Command } from 'commander'
 import { parse, stringify } from 'yaml'
 
-import { datasetTasks, dockerSandbox, loadProfile, withStore } from '../env.js'
+import { datasetTasks, loadProfile, sandboxAndWorkspaces, withStore } from '../env.js'
 import { countOption, numberOption } from './number-option.js'
 
 /** `tiller dataset`: building and curating a benchmark dataset. */
@@ -65,7 +65,7 @@ export function register(program: Command) {
     .action(async (dir: string, opts: { repeats: string; only?: string }) => {
       const repeats = countOption('--repeats', opts.repeats)
       const profile = await loadProfile(dir)
-      const deps = { sandbox: dockerSandbox(), workspaces: new GitWorkspaces(resolve('.cache')) }
+      const deps = sandboxAndWorkspaces()
       const files = (await readdir(resolve(dir, 'drafts'))).filter((f) => f.endsWith('.yaml'))
       const rejected: Record<string, string> = {}
       // a dataset fresh from `mine` has drafts only: as `mine` makes drafts/, this makes tasks/
@@ -122,10 +122,7 @@ export function register(program: Command) {
         parse(await readFile(resolve(dir, 'profile.yaml'), 'utf8')),
       )
       const files = (await readdir(resolve(dir, 'tasks'))).filter((f) => f.endsWith('.yaml'))
-      const deps = {
-        sandbox: dockerSandbox(),
-        workspaces: new GitWorkspaces(resolve('.cache')),
-      }
+      const deps = sandboxAndWorkspaces()
       const results = []
       for (const f of files) {
         const task = await loadTask(resolve(dir, 'tasks', f))

@@ -1,17 +1,17 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { configHash, GitWorkspaces, generateSkill, git, loadConfig } from '@codetiller/core'
+import { configHash, generateSkill, git, loadConfig } from '@codetiller/core'
 import type { Command } from 'commander'
 
 import {
   datasetTasks,
-  dockerSandbox,
   loadLocalModels,
   loadPrices,
   loadProfile,
   modelGateway,
   modelKey,
   own,
+  sandboxAndWorkspaces,
 } from '../env.js'
 
 /** `tiller skill generate | config add`: what a benchmark is run with. */
@@ -39,7 +39,7 @@ export function register(program: Command) {
         const tasks = await datasetTasks(dir)
         const repo = tasks[0]?.repo
         if (!repo) throw new Error('dataset has no tasks')
-        const ws = new GitWorkspaces(resolve('.cache'))
+        const { sandbox, workspaces: ws } = sandboxAndWorkspaces()
         const cache = await ws.ensureRepo(repo, [opts.at])
         // leakage guard: generation commit must be an ancestor of every task's base
         for (const t of tasks) {
@@ -62,7 +62,7 @@ export function register(program: Command) {
             artifactsDir: resolve('artifacts'),
           },
           {
-            sandbox: dockerSandbox(),
+            sandbox,
             workspaces: ws,
             env: { ANTHROPIC_API_KEY: key },
             gateway: modelGateway(key),
