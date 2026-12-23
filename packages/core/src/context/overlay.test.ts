@@ -8,7 +8,9 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -97,6 +99,20 @@ it('a pipe an earlier run left, at the path or behind the link, is not waited on
   expect(readFileSync(join(ws, 'AGENTS.md'), 'utf8')).toBe(direct.rendered)
   await direct.restore()
   expect(existsSync(join(ws, 'AGENTS.md'))).toBe(false)
+})
+
+it('a context file past the limit is refused and stays, not read whole', async () => {
+  const ws = dir()
+  onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
+  const path = join(ws, 'CLAUDE.md')
+  const size = 64 * 1024 * 1024
+  // sparse: it takes no space on disk
+  writeFileSync(path, '')
+  truncateSync(path, size)
+  await expect(overlayContext(ws, 'CLAUDE.md', skill)).rejects.toThrow(
+    'cannot read CLAUDE.md: larger than',
+  )
+  expect(statSync(path).size).toBe(size)
 })
 
 /** a task's workspace whose repository has CLAUDE.md as `own` (a text, a link's target, or none) */

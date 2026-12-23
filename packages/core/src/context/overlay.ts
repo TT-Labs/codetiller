@@ -1,9 +1,9 @@
 import { lstat, open, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { readInside } from '../util/read.js'
+import { readInside, readRegular } from '../util/read.js'
 import { renderContext, type Skill } from './context.js'
 
-/** the largest context file that is read through a link: far more than a model takes */
+/** the largest context file that is read: far more than a model takes */
 const CONTEXT_MAX = 16 * 1024 * 1024
 
 export interface ContextOverlay {
@@ -118,7 +118,10 @@ export async function overlayContext(
     const target = await readInside(ws, contextFile, CONTEXT_MAX)
     if ('bytes' in target) own = target.bytes
   } else if (stat?.isFile()) {
-    own = await readFile(path)
+    const file = await readRegular(path, CONTEXT_MAX)
+    // refused, not passed over: the overlay is written over it, and its content would be lost
+    if ('refused' in file) throw new Error(`cannot read ${contextFile}: ${file.refused}`)
+    own = file.bytes
   } else if (stat && !stat.isDirectory()) {
     // a pipe an earlier run left: writing to it would wait for a reader for ever
     await rm(path)
