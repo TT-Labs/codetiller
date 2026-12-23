@@ -97,13 +97,14 @@ export class GitWorkspaces {
    * `auth`: the factory's own credential for a repository as an HTTP header (`Forge.gitAuth`).
    * Without it git falls back to whatever the machine has configured, which is fine for public
    * repositories and for a developer's laptop, and nothing a server install can rely on.
-   * `credential`: what that credential is called, for the message when the forge refuses it.
+   * `credential`: what that credential is called and what the operator does when the forge
+   * refuses it, for the message that says so.
    */
   constructor(
     readonly cacheDir: string,
     private readonly remote: {
       auth?: (repo: string) => Promise<string>
-      credential?: string
+      credential?: { name: string; fix: string }
     } = {},
   ) {}
 
@@ -118,8 +119,12 @@ export class GitWorkspaces {
    */
   private failed(repo: string, e: unknown): never {
     if (!this.remote.auth || !credentialRefused(e)) throw e
+    const { name, fix } = this.remote.credential ?? {
+      name: "the factory's credential",
+      fix: 'tiller doctor says which one it is',
+    }
     throw new UserError(
-      `GitHub rejects ${this.remote.credential ?? "the factory's credential"} (401) for ${repo}: it is invalid, expired or revoked; replace it, or remove it if only public repositories are read`,
+      `GitHub rejects ${name} (401) for ${repo}: it is invalid, expired or revoked; ${fix}`,
     )
   }
 

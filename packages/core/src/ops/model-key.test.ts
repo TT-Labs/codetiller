@@ -24,16 +24,31 @@ it('asks the model API for its models with the key: accepted, refused, or not kn
   })
   expect(ok.calls[1]?.headers).not.toHaveProperty('x-api-key')
 
-  const said = (message: string) => ({ type: 'error', error: { message } })
+  const said = (message: string, type?: string) => ({ type: 'error', error: { type, message } })
   expect(await askWithKey('k', answering(401, said('invalid x-api-key')).fetcher)).toBe('refused')
   expect(await askWithKey('k', answering(529, said('Overloaded')).fetcher)).toEqual({
-    unknown: 'the model API answered 529: Overloaded',
+    unknown: 'the model API answered 529',
   })
+  // the status and the error type, never the message; nothing that moves a terminal's cursor
+  const hostile = said('org acme-secret is disabled', 'permission\u001b[2J_error\r\nok\u202e')
+  expect(await askWithKey('k', answering(403, hostile).fetcher)).toEqual({
+    unknown: 'the model API answered 403 (permission [2J_error ok)',
+  })
+  for (const odd of ['<html>', null, { error: 'text' }, { error: { type: { a: 1 } } }])
+    expect(await askWithKey('k', answering(500, odd).fetcher)).toEqual({
+      unknown: 'the model API answered 500',
+    })
   const down = (async () => {
     throw Object.assign(new Error('fetch failed'), { cause: { code: 'ENOTFOUND' } })
   }) as unknown as typeof fetch
   expect(await askWithKey('k', down)).toEqual({
     unknown: 'the model API does not answer: ENOTFOUND',
+  })
+  const reset = (async () => {
+    throw new Error('reset\u0007\u001b]0;title\nby peer')
+  }) as unknown as typeof fetch
+  expect(await askWithKey('k', reset)).toEqual({
+    unknown: 'the model API does not answer: reset ]0;title by peer',
   })
 })
 
@@ -64,7 +79,7 @@ it('a key only the gateway holds is asked through a run of its own, closed after
   // the gateway's own 401 says nothing of the key it holds
   const own = answering(401, { error: { message: 'gateway: no open run for this key' } })
   expect(await askThroughGateway(gateway, own.fetcher)).toEqual({
-    unknown: 'the model API answered 401: gateway: no open run for this key',
+    unknown: 'the model gateway answered 401',
   })
   expect(closed).toBe(2)
 })

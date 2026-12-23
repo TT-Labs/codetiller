@@ -10,6 +10,13 @@ export type KeyAnswer = 'accepted' | 'refused' | { unknown: string }
 const MODEL_API = 'https://api.anthropic.com'
 const TIMEOUT_MS = 15_000
 
+/** text from elsewhere as doctor prints it: one line, no control or invisible characters */
+export const plain = (text: string, max = 200) =>
+  text
+    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ')
+    .trim()
+    .slice(0, max)
+
 /** the key as the model API takes it: an API key, or a subscription token (as the gateway does) */
 const credential = (key: string): Record<string, string> =>
   key.startsWith('sk-ant-oat')
@@ -33,16 +40,21 @@ async function ask(
   } catch (e) {
     const cause = (e as { cause?: { code?: string; message?: string } }).cause
     const why = cause?.code ?? cause?.message ?? (e as Error).message
-    return { unknown: `the model API does not answer: ${why}` }
+    return { unknown: `the model API does not answer: ${plain(String(why))}` }
   }
   if (res.ok) return 'accepted'
-  let said = ''
+  let error: { type?: unknown; message?: unknown } | undefined
   try {
-    said = String((JSON.parse(text) as { error?: { message?: unknown } }).error?.message ?? '')
+    error = (JSON.parse(text) as { error?: typeof error } | null)?.error
   } catch {}
   // the gateway's own refusal (`gateway: no open run for this key`) says nothing of the real key
-  if (res.status === 401 && !said.startsWith('gateway:')) return 'refused'
-  return { unknown: `the model API answered ${res.status}${said ? `: ${said.slice(0, 200)}` : ''}` }
+  const own = String(error?.message ?? '').startsWith('gateway:')
+  if (res.status === 401 && !own) return 'refused'
+  // the status and the kind of error only: the message is the other side's text
+  const type = typeof error?.type === 'string' ? plain(error.type, 60) : ''
+  return {
+    unknown: `the model ${own ? 'gateway' : 'API'} answered ${res.status}${type ? ` (${type})` : ''}`,
+  }
 }
 
 /** The key the factory itself holds (a docker host). */

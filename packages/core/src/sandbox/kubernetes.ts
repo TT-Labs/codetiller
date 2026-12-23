@@ -112,7 +112,7 @@ export interface KubernetesSandboxOptions {
    * Kubernetes quantity; past it the kubelet evicts the pod. Default EPHEMERAL_STORAGE.
    */
   ephemeralStorage?: string
-  /** how long `imageId` waits for the cluster to pull an image (s); default PULL_WAIT_S */
+  /** how long a pull may take on top of the probe pod's own time (s); default PULL_WAIT_S */
   pullWait_s?: number
   /**
    * `imageId` waits for a pull: called once it has taken some seconds, then every minute, with the
@@ -137,6 +137,8 @@ const STUCK_S = 60
  * unpacked, and the first pod on a node waits for all of it.
  */
 export const PULL_WAIT_S = 600
+/** what that pod has beside the pull: to be scheduled, checked and run (s) */
+const PROBE_S = 120
 /** when `onPull` is first told of a pull, and how often after that (s) */
 const PULL_NOTE_S = { first: 5, every: 60 }
 /** an output directory whose pod is gone is left alone this long: its pod may be being made */
@@ -276,7 +278,7 @@ export class KubernetesSandbox implements WorkerSandbox {
     this.imageProblems.delete(image)
     const wait_s = this.opts.pullWait_s ?? PULL_WAIT_S
     const res = await this.runPod(
-      { image, cmd: ['true'], network: 'none', limits: { timeout_s: 120 } },
+      { image, cmd: ['true'], network: 'none', limits: { timeout_s: PROBE_S } },
       wait_s,
     ).catch((e: Error) => ({ stderr: e.message, pulling: false }))
     await this.sweepIo()
@@ -286,7 +288,7 @@ export class KubernetesSandbox implements WorkerSandbox {
         image,
         res.pulling
           ? {
-              detail: `the cluster is still pulling ${image}: its container was not created within ${Math.round(wait_s / 60)} minutes`,
+              detail: `the cluster is still pulling ${image}: its container was not created within ${Math.round((PROBE_S + wait_s) / 60)} minutes`,
               fix: `run it again in a few minutes; if it stays so, kubectl -n ${this.opts.namespace} get events says what the node is doing`,
             }
           : { detail: `no pod with ${image} came up: ${res.stderr.trim() || 'it said nothing'}` },

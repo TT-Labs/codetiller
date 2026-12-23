@@ -1,6 +1,12 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { type AgentResult, agentFailure, limitHit, stderrTail } from '../agents/agent.js'
+import {
+  type AgentResult,
+  agentFailure,
+  KEY_REFUSED_PUBLIC,
+  limitHit,
+  stderrTail,
+} from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
 import { renderContext } from '../context/context.js'
 import { overlayContext } from '../context/overlay.js'
@@ -1332,6 +1338,8 @@ export class Runs {
         )
       }
       items.moves.fail(item.id, ['RUNNING'], { moved: note, missed: note })
+      // the pull request may be public, and another run would end the same way
+      if (r.key_refused) return `**Run ${run.seq} failed**: ${KEY_REFUSED_PUBLIC}.`
       return `**Run ${run.seq} failed** (${why}). Comment \`/tiller\` to retry.`
     }
     if (signal === 'needs_human') {

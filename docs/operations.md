@@ -17,7 +17,7 @@ tiller doctor
 | --- | --- |
 | `docker` or `kubernetes` | The runtime answers. On Kubernetes also: the service account may list pods, the model gateway answers. |
 | `git` | Git runs. |
-| `sandbox image` | The sandbox base image is on the Docker host. On Kubernetes a pod that does nothing is started with it. The first one on a node waits for the pull, up to 10 minutes ([how long that takes](install-kubernetes.md#4-apply-and-check)); a pod that does not come up is reported with the cluster's reason. |
+| `sandbox image` | The sandbox base image is on the Docker host. On Kubernetes a pod that does nothing is started with it. The first one on a node waits for the pull, up to 12 minutes ([how long that takes](install-kubernetes.md#4-apply-and-check)); a pod that does not come up is reported with the cluster's reason. |
 | `workspaces` | A real sandbox is started on a scratch directory: it sees the file the factory wrote, can write its own, and the factory can read and remove what it wrote. |
 | `database` | The schema version the database is at. |
 | `disk` | Free space in the working directory. A warning under 10 GB. |
@@ -353,7 +353,9 @@ On a Docker host, `tiller gateway stop` removes the model gateway and registry p
 
 ## A rejected model key
 
-When the model API refuses the factory's key (HTTP 401), every run fails at its first call. The timeline of the task then says `the model API refused the factory's key (401)` in place of `agent error`, for a write run and for a preflight. The factory knows it from the model gateway's count of the 401 answers: did the run's last model call end on one? Without a gateway, or with one older than that count, it reads Claude Code's own error message. The gateway's log says it when the run closes: `run closed […]: $0.0000 in 0 requests, 0 refused, 3 answered 401: the model API refuses the key`.
+When the model API refuses the factory's key (HTTP 401), every run fails at its first call. The timeline of the task then says `the model API refused the factory's key (401)` in place of `agent error`, for a write run and for a preflight. The factory knows it from the model gateway's count of the 401 answers: did the run's last model call end on one? Without a gateway, or with one older than that count (on Kubernetes, one that was not restarted after the upgrade), the timeline says `agent error` as before. The gateway's log says it when the run closes: `run closed […]: $0.0000 in 0 requests, 0 refused, 3 answered 401: the model API refuses the key`.
+
+A comment on a pull request may be public, so there the factory says only that its access to the model API is not working and that its operator sees why on the task's timeline.
 
 Replace the key where it is kept (`.env`, on Kubernetes the Secret `tiller-secrets`), restart what reads it (the factory, on Kubernetes the gateway), check it with `tiller doctor`, and enqueue the task again.
 

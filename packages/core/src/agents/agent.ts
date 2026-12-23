@@ -114,6 +114,20 @@ export const keyRefusedText = (key: ModelKey) =>
     : "the model API refused the factory's key (401): it is invalid, expired or revoked; replace it (tiller doctor checks it)"
 
 /**
+ * The same where anyone may read it, in a comment or the body of a pull request: whose key, and
+ * what is wrong with it, is the operator's to know.
+ */
+export const KEY_REFUSED_PUBLIC =
+  "the factory's access to the model API is not working; its operator sees why on the task's timeline"
+
+/** a text of the timeline as it may go to the forge: without what it says of a rejected key */
+export const withoutKeyReason = (text: string): string =>
+  (['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'] as const).reduce(
+    (t, key) => t.replaceAll(keyRefusedText(key), KEY_REFUSED_PUBLIC),
+    text,
+  )
+
+/**
  * Which of its limits ended a run, with the value, or the rejected model key: the timeline says
  * so in place of `agent error`. Undefined when neither did.
  */

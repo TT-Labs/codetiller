@@ -1,23 +1,16 @@
 import type { GatewayUsage, ModelAccess } from '../sandbox/gateway.js'
 import type { AgentResult } from './agent.js'
 
-/** Claude Code's own error message when the model API answered 401 */
-const REFUSED_TEXT = /^(Failed to authenticate\b|Invalid API key\b|API Error: 401\b)/i
-
 /**
- * Did the run end because the model API refused the factory's key? The gateway's count decides
- * when it has one. Without it (no gateway, or one older than the count), Claude Code's own error
- * message, unless it quotes the gateway: that refuses a run it does not know with 401 as well.
+ * Did the run end because the model API refused the factory's key? Only the gateway can say: it
+ * saw who answered 401. The agent's own error text cannot be read for it, since the gateway
+ * answers 401 too, for a run it does not know, and Claude Code words both alike. Without the
+ * gateway's word (none, or one older than this count) it is an agent error as any other.
  */
-export function keyRefused(
-  agent: Pick<AgentResult, 'exit' | 'limit' | 'finalText' | 'result_is_error'>,
+export const keyRefused = (
+  agent: Pick<AgentResult, 'exit' | 'limit'>,
   usage: GatewayUsage | undefined,
-): boolean {
-  if (agent.exit !== 'error' || agent.limit) return false
-  if (usage?.key_refused_last !== undefined) return usage.key_refused_last
-  const text = (agent.finalText ?? '').trimStart()
-  return Boolean(agent.result_is_error) && REFUSED_TEXT.test(text) && !text.includes('gateway: ')
-}
+): boolean => agent.exit === 'error' && !agent.limit && usage?.key_refused_last === true
 
 /**
  * A run's result as the trusted side saw it: the cost the gateway counted in place of the
@@ -36,12 +29,9 @@ export function accounted(
   usage: GatewayUsage | undefined,
   ceiling_usd?: number,
 ): AgentResult {
-  // through the gateway and its count lost: it forgot the run, and answered it 401 itself
-  const lost = !usage && ceiling_usd !== undefined
-  const agent: AgentResult =
-    !lost && keyRefused(result, usage)
-      ? { ...result, key_refused: usage?.openai ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY' }
-      : result
+  const agent: AgentResult = keyRefused(result, usage)
+    ? { ...result, key_refused: usage?.openai ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY' }
+    : result
   if (!usage) {
     if (ceiling_usd === undefined) return agent
     return {

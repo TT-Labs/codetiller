@@ -150,13 +150,13 @@ it('a credential the forge refuses is named in one line, for a clone and for a f
     const auth = async () => 'Authorization: Basic abc'
     const ws = new GitWorkspaces(join(root, 'cache'), {
       auth,
-      credential: 'the token in TILLER_GITHUB_TOKEN',
+      credential: { name: 'the token in TILLER_GITHUB_TOKEN', fix: 'replace it' },
     })
     const failure = (p: Promise<unknown>) => p.then(String, (e: Error) => e)
     const cloned = await failure(ws.ensureRepo('o/r', []))
     expect(cloned).toBeInstanceOf(UserError)
     expect((cloned as Error).message).toBe(
-      'GitHub rejects the token in TILLER_GITHUB_TOKEN (401) for o/r: it is invalid, expired or revoked; replace it, or remove it if only public repositories are read',
+      'GitHub rejects the token in TILLER_GITHUB_TOKEN (401) for o/r: it is invalid, expired or revoked; replace it',
     )
     // a cache from before the token went bad
     const dir = ws.repoCache('o/r')

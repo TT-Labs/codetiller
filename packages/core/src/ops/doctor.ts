@@ -5,7 +5,7 @@ import type { AppAbout, AppInstallation } from '../factory/github-auth.js'
 import { pendingRepoWarning } from '../factory/security.js'
 import { RELEASE_REPOS } from '../sandbox/image.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
-import type { KeyAnswer } from './model-key.js'
+import { type KeyAnswer, plain } from './model-key.js'
 import { listenExposure, type ProxyAuth } from './proxy-auth.js'
 
 /**
@@ -1050,7 +1050,7 @@ async function modelKeyCheck(
   if (!input.askModelKey) return { name, status: 'ok', detail: set }
   const answer = await input
     .askModelKey()
-    .catch((e: unknown): KeyAnswer => ({ unknown: message(e) }))
+    .catch((e: unknown): KeyAnswer => ({ unknown: plain(message(e), 300) }))
   if (answer === 'accepted')
     return { name, status: 'ok', detail: `${set}; the model API accepts it` }
   if (answer === 'refused') {

@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { keyRefusedText } from '../agents/agent.js'
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { GatewayUsage, ModelGateway, RunGrant } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
@@ -32,7 +33,7 @@ import type { FollowupSettings } from './followup.js'
 import type { Forge } from './forge.js'
 import { WorkItems } from './items.js'
 import { readManifest } from './manifest.js'
-import { attemptNote, issueRef } from './messages.js'
+import { attemptNote, checks, issueRef } from './messages.js'
 import { type EventCause, parseSignal, type WorkItem } from './model.js'
 import type { ModelsByHarness } from './models.js'
 import { onboardingOk } from './onboard.js'
@@ -1538,25 +1539,53 @@ it('a run ended by a limit names the limit and its value, not agent error', asyn
   )
 })
 
-it('a rejected model key is named on the timeline of a run and of a preflight, not agent error', async () => {
-  const refused = JSON.stringify({
-    type: 'result',
-    subtype: 'success',
-    is_error: true,
-    result:
-      'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
-  })
+it('a rejected model key is named on the timeline of a run and of a preflight, not on the pull request', async () => {
+  const usage = () => gatewayUsage({ requests: 0, spent_usd: 0, key_refused_last: true })
+  const text = 'Failed to authenticate. API Error: 401 invalid x-api-key'
   const why =
     "the model API refused the factory's key (401): it is invalid, expired or revoked; replace it (tiller doctor checks it)"
-  expect(await failedWriteRun({ stdout: refused, stderr: 'some noise' })).toBe(
-    `${why}; enqueue again to retry`,
-  )
-  const pre = await preflightFactory('unused', {}, { stdout: refused })
+  const t = await rateLimitedTask(1, { text, usage })
+  const comments: string[] = []
+  t.items.pulls.setPr(t.item.id, { number: 7, url: 'https://github.com/o/r/pull/7' })
+  const { deps } = t.factory as unknown as { deps: FactoryDeps }
+  deps.forge = {
+    remoteUrl: () => 'nowhere',
+    gitAuth: async () => '',
+    openDraft: async () => ({ number: 7, url: '' }),
+    status: async () => ({ state: 'open', merged: false, conflict: false }),
+    comments: async () => [],
+    comment: async (_repo, _n, body) => {
+      comments.push(body)
+    },
+    acknowledge: async () => {},
+  }
+  await t.factory.enqueue(t.item.id, undefined, { skipPreflight: true })
+  await t.factory.execute(t.item.id)
+  expect(t.items.get(t.item.id)?.state).toBe('FAILED')
+  expect(t.lastState()).toBe(`${why}; enqueue again to retry`)
+  expect(comments).toEqual([
+    `**Run 1 failed**: the factory's access to the model API is not working; its operator sees why on the task's timeline.\n\n— codetiller · ${t.item.id}`,
+  ])
+
+  const refused = JSON.stringify({ type: 'result', is_error: true, result: text })
+  const pre = await preflightFactory('unused', {}, { stdout: refused }, undefined, {
+    prices: deps.prices,
+    gateway: deps.gateway,
+  })
   seedState(pre.items, pre.item.id, ['IMPORTED'], 'QUEUED')
   await pre.factory.execute(pre.item.id)
   expect(pre.items.events(pre.item.id).at(-1)?.text).toBe(
     `Preflight failed: ${why}\n\nNext: enqueue again to run without it, or cancel.`,
   )
+})
+
+it('a reading that ended on a rejected model key says no more of it on the pull request', () => {
+  for (const key of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'] as const)
+    expect(
+      checks({ note: 'passed', reading: `second reader failed: ${keyRefusedText(key)}` }),
+    ).toBe(
+      "## Verification\n\npassed\n\n## Second reader\n\nsecond reader failed: the factory's access to the model API is not working; its operator sees why on the task's timeline",
+    )
 })
 
 it('an agent that fails on the sandbox shows the end of its stderr on the timeline', async () => {

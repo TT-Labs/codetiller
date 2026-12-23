@@ -84,7 +84,7 @@ kubectl -n tiller exec deploy/tiller -- tiller doctor
 kubectl -n tiller exec deploy/tiller -- tiller audit
 ```
 
-**The first `tiller doctor` waits for the sandbox image.** The first sandbox pod on a node pulls it, about 3.75 GB unpacked: some minutes on a fast connection, ten or more on a slow one. `doctor` waits up to 10 minutes for that and says so every minute. If the pull takes longer it fails on `sandbox image` with `the cluster is still pulling …`: nothing is wrong yet, run it again a few minutes later. `kubectl -n tiller get events` shows what the node is doing. (`doctor` cannot show that itself: the factory's service account may not read events.) An image that cannot be pulled at all is reported with the cluster's own reason, such as `ErrImagePull`.
+**The first `tiller doctor` waits for the sandbox image.** The first sandbox pod on a node pulls it, about 3.75 GB unpacked: some minutes on a fast connection, ten or more on a slow one. `doctor` waits up to 12 minutes for that and says so every minute. If the pull takes longer it fails on `sandbox image` with `the cluster is still pulling …`: nothing is wrong yet, run it again a few minutes later. `kubectl -n tiller get events` shows what the node is doing. (`doctor` cannot show that itself: the factory's service account may not read events.) An image that cannot be pulled at all is reported with the cluster's own reason, such as `ErrImagePull`.
 
 `tiller doctor` must end with `ready`. It starts real sandbox pods, so it also proves that the image can be pulled, that the volume is shared, and that the network policies are in force. It asks the model API, through the gateway, whether it accepts the model key. With a personal token it asks GitHub whose it is, and fails on `forge` when GitHub refuses it. With a GitHub App it checks that the pod reads the key, that GitHub accepts it, and that the app is installed with the permissions it needs on every repository; each failure says what to do: [Doctor: the GitHub App](operations.md#the-github-app). After you change a Secret, restart what reads it, because a pod reads a Secret when it starts: the factory (`kubectl -n tiller rollout restart deploy/tiller`), and for the model key the gateway (`deploy/tiller-gateway`). `tiller audit` then probes the trust boundary from inside the pods.
 
@@ -229,8 +229,15 @@ Coming from a release before 0.2.0:
    ```
 
    Then apply, and restart what reads it: `kubectl -n tiller rollout restart deploy/tiller-registry deploy/tiller`. Without the key everything starts and runs except installs of repositories with Go modules, which fail with `registry proxy: no admin secret`; the factory logs a warning when it starts, and `tiller doctor` shows it as `registry secret`.
-2. **Let your ingress controller in**, if people reach the UI through one. The namespace is now closed by default and the factory's pod lets no pod in. Add the policy from [Other proxies, and Kubernetes](operations.md#other-proxies-and-kubernetes) for your controller before you apply. A port-forward needs nothing.
+2. **Let in what people reach the UI through**: an ingress controller, or a `LoadBalancer` or `NodePort` in front of the `tiller` Service. The namespace is now closed by default and the factory's pod lets nothing in. Before you apply, add a policy that admits it to port 4317: for an ingress controller its pods, as in [Other proxies, and Kubernetes](operations.md#other-proxies-and-kubernetes); for a `LoadBalancer` or `NodePort` its source addresses, with an `ipBlock` ([Network isolation](#network-isolation)). A port-forward needs nothing.
 3. **Apply `admission.yaml`** as a cluster admin, if the cluster is 1.30 or later: see [The factory's reach into the cluster](#the-factorys-reach-into-the-cluster).
+
+#### 0.3.0
+
+Nothing to change in the manifests. The database moves to schema version 20 when the new factory first opens it, and a copy of it as it was is kept next to it: `tiller.db.before-v20`, on the `tiller-home` claim.
+
+> [!WARNING]
+> A 0.2.0 factory refuses the upgraded database. The copy is the only way back to 0.2.0: keep it until you are sure you stay. What the factory did after the upgrade is not in it. See [Upgrades and the database](operations.md#upgrades-and-the-database).
 
 ### Images of the old release
 

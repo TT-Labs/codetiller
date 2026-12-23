@@ -383,7 +383,7 @@ it('a pull that outlasts the wait is said as one, not as an image the cluster ca
   expect(await sandbox.imageId('img')).toBeNull()
   clock.mockRestore()
   expect(sandbox.imageProblem('img')).toEqual({
-    detail: 'the cluster is still pulling img: its container was not created within 10 minutes',
+    detail: 'the cluster is still pulling img: its container was not created within 12 minutes',
     fix: 'run it again in a few minutes; if it stays so, kubectl -n ns get events says what the node is doing',
   })
   expect(pulls.length).toBeGreaterThan(1)
