@@ -98,7 +98,8 @@ Ask in the issue you work on. For a question that belongs to no issue, open one 
 
 A tag `vX.Y.Z` on `main` is a release: `.github/workflows/release.yml` publishes the images
 `ghcr.io/tt-labs/codetiller-factory` and `codetiller-base` (amd64 and arm64; tags `X.Y.Z`, `X.Y`, `latest`)
-and a GitHub release with `install.sh` and `compose.yaml`. Started by hand, the workflow only builds.
+and a GitHub release with `install.sh`, `compose.yaml` and `kubernetes.tar.gz` (the manifests, naming
+that release's images). Started by hand, the workflow only builds.
 
 ## Security
 
