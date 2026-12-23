@@ -435,8 +435,8 @@ it('a push by someone else turns the factory auto-merge off for good, with or wi
   expect(kinds()).toEqual(['enabling', 'enabled', 'human'])
 })
 
-it('auto-merge is acted on by the cause and detail of its entries, whatever their words', async () => {
-  // on, then the head moved: turned off, once
+// auto-merge is acted on by the cause and detail of its entries, whatever their words
+it('reworded entries: turned off once when the head moves, and never on again', async () => {
   const on = await eligibleTask()
   await on.factory.syncPrs()
   expect(on.items.events(on.item.id).at(-1)).toMatchObject({
@@ -455,8 +455,9 @@ it('auto-merge is acted on by the cause and detail of its entries, whatever thei
   await on.factory.syncPrs()
   expect(on.calls).toHaveLength(n)
   expect(on.kinds()).toHaveLength(3)
+})
 
-  // turned off on GitHub: never on again
+it('reworded entries: turned off on GitHub, never on again', async () => {
   const off = await eligibleTask()
   await off.factory.syncPrs()
   reword(off.items)
@@ -466,8 +467,9 @@ it('auto-merge is acted on by the cause and detail of its entries, whatever thei
   await off.factory.syncPrs()
   expect(off.kinds()).toEqual(['enabling', 'enabled', 'human_off'])
   expect(off.calls).toEqual(['gate main', `enable #7 ${off.head}`])
+})
 
-  // a refusal and a wait are said once; another reason, or no draft any more, is said again
+it('reworded entries: a refusal and a wait are said once; another reason, or no draft any more, is said again', async () => {
   const said = await eligibleTask()
   const pass = async () => {
     await said.factory.syncPrs()
@@ -1263,15 +1265,16 @@ it('auto-merge found off right after parking is not taken for a switch-off by a 
   expect(kinds()).toEqual(['enabling', 'enabled', 'human_off'])
 })
 
-it('text a park comment carries beside the command is a takeover: unparking does not turn auto-merge on again', async () => {
-  for (const text of [
-    ' — do not merge, broken',
-    '\u2028do not merge',
-    '\n\n— Jan\rdo not merge',
-    '\n\n— Jan\u2029do not merge',
-    '\n\n— Jan\ndo not merge',
-    ' -- Jan',
-  ]) {
+it.each([
+  ' — do not merge, broken',
+  '\u2028do not merge',
+  '\n\n— Jan\rdo not merge',
+  '\n\n— Jan\u2029do not merge',
+  '\n\n— Jan\ndo not merge',
+  ' -- Jan',
+])(
+  'text a park comment carries beside the command is a takeover, unparking does not turn auto-merge on again: %j',
+  async (text) => {
     const { factory, items, item, kinds, pr, deps } = await eligibleTask()
     const said: PrComment[] = []
     deps.forge.comments = async () => said
@@ -1285,14 +1288,14 @@ it('text a park comment carries beside the command is a takeover: unparking does
     await factory.syncPrs()
     said.push(by(1, `/tiller park${text}`))
     await factory.syncPrs()
-    expect([text, items.parked(item.id)]).toEqual([text, undefined])
-    expect([text, kinds()]).toEqual([text, ['enabling', 'enabled', 'human']])
+    expect(items.parked(item.id)).toBeUndefined()
+    expect(kinds()).toEqual(['enabling', 'enabled', 'human'])
     // parked and unparked as it should be written: it stays a person's
     said.push(by(2, '/tiller park'), by(3, '/tiller unpark\r\n\r\n— Jan'))
     await factory.syncPrs()
     await factory.syncPrs()
     expect(items.parked(item.id)).toBeUndefined()
-    expect([text, kinds()]).toEqual([text, ['enabling', 'enabled', 'human']])
+    expect(kinds()).toEqual(['enabling', 'enabled', 'human'])
     expect(pr.autoMerge).toBe(false)
-  }
-})
+  },
+)
