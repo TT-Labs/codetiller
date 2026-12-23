@@ -7,15 +7,18 @@ import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import { awaitingApprovalError } from './approach.js'
 import { FactoryBase, NO_PREFLIGHT } from './base.js'
+import { BranchOps } from './branch-ops.js'
 import { originRef } from './branches.js'
 import { Delivery } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
 import { type ProofStatus, proofStatus } from './fix-round.js'
 import { type FollowupFilter, FollowupReplay, type FollowupRound } from './followup-replay.js'
 import { hasCommit } from './git-read.js'
+import { IssueIntake } from './intake.js'
 import type { WorkItems } from './items.js'
 import { LoopStep } from './loop-step.js'
 import { checkManifest, type ManifestCheck, type RunManifest, readManifest } from './manifest.js'
+import { MergeSwitch } from './merge-switch.js'
 import { type FactoryMetrics, factoryMetrics } from './metrics.js'
 import {
   CANCELLABLE,
@@ -30,6 +33,7 @@ import { branchName } from './naming.js'
 import { onboardRepo } from './onboarding.js'
 import { describeHold, type FileHold, type InFlight, idleOverlap } from './overlap.js'
 import { exists } from './paths.js'
+import { PullSync } from './pr-sync.js'
 import { ACCEPTED_RECOMMENDATIONS, recommendsAll, withCutOff } from './preflight.js'
 import type { StoredReview } from './pulls.js'
 import { provenRules, type ReadChangeOptions, Readers } from './readers.js'
@@ -49,7 +53,6 @@ import {
 } from './review.js'
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
-import { Sync } from './sync.js'
 import type { From } from './transitions.js'
 import { WorkerLock } from './worker-lock.js'
 
@@ -66,7 +69,8 @@ const REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/
  *
  * This class is the queue and what a human does with a task; the work is in its parts: `Runs`
  * (one run), `Delivery` (verify, push), `Readers` (second and deep reader), `LoopStep` (the
- * review loop), `Sync` (tracker and forge).
+ * review loop), `IssueIntake` (tracker), `PullSync` (forge), `MergeSwitch` (auto-merge),
+ * `BranchOps` (update and verify without an agent).
  */
 export class Factory {
   private timer: NodeJS.Timeout | undefined
@@ -77,7 +81,10 @@ export class Factory {
   readonly items: WorkItems
   private readonly base: FactoryBase
   private readonly runs: Runs
-  private readonly sync: Sync
+  private readonly intake: IssueIntake
+  private readonly mergeSwitch: MergeSwitch
+  private readonly branchOps: BranchOps
+  private readonly pullSync: PullSync
   private readonly readers: Readers
   private readonly loopStep: LoopStep
   private readonly delivery: Delivery
@@ -91,7 +98,10 @@ export class Factory {
     this.delivery = new Delivery(this.base, this.readers, this.loopStep)
     this.runs = new Runs(this.base, this.delivery)
     this.followups = new FollowupReplay(this.base, this.readers)
-    this.sync = new Sync(this.base, this.delivery, this.readers, (input) => this.create(input))
+    this.intake = new IssueIntake(this.base, (input) => this.create(input))
+    this.mergeSwitch = new MergeSwitch(this.base, this.readers)
+    this.branchOps = new BranchOps(this.base, this.delivery)
+    this.pullSync = new PullSync(this.base, this.mergeSwitch, this.branchOps)
   }
 
   get canRun() {
@@ -124,8 +134,8 @@ export class Factory {
       canSync: this.canSync,
       queued: count('QUEUED'),
       running: count('RUNNING') + count('PREFLIGHT'),
-      intake: this.sync.lastIntake ?? null,
-      sync: this.sync.lastSync ?? null,
+      intake: this.intake.lastIntake ?? null,
+      sync: this.pullSync.lastSync ?? null,
       projects: this.base.repos.projects().map((p) => ({ repo: p.repo, label: p.label })),
       /**
        * every repository the factory knows and the label intake imports its issues by; null = no
@@ -1177,34 +1187,34 @@ export class Factory {
 
   /** `via`: `mcp` = an MCP client asked; the tasks it creates say so on their timeline */
   importIssues(via?: Via) {
-    return this.sync.importIssues(via)
+    return this.intake.importIssues(via)
   }
 
   /**
    * `create_task` of an MCP client with `server.mcp.create_task: issue`: an issue with the
-   * repository's label, imported at once (see `Sync.openIssue`)
+   * repository's label, imported at once (see `IssueIntake.openIssue`)
    */
   openIssue(input: { title: string; body: string; repo: string; person?: string; via?: Via }) {
-    return this.sync.openIssue(input)
+    return this.intake.openIssue(input)
   }
 
   syncPrs() {
-    return this.sync.syncPrs()
+    return this.pullSync.syncPrs()
   }
 
   fixCi(id: string, by: 'human' | 'factory', person?: string) {
-    return this.sync.fixCi(id, by, person)
+    return this.pullSync.fixCi(id, by, person)
   }
 
   update(id: string, person?: string) {
-    return this.sync.update(id, person)
+    return this.branchOps.update(id, person)
   }
 
   verifyAgain(
     id: string,
     opts: { acceptRemoved?: boolean; acceptChecks?: boolean; person?: string } = {},
   ) {
-    return this.sync.verifyAgain(id, opts)
+    return this.branchOps.verifyAgain(id, opts)
   }
 
   execute(id: string) {

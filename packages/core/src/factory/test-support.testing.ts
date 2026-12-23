@@ -9,17 +9,23 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { RepoProfileSchema } from '../profile/profile.js'
 import type { GatewayUsage, ModelGateway } from '../sandbox/gateway.js'
 import type { Prices } from '../sandbox/prices.js'
-import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
+import {
+  DockerSandbox,
+  type ExecRequest,
+  type ExecResult,
+  type Sandbox,
+} from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
 import { autoQueuedEvent } from './auto-queue.js'
 import { NO_PREFLIGHT } from './base.js'
-import type { DependabotAlert } from './dependabot.js'
+import type { AlertState, DependabotAlert } from './dependabot.js'
 import type { FactoryDeps } from './deps.js'
 import { Factory } from './factory.js'
-import type { AutoMergeEvent, CiStatus, Forge } from './forge.js'
+import type { AutoMergeEvent, CiStatus, Forge, PrComment } from './forge.js'
 import { WorkItems } from './items.js'
 import { readManifest } from './manifest.js'
 import type { WorkItem } from './model.js'
@@ -484,13 +490,13 @@ export async function eligibleTask() {
   )
   const internals = factory as unknown as {
     deps: FactoryDeps & { forge: Forge }
-    sync: { changesOf(): Promise<unknown> }
+    mergeSwitch: { changesOf(): Promise<unknown> }
   }
   internals.deps.repos = repoSettings({
     'o/r': { security: { sources: ['dependabot'], merge: 'auto', merge_only: ['patch'] } },
   })
   // the diff of the task's branch, as if it bumped lodash only
-  internals.sync.changesOf = async () => lodashBump()
+  internals.mergeSwitch.changesOf = async () => lodashBump()
   const head = await repo.head()
   items.alerts.add(item.id, 'o/r', 'dependabot', [alertOf(1, 'lodash')])
   items.verified(
@@ -861,4 +867,189 @@ export async function limitsOf(items: WorkItems, id: string) {
   const run = await at(items.runs(id)[0]?.id as string)
   const review = await at(items.pulls.review(id)?.run_id as string)
   return { run: run.agent, review: review.agent }
+}
+
+export function setup(env?: Record<string, string>) {
+  const store = new Store(':memory:', '/tmp/unused')
+  const items = new WorkItems(store)
+  const factory = new Factory({
+    items,
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces('/tmp/unused-cache'),
+    root: '/tmp/unused-root',
+    env,
+  })
+  const item = items.create({
+    title: 'Fix it',
+    body: 'details',
+    repo: 'o/r',
+    dataset: 'd',
+    config: 'c',
+    base_commit: 'abc',
+    source: 'manual',
+    external_url: null,
+  })
+  return { store, items, factory, item }
+}
+
+/** a local "remote" cloned into the repo cache, so create() can resolve origin/HEAD offline */
+export function intakeRoot() {
+  const root = mkdtempSync(join(tmpdir(), 'tiller-intake-'))
+  const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' })
+  const remote = join(root, 'remote')
+  mkdirSync(remote)
+  g(remote, 'init', '-q', '-b', 'main')
+  writeFileSync(join(remote, 'a.txt'), 'a')
+  g(remote, 'add', '-A')
+  g(remote, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base')
+  mkdirSync(join(root, 'cache', 'repos'), { recursive: true })
+  g(root, 'clone', '-q', remote, join(root, 'cache', 'repos', 'o__r'))
+  mkdirSync(join(root, 'datasets', 'p'), { recursive: true })
+  writeFileSync(
+    join(root, 'datasets', 'p', 'profile.yaml'),
+    'image: i\ntoolchains:\n  - { lockfile: l, setup: s, test: t, cache: { volume: v, path: /p } }\nparser: vitest-json\n',
+  )
+  mkdirSync(join(root, 'configs'))
+  writeFileSync(
+    join(root, 'configs', 'c.yaml'),
+    'name: c\nharness: claude-code\nmodel: m\nskills: []\nprompt_template: prompts/default.md\nlimits: { max_turns: 1, timeout_s: 1, budget_usd: 1 }\n',
+  )
+  return { root, remote, g }
+}
+
+/**
+ * A factory whose o/r (onboarded without an issue label) takes Dependabot alerts: `live` is what
+ * GitHub says, `stated` the alerts asked one by one, `onState` runs on each such question.
+ */
+export function alertIntake(
+  open: DependabotAlert[],
+  onState?: (n: number) => void,
+  security: Record<string, unknown> = {},
+) {
+  const { root } = intakeRoot()
+  const store = new Store(':memory:', join(root, 'artifacts'))
+  // the store's clock: every stored timestamp, and so the UTC day of the daily limits
+  const clock = { at: '2026-12-19T10:00:00.000Z' }
+  Object.defineProperty(store.sql, 'now', { value: () => clock.at })
+  const items = new WorkItems(store)
+  const profile = RepoProfileSchema.parse({
+    image: 'i',
+    toolchains: [{ lockfile: 'l', setup: 's', test: 't', cache: { volume: 'v', path: '/p' } }],
+    parser: 'vitest-json',
+  })
+  items.repos.set({ repo: 'o/r', profile, config: 'c', label: null, checked: null })
+  const live: { open: DependabotAlert[]; problems: string[]; states: Record<number, AlertState> } =
+    { open, problems: [], states: {} }
+  const asked: string[] = []
+  const opened: string[] = []
+  const stated: number[] = []
+  const deps: FactoryDeps = {
+    items,
+    sandbox: new DockerSandbox(),
+    workspaces: new GitWorkspaces(join(root, 'cache')),
+    root,
+    tracker: {
+      ready: async (repo, label) => {
+        asked.push(`${repo}:${label}`)
+        return []
+      },
+      dependabot: {
+        open: async (repo) => {
+          opened.push(repo)
+          return { alerts: live.open, problems: live.problems }
+        },
+        state: async (_repo, n) => {
+          stated.push(n)
+          onState?.(n)
+          return live.states[n] ?? 'open'
+        },
+      },
+    },
+    // a labelled repository without dependabot in its sources: issues only
+    projects: [{ repo: 'o/other', profile: 'p', config: 'c', label: 'tiller' }],
+    repos: repoSettings({
+      'o/r': { security: { sources: ['dependabot'], ...security } },
+      'o/other': {},
+    }),
+  }
+  const factory = new Factory(deps)
+  const numbers = (id: string) => items.alerts.forItem(id).map((r) => r.number)
+  // a run of the task, as the worker records it
+  const ran = (id: string) => {
+    if (!store.getConfig('cfg'))
+      store.sql.run(
+        `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
+         VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
+      )
+    items.startRun({ id: `run-${id}`, item_id: id, config_id: 'cfg', session_id: null })
+  }
+  return { store, items, factory, deps, clock, live, asked, opened, stated, numbers, ran }
+}
+
+/** what a task of o/r spent, recorded as its run, preflight or second reader would be */
+export function spend(
+  t: ReturnType<typeof alertIntake>,
+  id: string,
+  kind: 'run' | 'preflight' | 'review',
+  usd: number,
+) {
+  if (kind === 'run') {
+    t.ran(id)
+    // a run's cost is recorded when it ends
+    t.store.sql.run(
+      'UPDATE work_runs SET cost_usd = ?, finished_at = ? WHERE id = ?',
+      usd,
+      t.clock.at,
+      `run-${id}`,
+    )
+  } else if (kind === 'preflight')
+    t.items.setPreflight(id, { ...NO_PREFLIGHT, verdict: 'pass', cost_usd: usd })
+  else
+    t.items.pulls.addReview({
+      run_id: `review-${id}-${usd}`,
+      item_id: id,
+      head: 'h',
+      verdict: 'ok',
+      report: null,
+      cost_usd: usd,
+      turns: null,
+      duration_s: null,
+    })
+}
+
+/** a task of o/r made by hand, as intake or a human would have made it */
+export const taskOf = (t: ReturnType<typeof alertIntake>, source: string) =>
+  t.items.create({
+    title: `a ${source} task`,
+    body: 'b',
+    repo: 'o/r',
+    dataset: 'p',
+    config: 'c',
+    base_commit: 'abc',
+    source,
+    external_url: null,
+  }).id
+
+export const notes = (t: ReturnType<typeof alertIntake>, id: string) =>
+  t.items
+    .events(id)
+    .filter((e) => e.cause === 'not_auto_queued' || e.cause === 'run_not_started')
+    .map((e) => e.text)
+
+export const prComment = (id: number, body: string, over: Partial<PrComment> = {}): PrComment => ({
+  id,
+  source: 'comment',
+  author: 'jan',
+  association: 'OWNER',
+  body,
+  ...over,
+})
+
+export const FAILED_CI: CiStatus = {
+  state: 'failed',
+  total: 2,
+  failing: [
+    { name: 'web', url: 'https://github.com/o/r/runs/2', job: 2 },
+    { name: 'ci/legacy', url: 'https://ci.example/1' },
+  ],
 }

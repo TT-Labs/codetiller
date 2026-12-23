@@ -173,8 +173,8 @@ function reviewOutcomes(tasks: TaskFacts[]): ReviewOutcomes {
 }
 
 /**
- * an update from the base branch on the timeline (`sync.ts`): the base head it merged, by its first
- * 8 characters (all an entry from before details were kept has), and whether that left conflicts
+ * an update from the base branch on the timeline (`branch-ops.ts`): the base head it merged, by its
+ * first 8 characters (all an entry from before details were kept has), and whether that left conflicts
  */
 function update(e: WorkEvent): { head: string; conflict: boolean } | undefined {
   const d = e.actor === 'factory' ? detailOf(e, 'base_merged') : undefined

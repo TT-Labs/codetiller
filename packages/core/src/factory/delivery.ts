@@ -1,12 +1,12 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { autoMergeOff } from './auto-merge-off.js'
 import type { FactoryBase } from './base.js'
 import { importsDelivered, lockfiles, resolvedCheck } from './dependency-checks.js'
 import type { FactoryDeps } from './deps.js'
 import { provenSection } from './fix-round.js'
 import type { WorkItems } from './items.js'
 import type { LoopStep } from './loop-step.js'
+import { autoMergeOff } from './merge-switch.js'
 import { attemptNote, markersRemain, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
 import { prTitle } from './naming.js'
@@ -38,7 +38,7 @@ export interface Delivered {
 /**
  * After the agent says done: verification on a clean export, the second reader, push and draft PR.
  * The order of the steps, which the timeline shows, is here; each step's work is in its own file:
- * `dependency-checks.ts`, `readers.ts`, `loop-step.ts`, `auto-merge-off.ts`.
+ * `dependency-checks.ts`, `readers.ts`, `loop-step.ts`, `merge-switch.ts`.
  */
 export class Delivery {
   private readonly deps: FactoryDeps

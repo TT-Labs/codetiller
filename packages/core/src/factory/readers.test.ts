@@ -2081,8 +2081,10 @@ it('review.skip_base_update_readings: a clean base update is not read, and the m
     cause: 'reading_skipped',
   })
   expect(comments.at(-1)).toContain(`second reader skipped: ${reason}`)
-  const sync = (factory as unknown as { sync: { unreadFor(i: WorkItem, h: string): unknown } }).sync
-  expect(sync.unreadFor(item, await repo.head())).toEqual({ unread: reason })
+  const { mergeSwitch } = factory as unknown as {
+    mergeSwitch: { unreadFor(i: WorkItem, h: string): unknown }
+  }
+  expect(mergeSwitch.unreadFor(item, await repo.head())).toEqual({ unread: reason })
   // an agent run on the open pull request is read
   await factory.enqueue(item.id, 'also rename it')
   await factory.execute(item.id)
@@ -2138,6 +2140,8 @@ it('after_pr_budget_usd: a head the second reader already read is not read again
   expect(comment).not.toContain('second reader skipped')
   expect(comment).not.toContain('second reader and deep reader')
   // the merge decision: the second reader's reading counts, the deep one is missing for the setting
-  const sync = (factory as unknown as { sync: { unreadFor(i: WorkItem, h: string): unknown } }).sync
-  expect(sync.unreadFor(item, head)).toEqual({ unread: reason })
+  const { mergeSwitch } = factory as unknown as {
+    mergeSwitch: { unreadFor(i: WorkItem, h: string): unknown }
+  }
+  expect(mergeSwitch.unreadFor(item, head)).toEqual({ unread: reason })
 })
