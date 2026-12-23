@@ -1,5 +1,6 @@
 import { cp, rm } from 'node:fs/promises'
 import { UserError } from '../util/errors.js'
+import type { WorkRun } from './model.js'
 
 /**
  * How a follow-up run of a task (a run after the first, typically after a human message) goes on:
@@ -75,6 +76,42 @@ export const CUT_OFF_RESUME =
 /** The same note for a fresh session, which has no conversation above to go on with. */
 export const CUT_OFF_FRESH =
   'The last run was cut off by the model API\'s rate limit before it ended, so its work may be unfinished. What it did is in the diff under "The work so far" and in the files in /workspace: check where it stands and finish it.'
+
+/**
+ * The note of a resumed session after a run that ended early without the session being known to
+ * have what that run was told ({@link endedEarly}).
+ */
+export const INTERRUPTED_RESUME =
+  'Your last run was interrupted before it ended, and you may not have read what it was told: that is repeated below. What it changed is in the files in /workspace: check where the work stands and finish it.'
+
+/** The same note for a fresh session. */
+export const INTERRUPTED_FRESH =
+  'The last run ended early (it ran into a limit or an error, or the factory was restarted), so its work may be unfinished. What it did is in the diff under "The work so far" and in the files in /workspace: check where it stands and finish it.'
+
+/**
+ * The task's last runs, newest first, whose messages the next run has to be given again: they
+ * ended early, back to the last one that did not. Runs the rate limit cut off (`cutOff`) are
+ * passed over: their messages are still pending (`WorkItems.pendingMessageEvents`).
+ *
+ * `fresh`: the next run starts a new session, which knows of no run before it: every run that did
+ * not end by itself counts. Else the session is resumed and has what its runs were told: only a
+ * run counts that has no session on record, or never got to record its end (the factory was
+ * killed; its prompt may or may not have reached the session).
+ */
+export function endedEarly(
+  runs: Pick<WorkRun, 'id' | 'finished_at' | 'agent_exit' | 'session_id' | 'commit_sha'>[],
+  cutOff: ReadonlySet<string>,
+  fresh: boolean,
+) {
+  const early: typeof runs = []
+  for (const r of runs.toReversed()) {
+    if (cutOff.has(r.id)) continue
+    if (r.agent_exit === 'ok') break
+    if (!fresh && r.finished_at && r.session_id) break
+    early.push(r)
+  }
+  return early
+}
 
 /** what separates the messages of a follow-up's prompt (as `continue.md` always had it) */
 const SEPARATOR = '\n\n---\n\n'

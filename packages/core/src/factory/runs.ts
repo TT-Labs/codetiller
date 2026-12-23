@@ -36,7 +36,10 @@ import type { FactoryDeps } from './deps.js'
 import {
   CUT_OFF_FRESH,
   CUT_OFF_RESUME,
+  endedEarly,
   freshPrompt,
+  INTERRUPTED_FRESH,
+  INTERRUPTED_RESUME,
   resumePrompt,
   snapshotState,
   stateSnapshotDir,
@@ -912,32 +915,51 @@ export class Runs {
   /**
    * What the next run of a task is told: the issue for a first run, what was said since for a
    * resumed one, and for a follow-up in a fresh session (`factory.followup.continue: fresh`) the
-   * issue, the diff so far and what was said since (`followup.ts`).
+   * issue, the diff so far and what was said since (`followup.ts`). A task that has run but has no
+   * session to resume goes on in a fresh one whatever the setting. What a run that ended early was
+   * told is told again (`endedEarly`). `told` = the messages the prompt carries, for the manifest.
    */
   private async promptFor(item: WorkItem, repo: TaskRepo) {
     const { items } = this.deps
     const implement = await this.base.paths.prompt('implement.md')
     const pending = items.pendingMessageEvents(item.id)
-    const messages = pending.map((m) => m.text)
     // what the factory adds itself: on a first run under its own heading, not the human's
     const notes: string[] = []
-    // a follow-up: there is a session to go on from; `fresh` starts a new one all the same
-    const followup = item.session_id != null
-    const fresh = followup && this.deps.followup?.continue === 'fresh'
-    const resume = fresh ? undefined : (item.session_id ?? undefined)
-    // The agent's last commit did not pass verification and a human sends it back: it has to
-    // know what failed, whatever the human wrote. (An update or a CI failure says so itself, in
-    // the factory's own message.)
     // a run the rate limit cut off said nothing: the one before it is the last
     const cutOff = items.cutOffRuns(item.id)
     const runs = items.runs(item.id)
-    const lastRun = runs.filter((r) => !cutOff.has(r.id)).at(-1)
+    const done = runs.filter((r) => !cutOff.has(r.id))
+    // a follow-up: there is a session to go on from, or a run that left none (it was killed, it
+    // never got to one); `fresh` starts a new one all the same
+    const followup = item.session_id != null || done.length > 0
+    const fresh = followup && (item.session_id == null || this.deps.followup?.continue === 'fresh')
+    const resume = fresh ? undefined : (item.session_id ?? undefined)
+    // what runs that ended early were told: nobody has acted on it yet
+    const early = endedEarly(runs, cutOff, fresh)
+    const events = early.length || fresh ? items.events(item.id) : []
+    const startOf = (runId: string | undefined) =>
+      events.find((e) => e.kind === 'run_started' && e.run_id === runId)?.id ?? 0
+    const heard = done.at(-1 - early.length)
+    const open = new Set(pending.map((m) => m.id))
+    const again = early.length
+      ? events.flatMap((e) =>
+          e.kind === 'message' && e.text && e.id > startOf(heard?.id) && !open.has(e.id)
+            ? [{ id: e.id, text: e.text, actor: e.actor }]
+            : [],
+        )
+      : []
+    const told = [...again, ...pending]
+    // The agent's last commit did not pass verification and a human sends it back: it has to
+    // know what failed, whatever the human wrote. (An update or a CI failure says so itself, in
+    // the factory's own message.)
+    // (a run that ended early without a commit left the commit before it the last)
+    const lastRun = early.every((r) => !r.commit_sha) ? heard : done.at(-1)
     const verdict = items.lastVerified(item.id)
     const failedLast =
       verdict?.text &&
       verdict.run_id === lastRun?.id &&
       (verdict.verdict?.status === 'fail' || verdict.verdict?.status === 'error')
-    const said = pending.some((m) => m.actor === 'factory' && m.text.includes('verification'))
+    const said = told.some((m) => m.actor === 'factory' && m.text.includes('verification'))
     if (followup && failedLast && !said)
       notes.push(
         `The factory's verification of your last commit did not pass, and nothing was pushed:\n\n${verdict.text}`,
@@ -947,11 +969,12 @@ export class Runs {
     const last = runs.at(-1)
     if (followup && last && cutOff.has(last.id))
       notes.unshift(fresh ? CUT_OFF_FRESH : CUT_OFF_RESUME)
+    else if (early.length) notes.unshift(fresh ? INTERRUPTED_FRESH : INTERRUPTED_RESUME)
     // An open merge is concluded by this run's commit, markers and all: the agent hears of it
     // even when the update's own message is no longer pending (a worker restarted mid-run, an
     // update that died before it queued the task).
-    const open = (await repo.merging()) ? await repo.conflicts() : []
-    if (open.length) notes.unshift(openMergeMessage(open))
+    const unmerged = (await repo.merging()) ? await repo.conflicts() : []
+    if (unmerged.length) notes.unshift(openMergeMessage(unmerged))
     // the approach a person approved: the run that reads the issue reads it too
     const record = resume ? undefined : items.approach(item.id)
     const approach =
@@ -979,18 +1002,21 @@ export class Runs {
         .join('\n\n')
     if (resume) {
       const template = TEMPLATES.resume
+      const messages = told.map((m) => m.text)
       const prompt = resumePrompt(await this.base.paths.prompt(template), notes, messages)
-      return { prompt, implement, pending, resume, approach, template }
+      return { prompt, implement, told, resume, approach, template }
     }
     if (fresh) {
+      const firstRun = events.find((e) => e.kind === 'run_started')?.id ?? Number.POSITIVE_INFINITY
+      // told again: with the open messages, but what was said before the first run stays with the
+      // task (an answer under the preflight's questions)
+      const since = [...again.filter((m) => m.id > firstRun), ...pending]
+      const now = new Set(since.map((m) => m.id))
       // what a human said before this round: the new session has not heard it
-      const open = new Set(pending.map((m) => m.id))
-      const events = items.events(item.id)
-      const said = events.filter((e) => e.kind === 'message' && !open.has(e.id) && e.text)
+      const said = events.filter((e) => e.kind === 'message' && !now.has(e.id) && e.text)
       const earlier = said.filter((e) => e.actor !== 'factory').map((e) => e.text as string)
       // what the factory said with the task, as the first run read it (the setting's answer to
       // the preflight's questions); its later messages (CI, findings, conflicts) are in the diff
-      const firstRun = events.find((e) => e.kind === 'run_started')?.id ?? Number.POSITIVE_INFINITY
       const withTask = said
         .filter((e) => e.actor === 'factory' && e.id < firstRun)
         .map((e) => e.text as string)
@@ -999,9 +1025,9 @@ export class Runs {
         task: taskText(earlier, withTask),
         diff: workSoFar(await repo.branchDiff(item.base_commit), await repo.uncommitted()),
         notes,
-        messages,
+        messages: since.map((m) => m.text),
       })
-      return { prompt, implement, pending, resume, approach, template }
+      return { prompt, implement, told, resume, approach, template }
     }
     // replacer function: `$&`, `$'` or `$$` in an issue or a message must stay literal
     const prompt = implement.replace('{{issue}}', () =>
@@ -1010,7 +1036,7 @@ export class Runs {
         [...notes, ...pending.filter((m) => m.actor === 'factory').map((m) => m.text)],
       ),
     )
-    return { prompt, implement, pending, resume, approach, template: TEMPLATES.first }
+    return { prompt, implement, told, resume, approach, template: TEMPLATES.first }
   }
 
   /**
@@ -1052,10 +1078,7 @@ export class Runs {
       { base: prepared.fresh },
     )
 
-    const { prompt, implement, pending, resume, approach, template } = await this.promptFor(
-      item,
-      repo,
-    )
+    const { prompt, implement, told, resume, approach, template } = await this.promptFor(item, repo)
     const limitsFrom = this.base.limitsFrom(config.model, config)
     // the repository map: the config's own setting, else tiller.yaml's. On from tiller.yaml, it
     // goes into the config the run records, so its config id differs from a run without it
@@ -1123,7 +1146,7 @@ export class Runs {
       context: rendered,
       repoMap,
       resumed: resume ?? null,
-      messages: pending.map((m) => m.id),
+      messages: told.map((m) => m.id),
       approach,
       volumes: nm.volumes,
       tmpfs: nm.scratch,
@@ -1154,8 +1177,16 @@ export class Runs {
     await writeFile(join(dir, 'diff.patch'), patch)
     const stats = diffStats(patch)
 
-    const session = agent.session_id ?? resume ?? null
-    if (session) items.setSession(item.id, session)
+    // A session the next run can resume. Not one of a run that failed before its first turn or
+    // ended without naming one: `--resume` of a session that is not there ends so (Claude Code
+    // names the id it was asked for), and every later run would end the same way. Without one the
+    // next run starts fresh, with what this one was told.
+    const failed = agent.exit !== 'ok' && !cut
+    const session =
+      failed && (!agent.session_id || (agent.exit === 'error' && agent.turns === 0))
+        ? null
+        : (agent.session_id ?? resume ?? null)
+    items.setSession(item.id, session)
     items.finishRun(runId, {
       session_id: session,
       duration_s: agent.duration_s,

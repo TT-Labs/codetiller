@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { versionProbe } from './agent.js'
 import {
   ClaudeCodeAdapter,
+  claudeSession,
   NO_PROJECT_CONFIG,
   OFFLINE_PRELUDE,
   parseClaudeStream,
@@ -114,4 +115,17 @@ it('a run on a tree under review loads no project configuration; a run on the ta
     expect(line).not.toContain('--setting-sources')
     expect(line).not.toContain('--strict-mcp-config')
   }
+})
+
+it("the session is the result event's, else the init event's: a run stopped at its time limit has one", () => {
+  const init = '{"type":"system","subtype":"init","session_id":"abc-1"}'
+  const said = '{"type":"assistant","message":{"content":[{"type":"text","text":"\\"init\\""}]}}'
+  const id = (...lines: string[]) =>
+    claudeSession(lines.join('\n'), parseClaudeStream(lines.join('\n')))
+  expect(id('noise "init"', init, said, '{"type":"assi')).toBe('abc-1')
+  expect(id(init, '{"type":"result","session_id":"abc-2"}')).toBe('abc-2')
+  expect(id(said)).toBeUndefined()
+  expect(id('')).toBeUndefined()
+  // an id that `--resume` would be refused with is none: the next run must not fail on it
+  expect(id('{"type":"system","subtype":"init","session_id":"--fork x"}')).toBeUndefined()
 })
