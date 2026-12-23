@@ -204,6 +204,58 @@ describe('tasks', () => {
     expect(((await again.json()) as { error: string }).error).toMatch(/QUEUED/)
   })
 
+  it('a text longer than the API takes is refused by name, and nothing is queued or created', async () => {
+    const long = 'x'.repeat(20_001)
+    const error = async (r: Response) => ((await r.json()) as { error: string }).error
+    const own = new Store(':memory:', join(root, 'artifacts'))
+    const items = new WorkItems(own)
+    const { id } = items.create({
+      title: 'Long',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    })
+    const factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+    })
+    const ownApi = createApi({ store: own, root, factory })
+    const post = (path: string, body: unknown) =>
+      ownApi.request(path, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', host: 'localhost' },
+      })
+    const queued = await post(`/api/tasks/${id}/enqueue`, { message: long })
+    expect(queued.status).toBe(400)
+    expect(await error(queued)).toBe('message has 20001 characters; at most 20000 are taken')
+    expect(items.get(id)?.state).toBe('IMPORTED')
+    expect(items.events(id).map((e) => e.kind)).toEqual(['created'])
+    // at the limit it goes through
+    expect((await post(`/api/tasks/${id}/enqueue`, { message: 'x'.repeat(20_000) })).status).toBe(
+      200,
+    )
+    const body = await post('/api/tasks', {
+      title: 'Long',
+      body: long,
+      repo: 'o/r',
+      dataset: '',
+      config: 'c0',
+    })
+    expect(body.status).toBe(400)
+    expect(await error(body)).toBe('body has 20001 characters; at most 20000 are taken')
+    const notText = await post(`/api/tasks/${id}/enqueue`, { message: 7 })
+    expect(await error(notText)).toBe('message must be text')
+    expect(items.list()).toHaveLength(1)
+    own.close()
+  })
+
   it('settings list the default and the models per harness; an unknown harness is a 400', async () => {
     const s = (await (await api.request('/api/tasks/settings')).json()) as unknown
     expect(s).toEqual({

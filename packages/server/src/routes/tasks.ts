@@ -14,6 +14,22 @@ import { RUN_FILES, type RunFile } from './runs.js'
 
 const str = (v: unknown, max = 20_000) => (typeof v === 'string' && v.length <= max ? v : undefined)
 
+/** the most characters a message, a task body or an approach may have */
+export const TEXT_MAX = 20_000
+
+/**
+ * A text field of a request body; absent is undefined. One that is not text, or is longer than
+ * `max`, is refused with its name: dropping it would do the rest of the request without it.
+ */
+function field(b: Record<string, unknown>, key: string, max = TEXT_MAX) {
+  const v = b[key]
+  if (v === undefined) return undefined
+  if (typeof v !== 'string') throw new UserError(`${key} must be text`)
+  if (v.length > max)
+    throw new UserError(`${key} has ${v.length} characters; at most ${max} are taken`)
+  return v
+}
+
 /** A factory call that answers with the task; a failure goes through `failed`. */
 async function attempt<T>(c: Context<ApiEnv>, fn: () => T | Promise<T>) {
   try {
@@ -150,7 +166,11 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () => {
-          const [title, body, repo] = [str(b.title, 300), str(b.body), str(b.repo, 200)]
+          const [title, body, repo] = [
+            field(b, 'title', 300),
+            field(b, 'body'),
+            field(b, 'repo', 200),
+          ]
           // through MCP the body names title, body and repo only (`mcpGate`): the profile and the
           // config are the repository's own, so a client chooses no model and no prompts
           const defaults = c.get('mcp') && repo ? factory().repoDefaults(repo) : undefined
@@ -160,7 +180,7 @@ export const taskRoutes = (ctx: ServerContext) => {
             )
           const [dataset, config] = defaults
             ? [defaults.profile, defaults.config]
-            : [str(b.dataset, 80), str(b.config, 80)]
+            : [field(b, 'dataset', 80), field(b, 'config', 80)]
           // no dataset: the sandbox comes from the repository or from its onboarding
           if (!title || body === undefined || !repo || dataset === undefined || !config)
             throw new UserError('title, body, repo and config are required')
@@ -180,8 +200,8 @@ export const taskRoutes = (ctx: ServerContext) => {
             repo,
             dataset,
             config,
-            ref: str(b.ref, 200) || undefined,
-            model: str(b.model, 120) || undefined,
+            ref: field(b, 'ref', 200) || undefined,
+            model: field(b, 'model', 120) || undefined,
             person: c.get('person'),
             via: viaOf(c),
           })
@@ -304,10 +324,10 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/:id/enqueue', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () =>
-          factory().enqueue(c.req.param('id'), str(b.message), {
+          factory().enqueue(c.req.param('id'), field(b, 'message'), {
             skipPreflight: b.skipPreflight === true,
             // absent = keep; null = back to the default
-            model: b.model === null ? null : str(b.model, 120) || undefined,
+            model: b.model === null ? null : field(b, 'model', 120) || undefined,
             outOfOrder: b.outOfOrder === true,
             asOne: b.asOne === true,
             acceptRecommendations: b.acceptRecommendations === true,
@@ -324,7 +344,7 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/:id/approach/correct', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () => {
-          const text = str(b.text)
+          const text = field(b, 'text')
           if (text === undefined) throw new UserError('text must be the approach, as text')
           return factory().correctApproach(c.req.param('id'), text, c.get('person'))
         })
