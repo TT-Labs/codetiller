@@ -1,8 +1,9 @@
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { DockerSandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
+import type { FactoryDeps } from './deps.js'
 import { checkEventRows } from './event-rows.testing.js'
 import { Factory } from './factory.js'
 import type { Forge, PrComment, PrReview, PrStatus } from './forge.js'
@@ -393,11 +394,56 @@ it('a token that may not read CI does not stop the sync: comments on the PR are 
   forge.comments = async () => [prComment(41, '/tiller rename the helper')]
   expect(await factory.syncPrs()).toEqual({ queued: [item.id], closed: [], errors: [] })
   expect(items.pendingMessages(item.id)).toEqual(['rename the helper'])
-  // not asked again in this process
+  // not asked again on the next pass
   seedState(items, item.id, ['QUEUED'], 'PR_OPEN')
   await factory.syncPrs()
   expect(asked).toBe(1)
   expect(items.pulls.ci(item.id)).toBeUndefined()
+})
+
+it('CI one repository does not let the factory read is still followed in the others, and asked again after an hour', async () => {
+  const { items, factory, item, live } = withPr([], {
+    state: 'open',
+    merged: false,
+    conflict: false,
+    head: 'a'.repeat(40),
+  })
+  live.comments = []
+  const other = items.create({ ...item, title: 'Other', repo: 'o/other' })
+  items.pulls.setPr(other.id, { number: 8, url: 'https://github.com/o/other/pull/8' })
+  seedState(items, other.id, ['IMPORTED'], 'PR_OPEN')
+  const { deps } = factory as unknown as { deps: FactoryDeps }
+  const log: string[] = []
+  deps.log = (m) => log.push(m)
+  const asked: string[] = []
+  let granted = false
+  ;(deps.forge as Forge).ci = async (repo) => {
+    asked.push(repo)
+    if (repo === 'o/r' && !granted)
+      throw new Error('CI is not readable with this token: GitHub GET …: 403')
+    return { state: 'passed', failing: [], total: 1 }
+  }
+  const now = vi.spyOn(Date, 'now')
+  onTestFinished(() => now.mockRestore())
+  const start = Date.now()
+  const at = (minutes: number) => now.mockReturnValue(start + minutes * 60_000)
+  at(0)
+  await factory.syncPrs()
+  expect(items.pulls.ci(other.id)?.state).toBe('passed')
+  await factory.syncPrs()
+  expect(asked).toEqual(['o/r', 'o/other', 'o/other'])
+  // still refused after an hour: asked, and not said again
+  at(61)
+  await factory.syncPrs()
+  expect(asked.filter((r) => r === 'o/r')).toHaveLength(2)
+  expect(log.filter((m) => m.includes('not followed'))).toEqual([
+    expect.stringMatching(/^CI of o\/r is not followed: /),
+  ])
+  granted = true
+  at(122)
+  await factory.syncPrs()
+  expect(items.pulls.ci(item.id)?.state).toBe('passed')
+  expect(log).toContain('CI of o/r is followed again')
 })
 
 it('/tiller park and /tiller unpark on the PR switch the task and queue nothing for the agent, also on a queued task', async () => {

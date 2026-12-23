@@ -19,6 +19,9 @@ import type { PrSyncState } from './pulls.js'
 const HOW_TO_PARK =
   '**Not parked or unparked:** the comment has more in it than the command, so it counts as any comment by a person, and the agent does not get it. To park or unpark the task, write a new comment whose first line is exactly `/tiller park` or `/tiller unpark`. Below it there may be blank lines and one signature line that starts with `—` and has at most 80 characters.'
 
+/** how long the CI of a repository the credential may not read is left alone */
+const CI_ASK_AGAIN_MS = 60 * 60_000
+
 /** The forge: what happens on the pull requests of the tasks (state, comments, CI) in. */
 export class PullSync {
   private readonly deps: FactoryDeps
@@ -324,8 +327,11 @@ export class PullSync {
     this.items.pulls.setActivity(item.id, latest)
   }
 
-  /** set when the forge token turned out to lack permission to read CI: not asked again */
-  private ciUnreadable: string | undefined
+  /**
+   * the repositories whose CI the credential may not read, and when (ms) each is asked again: a
+   * permission granted meanwhile is taken up without a restart
+   */
+  private readonly ciUnreadable = new Map<string, number>()
 
   /**
    * Read the repository's CI for the commit on the PR and remember it; a change goes on the
@@ -341,19 +347,23 @@ export class PullSync {
     const { forge } = this.deps
     // `ci.fix: off` sends nothing to the agent; CI is still read where it decides a merge
     const off = this.deps.ci?.fix === 'off'
-    if (!forge?.ci || !head || this.ciUnreadable || (off && !this.mergeSwitch.decidesMerge(item)))
+    if (!forge?.ci || !head || (off && !this.mergeSwitch.decidesMerge(item)))
       return { failed: false }
+    if (Date.now() < (this.ciUnreadable.get(item.repo) ?? 0)) return { failed: false }
     let ci: CiStatus
     try {
       ci = await forge.ci(item.repo, head)
+      if (this.ciUnreadable.delete(item.repo)) this.base.log(`CI of ${item.repo} is followed again`)
     } catch (e) {
-      // A token without permission to read CI must not stop the rest of the sync (the PR's
-      // comments are read right after this): said once, then CI is left alone in this process.
+      // A credential without permission to read CI must not stop the rest of the sync (the PR's
+      // comments are read right after this): said once, then the repository's CI is left alone
+      // for a while.
       if (/not readable with this token/.test((e as Error).message)) {
-        this.ciUnreadable = (e as Error).message
-        this.base.log(
-          `CI is not followed: the GitHub token may not read check runs or commit statuses (it needs Checks: read and Commit statuses: read; Actions: read for job logs)`,
-        )
+        if (!this.ciUnreadable.has(item.repo))
+          this.base.log(
+            `CI of ${item.repo} is not followed: the GitHub credential may not read its check runs or commit statuses (it needs Checks: read and Commit statuses: read; Actions: read for job logs); asked again every hour`,
+          )
+        this.ciUnreadable.set(item.repo, Date.now() + CI_ASK_AGAIN_MS)
       } else this.base.log(`${item.id}: CI not read: ${(e as Error).message}`)
       return { failed: false }
     }

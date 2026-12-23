@@ -199,7 +199,7 @@ What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 
 A failure is never sent twice for the same commit.
 
-The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` for the job logs. Without them CI is not followed and the rest of the sync goes on. `tiller doctor` tells you per repository whether CI is readable.
+The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` for the job logs. Without them the CI of that repository is not followed, the log names it, and the rest of the sync goes on, the CI of other repositories included. The factory asks again every hour, so a permission you grant later needs no restart. `tiller doctor` tells you per repository whether CI is readable.
 
 ## Limits
 
