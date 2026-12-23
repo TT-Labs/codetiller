@@ -350,11 +350,12 @@ In this order:
 1. With the older version, [check](#check-before-you-upgrade) what applies to you, and decide about the pull requests that have no push recorded.
 2. Stop the factory. A row an older factory writes after the upgrade is no longer interpreted.
 3. Upgrade ([Docker](install-docker.md#upgrade), [Kubernetes](install-kubernetes.md#upgrade)).
-4. On Kubernetes, restart the model gateway and the registry proxy: `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`. Until the gateway is restarted, a run that fails on [a rejected model key](#a-rejected-model-key) says only `agent error`. On a Docker host the factory replaces the gateway itself.
+4. On Kubernetes, restart the model gateway and the registry proxy: `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`. Until the gateway is restarted, a run that fails on [a rejected model key](#a-rejected-model-key) says only `agent error`. On a Docker host the factory starts a gateway and a registry proxy under names of its own; the old `tiller-gateway` and `tiller-registry` stay, the gateway with your model key, until you [remove them](install-docker.md#upgrade).
 5. Run `tiller doctor`.
 
 What changes:
 
+- **Settings.** An [unknown key](configuration.md#tilleryaml) at the top of `tiller.yaml` or directly under `factory`, which older releases ignored, is an error that names it, and the factory does not start. The database is not touched before that. Correct the key and start again; it may be a setting that never had an effect until now.
 - **Verdicts.** A verification entry from before verdicts were stored gets its verdict from its text. The text named the first ten tests or files of a list and counted the rest, so the verdict does too. A stored verdict that cannot be read counts as none, and [`merge: auto`](configuration.md#merge-decision) does not merge without one.
 - **Preflight records.** Records from before the limits, the model or the origin of each limit were kept get the shape of today. An old record kept one origin for all its limits, the most specific level that set any. `tiller task show` now names that origin next to each limit, so for a record with limits of a repository or a project it is approximate: a limit marked `(repository)` may have come from the project or the default. The numbers are the ones the task was judged by.
 - **Pull requests with no push recorded.** The factory records each head it pushes. A pull request from before it did so has none, and is now treated as not the factory's:
