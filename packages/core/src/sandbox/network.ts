@@ -129,6 +129,23 @@ function makerGone(proc: string): boolean {
   }
 }
 
+/**
+ * Is a network of a run (an install) one that a process still running on this host has open? Of a
+ * process of another host (a factory container since replaced) it cannot be told: false.
+ */
+export async function openInLiveProcess(docker: Docker, name: string, now = Date.now()) {
+  const [proc = '', expires = ''] = (
+    await docker([
+      'network',
+      'inspect',
+      '-f',
+      `{{index .Labels "${PROC}"}} {{index .Labels "${EXPIRES}"}}`,
+      name,
+    ]).catch(() => '')
+  ).split(' ')
+  return proc.startsWith(`${hostname()}:`) && Number(expires) * 1000 > now && !makerGone(proc)
+}
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).trim()
 
 /**

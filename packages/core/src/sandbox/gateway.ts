@@ -466,6 +466,7 @@ export class DockerGateway implements ModelGateway {
     return {
       what: 'model gateway',
       name: this.name,
+      owner: this.opts.owner,
       network: this.network,
       clients: 'agents',
       label: 'tiller.gateway',

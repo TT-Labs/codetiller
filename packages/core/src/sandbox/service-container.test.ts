@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest'
-import { DockerGateway } from './gateway.js'
+import { hostname } from 'node:os'
+import { beforeEach, expect, it } from 'vitest'
+import { DockerGateway, type RunGrant } from './gateway.js'
+import { forgetOwnNetworks } from './network.js'
 import { DockerRegistryProxy } from './registry.js'
 
 // The containers beside the sandboxes, over their life: against a docker daemon in memory.
@@ -17,7 +19,8 @@ interface Container {
 
 function daemon() {
   const containers: Container[] = []
-  const networks = new Set<string>()
+  /** name → labels */
+  const networks = new Map<string, Record<string, string>>()
   const calls: string[][] = []
   let ids = 0
   /** runs before a command is carried out: what happens meanwhile, or its failure */
@@ -82,18 +85,46 @@ function daemon() {
       }
       case 'rm': {
         const c = get(last)
-        if (c.status === 'running' && !args.includes('-f')) throw new Error('container is running')
+        if (c.status === 'running' && !args.includes('-f'))
+          throw new Error(
+            `cannot remove container "/${c.name}": container is running: stop the container before removing or force remove`,
+          )
         drop(c)
         return ''
       }
+      case 'ps': {
+        const network = args[args.indexOf('--filter') + 1]?.replace('network=', '') as string
+        const label = (c: Container, k: string) => c.labels[k] ?? ''
+        return containers
+          .filter((c) => c.status === 'running' && c.networks.has(network))
+          .map((c) =>
+            [
+              c.name,
+              label(c, 'tiller.gateway') + label(c, 'tiller.registry'),
+              label(c, 'tiller.owner'),
+            ].join('\t'),
+          )
+          .join('\n')
+      }
       case 'network': {
-        const name = args[1] === 'connect' ? (args.at(-2) as string) : last
-        if (args[1] === 'create') networks.add(name)
+        const name = /connect$/.test(args[1] as string) ? (args.at(-2) as string) : last
+        if (args[1] === 'create')
+          networks.set(
+            name,
+            Object.fromEntries(
+              args.flatMap((a, i) => (args[i - 1] === '--label' ? [a.split('=')] : [])),
+            ),
+          )
         else if (args[1] !== 'ls' && !networks.has(name))
           throw new Error(`Error response from daemon: network ${name} not found`)
         if (args[1] === 'connect') get(last).networks.add(name)
         if (args[1] === 'rm') networks.delete(name)
         if (args[1] === 'disconnect') get(last).networks.delete(args.at(-2) as string)
+        const format = args[args.indexOf('-f') + 1] as string
+        if (args[1] === 'inspect' && format.includes('.Labels'))
+          return [...format.matchAll(/Labels "([^"]+)"/g)]
+            .map((m) => networks.get(name)?.[m[1] as string] ?? '')
+            .join(' ')
         if (args[1] === 'inspect')
           return args.some((a) => a.includes('.Containers'))
             ? containers
@@ -119,6 +150,7 @@ function daemon() {
   }
 }
 type Daemon = ReturnType<typeof daemon>
+beforeEach(forgetOwnNetworks)
 
 const gateway = (d: Daemon, name: string, key = 'k') =>
   new DockerGateway({ key, name, script: script('gateway'), docker: d.docker })
@@ -205,7 +237,7 @@ for (const [what, make, name] of [
     d.hooks.before = undefined
     // a process with another key, while the container of a run is on a network with it
     const run = 'tiller-run-0123456789ab'
-    d.networks.add(run)
+    d.networks.set(run, {})
     d.get(name).networks.add(run)
     const agent = d.add('codetiller-agent', { status: 'running', networks: new Set([run]) })
     const later = make(d, name, 'new')
@@ -257,4 +289,73 @@ it('leaves no half-made container behind when docker fails, and says what docker
   d.hooks.before = undefined
   await factory.ensure()
   expect(d.containers).toHaveLength(1)
+})
+
+const GRANT: RunGrant = { label: 'T-1 run 1', budget_usd: 1, models: [], prices: {}, ttl_s: 3600 }
+const IN_USE = /a run that is still open uses it/
+
+it('TILLER_NETWORKS=shared: an agent on the shared network keeps the gateway too', async () => {
+  const d = daemon()
+  const name = 'tiller-gateway-a'
+  const shared = (key: string, owner?: string) =>
+    new DockerGateway({
+      key,
+      name,
+      owner,
+      networks: 'shared',
+      script: script('gateway'),
+      docker: d.docker,
+    })
+  const { network } = await shared('old').open(GRANT)
+  const first = d.get(name).id
+  const agent = d.add('codetiller-1', { status: 'running', networks: new Set([network]) })
+  await expect(shared('new').ensure()).rejects.toThrow(IN_USE)
+  await expect(shared('new', 'w1').ensure()).rejects.toThrow(IN_USE)
+  expect(d.get(name).id).toBe(first)
+  // what else is on that network is not a run of this gateway: the gateway of another
+  // installation, and what the worker of another one runs
+  agent.labels['tiller.owner'] = 'w2'
+  d.add('tiller-gateway-b', {
+    status: 'running',
+    networks: new Set([network]),
+    labels: { 'tiller.gateway': 'x' },
+  })
+  await shared('new', 'w1').ensure()
+  expect(d.get(name).id).not.toBe(first)
+})
+
+it('a run that is open keeps the gateway before its agent is up; one a dead process left does not', async () => {
+  const d = daemon()
+  const name = 'tiller-gateway-a'
+  const run = await gateway(d, name, 'old').open(GRANT)
+  const first = d.get(name).id
+  await expect(gateway(d, name, 'new').ensure()).rejects.toThrow(IN_USE)
+  expect(d.get(name).id).toBe(first)
+  // the same network, had its maker been a factory container since replaced, or its time been over
+  const labels = d.networks.get(run.network) as Record<string, string>
+  for (const left of [
+    { 'tiller.proc': `not-${hostname()}:${process.pid}` },
+    { 'tiller.expires': '1' },
+  ]) {
+    d.networks.set(run.network, { ...labels, ...left })
+    const key = JSON.stringify(left)
+    const before = d.get(name).id
+    await gateway(d, name, key).ensure()
+    expect(d.get(name).id).not.toBe(before)
+    d.get(name).networks.add(run.network)
+  }
+})
+
+it('a stopped container somebody starts just before it is removed is used, not an error', async () => {
+  const d = daemon()
+  const name = 'tiller-gateway-a'
+  const factory = gateway(d, name)
+  await factory.ensure()
+  const { id } = d.get(name)
+  d.get(name).status = 'exited'
+  d.hooks.before = (args) => {
+    if (args[0] === 'rm') d.get(name).status = 'running'
+  }
+  await factory.ensure()
+  expect(d.get(name)).toMatchObject({ id, status: 'running' })
 })

@@ -311,6 +311,7 @@ export class DockerRegistryProxy implements RegistryProxy {
     return {
       what: 'registry proxy',
       name: this.name,
+      owner: this.opts.owner,
       network: this.network,
       clients: 'installs',
       label: 'tiller.registry',

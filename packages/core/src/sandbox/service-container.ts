@@ -1,5 +1,5 @@
 import { UserError } from '../util/errors.js'
-import { createInternalNetwork } from './network.js'
+import { createInternalNetwork, openInLiveProcess } from './network.js'
 
 /** runs one docker command: its stdout, trimmed; rejects with docker's words when it fails */
 export type Docker = (args: string[], env?: Record<string, string>) => Promise<string>
@@ -9,6 +9,8 @@ export interface ServiceContainer {
   /** what errors call it */
   what: string
   name: string
+  /** the worker of the installation, when it is one that asks: what it runs carries the name */
+  owner?: string
   /** the network it stays on; made when it is missing, refused when it has a route out */
   network: string
   /** who is on that network, for the error that refuses it */
@@ -35,6 +37,8 @@ interface Found {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).trim()
 const GONE = /no such (container|object)|removal of container .* is already in progress/i
+/** docker's words for a container that runs again, in place of the stopped one that was seen */
+const STARTED = /stop the container before|remove a running container/i
 const TAKEN = /is already in use by container/i
 /** the network of one run or install, which its service has joined (`openOwnNetwork`) */
 const RUN_NETWORK = /^tiller-(run|install)-/
@@ -157,36 +161,47 @@ export class ServiceKeeper {
     }
   }
 
+  /** It may stay, when it was started since: whoever calls this looks again. */
   private async remove(id: string, ...force: string[]) {
     await this.docker(['rm', ...force, id]).catch((e) => {
-      if (!GONE.test(message(e))) throw e
+      if (!GONE.test(message(e)) && !STARTED.test(message(e))) throw e
     })
   }
 
-  /** Containers of open runs (or installs) have this one as their only way out: then it stays. */
+  /**
+   * An open run (or install) has this container as its only way out: then it stays. A run is seen
+   * by its container, on its own network or on the one all share, and before that container is up
+   * by its own network. The gateway's list of open runs is no help: those of a worker that crashed
+   * stay on it for as long as they might have taken.
+   */
   private async refuseInUse(c: ServiceContainer, id: string) {
-    const names = (args: string[]) =>
-      this.docker(args).then(
-        (out) => out.split(/\s+/).filter(Boolean),
-        () => [],
-      )
-    const networks = await names([
+    const networks = await this.docker([
       'inspect',
       '--type',
       'container',
       '-f',
       '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}',
       id,
-    ])
-    for (const network of networks.filter((n) => RUN_NETWORK.test(n))) {
-      const on = await names([
-        'network',
-        'inspect',
-        '-f',
-        '{{range .Containers}}{{.Name}} {{end}}',
-        network,
+    ]).catch((e) => {
+      if (GONE.test(message(e))) return ''
+      throw e
+    })
+    for (const network of networks.split(/\s+/)) {
+      const own = RUN_NETWORK.test(network)
+      if (!own && network !== c.network) continue
+      const on = await this.docker([
+        'ps',
+        '--filter',
+        `network=${network}`,
+        '--format',
+        '{{.Names}}\t{{.Label "tiller.gateway"}}{{.Label "tiller.registry"}}\t{{.Label "tiller.owner"}}',
       ])
-      if (on.some((n) => n !== c.name))
+      const used = on.split('\n').some((line) => {
+        const [name, service, owner] = line.split('\t')
+        // on the shared network: the services of all installations, and what other workers run
+        return name && name !== c.name && !service && !(c.owner && owner && owner !== c.owner)
+      })
+      if (used || (own && (await openInLiveProcess((args) => this.docker(args), network))))
         throw new UserError(
           `${c.what} ${c.name} was started with another key, setting or release, and a run that is still open uses it. Try again when that run has ended, or end it: tiller gateway stop`,
         )
