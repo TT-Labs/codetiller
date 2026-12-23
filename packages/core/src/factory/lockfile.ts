@@ -17,6 +17,11 @@ import { shellQuote } from './verdict.js'
  * The package manager may run code of the repository (a `.pnpmfile.cjs`, Yarn Berry's `yarnPath`
  * and plugins, a Python sdist's build): the exposure is that of verification's dependency install,
  * the install network and no credentials, and only lockfiles come back out.
+ *
+ * A package manager keeps the entries of the lockfile it finds as long as they fit the manifests,
+ * so the step starts from the lockfile of the base, not from the one the agent may have edited:
+ * what comes out is made of the base's lockfile, the manifests and the registry. A `lock` command
+ * of the profile's own runs on the change as it is: whether it writes a lockfile anew is not known.
  */
 
 /** files a change to which can leave a lockfile behind */
@@ -173,7 +178,15 @@ export type LockfileResult =
   /** no manifest changed, or none with a lockfile to write */
   | { status: 'none' }
   /** `files`: what changed in the workspace (empty: the lockfile was already in step) */
-  | { status: 'ok'; files: string[]; commands: string[] }
+  | {
+      status: 'ok'
+      files: string[]
+      commands: string[]
+      /** those of `files` made from the base's lockfile: no entry of the agent's is in them */
+      derived: string[]
+      /** those of `derived` that held something else than the base's lockfile at the head */
+      replaced: string[]
+    }
   /** `written`: what the step had already changed in the workspace, for the caller to restore */
   | { status: 'fail'; note: string; written?: string[] }
 
@@ -181,6 +194,8 @@ export type LockfileResult =
 interface Step {
   command: string
   outputs: string[]
+  /** those of `outputs` the command makes from the base's lockfile, put there before it runs */
+  derived: string[]
 }
 
 const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s)
@@ -217,17 +232,24 @@ async function plan(
         else log?.(`lockfile: ${p} is gone at the head: its module is not tidied`)
       if (!dirs.size) continue
       const modules = [...dirs].sort()
+      // a `lock` for Go runs once: it is the factory's own command only for the one module
+      const own =
+        !install.lock || (ownCommand(install) && modules.join() === dirOf(install.lockfile))
       steps.push({
         command: install.lock ?? modules.map((d) => `(${cd(d)}${GO_TIDY})`).join(' && '),
         outputs: modules.flatMap((d) => [at(d, 'go.mod'), at(d, 'go.sum')]),
+        // go.mod is the manifest: what it says is the agent's
+        derived: own ? modules.map((d) => at(d, 'go.sum')) : [],
       })
       continue
     }
     // the package manager runs next to the lockfile, from the manifest there: a deleted member's
     // manifest still changes it (a workspace), but with that manifest gone there is none to run
-    const own = manifestOf(install.lockfile)
-    if (own && !(await present(at(dirOf(install.lockfile), own)))) {
-      log?.(`lockfile: ${install.lockfile} skipped: ${at(dirOf(install.lockfile), own)} is gone`)
+    const manifest = manifestOf(install.lockfile)
+    if (manifest && !(await present(at(dirOf(install.lockfile), manifest)))) {
+      log?.(
+        `lockfile: ${install.lockfile} skipped: ${at(dirOf(install.lockfile), manifest)} is gone`,
+      )
       continue
     }
     const how: LockCommand = install.lock
@@ -238,17 +260,60 @@ async function plan(
     const outputs = NPM_LOCKFILES.includes(basename(install.lockfile))
       ? NPM_LOCKFILES.map((f) => at(dirOf(install.lockfile), f))
       : [install.lockfile]
-    steps.push({ command: how.command, outputs })
+    steps.push({ command: how.command, outputs, derived: ownCommand(install) ? outputs : [] })
   }
   return steps
 }
 
 const GO_TIDY = 'go mod tidy'
 
+/** Is the install's lockfile written by the factory's own command, one known to write it anew? */
+function ownCommand(install: Pick<Install, 'lockfile' | 'lock'>): boolean {
+  const how = lockCommand(install.lockfile)
+  return !!how && 'command' in how && (!install.lock || install.lock === how.command)
+}
+
+/** The text of the regular file `path` at `commit`; null = none there (a link is not one). */
+async function regularAt(repo: TaskRepo, commit: string, path: string): Promise<string | null> {
+  const entry = await repo.git(['ls-tree', '--full-tree', commit, '--', path], {
+    GIT_LITERAL_PATHSPECS: '1',
+  })
+  return /^100(644|755) blob /.test(entry) ? repo.git(['show', `${commit}:${path}`]) : null
+}
+
+/**
+ * The lockfile of `base` that `path` at `head` goes back to: the one at that path, the one the
+ * change moved there (a renamed directory; package-lock.json made npm-shrinkwrap.json), or the
+ * other of npm's two beside it. null = the base had none.
+ */
+async function baseLockfile(
+  repo: TaskRepo,
+  base: string,
+  head: string,
+  path: string,
+): Promise<string | null> {
+  const same = await regularAt(repo, base, path)
+  if (same !== null) return same
+  const npm = NPM_LOCKFILES.includes(basename(path))
+  const kind = npm ? NPM_LOCKFILES : [basename(path)]
+  const renames = (
+    await repo.git(['diff', '-M', '--diff-filter=R', '--name-status', '-z', base, head])
+  ).split('\0')
+  // `R100`, the old path, the new path
+  for (let i = 0; i + 2 < renames.length; i += 3) {
+    const from = renames[i + 1] as string
+    if (renames[i + 2] === path && kind.includes(basename(from))) return regularAt(repo, base, from)
+  }
+  if (!npm) return null
+  const other = NPM_LOCKFILES.find((f) => f !== basename(path)) as string
+  return regularAt(repo, base, at(dirOf(path), other))
+}
+
 /**
  * Bring the lockfiles of `head` in step with its manifests, for the manifests the change since
- * `base` touched. Runs on an export of `head`; what changed is written into the task's work tree
- * (regular files only, never through a link) for the caller to commit.
+ * `base` touched. Runs on an export of `head` with the lockfiles of `base`; what changed is written
+ * into the task's work tree (regular files only, never through a link) for the caller to commit.
+ * A change that edits a lockfile and no manifest of it has no step: the lockfile stays as it is.
  */
 export async function updateLockfiles(
   deps: LockfileDeps,
@@ -261,7 +326,7 @@ export async function updateLockfiles(
   if (!changed.length) return { status: 'none' }
   const tree = await deps.repo.exportTree(head)
   try {
-    return await lockIn(deps, tree, head, changed)
+    return await lockIn(deps, tree, base, head, changed)
   } finally {
     // the container's files may not be the host's to remove: that must not replace the result
     await rm(tree, { recursive: true, force: true }).catch((e: Error) =>
@@ -273,6 +338,7 @@ export async function updateLockfiles(
 async function lockIn(
   deps: LockfileDeps,
   tree: string,
+  base: string,
   head: string,
   changed: string[],
 ): Promise<LockfileResult> {
@@ -304,7 +370,7 @@ async function lockIn(
   const files: string[] = []
   let r: LockfileResult
   try {
-    r = await run(deps, tree, head, steps, files)
+    r = await run(deps, tree, base, head, steps, files)
   } catch (e) {
     r = { status: 'fail', note: `lockfile step failed: ${(e as Error).message.slice(0, 500)}` }
   }
@@ -316,6 +382,7 @@ async function lockIn(
 async function run(
   deps: LockfileDeps,
   tree: string,
+  base: string,
   head: string,
   steps: Step[],
   files: string[],
@@ -324,23 +391,58 @@ async function run(
   // of Go the modules the base commit names (a module the change adds is not served)
   const access = await deps.sandbox.installAccess?.(installGrant(deps.profile))
   try {
-    return await runSteps(deps, tree, head, steps, files, access)
+    return await runSteps(deps, tree, base, head, steps, files, access)
   } finally {
     // the steps are over: so is what they were granted
     await access?.close?.()
   }
 }
 
+/**
+ * Put the base's lockfile where the head has `out`, before the step that writes it. A lockfile the
+ * base did not have goes away: the package manager makes it from the manifests alone. False = the
+ * path runs through a link.
+ */
+async function putBack(tree: string, out: string, text: string | null): Promise<boolean> {
+  if (!(await linkFree(tree, out))) return false
+  const target = join(tree, out)
+  await rm(target, { recursive: true, force: true })
+  // Yarn Berry tells the root of a nested project by its yarn.lock: an empty one is a new one
+  const content = text ?? (basename(out) === 'yarn.lock' ? '' : null)
+  if (content === null) return true
+  await writeFile(target, content)
+  // the container's user writes it, whatever the umask here
+  await chmod(target, 0o666)
+  return true
+}
+
 /** The steps of {@link run}, on the install access it got for them. */
 async function runSteps(
   deps: LockfileDeps,
   tree: string,
+  base: string,
   head: string,
   steps: Step[],
   files: string[],
   access: InstallAccess | undefined,
 ): Promise<LockfileResult> {
+  const derived: string[] = []
+  const replaced: string[] = []
   for (const s of steps) {
+    /** the lockfiles the head has, and the base's for each (null = the base had none) */
+    const from = new Map<string, string | null>()
+    const edited: string[] = []
+    for (const out of s.derived) {
+      const now = await regularAt(deps.repo, head, out)
+      // one the change removed is not brought back
+      if (now === null) continue
+      const text = await baseLockfile(deps.repo, base, head, out)
+      from.set(out, text)
+      if (text === now) continue
+      if (!(await putBack(tree, out, text)))
+        return { status: 'fail', note: `lockfile step refused: ${out} runs through a link` }
+      edited.push(out)
+    }
     deps.log?.(`lockfile: ${s.command}`)
     const res = await deps.sandbox.exec({
       image: deps.profile.image,
@@ -356,12 +458,20 @@ async function runSteps(
       const output = tail(`${res.stdout}\n${res.stderr}`.trim(), 3000)
       return {
         status: 'fail',
-        note: `lockfile step failed: \`${s.command}\` ${why} on the manifests of the change. Fix the manifest (a version that exists, constraints that fit together); do not write the lockfile by hand.\n\n${output}`,
+        note: `lockfile step failed: \`${s.command}\` ${why} on the manifests of the change${edited.length ? ` and ${edited.join(', ')} as the base commit has it` : ''}. Fix the manifest (a version that exists, constraints that fit together); do not write the lockfile by hand.\n\n${output}`,
       }
     }
     for (const out of s.outputs) {
       const raw = await readRegular(tree, out)
-      if (raw === null) continue
+      if (raw === null) {
+        // left as it is, the change's own lockfile would pass for the package manager's
+        if (from.get(out) === null)
+          return {
+            status: 'fail',
+            note: `lockfile step failed: the change adds ${out}, and \`${s.command}\` does not write it. Remove it.`,
+          }
+        continue
+      }
       const before = await deps.repo.git(['show', `${head}:${out}`]).then(
         (t) => t,
         () => null,
@@ -373,16 +483,20 @@ async function runSteps(
         return { status: 'fail', note: `lockfile step failed: ${out}: ${(e as Error).message}` }
       }
       if (basename(out) === 'uv.lock')
-        text = Buffer.from(keepIndexForm(text.toString('utf8'), before))
+        text = Buffer.from(
+          keepIndexForm(text.toString('utf8'), from.has(out) ? (from.get(out) ?? null) : before),
+        )
       if (before !== null && Buffer.from(before).equals(text)) continue
       if (!(await writeInto(deps.repo.workTree, out, text, files)))
         return {
           status: 'fail',
           note: `lockfile step refused: ${out} runs through a link in the workspace`,
         }
+      if (s.derived.includes(out)) derived.push(out)
+      if (edited.includes(out)) replaced.push(out)
     }
   }
-  return { status: 'ok', files, commands: steps.map((s) => s.command) }
+  return { status: 'ok', files, commands: steps.map((s) => s.command), derived, replaced }
 }
 
 /**

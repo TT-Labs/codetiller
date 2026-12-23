@@ -271,7 +271,7 @@ it('resolved-version check: a lockfile that takes the package from git fails, na
   expect(verdict?.verdict?.proof).toBe('unproven')
   expect(verdict?.text).toContain(`cannot read pnpm-lock.yaml: its entry lodash@${GIT_URL}`)
   expect(verdict?.text).not.toContain('removed')
-})
+}, 30_000)
 
 it('resolved-version check: a change from a git source to a fixed version of the registry passes', async () => {
   const { items, item } = await lockfileTask({
@@ -285,7 +285,7 @@ it('resolved-version check: a change from a git source to a fixed version of the
   expect(verdict?.verdict?.status).toBe('pass')
   expect(verdict?.verdict?.proof).toBe('proven')
   expect(verdict?.text).toContain('resolved lodash 4.18.1: allowed')
-})
+}, 30_000)
 
 it('resolved-version check: the target passes, and is said so', async () => {
   const prs: string[] = []
@@ -686,3 +686,53 @@ it('resolved-version check: facts read at another base are read again before the
   )
   expect(items.registry.get(item.id)?.base).toBe(items.get(item.id)?.base_commit)
 })
+
+const NOT_KEPT = /^lockfile edits of the branch not kept: pnpm-lock\.yaml\. A manifest changed/
+
+it('says on the timeline that the lockfile edits of the agent were not kept, not of its own earlier write', async () => {
+  let runs = 0
+  const { items, factory, item } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    write: (tree) => resolvesTo(runs === 1 ? '4.18.0' : '4.18.1')(tree),
+    agent: (ws) => {
+      if (++runs === 1) return
+      writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.18.1"}}\n')
+      if (runs === 3) {
+        writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"^4.18.1"}}\n')
+        writeFileSync(join(ws, 'pnpm-lock.yaml'), `${T22_LOCK}  qs@6.0.0: {}\n`)
+      }
+    },
+  })
+  const said = () => items.events(item.id).filter((e) => NOT_KEPT.test(e.text ?? ''))
+  const written = () => items.events(item.id).filter((e) => e.cause === 'lockfile_written')
+  expect([written().length, said().length]).toEqual([1, 0])
+  await factory.enqueue(item.id, 'again')
+  await factory.execute(item.id)
+  // the factory's own lockfile of the first run was replaced: nobody's edit
+  expect([written().length, said().length]).toEqual([2, 0])
+  await factory.enqueue(item.id, 'again')
+  await factory.execute(item.id)
+  expect([written().length, said().length]).toEqual([3, 1])
+}, 30_000)
+
+it('a transitive package fixed in the lockfile alone, no manifest changed, is checked and delivered as it is', async () => {
+  const prs: string[] = []
+  const { items, item, factory, requests } = await lockfileTask({
+    files: { 'pnpm-lock.yaml': T22_LOCK },
+    alerts: [t22Alert('< 4.17.22')],
+    registry: T22_LODASH,
+    agent: (ws) => {
+      writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.17.20"}}\n')
+      resolvesTo('4.18.1')(ws)
+    },
+    passes: true,
+    prs,
+  })
+  expect(requests.some((r) => r.cmd.join(' ').includes('--lockfile-only'))).toBe(false)
+  expect(items.lastVerified(item.id)?.verdict).toMatchObject({ status: 'pass', proof: 'proven' })
+  expect(prs).toHaveLength(1)
+  expect(readFileSync(join(factory.workspaceDir(item.id), 'pnpm-lock.yaml'), 'utf8')).toContain(
+    'lodash@4.18.1',
+  )
+  expect(items.events(item.id).some((e) => e.cause === 'lockfile_written')).toBe(false)
+}, 30_000)

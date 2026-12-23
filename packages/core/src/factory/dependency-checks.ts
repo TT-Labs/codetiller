@@ -1,7 +1,7 @@
 import type { FactoryBase } from './base.js'
 import type { AlertRow } from './dependabot.js'
 import { withRegistryFacts } from './dependabot.js'
-import { fileAt } from './git-read.js'
+import { fileAt, unchangedSince } from './git-read.js'
 import {
   lastSaidNotImported,
   notImportedEvent,
@@ -10,7 +10,7 @@ import {
   scanImports,
 } from './import-scan.js'
 import { type LockfileResult, updateLockfiles } from './lockfile.js'
-import type { WorkItem, WorkRun } from './model.js'
+import { detailOf, type WorkItem, type WorkRun } from './model.js'
 import { commitMessage } from './naming.js'
 import { blocked, describeFacts, type RegistryFacts, taskRegistryFacts } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
@@ -84,10 +84,44 @@ export async function lockfiles(
     }
   }
   if (!after) return { head }
-  const wrote = { files: r.files, commands: r.commands, commit: after.slice(0, 8) }
+  const lost = await notTheFactorys(base, item, repo, r.replaced, head)
+  const wrote = {
+    files: r.files,
+    commands: r.commands,
+    commit: after.slice(0, 8),
+    derived: r.derived,
+  }
   base.items.say(item.id, 'state', lockfileWrittenEvent(wrote), of.run?.id)
+  if (lost.length)
+    base.items.event(
+      item.id,
+      'factory',
+      'state',
+      `lockfile edits of the branch not kept: ${lost.join(', ')}. A manifest changed, so the factory made the lockfile from the base's (${from.slice(0, 8)}) and the manifests; a version only the lockfile named belongs in the manifest (an override, a resolution, a constraint)`,
+      { runId: of.run?.id },
+    )
   log(`lockfile: ${r.files.join(', ')} → ${after.slice(0, 8)}`)
   return { head: after }
+}
+
+/** Those of `files` that at `head` are not as the factory's lockfile step last committed them. */
+async function notTheFactorys(
+  base: FactoryBase,
+  item: WorkItem,
+  repo: TaskRepo,
+  files: string[],
+  head: string,
+): Promise<string[]> {
+  if (!files.length) return []
+  const writes = base.items.events(item.id).flatMap((e) => detailOf(e, 'lockfile_written') ?? [])
+  const out: string[] = []
+  for (const f of files) {
+    const last = writes.filter((w) => w.files.includes(f)).at(-1)
+    // a commit no longer there: whose the file is cannot be told, so it is said
+    const same = last && (await unchangedSince(repo, last.commit, head, [f]).catch(() => []))
+    if (!same?.length) out.push(f)
+  }
+  return out
 }
 
 /**

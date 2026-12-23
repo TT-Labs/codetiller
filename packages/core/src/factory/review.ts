@@ -302,19 +302,27 @@ export interface LockfileWrite {
   commands: string[]
   /** the commit, as the timeline names it (abbreviated) */
   commit: string
+  /** those made from the base's lockfile, the manifests and the registry (`lockfile.ts`) */
+  derived?: string[]
 }
 
 /** the timeline's word on a lockfile step that committed something */
 export const lockfileWrittenEvent = (w: LockfileWrite): Said<'lockfile_written'> => ({
   text: `lockfile written by the factory through the registry proxy: ${w.files.join(', ')} (${w.commands.map((c) => `\`${c}\``).join(', ')}) → ${w.commit}`,
   cause: 'lockfile_written',
-  detail: { files: w.files, commands: w.commands, commit: w.commit },
+  detail: {
+    files: w.files,
+    commands: w.commands,
+    commit: w.commit,
+    ...(w.derived ? { derived: w.derived } : {}),
+  },
 })
 
 /**
  * What the factory itself did to the change after the agent's run, for the second reader's
  * prompt: the lockfiles it wrote (so their hashes and resolved entries are not taken for the
- * agent's typing) and the resolved-version check's result (one that passed or failed; the caller
+ * agent's typing; one the step did not make from the base's lockfile may hold entries the agent
+ * wrote, and is said to) and the resolved-version check's result (one that passed or failed; the caller
  * leaves out a skipped one). The heading names only what is there. Empty when there is neither.
  */
 export function factorySection(input: { written: LockfileWrite[]; resolved?: string[] }): string {
@@ -324,16 +332,29 @@ export function factorySection(input: { written: LockfileWrite[]; resolved?: str
     .filter(Boolean)
     .join(' and ')
   const out = [`## What the factory ${did} after the agent`, '']
-  if (written.length) {
-    out.push(
-      "These files in the diff were written by the factory after the agent finished, not by the agent: the repository's package manager ran on the change through the registry proxy and its output was committed as it came. Their integrity hashes, resolved versions and URLs need no check by hand. Whether the manifest change that caused them is right is still yours to judge.",
-      '',
-    )
-    for (const w of written) {
+  const list = (which: (file: string, w: LockfileWrite) => boolean) =>
+    written.flatMap((w) => {
+      const files = w.files.filter((f) => which(f, w))
       const ran = w.commands.map((c) => `\`${c}\``).join(', ')
-      out.push(`- ${w.files.map((f) => `\`${f}\``).join(', ')}: ${ran}, commit ${w.commit}`)
-    }
-  }
+      return files.length
+        ? [`- ${files.map((f) => `\`${f}\``).join(', ')}: ${ran}, commit ${w.commit}`]
+        : []
+    })
+  const derived = list((f, w) => w.derived?.includes(f) ?? false)
+  const others = list((f, w) => !w.derived?.includes(f))
+  if (derived.length)
+    out.push(
+      "These files in the diff were written by the factory after the agent finished, not by the agent: the repository's package manager ran through the registry proxy on the lockfile of the base commit (none where it had none) and the manifests of the change, and its output was committed as it came. No entry the agent wrote into a lockfile is in them: their integrity hashes, resolved versions and URLs need no check by hand. Whether the manifest change that caused them is right is still yours to judge, and so is a change to what steers the package manager (`.npmrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `pnpm-workspace.yaml`, say).",
+      '',
+      ...derived,
+    )
+  if (others.length)
+    out.push(
+      ...(derived.length ? [''] : []),
+      'The factory ran these commands on the files as the change had them and committed what came out. An entry the agent wrote may still be in these files: read them as the rest of the diff.',
+      '',
+      ...others,
+    )
   if (resolved?.length) {
     if (written.length) out.push('')
     out.push(

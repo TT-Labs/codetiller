@@ -283,11 +283,15 @@ export const EVENT_DETAILS = {
   base_merged: z.object({ head: z.string().min(1), conflict: z.boolean() }),
   not_imported: PackageDetail,
   now_imported: PackageDetail,
-  /** the lockfiles, the commands that wrote them, and the commit (abbreviated) */
+  /**
+   * the lockfiles, the commands that wrote them, and the commit (abbreviated); `derived`: those
+   * made from the base's lockfile (absent: a build that started from the change's own)
+   */
   lockfile_written: z.object({
     files: z.array(z.string()),
     commands: z.array(z.string()),
     commit: z.string().min(1),
+    derived: z.array(z.string()).optional(),
   }),
 } satisfies Partial<Record<EventCause, z.ZodType>>
 type DetailedCause = keyof typeof EVENT_DETAILS
