@@ -126,6 +126,19 @@ To revoke the token, delete `.cache/ui-token` and restart the factory. A new one
 
 The server answers only to the hosts it knows: `127.0.0.1:<port>`, `localhost:<port>`, and the address given with `--url`. A request for any other host is refused.
 
+Every answer, of the page and of the API, carries these headers:
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | `default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`: the page loads only its own scripts and styles, calls only its own API, and no other site can frame it. |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `no-referrer` |
+| `Cross-Origin-Opener-Policy` | `same-origin` |
+
+A reverse proxy in front of the factory can add its own (`Strict-Transport-Security`, for example); it should not loosen these.
+
+The API reads a request body of at most 256 KiB. A larger one is refused with `413`, before sign-in.
+
 ## Sign-in through a proxy
 
 For a team, put an authenticating reverse proxy in front of the dashboard and set [`server.auth.proxy`](configuration.md#serverauthproxy). People then sign in with your identity provider and no longer need the token link. What they do is recorded under their name. The token keeps working for the API.

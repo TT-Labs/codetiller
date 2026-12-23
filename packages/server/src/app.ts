@@ -9,6 +9,7 @@ import {
   trustedPeer,
 } from '@codetiller/core'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import type { ApiEnv, ServerContext } from './context.js'
 import { benchmarkRoutes } from './routes/benchmarks.js'
 import { compareRoutes } from './routes/compare.js'
@@ -24,6 +25,7 @@ export function createApi(ctx: ServerContext) {
     new Hono<ApiEnv>()
       .basePath('/api')
       .use(knownHost(ctx.hosts))
+      .use(bodySize)
       .use(signIn(ctx))
       .use(sameOriginWrites)
       .use(mcpGate(ctx))
@@ -55,6 +57,19 @@ const originHost = (origin: string) => {
     return null // e.g. `Origin: null` from sandboxed frames
   }
 }
+
+/**
+ * The largest body the API reads. Every write is a small JSON object; the longest text in one (a
+ * task's body, a message to the agent) has 20 000 characters, which escaped is well under this.
+ */
+export const BODY_MAX = 256 * 1024
+
+/** before sign-in and the MCP gate, which reads the body: nobody makes the server hold more */
+const bodySize = bodyLimit({
+  maxSize: BODY_MAX,
+  onError: (c) =>
+    c.json({ ok: false, error: `the request body is over ${BODY_MAX / 1024} KiB` }, 413),
+})
 
 export const TOKEN_HEADER = 'x-tiller-token'
 const digest = (s: string) => createHash('sha256').update(s).digest()

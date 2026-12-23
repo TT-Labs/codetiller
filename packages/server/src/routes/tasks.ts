@@ -10,7 +10,7 @@ import {
 } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
 import { type ApiEnv, failed, isSafeId, type ServerContext } from '../context.js'
-import { RUN_FILES, type RunFile } from './runs.js'
+import { RUN_FILES, type RunFile, runFilesPresent } from './runs.js'
 
 const str = (v: unknown, max = 20_000) => (typeof v === 'string' && v.length <= max ? v : undefined)
 
@@ -199,16 +199,12 @@ export const taskRoutes = (ctx: ServerContext) => {
           factory()
             .items.runs(id)
             .map(async (run) => {
-              const present = await Promise.all(
-                Object.entries(RUN_FILES).map(async ([k, rel]) =>
-                  (await readRunFile(run.id, rel)) === null ? null : (k as RunFile),
-                ),
-              )
+              const files = await runFilesPresent(ctx.store.artifactsDir, run.id)
               return {
                 ...run,
                 /** the model this run used */
                 model: ctx.store.getConfig(run.config_id)?.model ?? null,
-                files: present.filter((f): f is RunFile => f !== null),
+                files,
               }
             }),
         )

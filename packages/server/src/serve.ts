@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
 import { serve } from '@hono/node-server'
-import { Hono } from 'hono'
+import { Hono, type MiddlewareHandler } from 'hono'
 import { createApi, knownHost } from './app.js'
 import type { ServerContext } from './context.js'
 
@@ -16,6 +16,27 @@ const TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 }
 
+/**
+ * What the page may load: only this origin's own files. The built page has no inline script or
+ * style, no font or image from elsewhere, and calls only its own API. No other site may frame it.
+ */
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ')
+
+/** on every answer, the API's included: a transcript or diff is never taken for a page */
+const securityHeaders: MiddlewareHandler = async (c, next) => {
+  await next()
+  c.header('Content-Security-Policy', CONTENT_SECURITY_POLICY)
+  c.header('X-Content-Type-Options', 'nosniff')
+  c.header('Referrer-Policy', 'no-referrer')
+  c.header('Cross-Origin-Opener-Policy', 'same-origin')
+}
+
 export interface ServeOptions {
   port: number
   /** local only by default: the API exposes repo code and transcripts */
@@ -26,7 +47,7 @@ export interface ServeOptions {
 
 export function createServer(ctx: ServerContext, webDir?: string) {
   // the page itself is served to known hosts only as well; it needs no token (it holds no data)
-  const app = new Hono().use(knownHost(ctx.hosts)).route('/', createApi(ctx))
+  const app = new Hono().use(securityHeaders).use(knownHost(ctx.hosts)).route('/', createApi(ctx))
   if (webDir) {
     const root = normalize(webDir)
     app.get('*', async (c) => {
