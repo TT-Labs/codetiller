@@ -7006,6 +7006,27 @@ it('/tiller ci on the pull request sends the failing checks to the agent', async
   })
 })
 
+it('/tiller ci that cannot be carried out is answered on the pull request and noted on the timeline', async () => {
+  const { items, factory, item, repo, comments } = await taskWithPr()
+  // CI passes: there is nothing to hand to the agent
+  withCi(factory, await repo.head())
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  forge.comments = async () => [prComment(31, '/tiller ci')]
+  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  expect(comments.at(-1)).toContain(
+    '**CI not sent to the agent:** CI has not failed on this task (sync first?).',
+  )
+  expect(items.events(item.id).at(-1)).toMatchObject({
+    actor: 'factory',
+    kind: 'state',
+    text: '/tiller ci refused: CI has not failed on this task (sync first?)',
+  })
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  // said once: the comment is seen
+  await factory.syncPrs()
+  expect(comments.filter((c) => c.includes('CI not sent'))).toHaveLength(1)
+})
+
 it('a token that may not read CI does not stop the sync: comments on the PR are still taken', async () => {
   const { items, factory, item, repo } = await taskWithPr()
   withCi(factory, await repo.head())

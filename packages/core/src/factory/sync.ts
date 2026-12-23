@@ -642,9 +642,22 @@ export class Sync {
           if (ciCommand) {
             this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
             await forge.acknowledge(item.repo, comment).catch(() => {})
-            await this.fixCi(item.id, 'human')
-            this.base.log(`${item.id}: /tiller ci from ${comment.author}`)
-            if (!out.queued.includes(item.id)) out.queued.push(item.id)
+            const sent = await this.fixCi(item.id, 'human').catch(async (e: Error) => {
+              // a refusal is the commenter's to hear, on the PR, not a sync error
+              if (!(e instanceof UserError)) throw e
+              await this.delivery.reply(
+                item,
+                pr.number,
+                `**CI not sent to the agent:** ${e.message}.\n\n— codetiller · ${item.id}`,
+                undefined,
+              )
+              this.items.event(item.id, 'factory', 'state', `/tiller ci refused: ${e.message}`)
+              return false
+            })
+            this.base.log(
+              `${item.id}: /tiller ci from ${comment.author}${sent ? '' : ' → refused'}`,
+            )
+            if (sent && !out.queued.includes(item.id)) out.queued.push(item.id)
             break
           }
           // `/tiller update`: bring the base branch in, resolve what collides
