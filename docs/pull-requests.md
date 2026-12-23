@@ -40,9 +40,20 @@ Tiller-Run: 1
 Refs: #74
 ```
 
-Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its first character (`@`, `#`, `<`, `!`, `&`, or the `/` before the number in a URL), in prose and in code alike, so the text reads as written but a copy of it carries the invisible character, and such a URL no longer opens.
+Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its first character (`@`, `#`, `<`, `!`, `&`, or the `/` before the number in a URL), in prose and in code alike, so the text reads as written.
 
-A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space at the same places, for mentions and references only: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
+> [!WARNING]
+> Posted text carries an invisible character at these places, also inside code blocks. Take a command, a package name or a link from the code or the diff, not by copying it from a comment: `npm i @scope/pkg` copied from one does not run, and the URL of an issue or pull request does not open.
+
+A break is made only where GitHub's syntax can begin one of these, so most text has none:
+
+- `@` at the start of a word (`@name`, `@scope/pkg`, `@decorator`), not inside one: `user@example.com`, `git@github.com:o/r.git` and `pkg@1.2.3` stay.
+- `#` and `GH-` before a number that ends there (`#12`, `o/r#12`): `#1f2937` and `#fff` stay.
+- `<` where a tag, a comment or a declaration can start (`<img`, `</a>`, `<!--`, `<?`, also `Array<string>` and `<<EOF`): `a < b` and `a <= b` stay.
+- `&` where an entity is complete (`&#64;`, `&amp;`): `?a=1&b=2` in a URL and `&mut x` stay.
+- The language of a code fence GitHub draws instead of showing (`mermaid`, `geojson`, `topojson`, `stl`), because a diagram can fetch an image or a style sheet: the block shows as text. Mathematics (`$…$`) is left as it is.
+
+A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space at the same places, for mentions and references only: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. A `#` before a word gets the space too (`PROJ-9 #close` becomes `PROJ-9 # close`: the commands other trackers read in commit messages), except a colour (`#fff`); `C#` stays. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
 
 The task's state tells you where the verified work is:
 
