@@ -84,6 +84,10 @@ export const CUT_OFF_FRESH =
 export const INTERRUPTED_RESUME =
   'Your last run was interrupted before it ended, and you may not have read what it was told: that is repeated below. What it changed is in the files in /workspace: check where the work stands and finish it.'
 
+/** The note of a resumed session whose last run ended early, with nothing to tell it again. */
+export const ENDED_EARLY_RESUME =
+  'Your last run ended early (it ran into a limit or an error, or the factory was restarted). What it changed is in the files in /workspace: check where the work stands and finish it.'
+
 /** The same note for a fresh session. */
 export const INTERRUPTED_FRESH =
   'The last run ended early (it ran into a limit or an error, or the factory was restarted), so its work may be unfinished. What it did is in the diff under "The work so far" and in the files in /workspace: check where it stands and finish it.'

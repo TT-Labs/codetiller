@@ -36,6 +36,7 @@ import type { FactoryDeps } from './deps.js'
 import {
   CUT_OFF_FRESH,
   CUT_OFF_RESUME,
+  ENDED_EARLY_RESUME,
   endedEarly,
   freshPrompt,
   INTERRUPTED_FRESH,
@@ -978,7 +979,10 @@ export class Runs {
     const last = runs.at(-1)
     if (followup && last && cutOff.has(last.id))
       notes.unshift(fresh ? CUT_OFF_FRESH : CUT_OFF_RESUME)
-    else if (early.length) notes.unshift(fresh ? INTERRUPTED_FRESH : INTERRUPTED_RESUME)
+    else if (early.length || (resume && last && last.agent_exit !== 'ok'))
+      notes.unshift(
+        fresh ? INTERRUPTED_FRESH : again.length ? INTERRUPTED_RESUME : ENDED_EARLY_RESUME,
+      )
     // An open merge is concluded by this run's commit, markers and all: the agent hears of it
     // even when the update's own message is no longer pending (a worker restarted mid-run, an
     // update that died before it queued the task).

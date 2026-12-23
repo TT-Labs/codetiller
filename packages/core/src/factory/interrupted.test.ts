@@ -3,7 +3,12 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { overlayContext } from '../context/overlay.js'
-import { endedEarly, INTERRUPTED_FRESH, INTERRUPTED_RESUME } from './followup.js'
+import {
+  ENDED_EARLY_RESUME,
+  endedEarly,
+  INTERRUPTED_FRESH,
+  INTERRUPTED_RESUME,
+} from './followup.js'
 import { interruptible, type Started } from './interrupted.testing.js'
 import { readManifest } from './manifest.js'
 
@@ -68,8 +73,27 @@ it('a run that reached its time limit is resumed: its session has what it was to
   expect(fx.items.get(fx.item.id)).toMatchObject({ state: 'FAILED', session_id: 'sess-1' })
   const next = await fx.round('done', 'go on')
   expect(next.resumed).toBe('sess-1')
-  expect(next.prompt).toContain('The human replied:\n\ngo on\n')
+  expect(next.prompt).toContain(`The human replied:\n\n${ENDED_EARLY_RESUME}\n\n---\n\ngo on\n`)
+  expect(next.prompt).not.toContain('mind the edge cases')
 })
+
+it.each([
+  ['the first run', ['timeout']],
+  ['a later round', ['done', 'timeout']],
+  ['a run after a cut-off one', ['cut', 'timeout']],
+  ['a resumed run, killed', ['done', 'killed']],
+] as const)(
+  'enqueued without a message after %s ended early: the session is told so',
+  async (_, endings) => {
+    const fx = await interruptible()
+    for (const [i, how] of endings.entries())
+      await fx.round(how, undefined, endings[i - 1] !== 'cut')
+    const next = await fx.round('done')
+    expect(next.resumed).toBe('sess-1')
+    expect(next.prompt).toContain(`The human replied:\n\n${ENDED_EARLY_RESUME}\n`)
+    expect(next.prompt).not.toContain('repeated below')
+  },
+)
 
 it('a resumed run killed with the factory: the session goes on and is told again what that run was', async () => {
   const fx = await interruptible()
