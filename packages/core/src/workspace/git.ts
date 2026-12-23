@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { access, mkdir, rm } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, cp, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { UserError } from '../util/errors.js'
@@ -25,24 +26,22 @@ export function timedOut(e: unknown, command: string, timeout: number): unknown 
   )
 }
 
+/** the git command in `args`, not the options before it (`-c user.name=…`, `--git-dir …`) */
+export const commandOf = (args: string[]) =>
+  args.find((a, i) => !a.startsWith('-') && !args[i - 1]?.startsWith('-')) ?? ''
+
 export async function git(cwd: string, ...args: string[]): Promise<string> {
   const timeout = GIT_TIMEOUT_MS
   const { stdout } = await exec('git', args, { cwd, maxBuffer: 64 * 1024 * 1024, timeout }).catch(
     (e) => {
-      throw timedOut(e, args[0] ?? '', timeout)
+      throw timedOut(e, commandOf(args), timeout)
     },
   )
   return stdout
 }
 
-/**
- * git in a checkout that containers have run on: what git would wait on there goes first. Only
- * for calls that put the tracked files back themselves.
- */
-export async function gitAfterRun(ws: string, ...args: string[]): Promise<string> {
-  await removeSpecial(ws, await specialFiles(ws))
-  return git(ws, ...args)
-}
+/** for git on a tree a container wrote: no hooks, no program that tells what changed */
+export const NO_PROGRAMS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
 
 const FORGE = 'https://github.com/'
 
@@ -124,6 +123,10 @@ async function fetchInto(dir: string, args: string[], env: NodeJS.ProcessEnv) {
 /**
  * Clone cache per repo + one self-contained local clone per workspace
  * (not a worktree: its .git must resolve inside the container).
+ *
+ * The clone git works from on the host is beside the workspace (`<ws>.repo`), never mounted into a
+ * container. The `.git` in the workspace is a copy of it for the repository's own tests: a
+ * container can write its config, which names programs to run, so host git never reads it.
  */
 export class GitWorkspaces {
   /**
@@ -201,9 +204,35 @@ export class GitWorkspaces {
     const ws = join(this.cacheDir, 'work', name)
     await rm(ws, { recursive: true, force: true })
     await mkdir(join(this.cacheDir, 'work'), { recursive: true })
-    await exec('git', ['clone', '--quiet', '--local', '--no-checkout', src, ws])
-    await git(ws, 'checkout', '--quiet', '--detach', commit)
+    await rm(this.holder(ws), { recursive: true, force: true })
+    await exec('git', ['clone', '--quiet', '--local', '--no-checkout', src, this.holder(ws)])
+    await mkdir(ws)
+    await this.onTree(ws, ['checkout', '--quiet', '--detach', commit])
     return ws
+  }
+
+  private holder(ws: string) {
+    return `${ws}.repo`
+  }
+
+  /**
+   * git on the tree of `ws`, from the git dir beside it. What it would wait on in the tree goes
+   * first: only for calls that put the tracked files back themselves. The tree's own `.git` is
+   * then made anew, as git would have left it.
+   */
+  private async onTree(ws: string, ...calls: string[][]) {
+    await removeSpecial(ws, await specialFiles(ws))
+    const gitDir = join(this.holder(ws), '.git')
+    for (const args of calls)
+      await git(ws, '--git-dir', gitDir, '--work-tree', ws, ...NO_PROGRAMS, ...args)
+    await rm(join(ws, '.git'), { recursive: true, force: true })
+    // a copy, not links: a file of the clone may share its inode with the repo cache, and what a
+    // container writes into one name of a file is in all of them
+    await cp(gitDir, join(ws, '.git'), {
+      recursive: true,
+      verbatimSymlinks: true,
+      mode: constants.COPYFILE_FICLONE,
+    })
   }
 
   /**
@@ -214,6 +243,7 @@ export class GitWorkspaces {
   async createIsolated(repo: string, commit: string, name: string): Promise<string> {
     const ws = await this.create(repo, commit, name)
     await rm(join(ws, '.git'), { recursive: true, force: true })
+    await rm(this.holder(ws), { recursive: true, force: true })
     const env = {
       ...process.env,
       GIT_AUTHOR_NAME: 'tiller',
@@ -235,21 +265,31 @@ export class GitWorkspaces {
 
   /** Overwrite `files` in the workspace with their content at `commit` (hidden test injection). */
   async checkoutFiles(ws: string, commit: string, files: string[]) {
-    await gitAfterRun(ws, 'checkout', commit, '--', ...files)
+    await this.onTree(ws, ['checkout', '--quiet', commit, '--', ...files])
   }
 
   /** Switch the whole tree to `commit`, keeping untracked files (node_modules). */
   async switchTo(ws: string, commit: string) {
-    await gitAfterRun(ws, 'checkout', '--quiet', '--force', '--detach', commit)
+    await this.onTree(ws, ['checkout', '--quiet', '--force', '--detach', commit])
   }
 
-  dispose(ws: string) {
-    return rm(ws, { recursive: true, force: true })
+  /** The tree as it was checked out: tracked files put back, others removed but those of `keep`. */
+  async reset(ws: string, keep: string[]) {
+    await this.onTree(
+      ws,
+      ['checkout', '--quiet', '--', '.'],
+      ['clean', '-fdxq', ...keep.flatMap((p) => ['-e', p])],
+    )
   }
-}
 
-export async function applyPatch(ws: string, patchFile: string) {
-  await git(ws, 'apply', '--whitespace=nowarn', patchFile)
+  async applyPatch(ws: string, patchFile: string) {
+    await this.onTree(ws, ['apply', '--whitespace=nowarn', patchFile])
+  }
+
+  async dispose(ws: string) {
+    await rm(ws, { recursive: true, force: true })
+    await rm(this.holder(ws), { recursive: true, force: true })
+  }
 }
 
 /** Paths a patch touches (new path of renames). */

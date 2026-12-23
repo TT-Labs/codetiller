@@ -17,7 +17,7 @@ import { type CheckResult, type Outcome, scoreRun } from '../score/score.js'
 import type { Store } from '../store/store.js'
 import { runIdFor } from '../util/ids.js'
 import { runTests } from '../verify/tests.js'
-import { applyPatch, diffStats, type GitWorkspaces } from '../workspace/git.js'
+import { diffStats, type GitWorkspaces } from '../workspace/git.js'
 import { withGoModules } from '../workspace/go-modules.js'
 import type { Task } from './dataset/task.js'
 
@@ -157,7 +157,7 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
     log(`verify: ${stats.files} files, ${stats.lines} lines changed`)
     const vws = await workspaces.create(task.repo, task.base_commit, `verify-${runId}`)
     try {
-      await applyPatch(vws, patchFile)
+      await workspaces.applyPatch(vws, patchFile)
       await workspaces.checkoutFiles(vws, task.fix_commit, task.hidden_tests)
       const t = await runTests(sandbox, profile, vws, task.hidden_tests, { deps: nm })
       await writeFile(join(dir, 'checks', 'tests.log'), `${t.exec.stdout}\n${t.exec.stderr}`)
