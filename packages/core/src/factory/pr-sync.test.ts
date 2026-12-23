@@ -625,6 +625,25 @@ it('the sync keeps when a person last wrote on a PR; the factory, bots, CI and f
   expect(asked).toBe(before)
 })
 
+it('on a pull request a person opened and the factory adopted, that person counts as one', async () => {
+  const { items, factory, item, live } = withPr([], {
+    state: 'open',
+    merged: false,
+    conflict: false,
+    author: 'alice',
+  })
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  forge.account = async () => 'tiller-bot'
+  items.store.sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', ago(10), item.id)
+  const at = ago(4)
+  live.comments = [
+    prComment(1, 'still on it', { author: 'alice', at }),
+    prComment(2, 'Run 1 pushed', { author: 'tiller-bot', at: ago(1) }),
+  ]
+  await factory.syncPrs()
+  expect(items.lastActivity([item.id]).get(item.id)).toBe(at)
+})
+
 it('a sync that read a pull request nobody wrote on says so; one that could not read the reviews does not', async () => {
   const { items, factory, item } = withPr([])
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge

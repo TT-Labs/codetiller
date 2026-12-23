@@ -18,6 +18,15 @@ export interface NewPullRequest {
   body: string
 }
 
+/** A pull request that is open for a branch already, whoever opened it. */
+export interface OpenPullRequest extends PullRequest {
+  /** commit it is at */
+  head: string
+  body: string
+  /** the account that opened it; absent = the forge does not say (a deleted account) */
+  author?: string
+}
+
 export interface PrStatus {
   state: 'open' | 'closed'
   merged: boolean
@@ -31,7 +40,7 @@ export interface PrStatus {
   draft?: boolean
   /** auto-merge is enabled on it (by anyone) */
   autoMerge?: boolean
-  /** the account that opened it: the factory's own, for a pull request the factory opened */
+  /** the account that opened it: the factory's own, unless the factory adopted a person's */
   author?: string
 }
 
@@ -192,6 +201,15 @@ export interface Forge {
   /** who the factory's commits are by, when the forge has an account for the factory */
   identity?(): Promise<GitIdentity | undefined>
   openDraft(pr: NewPullRequest): Promise<PullRequest>
+  /**
+   * The open pull request from the repository's own branch `head` (never a fork's) into `base`
+   * (absent = the default branch); undefined = none. Absent = this forge cannot say.
+   */
+  findOpen?(
+    pr: Pick<NewPullRequest, 'repo' | 'head' | 'base'>,
+  ): Promise<OpenPullRequest | undefined>
+  /** the account the factory acts as; absent = this forge cannot say */
+  account?(): Promise<string | undefined>
   status(repo: string, number: number): Promise<PrStatus>
   /** conversation and inline comments of a PR, oldest first within each kind */
   comments(repo: string, number: number): Promise<PrComment[]>
@@ -330,11 +348,59 @@ export class GitHubForge implements Forge {
     return `Authorization: Basic ${basic}`
   }
 
-  /** Draft PR against `pr.base`, else the repo's default branch; merge stays a human decision. */
-  async openDraft(pr: NewPullRequest): Promise<PullRequest> {
-    const base =
+  private me: Promise<string | undefined> | undefined
+
+  /** an app's bot, or the account of a personal token; asked once, again after a failure */
+  account(): Promise<string | undefined> {
+    this.me ??= this.identity()
+      .then((app) => app?.name ?? this.whoami())
+      .catch((e: Error) => {
+        this.me = undefined
+        throw e
+      })
+    return this.me
+  }
+
+  private async targetOf(pr: Pick<NewPullRequest, 'repo' | 'base'>): Promise<string> {
+    return (
       pr.base ??
       (await this.api.call<{ default_branch: string }>('GET', `/repos/${pr.repo}`)).default_branch
+    )
+  }
+
+  async findOpen(
+    pr: Pick<NewPullRequest, 'repo' | 'head' | 'base'>,
+  ): Promise<OpenPullRequest | undefined> {
+    const base = await this.targetOf(pr)
+    const head = `${pr.repo.split('/')[0]}:${pr.head}`
+    const open = await this.api.list<{
+      number: number
+      html_url: string
+      body: string | null
+      user?: { login: string } | null
+      head: { ref: string; sha: string; repo: { id: number } | null }
+      base: { ref: string; repo: { id: number } }
+    }>(
+      `/repos/${pr.repo}/pulls?state=open&head=${encodeURIComponent(head)}&base=${encodeURIComponent(base)}`,
+    )
+    // checked again here: `head` names an owner, who may have a fork with the same branch, and
+    // GitHub answers a filter it does not understand with every pull request
+    const own = open.find(
+      (p) => p.head.ref === pr.head && p.base.ref === base && p.head.repo?.id === p.base.repo.id,
+    )
+    if (!own) return undefined
+    return {
+      number: own.number,
+      url: own.html_url,
+      head: own.head.sha,
+      body: own.body ?? '',
+      ...(own.user?.login ? { author: own.user.login } : {}),
+    }
+  }
+
+  /** Draft PR against `pr.base`, else the repo's default branch; merge stays a human decision. */
+  async openDraft(pr: NewPullRequest): Promise<PullRequest> {
+    const base = await this.targetOf(pr)
     const created = await this.api.call<{ number: number; html_url: string }>(
       'POST',
       `/repos/${pr.repo}/pulls`,

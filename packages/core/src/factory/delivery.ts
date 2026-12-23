@@ -1,15 +1,18 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { humanEvent } from './auto-merge.js'
 import type { FactoryBase } from './base.js'
 import { importsDelivered, lockfiles, resolvedCheck } from './dependency-checks.js'
 import type { FactoryDeps } from './deps.js'
 import { provenSection } from './fix-round.js'
+import type { NewPullRequest, OpenPullRequest, PullRequest } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { LoopStep } from './loop-step.js'
 import { autoMergeOff } from './merge-switch.js'
-import { attemptNote, markersRemain, prBody } from './messages.js'
+import { attemptNote, markersRemain, openedFor, prBody } from './messages.js'
 import type { WorkItem, WorkRun } from './model.js'
 import { prTitle } from './naming.js'
+import { replyOnPr } from './pr-reply.js'
 import { PushFailed, pushFailedText } from './push-text.js'
 import { provenRules, type Readers } from './readers.js'
 import {
@@ -286,7 +289,7 @@ export class Delivery {
       const stillOpen = this.readers
         .openProvenFindings(item.id, head, provenRules(settings))
         .filter((f) => f.proof.after_fix_head !== null)
-      const pr = await forge.openDraft({
+      const wanted: NewPullRequest = {
         repo: item.repo,
         head: item.branch,
         ...(target ? { base: target } : {}),
@@ -301,12 +304,21 @@ export class Delivery {
           provenSection(stillOpen),
           this.loopStep.loopText(item.id),
         ),
-      })
+      }
+      const pr: PullRequest | OpenPullRequest = await forge
+        .openDraft(wanted)
+        .catch((e: Error) => this.alreadyOpen(item, wanted, e))
       items.pulls.setPr(item.id, pr, target ?? null)
+      const found = 'head' in pr ? pr : undefined
+      const said = !found || (await this.adopted(item, found, wanted.body, head, run.id))
       // a refusal in the body is said: a later run that repeats it gets no comment
       for (const f of stillOpen)
-        if (f.proof.refusal)
+        if (said && f.proof.refusal)
           items.pulls.setRefusalSaid(f.proof.run_id, f.proof.finding_id, f.proof.refusal)
+      if (found) {
+        log(`adopted PR ${pr.url}`)
+        return { pushed: true, note, status, reading }
+      }
       items.event(item.id, 'factory', 'pr', `draft PR #${pr.number}: ${pr.url}`, { runId: run.id })
       log(`draft PR ${pr.url}`)
       return { pushed: true, note, status, reading }
@@ -319,6 +331,73 @@ export class Delivery {
       items.event(item.id, 'factory', 'pr', message, { runId: run.id })
       return { pushed: false, note: `${note}\n\n${message}`, status, reading }
     }
+  }
+
+  /**
+   * Opening the pull request failed (`e`): the one that is open for the branch already, into the
+   * branch the task targets. The factory opened it and stopped before it recorded it, GitHub's
+   * answer was lost, or a person opened it by hand. None, or one at a commit the factory did not
+   * push: the failure stands.
+   */
+  private async alreadyOpen(
+    item: WorkItem,
+    wanted: NewPullRequest,
+    e: Error,
+  ): Promise<OpenPullRequest> {
+    const found = await this.deps.forge?.findOpen?.(wanted).catch((why: Error) => {
+      this.base.log(`${item.id}: open pull requests of the branch not read: ${why.message}`)
+      return undefined
+    })
+    if (!found) throw e
+    // any head it pushed, not only this one: GitHub may show the pull request a moment behind
+    if (!this.items.pulls.pushed(item.id, found.head))
+      throw new Error(
+        `PR #${found.number} is open for the branch at ${found.head.slice(0, 7)}, a commit the factory did not push: not adopted (${e.message})`,
+      )
+    return found
+  }
+
+  /**
+   * Go on with a pull request the factory did not record opening. Its title, description and draft
+   * state stay as they are; what the factory would have written in it is a comment, unless it is
+   * there. A person's (without the factory's line in its description) is a pull request a human is
+   * on: the factory never turns auto-merge on for it. Returns whether the pull request has the text.
+   */
+  private async adopted(
+    item: WorkItem,
+    pr: OpenPullRequest,
+    body: string,
+    head: string,
+    runId: string | undefined,
+  ): Promise<boolean> {
+    const { items } = this.deps
+    const own = pr.body.includes(openedFor(item.id))
+    const by = own ? 'by the factory' : `by ${pr.author ?? 'someone else'}`
+    items.event(
+      item.id,
+      'factory',
+      'pr',
+      `adopted PR #${pr.number}: ${pr.url} (already open for the branch, opened ${by}; its title, description and draft state stay as they are)`,
+      { runId },
+    )
+    if (!own)
+      items.say(
+        item.id,
+        'pr',
+        humanEvent(pr.number, head, `the pull request was opened ${by}`, false),
+        runId,
+      )
+    const plain = (text: string) => text.replaceAll('\r\n', '\n').trim()
+    if (plain(pr.body) === plain(body)) return true
+    // without the closing line: the factory did not open this one with this text
+    const text = body.slice(0, body.lastIndexOf(openedFor(item.id))).trim()
+    return replyOnPr(
+      this.base,
+      item,
+      pr.number,
+      `**${item.id} goes on in this pull request:** it was already open for the branch.\n\n${text}\n\n— codetiller · ${item.id}`,
+      runId,
+    )
   }
 
   /** which attempt at the same work the task is, for its pull request; undefined = the only one */

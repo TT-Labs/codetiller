@@ -55,6 +55,15 @@ A break is made only where GitHub's syntax can begin one of these, so most text 
 
 A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space at the same places, for mentions and references only: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. A `#` before a word gets the space too (`PROJ-9 #close` becomes `PROJ-9 # close`: the commands other trackers read in commit messages), except a colour (`#fff`); `C#` stays. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
 
+### When a pull request is already open for the branch
+
+GitHub takes one open pull request per branch and base. When opening one fails, the factory looks for the one that is open for the task's branch into the branch the task targets, and **adopts** it. This happens when the factory stopped, or GitHub's answer was lost, before the pull request was recorded, and when a person opened one by hand. The timeline says `adopted PR #7: <link> (already open for the branch, opened by alice; …)`. From then on it is the task's pull request like any other: merging it completes the task, and closing it cancels the task.
+
+- Its title, description and draft state stay as they are. What the factory would have written in the description is posted as a comment, unless it is there already. A `Closes #N` is not part of the comment: add it to the description yourself if merging should close the issue.
+- A pull request a person opened gets no [auto-merge](configuration.md#auto-merge) from the factory: a human merges it.
+- Not adopted: a pull request from a fork, and one at a commit the factory did not push. For the latter the timeline says so, and the task stops at `REVIEW`; `tiller task verify <id>` tries again.
+- A pull request from the branch into another base is left alone. The factory opens its own.
+
 The task's state tells you where the verified work is:
 
 | State | Meaning |

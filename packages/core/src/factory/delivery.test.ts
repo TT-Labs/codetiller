@@ -1,8 +1,10 @@
-import { writeFileSync } from 'node:fs'
+import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { settled } from './auto-merge.js'
 import { checkEventRows } from './event-rows.testing.js'
+import type { OpenPullRequest } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { WorkItem } from './model.js'
 import { TaskRepo } from './repo.js'
@@ -138,4 +140,104 @@ it('a known-unstable test that passed at base and with the change counts a clean
   // the repository clears after one clean run
   const cleared = await listed(1)
   expect(cleared.items.repos.unstable('o/r').map((t) => t.test_id)).toEqual(['b.test.ts > other'])
+})
+
+/**
+ * A task whose pull request cannot be opened: GitHub answers 422, as when one is open for the
+ * branch. `open`: that one, given the head the factory pushed and the body it wanted.
+ */
+async function openedBefore(
+  open: (head: string, body: string) => OpenPullRequest | undefined,
+  comment: (body: string) => void = () => {},
+) {
+  let items: WorkItems | undefined
+  let body = ''
+  const fx = await lockfileTask({
+    passes: true,
+    prs: [],
+    before: (i) => {
+      items = i
+    },
+    forge: {
+      openDraft: async (pr) => {
+        body = pr.body
+        throw new Error('GitHub POST /repos/o/r/pulls: 422 A pull request already exists')
+      },
+      findOpen: async () => {
+        const pushed = items?.store.sql.all<{ head: string }>('SELECT head FROM work_pushes')
+        return open(pushed?.at(-1)?.head ?? '', body)
+      },
+      comment: async (_repo, _n, text) => comment(text),
+    },
+  })
+  onTestFinished(() => rmSync(fx.root, { recursive: true, force: true }))
+  return fx
+}
+
+const URL_9 = 'https://github.com/o/r/pull/9'
+
+it('a pull request the factory opened and did not record is adopted; the task ended without one for good', async () => {
+  const comments: string[] = []
+  // GitHub gives the text back with its own line ends
+  const fx = await openedBefore(
+    (head, body) => ({
+      number: 9,
+      url: URL_9,
+      head,
+      author: 'tiller[bot]',
+      body: body.replaceAll('\n', '\r\n'),
+    }),
+    (c) => comments.push(c),
+  )
+  const { items, item } = fx
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(items.pulls.pr(item.id)).toEqual({ number: 9, url: URL_9 })
+  expect(items.pulls.target(item.id)).toBeNull()
+  const texts = items.events(item.id).map((e) => e.text ?? '')
+  expect(texts).toContain(
+    `adopted PR #9: ${URL_9} (already open for the branch, opened by the factory; its title, description and draft state stay as they are)`,
+  )
+  expect(texts.some((t) => t.startsWith('push / PR failed'))).toBe(false)
+  // its text is there already, and auto-merge stays possible
+  expect(comments).toEqual([])
+  expect(settled(items.events(item.id), 9, 'any')).toBeUndefined()
+})
+
+it("a person's pull request for the branch is adopted as it is: the factory's text is a comment, auto-merge stays off", async () => {
+  const comments: string[] = []
+  const { items, item } = await openedBefore(
+    (head) => ({ number: 9, url: URL_9, head, author: 'alice', body: 'My own words' }),
+    (c) => comments.push(c),
+  )
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(items.events(item.id).map((e) => e.text)).toContain(
+    `adopted PR #9: ${URL_9} (already open for the branch, opened by alice; its title, description and draft state stay as they are)`,
+  )
+  expect(comments).toHaveLength(1)
+  expect(comments[0]).toContain('Bumped lodash in package.json.')
+  expect(comments[0]).toContain('## Verification')
+  expect(comments[0]).not.toContain('Opened by codetiller')
+  expect(settled(items.events(item.id), 9, 'any')).toBe('pull request')
+})
+
+it('a pull request at a commit the factory did not push is not adopted', async () => {
+  const foreign = await openedBefore(() => ({
+    number: 9,
+    url: URL_9,
+    head: 'f'.repeat(40),
+    body: '',
+  }))
+  expect(foreign.items.pulls.pr(foreign.item.id)).toBeUndefined()
+  expect(foreign.items.get(foreign.item.id)?.state).toBe('REVIEW')
+  expect(foreign.items.events(foreign.item.id).map((e) => e.text)).toContain(
+    'push / PR failed: PR #9 is open for the branch at fffffff, a commit the factory did not push: not adopted (GitHub POST /repos/o/r/pulls: 422 A pull request already exists)',
+  )
+})
+
+it('a pull request that cannot be opened with none open for the branch leaves the failure', async () => {
+  const none = await openedBefore(() => undefined)
+  expect(none.items.pulls.pr(none.item.id)).toBeUndefined()
+  expect(none.items.events(none.item.id).map((e) => e.text)).toContain(
+    'push / PR failed: GitHub POST /repos/o/r/pulls: 422 A pull request already exists',
+  )
 })

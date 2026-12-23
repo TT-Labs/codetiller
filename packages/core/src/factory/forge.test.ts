@@ -884,3 +884,52 @@ it('says when a comment was written and a review submitted', async () => {
   ])
   expect((await forge.comments('o/r', 7)).map((c) => c.at)).toEqual(['2026-12-21T10:00:00Z'])
 })
+
+it("finds the open pull request of the repository's own branch into the base; never a fork's", async () => {
+  const urls: string[] = []
+  const pull = (number: number, over: { from?: number; ref?: string; base?: string } = {}) => ({
+    number,
+    html_url: `https://github.com/o/r/pull/${number}`,
+    body: null,
+    user: { login: 'alice' },
+    head: { ref: over.ref ?? 'tiller/t-1', sha: `sha${number}`, repo: { id: over.from ?? 1 } },
+    base: { ref: over.base ?? 'trunk', repo: { id: 1 } },
+  })
+  let open: unknown[] = [
+    pull(1, { from: 2 }),
+    { ...pull(2), head: { ref: 'tiller/t-1', sha: 'gone', repo: null } },
+    pull(3, { ref: 'other' }),
+    pull(4, { base: 'next' }),
+    pull(5),
+  ]
+  const fetcher = (async (url: string) => {
+    urls.push(url)
+    return Response.json(url.includes('/pulls') ? open : { default_branch: 'trunk' })
+  }) as typeof fetch
+  const forge = new GitHubForge('tok', fetcher)
+  const pr = { repo: 'o/r', head: 'tiller/t-1' }
+  expect(await forge.findOpen(pr)).toEqual({
+    number: 5,
+    url: 'https://github.com/o/r/pull/5',
+    head: 'sha5',
+    body: '',
+    author: 'alice',
+  })
+  expect(urls[1]).toContain('/repos/o/r/pulls?state=open&head=o%3Atiller%2Ft-1&base=trunk&')
+  expect((await forge.findOpen({ ...pr, base: 'next' }))?.number).toBe(4)
+  open = open.slice(0, 4)
+  expect(await forge.findOpen(pr)).toBeUndefined()
+})
+
+it('says which account the factory acts as: asked once, and again after a failure', async () => {
+  let asked = 0
+  const fetcher = (async () => {
+    asked++
+    return asked === 1 ? new Response('', { status: 502 }) : Response.json({ login: 'jan' })
+  }) as unknown as typeof fetch
+  const forge = new GitHubForge('tok', fetcher)
+  await expect(forge.account()).rejects.toThrow('502')
+  expect(await forge.account()).toBe('jan')
+  expect(await forge.account()).toBe('jan')
+  expect(asked).toBe(2)
+})

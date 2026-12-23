@@ -61,7 +61,10 @@ export class PullSync {
       // a running item is picked up on the next pass: its comments stay unseen until then
       if (item.state === 'RUNNING') continue
       try {
-        const status = await forge.status(item.repo, pr.number)
+        const live = await forge.status(item.repo, pr.number)
+        // whose comments are the factory's: not those of a person whose pull request it adopted
+        const self = await Promise.resolve(forge.account?.()).catch(() => undefined)
+        const status = self === undefined ? live : { ...live, author: self }
         if (status.state === 'closed') {
           const what = status.merged ? 'merged' : 'closed without merge'
           const text = `PR #${pr.number} ${what}`
