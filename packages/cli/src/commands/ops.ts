@@ -98,9 +98,10 @@ export function register(program: Command) {
         console.log(
           `MCP clients: ${mcp.tools.join(', ')}${mcp.tools.includes('write') ? `, ${mcp.write_calls_per_day} writes a day per token, create_task ${mcp.create_task}` : ''}`,
         )
-      // the link carries the token once; the page keeps it and drops it from the address
+      // the link carries the token once, in the fragment (never sent to a server or its proxy's
+      // log); the page keeps it and drops it from the address
       const base = site ? site.origin : `http://127.0.0.1:${opts.apiOnly ? '5173' : opts.port}`
-      const url = `${base}/?token=${token}`
+      const url = `${base}/#token=${token}`
       const note = opts.apiOnly ? ` (API on :${opts.port}; web dev server on :5173)` : ''
       console.log(`tiller ui → ${url}${note}`)
       if (!factory.canRun) console.log('ANTHROPIC_API_KEY not set: tasks can be queued, not run')
