@@ -623,18 +623,26 @@ export class ReviewLoops {
     return this.db.one<StoredLoopStop>('SELECT * FROM work_review_loops WHERE item_id = ?', itemId)
   }
 
-  /** why the loop stopped at `head`; replaces an earlier stop of the task */
-  setStop(itemId: string, head: string, stop: LoopStop) {
+  /**
+   * Why the loop stopped at `head`; replaces an earlier stop of the task. The same stop after the
+   * same rounds, found again by a later delivery, is the stop it was: its time stays. False =
+   * nothing new stopped.
+   */
+  setStop(itemId: string, head: string, stop: LoopStop): boolean {
+    const rounds = this.rounds(itemId).length
+    const before = this.stop(itemId)
+    const again = before !== undefined && before.stop === stop && before.rounds === rounds
     this.db.run(
       `INSERT OR REPLACE INTO work_review_loops (item_id, head, stop, rounds, cost_usd, at)
        VALUES (?, ?, ?, ?, ?, ?)`,
       itemId,
       head,
       stop,
-      this.rounds(itemId).length,
+      rounds,
       this.spent(itemId),
-      this.db.now(),
+      again ? before.at : this.db.now(),
     )
+    return !again
   }
 
   /** the loop as the task page and the pull request show it; undefined = it never ran */

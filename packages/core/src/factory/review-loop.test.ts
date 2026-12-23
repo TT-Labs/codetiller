@@ -307,6 +307,14 @@ it('the store keeps rounds, findings and the stop; a refused finding stays refus
     p,
   )
   loops.setFinding(t.id, at(4, f('style', { weight: 'note' })), { counts: false, outcome: 'note' })
+  expect(loops.setStop(t.id, 'h2', 'no_findings')).toBe(true)
+  // a later delivery finds the loop stopped the same way: the stop keeps its time, the head moves
+  store.sql.run('UPDATE work_review_loops SET at = ? WHERE item_id = ?', '2026-01-01', t.id)
+  expect(loops.setStop(t.id, 'h3', 'no_findings')).toBe(false)
+  expect(loops.stop(t.id)).toMatchObject({ head: 'h3', at: '2026-01-01' })
+  // another reason is another stop
+  expect(loops.setStop(t.id, 'h3', 'max_rounds')).toBe(true)
+  expect(loops.stop(t.id)?.at).not.toBe('2026-01-01')
   loops.setStop(t.id, 'h2', 'no_findings')
   const s = loops.summary(t.id)
   expect(s?.findings.map((x) => [x.line, x.outcome, x.counts, x.reason])).toEqual([

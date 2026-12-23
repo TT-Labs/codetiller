@@ -1629,8 +1629,9 @@ export class Delivery {
       }
     }
     if ('stop' in next) {
-      loops.setStop(item.id, head, next.stop)
-      if (at.rounds || next.stop !== 'no_findings') {
+      // said when it stops, not again by each later delivery that finds it stopped
+      const stoppedNow = loops.setStop(item.id, head, next.stop)
+      if (stoppedNow && (at.rounds || next.stop !== 'no_findings')) {
         const text = `review loop stopped after ${at.rounds} round${at.rounds === 1 ? '' : 's'}: ${stopText(next.stop)}`
         items.event(item.id, 'factory', 'review', text)
         log(text)
