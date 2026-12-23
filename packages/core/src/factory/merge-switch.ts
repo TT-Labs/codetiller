@@ -291,6 +291,7 @@ export class MergeSwitch {
   private async factoryPushed(item: WorkItem, head: string): Promise<boolean | undefined> {
     const recorded = this.items.pulls.pushed(item.id, head)
     if (recorded !== undefined) return recorded
+    // compat: remove in release 0.4.0: the rest, for a pull request from before pushes were recorded
     const repo = this.base.paths.repo(item.id)
     if (!(await repo.exists())) return undefined
     if (!(await hasCommit(repo, head))) return false

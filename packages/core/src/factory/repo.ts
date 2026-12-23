@@ -89,6 +89,7 @@ export class TaskRepo {
     await exec('git', ['clone', '--quiet', '--local', '--no-checkout', src, this.holder])
     await this.git(['update-ref', `refs/heads/${branch}`, base])
     await this.git(['symbolic-ref', 'HEAD', `refs/heads/${branch}`])
+    // compat: remove in release 0.4.0: a workspace of the legacy layout, there before its git dir
     if (await exists(this.workTree)) {
       await this.git(['reset', '--quiet', '--mixed'])
       return

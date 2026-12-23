@@ -13,6 +13,7 @@ import {
   REVIEW_LEVELS,
   type ReviewLevel,
   type Store,
+  type TaskRun,
   UserError,
 } from '@codetiller/core'
 import type { Command } from 'commander'
@@ -284,8 +285,7 @@ function registerTaskFactoryCommands(task: Command) {
 
 async function taskFollowups(id: string | undefined, opts: FollowupsOpts) {
   await withFactory(
-    (factory) =>
-      followupsCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir }),
+    (factory, store) => followupsCommand(factory, id, opts, { artifacts: store.artifactsDir }),
     // with --json stdout carries the JSON alone: installs and verification report on stderr
     opts.json ? logToStderr : undefined,
   )
@@ -314,13 +314,10 @@ async function taskCreate(opts: {
 
 function taskList() {
   return withFactory(async (factory) => {
-    const totals = factory.items.totals()
-    const experiments = factory.items.experiments()
-    for (const i of factory.items.list()) {
-      const t = totals.get(i.id)
-      const mark = experiments.has(i.id) ? '[experiment] ' : ''
+    for (const i of factory.taskList()) {
+      const mark = i.experiment ? '[experiment] ' : ''
       console.log(
-        `${i.id.padEnd(6)} ${i.state.padEnd(18)} ${String(t?.runs ?? 0).padStart(2)} runs  $${(t?.cost_usd ?? 0).toFixed(2).padStart(6)}  ${mark}${i.title}`,
+        `${i.id.padEnd(6)} ${i.state.padEnd(18)} ${String(i.runs).padStart(2)} runs  $${i.cost_usd.toFixed(2).padStart(6)}  ${mark}${i.title}`,
       )
     }
   })
@@ -328,24 +325,23 @@ function taskList() {
 
 function taskShow(id: string) {
   return withFactory(async (factory, store) => {
-    const item = factory.items.get(id)
-    if (!item) throw new UserError(`no task ${id}`)
+    const view = await factory.taskView(id)
+    if (!view) throw new UserError(`no task ${id}`)
+    const { item, preflight, hold } = view
     console.log(
       `${item.id} ${item.state} · ${item.repo} · ${item.branch} · ${item.config}\n${item.title}\n`,
     )
-    const preflight = factory.items.preflight(id)
     if (preflight?.limits)
       console.log(
         `preflight  ${preflight.verdict}  limits: ${describeSizeLimits(preflight.limits)}`,
       )
     // the part before it in a split, as it stands now (a split of that part moves the wait)
-    const before = factory.orderOf(id)?.waitsFor
+    const before = view.order?.waitsFor
     if (before) console.log(`waits      ${before.text}`)
-    const hold = factory.heldBy(id)
     if (hold) console.log(`waits      ${hold.text}`)
-    await printRuns(factory, store, id)
-    if (before || hold || preflight?.limits || factory.items.runs(id).length) console.log('')
-    for (const e of factory.items.events(id)) {
+    await printRuns(view.runs, store)
+    if (before || hold || preflight?.limits || view.runs.length) console.log('')
+    for (const e of view.events) {
       const head = `${e.at.slice(11, 19)} ${e.actor.padEnd(7)} ${e.kind}${e.person ? ` (${e.person})` : ''}${e.via === 'mcp' ? ' via MCP' : ''}`
       console.log(e.text ? `${head}\n${e.text.replace(/^/gm, '    ')}` : head)
     }
@@ -353,12 +349,11 @@ function taskShow(id: string) {
 }
 
 /** The runs of a task in `task show`. */
-async function printRuns(factory: Factory, store: Store, id: string) {
-  for (const r of factory.items.runs(id)) {
+async function printRuns(runs: TaskRun[], store: Store) {
+  for (const r of runs) {
     const cost = r.cost_usd === null ? '?' : `$${r.cost_usd.toFixed(2)}`
-    const model = store.getConfig(r.config_id)?.model ?? '?'
     console.log(
-      `run ${r.seq}  ${model}  ${r.agent_exit ?? 'running'}  ${cost}  ${r.turns ?? '?'} turns`,
+      `run ${r.seq}  ${r.model ?? '?'}  ${r.agent_exit ?? 'running'}  ${cost}  ${r.turns ?? '?'} turns`,
     )
     // the limits it ran with and where each came from; older runs have no manifest
     const limits = await manifestLimitsLine(join(store.artifactsDir, r.id))
@@ -424,7 +419,7 @@ function taskApproach(id: string, opts: { approve?: boolean; correct?: string })
       const item = factory.correctApproach(id, text)
       return console.log(`${item.state}: approach corrected; the first run follows your text`)
     }
-    console.log(approachStatus(factory, id))
+    console.log(await approachStatus(factory, id))
   })
 }
 
@@ -446,18 +441,18 @@ async function readCorrection(src: string): Promise<string> {
 }
 
 /** What `tiller task approach <id>` prints without an option. */
-function approachStatus(factory: Factory, id: string): string {
-  const item = factory.items.get(id)
-  if (!item) throw new UserError(`no task ${id}`)
-  const a = factory.items.approach(id)
+async function approachStatus(factory: Factory, id: string): Promise<string> {
+  const view = await factory.taskView(id)
+  if (!view) throw new UserError(`no task ${id}`)
+  const { item, approach: a } = view
   if (!a) return `${id} has no approach`
   if (a.approved_text !== null) {
     const how = a.corrected ? 'corrected' : 'approved'
     return `approach ${how} by ${a.approved_by ?? 'a person'} (${a.approved_at}):\n\n${a.approved_text}`
   }
-  if (a.agent_text !== null) {
+  if (a.text !== null) {
     const next = item.state === 'WAITING_FOR_HUMAN' ? `\n\nNext: ${approachNext(id)}.` : ''
-    return `approach waiting for a person:\n\n${a.agent_text}${next}`
+    return `approach waiting for a person:\n\n${a.text}${next}`
   }
   if (a.run_id !== null)
     return `the agent's approach failed (see tiller task show ${id}): enqueue again to have it written again, or write it yourself (\`tiller task approach ${id} --correct <file|->\`)`
@@ -546,11 +541,10 @@ async function taskReview(
   } else if (rereadOnly.length)
     throw new UserError(`${rereadOnly.map(flag).join(', ')}: only with --reread`)
   await withFactory(
-    async (factory) => {
-      if (opts.reread)
-        return rereadCommand(factory, id, opts, { artifacts: factory.items.store.artifactsDir })
+    async (factory, store) => {
+      if (opts.reread) return rereadCommand(factory, id, opts, { artifacts: store.artifactsDir })
       if (!id) throw new UserError('which task: tiller task review <id>')
-      const item = factory.items.get(id)
+      const item = factory.task(id)
       if (!item) throw new UserError(`no task ${id}`)
       if (opts.prove && (opts.findings || opts.send !== undefined))
         throw new UserError(
@@ -559,18 +553,18 @@ async function taskReview(
       if (opts.deep && opts.findings)
         throw new UserError("--findings prints the deep reader's last reading too; not with --deep")
       if (opts.findings) {
-        const last = factory.items.pulls.review(id)
-        const deep = factory.items.pulls.review(id, 'deep')
-        const [proofs = [], deepProofs = []] = await factory.readingProofs(id, last, deep)
+        const view = await factory.taskView(id)
+        const last = view?.review
+        const deep = view?.deepReview
         if (!last?.report) console.log('no reading with a report on this task')
         else {
-          console.log(findingsText(last, proofs))
+          console.log(findingsText(last, last.proofs))
           if (last.report.findings.length)
             console.log(`\nsend: tiller task review ${id} --reading ${last.run_id} --send all|1,3`)
         }
         if (deep?.report) {
-          console.log(`\ndeep reader: ${findingsText(deep, deepProofs)}`)
-          if (deep.report.findings.length && (await factory.deepSendable(id)))
+          console.log(`\ndeep reader: ${findingsText(deep, deep.proofs)}`)
+          if (deep.report.findings.length && view?.deepSend)
             console.log(
               `\nsend: tiller task review ${id} --deep --reading ${deep.run_id} --send all|1,3`,
             )
@@ -679,9 +673,9 @@ function deepScopeLine(s: { globs: string[]; paths: string[]; changed: string[] 
 async function taskCi(id: string, opts: { fix?: boolean }) {
   await withFactory(async (factory) => {
     // before the sync: a mistyped id is said at once, not after every pull request was read
-    if (!factory.items.get(id)) throw new UserError(`no task ${id}`)
+    if (!factory.task(id)) throw new UserError(`no task ${id}`)
     await factory.syncPrs()
-    const ci = factory.items.pulls.ci(id)
+    const ci = (await factory.taskView(id))?.ci
     if (!ci) return console.log('no CI seen for this task (no pull request, or no token)')
     const failing = ci.failing.map((c) => c.name).join(', ')
     console.log(
@@ -699,7 +693,7 @@ async function taskVerify(id: string, opts: { acceptRemoved?: boolean; acceptChe
     const { accepted, done } = await factory.verifyAgain(id, opts)
     if (accepted.length) console.log(`accepted: ${accepted.join(', ').slice(0, 400)}`)
     await done
-    console.log(factory.items.get(id)?.state)
+    console.log(factory.task(id)?.state)
   })
 }
 
@@ -707,7 +701,7 @@ async function taskUpdate(id: string) {
   await withFactory(async (factory) => {
     const { result, done } = await factory.update(id)
     await done
-    const state = factory.items.get(id)?.state
+    const state = factory.task(id)?.state
     console.log(
       result === 'current'
         ? 'already on the current base branch'
@@ -731,8 +725,9 @@ function taskAttempts(id: string, opts: { models?: string; count?: number }) {
       .map((m) => m.trim())
       .filter(Boolean)
     const group = await factory.attempts(id, { models, count: opts.count })
+    const chosen = new Map(factory.attemptsOf(id)?.map((a) => [a.id, a.model]))
     for (const t of group)
-      console.log(`${t.id}  ${t.branch}  ${factory.items.model(t.id) ?? 'default model'}`)
+      console.log(`${t.id}  ${t.branch}  ${chosen.get(t.id) ?? 'default model'}`)
     console.log(`${group.length} attempts; queue them with \`tiller task enqueue <id>\``)
   })
 }

@@ -1,7 +1,8 @@
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { MessageAnalyst, Store, WorkItems } from '@codetiller/core'
+import { MessageAnalyst, Store } from '@codetiller/core'
+import { WorkItems } from '@codetiller/core/testing'
 import { afterEach, expect, it, vi } from 'vitest'
 import { analyzeCommand } from './analyze.js'
 

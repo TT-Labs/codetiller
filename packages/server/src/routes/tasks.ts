@@ -5,7 +5,8 @@ import {
   HARNESSES,
   mcpSettings,
   parseTranscript,
-  recommendsAll,
+  type TaskItem,
+  taskItem,
   UserError,
 } from '@codetiller/core'
 import { type Context, Hono } from 'hono'
@@ -35,9 +36,10 @@ const optional = (b: Record<string, unknown>, key: string, max = TEXT_MAX) =>
   b[key] === null ? undefined : field(b, key, max)
 
 /** A factory call that answers with the task; a failure goes through `failed`. */
-async function attempt<T>(c: Context<ApiEnv>, fn: () => T | Promise<T>) {
+async function attempt(c: Context<ApiEnv>, fn: () => TaskItem | Promise<TaskItem>) {
   try {
-    return c.json({ ok: true as const, item: await fn() })
+    // what the call returns is the factory's own row: only the declared fields go out
+    return c.json({ ok: true as const, item: taskItem(await fn()) })
   } catch (e) {
     return failed(c, e)
   }
@@ -45,25 +47,6 @@ async function attempt<T>(c: Context<ApiEnv>, fn: () => T | Promise<T>) {
 
 /** how the call came, for the timeline: `mcp` when through an MCP client (see `mcpGate`) */
 const viaOf = (c: Context<ApiEnv>) => (c.get('mcp') ? ('mcp' as const) : undefined)
-
-/** an entry of the factory that concluded nothing (no changes to verify) */
-const NO_VERDICT = {
-  status: 'none' as const,
-  failing: [] as string[],
-  removed: [] as string[],
-  gone: [] as string[],
-  sensitive: [] as string[],
-  unproven: [] as string[],
-  baseChecks: [] as string[],
-  checks: [] as string[],
-  more: {} as Record<string, number>,
-}
-
-/**
- * Where a task's approach stands: asked for and not written yet, written and waiting for a person,
- * the agent's run failed (a person may write it), approved (as written or corrected).
- */
-type ApproachState = 'requested' | 'waiting' | 'failed' | 'approved'
 
 /** Factory tasks. Mutations only queue/close work; nothing starts without a human. */
 export const taskRoutes = (ctx: ServerContext) => {
@@ -74,15 +57,8 @@ export const taskRoutes = (ctx: ServerContext) => {
   const readRunFile = (runId: string, rel: string) =>
     readFile(join(ctx.store.artifactsDir, runId, rel), 'utf8').catch(() => null)
   /** run (or the preflight's assessment run, or the approach's run) must belong to the task in the URL */
-  const ownRun = (id: string, runId: string) => {
-    if (!isSafeId(id) || !isSafeId(runId)) return undefined
-    const run = factory().items.run(runId)
-    if (run) return run.item_id === id ? { id: run.id, config_id: run.config_id } : undefined
-    return factory().items.preflight(id)?.run_id === runId ||
-      factory().items.approach(id)?.run_id === runId
-      ? { id: runId, config_id: '' }
-      : undefined
-  }
+  const ownRun = (id: string, runId: string) =>
+    isSafeId(id) && isSafeId(runId) ? factory().taskRun(id, runId) : undefined
 
   /** the harness of the task's config; undefined when the config cannot be read any more */
   const taskHarness = (id: string) =>
@@ -93,48 +69,9 @@ export const taskRoutes = (ctx: ServerContext) => {
         () => undefined,
       )
 
-  /** the task's approach as the page shows it; `state` says where it stands */
-  const approachOf = (id: string) => {
-    const a = factory().items.approach(id)
-    if (!a) return null
-    const state: ApproachState =
-      a.approved_text !== null
-        ? 'approved'
-        : a.agent_text !== null
-          ? 'waiting'
-          : a.run_id !== null
-            ? 'failed'
-            : 'requested'
-    return {
-      state,
-      requested: a.requested,
-      text: a.agent_text,
-      approved_text: a.approved_text,
-      approved_by: a.approved_by,
-      approved_at: a.approved_at,
-      corrected: a.corrected,
-      run_id: a.run_id,
-      cost_usd: a.cost_usd,
-      written_at: a.written_at,
-    }
-  }
-
   return (
     new Hono<ApiEnv>()
-      .get('/', (c) => {
-        const items = factory().items
-        const totals = items.totals()
-        const experiments = items.experiments()
-        return c.json({
-          items: items.list().map((i) => ({
-            ...i,
-            /** run to try the factory itself: left out of the metrics */
-            experiment: experiments.has(i.id),
-            runs: totals.get(i.id)?.runs ?? 0,
-            cost_usd: totals.get(i.id)?.cost_usd ?? 0,
-          })),
-        })
-      })
+      .get('/', (c) => c.json({ items: factory().taskList() }))
       .get('/options', async (c) => c.json(await factory().options()))
       .get('/status', (c) => c.json(factory().status()))
       // factory settings a human changes from the UI: the default model of each harness
@@ -222,113 +159,29 @@ export const taskRoutes = (ctx: ServerContext) => {
       })
       .get('/:id', async (c) => {
         const id = c.req.param('id')
-        const item = isSafeId(id) ? factory().items.get(id) : undefined
-        if (!item) return c.json({ error: 'task not found' }, 404)
-        const events = factory().items.events(id)
-        // the factory's latest verdict; a human's acceptance of removed tests is not one
-        const verified = events.findLast((e) => e.kind === 'verification' && e.actor === 'factory')
-        // which artifacts each run has, so the UI offers only views that exist
-        const runs = await Promise.all(
-          factory()
-            .items.runs(id)
-            .map(async (run) => {
-              const files = await runFilesPresent(ctx.store.artifactsDir, run.id)
-              return {
-                ...run,
-                /** the model this run used */
-                model: ctx.store.getConfig(run.config_id)?.model ?? null,
-                files,
-              }
-            }),
-        )
-        const review = factory().items.pulls.review(id)
-        const deepReview = factory().items.pulls.review(id, 'deep')
-        const [reviewProofs = [], deepProofs = []] = await factory().readingProofs(
-          id,
-          review,
-          deepReview,
-        )
-        const deepSend = deepReview
-          ? await factory()
-              .deepSendable(id)
-              .catch(() => false)
-          : false
-        // a config file that is gone must not take the page down
-        const model = await factory()
-          .modelOf(id)
-          .catch(() => null)
+        const view = isSafeId(id) ? await factory().taskView(id) : undefined
+        if (!view) return c.json({ error: 'task not found' }, 404)
         return c.json({
-          item,
-          runs,
-          // without `detail`: it is what the factory decides by, and may hold text from GitHub
-          events: events.map(({ detail: _, ...e }) => e),
-          pr: factory().items.pulls.pr(id) ?? null,
-          /** how the PR stands against the branch it targets at the last sync: current, behind, conflict */
-          prState: factory().items.pulls.state(id) ?? null,
-          /** the branch the PR targets, as recorded when it opened; null = the default branch (or no PR) */
-          prTarget: factory().items.pulls.target(id) ?? null,
-          /** the factory's latest verdict on the branch; null = never verified */
-          verification: verified
-            ? {
-                /** newly failing tests, tests that no longer run, changed files that decide the checks */
-                ...(verified.verdict ?? NO_VERDICT),
-                text: verified.text ?? '',
-                run_id: verified.run_id,
-                at: verified.at,
-              }
-            : null,
-          /** the repository's own CI on the pull request, as last seen; null = never looked at */
-          ci: factory().items.pulls.ci(id) ?? null,
-          /**
-           * the second reader's latest reading of the change (advisory); null = none. `proofs`: its
-           * tests per finding (proven or claimed, the result on the branch and after the fix, a
-           * proven one still open at the branch's head); empty = the reading proved nothing
-           */
-          review: review ? { ...review, proofs: reviewProofs } : null,
-          /** the deep reader's latest reading, of a change to a path of `review.deep`; null = none */
-          deepReview: deepReview ? { ...deepReview, proofs: deepProofs } : null,
-          /** a person may send the deep reader's findings by hand (`review.deep_send`) */
-          deepSend,
-          reviewCost: factory().items.pulls.reviewCost(id),
-          /**
-           * the review loop (`review.fix: auto`): its rounds with their cost, each finding it weighed
-           * with its outcome (open and refused first), and why it stopped; null = it never ran
-           */
-          reviewLoop: factory().items.loops.summary(id) ?? null,
-          /** assessment before the first run: verdict, estimates, proposed split; null = none yet */
-          preflight: factory().items.preflight(id) ?? null,
+          ...view,
+          runs: await Promise.all(
+            view.runs.map(async (run) => ({
+              ...run,
+              /** which artifacts the run has, so the UI offers only views that exist */
+              files: await runFilesPresent(ctx.store.artifactsDir, run.id),
+            })),
+          ),
+          // what the installation sets, for showing the task against it
           preflightLimits: factory().preflightLimits ?? null,
-          /**
-           * the approach before the first run: what the agent wrote, what a person approved (and
-           * who), and where it stands; null = none asked for or written
-           */
-          approach: approachOf(id),
           /** the factory writes approaches when asked (`factory.approach.enabled`) */
           approachEnabled: factory().approachEnabled,
-          /** every question of the preflight carries a recommendation: Accept recommendations */
-          preflightRecommends: recommendsAll(
-            factory().items.preflight(id)?.report?.questions ?? [],
-          ),
-          /** a part of a split: its place in the series and the part it waits for; null = not a part */
-          order: factory().orderOf(id),
-          /**
-           * what the task waits for by its files before its first run (a running task or an open
-           * pull request its preflight estimate overlaps with), and why; null = nothing
-           */
-          hold: factory().heldBy(id),
-          attempts: factory().attemptsOf(id),
-          /** run to try the factory itself: left out of the metrics */
-          experiment: factory().items.experiments().has(id),
-          /** the model of the next run, where it comes from, and what a human may choose */
-          model,
-          models: model ? factory().modelSettings().models[model.harness] : [],
+          /** what a human may choose for the next run */
+          models: view.model ? factory().modelSettings().models[view.model.harness] : [],
           canRun: factory().canRun,
         })
       })
       .get('/:id/diff', async (c) => {
         const id = c.req.param('id')
-        if (!isSafeId(id) || !factory().items.get(id))
-          return c.json({ error: 'task not found' }, 404)
+        if (!isSafeId(id) || !factory().task(id)) return c.json({ error: 'task not found' }, 404)
         return c.json({ text: await factory().diff(id) })
       })
       .post('/:id/enqueue', async (c) => {
@@ -477,7 +330,8 @@ export const taskRoutes = (ctx: ServerContext) => {
         if (!run) return c.json({ error: 'run not found' }, 404)
         const raw = (await readRunFile(run.id, 'transcript.jsonl')) ?? ''
         // a preflight's or an approach's run records no config of its own: it ran on the task's
-        const harness = (ctx.store.getConfig(run.config_id)?.harness ??
+        const config = run.config_id === null ? undefined : ctx.store.getConfig(run.config_id)
+        const harness = (config?.harness ??
           (await taskHarness(c.req.param('id'))) ??
           'claude-code') as Config['harness']
         return c.json({ events: parseTranscript(harness, raw) })

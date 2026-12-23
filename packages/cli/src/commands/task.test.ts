@@ -1,15 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import {
-  DockerSandbox,
-  Factory,
-  GitWorkspaces,
-  Store,
-  UserError,
-  WorkItems,
-} from '@codetiller/core'
+import { DockerSandbox, GitWorkspaces, Store, UserError } from '@codetiller/core'
+import { Factory, seedTasks, WorkItems } from '@codetiller/core/testing'
 import { Command } from 'commander'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findingsText, parseWhich, registerTask } from './task.js'
@@ -335,6 +329,215 @@ describe('a part of a split waiting for the part before it', () => {
   })
 })
 
+describe('what the reading commands print', () => {
+  let root: string
+  let store: Store
+  let items: WorkItems
+  let factory: Factory
+  let ids: ReturnType<typeof seedTasks>
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-01T10:00:00.000Z') })
+    root = await mkdtemp(join(tmpdir(), 'tiller-print-'))
+    store = new Store(':memory:', join(root, 'artifacts'))
+    items = new WorkItems(store)
+    ids = seedTasks(items)
+    factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+    })
+    env.factory = factory
+    env.store = store
+  })
+  afterEach(async () => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    store.close()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  /** what `tiller task …` prints */
+  const printed = async (...args: string[]) => {
+    const out: string[] = []
+    const log = vi
+      .spyOn(console, 'log')
+      .mockImplementation((...a: unknown[]) => void out.push(a.join(' ')))
+    const p = new Command('tiller').exitOverride()
+    registerTask(p)
+    await p.parseAsync(['task', ...args], { from: 'user' })
+    log.mockRestore()
+    return out.join('\n')
+  }
+
+  it('`task list`', async () => {
+    expect(await printed('list')).toMatchInlineSnapshot(`
+      "T-1    PR_OPEN             2 runs  $  0.52  [experiment] Sort the list
+      T-2    WAITING_FOR_HUMAN   1 runs  $  0.00  Name the list
+      T-3    IMPORTED            0 runs  $  0.00  Count the list
+      T-4    IMPORTED            0 runs  $  0.00  Sort it by date"
+    `)
+  })
+
+  it('`task show`: with everything a task has, with little, and waiting', async () => {
+    expect(await printed('show', ids.full)).toMatchInlineSnapshot(`
+      "T-1 PR_OPEN · o/r · tiller/t-1 · c0
+      Sort the list
+
+      preflight  too_large  limits: 10 files (project) · 3 concepts (default) · tolerance 0.2 (default) · judged for claude-sonnet-5-5
+      run 1  claude-sonnet-5-5  ok  $0.25  3 turns
+      run 2  claude-sonnet-5-5  running  ?  ? turns
+
+      10:00:00 human   created
+      10:00:00 human   message (alice) via MCP
+          go on
+      10:00:00 agent   summary
+          Sorted it.
+      10:00:00 factory verification
+          verification passed: 3 tests
+      10:00:00 factory verification
+          verification failed: 1 of 3 tests newly failing
+          - a > b
+      10:00:00 factory state
+          model API rate limit
+      10:00:00 factory enqueued
+          review round 1 of 2"
+    `)
+    expect(await printed('show', ids.sparse)).toMatchInlineSnapshot(`
+      "T-2 WAITING_FOR_HUMAN · o/r · tiller/t-2 · c0
+      Name the list
+
+      run 1  claude-sonnet-5-5  running  ?  ? turns
+
+      10:00:00 human   created
+      10:00:00 factory verification
+          skipped: no changes on the branch"
+    `)
+    expect(await printed('show', ids.bare)).toMatchInlineSnapshot(`
+      "T-3 IMPORTED · o/r · tiller/t-3 · c0
+      Count the list
+
+      10:00:00 human   created"
+    `)
+    expect(await printed('show', ids.part)).toMatchInlineSnapshot(`
+      "T-4 IMPORTED · o/r · tiller/t-4 · c0
+      Sort it by date
+
+      waits      starts when T-1 (the part before it) is merged
+      waits      waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed
+
+      10:00:00 human   created"
+    `)
+  })
+
+  it('`task approach`: approved, asked for, failed, none', async () => {
+    expect(await printed('approach', ids.full)).toMatchInlineSnapshot(`
+      "approach corrected by alice (2026-12-01T10:00:00.000Z):
+
+      Sort by name."
+    `)
+    expect(await printed('approach', ids.sparse)).toMatchInlineSnapshot(
+      `"asked for an approach; not written yet (WAITING_FOR_HUMAN)"`,
+    )
+    items.setApproachWritten(ids.sparse, {
+      agent_text: null,
+      run_id: 'ap-2',
+      cost_usd: null,
+      turns: null,
+      duration_s: null,
+    })
+    expect(await printed('approach', ids.sparse)).toMatchInlineSnapshot(
+      `"the agent's approach failed (see tiller task show T-2): enqueue again to have it written again, or write it yourself (\`tiller task approach T-2 --correct <file|->\`)"`,
+    )
+    expect(await printed('approach', ids.bare)).toMatchInlineSnapshot(`"T-3 has no approach"`)
+  })
+
+  it('`task review --findings`: both readers with their proofs, and no reading', async () => {
+    expect(await printed('review', ids.full, '--findings')).toMatchInlineSnapshot(`
+      "reading rv-1 of h123456 (concerns, 2026-12-01T10:00:00.000Z)
+
+      1. [quality] \`src/a.ts:3\` off by one: sorts twice (failing case: [] → 1)
+         proven, still open: test \`src/a.proof.test.ts\` › \`case 1\`
+         on the branch at h123456: failed: expected 1 to be 2
+         after the fix: failed at h2
+         refused by the agent: wrong test
+      2. [note] \`src/a.ts:3\` naming: sorts twice
+         claimed: test \`src/a.proof.test.ts\`
+         on the branch at h123456: passed (passed): the test passed
+         after the fix: not run yet
+
+      send: tiller task review T-1 --reading rv-1 --send all|1,3
+
+      deep reader: reading rv-2 of h123456 (concerns, 2026-12-01T10:00:00.000Z)
+
+      1. [quality] \`src/a.ts:3\` injection: sorts twice (failing case: [] → 1)
+         proven, still open: test \`src/a.proof.test.ts\` › \`case 1\`
+         on the branch at h123456: failed: expected 1 to be 2
+         after the fix: failed at h2
+         refused by the agent: wrong test
+
+      send: tiller task review T-1 --deep --reading rv-2 --send all|1,3"
+    `)
+    expect(await printed('review', ids.sparse, '--findings')).toMatchInlineSnapshot(
+      `"no reading with a report on this task"`,
+    )
+  })
+
+  it('`task ci`: failing, none, and never seen', async () => {
+    vi.spyOn(factory, 'syncPrs').mockResolvedValue({ queued: [], closed: [], errors: [] })
+    expect(await printed('ci', ids.full)).toMatchInlineSnapshot(
+      `"CI failed at h123456 (3 checks; failing: build, lint; sent to the agent 1×)"`,
+    )
+    expect(await printed('ci', ids.sparse)).toMatchInlineSnapshot(
+      `"CI none at h3 (0 checks; sent to the agent 0×)"`,
+    )
+    expect(await printed('ci', ids.bare)).toMatchInlineSnapshot(
+      `"no CI seen for this task (no pull request, or no token)"`,
+    )
+  })
+
+  it('`task attempts`: each with its branch and its model', async () => {
+    const models = { 'claude-code': ['claude-sonnet-5-5', 'claude-opus-5-5'], codex: [] }
+    env.factory = new Factory({
+      items,
+      sandbox: new DockerSandbox(),
+      workspaces: new GitWorkspaces(join(root, '.cache')),
+      root,
+      models,
+      attempts: { max: 2 },
+    })
+    await mkdir(join(root, 'configs'))
+    await writeFile(
+      join(root, 'configs', 'c0.yaml'),
+      'name: c0\nharness: claude-code\nmodel: claude-sonnet-5-5\nskills: []\nprompt_template: p.md\nlimits: { max_turns: 10, timeout_s: 60, budget_usd: 1 }\n',
+    )
+    const task = () =>
+      items.create({
+        title: 'Try',
+        body: 'b',
+        repo: 'o/r',
+        dataset: 'ds',
+        config: 'c0',
+        base_commit: 'abc',
+        source: 'manual',
+        external_url: null,
+      }).id
+    expect(await printed('attempts', task(), '--count', '2')).toMatchInlineSnapshot(`
+      "T-5  tiller/t-5  default model
+      T-6  tiller/t-6-try  default model
+      2 attempts; queue them with \`tiller task enqueue <id>\`"
+    `)
+    expect(
+      await printed('attempts', task(), '--models', 'claude-sonnet-5-5,claude-opus-5-5'),
+    ).toMatchInlineSnapshot(`
+      "T-7  tiller/t-7  claude-sonnet-5-5
+      T-8  tiller/t-8-try  claude-opus-5-5
+      2 attempts; queue them with \`tiller task enqueue <id>\`"
+    `)
+  })
+})
+
 describe('errors of an import and of a sync', () => {
   const out: string[] = []
   const err: string[] = []
@@ -390,7 +593,7 @@ describe('errors of an import and of a sync', () => {
 
   it('`task ci` on a task that is not there says so before it reads any pull request', async () => {
     const syncPrs = vi.fn(async () => ({ queued: [], closed: [], errors: [] }))
-    env.factory = { items: { get: () => undefined }, syncPrs }
+    env.factory = { task: () => undefined, syncPrs }
     const e = await tiller('ci', 'T-404').then(
       () => undefined,
       (x) => x,

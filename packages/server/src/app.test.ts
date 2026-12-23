@@ -3,15 +3,9 @@ import type { AddressInfo } from 'node:net'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  DockerSandbox,
-  Factory,
-  GitWorkspaces,
-  repoSettings,
-  Store,
-  WorkItems,
-} from '@codetiller/core'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { DockerSandbox, GitWorkspaces, repoSettings, Store } from '@codetiller/core'
+import { Factory, seedTasks, WorkItems } from '@codetiller/core/testing'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApi } from './app.js'
 import { startServer } from './serve.js'
 
@@ -1795,4 +1789,467 @@ it("a task created through MCP runs with its repository's profile and config, no
   })
   expect(((await human.json()) as { error: string }).error).toMatch(/^config mine: /)
   own.close()
+})
+
+/**
+ * What JSON values of one kind look like together: each key with the types it has, `null` among
+ * them when it may be null, `key?` when it may be missing, `orNull` around an object or a list
+ * that may be null.
+ */
+function shape(values: unknown[]): unknown {
+  const some = values.filter((v) => v !== null)
+  const orNull = (s: unknown) => (some.length < values.length ? { orNull: s } : s)
+  if (some.length && some.every(Array.isArray)) return orNull([shape(some.flat())])
+  if (some.length && some.every((v) => typeof v === 'object')) {
+    const objects = some as Record<string, unknown>[]
+    const keys = [...new Set(objects.flatMap((o) => Object.keys(o)))]
+    return orNull(
+      Object.fromEntries(
+        keys.map((k) => {
+          const having = objects.filter((o) => k in o)
+          return [having.length < objects.length ? `${k}?` : k, shape(having.map((o) => o[k]))]
+        }),
+      ),
+    )
+  }
+  return [...new Set(values.map((v) => (v === null ? 'null' : typeof v)))].sort().join('|')
+}
+
+describe('the JSON of a task', () => {
+  let dir: string
+  let own: Store
+  let items: WorkItems
+  let app: ReturnType<typeof createApi>
+  let ids: ReturnType<typeof seedTasks>
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'tiller-json-'))
+    await mkdir(join(dir, 'configs'))
+    await writeFile(
+      join(dir, 'configs', 'c0.yaml'),
+      'name: c0\nharness: claude-code\nmodel: claude-sonnet-5-5\nskills: []\nprompt_template: p.md\nlimits: { max_turns: 10, timeout_s: 60, budget_usd: 1 }\n',
+    )
+    own = new Store(':memory:', join(dir, 'artifacts'))
+    await writeFile(join(await own.runDir('run-1'), 'prompt.md'), 'p')
+    items = new WorkItems(own)
+    ids = seedTasks(items)
+    app = createApi({
+      store: own,
+      root: dir,
+      factory: new Factory({
+        items,
+        sandbox: new DockerSandbox(),
+        workspaces: new GitWorkspaces(join(dir, '.cache')),
+        root: dir,
+        models: { 'claude-code': ['claude-sonnet-5-5'], codex: [] },
+        preflight: {
+          enabled: true,
+          max_files: 10,
+          max_concepts: 3,
+          tolerance: 0.2,
+          accept_recommendations: false,
+        },
+      }),
+    })
+  })
+  afterEach(async () => {
+    own.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const json = async (path: string, body?: unknown, method = 'POST') => {
+    const r = await app.request(
+      `/api/tasks${path}`,
+      body === undefined
+        ? undefined
+        : {
+            method,
+            body: JSON.stringify(body),
+            headers: { 'content-type': 'application/json', host: 'localhost' },
+          },
+    )
+    expect([path, r.status]).toEqual([path, 200])
+    return (await r.json()) as Record<string, unknown>
+  }
+  /** the answer of a write of each kind: on a task with every value, and on one without */
+  const writes = () =>
+    Promise.all([
+      json(`/${ids.full}/enqueue`, { message: 'go' }),
+      json(`/${ids.full}/experiment`, { on: false }, 'PUT'),
+      json(`/${ids.bare}/model`, { model: 'claude-sonnet-5-5' }, 'PUT'),
+      json(`/${ids.sparse}/cancel`, {}),
+    ])
+
+  const ITEM = {
+    id: 'string',
+    title: 'string',
+    body: 'string',
+    repo: 'string',
+    dataset: 'string',
+    config: 'string',
+    base_commit: 'string',
+    branch: 'string',
+    state: 'string',
+    session_id: 'null|string',
+    source: 'string',
+    external_url: 'null|string',
+    created_at: 'string',
+    updated_at: 'string',
+  }
+
+  it('the list: its keys, and which may be null', async () => {
+    const { items: list, ...rest } = await json('')
+    expect(rest).toEqual({})
+    expect(shape(list as unknown[])).toEqual({
+      ...ITEM,
+      experiment: 'boolean',
+      runs: 'number',
+      cost_usd: 'number',
+    })
+  })
+
+  it("a write's item: its keys, and which may be null", async () => {
+    expect(shape(await writes())).toEqual({ ok: 'boolean', item: ITEM })
+  })
+
+  it('a new column of a table is in no answer', async () => {
+    for (const table of [
+      'work_items',
+      'work_runs',
+      'work_events',
+      'work_reviews',
+      'work_ci',
+      'work_preflights',
+      'work_approaches',
+      'work_review_rounds',
+      'work_review_findings',
+      'work_review_loops',
+      'work_prs',
+      'work_pr_state',
+      'work_order',
+      'work_attempts',
+      'work_proofs',
+    ])
+      own.sql.raw.exec(`ALTER TABLE ${table} ADD COLUMN new_column TEXT DEFAULT 'new value'`)
+    const answers = {
+      list: await json(''),
+      full: await json(`/${ids.full}`),
+      sparse: await json(`/${ids.sparse}`),
+      part: await json(`/${ids.part}`),
+      writes: await writes(),
+    }
+    // the rows themselves have it, so there is something to leave out
+    expect(items.get(ids.full)).toHaveProperty('new_column', 'new value')
+    for (const [name, answer] of Object.entries(answers))
+      expect([name, JSON.stringify(answer).includes('new_column')]).toEqual([name, false])
+  })
+
+  it('the detail: its keys at every level, and which may be null', async () => {
+    const details = await Promise.all(Object.values(ids).map((id) => json(`/${id}`)))
+    // what a reading's finding, a proof and a reading have; the deep one here has no null in some
+    const finding = {
+      id: 'number',
+      kind: 'string',
+      weight: 'string',
+      file: 'string',
+      line: 'number',
+      title: 'string',
+      detail: 'string',
+      test: 'string',
+      test_name: 'string',
+      assertion: 'string',
+      scenario: 'string',
+    }
+    const { id: _, ...resolved } = finding
+    const proof = {
+      finding_id: 'number',
+      run_id: 'string',
+      head: 'string',
+      state: 'string',
+      test_path: 'string',
+      test_name: 'string',
+      reason: 'null',
+      detail: 'string',
+      result_on_branch: 'string',
+      result_after_fix: 'string',
+      after_fix_head: 'string',
+      refusal: 'string',
+      open: 'boolean',
+    }
+    const reading = {
+      run_id: 'string',
+      item_id: 'string',
+      head: 'string',
+      reader: 'string',
+      verdict: 'string',
+      cost_usd: 'null|number',
+      turns: 'null|number',
+      duration_s: 'null|number',
+      created_at: 'string',
+      scope: 'string',
+      sent: { orNull: ['number'] },
+      base: 'null|string',
+    }
+    const lists = {
+      failing: ['string'],
+      removed: ['string'],
+      gone: ['string'],
+      sensitive: ['string'],
+      unproven: ['string'],
+      baseChecks: ['string'],
+      checks: ['string'],
+      more: { 'failing?': 'number' },
+      'proof?': 'string',
+      'steps?': [{ package: 'string', from: 'string', to: 'null', step: 'string' }],
+      'lockfiles?': ['string'],
+      'head?': 'string',
+      'unstable?': ['string'],
+    }
+    expect(shape(details)).toEqual({
+      item: ITEM,
+      runs: [
+        {
+          id: 'string',
+          item_id: 'string',
+          seq: 'number',
+          config_id: 'string',
+          session_id: 'null|string',
+          started_at: 'string',
+          finished_at: 'null|string',
+          duration_s: 'null|number',
+          cost_usd: 'null|number',
+          turns: 'null|number',
+          agent_exit: 'null|string',
+          signal: 'null|string',
+          commit_sha: 'null|string',
+          diff_files: 'null|number',
+          diff_lines: 'null|number',
+          model: 'string',
+          files: ['string'],
+        },
+      ],
+      events: [
+        {
+          id: 'number',
+          item_id: 'string',
+          at: 'string',
+          actor: 'string',
+          kind: 'string',
+          text: 'null|string',
+          run_id: 'null|string',
+          verdict: { orNull: { status: 'string', ...lists } },
+          person: 'null|string',
+          cause: 'null|string',
+          via: 'null|string',
+        },
+      ],
+      pr: { orNull: { number: 'number', url: 'string' } },
+      prState: { orNull: { sync: 'string', checked_at: 'string' } },
+      prTarget: 'null|string',
+      verification: {
+        orNull: { status: 'string', ...lists, text: 'string', run_id: 'null|string', at: 'string' },
+      },
+      ci: {
+        orNull: {
+          item_id: 'string',
+          head: 'string',
+          state: 'string',
+          failing: [{ name: 'string', url: 'null|string', 'job?': 'number' }],
+          total: 'number',
+          sent_head: 'null|string',
+          attempts: 'number',
+          checked_at: 'string',
+        },
+      },
+      review: {
+        orNull: {
+          ...reading,
+          report: {
+            orNull: {
+              summary: 'string',
+              findings: [{ ...finding, scenario: 'null|string' }],
+              round: { from: 'string', resolved: [resolved] },
+            },
+          },
+          proofs: [
+            {
+              ...proof,
+              test_name: 'null|string',
+              reason: 'null|string',
+              result_after_fix: 'null|string',
+              after_fix_head: 'null|string',
+              refusal: 'null|string',
+            },
+          ],
+        },
+      },
+      deepReview: {
+        orNull: {
+          ...reading,
+          report: { orNull: { summary: 'string', findings: [finding] } },
+          proofs: [proof],
+        },
+      },
+      deepSend: 'boolean',
+      reviewCost: 'number',
+      reviewLoop: {
+        orNull: {
+          rounds: [
+            {
+              item_id: 'string',
+              n: 'number',
+              head: 'string',
+              state: 'string',
+              run_id: 'null|string',
+              answer_head: 'null|string',
+              created_at: 'string',
+              updated_at: 'string',
+              event_id: 'null|number',
+              run_cost_usd: 'number',
+              readings_cost_usd: 'number',
+            },
+          ],
+          findings: [
+            {
+              id: 'number',
+              item_id: 'string',
+              finding_id: 'number',
+              key: 'string',
+              reader: 'string',
+              tag: 'string',
+              title: 'string',
+              file: 'string',
+              line: 'null|number',
+              detail: 'string',
+              scenario: 'null|string',
+              counts: 'boolean',
+              outcome: 'string',
+              round: 'null|number',
+              number: 'null|number',
+              reading: 'string',
+              test: 'null|string',
+              reason: 'null|string',
+              created_at: 'string',
+              updated_at: 'string',
+            },
+          ],
+          stop: {
+            orNull: {
+              item_id: 'string',
+              head: 'string',
+              stop: 'string',
+              rounds: 'number',
+              cost_usd: 'number',
+              at: 'string',
+            },
+          },
+          cost_usd: 'number',
+        },
+      },
+      preflight: {
+        orNull: {
+          item_id: 'string',
+          run_id: 'null|string',
+          verdict: 'string',
+          report: {
+            orNull: {
+              summary: 'string',
+              files: ['string'],
+              concepts: ['string'],
+              dependencies: ['string'],
+              risks: ['string'],
+              questions: ['string'],
+              subtasks: [{ title: 'string', body: 'string' }],
+            },
+          },
+          limits: {
+            orNull: {
+              enabled: 'boolean',
+              max_files: 'number',
+              max_concepts: 'number',
+              tolerance: 'number',
+              accept_recommendations: 'boolean',
+              source: 'string',
+              model: 'string',
+              from: {
+                enabled: 'string',
+                max_files: 'string',
+                max_concepts: 'string',
+                tolerance: 'string',
+                accept_recommendations: 'string',
+              },
+            },
+          },
+          cost_usd: 'null|number',
+          turns: 'null|number',
+          duration_s: 'null|number',
+          created_at: 'string',
+        },
+      },
+      preflightLimits: {
+        enabled: 'boolean',
+        max_files: 'number',
+        max_concepts: 'number',
+        tolerance: 'number',
+        accept_recommendations: 'boolean',
+      },
+      approach: {
+        orNull: {
+          state: 'string',
+          requested: 'boolean',
+          text: 'null|string',
+          approved_text: 'null|string',
+          approved_by: 'null|string',
+          approved_at: 'null|string',
+          corrected: 'boolean',
+          run_id: 'null|string',
+          cost_usd: 'null|number',
+          written_at: 'null|string',
+        },
+      },
+      approachEnabled: 'boolean',
+      preflightRecommends: 'boolean',
+      order: {
+        orNull: {
+          parent: 'string',
+          position: 'number',
+          total: 'number',
+          after: 'string',
+          waitsFor: { id: 'string', state: 'string', text: 'string' },
+        },
+      },
+      hold: {
+        orNull: {
+          id: 'string',
+          state: 'string',
+          why: 'string',
+          pr: 'number',
+          files: ['string'],
+          waits: 'boolean',
+          text: 'string',
+        },
+      },
+      attempts: {
+        orNull: [
+          {
+            id: 'string',
+            position: 'number',
+            state: 'string',
+            model: 'null|string',
+            pr: 'null|number',
+          },
+        ],
+      },
+      experiment: 'boolean',
+      model: {
+        model: 'string',
+        source: 'string',
+        chosen: 'null|string',
+        fallback: 'string',
+        harness: 'string',
+      },
+      models: ['string'],
+      canRun: 'boolean',
+    })
+  })
 })

@@ -1,16 +1,15 @@
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   DockerSandbox,
-  Factory,
   GitWorkspaces,
   type McpSettings,
   Store,
   WORK_STATES,
-  WorkItems,
 } from '@codetiller/core'
+import { Factory, seedTasks, WorkItems } from '@codetiller/core/testing'
 import { createApi } from '@codetiller/server'
 import { Command } from 'commander'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -442,6 +441,584 @@ describe('untrusted text sits in its own field', () => {
       expect.objectContaining({ id: task, state: 'IMPORTED', runs: 1 }),
     ])
     expect(r.untrusted).toEqual({ titles: { [task]: 'Fix the parser' } })
+  })
+
+  it('get_task and list_tasks over tasks that have every part: the whole output', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-01T10:00:00.000Z') })
+    const dir = await mkdtemp(join(tmpdir(), 'tiller-mcp-full-'))
+    const own = new Store(':memory:', join(dir, 'artifacts'))
+    try {
+      await mkdir(join(dir, 'configs'))
+      await writeFile(
+        join(dir, 'configs', 'c0.yaml'),
+        'name: c0\nharness: claude-code\nmodel: claude-sonnet-5-5\nskills: []\nprompt_template: p.md\nlimits: { max_turns: 10, timeout_s: 60, budget_usd: 1 }\n',
+      )
+      await writeFile(join(await own.runDir('run-1'), 'prompt.md'), 'p')
+      const seeded = new WorkItems(own)
+      const ids = seedTasks(seeded)
+      const app = createApi({
+        store: own,
+        root: dir,
+        factory: new Factory({
+          items: seeded,
+          sandbox: new DockerSandbox(),
+          workspaces: new GitWorkspaces(join(dir, '.cache')),
+          root: dir,
+        }),
+        token: TOKEN,
+        mcp: READ,
+      })
+      const t: ApiTarget = {
+        url: 'http://127.0.0.1:4317',
+        token: TOKEN,
+        fetch: (input, init) => Promise.resolve(app.request(String(input), init)),
+      }
+      expect(text(await call(t, 'get_task', { id: ids.full }))).toMatchInlineSnapshot(`
+        "{
+          "facts": {
+            "task": {
+              "id": "T-1",
+              "state": "PR_OPEN",
+              "repo": "o/r",
+              "branch": "tiller/t-1",
+              "base_commit": "abcdef1234567890",
+              "source": "github",
+              "external_url": "https://github.com/o/r/issues/1",
+              "dataset": "ds",
+              "config": "c0",
+              "created_at": "2026-12-01T10:00:00.000Z",
+              "updated_at": "2026-12-01T10:00:00.000Z"
+            },
+            "cost_usd": {
+              "runs": 0.25,
+              "preflight": 0.03,
+              "review": 0.2,
+              "total": 0.48000000000000004
+            },
+            "runs": [
+              {
+                "id": "run-1",
+                "seq": 1,
+                "started_at": "2026-12-01T10:00:00.000Z",
+                "finished_at": "2026-12-01T10:00:00.000Z",
+                "duration_s": 12,
+                "cost_usd": 0.25,
+                "turns": 3,
+                "agent_exit": "ok",
+                "signal": "done",
+                "commit_sha": "h1",
+                "diff_files": 1,
+                "diff_lines": 2,
+                "model": "claude-sonnet-5-5",
+                "files": [
+                  "prompt"
+                ]
+              },
+              {
+                "id": "run-2",
+                "seq": 2,
+                "started_at": "2026-12-01T10:00:00.000Z",
+                "finished_at": null,
+                "duration_s": null,
+                "cost_usd": null,
+                "turns": null,
+                "agent_exit": null,
+                "signal": null,
+                "commit_sha": null,
+                "diff_files": null,
+                "diff_lines": null,
+                "model": "claude-sonnet-5-5",
+                "files": []
+              }
+            ],
+            "events": [
+              {
+                "index": 0,
+                "at": "2026-12-01T10:00:00.000Z",
+                "actor": "human",
+                "kind": "created",
+                "run_id": null,
+                "person": null,
+                "via": null,
+                "cause": null,
+                "has_text": false
+              },
+              {
+                "index": 1,
+                "at": "2026-12-01T10:00:00.000Z",
+                "actor": "human",
+                "kind": "message",
+                "run_id": null,
+                "person": "alice",
+                "via": "mcp",
+                "cause": null,
+                "has_text": true
+              },
+              {
+                "index": 2,
+                "at": "2026-12-01T10:00:00.000Z",
+                "actor": "agent",
+                "kind": "summary",
+                "run_id": "run-1",
+                "person": null,
+                "via": null,
+                "cause": null,
+                "has_text": true
+              },
+              {
+                "index": 3,
+                "at": "2026-12-01T10:00:00.000Z",
+                "actor": "factory",
+                "kind": "verification",
+                "run_id": null,
+                "person": null,
+                "via": null,
+                "cause": null,
+                "has_text": true
+              },
+              {
+                "index": 4,
+                "at": "2026-12-01T10:00:00.000Z",
+                "actor": "factory",
+                "kind": "verification",
+                "run_id": "run-1",
+                "person": null,
+                "via": null,
+                "cause": null,
+                "has_text": true
+              },
+              {
+                "index": 5,
+                "at": "2026-12-01T10:00:00.000Z",
+                "actor": "factory",
+                "kind": "state",
+                "run_id": null,
+                "person": null,
+                "via": null,
+                "cause": "rate_limited",
+                "has_text": true
+              },
+              {
+                "index": 6,
+                "at": "2026-12-01T10:00:00.000Z",
+                "actor": "factory",
+                "kind": "enqueued",
+                "run_id": null,
+                "person": null,
+                "via": null,
+                "cause": null,
+                "has_text": true
+              }
+            ],
+            "pr": {
+              "number": 7,
+              "url": "https://github.com/o/r/pull/7"
+            },
+            "pr_state": {
+              "sync": "behind",
+              "checked_at": "2026-12-01T10:00:00.000Z"
+            },
+            "pr_target": "develop",
+            "verification": {
+              "status": "fail",
+              "run_id": "run-1",
+              "at": "2026-12-01T10:00:00.000Z",
+              "counts": {
+                "failing": 1,
+                "removed": 1,
+                "gone": 1,
+                "sensitive": 1,
+                "unproven": 1,
+                "checks": 1,
+                "baseChecks": 1
+              }
+            },
+            "ci": {
+              "state": "failed",
+              "head": "h1234567890",
+              "total": 3,
+              "attempts": 1,
+              "checked_at": "2026-12-01T10:00:00.000Z",
+              "failing": 2
+            },
+            "review": {
+              "run_id": "rv-1",
+              "reader": "second",
+              "verdict": "concerns",
+              "head": "h1234567890",
+              "scope": "full",
+              "cost_usd": 0.1,
+              "created_at": "2026-12-01T10:00:00.000Z"
+            },
+            "deep_review": {
+              "run_id": "rv-2",
+              "reader": "deep",
+              "verdict": "concerns",
+              "head": "h1234567890",
+              "scope": "round",
+              "cost_usd": 0.1,
+              "created_at": "2026-12-01T10:00:00.000Z"
+            },
+            "preflight": {
+              "verdict": "too_large",
+              "run_id": "pf-1",
+              "cost_usd": 0.03,
+              "turns": 4,
+              "duration_s": 20,
+              "created_at": "2026-12-01T10:00:00.000Z"
+            },
+            "hold": null,
+            "order": null,
+            "attempts": null,
+            "model": {
+              "model": "claude-sonnet-5-5",
+              "source": "config",
+              "chosen": null,
+              "fallback": "claude-sonnet-5-5",
+              "harness": "claude-code"
+            },
+            "experiment": true,
+            "can_run": false,
+            "next": "the person reviews and merges the pull request"
+          },
+          "untrusted": {
+            "title": "Sort the list",
+            "body": "Sort the list: body",
+            "events": [
+              {
+                "index": 1,
+                "text": "go on"
+              },
+              {
+                "index": 2,
+                "text": "Sorted it."
+              },
+              {
+                "index": 3,
+                "text": "verification passed: 3 tests"
+              },
+              {
+                "index": 4,
+                "text": "verification failed: 1 of 3 tests newly failing\\n- a > b"
+              },
+              {
+                "index": 5,
+                "text": "model API rate limit"
+              },
+              {
+                "index": 6,
+                "text": "review round 1 of 2"
+              }
+            ],
+            "verification": {
+              "text": "verification failed: 1 of 3 tests newly failing\\n- a > b",
+              "failing": [
+                "a > b"
+              ],
+              "removed": [
+                "a > c"
+              ],
+              "gone": [
+                "a > d"
+              ],
+              "sensitive": [
+                "package.json"
+              ],
+              "unproven": [
+                "a > e"
+              ],
+              "checks": [
+                "types"
+              ],
+              "baseChecks": [
+                "lint"
+              ]
+            },
+            "ci_failing": [
+              {
+                "name": "build",
+                "url": "https://ci/1",
+                "job": 11
+              },
+              {
+                "name": "lint",
+                "url": null
+              }
+            ],
+            "review": {
+              "summary": "one concern",
+              "findings": [
+                {
+                  "id": 1,
+                  "kind": "quality",
+                  "weight": "change",
+                  "file": "src/a.ts",
+                  "line": 3,
+                  "title": "off by one",
+                  "detail": "sorts twice",
+                  "test": "src/a.proof.test.ts",
+                  "test_name": "case 1",
+                  "assertion": "expected 1 to be 2",
+                  "scenario": "[] → 1"
+                },
+                {
+                  "id": 2,
+                  "kind": "quality",
+                  "weight": "note",
+                  "file": "src/a.ts",
+                  "line": 3,
+                  "title": "naming",
+                  "detail": "sorts twice",
+                  "test": "src/a.proof.test.ts",
+                  "test_name": "case 1",
+                  "assertion": "expected 1 to be 2",
+                  "scenario": null
+                }
+              ],
+              "round": {
+                "from": "h0",
+                "resolved": [
+                  {
+                    "kind": "quality",
+                    "weight": "change",
+                    "file": "src/a.ts",
+                    "line": 3,
+                    "title": "crash",
+                    "detail": "sorts twice",
+                    "test": "src/a.proof.test.ts",
+                    "test_name": "case 1",
+                    "assertion": "expected 1 to be 2",
+                    "scenario": "[] → 1"
+                  }
+                ]
+              }
+            },
+            "deep_review": {
+              "summary": "deep",
+              "findings": [
+                {
+                  "id": 3,
+                  "kind": "quality",
+                  "weight": "change",
+                  "file": "src/a.ts",
+                  "line": 3,
+                  "title": "injection",
+                  "detail": "sorts twice",
+                  "test": "src/a.proof.test.ts",
+                  "test_name": "case 1",
+                  "assertion": "expected 1 to be 2",
+                  "scenario": "[] → 1"
+                }
+              ]
+            },
+            "review_loop": {
+              "rounds": [
+                {
+                  "item_id": "T-1",
+                  "n": 1,
+                  "head": "h1",
+                  "state": "answered",
+                  "run_id": "run-1",
+                  "answer_head": "h2",
+                  "created_at": "2026-12-01T10:00:00.000Z",
+                  "updated_at": "2026-12-01T10:00:00.000Z",
+                  "event_id": 10,
+                  "run_cost_usd": 0.25,
+                  "readings_cost_usd": 0
+                }
+              ],
+              "findings": [
+                {
+                  "id": 1,
+                  "item_id": "T-1",
+                  "key": "second\\u0000src/a.ts\\u0000off by one",
+                  "reader": "second",
+                  "tag": "quality",
+                  "title": "off by one",
+                  "file": "src/a.ts",
+                  "line": 3,
+                  "detail": "sorts twice",
+                  "scenario": "[] → 1",
+                  "counts": true,
+                  "outcome": "fixed_no_test",
+                  "round": 1,
+                  "number": 1,
+                  "reading": "rv-1",
+                  "finding_id": 1,
+                  "test": "src/a.test.ts",
+                  "reason": "not in the head",
+                  "created_at": "2026-12-01T10:00:00.000Z",
+                  "updated_at": "2026-12-01T10:00:00.000Z"
+                }
+              ],
+              "stop": {
+                "item_id": "T-1",
+                "head": "h2",
+                "stop": "max_rounds",
+                "rounds": 1,
+                "cost_usd": 0.45,
+                "at": "2026-12-01T10:00:00.000Z"
+              },
+              "cost_usd": 0.45
+            },
+            "preflight": {
+              "summary": "one module",
+              "files": [
+                "src/a.ts"
+              ],
+              "concepts": [
+                "sorting"
+              ],
+              "dependencies": [
+                "none"
+              ],
+              "risks": [
+                "order of equal dates"
+              ],
+              "questions": [
+                "By date or title? Recommended: by date"
+              ],
+              "subtasks": [
+                {
+                  "title": "Sort",
+                  "body": "sort"
+                }
+              ]
+            },
+            "hold": null
+          }
+        }"
+      `)
+      const waiting = result(await call(t, 'get_task', { id: ids.part }))
+      const { hold, order, attempts, model } = waiting.facts
+      expect({
+        hold,
+        order,
+        attempts,
+        model,
+        untrusted: waiting.untrusted.hold,
+      }).toMatchInlineSnapshot(`
+        {
+          "attempts": [
+            {
+              "id": "T-4",
+              "model": "claude-opus-5-5",
+              "position": 1,
+              "pr": null,
+              "state": "IMPORTED",
+            },
+            {
+              "id": "T-2",
+              "model": null,
+              "position": 2,
+              "pr": 8,
+              "state": "WAITING_FOR_HUMAN",
+            },
+          ],
+          "hold": {
+            "id": "T-1",
+            "pr": 7,
+            "state": "PR_OPEN",
+            "waits": true,
+            "why": "pr",
+          },
+          "model": {
+            "chosen": "claude-opus-5-5",
+            "fallback": "claude-sonnet-5-5",
+            "harness": "claude-code",
+            "model": "claude-opus-5-5",
+            "source": "task",
+          },
+          "order": {
+            "after": "T-1",
+            "parent": "T-0",
+            "position": 2,
+            "total": 2,
+            "waitsFor": {
+              "id": "T-1",
+              "state": "PR_OPEN",
+              "text": "starts when T-1 (the part before it) is merged",
+            },
+          },
+          "untrusted": {
+            "files": [
+              "src/a.ts",
+            ],
+            "text": "waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed",
+          },
+        }
+      `)
+      expect(result(await call(t, 'list_tasks')).facts).toMatchInlineSnapshot(`
+        {
+          "tasks": [
+            {
+              "branch": "tiller/t-1",
+              "config": "c0",
+              "cost_usd": 0.52,
+              "created_at": "2026-12-01T10:00:00.000Z",
+              "dataset": "ds",
+              "experiment": true,
+              "external_url": "https://github.com/o/r/issues/1",
+              "id": "T-1",
+              "repo": "o/r",
+              "runs": 2,
+              "source": "github",
+              "state": "PR_OPEN",
+              "updated_at": "2026-12-01T10:00:00.000Z",
+            },
+            {
+              "branch": "tiller/t-2",
+              "config": "c0",
+              "cost_usd": 0,
+              "created_at": "2026-12-01T10:00:00.000Z",
+              "dataset": "ds",
+              "experiment": false,
+              "external_url": null,
+              "id": "T-2",
+              "repo": "o/r",
+              "runs": 1,
+              "source": "github",
+              "state": "WAITING_FOR_HUMAN",
+              "updated_at": "2026-12-01T10:00:00.000Z",
+            },
+            {
+              "branch": "tiller/t-3",
+              "config": "c0",
+              "cost_usd": 0,
+              "created_at": "2026-12-01T10:00:00.000Z",
+              "dataset": "ds",
+              "experiment": false,
+              "external_url": null,
+              "id": "T-3",
+              "repo": "o/r",
+              "runs": 0,
+              "source": "github",
+              "state": "IMPORTED",
+              "updated_at": "2026-12-01T10:00:00.000Z",
+            },
+            {
+              "branch": "tiller/t-4",
+              "config": "c0",
+              "cost_usd": 0,
+              "created_at": "2026-12-01T10:00:00.000Z",
+              "dataset": "ds",
+              "experiment": false,
+              "external_url": null,
+              "id": "T-4",
+              "repo": "o/r",
+              "runs": 0,
+              "source": "github",
+              "state": "IMPORTED",
+              "updated_at": "2026-12-01T10:00:00.000Z",
+            },
+          ],
+        }
+      `)
+    } finally {
+      own.close()
+      vi.useRealTimers()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('the text of a result carries both fields, and metrics are all facts', async () => {

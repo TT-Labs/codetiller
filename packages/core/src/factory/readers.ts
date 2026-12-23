@@ -739,6 +739,7 @@ export class Readers {
     // working dir overrides either one by its own name; for `weight`, a working dir's own
     // review.md (or review-round.md) from before the split is still its prompt, unless it has a
     // review-weight.md (review-round-weight.md) as well.
+    // compat: remove in release 0.4.0: `${stem}.md` as a prompt of `weight`
     const stem = round ? 'review-round' : 'review'
     const { name: template, text: prompt } = deep
       ? { name: 'review-deep.md', text: await this.base.paths.prompt('review-deep.md') }
