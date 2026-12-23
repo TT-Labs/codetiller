@@ -34,6 +34,7 @@ import { Pulls } from './pulls.js'
 import { Repos, Settings } from './registry.js'
 import { FactsRecords } from './registry-facts.js'
 import { ReviewLoops } from './review-loop.js'
+import { Moves } from './transitions.js'
 import { type Verdict, VerdictSchema } from './verdict.js'
 
 const SourceSchema = z.enum(LIMITS_SOURCES)
@@ -149,6 +150,8 @@ function storedCause(e: {
  */
 export class WorkItems {
   private readonly db: Db
+  /** every change of a task's state (`transitions.ts`) */
+  readonly moves: Moves
   readonly pulls: Pulls
   readonly repos: Repos
   readonly settings: Settings
@@ -165,6 +168,7 @@ export class WorkItems {
 
   constructor(readonly store: Store) {
     this.db = store.sql
+    this.moves = new Moves(this)
     this.alerts = new Alerts(this.db)
     this.registry = new FactsRecords(this.db)
     this.pulls = new Pulls(this.db)
@@ -220,38 +224,6 @@ export class WorkItems {
 
   list(): WorkItem[] {
     return this.db.all<WorkItem>('SELECT * FROM work_items ORDER BY created_at DESC')
-  }
-
-  /** Atomic compare-and-set: false when the item is no longer in one of `from`. */
-  transition(id: string, from: readonly WorkState[], to: WorkState): boolean {
-    const marks = from.map(() => '?').join(', ')
-    return (
-      this.db.run(
-        `UPDATE work_items SET state = ?, updated_at = ? WHERE id = ? AND state IN (${marks})`,
-        to,
-        this.db.now(),
-        id,
-        ...from,
-      ) === 1
-    )
-  }
-
-  /**
-   * `transition`, and only while the task has no run: what was checked before an await (a task
-   * that has not run) still holds when it moves.
-   */
-  transitionUnrun(id: string, from: readonly WorkState[], to: WorkState): boolean {
-    const marks = from.map(() => '?').join(', ')
-    return (
-      this.db.run(
-        `UPDATE work_items SET state = ?, updated_at = ? WHERE id = ? AND state IN (${marks})
-           AND NOT EXISTS (SELECT 1 FROM work_runs WHERE item_id = work_items.id)`,
-        to,
-        this.db.now(),
-        id,
-        ...from,
-      ) === 1
-    )
   }
 
   /** A task that has not started yet moves to a newer base (its branch moved on). */
@@ -779,8 +751,10 @@ export class WorkItems {
       `SELECT id FROM work_items WHERE state IN ('RUNNING', 'PREFLIGHT')`,
     )
     for (const { id } of stuck) {
-      this.transition(id, ['RUNNING', 'PREFLIGHT'], 'FAILED')
-      this.event(id, 'factory', 'state', 'factory restarted during a run; enqueue again to retry')
+      const note = () => {
+        this.event(id, 'factory', 'state', 'factory restarted during a run; enqueue again to retry')
+      }
+      this.moves.fail(id, ['RUNNING', 'PREFLIGHT'], { moved: note, missed: note })
     }
     return stuck.map((s) => s.id)
   }

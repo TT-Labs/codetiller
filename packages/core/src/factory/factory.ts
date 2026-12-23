@@ -19,6 +19,7 @@ import {
   CANCELLABLE,
   CLOSABLE,
   type EventCause,
+  isOneOf,
   QUEUEABLE,
   type Via,
   type WorkItem,
@@ -45,6 +46,7 @@ import {
 import { Runs } from './runs.js'
 import { unknownRepos } from './security.js'
 import { Sync } from './sync.js'
+import type { From } from './transitions.js'
 import { WorkerLock } from './worker-lock.js'
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,80}$/
@@ -330,7 +332,7 @@ export class Factory {
     const item = this.base.mustGet(id)
     // queued and held back: sending it out of order is the one thing left to do with it
     const held = item.state === 'QUEUED' && opts.outOfOrder
-    if (!QUEUEABLE.includes(item.state) && !held)
+    if (!isOneOf(QUEUEABLE, item.state) && !held)
       throw new UserError(`can't enqueue a ${item.state} task`)
     // at the approach's gate only a person's approval or correction starts the run
     if (this.base.gates.awaitsApproval(id)) throw awaitingApprovalError(id)
@@ -377,6 +379,59 @@ export class Factory {
       )
     }
     const text = message?.trim()
+    const say = () => {
+      if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
+    }
+    /** the move with everything said in it: `words`, what was asked for, `enqueued` last */
+    const queue = (from: readonly From<'queue'>[], words: () => void) => {
+      const waits = this.waitsFor(id)
+      const note = [opts.note, waits ? describeWait(waits) : ''].filter(Boolean).join('; ') || null
+      this.items.moves.queue(
+        id,
+        from,
+        { by: 'human', text: note, person, cause: opts.cause, via },
+        {
+          moved: () => {
+            words()
+            if (opts.approach) {
+              this.items.requestApproach(id)
+              this.items.event(
+                id,
+                'human',
+                'approach',
+                'asked for an approach: the first run waits until a person approves it',
+                undefined,
+                person,
+                undefined,
+                via,
+              )
+            }
+            if (opts.skipPreflight && this.base.gates.wantsPreflight(id)) {
+              // what an assessment the rate limit cut off spent is kept
+              const cut = this.items.preflight(id)
+              this.items.setPreflight(id, {
+                ...NO_PREFLIGHT,
+                verdict: 'skipped',
+                ...withCutOff({ cost_usd: null, turns: null, duration_s: null }, cut),
+              })
+              this.items.event(
+                id,
+                'human',
+                'preflight',
+                'skipped: run without the assessment',
+                undefined,
+                person,
+                undefined,
+                via,
+              )
+            }
+          },
+          missed: () => {
+            throw new UserError('task changed, retry')
+          },
+        },
+      )
+    }
     if (gateAnswer) {
       // An answer to the gate is given once, to the gate: from WAITING_FOR_HUMAN only, checked
       // again after the awaits above, its words and the model chosen with it written with the
@@ -385,89 +440,44 @@ export class Factory {
       this.items.store.db.transaction(() => {
         this.checkGateAnswer(id, opts)
         setModel()
-        if (!this.items.transition(id, ['WAITING_FOR_HUMAN'], 'QUEUED'))
-          throw new UserError('task changed, retry')
-        if (opts.asOne)
-          this.items.event(
-            id,
-            'human',
-            'preflight',
-            'run as one task: the proposed split is not taken',
-            undefined,
-            person,
-            undefined,
-            via,
-          )
-        if (opts.acceptRecommendations)
-          this.items.event(
-            id,
-            'human',
-            'message',
-            ACCEPTED_RECOMMENDATIONS,
-            undefined,
-            person,
-            undefined,
-            via,
-          )
-        if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
+        queue(['WAITING_FOR_HUMAN'], () => {
+          if (opts.asOne)
+            this.items.event(
+              id,
+              'human',
+              'preflight',
+              'run as one task: the proposed split is not taken',
+              undefined,
+              person,
+              undefined,
+              via,
+            )
+          if (opts.acceptRecommendations)
+            this.items.event(
+              id,
+              'human',
+              'message',
+              ACCEPTED_RECOMMENDATIONS,
+              undefined,
+              person,
+              undefined,
+              via,
+            )
+          say()
+        })
       })()
     } else {
       // checked again after the awaits above: the approach may have been written meanwhile
       if (this.base.gates.awaitsApproval(id)) throw awaitingApprovalError(id)
-      // the message with the transition or not at all: a retry does not say it twice
-      this.items.store.db.transaction(() => {
-        if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
-        if (!held && !this.items.transition(id, QUEUEABLE, 'QUEUED'))
-          throw new UserError('task changed, retry')
-      })()
+      // in the queue already: no move, and no second `enqueued`
       if (held) {
+        say()
         this.kick()
         return this.base.mustGet(id)
       }
+      // the message with the move or not at all: a retry does not say it twice
+      queue(QUEUEABLE, say)
     }
-    if (opts.approach) {
-      this.items.requestApproach(id)
-      this.items.event(
-        id,
-        'human',
-        'approach',
-        'asked for an approach: the first run waits until a person approves it',
-        undefined,
-        person,
-        undefined,
-        via,
-      )
-    }
-    if (opts.skipPreflight && this.base.gates.wantsPreflight(id)) {
-      // what an assessment the rate limit cut off spent is kept
-      const cut = this.items.preflight(id)
-      this.items.setPreflight(id, {
-        ...NO_PREFLIGHT,
-        verdict: 'skipped',
-        ...withCutOff({ cost_usd: null, turns: null, duration_s: null }, cut),
-      })
-      this.items.event(
-        id,
-        'human',
-        'preflight',
-        'skipped: run without the assessment',
-        undefined,
-        person,
-        undefined,
-        via,
-      )
-    }
-    const waits = this.waitsFor(id)
-    this.items.event(
-      id,
-      'human',
-      'enqueued',
-      [opts.note, waits ? describeWait(waits) : ''].filter(Boolean).join('; ') || null,
-      undefined,
-      person,
-      opts.cause,
-      via,
-    )
     this.kick()
     return this.base.mustGet(id)
   }
@@ -520,19 +530,28 @@ export class Factory {
       const text = own ?? (a.agent_text as string)
       if (!this.items.approveApproach(id, text, own !== undefined, person))
         throw new UserError('task changed, retry')
-      if (!this.items.transition(id, ['WAITING_FOR_HUMAN'], 'QUEUED'))
-        throw new UserError('task changed, retry')
-      this.items.event(
+      this.items.moves.queue(
         id,
-        'human',
-        'approach',
-        own === undefined
-          ? 'approach approved: the first run follows it'
-          : `approach corrected: the first run follows this text\n\n${own}`,
-        undefined,
-        person,
+        ['WAITING_FOR_HUMAN'],
+        { by: 'human', text: null, person },
+        {
+          moved: () => {
+            this.items.event(
+              id,
+              'human',
+              'approach',
+              own === undefined
+                ? 'approach approved: the first run follows it'
+                : `approach corrected: the first run follows this text\n\n${own}`,
+              undefined,
+              person,
+            )
+          },
+          missed: () => {
+            throw new UserError('task changed, retry')
+          },
+        },
       )
-      this.items.event(id, 'human', 'enqueued', null, undefined, person)
     })()
     this.kick()
     return this.base.mustGet(id)
@@ -579,8 +598,11 @@ export class Factory {
     return this.items.store.db.transaction(() => {
       // what the original waited for (read before anything changes): its first part waits for it
       const waited = this.items.order(id)?.after_id ?? null
-      if (!this.items.transition(id, CLOSABLE, 'CANCELLED'))
-        throw new UserError(`can't split a ${item.state} task`)
+      this.items.moves.cancel(id, CLOSABLE, {
+        missed: () => {
+          throw new UserError(`can't split a ${item.state} task`)
+        },
+      })
       const created = parts.map((part, i) => {
         const context = [
           `Context: part ${i + 1} of ${parts.length} of "${item.title}" (${item.id}).`,
@@ -719,16 +741,12 @@ export class Factory {
     for (const { item_id } of group) {
       if (item_id === id) continue
       const other = this.base.mustGet(item_id)
-      if (CLOSABLE.includes(other.state)) {
-        this.items.transition(item_id, CLOSABLE, 'CANCELLED')
-        this.items.event(
-          item_id,
-          'human',
-          'state',
-          `CANCELLED: attempt ${named} was picked`,
-          undefined,
-          person,
-        )
+      if (isOneOf(CLOSABLE, other.state)) {
+        const text = `CANCELLED: attempt ${named} was picked`
+        const note = () => {
+          this.items.event(item_id, 'human', 'state', text, undefined, person)
+        }
+        this.items.moves.cancel(item_id, CLOSABLE, { moved: note, missed: note })
       }
       const open = this.items.pulls.pr(item_id)
       const forge = this.deps.forge
@@ -786,16 +804,23 @@ export class Factory {
   }
 
   private close(id: string, to: 'COMPLETED' | 'CANCELLED', person?: string, via?: Via) {
-    if (!this.items.transition(id, to === 'CANCELLED' ? CANCELLABLE : CLOSABLE, to)) {
-      const state = this.base.mustGet(id).state
-      if (state === 'RUNNING')
-        throw new UserError(
-          `can't move a RUNNING task to ${to}: wait for its run to end, then retry`,
-        )
-      throw new UserError(`can't move ${state} task to ${to}`)
-    }
+    const { moves } = this.items
     const cause = to === 'COMPLETED' ? 'completed' : undefined
-    this.items.event(id, 'human', 'state', to, undefined, person, cause, via)
+    const outcome = {
+      moved: () => {
+        this.items.event(id, 'human', 'state', to, undefined, person, cause, via)
+      },
+      missed: () => {
+        const state = this.base.mustGet(id).state
+        if (state === 'RUNNING')
+          throw new UserError(
+            `can't move a RUNNING task to ${to}: wait for its run to end, then retry`,
+          )
+        throw new UserError(`can't move ${state} task to ${to}`)
+      },
+    }
+    if (to === 'CANCELLED') moves.cancel(id, CANCELLABLE, outcome)
+    else moves.complete(id, outcome)
     this.base.securityDay.forget(id)
     // a part queued behind this one may start now
     this.kick()
@@ -1259,7 +1284,7 @@ export class Factory {
     if (!opts.reading)
       throw new UserError('which reading the findings are from is required (its run id)')
     const item = this.base.mustGet(id)
-    if (!QUEUEABLE.includes(item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
+    if (!isOneOf(QUEUEABLE, item.state)) throw new UserError(`can't enqueue a ${item.state} task`)
     const head = await this.head(id)
     const { message, note, cause, reading, sent } = await this.delivery.findingsToSend(id, which, {
       ...opts,

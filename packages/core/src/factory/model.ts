@@ -22,27 +22,41 @@ export const WORK_STATES = [
 export type WorkState = (typeof WORK_STATES)[number]
 
 /** States from which a human may (re)queue a run, optionally with a message. */
-export const QUEUEABLE: readonly WorkState[] = [
+export const QUEUEABLE = [
   'IMPORTED',
   'WAITING_FOR_HUMAN',
   'REVIEW',
   'PR_OPEN',
   'FAILED',
-]
-export const CLOSABLE: readonly WorkState[] = [
+] as const satisfies readonly WorkState[]
+export const CLOSABLE = [
   'IMPORTED',
   'QUEUED',
   'WAITING_FOR_HUMAN',
   'REVIEW',
   'PR_OPEN',
   'FAILED',
-]
+] as const satisfies readonly WorkState[]
 /**
  * States a human may cancel a task from: the closable ones and a running preflight (read-only;
  * its agent ends at its own limit and its result is dropped). A write run (RUNNING) cannot be
  * cancelled: it ends first.
  */
-export const CANCELLABLE: readonly WorkState[] = [...CLOSABLE, 'PREFLIGHT']
+export const CANCELLABLE = [...CLOSABLE, 'PREFLIGHT'] as const satisfies readonly WorkState[]
+/** states from which a task's branch may be updated: it exists and no run is in flight */
+export const UPDATABLE = [
+  'WAITING_FOR_HUMAN',
+  'REVIEW',
+  'PR_OPEN',
+  'FAILED',
+] as const satisfies readonly WorkState[]
+/** states in which a human may have the branch verified again: it exists and no run is in flight */
+export const VERIFIABLE = ['REVIEW', 'PR_OPEN', 'FAILED'] as const satisfies readonly WorkState[]
+/** What intake may cancel on its own: a task nobody has run yet. */
+export const NOT_STARTED = ['IMPORTED', 'QUEUED'] as const satisfies readonly WorkState[]
+
+/** `list.includes(state)` for a list above, whose type is its states and no other */
+export const isOneOf = (list: readonly WorkState[], state: WorkState) => list.includes(state)
 
 export interface WorkItem {
   id: string

@@ -66,9 +66,12 @@ import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messag
 import {
   type AutoMergeCause,
   CLOSABLE,
+  isOneOf,
+  NOT_STARTED,
   QUEUEABLE,
   type Said,
   saysTheSame,
+  UPDATABLE,
   type Via,
   type WorkItem,
   type WorkState,
@@ -92,8 +95,6 @@ const RUN_QUEUED = 'a run of the task is queued; the head it pushes is decided a
 /** the last line of an issue `create_task` of an MCP client opens */
 export const OPENED_THROUGH_MCP = '_Opened through MCP (`create_task`) by the codetiller factory._'
 
-/** What intake may cancel on its own: a task nobody has run yet. */
-const NOT_STARTED: readonly WorkState[] = ['IMPORTED', 'QUEUED']
 /** A task in none of these is open: one at a time per package of a repository. */
 const ENDED: readonly WorkState[] = ['COMPLETED', 'CANCELLED', 'FAILED']
 /** Ended and changed nothing: its alerts, still open, come in again as a new task. */
@@ -472,16 +473,21 @@ export class Sync {
     for (const [id, nums] of byItem) {
       if (nums.some((n) => open.has(n))) continue
       const state = this.items.get(id)?.state
-      if (state === undefined || !NOT_STARTED.includes(state) || this.items.runs(id).length)
+      if (state === undefined || !isOneOf(NOT_STARTED, state) || this.items.runs(id).length)
         continue
       try {
         const states: [number, string][] = []
         for (const n of nums) states.push([n, await stateOf(n)])
         if (states.some(([, s]) => s === 'open')) continue
-        // the asking took a while: only a task that still has not run is cancelled
-        if (!this.items.transitionUnrun(id, NOT_STARTED, 'CANCELLED')) continue
         const why = states.map(([n, s]) => `${n} ${s.replace('_', ' ')}`).join(', ')
-        this.items.event(id, 'factory', 'state', `${label} ${why} → CANCELLED`)
+        // the asking took a while: only a task that still has not run is cancelled
+        const cancelled = this.items.moves.cancelUnrun(id, {
+          moved: () => {
+            this.items.event(id, 'factory', 'state', `${label} ${why} → CANCELLED`)
+          },
+          missed: () => {},
+        })
+        if (!cancelled) continue
         this.base.log(`${id}: ${label} ${why} → CANCELLED`)
         out.closed.push(id)
         // a part queued behind this one may start now
@@ -534,9 +540,8 @@ export class Sync {
       const queued = this.items.store.db.transaction(() => {
         const limit = this.base.securityDay.limitReached(repo, security, day)
         if (limit) return limit
-        if (!this.items.transition(id, ['IMPORTED'], 'QUEUED')) return false
-        this.items.say(id, 'enqueued', autoQueuedEvent(repo))
-        return true
+        const entry = { by: 'factory', ...autoQueuedEvent(repo) } as const
+        return this.items.moves.queue(id, ['IMPORTED'], entry, { missed: () => {} })
       })()
       if (typeof queued === 'object') {
         // once per limit and day: the amount it names grows during the day
@@ -583,12 +588,24 @@ export class Sync {
       try {
         const status = await forge.status(item.repo, pr.number)
         if (status.state === 'closed') {
-          const to = status.merged ? 'COMPLETED' : 'CANCELLED'
-          if (this.items.transition(item.id, CLOSABLE, to)) {
-            const what = status.merged ? 'merged' : 'closed without merge'
-            const text = `PR #${pr.number} ${what} → ${to}`
-            if (status.merged) this.items.say(item.id, 'pr', { text, cause: 'completed' })
-            else this.items.event(item.id, 'factory', 'pr', text)
+          const what = status.merged ? 'merged' : 'closed without merge'
+          const text = `PR #${pr.number} ${what}`
+          const { moves } = this.items
+          const closed = status.merged
+            ? moves.complete(item.id, {
+                moved: () => {
+                  const said = { text: `${text} → COMPLETED`, cause: 'completed' } as const
+                  this.items.say(item.id, 'pr', said)
+                },
+                missed: () => {},
+              })
+            : moves.cancel(item.id, CLOSABLE, {
+                moved: () => {
+                  this.items.event(item.id, 'factory', 'pr', `${text} → CANCELLED`)
+                },
+                missed: () => {},
+              })
+          if (closed) {
             this.base.log(`${item.id}: PR #${pr.number} ${what}`)
             out.closed.push(item.id)
             // a part queued behind this one may start now
@@ -1203,18 +1220,19 @@ export class Sync {
         log: (await forge?.ciLog?.(item.repo, check).catch(() => null)) ?? null,
       })),
     )
-    if (!this.items.transition(id, ['PR_OPEN', 'REVIEW'], 'QUEUED'))
-      throw new UserError(`can't queue a ${item.state} task`)
-    this.items.pulls.ciSent(id, ci.head)
-    this.items.event(id, 'factory', 'message', ciMessage(ci.head, logs))
-    this.items.event(
+    this.items.moves.queue(
       id,
-      by,
-      'enqueued',
-      'CI failed on the pull request',
-      undefined,
-      person,
-      'ci_failed',
+      ['PR_OPEN', 'REVIEW'],
+      { by, text: 'CI failed on the pull request', person, cause: 'ci_failed' },
+      {
+        moved: () => {
+          this.items.pulls.ciSent(id, ci.head)
+          this.items.event(id, 'factory', 'message', ciMessage(ci.head, logs))
+        },
+        missed: () => {
+          throw new UserError(`can't queue a ${item.state} task`)
+        },
+      },
     )
     this.base.kick()
     return true
@@ -1265,7 +1283,7 @@ export class Sync {
     // progress below would conclude that merge with the conflict markers in the history; the
     // agent's next run finishes it instead. (A queued or running task is on its way to that run:
     // the checks below answer for it as before.)
-    if (UPDATABLE.includes(item.state) && (await repo.merging())) throw new OpenUpdateError()
+    if (isOneOf(UPDATABLE, item.state) && (await repo.merging())) throw new OpenUpdateError()
     // before the pull request, the branch it will target: merging `base` into a task that started
     // elsewhere would bring that branch's commits along, and the update would hide where it began
     let branch = this.base.branches.branchOf(item)
@@ -1279,8 +1297,11 @@ export class Sync {
       this.items.pulls.setState(id, 'current')
       return { result: 'current', done: Promise.resolve() }
     }
-    if (!this.items.transition(id, UPDATABLE, 'RUNNING'))
-      throw new UserError(`can't update a ${item.state} task`)
+    this.items.moves.update(id, {
+      missed: () => {
+        throw new UserError(`can't update a ${item.state} task`)
+      },
+    })
     // in flight from here, as a run is: a shutdown waits for the merge, and nothing else takes
     // the task meanwhile
     this.base.active.add(id)
@@ -1289,22 +1310,14 @@ export class Sync {
       const merged = await mergeBase(this.base, item, repo, head, branch)
       if ('conflicts' in merged) {
         const files = merged.conflicts
-        this.items.say(id, 'state', {
-          text: `update ${from}: ${files.length} file(s) conflict; queued for the agent`,
-          cause: 'base_merged',
-          detail: { head, conflict: true },
+        this.queueUpdate(id, branch, person, () => {
+          this.items.say(id, 'state', {
+            text: `update ${from}: ${files.length} file(s) conflict; queued for the agent`,
+            cause: 'base_merged',
+            detail: { head, conflict: true },
+          })
+          this.items.event(id, 'factory', 'message', conflictMessage(head, files, branch))
         })
-        this.items.event(id, 'factory', 'message', conflictMessage(head, files, branch))
-        this.items.transition(id, ['RUNNING'], 'QUEUED')
-        this.items.event(
-          id,
-          'human',
-          'enqueued',
-          `update from ${branchWords(branch)}`,
-          undefined,
-          person,
-          'base_update',
-        )
         this.base.active.delete(id)
         this.base.kick()
         return { result: 'conflict', done: Promise.resolve() }
@@ -1316,24 +1329,51 @@ export class Sync {
       })
     } catch (e) {
       this.base.active.delete(id)
-      this.items.transition(id, ['RUNNING'], 'FAILED')
-      this.items.event(
-        id,
-        'factory',
-        'state',
-        `update failed: ${(e as Error).message.slice(0, 500)}`,
-      )
+      this.ended(id, `update failed: ${(e as Error).message.slice(0, 500)}`)
       throw e
     }
     // verify and push in the background of this process; the task shows as running meanwhile
     const done = this.publishUpdate(this.base.mustGet(id), head, branch, person)
       .catch((e: Error) => {
-        this.items.transition(id, ['RUNNING'], 'FAILED')
-        this.items.event(id, 'factory', 'state', `update failed: ${e.message.slice(0, 500)}`)
+        this.ended(id, `update failed: ${e.message.slice(0, 500)}`)
         this.base.log(`${id}: update failed: ${e.message}`)
       })
       .finally(() => this.base.active.delete(id))
     return { result: 'merged', done }
+  }
+
+  /**
+   * An update the factory cannot finish goes to the agent: `writes` (its message), then `enqueued`,
+   * under the name of the person who asked for the update. All said even when the task has left
+   * RUNNING meanwhile.
+   */
+  private queueUpdate(
+    id: string,
+    branch: string | undefined,
+    person: string | undefined,
+    writes: () => void,
+  ) {
+    const text = `update from ${branchWords(branch)}`
+    this.items.moves.queue(
+      id,
+      ['RUNNING'],
+      { by: 'human', text, person, cause: 'base_update' },
+      {
+        moved: writes,
+        missed: (enqueued) => {
+          writes()
+          enqueued()
+        },
+      },
+    )
+  }
+
+  /** An update or a verification that broke off: FAILED, and `why`, said whether or not it moved. */
+  private ended(id: string, why: string) {
+    const note = () => {
+      this.items.event(id, 'factory', 'state', why)
+    }
+    this.items.moves.fail(id, ['RUNNING'], { moved: note, missed: note })
   }
 
   /**
@@ -1363,20 +1403,17 @@ export class Sync {
     // asked for an updated task, so it goes to the agent like one
     const broken = !d.pushed && d.status === 'fail'
     if (broken) {
-      this.items.event(item.id, 'factory', 'message', brokenMergeMessage(base, d.note, branch))
-      this.items.transition(item.id, ['RUNNING'], 'QUEUED')
-      this.items.event(
-        item.id,
-        'human',
-        'enqueued',
-        `update from ${from}`,
-        undefined,
-        person,
-        'base_update',
-      )
+      this.queueUpdate(item.id, branch, person, () => {
+        this.items.event(item.id, 'factory', 'message', brokenMergeMessage(base, d.note, branch))
+      })
       this.base.kick()
-    } else this.items.transition(item.id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
-    if (d.pushed) this.items.pulls.setState(item.id, 'current')
+    } else {
+      const current = () => {
+        if (d.pushed) this.items.pulls.setState(item.id, 'current')
+      }
+      const to = d.pushed ? 'PR_OPEN' : 'REVIEW'
+      this.items.moves.finish(item.id, to, { moved: current, missed: current })
+    }
     const pr = this.items.pulls.pr(item.id)
     const next = broken
       ? `The agent is queued to make the change work on the new ${from.slice('the '.length)}.`
@@ -1414,8 +1451,11 @@ export class Sync {
     const repo = this.base.paths.repo(id)
     if (await this.unrun(item, repo))
       throw new UserError('the task has not run yet: nothing to verify')
-    if (!this.items.transition(id, VERIFIABLE, 'RUNNING'))
-      throw new UserError(`can't verify a ${item.state} task`)
+    this.items.moves.verify(id, {
+      missed: () => {
+        throw new UserError(`can't verify a ${item.state} task`)
+      },
+    })
     let accepted: string[] = []
     try {
       if (opts.acceptRemoved) {
@@ -1449,7 +1489,7 @@ export class Sync {
         )
       }
     } catch (e) {
-      this.items.transition(id, ['RUNNING'], item.state)
+      this.items.moves.restore(id, item.state, { missed: () => {} })
       throw e
     }
     this.base.active.add(id)
@@ -1458,7 +1498,7 @@ export class Sync {
       const d = await this.delivery.deliver(item, { label: 'verified branch', dir }, '', (m) =>
         this.base.log(`${id}: ${m}`),
       )
-      this.items.transition(id, ['RUNNING'], d.pushed ? 'PR_OPEN' : 'REVIEW')
+      this.items.moves.finish(id, d.pushed ? 'PR_OPEN' : 'REVIEW', { missed: () => {} })
       const pr = this.items.pulls.pr(id)
       if (pr)
         await this.delivery.reply(
@@ -1470,13 +1510,7 @@ export class Sync {
       this.base.log(`${id}: verified again → ${this.base.mustGet(id).state}`)
     })()
       .catch((e: Error) => {
-        this.items.transition(id, ['RUNNING'], 'FAILED')
-        this.items.event(
-          id,
-          'factory',
-          'state',
-          `verification failed to run: ${e.message.slice(0, 500)}`,
-        )
+        this.ended(id, `verification failed to run: ${e.message.slice(0, 500)}`)
       })
       .finally(() => this.base.active.delete(id))
     return { accepted, done }
@@ -1488,16 +1522,17 @@ export class Sync {
    */
   private takeFeedback(id: string, comment: PrComment, message: string): boolean {
     return this.items.store.db.transaction(() => {
-      const state = this.base.mustGet(id).state
-      if (state !== 'QUEUED') {
-        if (!this.items.transition(id, QUEUEABLE, 'QUEUED')) return false
+      const take = () => {
+        this.items.pulls.recordFeedback(id, comment.source, comment.id)
+        this.items.event(id, 'human', 'message', message)
       }
-      this.items.pulls.recordFeedback(id, comment.source, comment.id)
-      this.items.event(id, 'human', 'message', message)
       // an already queued run simply gets one more message
-      if (state !== 'QUEUED')
-        this.items.event(id, 'human', 'enqueued', `PR comment by ${comment.author}`)
-      return true
+      if (this.base.mustGet(id).state === 'QUEUED') {
+        take()
+        return true
+      }
+      const entry = { by: 'human', text: `PR comment by ${comment.author}` } as const
+      return this.items.moves.queue(id, QUEUEABLE, entry, { moved: take, missed: () => {} })
     })()
   }
 }
@@ -1508,9 +1543,3 @@ class CiNotFailedError extends UserError {
     super('CI has not failed on this task (sync first?)')
   }
 }
-
-/** states in which a human may have the branch verified again: it exists and no run is in flight */
-const VERIFIABLE: readonly WorkItem['state'][] = ['REVIEW', 'PR_OPEN', 'FAILED']
-
-/** states from which a task's branch may be updated: it exists and no run is in flight */
-const UPDATABLE: readonly WorkItem['state'][] = ['WAITING_FOR_HUMAN', 'REVIEW', 'PR_OPEN', 'FAILED']

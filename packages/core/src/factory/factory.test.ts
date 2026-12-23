@@ -72,6 +72,7 @@ import { TaskRepo } from './repo.js'
 import type { RereadCandidate } from './reread.js'
 import { findingIds, REVIEW_DEFAULTS, type ReviewReport, type ReviewSettings } from './review.js'
 import { repoSettings, SECURITY_OFF } from './security.js'
+import { seedState } from './state.testing.js'
 import { bareVerdict, VerdictSchema } from './verdict.js'
 
 checkEventRows()
@@ -154,12 +155,12 @@ it('queue is human-built: enqueue only from queueable states, messages feed the 
   expect(items.pendingMessages(item.id)).toEqual(['use the existing hook'])
 
   // a started run consumes pending messages
-  items.transition(item.id, ['QUEUED'], 'RUNNING')
+  seedState(items, item.id, ['QUEUED'], 'RUNNING')
   items.event(item.id, 'factory', 'run_started', 'run 1')
   expect(items.pendingMessages(item.id)).toEqual([])
   expect(() => factory.cancel(item.id)).toThrow(/RUNNING/)
 
-  items.transition(item.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+  seedState(items, item.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
   await factory.enqueue(item.id, 'yes')
   expect(items.pendingMessages(item.id)).toEqual(['yes'])
   expect(items.events(item.id).map((e) => e.kind)).toEqual([
@@ -200,7 +201,7 @@ it('kick() starts no more runs than maxConcurrent, and the next one when a run e
     const ends = new Map<string, () => void>()
     // a run leaves QUEUED when it starts, as a real one does
     factory.execute = async (id: string) => {
-      items.transition(id, ['QUEUED'], 'RUNNING')
+      seedState(items, id, ['QUEUED'], 'RUNNING')
       await new Promise<void>((done) => ends.set(id, done))
     }
     ;(factory as unknown as { working: boolean }).working = true
@@ -217,7 +218,7 @@ it('kick() starts no more runs than maxConcurrent, and the next one when a run e
 
 it('marks runs interrupted by a restart as failed', () => {
   const { items, item } = setup()
-  items.transition(item.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, item.id, ['IMPORTED'], 'RUNNING')
   expect(items.recoverInterrupted()).toEqual([item.id])
   expect(items.get(item.id)?.state).toBe('FAILED')
 })
@@ -546,9 +547,9 @@ it('dependabot intake: one task per package, each alert once, never queued', asy
   expect(items.events('T-1').at(-1)?.text).toBe('Dependabot alert 4 added to this task')
 
   // T-1 has run, T-2 is queued and has not: only T-2 is cancelled when its alert is gone
-  items.transition('T-1', ['IMPORTED'], 'QUEUED')
+  seedState(items, 'T-1', ['IMPORTED'], 'QUEUED')
   ran('T-1')
-  items.transition('T-2', ['IMPORTED'], 'QUEUED')
+  seedState(items, 'T-2', ['IMPORTED'], 'QUEUED')
   live.open = [alert(6, 'qs')]
   live.states = { 1: 'fixed', 2: 'dismissed', 3: 'fixed', 4: 'fixed', 5: 'fixed' }
   const gone = await factory.importIssues()
@@ -713,7 +714,7 @@ it('the daily limits count and say once by the cause of an entry, whatever its w
   expect((await t.factory.importIssues()).queued).toEqual([])
   expect(notes(t, 'T-2')).toHaveLength(1)
   // nor is a task of alerts whose earlier task ended told twice why a human queues it
-  t.items.transition('T-1', ['QUEUED'], 'FAILED')
+  seedState(t.items, 'T-1', ['QUEUED'], 'FAILED')
   const again = (await t.factory.importIssues()).created[0]?.id as string
   expect(t.items.events(again).at(-1)).toMatchObject({
     cause: 'not_auto_queued',
@@ -756,13 +757,13 @@ it("security.max_cost_usd_per_day counts the runs, preflights and reviews of the
   t.clock.at = '2026-12-18T22:00:00.000Z'
   const old = taskOf(t, 'dependabot')
   spend(t, old, 'run', 10)
-  t.items.transition(old, ['IMPORTED'], 'COMPLETED')
+  seedState(t.items, old, ['IMPORTED'], 'COMPLETED')
   t.clock.at = '2026-12-19T10:00:00.000Z'
   // an issue's task is no security task
   const issue = taskOf(t, 'github')
   spend(t, issue, 'run', 100)
   const d = taskOf(t, 'dependabot')
-  t.items.transition(d, ['IMPORTED'], 'COMPLETED')
+  seedState(t.items, d, ['IMPORTED'], 'COMPLETED')
   spend(t, d, 'preflight', 1.5)
   spend(t, d, 'review', 1.5)
   spend(t, d, 'run', 1.99)
@@ -785,7 +786,7 @@ it("security.max_cost_usd_per_day counts the runs, preflights and reviews of the
 it('security.queue: auto never queues again a task of alerts whose earlier task failed or was cancelled', async () => {
   const t = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')], undefined, { queue: 'auto' })
   expect((await t.factory.importIssues()).queued).toEqual(['T-1', 'T-2'])
-  t.items.transition('T-1', ['QUEUED'], 'FAILED')
+  seedState(t.items, 'T-1', ['QUEUED'], 'FAILED')
   t.factory.cancel('T-2')
   const again = await t.factory.importIssues()
   expect(again.created.map((i) => [i.id, i.state])).toEqual([
@@ -942,7 +943,7 @@ it('a run that finds the rest of the day held by runs in flight stays queued and
   const execute = t.factory.execute.bind(t.factory)
   t.factory.execute = async (id) => {
     if (started.push(id) === 1) await execute(id)
-    else t.items.transition(id, ['QUEUED'], 'RUNNING')
+    else seedState(t.items, id, ['QUEUED'], 'RUNNING')
   }
   t.deps.env = { ANTHROPIC_API_KEY: 'k' }
   worker.working = true
@@ -1059,7 +1060,7 @@ it('a capped run does not start with a sliver of its budget: it waits while the 
   ])
   expect(day.waits('T-2')).toBe(false)
   // nothing more is queued for the repository that day (it would only come back) …
-  t.items.transition('T-3', ['QUEUED'], 'IMPORTED')
+  seedState(t.items, 'T-3', ['QUEUED'], 'IMPORTED')
   expect((await t.factory.importIssues()).queued).toEqual([])
   expect(notes(t, 'T-3').at(-1)).toMatch(/max_cost_usd_per_day \(\$1\.50\) spent: \$1\.20 on/)
   // … and the next day both are, with the whole budget
@@ -1086,7 +1087,7 @@ it('a waiting task a human queues or cancels no longer waits for the day', async
   const started: string[] = []
   t.factory.execute = async (id) => {
     started.push(id)
-    t.items.transition(id, ['QUEUED'], 'RUNNING')
+    seedState(t.items, id, ['QUEUED'], 'RUNNING')
   }
   t.deps.env = { ANTHROPIC_API_KEY: 'k' }
   worker.working = true
@@ -1135,8 +1136,8 @@ it('who started the chain decides the daily cap: rounds after an automatic queue
   const base = new FactoryBase(t.deps, () => {})
   const by = () => base.securityDay.startedByFactory(t.items.get('T-1') as WorkItem)
   const round = (text: string, cause: EventCause) => {
-    t.items.transition('T-1', ['QUEUED'], 'REVIEW')
-    t.items.transition('T-1', ['REVIEW'], 'QUEUED')
+    seedState(t.items, 'T-1', ['QUEUED'], 'REVIEW')
+    seedState(t.items, 'T-1', ['REVIEW'], 'QUEUED')
     t.items.event('T-1', 'factory', 'enqueued', text, undefined, undefined, cause)
   }
   // queued automatically: its run is held to the day
@@ -1147,7 +1148,7 @@ it('who started the chain decides the daily cap: rounds after an automatic queue
   round('CI failed on the pull request', 'ci_failed')
   expect(by()).toBe(true)
   // a human queues it (`enqueue`, a `/tiller` comment, a CI fix they ask for): the human's chain
-  t.items.transition('T-1', ['QUEUED'], 'WAITING_FOR_HUMAN')
+  seedState(t.items, 'T-1', ['QUEUED'], 'WAITING_FOR_HUMAN')
   await t.factory.enqueue('T-1', 'go on')
   expect(by()).toBe(false)
   // the rounds after that run get the whole budget, like the run
@@ -1215,7 +1216,7 @@ it('the note of a daily limit is said once per limit and UTC day, whatever the a
     max_cost_usd_per_day: 5,
   })
   const d = taskOf(t, 'dependabot')
-  t.items.transition(d, ['IMPORTED'], 'COMPLETED')
+  seedState(t.items, d, ['IMPORTED'], 'COMPLETED')
   spend(t, d, 'preflight', 5)
   await t.factory.importIssues()
   const id = t.items.list().find((i) => i.title.includes('lodash'))?.id as string
@@ -1343,7 +1344,7 @@ it('dependabot intake: an open alert whose task was cancelled or failed comes in
   const { items, factory, numbers } = alertIntake([alertOf(1, 'lodash'), alertOf(2, 'qs')])
   await factory.importIssues()
   factory.cancel('T-1')
-  items.transition('T-2', ['IMPORTED'], 'FAILED')
+  seedState(items, 'T-2', ['IMPORTED'], 'FAILED')
   const again = await factory.importIssues()
   expect(again.created.map((i) => [i.id, i.title, i.state])).toEqual([
     ['T-3', 'Update vulnerable lodash (npm)', 'IMPORTED'],
@@ -1358,7 +1359,7 @@ it('dependabot intake: while the task of a package is queued or further, a new a
   const { items, factory, live, numbers } = alertIntake([alertOf(1, 'lodash')])
   await factory.importIssues()
   for (const state of ['QUEUED', 'RUNNING', 'PR_OPEN'] as const) {
-    items.transition('T-1', ['IMPORTED', 'QUEUED', 'RUNNING'], state)
+    seedState(items, 'T-1', ['IMPORTED', 'QUEUED', 'RUNNING'], state)
     live.open = [alertOf(1, 'lodash'), alertOf(4, 'lodash')]
     expect((await factory.importIssues()).created).toEqual([])
     expect(items.list()).toHaveLength(1)
@@ -1366,7 +1367,7 @@ it('dependabot intake: while the task of a package is queued or further, a new a
     expect(numbers('T-1')).toEqual([1])
   }
   // merged: alert 1 is fixed by it, alert 4 is still open and becomes a task of its own
-  items.transition('T-1', ['PR_OPEN'], 'COMPLETED')
+  seedState(items, 'T-1', ['PR_OPEN'], 'COMPLETED')
   live.open = [alertOf(4, 'lodash')]
   expect((await factory.importIssues()).created.map((i) => i.id)).toEqual(['T-2'])
   expect(numbers('T-2')).toEqual([4])
@@ -1390,7 +1391,7 @@ it('dependabot intake: a task that ran while its alerts were asked about is not 
   let ranMeanwhile = () => {}
   const { items, factory, live, ran } = alertIntake([alertOf(1, 'lodash')], () => ranMeanwhile())
   await factory.importIssues()
-  items.transition('T-1', ['IMPORTED'], 'QUEUED')
+  seedState(items, 'T-1', ['IMPORTED'], 'QUEUED')
   // while GitHub is asked, the worker runs T-1 and a human queues it again
   ranMeanwhile = () => {
     if (!items.runs('T-1').length) ran('T-1')
@@ -1573,7 +1574,7 @@ it('code scanning intake: an alert fixed or dismissed elsewhere cancels its task
   const { items, factory, live, stated, ran } = scanIntake([scanOf(1), scanOf(2), scanOf(3)])
   await factory.importIssues()
   // T-1 has run: it stays whatever its alert does
-  items.transition('T-1', ['IMPORTED'], 'QUEUED')
+  seedState(items, 'T-1', ['IMPORTED'], 'QUEUED')
   ran('T-1')
   live.open = [scanOf(3)]
   live.states = { 1: 'fixed', 2: 'dismissed' }
@@ -1692,7 +1693,7 @@ function withPr(
     external_url: null,
   })
   items.pulls.setPr(item.id, { number: 7, url: 'https://github.com/o/r/pull/7' })
-  items.transition(item.id, ['IMPORTED'], 'PR_OPEN')
+  seedState(items, item.id, ['IMPORTED'], 'PR_OPEN')
   return { items, factory, item, calls, live }
 }
 
@@ -1734,11 +1735,11 @@ it('a /tiller PR comment from a maintainer queues a run with its message, once',
   expect(items.pendingMessages(item.id)).toHaveLength(2)
 
   // while a run is in flight a new comment waits; it is taken once the run is over
-  items.transition(item.id, ['QUEUED'], 'RUNNING')
+  seedState(items, item.id, ['QUEUED'], 'RUNNING')
   items.event(item.id, 'factory', 'run_started', 'run 2')
   live.comments = [...live.comments, prComment(15, '/tiller one more thing')]
   expect((await factory.syncPrs()).queued).toEqual([])
-  items.transition(item.id, ['RUNNING'], 'PR_OPEN')
+  seedState(items, item.id, ['RUNNING'], 'PR_OPEN')
   expect((await factory.syncPrs()).queued).toEqual([item.id])
   expect(items.pendingMessages(item.id)).toEqual(['one more thing'])
 })
@@ -1769,7 +1770,7 @@ it('PR sync reports a failing PR and keeps going', async () => {
   const { items, factory, item } = withPr([prComment(1, '/tiller go')])
   const second = items.create({ ...item, title: 'Second' })
   items.pulls.setPr(second.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
-  items.transition(second.id, ['IMPORTED'], 'REVIEW')
+  seedState(items, second.id, ['IMPORTED'], 'REVIEW')
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
   const status = forge.status
   forge.status = async (repo, number) => {
@@ -1914,7 +1915,7 @@ const BIG = {
 
 it('preflight blocks an oversized task with a proposed split; the agent only reads', async () => {
   const { items, factory, item, requests, prompts } = await preflightFactory(answerWith(BIG))
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
 
   // one container, for the assessment; no write run started
@@ -1963,7 +1964,7 @@ it('enqueue that loses to another change leaves no message behind', async () => 
   const harnessOf = base.harnessOf.bind(base)
   // the task is cancelled while the model's harness is looked up
   base.harnessOf = async (i) => {
-    items.transition(item.id, ['IMPORTED'], 'CANCELLED')
+    seedState(items, item.id, ['IMPORTED'], 'CANCELLED')
     return harnessOf(i)
   }
   await expect(factory.enqueue(item.id, 'sort by date', { model: null })).rejects.toThrow(
@@ -1981,7 +1982,7 @@ it('preflight stops an unclear task with its questions; no split to offer', asyn
     questions: ['By date or title?'],
   }
   const { items, factory, item, requests } = await preflightFactory(answerWith(report))
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   expect(requests).toHaveLength(1)
   expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
@@ -2003,7 +2004,7 @@ it('accept_recommendations answers recommended questions and goes on; size still
     questions: ['By date or title? Recommended: by date'],
   }
   const on = await preflightFactory(answerWith(recommended), { accept_recommendations: true })
-  on.items.transition(on.item.id, ['IMPORTED'], 'QUEUED')
+  seedState(on.items, on.item.id, ['IMPORTED'], 'QUEUED')
   // the gate opens; the write run that follows cannot start in this fixture (no lockfile)
   await on.factory.execute(on.item.id).catch(() => {})
   expect(on.items.preflight(on.item.id)?.verdict).toBe('answered')
@@ -2019,7 +2020,7 @@ it('accept_recommendations answers recommended questions and goes on; size still
     answerWith({ ...BIG, questions: ['Accounts first? Recommended: yes'] }),
     { accept_recommendations: true },
   )
-  big.items.transition(big.item.id, ['IMPORTED'], 'QUEUED')
+  seedState(big.items, big.item.id, ['IMPORTED'], 'QUEUED')
   await big.factory.execute(big.item.id)
   expect(big.items.get(big.item.id)?.state).toBe('WAITING_FOR_HUMAN')
   expect(big.items.preflight(big.item.id)?.verdict).toBe('too_large')
@@ -2030,7 +2031,7 @@ it('accept_recommendations answers recommended questions and goes on; size still
     answerWith({ ...recommended, questions: [...recommended.questions, 'Stable sort?'] }),
     { accept_recommendations: true },
   )
-  open.items.transition(open.item.id, ['IMPORTED'], 'QUEUED')
+  seedState(open.items, open.item.id, ['IMPORTED'], 'QUEUED')
   await open.factory.execute(open.item.id)
   expect(open.items.preflight(open.item.id)?.verdict).toBe('unclear')
 })
@@ -2054,7 +2055,7 @@ it("the write run hears the setting's answer from the factory, not from a human"
   writeFileSync(profile, readFileSync(profile, 'utf8').replace('lockfile: l,', 'lockfile: a.txt,'))
   const implement = new URL('../../../../defaults/prompts/factory/implement.md', import.meta.url)
   writeFileSync(join(root, 'prompts', 'factory', 'implement.md'), readFileSync(implement, 'utf8'))
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   expect(prompts).toHaveLength(2)
   const write = prompts[1] as string
@@ -2073,7 +2074,7 @@ it('at the gate a human runs a too-large task as one, or accepts the recommendat
   await expect(factory.enqueue(item.id, undefined, { asOne: true })).rejects.toThrow(
     /not stopped by its preflight/,
   )
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   expect(items.preflight(item.id)?.verdict).toBe('too_large')
   const before = items.events(item.id).length
@@ -2104,7 +2105,7 @@ it('at the gate a human runs a too-large task as one, or accepts the recommendat
   ).rejects.toThrow(/can't enqueue a QUEUED task/)
   expect(items.events(item.id)).toHaveLength(said)
   // a task that moved on while the answer was on its way (the model's await): nothing written
-  items.transition(item.id, ['QUEUED'], 'WAITING_FOR_HUMAN')
+  seedState(items, item.id, ['QUEUED'], 'WAITING_FOR_HUMAN')
   items.store.sql.run(
     `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
      VALUES ('cfg-x', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
@@ -2119,7 +2120,7 @@ it('at the gate a human runs a too-large task as one, or accepts the recommendat
   const unclear = await preflightFactory(
     answerWith({ summary: 's', files: ['a.ts'], concepts: ['x'], questions: ['A or B?'] }),
   )
-  unclear.items.transition(unclear.item.id, ['IMPORTED'], 'QUEUED')
+  seedState(unclear.items, unclear.item.id, ['IMPORTED'], 'QUEUED')
   await unclear.factory.execute(unclear.item.id)
   await expect(
     unclear.factory.enqueue(unclear.item.id, undefined, { asOne: true }),
@@ -2138,7 +2139,7 @@ it('a model chosen with a gate answer is kept only with the answer: one refused 
   const price = { input: 1, output: 2, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 }
   deps.models = { 'claude-code': ['other'] }
   deps.prices = { other: price }
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   expect(items.preflight(item.id)?.verdict).toBe('too_large')
   const said = items.events(item.id).length
@@ -2196,14 +2197,14 @@ it('a human can queue without the assessment; a disabled preflight never runs', 
 
 it('an interrupted preflight is recovered like an interrupted run', async () => {
   const { items, item } = await preflightFactory('unused')
-  items.transition(item.id, ['IMPORTED'], 'PREFLIGHT')
+  seedState(items, item.id, ['IMPORTED'], 'PREFLIGHT')
   expect(items.recoverInterrupted()).toEqual([item.id])
   expect(items.get(item.id)?.state).toBe('FAILED')
 })
 
 it('a preflight that cannot answer twice keeps the gate closed; enqueueing again runs without it', async () => {
   const { items, factory, item, requests } = await preflightFactory('The task looks big to me.')
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   // read once more, then given up: both assessments are paid for
   expect(requests).toHaveLength(2)
@@ -2242,7 +2243,7 @@ it('a preflight report cut off once is read again: the second answer decides', a
     cut,
     answerWith(pass),
   ])
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   // the gate opens; the write run that follows cannot start in this fixture (no lockfile)
   await factory.execute(item.id).catch(() => {})
   // two assessments with the same prompt
@@ -2259,7 +2260,7 @@ it('a preflight report cut off once is read again: the second answer decides', a
 
 it('a preflight agent that failed is not run again', async () => {
   const { items, factory, item, requests } = await preflightFactory('unused', {}, ENOSPC)
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   expect(requests).toHaveLength(1)
   expect(items.preflight(item.id)?.verdict).toBe('error')
@@ -2279,7 +2280,7 @@ it('a task can be cancelled during its preflight: the result is dropped, an even
     expect(() => factory.complete(item.id)).toThrow("can't move PREFLIGHT task to COMPLETED")
     factory.cancel(item.id, 'jan')
   }
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
 
   expect(requests).toHaveLength(1)
@@ -2304,7 +2305,7 @@ it('a write run that throws after its task was cancelled is no preflight ending'
   const id = run.item.id
   meanwhile = () => {
     // the task leaves RUNNING while the agent runs, and a human cancels it
-    run.items.transition(id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+    seedState(run.items, id, ['RUNNING'], 'WAITING_FOR_HUMAN')
     run.factory.cancel(id)
     throw new Error('docker went away')
   }
@@ -2324,7 +2325,7 @@ it('a write run that throws after its task was cancelled is no preflight ending'
 
 it('a RUNNING task cannot be cancelled; the error says what to do', async () => {
   const { items, factory, item } = await preflightFactory('unused')
-  items.transition(item.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, item.id, ['IMPORTED'], 'RUNNING')
   expect(() => factory.cancel(item.id)).toThrow(
     "can't move a RUNNING task to CANCELLED: wait for its run to end, then retry",
   )
@@ -2771,7 +2772,7 @@ it('a run ended by a limit names the limit and its value, not agent error', asyn
 
   // the assessment runs with its own, lower limits
   const pre = await preflightFactory('unused', {}, { stdout: maxTurns })
-  pre.items.transition(pre.item.id, ['IMPORTED'], 'QUEUED')
+  seedState(pre.items, pre.item.id, ['IMPORTED'], 'QUEUED')
   await pre.factory.execute(pre.item.id)
   expect(pre.items.events(pre.item.id).at(-1)?.text).toBe(
     'Preflight failed: the run hit its turn limit of 30 turns (limits.max_turns)\n\nNext: enqueue again to run without it, or cancel.',
@@ -2780,7 +2781,7 @@ it('a run ended by a limit names the limit and its value, not agent error', asyn
 
 it('an agent that fails on the sandbox shows the end of its stderr on the timeline', async () => {
   const pre = await preflightFactory('unused', {}, ENOSPC)
-  pre.items.transition(pre.item.id, ['IMPORTED'], 'QUEUED')
+  seedState(pre.items, pre.item.id, ['IMPORTED'], 'QUEUED')
   await pre.factory.execute(pre.item.id)
   expect(pre.items.preflight(pre.item.id)?.verdict).toBe('error')
   const text = pre.items.events(pre.item.id).at(-1)?.text ?? ''
@@ -2805,7 +2806,7 @@ it('an agent that fails on the sandbox shows the end of its stderr on the timeli
 
   // nothing on stderr: the exit alone, as before
   const quiet = await preflightFactory('unused', {}, '')
-  quiet.items.transition(quiet.item.id, ['IMPORTED'], 'QUEUED')
+  seedState(quiet.items, quiet.item.id, ['IMPORTED'], 'QUEUED')
   await quiet.factory.execute(quiet.item.id)
   expect(quiet.items.events(quiet.item.id).at(-1)?.text).toMatch(
     /^Preflight failed: agent error\n\nNext:/,
@@ -2908,7 +2909,7 @@ it('an imported task starts from the current default branch, reads the repositor
   writeFileSync(join(remote, 'later.txt'), 'x')
   g('add', '-A')
   g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later')
-  items.transition(manual.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, manual.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(manual.id)
   expect(items.get(manual.id)?.base_commit).toBe(manual.base_commit)
 })
@@ -2939,7 +2940,7 @@ it('a run on the shipped codex config stops as not runnable, before the gateway 
       dataset: 'p',
       config: 'codex',
     })
-    items.transition(task.id, ['IMPORTED'], 'QUEUED')
+    seedState(items, task.id, ['IMPORTED'], 'QUEUED')
     const before = requests.length
     await expect(factory.execute(task.id)).rejects.toThrow(
       'the codex harness is not runnable yet (no adapter): run the task with a claude-code config',
@@ -2981,7 +2982,7 @@ it('with a gateway the agent container gets no credential and only the gateway n
     },
     stop: async () => {},
   }
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const req = requests[0] as ExecRequest
   expect(req.network).toBe('tiller-agents')
@@ -3012,7 +3013,7 @@ it('without a gateway the manifest says the agent held the key on the open netwo
   const { root, items, factory, item } = await preflightFactory(
     answerWith({ summary: 's', files: ['a.txt'], concepts: ['x'], questions: ['A or B?'] }),
   )
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const manifest = await readManifest(
     join(root, 'artifacts', items.preflight(item.id)?.run_id as string),
@@ -3037,7 +3038,7 @@ it('preflight limits come from the repository, then the project, then the defaul
   }
   const run = async (title: string) => {
     const item = await factory.create({ title, body: 'b', repo: 'o/r', dataset: 'p', config: 'c' })
-    items.transition(item.id, ['IMPORTED'], 'QUEUED')
+    seedState(items, item.id, ['IMPORTED'], 'QUEUED')
     await factory.execute(item.id)
     return { preflight: items.preflight(item.id), text: items.events(item.id).at(-1)?.text ?? '' }
   }
@@ -3084,7 +3085,7 @@ it('preflight limits come from the repository, then the project, then the defaul
     dataset: 'p',
     config: 'c',
   })
-  items.transition(off.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, off.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(off.id).catch(() => {})
   expect(items.preflight(off.id)).toMatchObject({
     verdict: 'skipped',
@@ -3115,7 +3116,7 @@ async function taskWithPr(answer: string | string[] = 'unused') {
   writeFileSync(join(ws, 'a.txt'), 'task version\n')
   await repo.commitAll('tiller: run 1')
   items.pulls.setPr(item.id, { number: 7, url: 'https://github.com/o/r/pull/7' })
-  items.transition(item.id, ['IMPORTED'], 'PR_OPEN')
+  seedState(items, item.id, ['IMPORTED'], 'PR_OPEN')
   const comments: string[] = []
   internals.deps.forge = {
     remoteUrl: () => join(root, 'nowhere'),
@@ -3186,7 +3187,7 @@ it('update and verify are refused on a task that waits at its gate and has not r
   await factory.enqueue(item.id, 'By date.')
   expect(items.get(item.id)?.state).toBe('QUEUED')
 
-  items.transition(item.id, ['QUEUED'], 'FAILED')
+  seedState(items, item.id, ['QUEUED'], 'FAILED')
   await expect(factory.verifyAgain(item.id)).rejects.toThrow('the task has not run yet')
   expect(items.get(item.id)?.state).toBe('FAILED')
 })
@@ -3244,7 +3245,7 @@ it('update: an update left open by a failed run is refused, not committed with i
   expect((await factory.update(item.id)).result).toBe('conflict')
   const merged = await repo.head()
   // its runs were cut off until the retries ran out: FAILED with the merge still open
-  items.transition(item.id, ['QUEUED'], 'FAILED')
+  seedState(items, item.id, ['QUEUED'], 'FAILED')
   push('other.txt', 'later on main\n')
   for (let i = 0; i < 2; i++) {
     await expect(factory.update(item.id)).rejects.toThrow(
@@ -3264,7 +3265,7 @@ it('/tiller update on a task whose update is still open is refused on the PR, na
   push('a.txt', 'main version\n')
   expect((await factory.update(item.id)).result).toBe('conflict')
   const merged = await repo.head()
-  items.transition(item.id, ['QUEUED'], 'FAILED')
+  seedState(items, item.id, ['QUEUED'], 'FAILED')
   push('other.txt', 'later on main\n')
   forge.comments = async () => [prComment(21, '/tiller update')]
   const out = await factory.syncPrs()
@@ -3295,7 +3296,7 @@ it('a merge left open without its message: the update is refused, the next run i
   await repo.fetch(join(root, 'remote'), main)
   expect(await repo.merge(main, 'Merge the default branch')).toEqual({ conflicts: ['a.txt'] })
   const merged = await repo.head()
-  items.transition(item.id, ['PR_OPEN'], 'FAILED')
+  seedState(items, item.id, ['PR_OPEN'], 'FAILED')
   expect(items.pendingMessages(item.id)).toEqual([])
   await expect(factory.update(item.id)).rejects.toThrow('an update is still open')
   expect(await repo.head()).toBe(merged)
@@ -3365,14 +3366,14 @@ it('/tiller update and /tiller ci on a queued task wait unseen until it leaves t
   forge.comments = async () => [prComment(21, '/tiller update'), prComment(22, '/tiller ci')]
   push('a.txt', 'main version\n')
   // queued, e.g. held back by the model API's rate limit
-  items.transition(item.id, ['PR_OPEN'], 'QUEUED')
+  seedState(items, item.id, ['PR_OPEN'], 'QUEUED')
   expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
   expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(false)
   expect(items.pulls.feedbackSeen(item.id, 'comment', 22)).toBe(false)
   expect(acks).toEqual([])
   expect(items.pendingMessages(item.id)).toEqual([])
   // out of the queue: the next pass acts on the update
-  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  seedState(items, item.id, ['QUEUED'], 'PR_OPEN')
   await factory.syncPrs()
   expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(true)
   expect(acks).toEqual([21])
@@ -3386,7 +3387,7 @@ it('/tiller update on a task queued while the sync pass was reading its pull req
   push('a.txt', 'main version\n')
   forge.comments = async () => {
     // a human queues the task after the pass listed it
-    items.transition(item.id, ['PR_OPEN'], 'QUEUED')
+    seedState(items, item.id, ['PR_OPEN'], 'QUEUED')
     return [prComment(21, '/tiller update')]
   }
   expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
@@ -3589,7 +3590,7 @@ it('a task runs on its own model, else the default, else its config; the choice 
 
 it('parts of a split run in order: a part queued early starts when the one before it is merged', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
   expect(factory.orderOf(first.id)).toMatchObject({ position: 1, total: 2, waitsFor: null })
@@ -3617,7 +3618,7 @@ it('parts of a split run in order: a part queued early starts when the one befor
   expect(items.events(second.id).at(-1)?.kind).toBe('enqueued')
 
   // the first part is merged: the second no longer waits and is taken on the next pass
-  items.transition(first.id, ['FAILED'], 'COMPLETED')
+  seedState(items, first.id, ['FAILED'], 'COMPLETED')
   expect(factory.waitsFor(second.id)).toBeUndefined()
   await factory.drain()
   expect(items.get(second.id)?.state).toBe('FAILED')
@@ -3625,7 +3626,7 @@ it('parts of a split run in order: a part queued early starts when the one befor
 
 it('a part split again: the task that waited for it waits for its last part; a waiting task split passes its wait to its first part', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const [core, dashboard] = (await factory.split(item.id)) as [WorkItem, WorkItem]
   await factory.enqueue(dashboard.id)
@@ -3669,13 +3670,13 @@ it('a part split again: the task that waited for it waits for its last part; a w
   expect(factory.orderOf(d2.id)).toMatchObject({ after: d1.id, waitsFor: { id: d1.id } })
 
   // the last part merged: the chain moves on
-  items.transition(c2.id, ['IMPORTED'], 'COMPLETED')
+  seedState(items, c2.id, ['IMPORTED'], 'COMPLETED')
   expect(factory.waitsFor(d1.id)).toBeUndefined()
 })
 
 it('a part split before its waiting tasks were moved along: they wait for its last part', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const [core, dashboard] = (await factory.split(item.id)) as [WorkItem, WorkItem]
   await factory.enqueue(core.id)
@@ -3691,13 +3692,13 @@ it('a part split before its waiting tasks were moved along: they wait for its la
       text: `starts when ${c2.id} (the part before it) is merged`,
     },
   })
-  items.transition(c2.id, ['IMPORTED'], 'COMPLETED')
+  seedState(items, c2.id, ['IMPORTED'], 'COMPLETED')
   expect(factory.waitsFor(dashboard.id)).toBeUndefined()
 })
 
 it('a cancelled part before it, not replaced, holds a task and says what releases it', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
   await factory.enqueue(second.id, undefined, { skipPreflight: true })
@@ -3733,7 +3734,7 @@ it('a part replaced by another attempt of it: the task that waited for it waits 
       attempts: { max: 2 },
     },
   )
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
   const [, other] = await factory.attempts(first.id, { count: 2 })
@@ -3765,7 +3766,7 @@ async function openPr(factory: Factory, items: WorkItems, files: string[], numbe
     verdict: 'pass',
     report: { ...SMALL, files, dependencies: [], risks: [], questions: [], subtasks: [] },
   })
-  items.transition(other.id, ['IMPORTED'], 'PR_OPEN')
+  seedState(items, other.id, ['IMPORTED'], 'PR_OPEN')
   items.pulls.setPr(other.id, { number, url: `https://github.com/o/r/pull/${number}` })
   return other
 }
@@ -3804,7 +3805,7 @@ it('a task whose files overlap with an open pull request waits behind it after i
   g('add', '-A')
   g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'merge #9')
   const head = g('rev-parse', 'HEAD')
-  items.transition(other.id, ['PR_OPEN'], 'COMPLETED')
+  seedState(items, other.id, ['PR_OPEN'], 'COMPLETED')
   expect(factory.heldBy(item.id)).toBeNull()
   expect(await factory.drain()).toEqual([])
   expect(prompts).toHaveLength(1)
@@ -3840,7 +3841,7 @@ it('a task that has run and waits for a person holds an overlapping one back', a
     },
   })
   // its run asked a question: no pull request yet
-  items.transition(other.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  seedState(items, other.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
   if (!items.store.getConfig('cfg'))
     items.store.sql.run(
       `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
@@ -3856,7 +3857,7 @@ it('a task that has run and waits for a person holds an overlapping one back', a
     waits: true,
     text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
   })
-  items.transition(other.id, ['WAITING_FOR_HUMAN'], 'CANCELLED')
+  seedState(items, other.id, ['WAITING_FOR_HUMAN'], 'CANCELLED')
   expect(factory.heldBy(item.id)).toBeNull()
 })
 
@@ -3872,7 +3873,7 @@ for (const own of [false, true])
     })
     items.setOrder(item.id, { after_id: before.id, parent_id: 'T-x', position: 2, total: 2 })
     // it ran once on the base it was created at (as T-128 did when T-127 was split away)
-    items.transition(item.id, ['IMPORTED'], 'QUEUED')
+    seedState(items, item.id, ['IMPORTED'], 'QUEUED')
     await factory.execute(item.id).catch(() => {})
     items.store.sql.run(
       `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
@@ -3896,9 +3897,9 @@ for (const own of [false, true])
     g('add', '-A')
     g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'merge the part before it')
     const head = g('rev-parse', 'HEAD')
-    items.transition(before.id, ['IMPORTED'], 'COMPLETED')
+    seedState(items, before.id, ['IMPORTED'], 'COMPLETED')
 
-    items.transition(item.id, ['FAILED'], 'QUEUED')
+    seedState(items, item.id, ['FAILED'], 'QUEUED')
     await factory.drain()
     // (this fixture's repo has no lockfile: a write run stops at the dependency step)
     expect(items.get(item.id)?.state).toBe('FAILED')
@@ -3917,7 +3918,7 @@ for (const own of [false, true])
     writeFileSync(join(remote, 'later.txt'), 'later')
     g('add', '-A')
     g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later')
-    items.transition(item.id, ['FAILED'], 'QUEUED')
+    seedState(items, item.id, ['FAILED'], 'QUEUED')
     await factory.drain()
     expect(items.get(item.id)?.base_commit).toBe(head)
     expect(items.events(item.id).filter((e) => e.cause === 'waited')).toHaveLength(1)
@@ -3927,7 +3928,7 @@ for (const own of [false, true])
 async function ranOnce() {
   const fx = await preflightFactory(answerWith(SMALL))
   const { root, items, factory, item } = fx
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   // (this fixture's repo has no lockfile: a write run stops at the dependency step)
   await factory.execute(item.id).catch(() => {})
   items.store.sql.run(
@@ -3959,7 +3960,7 @@ async function ranOnce() {
 it('a task whose runs all came after the part before it was merged is not caught up (an open pull request from before)', async () => {
   const { items, factory, item, before, repo, advance } = await ranOnce()
   // T-50: its part before it was merged long ago, before its runs; its pull request is open
-  items.transition(before.id, ['IMPORTED'], 'COMPLETED')
+  seedState(items, before.id, ['IMPORTED'], 'COMPLETED')
   items.store.sql.run(
     "UPDATE work_items SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?",
     before.id,
@@ -3967,7 +3968,7 @@ it('a task whose runs all came after the part before it was merged is not caught
   writeFileSync(join(factory.workspaceDir(item.id), 'mine.txt'), 'its own work')
   await repo.commitAll('its own work')
   const own = await repo.head()
-  items.transition(item.id, ['FAILED'], 'PR_OPEN')
+  seedState(items, item.id, ['FAILED'], 'PR_OPEN')
   items.pulls.setPr(item.id, { number: 50, url: 'https://github.com/o/r/pull/50' })
   const base = items.get(item.id)?.base_commit
   advance('later.txt', 'the default branch moved on since')
@@ -3990,7 +3991,7 @@ it('a catch-up with an earlier merge still open merges nothing, says so once and
   expect(result).toBe('conflict')
   expect(await repo.merging()).toBe(true)
   // the part before it is merged, and the default branch moves on
-  items.transition(before.id, ['IMPORTED'], 'COMPLETED')
+  seedState(items, before.id, ['IMPORTED'], 'COMPLETED')
   advance('core.txt', 'the part before it')
 
   await factory.drain()
@@ -4006,7 +4007,7 @@ it('a catch-up with an earlier merge still open merges nothing, says so once and
   await repo.commitAll('resolve the update')
   expect(await repo.merging()).toBe(false)
   const resolved = await repo.head()
-  items.transition(item.id, ['FAILED'], 'QUEUED')
+  seedState(items, item.id, ['FAILED'], 'QUEUED')
   await factory.drain()
   expect(items.get(item.id)?.base_commit).toBe(updated)
   expect(await repo.head()).toBe(resolved)
@@ -4021,10 +4022,10 @@ it('a task that waits for the part before it does not hold that part back by the
   const split = await task('core')
   const first = await task('core 1')
   const dependent = await task('dashboard')
-  items.transition(split.id, ['IMPORTED'], 'CANCELLED')
+  seedState(items, split.id, ['IMPORTED'], 'CANCELLED')
   items.setOrder(first.id, { after_id: null, parent_id: split.id, position: 1, total: 2 })
   items.setOrder(part.id, { after_id: first.id, parent_id: split.id, position: 2, total: 2 })
-  items.transition(first.id, ['IMPORTED'], 'COMPLETED')
+  seedState(items, first.id, ['IMPORTED'], 'COMPLETED')
   items.setOrder(dependent.id, { after_id: split.id, parent_id: 'T-x', position: 2, total: 2 })
   // the dependent has run, asked a question, and shares a file with the part
   items.setPreflight(dependent.id, {
@@ -4039,7 +4040,7 @@ it('a task that waits for the part before it does not hold that part back by the
       subtasks: [],
     },
   })
-  items.transition(dependent.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  seedState(items, dependent.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
   items.store.sql.run(
     `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
      VALUES ('cfg', 'claude-code', 'm', '[]', 'h', '{}', 't')`,
@@ -4056,7 +4057,7 @@ it('a task that waits for the part before it does not hold that part back by the
 
   // directly, or further down the series: the same
   items.setOrder(dependent.id, { after_id: part.id, parent_id: split.id, position: 3, total: 3 })
-  items.transition(part.id, ['FAILED'], 'QUEUED')
+  seedState(items, part.id, ['FAILED'], 'QUEUED')
   expect(factory.heldBy(part.id)).toBeNull()
   const later = await task('later')
   items.setOrder(later.id, { after_id: dependent.id, parent_id: split.id, position: 4, total: 4 })
@@ -4066,7 +4067,7 @@ it('a task that waits for the part before it does not hold that part back by the
     verdict: 'pass',
     report: items.preflight(dependent.id)?.report ?? null,
   })
-  items.transition(later.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  seedState(items, later.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
   items.startRun({ id: 'run-l', item_id: later.id, config_id: 'cfg', session_id: null })
   expect(factory.heldBy(part.id)).toBeNull()
   // work that does not build on it still holds it
@@ -4135,7 +4136,7 @@ it('a manual task that was never held keeps the base it was created at', async (
 it('a failed task with an open pull request holds no one back, but the task page names it', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(SMALL))
   const other = await openPr(factory, items, ['apps/api/export.go'])
-  items.transition(other.id, ['PR_OPEN'], 'FAILED')
+  seedState(items, other.id, ['PR_OPEN'], 'FAILED')
   // assessed already (queued again after a stop): it has its estimate before it is queued
   items.setPreflight(item.id, {
     ...NO_PREFLIGHT,
@@ -4173,7 +4174,7 @@ async function quietAsking(factory: Factory, items: WorkItems, days: number) {
       subtasks: [],
     },
   })
-  items.transition(other.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  seedState(items, other.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
   if (!items.store.getConfig('cfg'))
     items.store.sql.run(
       `INSERT INTO configs (id, harness, model, skills, prompt_template_hash, limits, created_at)
@@ -4267,7 +4268,7 @@ it('a held task can be sent out of order; a task without an estimate is not held
 
 it('a part can be started out of order when a human says so; experiments stay out of the metrics', async () => {
   const { items, factory, item } = await preflightFactory(answerWith(BIG))
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const [first, second] = (await factory.split(item.id)) as [WorkItem, WorkItem]
   await factory.enqueue(second.id, undefined, { skipPreflight: true, outOfOrder: true })
@@ -4294,7 +4295,7 @@ it('a part can be started out of order when a human says so; experiments stay ou
 
 it('a task only assessed so far starts its first run from the default branch as it is then', async () => {
   const { root, items, factory, item } = await preflightFactory(answerWith(BIG))
-  items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, item.id, ['IMPORTED'], 'QUEUED')
   await factory.execute(item.id)
   const [part] = (await factory.split(item.id)) as [WorkItem]
   // assessed (workspace created at the base of that moment), stopped at the human gate
@@ -6385,7 +6386,7 @@ it('with ci.fix auto the factory sends a failure itself, at most max_attempts ti
   expect(items.get(item.id)?.state).toBe('QUEUED')
   expect(items.events(item.id).at(-1)).toMatchObject({ actor: 'factory', kind: 'enqueued' })
   // the agent "fixed" it: a new commit, CI fails again: the cap is reached, a human decides
-  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  seedState(items, item.id, ['QUEUED'], 'PR_OPEN')
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
   forge.status = async () => ({
     state: 'open',
@@ -6876,7 +6877,7 @@ it('security.merge: auto: nothing is enabled unless the decision, computed again
   await factory.syncPrs()
   // a task the factory is about to run again
   live.ci = { state: 'passed', failing: [], total: 2, passed: ['ci', 'cla'] }
-  items.transition(item.id, ['PR_OPEN'], 'QUEUED')
+  seedState(items, item.id, ['PR_OPEN'], 'QUEUED')
   await factory.syncPrs()
   expect(calls).toEqual([])
   expect(timeline()).toEqual([])
@@ -7469,7 +7470,7 @@ it('a run queued on a task with the factory auto-merge on turns it off', async (
   await factory.syncPrs()
   expect(pr.autoMerge).toBe(true)
   // queued (held back, say): the next sync turns it off
-  items.transition(item.id, ['PR_OPEN'], 'QUEUED')
+  seedState(items, item.id, ['PR_OPEN'], 'QUEUED')
   await factory.syncPrs()
   expect(calls.at(-1)).toBe('disable #7')
   expect(timeline().at(-1)).toBe(
@@ -7550,7 +7551,7 @@ it('a token that may not read CI does not stop the sync: comments on the PR are 
   expect(await factory.syncPrs()).toEqual({ queued: [item.id], closed: [], errors: [] })
   expect(items.pendingMessages(item.id)).toEqual(['rename the helper'])
   // not asked again in this process
-  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  seedState(items, item.id, ['QUEUED'], 'PR_OPEN')
   await factory.syncPrs()
   expect(asked).toBe(1)
   expect(items.pulls.ci(item.id)).toBeUndefined()
@@ -7646,8 +7647,8 @@ it('pick: the other attempts are cancelled and their pull requests closed', asyn
   await factory.attempts(item.id, { count: 3 })
   items.pulls.setPr('T-1', { number: 11, url: 'u1' })
   items.pulls.setPr('T-2', { number: 12, url: 'u2' })
-  items.transition('T-1', ['IMPORTED'], 'PR_OPEN')
-  items.transition('T-2', ['IMPORTED'], 'PR_OPEN')
+  seedState(items, 'T-1', ['IMPORTED'], 'PR_OPEN')
+  seedState(items, 'T-2', ['IMPORTED'], 'PR_OPEN')
   const picked = await factory.pick('T-2')
   expect(picked.state).toBe('PR_OPEN')
   expect(items.get('T-1')?.state).toBe('CANCELLED')
@@ -7667,9 +7668,9 @@ it('pick: refused while another attempt runs; nothing is cancelled and no pull r
   const { items, factory, item, calls } = attemptsSetup(3)
   await factory.attempts(item.id, { count: 3 })
   items.pulls.setPr('T-3', { number: 13, url: 'u3' })
-  items.transition('T-2', ['IMPORTED'], 'PR_OPEN')
+  seedState(items, 'T-2', ['IMPORTED'], 'PR_OPEN')
   // a follow-up run of T-3, on its open pull request
-  items.transition('T-3', ['IMPORTED'], 'RUNNING')
+  seedState(items, 'T-3', ['IMPORTED'], 'RUNNING')
   await expect(factory.pick('T-2')).rejects.toThrow('T-3 is running: wait for it, then pick')
   expect(calls).toEqual([])
   expect(['T-1', 'T-2', 'T-3'].map((id) => items.get(id)?.state)).toEqual([
@@ -7726,7 +7727,7 @@ it("preflight judges the size by the limits of the next run's model, and the run
       config: 'c',
     })
     if (model) await factory.setModel(item.id, model)
-    items.transition(item.id, ['IMPORTED'], 'QUEUED')
+    seedState(items, item.id, ['IMPORTED'], 'QUEUED')
     await factory.execute(item.id)
     return { item, preflight: items.preflight(item.id), text: items.events(item.id).at(-1)?.text }
   }
@@ -8028,11 +8029,11 @@ async function lockfileTask(
       'o/r': { security: { sources: ['dependabot'], ...pm.security.settings } },
     })
     // as intake queues it
-    fx.items.transition(item.id, ['IMPORTED'], 'QUEUED')
+    seedState(fx.items, item.id, ['IMPORTED'], 'QUEUED')
     fx.items.say(item.id, 'enqueued', autoQueuedEvent('o/r'))
     if (!pm.preflight) fx.items.setPreflight(item.id, { ...NO_PREFLIGHT, verdict: 'skipped' })
     if (pm.security.queuedBy === 'human') {
-      fx.items.transition(item.id, ['QUEUED'], 'WAITING_FOR_HUMAN')
+      seedState(fx.items, item.id, ['QUEUED'], 'WAITING_FOR_HUMAN')
       await factory.enqueue(item.id)
     }
   } else await factory.enqueue(item.id, undefined, { skipPreflight: !pm.preflight })
@@ -8334,7 +8335,7 @@ it('registry facts: a failure that may pass is read again before the next run; o
 
   // the next run: read again, and the resumed agent hears of them in its message
   up = true
-  items.transition(item.id, [items.get(item.id)?.state ?? 'REVIEW'], 'QUEUED')
+  seedState(items, item.id, [items.get(item.id)?.state ?? 'REVIEW'], 'QUEUED')
   await factory.execute(item.id)
   expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(3)
   expect(items.registry.get(item.id)?.status).toBe('facts')
@@ -8343,7 +8344,7 @@ it('registry facts: a failure that may pass is read again before the next run; o
   expect(prompts[1]).toContain('→ target: `4.18.1`')
 
   // facts read: not again, neither before the run nor for the check
-  items.transition(item.id, [items.get(item.id)?.state ?? 'REVIEW'], 'QUEUED')
+  seedState(items, item.id, [items.get(item.id)?.state ?? 'REVIEW'], 'QUEUED')
   await factory.execute(item.id)
   expect(requests.filter((r) => r.env?.TILLER_REGISTRY_URL)).toHaveLength(3)
 
@@ -8352,7 +8353,8 @@ it('registry facts: a failure that may pass is read again before the next run; o
     alerts: [{ ...t22Alert('< 1.0.0'), ecosystem: 'go', package: 'golang.org/x/net' }],
   })
   expect(other.items.registry.get(other.item.id)?.status).toBe('none')
-  other.items.transition(
+  seedState(
+    other.items,
     other.item.id,
     [other.items.get(other.item.id)?.state ?? 'REVIEW'],
     'QUEUED',
@@ -8936,7 +8938,7 @@ const spentToday = (usd: number) => (items: WorkItems) => {
     source: 'dependabot',
     external_url: null,
   })
-  items.transition(other.id, ['IMPORTED'], 'COMPLETED')
+  seedState(items, other.id, ['IMPORTED'], 'COMPLETED')
   items.setPreflight(other.id, { ...NO_PREFLIGHT, verdict: 'pass', cost_usd: usd })
 }
 
@@ -9949,7 +9951,7 @@ it('a person sends chosen findings to the agent: recorded with who, not counted 
   await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
     "can't enqueue a QUEUED task",
   )
-  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  seedState(items, item.id, ['QUEUED'], 'PR_OPEN')
   // a newer reading than the one the person saw is refused
   await read('rv-2')
   await expect(factory.sendReview(item.id, 'all', { reading: 'rv-1' })).rejects.toThrow(
@@ -10051,7 +10053,7 @@ it("a person sends the deep reader's findings by hand: with their proven test, r
   // that answers it
   expect(items.pulls.review(item.id, 'deep')?.sent).toEqual([5])
   // review.deep_send off: refused, and the page offers no send
-  items.transition(item.id, ['QUEUED'], 'PR_OPEN')
+  seedState(items, item.id, ['QUEUED'], 'PR_OPEN')
   const deps = (factory as unknown as { deps: FactoryDeps }).deps
   deps.review = { ...REVIEW_DEFAULTS, deep_send: false }
   expect(await factory.deepSendable(item.id)).toBe(false)
@@ -10172,10 +10174,10 @@ it('a base update left unread between the findings sent and the run that answers
   await factory.sendReview(item.id, 'all', { reading: first?.run_id as string })
   // the base branch moves before the run starts; the clean update is not read (the task is
   // taken out of the queue for it here: the order is what matters, not how it came about)
-  expect(items.transition(item.id, ['QUEUED'], 'PR_OPEN')).toBe(true)
+  expect(seedState(items, item.id, ['QUEUED'], 'PR_OPEN')).toBe(true)
   await update('merged.txt')
   expect(items.pulls.review(item.id)?.run_id).toBe(first?.run_id)
-  expect(items.transition(item.id, ['PR_OPEN'], 'QUEUED')).toBe(true)
+  expect(seedState(items, item.id, ['PR_OPEN'], 'QUEUED')).toBe(true)
   await factory.execute(item.id)
   const read = items.pulls.review(item.id)
   expect(read?.run_id).not.toBe(first?.run_id)
@@ -10898,7 +10900,7 @@ async function followupRounds(
   }
   const agents = () =>
     requests.filter((r) => r.mounts?.some((m) => m.container === '/tiller/prompt.md'))
-  if (preflight) fx.items.transition(item.id, ['IMPORTED'], 'QUEUED')
+  if (preflight) seedState(fx.items, item.id, ['IMPORTED'], 'QUEUED')
   else await factory.enqueue(item.id, 'mind the edge cases', { skipPreflight: true })
   await factory.execute(item.id)
   return { ...fx, ws, state, agents, prompts }

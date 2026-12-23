@@ -442,15 +442,7 @@ export class Delivery {
       const sent = `${sentFindings([...findings, ...deep])} sent to the agent (round ${round.n} of ${round.of})`
       items.store.db.transaction(() => {
         items.event(item.id, 'factory', 'message', message)
-        const event = items.event(
-          item.id,
-          'factory',
-          'enqueued',
-          `second reader: ${sent}`,
-          run.id,
-          undefined,
-          'review_round',
-        )
+        const event = items.moves.announceRound(item.id, `second reader: ${sent}`, run.id)
         items.loops.addRound(item.id, round.n, head, event)
         // numbered as the message numbers them: the second reader's, then the deep reader's
         for (const [i, c] of send.entries())
