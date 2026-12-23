@@ -104,6 +104,10 @@ export const OUTPUT_TOKENS_PER_S = 400
 const CUT_NOTICED_MS = 2_000
 // the most of one answer, decoded, that is passed on: beyond it the answer is cut
 const MAX_ANSWER = 64 * MB
+// The most of an answer that is kept to read its usage from: a line of a stream, or the value of
+// one field. Answers pass through the gateway many at once and each may be MAX_ANSWER; what is
+// longer than this is read as it passes (`jsonFields`), never held.
+const KEPT = 16 * 1024
 // how long closing a run waits for its requests in flight to end by themselves; after it they
 // are ended and charged as answers cut off
 const CLOSE_GRACE_MS = 3_000
@@ -125,19 +129,33 @@ const REFUSALS_LOGGED = 60
 // the most a model writes in one answer: what a request without a usable `max_tokens` is held to
 const MAX_OUTPUT = 128_000
 
-// never forwarded from the agent: it must not choose the credential or the destination, and the
-// answer has to come back readable (usage is counted from it)
-const DROPPED = new Set([
-  'host',
-  'x-api-key',
-  'authorization',
-  'proxy-authorization',
-  'connection',
-  'content-length',
-  'transfer-encoding',
-  'accept-encoding',
-  'upgrade',
+// The only agent headers the Anthropic API gets: how the body is to be read (the API's version and
+// betas), and what Claude Code and Anthropic's SDK say of themselves and of a request. Everything
+// else stays behind: what picks a credential, an organization or a workspace, cookies, and what
+// describes the agent's own connection to the gateway (`transfer-encoding`, `trailer`, `te`).
+const ANTHROPIC_HEADERS = new Set([
+  'content-type',
+  'accept',
+  'user-agent',
+  'anthropic-version',
+  'anthropic-beta',
+  'anthropic-dangerous-direct-browser-access',
+  'x-app',
+  'x-client-request-id',
 ])
+const ANTHROPIC_PREFIXES = ['x-stainless-', 'x-claude-code-']
+
+/** the headers of an agent's request that are passed on to the upstream of its `api` */
+export function requestHeaders(headers, api = 'anthropic') {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => {
+      const lower = name.toLowerCase()
+      if (api === 'local') return LOCAL_HEADERS.includes(lower)
+      if (api === 'openai') return OPENAI_HEADERS.includes(lower)
+      return ANTHROPIC_HEADERS.has(lower) || ANTHROPIC_PREFIXES.some((p) => lower.startsWith(p))
+    }),
+  )
+}
 
 // The only headers of an answer an agent gets, from any upstream: what a client reads the body
 // with, which request it was, and what it waits by before the next try. Not passed: cookies,
@@ -217,6 +235,23 @@ export function said(value) {
     return plain(JSON.stringify(value), REASON_TEXT)
   } catch {
     return 'a value that cannot be written'
+  }
+}
+
+/**
+ * An exception as the log names it: its kind and where it was thrown. Not its message, which may
+ * quote what the agent sent.
+ */
+export function thrown(e) {
+  try {
+    const at = String(e?.stack ?? '')
+      .split('\n')
+      .filter((line) => /^\s+at /.test(line))
+      .slice(0, 3)
+      .map((line) => line.trim())
+    return plain([e?.code ?? e?.name ?? typeof e, ...at].join(' '), REASON_MAX)
+  } catch {
+    return 'an exception that cannot be read'
   }
 }
 
@@ -613,17 +648,133 @@ export function responsesUsage(u) {
 const RESPONSES_END = new Set(['response.completed', 'response.incomplete', 'response.failed'])
 
 /**
+ * Reads single fields of a JSON object as its bytes come, holding none of the rest. `paths`: the
+ * fields, each a list of one or two keys. A field's value is kept up to KEPT bytes. As with
+ * JSON.parse, a key given twice has its last value, and only a whole object says anything.
+ */
+export function jsonFields(paths) {
+  const QUOTE = 0x22
+  const found = new Map()
+  // the kind of container and the key read last, at depths 1 and 2 (deeper ones hold no field)
+  const object = [false, false, false]
+  const keys = ['', '', '']
+  let depth = 0
+  let whole = false
+  let broken = false
+  let inString = false
+  let escaped = false
+  // the next string at this depth is a key
+  let keyNext = false
+  // what is being kept: a key (`path` undefined) or the value of a field, at depth `at`
+  let kept
+  const keep = (part) => {
+    if (kept.over) return
+    kept.size += part.length
+    if (kept.size > kept.max) {
+      kept.over = true
+      kept.parts = []
+    }
+    // a copy: a slice would hold the whole chunk it is of
+    else if (part.length) kept.parts.push(Buffer.from(part))
+  }
+  const taken = () => {
+    const { over, parts } = kept
+    if (over) return { over }
+    try {
+      return { value: JSON.parse(Buffer.concat(parts).toString('utf8')) }
+    } catch {
+      return {}
+    }
+  }
+  return {
+    write(chunk) {
+      // where in this chunk the part to keep begins
+      let from = 0
+      for (let i = 0; i < chunk.length; i++) {
+        const b = chunk[i]
+        if (inString) {
+          if (escaped) escaped = false
+          else if (b === 0x5c) escaped = true
+          else if (b === QUOTE) {
+            inString = false
+            if (kept && !kept.path) {
+              keep(chunk.subarray(from, i + 1))
+              keys[depth] = taken().value ?? ''
+              kept = undefined
+            }
+          }
+          continue
+        }
+        if (b === 0x20 || b === 0x0a || b === 0x0d || b === 0x09) continue
+        if (whole) broken = true
+        if (depth === 0 && b !== 0x7b) broken = true
+        if (broken) return
+        if (b === QUOTE) {
+          inString = true
+          // not inside a value that is being kept: that is read whole, later
+          if (keyNext && !kept) {
+            keyNext = false
+            kept = { at: depth, max: 128, size: 0, parts: [] }
+            from = i
+          }
+        } else if (b === 0x7b || b === 0x5b) {
+          depth++
+          if (depth <= 2) {
+            object[depth] = b === 0x7b
+            keys[depth] = ''
+          }
+          keyNext = depth <= 2 && object[depth]
+        } else if (b === 0x3a) {
+          if (kept || depth > 2 || !object[depth]) continue
+          const path = paths.find(
+            (p) => p.length === depth && p[depth - 1] === keys[depth] && p[0] === keys[1],
+          )
+          if (path) {
+            kept = { path, at: depth, max: KEPT, size: 0, parts: [] }
+            from = i + 1
+          } else if (depth === 1)
+            for (const p of paths) if (p.length === 2 && p[0] === keys[1]) found.delete(p)
+        } else if (b === 0x2c || b === 0x7d || b === 0x5d) {
+          if (kept?.at === depth) {
+            keep(chunk.subarray(from, i))
+            found.set(kept.path, taken())
+            kept = undefined
+          }
+          if (b === 0x2c) keyNext = depth <= 2 && object[depth]
+          else {
+            depth--
+            keyNext = false
+            if (depth === 0) whole = true
+          }
+        }
+      }
+      if (kept) keep(chunk.subarray(from))
+    },
+    /** `{ value }` of a field, `{ over: true }` when it was too long to keep, or undefined */
+    get: (path) => (whole && !broken ? found.get(path) : undefined),
+  }
+}
+
+const TYPE = ['type']
+const USAGE = ['usage']
+const MESSAGE_USAGE = ['message', 'usage']
+const RESPONSE_USAGE = ['response', 'usage']
+const NOTHING = Buffer.alloc(0)
+
+/**
  * Follows an answer on its way to the agent and keeps the last `usage` it carried: the fields
  * of `message_start` and `message_delta` of a stream, or the `usage` of a plain JSON answer.
  * `api`: 'anthropic'; 'local', an OpenAI-compatible answer whose stream carries `usage` in a
  * chunk of its own; 'openai', a Responses answer whose stream ends with the whole response.
  * `finished()`: the answer said all it will say of its usage (a stream: its last event came;
  * of the Anthropic API the `message_delta` with the final usage, or `message_stop`).
+ * Holds KEPT bytes of the answer at most, or a few such fields.
  */
-function usageTap(contentType, api = 'anthropic') {
+export function usageTap(contentType, api = 'anthropic') {
   const usage = {}
   let seen = false
   let ended = false
+  let unread = false
   const merge = (raw) => {
     const u = api === 'local' ? openaiUsage(raw) : api === 'openai' ? responsesUsage(raw) : raw
     if (u && typeof u === 'object') {
@@ -633,59 +784,99 @@ function usageTap(contentType, api = 'anthropic') {
   }
   const stream = /text\/event-stream/i.test(contentType ?? '')
   const anthropic = api === 'anthropic'
-  let rest = ''
+  // a plain JSON answer: read as it passes
+  const plainJson = stream ? undefined : jsonFields([USAGE])
+  // a stream: the line that is coming, whole while it is short; then `long` reads it instead
+  let line = NOTHING
+  let long
   // bytes of what the model wrote, as a Messages stream carried it: the strings of its deltas
   // (text, a tool's input, thinking, a signature) and the blocks they started from
   let payload = 0
   const bytes = (v) => Buffer.byteLength(typeof v === 'string' ? v : (JSON.stringify(v) ?? ''))
+  /** one event: its `type`, and `usageOf(path)` for a usage in it */
+  const event = (type, usageOf) => {
+    if (api === 'local') merge(usageOf(USAGE))
+    else if (api === 'openai') {
+      if (RESPONSES_END.has(type)) {
+        ended = true
+        merge(usageOf(RESPONSE_USAGE))
+      }
+    } else if (type === 'message_start') merge(usageOf(MESSAGE_USAGE))
+    else if (type === 'message_delta') {
+      const u = usageOf(USAGE)
+      merge(u)
+      if (u && typeof u === 'object') ended = true
+    } else if (type === 'message_stop') ended = true
+  }
+  const shortLine = (text) => {
+    if (!text.startsWith('data:')) return
+    const content = anthropic && text.includes('"content_block_')
+    if (!content && !text.includes('"usage"') && !(anthropic && text.includes('"message_stop"')))
+      return
+    try {
+      const ev = JSON.parse(text.slice(5))
+      if (content && ev.type === 'content_block_start') payload += bytes(ev.content_block)
+      else if (content && ev.type === 'content_block_delta') {
+        for (const [key, value] of Object.entries(ev.delta ?? {}))
+          if (key !== 'type') payload += bytes(value)
+      }
+      event(ev?.type, (path) => (path.length === 1 ? ev?.usage : ev?.[path[0]]?.usage))
+    } catch {
+      // not an event of ours
+    }
+  }
+  const field = (fields, path) => {
+    const got = fields.get(path)
+    if (got?.over) unread = true
+    return got?.value
+  }
+  const longLine = ({ fields, size }) => {
+    const type = fields?.get(TYPE)?.value
+    // its content is not taken apart: all of the line, which is no less
+    if (anthropic && (type === 'content_block_start' || type === 'content_block_delta'))
+      payload += size
+    if (fields) event(type, (path) => field(fields, path))
+  }
+  const ofLine = (part) => {
+    if (!long && line.length + part.length <= KEPT) {
+      if (part.length) line = Buffer.concat([line, part])
+      return
+    }
+    let more = part
+    if (!long) {
+      more = Buffer.concat([line, part])
+      line = NOTHING
+      const data = more.toString('latin1', 0, 5) === 'data:'
+      long = {
+        size: 0,
+        fields: data ? jsonFields([TYPE, USAGE, MESSAGE_USAGE, RESPONSE_USAGE]) : undefined,
+      }
+      if (data) more = more.subarray(5)
+    }
+    long.size += more.length
+    long.fields?.write(more)
+  }
   return {
     write(chunk) {
-      rest += chunk.toString('utf8')
-      if (!stream) return
-      const lines = rest.split('\n')
-      rest = lines.pop() ?? ''
-      for (const line of lines) {
-        if (!line.startsWith('data:')) continue
-        const content = anthropic && line.includes('"content_block_')
-        if (
-          !content &&
-          !line.includes('"usage"') &&
-          !(anthropic && line.includes('"message_stop"'))
-        )
-          continue
-        try {
-          const ev = JSON.parse(line.slice(5))
-          if (content && ev.type === 'content_block_start') payload += bytes(ev.content_block)
-          else if (content && ev.type === 'content_block_delta') {
-            for (const [key, value] of Object.entries(ev.delta ?? {}))
-              if (key !== 'type') payload += bytes(value)
-          }
-          if (api === 'local') merge(ev?.usage)
-          else if (api === 'openai') {
-            if (RESPONSES_END.has(ev?.type)) {
-              ended = true
-              merge(ev.response?.usage)
-            }
-          } else if (ev.type === 'message_start') merge(ev.message?.usage)
-          else if (ev.type === 'message_delta') {
-            merge(ev.usage)
-            if (ev.usage && typeof ev.usage === 'object') ended = true
-          } else if (ev.type === 'message_stop') ended = true
-        } catch {
-          // not an event of ours
-        }
+      if (plainJson) return plainJson.write(chunk)
+      let from = 0
+      for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, from)) {
+        ofLine(chunk.subarray(from, at))
+        from = at + 1
+        if (long) longLine(long)
+        else shortLine(line.toString('utf8'))
+        long = undefined
+        line = NOTHING
       }
+      ofLine(chunk.subarray(from))
     },
     end() {
-      if (!stream) {
-        try {
-          merge(JSON.parse(rest).usage)
-        } catch {
-          // an answer without usage costs nothing we can count
-        }
-      }
+      // an answer without usage costs nothing we can count
+      if (plainJson) merge(field(plainJson, USAGE))
       return seen ? usage : undefined
     },
+    /** it named a usage too long to be one: what the call cost is not known */
+    unread: () => unread,
     finished: () => (stream ? ended : seen),
     /** it said something of its usage (a stream; a JSON answer says it at `end()`) */
     seen: () => seen,
@@ -747,19 +938,33 @@ const readBody = (req, { limit, values, hold = () => true, deadline_ms }) =>
       chunks.length = 0
       reject(e)
     }
-    req.on('data', (c) => {
-      if (failed) return
-      size += c.length
-      if (size > limit) fail(new BodyRefused(413, 'body too large'))
-      else if (counted && counted(c) > values)
-        fail(new BodyRefused(413, `body has more than ${values} JSON values`))
-      else if (!hold(c.length)) fail(new BodyRefused(503, 'no room for the body'))
-      else chunks.push(c)
-    })
-    req.on('end', () => {
-      clearTimeout(timer)
-      if (!failed) resolve(Buffer.concat(chunks))
-    })
+    // thrown in here, an exception would be nobody's: it refuses the body instead
+    const guard = (fn) => (arg) => {
+      try {
+        fn(arg)
+      } catch (e) {
+        fail(e)
+      }
+    }
+    req.on(
+      'data',
+      guard((c) => {
+        if (failed) return
+        size += c.length
+        if (size > limit) fail(new BodyRefused(413, 'body too large'))
+        else if (counted && counted(c) > values)
+          fail(new BodyRefused(413, `body has more than ${values} JSON values`))
+        else if (!hold(c.length)) fail(new BodyRefused(503, 'no room for the body'))
+        else chunks.push(c)
+      }),
+    )
+    req.on(
+      'end',
+      guard(() => {
+        clearTimeout(timer)
+        if (!failed) resolve(Buffer.concat(chunks))
+      }),
+    )
     req.on('error', fail)
   })
 
@@ -956,9 +1161,9 @@ const LIMIT_BODY_MAX = 64 * 1024
  * one. The factory reads that as "the run was cut off by the rate limit", which is more reliable
  * than the agent's final text. A 429's body is read (alongside its way to the agent, decoded:
  * `plainBody`) to tell a rate limit from an account out of credit; it is counted once it has been
- * read.
+ * read. `guard` wraps the callbacks: what they throw ends the call, not the process.
  */
-function noteRateLimit(run, answer, billed, plainBody = answer) {
+function noteRateLimit(run, answer, billed, plainBody, guard) {
   const status = answer.statusCode ?? 502
   if (status !== 429) {
     if (billed) run.rate_limited_last = false
@@ -968,18 +1173,24 @@ function noteRateLimit(run, answer, billed, plainBody = answer) {
   }
   const chunks = []
   let size = 0
-  plainBody.on('data', (c) => {
-    if (size >= LIMIT_BODY_MAX) return
-    chunks.push(c)
-    size += c.length
-  })
-  plainBody.on('end', () => {
-    const limited = isRateLimit(answer.headers, Buffer.concat(chunks).toString('utf8'))
-    if (billed) run.rate_limited_last = limited
-    if (!limited) return
-    run.rate_limited++
-    run.retry_after_s = retryAfterSeconds(answer.headers['retry-after'])
-  })
+  plainBody.on(
+    'data',
+    guard((c) => {
+      if (size >= LIMIT_BODY_MAX) return
+      chunks.push(c)
+      size += c.length
+    }),
+  )
+  plainBody.on(
+    'end',
+    guard(() => {
+      const limited = isRateLimit(answer.headers, Buffer.concat(chunks).toString('utf8'))
+      if (billed) run.rate_limited_last = limited
+      if (!limited) return
+      run.rate_limited++
+      run.retry_after_s = retryAfterSeconds(answer.headers['retry-after'])
+    }),
+  )
 }
 
 /**
@@ -1014,7 +1225,7 @@ export function createGateway({
   key,
   local,
   openai,
-  log = console.log,
+  log: write = console.log,
   admin = fromLoopback,
   // the limits above, for an installation (maxBody: TILLER_MAX_BODY_MB) and for tests
   maxBody = MAX_BODY,
@@ -1026,6 +1237,14 @@ export function createGateway({
   closeGraceMs = CLOSE_GRACE_MS,
   closedKeptMs = CLOSED_KEPT_MS,
 }) {
+  // a line that cannot be written must not undo what it is about
+  const log = (line) => {
+    try {
+      write(line)
+    } catch {
+      // nowhere to say it
+    }
+  }
   const target = new URL(upstream)
   const localTarget = local ? localUpstream(local) : undefined
   const localBase = localTarget?.pathname.replace(/\/+$/, '') ?? ''
@@ -1052,11 +1271,24 @@ export function createGateway({
     if (made) return made
     const started = Date.now()
     let resolve
-    const report_ = new Promise((r) => {
+    let reject
+    const report_ = new Promise((r, j) => {
       resolve = r
+      reject = j
     })
+    // a run that ran out is closed with nobody waiting for its report
+    report_.catch(() => {})
     closing.set(run.token, report_)
     const check = () => {
+      try {
+        tryClose()
+      } catch (e) {
+        closing.delete(run.token)
+        log(`failed to close [${run.label}]: ${thrown(e)}`)
+        reject(e)
+      }
+    }
+    const tryClose = () => {
       if (run.open.size > 0 && Date.now() - started < closeGraceMs) return setTimeout(check, 20)
       for (const end of [...run.open]) end()
       const now = Date.now()
@@ -1107,6 +1339,20 @@ export function createGateway({
     res.end(
       `${JSON.stringify({ type: 'error', error: { type: ERROR_TYPE[status] ?? 'api_error', message: `gateway: ${why}` } })}\n`,
     )
+  }
+
+  /**
+   * An exception while a request was served ends that request, never the process: every run's key
+   * and count is in its memory. It is answered 500, or cut off when its answer has begun.
+   */
+  const crashed = (res, e, run) => {
+    note(run, `failed${run ? ` [${run.label}]` : ''}: ${thrown(e)}`)
+    try {
+      if (res.headersSent || res.destroyed) res.destroy()
+      else refuse(res, 500, 'internal error', run)
+    } catch {
+      res.destroy()
+    }
   }
 
   const runOf = (req) => {
@@ -1164,7 +1410,11 @@ export function createGateway({
     return json(200, final)
   }
 
-  const server = http.createServer(async (req, res) => {
+  /**
+   * One request. `call.failed(e)` is what an exception does to it; it is replaced as there is more
+   * to undo. `guard` wraps every callback that runs outside this function's own promise.
+   */
+  const serve = async (req, res, call, guard) => {
     const url = req.url ?? ''
     if (req.method === 'GET' && url === '/healthz') {
       // Anyone who reaches the port may ask, an agent too: it says that the gateway is up and
@@ -1239,6 +1489,7 @@ export function createGateway({
         run,
       )
     }
+    call.failed = (e) => crashed(res, e, run)
     // Before any of the body is read: a run has so many requests in flight, and the bodies held
     // in memory have a size, of one run and of all.
     const again = { 'x-should-retry': 'true', 'retry-after': '1' }
@@ -1291,7 +1542,10 @@ export function createGateway({
       const why = status === 400 ? 'the body could not be read' : e.message
       if (status !== 408) return refuse(res, status, why, run)
       // the rest of a body that is late is not waited for: the connection ends with the answer
-      res.on('finish', () => req.destroy())
+      res.on(
+        'finish',
+        guard(() => req.destroy()),
+      )
       return refuse(res, status, why, run, { connection: 'close' })
     }
     // decoded as it is, an invalid byte becomes a character of three: the body would grow on its
@@ -1347,15 +1601,17 @@ export function createGateway({
         return refuse(res, 400, 'body cannot be serialized (nested too deep)', run)
       }
       model = parsed.model
+      // never made a string of: an object from the body may have a `toString` that is no function
+      if (model !== undefined && typeof model !== 'string')
+        return refuse(res, 400, 'model is not a string', run)
       streamed = parsed.stream === true
       may_think = mayThink(model, parsed.thinking)
       price = isLocal
-        ? typeof model === 'string' && run.models.includes(model)
+        ? run.models.includes(model)
           ? FREE
           : undefined
         : priceOf(run.prices, model, isOpenai ? OPENAI_DATED : DATED)
-      if (!price)
-        return refuse(res, 403, `model ${said(String(model))} is not allowed for this run`, run)
+      if (!price) return refuse(res, 403, `model ${said(model)} is not allowed for this run`, run)
       if (billed) {
         if (run.spent_usd >= run.budget_usd) {
           run.budget_hit = true
@@ -1396,12 +1652,13 @@ export function createGateway({
      */
     const settle = (usage, usd_ = 0, cut = false) => {
       if (!open) return
+      // worked out before anything is changed: should it throw, the call is still to be counted
+      const usd = Math.max(usage ? cost(usage, price) : 0, usd_)
       open = false
       run.open.delete(endNow)
       run.active--
       run.reserved_usd = Math.max(0, run.reserved_usd - reserve)
       if (!usage && !(usd_ > 0)) return
-      const usd = Math.max(usage ? cost(usage, price) : 0, usd_)
       run.spent_usd += usd
       run.requests++
       if (cut)
@@ -1428,7 +1685,11 @@ export function createGateway({
     let got = 0
     // the answer's body as it is read (decoded), and when the request went upstream
     let source
+    let decoder
     let began = Date.now()
+    // the request to the upstream, and whether it was handed over whole
+    let up
+    let sentUp = false
     // the agent hung up; what the gateway still reads the answer for, and until when
     let gone = false
     let reading
@@ -1438,7 +1699,7 @@ export function createGateway({
      * charged: otherwise cutting every answer short would make every one free. `by`: what ended
      * it. 'end', 'upstream': the model API did, properly or not. 'agent': the agent hung up and
      * the gateway stopped reading on for the usage. 'closed': the run was closed under it.
-     * 'limit': the answer was larger than the gateway passes on.
+     * 'limit': the answer was larger than the gateway passes on. 'failed': the gateway itself did.
      * OpenAI reports a response's usage only at its end: cut off, its reservation. The Anthropic
      * API says what a stream took in at its start and what it wrote at its end. In between:
      * what it took in, and for its output one token for each byte of content that came (no
@@ -1450,6 +1711,7 @@ export function createGateway({
      */
     const count = (by) => {
       clearTimeout(wait)
+      if (!open) return
       const given_up = by !== 'end' && by !== 'upstream'
       const by_time = () =>
         Math.ceil(((Date.now() - began + cutNoticedMs) / 1000) * OUTPUT_TOKENS_PER_S)
@@ -1463,6 +1725,7 @@ export function createGateway({
         return settle({ input_tokens: sent, output_tokens }, usd, true)
       }
       const usage = tap.end()
+      if (ok && tap.unread() && !isLocal) return settle(usage, reserve, true)
       if (!ok || tap.finished() || isLocal) return settle(usage)
       if (isOpenai) return usage ? settle(usage) : settle(undefined, reserve, true)
       // a JSON answer that came whole and names no usage cost nothing that can be counted
@@ -1481,13 +1744,29 @@ export function createGateway({
     /** end the call now and count it: the run is closed, or the gateway reads on no longer */
     const end = (by) => {
       count(by)
-      ;(answer ?? up).destroy()
+      ;(answer ?? up)?.destroy()
     }
-    const endNow = () => {
+    const endNow = guard(() => {
       end('closed')
       res.destroy()
-    }
+    })
     if (open) run.open.add(endNow)
+    // Nothing is owed for a request that did not go out, or that the model API refused. Any other
+    // is charged as an answer cut off; where even that cannot be worked out, its reservation.
+    call.failed = (e) => {
+      const owed = sentUp && (!answer || ok)
+      try {
+        if (owed) count('failed')
+      } catch {
+        // settled below
+      }
+      clearTimeout(wait)
+      settle(undefined, owed ? reserve : 0, true)
+      decoder?.destroy()
+      answer?.destroy()
+      up?.destroy()
+      crashed(res, e, run)
+    }
     /**
      * After the agent hung up: read on for what tells the cost, or end the call. A stream is read
      * to its first usage (what it took in) and cut there: nobody reads what it would write. A
@@ -1505,26 +1784,25 @@ export function createGateway({
       if (want === reading) return
       reading = want
       clearTimeout(wait)
-      wait = setTimeout(() => end('agent'), want === 'start' ? startWaitMs : endWaitMs)
+      wait = setTimeout(
+        guard(() => end('agent')),
+        want === 'start' ? startWaitMs : endWaitMs,
+      )
     }
     // before the request goes upstream: an agent that leaves before the answer begins is seen too
-    res.on('close', () => {
-      // a body that waited for the agent to read is read on
-      source?.resume()
-      if (!open || gone) return
-      gone = true
-      readOn()
-    })
-    const headers = Object.fromEntries(
-      Object.entries(req.headers).filter(([name]) => {
-        const lower = name.toLowerCase()
-        if (isLocal) return LOCAL_HEADERS.includes(lower)
-        if (isOpenai) return OPENAI_HEADERS.includes(lower)
-        return !DROPPED.has(lower)
+    res.on(
+      'close',
+      guard(() => {
+        // a body that waited for the agent to read is read on
+        source?.resume()
+        if (!open || gone) return
+        gone = true
+        readOn()
       }),
     )
+    const headers = requestHeaders(req.headers, api)
     const dest = isLocal ? localTarget : isOpenai ? openaiTarget : target
-    const up = (dest.protocol === 'http:' ? http : https).request(
+    up = (dest.protocol === 'http:' ? http : https).request(
       {
         protocol: dest.protocol,
         host: dest.hostname,
@@ -1545,13 +1823,13 @@ export function createGateway({
           'accept-encoding': 'identity',
         },
       },
-      (answer_) => {
+      guard((answer_) => {
+        ok = (answer_.statusCode ?? 502) < 300
         answer = answer_
-        ok = (answer.statusCode ?? 502) < 300
         // a local server is sent no key
         if (!isLocal) noteRefusedKey(run, answer.statusCode, billed)
         // the body as plain bytes: what the usage is counted from and what the agent gets
-        const decoder = bodyDecoder(answer.headers['content-encoding'])
+        decoder = bodyDecoder(answer.headers['content-encoding'])
         if (decoder === undefined) {
           // An answer that cannot be read is not passed on: its usage could not be counted, and
           // the agent would get a body its headers no longer describe. A billed call that was
@@ -1562,8 +1840,10 @@ export function createGateway({
           if (res.destroyed) return
           return refuse(res, 502, 'the answer came in an encoding the gateway does not read', run)
         }
+        // from the start: a decoder's error without a listener is an exception of the process
+        if (decoder) decoder.on('error', () => {})
         const plainBody = decoder ? answer.pipe(decoder) : answer
-        noteRateLimit(run, answer, billed, plainBody)
+        noteRateLimit(run, answer, billed, plainBody, guard)
         if (!res.destroyed) res.writeHead(answer.statusCode ?? 502, answerHeaders(answer.headers))
         // decoded, an answer has a size the model API's own bytes do not tell: past maxAnswer
         // it is cut, for the agent and upstream
@@ -1574,78 +1854,153 @@ export function createGateway({
         }
         if (!billed) {
           // cut off on the way, or a body that does not decode: the agent's answer ends there
-          const cut = () => {
+          const cut = guard(() => {
             answer.destroy()
             res.destroy()
-          }
+          })
           answer.on('error', cut)
           if (decoder) decoder.on('error', cut)
-          plainBody.on('data', (c) => {
-            if (tooLarge(c)) cut()
-          })
+          plainBody.on(
+            'data',
+            guard((c) => {
+              if (tooLarge(c)) cut()
+            }),
+          )
           return plainBody.pipe(res)
         }
         source = plainBody
         tap = usageTap(answer.headers['content-type'], api)
         if (gone) readOn()
-        plainBody.on('data', (c) => {
-          if (tooLarge(c)) {
-            end('limit')
-            return res.destroy()
-          }
-          tap.write(c)
-          if (gone) return readOn()
-          got += c.length
-          // an agent that reads slowly slows the model API down: nothing piles up here
-          if (!res.write(c)) {
-            plainBody.pause()
-            res.once('drain', () => plainBody.resume())
-          }
-        })
-        plainBody.on('end', () => {
-          count('end')
-          res.end()
-        })
+        plainBody.on(
+          'data',
+          guard((c) => {
+            if (tooLarge(c)) {
+              end('limit')
+              return res.destroy()
+            }
+            tap.write(c)
+            if (gone) return readOn()
+            got += c.length
+            // an agent that reads slowly slows the model API down: nothing piles up here
+            if (!res.write(c)) {
+              plainBody.pause()
+              res.once(
+                'drain',
+                guard(() => plainBody.resume()),
+              )
+            }
+          }),
+        )
+        plainBody.on(
+          'end',
+          guard(() => {
+            count('end')
+            res.end()
+          }),
+        )
         // cut off on the way (or a body that does not decode): what was seen until then is what
         // gets counted
-        const broken = () => {
+        const broken = guard(() => {
           count('upstream')
           res.destroy()
-        }
+        })
         answer.on('error', broken)
         if (decoder) decoder.on('error', broken)
-      },
+      }),
     )
     // sent: the body is no longer held
     up.on('finish', release)
-    up.on('error', (e) => {
-      settle(undefined)
-      // ended by the gateway itself, or nobody is there to be told
-      if (res.destroyed) return
-      if (res.headersSent) res.destroy()
-      else
-        refuse(res, 502, `upstream error: ${e.code ?? e.message}`, run, {
-          'x-should-retry': 'true',
-        })
-    })
+    up.on(
+      'error',
+      guard((e) => {
+        // after its answer began (one that is no HTTP further on), that is counted as cut off
+        if (answer) count('upstream')
+        else settle(undefined)
+        // ended by the gateway itself, or nobody is there to be told
+        if (res.destroyed) return
+        if (res.headersSent) res.destroy()
+        else
+          refuse(res, 502, `upstream error: ${e.code ?? e.message}`, run, {
+            'x-should-retry': 'true',
+          })
+      }),
+    )
     began = Date.now()
     up.end(body)
+    sentUp = true
+  }
+
+  const server = http.createServer((req, res) => {
+    let over = false
+    const call = { failed: (e) => crashed(res, e) }
+    // once: what the callbacks of a failed request still say is not listened to
+    const failed = (e) => {
+      if (over) return
+      over = true
+      try {
+        call.failed(e)
+      } catch {
+        res.destroy()
+      }
+    }
+    const guard =
+      (fn) =>
+      (...args) => {
+        if (over) return
+        try {
+          return fn(...args)
+        } catch (e) {
+          failed(e)
+        }
+      }
+    // an error event without a listener is an exception of the process
+    res.on('error', () => res.destroy())
+    serve(req, res, call, guard).catch(failed)
   })
 
+  // node hands over the bare socket of these two: its errors (the client is gone) are ours to hear
+  const refuseSocket = (socket, line, answer) => {
+    socket.on('error', () => socket.destroy())
+    note(undefined, line)
+    socket.end(answer)
+  }
   // CONNECT would make this a tunnel to anywhere
-  server.on('connect', (_req, socket) => {
-    note(undefined, 'refused 403: CONNECT')
-    socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
-  })
+  server.on('connect', (_req, socket) =>
+    refuseSocket(socket, 'refused 403: CONNECT', 'HTTP/1.1 403 Forbidden\r\n\r\n'),
+  )
   // nor a websocket: a channel the gateway would pass without reading
-  server.on('upgrade', (_req, socket) => {
-    note(undefined, 'refused 403: protocol upgrade')
-    socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n')
-  })
+  server.on('upgrade', (_req, socket) =>
+    refuseSocket(
+      socket,
+      'refused 403: protocol upgrade',
+      'HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n',
+    ),
+  )
   // a request whose headers or body do not come is not waited for (node's own: 60 s and 300 s)
   server.headersTimeout = 10_000
   server.requestTimeout = bodyDeadlineMs + 10_000
   return server
+}
+
+// The last line, for an exception no request's guard caught: said in the log, and the process goes
+// on. Usually one that is unsure of its state had better start again. Here a restart loses more:
+// every run's key, budget and count is in this memory, and what a request left undone
+// at worst keeps a reservation, which holds the run to less, not to more.
+// Set once it listens: what fails before that ends the process, as it should.
+function keepServing(log = console.error) {
+  const logged = perMinute(REFUSALS_LOGGED)
+  // a promise nobody caught arrives here too (node raises it as an exception)
+  process.on('uncaughtException', (e) => {
+    try {
+      const missed = logged()
+      if (missed !== undefined)
+        log(
+          `gateway: exception outside a request: ${thrown(e)}${missed ? ` (${missed} before it not logged)` : ''}`,
+        )
+    } catch {
+      // nowhere to say it
+    }
+  })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -1705,10 +2060,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     maxBody: mb === undefined ? MAX_BODY : Math.floor(Number(mb) * MB),
     admin: withAdminToken(adminToken),
   })
-  server.listen(port, '0.0.0.0', () =>
+  server.listen(port, '0.0.0.0', () => {
+    keepServing()
     console.log(
       `gateway: :${port} → ${new URL(upstream).host}${local ? `, /local/v1 → ${new URL(local).host}` : ''}${openai.key ? `, /openai/v1 → ${new URL(openai.upstream).host}` : ''}`,
-    ),
-  )
+    )
+  })
   for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => server.close(() => process.exit(0)))
 }
