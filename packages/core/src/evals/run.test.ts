@@ -167,3 +167,11 @@ it('error: the test container leaves no report', async () => {
   expect(r.run).toMatchObject({ outcome: 'error', score: 0 })
   expect(r.checks).toEqual([])
 })
+
+it('error, not a fail of the agent: the tests could not be started', async () => {
+  const r = await run(() => {
+    throw new Error('Cannot connect to the Docker daemon')
+  })
+  expect(r.run).toMatchObject({ outcome: 'error', score: 0 })
+  expect(r.log('verify.log')).toContain('Cannot connect to the Docker daemon')
+})

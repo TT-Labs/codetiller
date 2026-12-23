@@ -87,6 +87,8 @@ tiller benchmark --dataset shop --config default --repeats 3
 
 Each run: a fresh workspace at the base commit, the agent in its sandbox, then the hidden tests are put in and the suite runs in a fresh container. The agent never sees the hidden tests. `tiller run --task <id> --config <name> --dataset <name>` does one task once.
 
+A run whose tests could not be run (the container did not start, or left no report) counts as an `error`, not as a `fail` of the agent. A change that does not apply is a `fail`.
+
 > [!NOTE]
 > **Benchmarks cost money**
 >

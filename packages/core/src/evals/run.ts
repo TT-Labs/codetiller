@@ -157,19 +157,28 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
     log(`verify: ${stats.files} files, ${stats.lines} lines changed`)
     const vws = await workspaces.create(task.repo, task.base_commit, `verify-${runId}`)
     try {
-      await applyPatch(vws, patchFile)
-      await workspaces.checkoutFiles(vws, task.fix_commit, task.hidden_tests)
-      const t = await runTests(sandbox, profile, vws, task.hidden_tests, { deps: nm })
-      await writeFile(join(dir, 'checks', 'tests.log'), `${t.exec.stdout}\n${t.exec.stderr}`)
-      if (!t.cases) {
-        outcome = 'error'
+      const refused = await applyPatch(vws, patchFile).then(
+        () => undefined,
+        (e) => String(e),
+      )
+      if (refused !== undefined) {
+        await writeFile(join(dir, 'checks', 'apply.log'), refused)
+        outcome = 'fail'
       } else {
-        checks = checksFrom(task, t.cases)
-        ;({ outcome, score } = scoreRun(checks))
+        await workspaces.checkoutFiles(vws, task.fix_commit, task.hidden_tests)
+        const t = await runTests(sandbox, profile, vws, task.hidden_tests, { deps: nm })
+        await writeFile(join(dir, 'checks', 'tests.log'), `${t.exec.stdout}\n${t.exec.stderr}`)
+        if (!t.cases) {
+          outcome = 'error'
+        } else {
+          checks = checksFrom(task, t.cases)
+          ;({ outcome, score } = scoreRun(checks))
+        }
       }
     } catch (e) {
-      await writeFile(join(dir, 'checks', 'apply.log'), String(e))
-      outcome = 'fail'
+      // the sandbox or git failed, not the agent's change: nothing was learned about it
+      await writeFile(join(dir, 'checks', 'verify.log'), String(e))
+      outcome = 'error'
     } finally {
       await workspaces.dispose(vws)
     }
