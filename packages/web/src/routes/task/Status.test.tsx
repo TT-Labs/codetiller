@@ -273,12 +273,16 @@ it('a pull request behind or in conflict names the branch it targets', () => {
   expect(screen.getByText(/The pull request conflicts with the default branch\./)).toBeTruthy()
 })
 
-it('a task that waits for an answer has no Update button, though its pull request is behind', () => {
+it('a task that waits for an answer has no Update button though its pull request is behind, and says why', () => {
   const pr = { number: 7, url: 'https://github.com/o/r/pull/7' }
   const item = { id: 'T-1', title: 'Fix upload', state: 'WAITING_FOR_HUMAN', repo: 'o/r' }
   show(detail({ item, pr, prState: { sync: 'behind' }, prTarget: null }))
   expect(screen.getByText('behind the default branch')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Update' })).toBeNull()
+  expect(screen.getByText('answer first, then update')).toBeTruthy()
+  cleanup()
+  show(detail({ item, pr, prState: { sync: 'current' }, prTarget: null }))
+  expect(screen.queryByText('answer first, then update')).toBeNull()
 })
 
 const stored = (verdict: string, findings: unknown[]) => ({

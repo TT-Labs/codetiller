@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { DockerSandbox } from '../sandbox/sandbox.js'
@@ -196,6 +197,18 @@ it('sync records how a PR stands against the default branch and says once when i
   await factory.syncPrs()
   expect(items.pulls.state(item.id)?.sync).toBe('conflict')
   expect(items.events(item.id).filter((e) => e.cause === 'pr_conflict')).toHaveLength(1)
+})
+
+it('a conflict found while the task waits for a person says to answer first: an update is refused then', async () => {
+  const { root, items, factory, item } = await taskWithPr()
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  seedState(items, item.id, ['PR_OPEN'], 'WAITING_FOR_HUMAN')
+  forge.status = async () => ({ state: 'open', merged: false, conflict: true })
+  await factory.syncPrs()
+  expect(items.events(item.id).findLast((e) => e.cause === 'pr_conflict')?.text).toBe(
+    'PR #7 conflicts with the default branch: the task waits for a person: answer first, then update it to resolve the conflict',
+  )
 })
 
 it('/tiller update on the PR runs the update instead of sending the word to the agent', async () => {

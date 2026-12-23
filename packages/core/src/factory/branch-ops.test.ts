@@ -93,6 +93,26 @@ it('update is refused while the agent waits for an answer: it went to RUNNING an
   expect(items.pendingMessages(item.id)).toEqual(['By date.'])
 })
 
+it('an update whose task began to wait while the base branch was fetched is refused for that, current base or not', async () => {
+  for (const moved of [true, false]) {
+    const { root, items, factory, item, repo, push } = await taskWithPr()
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+    if (moved) push('other.txt', 'added on main\n')
+    const head = await repo.head()
+    const { deps } = (factory as unknown as { base: FactoryBase }).base
+    const fetch = deps.workspaces.fetch.bind(deps.workspaces)
+    deps.workspaces.fetch = async (name) => {
+      await fetch(name)
+      seedState(items, item.id, ['PR_OPEN'], 'WAITING_FOR_HUMAN')
+    }
+    await expect(factory.update(item.id)).rejects.toThrow(
+      "can't update a task that waits for a person: queue its run first",
+    )
+    expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+    expect(await repo.head()).toBe(head)
+  }
+})
+
 it('a refused verification goes back to the state it left, not to the RUNNING read before the await', async () => {
   const { items, factory, item } = await taskWithPr()
   const { paths } = (factory as unknown as { base: FactoryBase }).base

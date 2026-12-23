@@ -744,6 +744,9 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
               {update.isPending ? 'Updating…' : 'Update'}
             </Button>
           ) : null}
+          {stale && data.item.state === 'WAITING_FOR_HUMAN' ? (
+            <span className="text-fg-muted">answer first, then update</span>
+          ) : null}
         </Fact>
         {ci ? (
           <Fact label="CI of the repository">

@@ -110,11 +110,17 @@ export class PullSync {
               ? 'behind'
               : 'current'
         if (sync) this.items.pulls.setState(item.id, sync)
-        if (sync === 'conflict' && before !== 'conflict')
+        if (sync === 'conflict' && before !== 'conflict') {
+          // an update is refused while the task waits for a person (`BranchOps.update`)
+          const waits = this.items.get(item.id)?.state === 'WAITING_FOR_HUMAN'
+          const next = waits
+            ? 'the task waits for a person: answer first, then update it to resolve the conflict'
+            : 'update the task to resolve it'
           this.items.say(item.id, 'pr', {
-            text: `PR #${pr.number} conflicts with ${branchWords(branch)}: update the task to resolve it`,
+            text: `PR #${pr.number} conflicts with ${branchWords(branch)}: ${next}`,
             cause: 'pr_conflict',
           })
+        }
         // what the repository's own CI says about the commit on the PR; a failure can go back
         // to the agent (on its own with `ci.fix: auto`, else when a human asks)
         const { failed, ci } = await this.syncCi(item, pr.number, status.head)
