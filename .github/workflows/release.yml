@@ -1,27 +1,92 @@
 name: Release
 
-# A tag vX.Y.Z publishes the two images (linux/amd64 and linux/arm64) as X.Y.Z, X.Y and latest,
-# and a GitHub release with the install script, the compose file and the Kubernetes manifests. Started by hand it only builds: nothing is pushed.
+# A tag vX.Y.Z on a commit of main that CI passed publishes the two images (linux/amd64 and
+# linux/arm64) as X.Y.Z, X.Y and latest, and a GitHub release with the install script, the compose
+# file, the Kubernetes manifests and their checksums. Started by hand it only builds: nothing is
+# pushed.
+#
+# In order, each step only after the one before succeeded:
+#   gate     the tagged commit is on main and CI passed for it
+#   images   both images built and pushed by digest, with no tag, and attested
+#   assets   the release files, as they will be published
+#   version  X.Y.Z put on both digests; refused when X.Y.Z already names another image
+#   install  those images and files install on a clean machine (install.yml)
+#   publish  X.Y and latest moved to the digests, the GitHub release created
+# So `latest` and the release files never name a release that did not build whole and install.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
 
-permissions:
-  contents: read
+# each job names what it needs
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   PUBLISH: ${{ github.event_name == 'push' }}
+  IMAGES: ghcr.io/tt-labs/codetiller
 
 jobs:
+  # A tag can be pushed on any commit by anyone who may write: only a commit that is on main and
+  # that CI passed is released.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - if: env.PUBLISH == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tagged commit is on main
+        if: env.PUBLISH == 'true'
+        run: |
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is on $GITHUB_SHA, which is not a commit of main: not released"
+            exit 1
+          fi
+      - name: CI passed for the tagged commit
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the newest run of ci.yml that a push to main started for this commit; waits while it runs
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=100"
+          deadline=$(( $(date +%s) + 45 * 60 ))
+          while :; do
+            run=$(gh api "$runs" --jq '[.workflow_runs[] | select(.head_branch == "main" and .event == "push")] | sort_by(.run_number) | last | if . == null then "none" else "\(.status) \(.conclusion // "-") \(.html_url)" end')
+            set -- $run
+            case "$1" in
+              completed)
+                if [ "$2" = success ]; then echo "CI passed: $3"; exit 0; fi
+                echo "::error::CI ended with '$2' for $GITHUB_SHA ($3): not released"
+                exit 1 ;;
+              none) echo "no CI run on main for $GITHUB_SHA yet" ;;
+              *) echo "CI is $1: $3" ;;
+            esac
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::no finished CI run on main for $GITHUB_SHA after 45 minutes: not released"
+              exit 1
+            fi
+            sleep 30
+          done
+
   images:
+    needs: gate
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+      # the build provenance: signed with this run's identity, stored with the image
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -32,46 +97,70 @@ jobs:
           - image: base
             context: images/base
             file: images/base/Dockerfile
+    outputs:
+      # each leg sets its own
+      factory: ${{ steps.digest.outputs.factory }}
+      base: ${{ steps.digest.outputs.base }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - if: env.PUBLISH == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # labels and the version only: the tags are put on in `version` and `publish`
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
-          images: ghcr.io/tt-labs/codetiller-${{ matrix.image }}
+          images: ${{ env.IMAGES }}-${{ matrix.image }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=ref,event=branch
-      - uses: docker/build-push-action@v6
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           platforms: linux/amd64,linux/arm64
-          push: ${{ env.PUBLISH == 'true' }}
-          tags: ${{ steps.meta.outputs.tags }}
+          # by digest, under no tag: a leg that fails leaves nothing a user would pull
+          outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0}-{1},push-by-digest=true,name-canonical=true,push=true', env.IMAGES, matrix.image) || 'type=cacheonly' }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             TILLER_VERSION=${{ env.PUBLISH == 'true' && steps.meta.outputs.version || '' }}
             TILLER_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
+      - id: digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          case "$DIGEST" in sha256:*) ;; *) echo "::error::the build gave no digest"; exit 1 ;; esac
+          echo "$IMAGE=$DIGEST" >> "$GITHUB_OUTPUT"
+      - if: env.PUBLISH == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGES }}-${{ matrix.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
-  release:
+  # the files of the release, made once: the install check runs these very files
+  assets:
     if: github.event_name == 'push'
-    needs: images
+    needs: gate
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # the script of a release installs that release
       - run: |
           version=${GITHUB_REF_NAME#v}
@@ -85,13 +174,99 @@ jobs:
           grep -q "^ *newTag: \"$version\"$" deploy/kubernetes/kustomization.yaml
           tar -czf kubernetes.tar.gz -C deploy kubernetes
           tar -xzOf kubernetes.tar.gz kubernetes/kustomization.yaml | grep -q "^ *newTag: \"$version\"$"
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes deploy/install.sh deploy/compose.yaml kubernetes.tar.gz
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - run: |
+          mkdir release
+          cp deploy/install.sh deploy/compose.yaml kubernetes.tar.gz release/
+          (cd release && sha256sum install.sh compose.yaml kubernetes.tar.gz > checksums.txt && cat checksums.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
 
-  # the published release installs on a clean machine
+  # X.Y.Z on both images at once, after both built. A version names one image for good.
+  version:
+    if: github.event_name == 'push'
+    needs: [gate, images, assets]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag X.Y.Z, never over another image
+        env:
+          FACTORY: ${{ needs.images.outputs.factory }}
+          BASE: ${{ needs.images.outputs.base }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # prints `new`, or `same` when the tag is already on this digest (this job run again);
+          # stops when the tag names another image or the registry's answer cannot be read
+          state() {
+            if out=$(docker buildx imagetools inspect "$1:$version" --format '{{json .Manifest}}' 2>&1); then
+              if [ "$(printf '%s' "$out" | jq -r .digest)" = "$2" ]; then echo same; return 0; fi
+              echo "::error::$1:$version exists and is another image: a published version is not overwritten. Release a new version." >&2
+              return 1
+            fi
+            case "$out" in
+              *"not found"*|*"manifest unknown"*|*"MANIFEST_UNKNOWN"*) echo new ;;
+              *) echo "::error::cannot tell whether $1:$version exists: $out" >&2; return 1 ;;
+            esac
+          }
+          for pair in "factory $FACTORY" "base $BASE"; do
+            set -- $pair
+            case "${2:-}" in sha256:*) ;; *) echo "::error::no digest of the $1 image"; exit 1 ;; esac
+          done
+          # both asked before either is tagged
+          factory=$(state "$IMAGES-factory" "$FACTORY")
+          base=$(state "$IMAGES-base" "$BASE")
+          [ "$factory" = same ] || docker buildx imagetools create -t "$IMAGES-factory:$version" "$IMAGES-factory@$FACTORY"
+          [ "$base" = same ] || docker buildx imagetools create -t "$IMAGES-base:$version" "$IMAGES-base@$BASE"
+
+  # the release installs on a clean machine, before `latest` and the release files point at it
   install:
-    needs: release
+    needs: version
+    permissions:
+      contents: read
     uses: ./.github/workflows/install.yml
     with:
       version: ${{ github.ref_name }}
+      assets: release-assets
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [gate, images, assets, version, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+          path: release
+      - run: cd release && sha256sum -c checksums.txt
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move X.Y and latest
+        env:
+          FACTORY: ${{ needs.images.outputs.factory }}
+          BASE: ${{ needs.images.outputs.base }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          minor=${version%.*}
+          docker buildx imagetools create -t "$IMAGES-base:$minor" -t "$IMAGES-base:latest" "$IMAGES-base@$BASE"
+          docker buildx imagetools create -t "$IMAGES-factory:$minor" -t "$IMAGES-factory:latest" "$IMAGES-factory@$FACTORY"
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes release/install.sh release/compose.yaml release/kubernetes.tar.gz release/checksums.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

@@ -23,6 +23,14 @@ sh install.sh
 
 The two files are all there is to download: the factory and the sandbox come as published images. Keep the directory; the commands below are run in it.
 
+A release also carries `checksums.txt` (SHA-256 of its files), and each image has a build provenance attestation that says which commit and workflow run built it. To check either:
+
+```bash
+curl -fsSLO https://github.com/TT-Labs/codetiller/releases/latest/download/checksums.txt
+sha256sum -c --ignore-missing checksums.txt
+gh attestation verify oci://ghcr.io/tt-labs/codetiller-factory:latest --repo TT-Labs/codetiller
+```
+
 The script takes its settings from the environment:
 
 | Variable | Default | Meaning |
@@ -104,7 +112,7 @@ docker compose logs tiller | grep 'tiller ui'
 - `tiller doctor` must end with `ready`. Every failed check names its fix. For the GitHub App it checks the key, that GitHub accepts it, and that the app is installed with the permissions it needs on every repository: [Doctor: the GitHub App](operations.md#the-github-app).
 
 > [!NOTE]
-> Right after a release is published, CI installs it this way on a clean ubuntu runner: it downloads the two files, runs `sh install.sh`, then runs `tiller doctor`, runs `tiller audit` with a placeholder model key (this starts the model gateway, the registry proxy and the three kinds of sandbox) and opens the dashboard. The runner has no secrets, so only the model key and the GitHub credential are reported as missing, and only the audit probe that needs a real key (`model_api`) may fail. The check is `.github/scripts/install-check.sh`. Point it at a Docker host to try a release there first (`DOCKER_CONTEXT=… TILLER_VERSION=… .github/scripts/install-check.sh`).
+> Before a release is published, CI installs it this way on a clean ubuntu runner: it takes the release's two files, runs `sh install.sh`, then runs `tiller doctor`, runs `tiller audit` with a placeholder model key (this starts the model gateway, the registry proxy and the three kinds of sandbox) and opens the dashboard. The runner has no secrets, so only the model key and the GitHub credential are reported as missing, and only the audit probe that needs a real key (`model_api`) may fail. The check is `.github/scripts/install-check.sh`. Point it at a Docker host to try a release there first (`DOCKER_CONTEXT=… TILLER_VERSION=… .github/scripts/install-check.sh`).
 - `tiller audit` probes the trust boundary from inside the containers. Run it on every new host, because Docker networking differs between hosts. See [Operations](operations.md#audit).
 - `tiller repo add` onboards a repository. See [Add a repository](repositories.md).
 - The last command prints the link to the UI. The link carries the API token, so treat it like a password.

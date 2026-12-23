@@ -98,7 +98,25 @@ Ask in the issue you work on. For a question that belongs to no issue, open one 
 
 A tag `vX.Y.Z` on `main` is a release: `.github/workflows/release.yml` publishes the images
 `ghcr.io/tt-labs/codetiller-factory` and `codetiller-base` (amd64 and arm64; tags `X.Y.Z`, `X.Y`, `latest`)
-and a GitHub release with `install.sh` and `compose.yaml`. Started by hand, the workflow only builds.
+and a GitHub release with `install.sh`, `compose.yaml`, `kubernetes.tar.gz` and `checksums.txt`.
+Started by hand, the workflow only builds.
+
+The workflow releases only what was checked, in this order:
+
+1. The tagged commit must be a commit of `main` with a successful `CI` run for a push to `main`.
+   It waits up to 45 minutes for a run in progress; a failed or cancelled run stops the release
+   (run CI again for that commit, then run the release's failed job again). A tag anywhere else is
+   not released.
+2. Both images are built and pushed by digest, without a tag, each with a build provenance
+   attestation.
+3. `X.Y.Z` is put on both. A version that already names another image is refused: a published
+   version is never overwritten, so a release that has to be built again gets a new version.
+4. The release's images and files are installed on a clean runner (`.github/workflows/install.yml`).
+5. Only then `X.Y` and `latest` move and the GitHub release is created.
+
+A release that stops before step 5 leaves `latest` and the release files as they were.
+
+Actions in `.github/workflows/` are pinned to a full commit SHA, with the version in a comment.
 
 ## Security
 
