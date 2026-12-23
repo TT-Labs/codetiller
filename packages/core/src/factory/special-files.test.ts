@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -149,6 +150,33 @@ it('a pipe in place of a file with an open conflict is refused, and nothing is r
     'a.txt has a merge conflict and is a pipe, socket or device now',
   )
   expect(lstatSync(join(t.ws, 'a.txt')).isFIFO()).toBe(true)
+})
+
+it.each([
+  ['its directory', 10],
+  ['its name', -5],
+])('a pipe that git reaches and a full path does not (%s) is an error at once', async (_, over) => {
+  const t = await task()
+  const ws = realpathSync(t.ws)
+  // the longest path the system takes, and a directory just past it or just short of it
+  const max = process.platform === 'darwin' ? 1024 : 4096
+  const names: string[] = []
+  for (let left = max + over - ws.length; left > 0; ) {
+    // no rest too short for a name and its separator
+    const n = Math.min(left - 1, left < 210 && left > 200 ? 100 : 200)
+    names.push('d'.repeat(n))
+    left -= n + 1
+  }
+  // step by step, as code in a container makes it
+  const steps = names.map((n) => `mkdir ${n} && cd -P ${n}`).join(' && ')
+  onTestFinished(() => {
+    execFileSync('rm', ['-rf', join(t.ws, names[0] as string)])
+  })
+  execFileSync('sh', ['-c', `${steps} && mkfifo .gitignore && echo x > x.txt`], { cwd: ws })
+  const repo = new TaskRepo(t.repo.holder, ws, undefined, { timeout_ms: 3_000 })
+  await expect(repo.commitAll('run')).rejects.toThrow(
+    /^the workspace cannot be checked for pipes git would wait on, its path is too long: d{200}… \(\d+ characters\)$/,
+  )
 })
 
 it('a socket goes too; files, directories and links stay, and no link is followed', async () => {
