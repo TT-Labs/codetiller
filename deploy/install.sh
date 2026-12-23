@@ -19,6 +19,8 @@ version=${TILLER_VERSION:-latest}
 
 # The working dir is created as root on the docker host, given to uid 1000 and closed to others
 # (chown, chmod 750): a directory of the system, named by mistake, would be taken from its owner.
+# This list is the early, plain answer for the usual mistakes; what decides is the look at the
+# directory itself in the root step (a link, or files of something else in it, is refused).
 check_home() {
   case "$1" in
     /) echo "TILLER_HOME must not be /" >&2; return 1 ;;
@@ -50,6 +52,11 @@ check_home() {
 # a trailing slash names the same directory
 while [ "$home" != / ] && [ "${home%/}" != "$home" ]; do home=${home%/}; done
 check_home "$home" || exit 1
+# where the parent is a link on this machine, the directory it leads to is checked as well; the
+# root step below then looks at the directory itself, on the docker host
+if parent=$(cd "$(dirname "$home")" 2>/dev/null && pwd -P) && [ "$parent" != "$(dirname "$home")" ]; then
+  check_home "${parent%/}/$(basename "$home")" || exit 1
+fi
 docker version >/dev/null || { echo "docker does not answer" >&2; exit 1; }
 docker compose version >/dev/null || { echo "docker compose (v2) is needed" >&2; exit 1; }
 
@@ -70,6 +77,23 @@ echo "== working dir ($home)"
 as_root -v "$(dirname "$home"):/parent" "$image" -c '
   set -e
   dir="/parent/$1"
+  # only a new or empty directory, or one that is a working dir already, is taken: never a link
+  # (it would lead out of the parent), never a directory with something else in it
+  if [ -L "$dir" ]; then
+    echo "TILLER_HOME is a symbolic link on the docker host: name the directory itself" >&2
+    exit 1
+  fi
+  if [ -e "$dir" ]; then
+    [ -d "$dir" ] || { echo "TILLER_HOME is not a directory on the docker host" >&2; exit 1; }
+    own=
+    for f in .env tiller.yaml tiller.db; do
+      if [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ]; then own=1; fi
+    done
+    if [ -z "$own" ] && [ -n "$(ls -A "$dir")" ]; then
+      echo "TILLER_HOME exists on the docker host, is not empty and is not a working dir of tiller (no .env, tiller.yaml or tiller.db in it): give tiller a directory of its own" >&2
+      exit 1
+    fi
+  fi
   mkdir -p "$dir"
   chown 1000:1000 "$dir"
   chmod 750 "$dir"
