@@ -79,3 +79,13 @@ it('opens an issue with title, body and labels only', async () => {
     },
   ])
 })
+
+it('more labelled issues than are read is an error that says what to do', async () => {
+  const fetcher = (async (url: string) =>
+    Response.json(Array(100).fill({ number: 1, title: 't', body: null, html_url: 'u' }), {
+      headers: { link: `<${url}>; rel="next"` },
+    })) as typeof fetch
+  await expect(new GitHubIssues('tok', fetcher).ready('o/r', 'bug')).rejects.toThrow(
+    'more than 1000 open issues and pull requests have the label bug, none imported: take the label off some of them, or use a narrower one (`tiller repo add o/r --label <label>`)',
+  )
+})

@@ -151,6 +151,16 @@ const MODEL_SOURCE: Record<string, string> = {
 const VERIFIABLE = ['REVIEW', 'PR_OPEN', 'FAILED']
 
 /**
+ * The change fails with the checks as they were before it: tests are named, or that run gave no
+ * report. A verdict from before that was recorded says it only by naming no other failure.
+ */
+const failsOldChecks = (v: NonNullable<TaskDetail['verification']>) =>
+  v.status === 'fail' &&
+  (v.baseChecks.length > 0 ||
+    v.baseChecksUnread === true ||
+    (v.sensitive.length > 0 && !v.failing.length && !v.removed.length && !v.checks.length))
+
+/**
  * The resolved-version check of a dependency task, as the verification note lists it under this
  * heading (core's `RESOLVED` in verify-text.ts): one line per resolved version, or why it was
  * skipped.
@@ -735,6 +745,9 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
               {update.isPending ? 'Updating…' : 'Update'}
             </Button>
           ) : null}
+          {stale && data.item.state === 'WAITING_FOR_HUMAN' ? (
+            <span className="text-fg-muted">answer first, then update</span>
+          ) : null}
         </Fact>
         {ci ? (
           <Fact label="CI of the repository">
@@ -877,9 +890,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
         items={verification?.sensitive ?? []}
         more={verification?.more.sensitive}
       >
-        {canVerify &&
-        verification?.status === 'fail' &&
-        /with the checks as they were/.test(verdictLine ?? '') ? (
+        {canVerify && verification && failsOldChecks(verification) ? (
           <Button
             className="h-7 px-2"
             disabled={verify.isPending}
