@@ -44,3 +44,32 @@ it('marking a task as an experiment refreshes the metrics it is left out of', as
   toggle.result.current.mutate(true)
   await waitFor(() => expect(metrics.result.current.dataUpdatedAt).toBeGreaterThan(read))
 })
+
+it("a run's conversation is read once more when the run ends: its last lines are shown", async () => {
+  let lines = 1
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({
+        events: Array.from({ length: lines }, (_, i) => ({ kind: 'text', text: `line ${i}` })),
+      }),
+    ),
+  )
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
+  const { renderHook, waitFor } = await import('@testing-library/react')
+  const { createElement } = await import('react')
+  const { useTaskRunTranscript } = await import('./api')
+  // as the page has it: what was read stays fresh for a while
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000 } } })
+  const wrapper = ({ children }: { children: React.ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children)
+  const shown = renderHook(({ live }) => useTaskRunTranscript('T-1', 'r1', live), {
+    wrapper,
+    initialProps: { live: true },
+  })
+  await waitFor(() => expect(shown.result.current.data?.events).toHaveLength(1))
+  // the agent writes its last line and the run ends before the next poll
+  lines = 2
+  shown.rerender({ live: false })
+  await waitFor(() => expect(shown.result.current.data?.events).toHaveLength(2))
+})

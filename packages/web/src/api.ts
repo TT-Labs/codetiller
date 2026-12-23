@@ -1,6 +1,7 @@
 import type { AppType } from '@codetiller/server'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { hc, type InferResponseType } from 'hono/client'
+import { useEffect, useRef } from 'react'
 import { authHeaders } from './token'
 
 /** Typed client generated from the server's route types: no hand-written DTOs to drift. */
@@ -196,8 +197,8 @@ export const useTaskDiff = (id: string, version: string) =>
     queryFn: async () => ok<{ text: string }>(await api.tasks[':id'].diff.$get({ param: { id } })),
   })
 
-export const useTaskRunTranscript = (id: string, runId: string, live: boolean) =>
-  useQuery({
+export const useTaskRunTranscript = (id: string, runId: string, live: boolean) => {
+  const query = useQuery({
     queryKey: ['task-run-transcript', id, runId],
     refetchInterval: live ? 2000 : false,
     queryFn: async () =>
@@ -205,6 +206,15 @@ export const useTaskRunTranscript = (id: string, runId: string, live: boolean) =
         await api.tasks[':id'].runs[':runId'].transcript.$get({ param: { id, runId } }),
       ),
   })
+  // the run ended since the last poll: read once more, or what it wrote last is never shown
+  const { refetch } = query
+  const wasLive = useRef(live)
+  useEffect(() => {
+    if (wasLive.current && !live) void refetch()
+    wasLive.current = live
+  }, [live, refetch])
+  return query
+}
 
 export const useTaskRunFile = (id: string, runId: string, file: RunFile) =>
   useQuery({
