@@ -27,6 +27,12 @@ sh scripts/architecture.sh
 ```
 
 It needs Node and Chrome. The Archify version is the one in `.claude/skills/archify`, pinned by
-`skills-lock.json`; update checks are off. A change to the code that moves what a diagram cites (a
-renamed file, shifted lines) shows up as a failed reference: update the `candidate.json` in the same
-pull request.
+`skills-lock.json`; update checks are off.
+
+A change that moves or renames a file a diagram cites updates the `candidate.json` in the same pull
+request: a test (`packages/core/src/architecture.test.ts`) fails when a cited file does not exist.
+Shifted lines do not fail it.
+
+Archify checks files and lines at the commit in `meta.repository.revision`, not in the working tree,
+and source links point at that commit. Before a rebuild, set it to a commit on `main` that has the
+cited files, and correct the lines that shifted.

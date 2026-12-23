@@ -25,8 +25,8 @@
       "sources": [
         {
           "path": "docs/install-docker.md",
-          "line": 71,
-          "end_line": 86,
+          "line": 103,
+          "end_line": 118,
           "label": "check, onboard, open"
         }
       ],
@@ -43,9 +43,9 @@
       "explanation": "Issues with the repository's label, open Dependabot alerts and code scanning alerts become tasks. An issue is never queued by the factory; alert tasks may be, within daily limits, with security.queue: auto. A /tiller comment from a maintainer on a task's PR queues a run; CI results are read back. With security.merge: auto the factory may turn on GitHub's auto-merge for a Dependabot PR it judged safe. A merged PR completes the task, a closed one cancels it.",
       "sources": [
         {
-          "path": "packages/core/src/factory/sync.ts",
-          "line": 114,
-          "end_line": 138,
+          "path": "packages/core/src/factory/intake.ts",
+          "line": 165,
+          "end_line": 229,
           "label": "intake: label, Dependabot"
         },
         {
@@ -56,8 +56,8 @@
         },
         {
           "path": "packages/core/src/factory/auto-merge.ts",
-          "line": 37,
-          "end_line": 37,
+          "line": 47,
+          "end_line": 48,
           "label": "auto-merge"
         }
       ],
@@ -93,19 +93,19 @@
         {
           "path": "packages/server/src/app.ts",
           "line": 19,
-          "end_line": 26,
+          "end_line": 31,
           "label": "API, host + token"
         },
         {
           "path": "packages/server/src/serve.ts",
-          "line": 23,
-          "end_line": 43,
+          "line": 48,
+          "end_line": 68,
           "label": "web UI"
         },
         {
           "path": "packages/server/src/app.ts",
-          "line": 97,
-          "end_line": 97,
+          "line": 105,
+          "end_line": 112,
           "label": "proxy sign-in"
         }
       ],
@@ -122,13 +122,13 @@
       "sources": [
         {
           "path": "packages/core/src/store/db.ts",
-          "line": 1,
-          "end_line": 13
+          "line": 4,
+          "end_line": 15
         },
         {
           "path": "docs/install-docker.md",
-          "line": 101,
-          "end_line": 111,
+          "line": 133,
+          "end_line": 143,
           "label": "working directory"
         }
       ],
@@ -147,20 +147,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 796,
-          "end_line": 816,
+          "line": 1094,
+          "end_line": 1132,
           "label": "kick: up to max"
         },
         {
           "path": "packages/core/src/factory/auto-queue.ts",
-          "line": 40,
-          "end_line": 40,
+          "line": 6,
+          "end_line": 15,
           "label": "security auto-queue"
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 314,
-          "end_line": 328,
+          "line": 119,
+          "end_line": 142,
           "label": "lockfiles, then verify"
         }
       ],
@@ -184,8 +184,8 @@
         },
         {
           "path": "packages/core/src/factory/paths.ts",
-          "line": 54,
-          "end_line": 68,
+          "line": 56,
+          "end_line": 66,
           "label": "task workspace"
         },
         {
@@ -208,14 +208,14 @@
       "sources": [
         {
           "path": "packages/core/src/factory/launcher.ts",
-          "line": 51,
-          "end_line": 97,
+          "line": 52,
+          "end_line": 109,
           "label": "prompt, manifest per run"
         },
         {
           "path": "docs/install-docker.md",
-          "line": 109,
-          "end_line": 109
+          "line": 141,
+          "end_line": 141
         }
       ],
       "pos": [
@@ -233,12 +233,12 @@
         {
           "path": "packages/core/src/factory/github-auth.ts",
           "line": 5,
-          "end_line": 52
+          "end_line": 24
         },
         {
           "path": "packages/cli/src/env.ts",
-          "line": 359,
-          "end_line": 376,
+          "line": 545,
+          "end_line": 568,
           "label": "App, else token"
         }
       ],
@@ -257,20 +257,20 @@
       "sources": [
         {
           "path": "packages/core/src/agents/claude-code.ts",
-          "line": 87,
-          "end_line": 104,
+          "line": 102,
+          "end_line": 118,
           "label": "mounts, network"
         },
         {
           "path": "packages/core/src/agents/opencode.ts",
-          "line": 135,
-          "end_line": 135,
+          "line": 157,
+          "end_line": 157,
           "label": "OpenCode adapter"
         },
         {
           "path": "packages/core/src/sandbox/sandbox.ts",
-          "line": 130,
-          "end_line": 151,
+          "line": 268,
+          "end_line": 289,
           "label": "non-root, no caps"
         }
       ],
@@ -288,8 +288,8 @@
       "sources": [
         {
           "path": "packages/core/src/sandbox/deps.ts",
-          "line": 139,
-          "end_line": 190,
+          "line": 752,
+          "end_line": 845,
           "label": "dependency install"
         },
         {
@@ -300,8 +300,8 @@
         },
         {
           "path": "packages/core/src/factory/lockfile.ts",
-          "line": 323,
-          "end_line": 335,
+          "line": 315,
+          "end_line": 332,
           "label": "registry proxy only"
         }
       ],
@@ -318,8 +318,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/verify.ts",
-          "line": 104,
-          "end_line": 113,
+          "line": 141,
+          "end_line": 152,
           "label": "clean export"
         },
         {
@@ -349,14 +349,14 @@
         },
         {
           "path": "images/gateway/gateway.mjs",
-          "line": 24,
-          "end_line": 60,
+          "line": 25,
+          "end_line": 43,
           "label": "local model route"
         },
         {
           "path": "packages/core/src/sandbox/gateway.ts",
-          "line": 231,
-          "end_line": 236,
+          "line": 342,
+          "end_line": 349,
           "label": "docker: 2 networks"
         }
       ],
@@ -374,12 +374,12 @@
         {
           "path": "images/gateway/registry.mjs",
           "line": 1,
-          "end_line": 5
+          "end_line": 8
         },
         {
           "path": "packages/core/src/sandbox/registry.ts",
-          "line": 56,
-          "end_line": 85,
+          "line": 80,
+          "end_line": 119,
           "label": "npm, Go, PyPI env"
         }
       ],
@@ -413,8 +413,8 @@
       "sources": [
         {
           "path": "docs/trust-boundary.md",
-          "line": 45,
-          "end_line": 59
+          "line": 177,
+          "end_line": 185
         }
       ],
       "pos": [
@@ -431,8 +431,8 @@
       "sources": [
         {
           "path": "docs/trust-boundary.md",
-          "line": 38,
-          "end_line": 58
+          "line": 52,
+          "end_line": 72
         }
       ],
       "pos": [
@@ -462,8 +462,8 @@
         },
         {
           "path": "packages/server/src/app.ts",
-          "line": 152,
-          "end_line": 152,
+          "line": 156,
+          "end_line": 167,
           "label": "MCP gate"
         }
       ],
