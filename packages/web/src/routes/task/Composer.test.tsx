@@ -150,3 +150,33 @@ it('the approach could not be written: the composer has it written again', async
   await waitFor(() => expect(requests).toHaveLength(1))
   expect(requests[0]?.body).toEqual({ message: '' })
 })
+
+it('the keyboard shortcut sends no empty answer and no second copy while one is on its way', async () => {
+  // the server does not answer until released, so the first send stays pending
+  let release = () => {}
+  const held = new Promise<void>((r) => {
+    release = r
+  })
+  let sent = 0
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => {
+      sent++
+      await held
+      return Response.json({ ok: true, item: {} })
+    }),
+  )
+  show(gated('unclear', { preflightRecommends: false }))
+  const box = screen.getByPlaceholderText('Your answers to the questions…')
+  const button = screen.getByText('Answer & start') as HTMLButtonElement
+  const shortcut = () => fireEvent.keyDown(box, { key: 'Enter', metaKey: true })
+  shortcut()
+  fireEvent.change(box, { target: { value: 'A' } })
+  shortcut()
+  await waitFor(() => expect(button.disabled).toBe(true))
+  shortcut()
+  release()
+  // sent: the draft is cleared
+  await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe(''))
+  expect(sent).toBe(1)
+})

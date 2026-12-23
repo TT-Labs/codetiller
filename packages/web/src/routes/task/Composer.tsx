@@ -113,7 +113,11 @@ export function Composer({ data }: { data: TaskDetail }) {
   // the answers to the preflight's gate: the split declined, the questions' recommendations taken
   const tooLarge = gated && preflight.verdict === 'too_large'
   const recommends = gated && data.preflightRecommends
-  const send = (acceptRecommendations?: boolean) =>
+  const busy = enqueue.isPending || split.isPending
+  const lacksText = mode.needsText === true && !text.trim()
+  const send = (acceptRecommendations?: boolean) => {
+    // the buttons are disabled then; the keyboard shortcut comes here all the same
+    if (busy || (lacksText && !acceptRecommendations)) return
     enqueue.mutate(
       {
         message: text,
@@ -124,11 +128,11 @@ export function Composer({ data }: { data: TaskDetail }) {
       },
       { onSuccess: () => setText('') },
     )
+  }
   const submit = (e: FormEvent) => {
     e.preventDefault()
     send()
   }
-  const busy = enqueue.isPending || split.isPending
   return (
     <form
       onSubmit={submit}
@@ -177,7 +181,7 @@ export function Composer({ data }: { data: TaskDetail }) {
         <Button
           type="submit"
           variant={parts > 0 ? 'secondary' : 'primary'}
-          disabled={busy || (mode.needsText && !text.trim())}
+          disabled={busy || lacksText}
         >
           {mode.button}
         </Button>
