@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { forgeLine } from './forge-text.js'
 import type { Verdict } from './verdict.js'
 /**
@@ -85,8 +86,8 @@ export type Actor = 'human' | 'agent' | 'factory'
 
 /**
  * How the `state` entry that marks a write run cut off by the model API's rate limit begins
- * (`rate-limit.ts`). Such a run is neither finished nor failed: the messages it carried stay
- * pending for its retry.
+ * (`rate-limit.ts`; its cause is `rate_limited`). Such a run is neither finished nor failed: the
+ * messages it carried stay pending for its retry.
  */
 export const RATE_LIMITED = 'model API rate limit'
 export type WorkEventKind =
@@ -117,8 +118,10 @@ export interface WorkEvent {
   verdict: Verdict | null
   /** which human, as the authenticating proxy named them; null = not known (token, CLI, before) */
   person: string | null
-  /** what an `enqueued` entry sent the agent (or why a head went unread), as data; null = none of {@link EVENT_CAUSES} */
+  /** what the entry says, as data: what the factory decides by; null = none of {@link EVENT_CAUSES} */
   cause: EventCause | null
+  /** the values the text names, per cause ({@link EVENT_DETAILS}); null = none, or not readable */
+  detail: EventDetail | null
   /** how a human's entry came: `mcp` = through an MCP client (`server.mcp`); null = otherwise */
   via: Via | null
 }
@@ -127,11 +130,14 @@ export interface WorkEvent {
 export type Via = 'mcp'
 
 /**
- * What an `enqueued` entry sent the agent, kept with it so nothing reads its text to tell:
- * `review_round` = the factory's review round (`work_review_rounds.event_id`), `findings_by_hand`
- * = a person sent the second reader's findings, `deep_findings_by_hand` = the deep reader's,
- * `ci_failed` = the pull request's failing CI checks, `base_update` = an update from the base
- * branch that conflicted or whose tests failed. On a `review` entry, `reading_skipped` = a setting left a head unread (`review.after_pr_budget_usd`,
+ * What a timeline entry says, kept with it so nothing reads its text to tell. Only an entry that
+ * something reads has one; the values its text names are its `detail` ({@link EVENT_DETAILS}).
+ *
+ * What an `enqueued` entry sent the agent: `review_round` = the factory's review round
+ * (`work_review_rounds.event_id`), `findings_by_hand` = a person sent the second reader's findings,
+ * `deep_findings_by_hand` = the deep reader's, `ci_failed` = the pull request's failing CI checks,
+ * `base_update` = an update from the base branch that conflicted or whose tests failed. On a
+ * `review` entry, `reading_skipped` = a setting left a head unread (`review.after_pr_budget_usd`,
  * `review.skip_base_update_readings`): the head and the reason are its `work_reading_skips` row.
  */
 export const EVENT_CAUSES = [
@@ -141,8 +147,148 @@ export const EVENT_CAUSES = [
   'ci_failed',
   'base_update',
   'reading_skipped',
+  'rate_limited', // the model API's rate limit cut the run off (`rate-limit.ts`)
+  'auto_queued', // `enqueued` by the factory itself (`security.queue: auto`)
+  'not_auto_queued', // the factory left the task IMPORTED, and why
+  'run_not_started', // a queued run did not start: the day's cost limit is spent
+  'waits_for_budget', // a queued run waits: runs in flight hold what is left of the day
+  'held', // the queue holds the task back behind work its files overlap with (`overlap.ts`)
+  'waited', // brought up to the base that has the task it waited for (or that was skipped)
+  // what the factory did about GitHub's auto-merge (`auto-merge.ts`)
+  'auto_merge_enabling',
+  'auto_merge_enabled',
+  'auto_merge_disabled',
+  'auto_merge_not_enabled',
+  'auto_merge_interrupted',
+  'auto_merge_unreached',
+  'auto_merge_human_off',
+  'auto_merge_human',
+  'auto_merge_left',
+  'auto_merge_refused',
+  'auto_merge_waits',
+  'base_merged', // an update merged the base branch into the task's branch
+  'pr_conflict', // the forge finds the pull request conflicting with its base
+  'no_pull_request', // a delivery that opened no pull request
+  'completed', // the entry that made the task COMPLETED: a person's, or its pull request's merge
+  'not_imported', // nothing in the repository imports the package (`import-scan.ts`)
+  'now_imported',
 ] as const
 export type EventCause = (typeof EVENT_CAUSES)[number]
+
+export type AutoMergeCause = Extract<EventCause, `auto_merge_${string}`>
+
+/** the daily limits of `security`, as the timeline names them */
+export const DAILY_LIMITS = ['max_per_day', 'max_cost_usd_per_day'] as const
+export type DailyLimit = (typeof DAILY_LIMITS)[number]
+
+const TaskDetail = z.object({ task: z.string().min(1) })
+const PackageDetail = z.object({ package: z.string().min(1) })
+const AutoMergeDetail = z.object({
+  pr: z.number().int().positive(),
+  /** the commit it is about; 7 characters on an entry from before details were kept */
+  head: z.string().regex(/^\w+$/),
+  /** why, as the text says it (may hold text from GitHub) */
+  reason: z.string().optional(),
+  /** the pull request was still a draft */
+  draft: z.boolean().optional(),
+})
+
+/**
+ * What the `detail` of an entry holds, per cause; a cause that is not here has none. It names every
+ * value of the text that a decision or a "said once" check needs. An `auto_merge_*` entry whose
+ * detail does not fit is read as a human's takeover: auto-merge fails closed.
+ */
+export const EVENT_DETAILS = {
+  reading_skipped: z.object({ reader: z.enum(['second', 'deep']) }),
+  /** `until` = when runs on `model` may start again (ISO) */
+  rate_limited: z.object({ model: z.string().min(1), until: z.string().min(1) }),
+  not_auto_queued: z.discriminatedUnion('reason', [
+    /** earlier tasks of its alerts ended without a change: which, as the text lists them */
+    z.object({ reason: z.literal('ended_before'), ended: z.string() }),
+    z.object({
+      reason: z.literal('daily_limit'),
+      setting: z.enum(DAILY_LIMITS),
+      /** the UTC day, the limit and what was used of it; absent on an entry read from its text */
+      day: z.string().optional(),
+      limit: z.number().optional(),
+      used: z.number().optional(),
+    }),
+  ]),
+  run_not_started: z.object({
+    reason: z.literal('daily_limit'),
+    setting: z.enum(DAILY_LIMITS),
+    /** where the task went: back to IMPORTED (queued again another day), or to a human */
+    to: z.enum(['IMPORTED', 'WAITING_FOR_HUMAN']),
+  }),
+  waits_for_budget: z.object({ setting: z.enum(DAILY_LIMITS) }),
+  /** the task it waits for */
+  held: TaskDetail,
+  /** the task it waited for */
+  waited: TaskDetail,
+  auto_merge_enabling: AutoMergeDetail,
+  auto_merge_enabled: AutoMergeDetail,
+  auto_merge_disabled: AutoMergeDetail,
+  auto_merge_not_enabled: AutoMergeDetail,
+  auto_merge_interrupted: AutoMergeDetail,
+  auto_merge_unreached: AutoMergeDetail,
+  auto_merge_human_off: AutoMergeDetail,
+  auto_merge_human: AutoMergeDetail,
+  auto_merge_left: AutoMergeDetail,
+  auto_merge_refused: AutoMergeDetail,
+  auto_merge_waits: AutoMergeDetail,
+  /** the head of the base branch it merged, and whether that left conflicts */
+  base_merged: z.object({ head: z.string().min(1), conflict: z.boolean() }),
+  not_imported: PackageDetail,
+  now_imported: PackageDetail,
+} satisfies Partial<Record<EventCause, z.ZodType>>
+type DetailedCause = keyof typeof EVENT_DETAILS
+type EventDetails = { [C in DetailedCause]: z.infer<(typeof EVENT_DETAILS)[C]> }
+/** Also of a `review` entry without a cause that is one reader's word: which reader's. */
+export type EventDetail = EventDetails[DetailedCause]
+
+/** what the `detail` of an entry of this cause and kind must fit; undefined = it has none */
+export const detailSchema = (
+  cause: EventCause | null,
+  kind: string,
+): z.ZodType<EventDetail> | undefined => {
+  if (cause === null) return kind === 'review' ? EVENT_DETAILS.reading_skipped : undefined
+  return cause in EVENT_DETAILS ? EVENT_DETAILS[cause as DetailedCause] : undefined
+}
+
+/** the detail of an entry of cause `cause`; undefined = another cause, or a detail that does not fit */
+export function detailOf<C extends DetailedCause>(
+  e: { cause?: EventCause | null | undefined; detail?: unknown },
+  cause: C,
+): EventDetails[C] | undefined {
+  if (e.cause !== cause) return undefined
+  return EVENT_DETAILS[cause].safeParse(e.detail).data as EventDetails[C] | undefined
+}
+
+/**
+ * A factory's entry before it is written (`WorkItems.say`): its text with the cause and the values
+ * it names, made in one place so that none is written without the others.
+ */
+export type Said<C extends EventCause = EventCause> = {
+  [K in C]: K extends DetailedCause
+    ? { text: string; cause: K; detail: EventDetails[K] }
+    : { text: string; cause: K; detail?: undefined }
+}[C]
+
+/** two commits as entries name them: one may be cut to its first characters */
+export const sameHead = (a: string, b: string) => a.startsWith(b) || b.startsWith(a)
+
+/** The factory's entry `e` says what `said` does: the same cause and the same values, whatever the words. */
+export function saysTheSame(
+  e: { actor: string; cause: EventCause | null; detail: EventDetail | null },
+  said: Said,
+): boolean {
+  if (e.actor !== 'factory' || e.cause !== said.cause) return false
+  const a: Record<string, unknown> = { ...e.detail }
+  const b: Record<string, unknown> = { ...said.detail }
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((k) =>
+    k === 'head' ? sameHead(String(a[k]), String(b[k])) : a[k] === b[k],
+  )
+}
 
 export type AgentSignal = 'done' | 'needs_human' | 'none'
 

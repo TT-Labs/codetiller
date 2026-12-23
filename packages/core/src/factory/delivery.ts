@@ -6,13 +6,13 @@ import { type DepsMount, ensureDeps } from '../sandbox/deps.js'
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import {
-  confirmedText,
-  disabledText,
+  confirmedEvent,
+  disabledEvent,
   enabledAt,
-  humanOffText,
-  interruptedText,
+  humanOffEvent,
+  interruptedEvent,
   unconfirmedOff,
-  unsureText,
+  unsureEvent,
 } from './auto-merge.js'
 import { type FactoryBase, PREFLIGHT_RUN, readOnlyLimitsFrom } from './base.js'
 import type { AlertRow } from './dependabot.js'
@@ -34,9 +34,9 @@ import type { PrStatus } from './forge.js'
 import { forgeSafe } from './forge-text.js'
 import {
   lastSaidNotImported,
+  notImportedEvent,
   notImportedNote,
-  notImportedText,
-  nowImportedText,
+  nowImportedEvent,
   scanImports,
 } from './import-scan.js'
 import type { WorkItems } from './items.js'
@@ -409,7 +409,7 @@ export class Delivery {
       })
       .catch((e: Error) => {
         const text = `second reader failed: ${e.message.slice(0, 300)}`
-        items.event(item.id, 'factory', 'review', text, run.id)
+        this.readerSays(item, 'second', text, run.id)
         return { text, verdict: 'error' as const, report: null, deep: null, verdicts: undefined }
       })
     const rounds = this.reviewRounds(item.id)
@@ -476,8 +476,9 @@ export class Delivery {
       ? undefined
       : await this.base.branches.prTarget(item, repo, head)
     if (opening && 'refused' in opening) {
-      items.event(item.id, 'factory', 'pr', `no pull request: ${opening.refused}`, run.id)
-      log(`no pull request: ${opening.refused}`)
+      const text = `no pull request: ${opening.refused}`
+      items.say(item.id, 'pr', { text, cause: 'no_pull_request' }, run.id)
+      log(text)
       return { pushed: false, note, status, reading, refused: opening.refused }
     }
     try {
@@ -559,19 +560,18 @@ export class Delivery {
     const status = await forge.status(item.repo, pr.number)
     // the factory stopped while asking, and GitHub turned it on: recorded as on before it is off
     if (!mine.confirmed && status.autoMerge === true) {
-      this.items.event(item.id, 'factory', 'pr', confirmedText(pr.number, mine.head), runId)
+      this.items.say(item.id, 'pr', confirmedEvent(pr.number, mine.head), runId)
       mine.confirmed = true
     }
     // already off on GitHub: someone turned it off (recorded, never on again for this PR), or the
     // factory stopped while asking (and whether someone turned it off is read from GitHub)
     if (status.autoMerge === false) {
-      if (mine.confirmed)
-        this.items.event(item.id, 'factory', 'pr', humanOffText(pr.number, mine.head), runId)
+      if (mine.confirmed) this.items.say(item.id, 'pr', humanOffEvent(pr.number, mine.head), runId)
       else await this.unconfirmedOff(item, pr.number, mine, status, runId)
       return
     }
     await forge.disableAutoMerge(item.repo, pr.number)
-    this.items.event(item.id, 'factory', 'pr', disabledText(pr.number, mine.head, why), runId)
+    this.items.say(item.id, 'pr', disabledEvent(pr.number, mine.head, why), runId)
   }
 
   /**
@@ -596,14 +596,14 @@ export class Delivery {
         })
       : undefined
     const v = unconfirmedOff(events, mine.since, status.author)
-    const text =
+    const said =
       v.verdict === 'human'
-        ? humanOffText(number, mine.head, v.actor)
+        ? humanOffEvent(number, mine.head, v.actor)
         : v.verdict === 'unsure'
-          ? unsureText(number, mine.head, v.why, status.draft !== false)
-          : interruptedText(number, mine.head)
-    this.items.event(item.id, 'factory', 'pr', text, runId)
-    if (v.verdict !== 'retry') this.base.log(`${item.id}: ${text}`)
+          ? unsureEvent(number, mine.head, v.why, status.draft !== false)
+          : interruptedEvent(number, mine.head)
+    this.items.say(item.id, 'pr', said, runId)
+    if (v.verdict !== 'retry') this.base.log(`${item.id}: ${said.text}`)
     return v.verdict
   }
 
@@ -818,9 +818,9 @@ export class Delivery {
     if (!scan) return undefined
     const said = lastSaidNotImported(this.items.events(item.id), scan.package)
     if (!scan.imported && said !== true)
-      this.items.event(item.id, 'factory', 'registry', notImportedText(scan), runId)
+      this.items.say(item.id, 'registry', notImportedEvent(scan), runId)
     else if (scan.imported && said === true)
-      this.items.event(item.id, 'factory', 'registry', nowImportedText(scan), runId)
+      this.items.say(item.id, 'registry', nowImportedEvent(scan), runId)
     const last = this.items.registry.get(item.id)
     if (last?.status === 'facts' && last.facts) {
       const { notImported, ...rest } = last.facts
@@ -881,7 +881,6 @@ export class Delivery {
     | undefined
   > {
     if (!settings.enabled) return undefined
-    const { items } = this.deps
     const both = (
       second: { text: string; verdict: ReviewVerdict; report: ReviewReport | null },
       deep: { text: string; verdict: ReviewVerdict; report: ReviewReport | null },
@@ -901,7 +900,7 @@ export class Delivery {
     if (!this.deps.env) {
       // switched on but not possible here: said on the timeline and, as the reading, on the PR
       const text = 'second reader skipped: this process has no model credentials to run it'
-      items.event(item.id, 'factory', 'review', text)
+      this.readerSays(item, 'second', text)
       log(text)
       const second = { text, verdict: 'error' as const, report: null }
       if (typeof guarded === 'string')
@@ -953,7 +952,7 @@ export class Delivery {
     // counts as failed, so no finding goes back on it.
     if (budgetSpent?.(0)) {
       const text = `deep reader not run: ${stopText('budget')}`
-      items.event(item.id, 'factory', 'review', text)
+      this.readerSays(item, 'deep', text)
       log(text)
       return { ...both(second, { text, verdict: 'error', report: null }), budget: true }
     }
@@ -1036,15 +1035,11 @@ export class Delivery {
     const { items } = this
     const text = `${who} skipped: ${skip.reason}`
     items.store.db.transaction(() => {
-      const event = items.event(
-        item.id,
-        'factory',
-        'review',
+      const event = items.say(item.id, 'review', {
         text,
-        undefined,
-        undefined,
-        'reading_skipped',
-      )
+        cause: 'reading_skipped',
+        detail: { reader: skip.readers === 'both' ? 'second' : 'deep' },
+      })
       items.pulls.addReadingSkip(item.id, { head, ...skip }, event)
     })()
     log(text)
@@ -1076,6 +1071,13 @@ export class Delivery {
         extra,
         rounds: this.items.loops.rounds(item.id).length,
       })
+  }
+
+  /** a reader's word on the timeline (its reading, or why there is none), with whose it is */
+  private readerSays(item: WorkItem, reader: Reader, text: string, runId?: string) {
+    this.items.event(item.id, 'factory', 'review', text, runId, undefined, undefined, undefined, {
+      reader,
+    })
   }
 
   /** The changed paths of the task's change up to `head` that `review.deep` lists. */
@@ -1112,7 +1114,7 @@ export class Delivery {
       turns: null,
       duration_s: null,
     })
-    this.items.event(item.id, 'factory', 'review', text, run_id)
+    this.readerSays(item, 'deep', text, run_id)
     log(text)
     return { text, verdict: 'error' as const, report: null }
   }
@@ -1160,7 +1162,7 @@ export class Delivery {
       record: true,
     })
     if (result.retried) {
-      items.event(item.id, 'factory', 'review', result.retried.text, result.retried.run_id)
+      this.readerSays(item, reader, result.retried.text, result.retried.run_id)
       log(result.retried.text)
     }
     const text = `${result.text}${what}`
@@ -1169,7 +1171,7 @@ export class Delivery {
       items.pulls.addProof(result.stored.run_id, item.id, p, {
         content: result.proofs?.files.find((f) => f.path === p.test)?.content ?? '',
       })
-    items.event(item.id, 'factory', 'review', text, result.stored.run_id)
+    this.readerSays(item, reader, text, result.stored.run_id)
     log(`${readerName(reader)}${opts.round ? ' (round)' : ''}: ${result.stored.verdict}`)
     return {
       text,

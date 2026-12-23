@@ -2,7 +2,15 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { importPattern, importsPackage, lastSaidNotImported, scanImports } from './import-scan.js'
+import {
+  importPattern,
+  importsPackage,
+  lastSaidNotImported,
+  notImportedEvent,
+  nowImportedEvent,
+  scanImports,
+} from './import-scan.js'
+import type { Said } from './model.js'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -173,17 +181,18 @@ describe('scanImports', () => {
 })
 
 describe('lastSaidNotImported', () => {
-  const e = (text: string, kind = 'registry') => ({ kind, text })
-  it('reads the last word of the timeline on the package', () => {
+  const not = (name: string) => notImportedEvent({ package: name, dirs: ['.'] })
+  const now = (name: string) => nowImportedEvent({ package: name, dirs: ['.'] })
+  // whatever the words
+  const e = (said: Said) => ({ cause: said.cause, detail: said.detail ?? null, text: 'x' })
+  it('reads the last word of the timeline on the package, by its cause', () => {
     expect(lastSaidNotImported([], 'lodash')).toBeUndefined()
-    expect(lastSaidNotImported([e('lodash is not imported: x')], 'lodash')).toBe(true)
-    expect(
-      lastSaidNotImported(
-        [e('lodash is not imported: x'), e('lodash is now imported: y')],
-        'lodash',
-      ),
-    ).toBe(false)
-    expect(lastSaidNotImported([e('lodash-es is not imported: x')], 'lodash')).toBeUndefined()
-    expect(lastSaidNotImported([e('lodash is not imported: x', 'state')], 'lodash')).toBeUndefined()
+    expect(lastSaidNotImported([e(not('lodash'))], 'lodash')).toBe(true)
+    expect(lastSaidNotImported([e(not('lodash')), e(now('lodash'))], 'lodash')).toBe(false)
+    expect(lastSaidNotImported([e(not('lodash')), e(now('qs'))], 'lodash')).toBe(true)
+    expect(lastSaidNotImported([e(not('lodash-es'))], 'lodash')).toBeUndefined()
+    // the text of another entry is not read
+    const other = { cause: null, detail: null, text: 'lodash is not imported: x' }
+    expect(lastSaidNotImported([other], 'lodash')).toBeUndefined()
   })
 })

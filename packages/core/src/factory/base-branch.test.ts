@@ -8,10 +8,14 @@ import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
 import { FactoryBase } from './base.js'
 import type { FactoryDeps } from './deps.js'
+import { checkEventRows } from './event-rows.testing.js'
 import { Factory } from './factory.js'
 import type { Forge, NewPullRequest, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
 import { type RepoSettings, repoSettings } from './security.js'
+
+// the runs, deliveries and syncs of this file write every entry with its cause
+checkEventRows()
 
 /**
  * tiller.yaml `factory.repos.o/r.base: next`: a local "remote" with `main` (its default branch)

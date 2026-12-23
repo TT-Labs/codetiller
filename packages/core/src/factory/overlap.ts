@@ -1,6 +1,6 @@
 import { UserError } from '../util/errors.js'
 import type { WorkItems } from './items.js'
-import type { WorkItem } from './model.js'
+import type { Said, WorkItem } from './model.js'
 
 /**
  * tiller.yaml `factory.queue.overlap` (overridable in `factory.repos.<repo>.queue.overlap`):
@@ -323,15 +323,9 @@ export function idleOverlap(
   return overlaps(items, flight, id, opts).find((h) => !holds(h))
 }
 
-/** a timeline entry of the factory saying the queue held the task back (`describeHold`) */
-export const HELD =
-  /^waits for \S+(, which is running| \(PR #\d+ open\)| \([A-Z_]+, no open pull request\)):/
-
-/** The queue held the task back at some point: its timeline says so. */
+/** The queue held the task back at some point: its timeline says so ({@link heldEvent}). */
 export function wasHeld(items: WorkItems, id: string): boolean {
-  return items
-    .events(id)
-    .some((e) => e.actor === 'factory' && e.kind === 'state' && HELD.test(e.text ?? ''))
+  return items.events(id).some((e) => e.actor === 'factory' && e.cause === 'held')
 }
 
 const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`
@@ -351,3 +345,10 @@ export function describeHold(h: FileHold): string {
     return `waits for ${h.id} (${h.state}, no open pull request): ${both}. Starts once ${h.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`
   return `waits for ${h.id} (PR #${h.pr} open): ${both}. Starts when that pull request is merged or closed`
 }
+
+/** the timeline entry of a task the queue holds back behind `h` (one `fileHold` returned) */
+export const heldEvent = (h: FileHold): Said<'held'> => ({
+  text: describeHold(h),
+  cause: 'held',
+  detail: { task: h.id },
+})

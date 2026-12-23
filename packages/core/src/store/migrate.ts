@@ -239,6 +239,17 @@ export const MIGRATIONS: Migration[] = [
         if (!columns.includes(column)) throw new Error(`work_approaches has no column ${column}`)
     },
   },
+  {
+    name: 'timeline entries keep the values their text names, with their cause (work_events.detail)',
+    // entries from before keep NULL: they are read from their text (`factory/event-cause.ts`),
+    // as are those a factory of the build before writes while it still runs
+    up: (db) => {
+      const columns = (
+        db.prepare('PRAGMA table_info(work_events)').all() as { name: string }[]
+      ).map((c) => c.name)
+      if (!columns.includes('detail')) db.exec('ALTER TABLE work_events ADD COLUMN detail TEXT')
+    },
+  },
 ]
 
 /** the columns of `work_approaches` this build reads */

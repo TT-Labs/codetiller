@@ -794,7 +794,8 @@ export class Factory {
         )
       throw new UserError(`can't move ${state} task to ${to}`)
     }
-    this.items.event(id, 'human', 'state', to, undefined, person, undefined, via)
+    const cause = to === 'COMPLETED' ? 'completed' : undefined
+    this.items.event(id, 'human', 'state', to, undefined, person, cause, via)
     this.base.securityDay.forget(id)
     // a part queued behind this one may start now
     this.kick()

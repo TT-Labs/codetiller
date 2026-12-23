@@ -1,4 +1,6 @@
+import { AUTO_QUEUED_LIKE } from './event-cause.js'
 import type { WorkItems } from './items.js'
+import { type DailyLimit, detailOf, type Said, type WorkEvent } from './model.js'
 import type { SecuritySettings } from './security.js'
 
 /**
@@ -12,20 +14,10 @@ import type { SecuritySettings } from './security.js'
  */
 export const AUTO_QUEUE_SOURCES: readonly string[] = ['dependabot', 'code-scanning']
 
-/** how the timeline marks a task the factory queued on its own (and how they are counted) */
+/** what the timeline calls a task the factory queued on its own (counted by `auto_queued`) */
 export const AUTO_QUEUED = 'queued automatically'
-/** how the timeline marks a task the factory did not queue on its own, and why */
-export const NOT_AUTO_QUEUED = 'not queued automatically'
-
-/** the daily limits of `security`, as the timeline names them */
-export type DailyLimit = 'max_per_day' | 'max_cost_usd_per_day'
-
-/**
- * How a "not queued" note on the timeline over a daily limit begins: the timeline has one such
- * note per task, limit and UTC day (the day of the note), whatever amount it names.
- */
-export const limitNote = (repo: string, setting: DailyLimit) =>
-  `${NOT_AUTO_QUEUED}: ${securitySetting(repo, setting)} `
+/** what the timeline calls a task the factory did not queue on its own, before the reason */
+const NOT_AUTO_QUEUED = 'not queued automatically'
 
 /** the UTC calendar day of an ISO timestamp, `YYYY-MM-DD` */
 export const utcDay = (iso: string) => iso.slice(0, 10)
@@ -35,6 +27,81 @@ export const securitySetting = (repo: string, key: keyof SecuritySettings) =>
   `tiller.yaml factory.repos.${repo}.security.${key}`
 
 const usd = (n: number) => `$${n.toFixed(2)}`
+
+/** the factory queues a task of `repo` on its own */
+export const autoQueuedEvent = (repo: string): Said<'auto_queued'> => ({
+  text: `${AUTO_QUEUED}: ${securitySetting(repo, 'queue')} is auto`,
+  cause: 'auto_queued',
+})
+
+/** not queued: earlier tasks of its alerts `ended` without a change (each in words) */
+export function endedBeforeEvent(ended: string[]): Said<'not_auto_queued'> {
+  const list = ended.join('; ')
+  return {
+    text: `${NOT_AUTO_QUEUED}: an earlier task of its alerts ended without a change (${list}); a human queues it`,
+    cause: 'not_auto_queued',
+    detail: { reason: 'ended_before', ended: list },
+  }
+}
+
+/** a daily limit of a repository that is used up: which, how much of it, on which day */
+export interface LimitReached {
+  setting: DailyLimit
+  day: string
+  limit: number
+  used: number
+}
+
+/** not queued: a daily limit of `repo` is reached */
+export function overLimitEvent(repo: string, r: LimitReached): Said<'not_auto_queued'> {
+  const setting = securitySetting(repo, r.setting)
+  const why =
+    r.setting === 'max_per_day'
+      ? `${setting} (${r.limit}) reached: ${r.used} task(s) queued automatically on ${r.day} (UTC)`
+      : `${setting} (${usd(r.limit)}) spent: ${usd(r.used)} on ${r.day} (UTC)`
+  return {
+    text: `${NOT_AUTO_QUEUED}: ${why}; stays IMPORTED`,
+    cause: 'not_auto_queued',
+    detail: { reason: 'daily_limit', ...r },
+  }
+}
+
+/** a queued run did not start, the day's cost limit of `repo` spent: where the task went */
+export function notStartedEvent(
+  repo: string,
+  to: 'IMPORTED' | 'WAITING_FOR_HUMAN',
+): Said<'run_not_started'> {
+  const setting = securitySetting(repo, 'max_cost_usd_per_day')
+  return {
+    text:
+      to === 'IMPORTED'
+        ? `${NOT_AUTO_QUEUED}: ${setting} is spent for today (UTC); not started, stays IMPORTED`
+        : `${setting} is spent for today (UTC): not started; enqueue it to run anyway`,
+    cause: 'run_not_started',
+    detail: { reason: 'daily_limit', setting: 'max_cost_usd_per_day', to },
+  }
+}
+
+/** a queued run waits: runs in flight hold what is left of the day's cost limit of `repo` */
+export const waitsForBudgetEvent = (repo: string): Said<'waits_for_budget'> => ({
+  text: `waits in the queue: what is left today (UTC) of ${securitySetting(repo, 'max_cost_usd_per_day')} is held by runs in flight`,
+  cause: 'waits_for_budget',
+  detail: { setting: 'max_cost_usd_per_day' },
+})
+
+/**
+ * The timeline says on `day` that `setting` kept the task from being queued: said once per task,
+ * limit and UTC day (the day of the entry), whatever amount it names. A run that did not start
+ * and went back to IMPORTED says it too; one that went to a human does not.
+ */
+export const limitSaid = (events: WorkEvent[], setting: DailyLimit, day: string): boolean =>
+  events.some((e) => {
+    if (e.actor !== 'factory' || utcDay(e.at) !== day) return false
+    const not = detailOf(e, 'not_auto_queued')
+    if (not) return not.reason === 'daily_limit' && not.setting === setting
+    const run = detailOf(e, 'run_not_started')
+    return run?.to === 'IMPORTED' && run.setting === setting
+  })
 
 /**
  * The least a capped run starts with, as a share of the budget it would get with the whole day
@@ -80,9 +147,10 @@ export class SecurityDay {
         `SELECT COUNT(DISTINCT e.item_id) AS n FROM work_events e
            JOIN work_items i ON i.id = e.item_id
          WHERE i.repo = ? AND e.actor = 'factory' AND e.kind = 'enqueued'
-           AND e.text LIKE ? AND substr(e.at, 1, 10) = ?`,
+           AND (e.cause = 'auto_queued' OR (e.cause IS NULL AND e.text LIKE ?))
+           AND substr(e.at, 1, 10) = ?`,
         repo,
-        `${AUTO_QUEUED}%`,
+        AUTO_QUEUED_LIKE,
         day,
       )?.n ?? 0
     )
@@ -115,28 +183,22 @@ export class SecurityDay {
   }
 
   /**
-   * Which limit keeps the repository from queueing one more task on its own today, and a
-   * sentence for the timeline that names it; undefined = it may.
+   * Which limit keeps the repository from queueing one more task on its own today, and what of it
+   * is used ({@link overLimitEvent} says it); undefined = it may.
    */
-  limitReached(
-    repo: string,
-    s: SecuritySettings,
-    day = this.today(),
-  ): { setting: DailyLimit; text: string } | undefined {
+  limitReached(repo: string, s: SecuritySettings, day = this.today()): LimitReached | undefined {
     if (s.max_per_day !== undefined) {
       const n = this.queued(repo, day)
-      if (n >= s.max_per_day)
-        return {
-          setting: 'max_per_day',
-          text: `${securitySetting(repo, 'max_per_day')} (${s.max_per_day}) reached: ${n} task(s) queued automatically on ${day} (UTC)`,
-        }
+      if (n >= s.max_per_day) return { setting: 'max_per_day', day, limit: s.max_per_day, used: n }
     }
     if (s.max_cost_usd_per_day !== undefined) {
       const spent = this.spent(repo, day)
       if (spent >= s.max_cost_usd_per_day || this.short.get(repo) === day)
         return {
           setting: 'max_cost_usd_per_day',
-          text: `${securitySetting(repo, 'max_cost_usd_per_day')} (${usd(s.max_cost_usd_per_day)}) spent: ${usd(spent)} on ${day} (UTC)`,
+          day,
+          limit: s.max_cost_usd_per_day,
+          used: spent,
         }
     }
     return undefined
@@ -265,5 +327,4 @@ export class SecurityDay {
   }
 }
 
-const isAutoQueued = (e: { actor: string; kind: string; text: string | null }) =>
-  e.actor === 'factory' && e.kind === 'enqueued' && Boolean(e.text?.startsWith(AUTO_QUEUED))
+const isAutoQueued = (e: WorkEvent) => e.actor === 'factory' && e.cause === 'auto_queued'

@@ -1,11 +1,14 @@
 import { expect, it, vi } from 'vitest'
 import { Store } from '../store/store.js'
 import { NO_PREFLIGHT } from './base.js'
+import { checkEventRows, oldRow } from './event-rows.testing.js'
 import { WorkItems } from './items.js'
 import {
   describeHold,
   entryPath,
   estimatedPaths,
+  type FileHold,
+  heldEvent,
   fileHold as holdIn,
   idleOverlap,
   inFlight,
@@ -15,6 +18,8 @@ import {
   wasHeld,
 } from './overlap.js'
 import { repoSettings, SECURITY_OFF } from './security.js'
+
+checkEventRows()
 
 /** the hold as a pass of the queue sees it, work in flight read once */
 const fileHold = (items: WorkItems, active: ReadonlySet<string>, id: string) =>
@@ -190,12 +195,13 @@ it('the timeline says whether the queue held a task back', () => {
   const { items, task } = store()
   const t = task(['a.ts'])
   expect(wasHeld(items, t.id)).toBe(false)
-  items.event(
-    t.id,
-    'factory',
-    'state',
-    describeHold({ id: 'T-9', state: 'PR_OPEN', why: 'pr', pr: 2, files: ['a.ts'] }),
-  )
+  const hold: FileHold = { id: 'T-9', state: 'PR_OPEN', why: 'pr', pr: 2, files: ['a.ts'] }
+  const said = heldEvent(hold)
+  expect(said).toEqual({ text: describeHold(hold), cause: 'held', detail: { task: 'T-9' } })
+  // by the entry's cause: the words alone, on an entry with another one, say nothing
+  oldRow(items, t.id, 'state', said.text, { cause: 'waited' })
+  expect(wasHeld(items, t.id)).toBe(false)
+  items.say(t.id, 'state', { ...said, text: 'reworded' })
   expect(wasHeld(items, t.id)).toBe(true)
 })
 
@@ -230,7 +236,7 @@ it('a task between rounds of the review loop holds an overlapping one back', () 
     `waits for ${looping.id} (QUEUED, no open pull request): both are expected to change src/a.ts. Starts once ${looping.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
   )
   // the timeline entry counts as held (metrics, the base moved when its turn comes)
-  items.event(mine.id, 'factory', 'state', said ?? '')
+  if (hold) items.say(mine.id, 'state', heldEvent(hold))
   expect(wasHeld(items, mine.id)).toBe(true)
   // round 2 opens the pull request: held by it now
   items.transition(looping.id, ['QUEUED'], 'PR_OPEN')

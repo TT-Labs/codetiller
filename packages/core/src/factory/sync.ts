@@ -3,32 +3,32 @@ import { runIdFor } from '../util/ids.js'
 import { git } from '../workspace/git.js'
 import {
   autoMergeStep,
-  confirmedText,
-  disabledText,
+  confirmedEvent,
+  disabledEvent,
   enabledAt,
-  enabledText,
-  enablingText,
-  humanOffText,
+  enabledEvent,
+  enablingEvent,
+  humanEvent,
+  humanOffEvent,
   humanOnPr,
-  humanText,
   leftComment,
-  leftText,
+  leftEvent,
   MAX_UNREACHED,
-  notEnabledText,
-  refusedText,
+  notEnabledEvent,
+  refusedEvent,
   settled,
-  unreachableText,
+  unreachableEvent,
   unreachedAt,
-  unreachedText,
-  waitText,
+  unreachedEvent,
+  waitEvent,
 } from './auto-merge.js'
 import {
   AUTO_QUEUE_SOURCES,
   AUTO_QUEUED,
-  limitNote,
-  NOT_AUTO_QUEUED,
-  securitySetting,
-  utcDay,
+  autoQueuedEvent,
+  endedBeforeEvent,
+  limitSaid,
+  overLimitEvent,
 } from './auto-queue.js'
 import type { FactoryBase } from './base.js'
 import { mergeBase, OpenUpdateError } from './base-merge.js'
@@ -63,7 +63,16 @@ import {
   mergeDecisionText,
 } from './merge-decision.js'
 import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messages.js'
-import { CLOSABLE, QUEUEABLE, type Via, type WorkItem, type WorkState } from './model.js'
+import {
+  type AutoMergeCause,
+  CLOSABLE,
+  QUEUEABLE,
+  type Said,
+  saysTheSame,
+  type Via,
+  type WorkItem,
+  type WorkState,
+} from './model.js'
 import { exists } from './paths.js'
 import type { PrSyncState } from './pulls.js'
 import type { TaskRepo } from './repo.js'
@@ -519,31 +528,20 @@ export class Sync {
           const nums = before.filter((r) => r.item_id === t).map((r) => r.number)
           return `${nums.length > 1 ? 'alerts' : 'alert'} ${nums.join(', ')} in ${t} (${before.find((r) => r.item_id === t)?.state})`
         })
-        this.notQueued(
-          id,
-          `${NOT_AUTO_QUEUED}: an earlier task of its alerts ended without a change (${ended.join('; ')}); a human queues it`,
-        )
+        this.notQueued(id, endedBeforeEvent(ended))
         continue
       }
       const queued = this.items.store.db.transaction(() => {
         const limit = this.base.securityDay.limitReached(repo, security, day)
         if (limit) return limit
         if (!this.items.transition(id, ['IMPORTED'], 'QUEUED')) return false
-        this.items.event(
-          id,
-          'factory',
-          'enqueued',
-          `${AUTO_QUEUED}: ${securitySetting(repo, 'queue')} is auto`,
-        )
+        this.items.say(id, 'enqueued', autoQueuedEvent(repo))
         return true
       })()
       if (typeof queued === 'object') {
-        // once per limit and day: the amount in the text grows during the day
-        const begins = limitNote(repo, queued.setting)
-        const said = this.items
-          .events(id)
-          .some((e) => e.actor === 'factory' && e.text?.startsWith(begins) && utcDay(e.at) === day)
-        if (!said) this.notQueued(id, `${NOT_AUTO_QUEUED}: ${queued.text}; stays IMPORTED`)
+        // once per limit and day: the amount it names grows during the day
+        if (!limitSaid(this.items.events(id), queued.setting, day))
+          this.notQueued(id, overLimitEvent(repo, queued))
         continue
       }
       if (!queued) continue
@@ -553,11 +551,11 @@ export class Sync {
     }
   }
 
-  /** why the factory did not queue a task, on its timeline once (the same text never twice) */
-  private notQueued(id: string, text: string) {
-    if (this.items.events(id).some((e) => e.actor === 'factory' && e.text === text)) return
-    this.items.event(id, 'factory', 'state', text)
-    this.base.log(`${id}: ${text}`)
+  /** why the factory did not queue a task, on its timeline once (the same reason never twice) */
+  private notQueued(id: string, said: Said<'not_auto_queued'>) {
+    if (this.items.events(id).some((e) => saysTheSame(e, said))) return
+    this.items.say(id, 'state', said)
+    this.base.log(`${id}: ${said.text}`)
   }
 
   /**
@@ -588,7 +586,9 @@ export class Sync {
           const to = status.merged ? 'COMPLETED' : 'CANCELLED'
           if (this.items.transition(item.id, CLOSABLE, to)) {
             const what = status.merged ? 'merged' : 'closed without merge'
-            this.items.event(item.id, 'factory', 'pr', `PR #${pr.number} ${what} → ${to}`)
+            const text = `PR #${pr.number} ${what} → ${to}`
+            if (status.merged) this.items.say(item.id, 'pr', { text, cause: 'completed' })
+            else this.items.event(item.id, 'factory', 'pr', text)
             this.base.log(`${item.id}: PR #${pr.number} ${what}`)
             out.closed.push(item.id)
             // a part queued behind this one may start now
@@ -611,12 +611,10 @@ export class Sync {
               : 'current'
         if (sync) this.items.pulls.setState(item.id, sync)
         if (sync === 'conflict' && before !== 'conflict')
-          this.items.event(
-            item.id,
-            'factory',
-            'pr',
-            `PR #${pr.number} conflicts with ${branchWords(branch)}: update the task to resolve it`,
-          )
+          this.items.say(item.id, 'pr', {
+            text: `PR #${pr.number} conflicts with ${branchWords(branch)}: update the task to resolve it`,
+            cause: 'pr_conflict',
+          })
         // what the repository's own CI says about the commit on the PR; a failure can go back
         // to the agent (on its own with `ci.fix: auto`, else when a human asks)
         const { failed, ci } = await this.syncCi(item, pr.number, status.head)
@@ -897,13 +895,13 @@ export class Sync {
       if (mine) {
         if (!mine.confirmed && status.autoMerge === true) {
           // the factory stopped while asking, and GitHub turned it on: on, from here
-          this.items.event(item.id, 'factory', 'pr', confirmedText(number, mine.head))
+          this.items.say(item.id, 'pr', confirmedEvent(number, mine.head))
           mine.confirmed = true
         }
         if (status.autoMerge === false && mine.confirmed) {
-          const text = humanOffText(number, mine.head)
-          this.items.event(item.id, 'factory', 'pr', text)
-          this.base.log(`${item.id}: ${text}`)
+          const said = humanOffEvent(number, mine.head)
+          this.items.say(item.id, 'pr', said)
+          this.base.log(`${item.id}: ${said.text}`)
           return
         }
         if (status.autoMerge === false) {
@@ -917,14 +915,14 @@ export class Sync {
             verdict === 'retry' &&
             unreachedAt(this.items.events(item.id), number, was) >= MAX_UNREACHED
           ) {
-            const text = unreachableText(
+            const said = unreachableEvent(
               number,
               was,
               'no answer to the request for auto-merge',
               status.draft !== false,
             )
-            this.items.event(item.id, 'factory', 'pr', text)
-            this.base.log(`${item.id}: ${text}`)
+            this.items.say(item.id, 'pr', said)
+            this.base.log(`${item.id}: ${said.text}`)
           }
           mine = undefined
         }
@@ -946,9 +944,9 @@ export class Sync {
         if (why) {
           const off = mine !== undefined && status.autoMerge !== false
           if (off) await forge.disableAutoMerge(item.repo, number)
-          const text = humanText(number, head, why, off)
-          this.items.event(item.id, 'factory', 'pr', text)
-          this.base.log(`${item.id}: ${text}`)
+          const said = humanEvent(number, head, why, off)
+          this.items.say(item.id, 'pr', said)
+          this.base.log(`${item.id}: ${said.text}`)
           return
         }
       }
@@ -1042,7 +1040,7 @@ export class Sync {
     }
     if (!why) return
     await forge.disableAutoMerge(item.repo, number)
-    this.items.event(item.id, 'factory', 'pr', disabledText(number, mine, why))
+    this.items.say(item.id, 'pr', disabledEvent(number, mine, why))
     this.base.log(`${item.id}: auto-merge disabled on PR #${number}`)
   }
 
@@ -1071,31 +1069,26 @@ export class Sync {
     const step = autoMergeStep(gate, live)
     const draft = status.draft !== false
     if (step.action === 'refuse')
-      return this.sayOnce(item.id, refusedText(number, head, step.why, draft))
-    if (step.action === 'wait') return this.sayOnce(item.id, waitText(number, head, step.why))
+      return this.sayOnce(item.id, refusedEvent(number, head, step.why, draft))
+    if (step.action === 'wait') return this.sayOnce(item.id, waitEvent(number, head, step.why))
     const settings = this.base.repos.security(item.repo)
     // before GitHub is asked: a crash after it must not leave the factory's auto-merge looking
     // like a human's
-    this.items.event(item.id, 'factory', 'pr', enablingText(number, head))
+    this.items.say(item.id, 'pr', enablingEvent(number, head))
     let result: AutoMergeResult
     try {
       result = await forge.enableAutoMerge(item.repo, number, head)
     } catch (e) {
       const message = (e as Error).message.slice(0, 300)
       if (e instanceof AutoMergeRefused) {
-        this.items.event(
-          item.id,
-          'factory',
-          'pr',
-          notEnabledText(number, head, message, draft && !e.readied),
-        )
+        this.items.say(item.id, 'pr', notEnabledEvent(number, head, message, draft && !e.readied))
         this.base.log(`${item.id}: auto-merge not enabled on PR #${number}: ${message}`)
       } else if (e instanceof AutoMergeUnreached) {
         // nothing changed: tried again on the next sync, a human takes it after the cap
         const n = unreachedAt(this.items.events(item.id), number, head) + 1
-        this.items.event(item.id, 'factory', 'pr', unreachedText(number, head, message, n))
+        this.items.say(item.id, 'pr', unreachedEvent(number, head, message, n))
         if (n >= MAX_UNREACHED)
-          this.items.event(item.id, 'factory', 'pr', unreachableText(number, head, message, draft))
+          this.items.say(item.id, 'pr', unreachableEvent(number, head, message, draft))
         this.base.log(`${item.id}: auto-merge: could not reach GitHub (${n}): ${message}`)
       }
       // GitHub may have turned it on: the `enabling` entry stays open, the next pass reads it
@@ -1104,7 +1097,7 @@ export class Sync {
     }
     if (!result.enabled) {
       // GitHub could merge it at once: no auto-merge; the timeline first, so never two comments
-      this.items.event(item.id, 'factory', 'pr', leftText(number, head, result.state))
+      this.items.say(item.id, 'pr', leftEvent(number, head, result.state))
       const body = leftComment({
         repo: item.repo,
         head,
@@ -1118,11 +1111,10 @@ export class Sync {
       this.base.log(`${item.id}: PR #${number} may merge, left to a human (${result.state})`)
       return
     }
-    this.items.event(
+    this.items.say(
       item.id,
-      'factory',
       'pr',
-      enabledText({
+      enabledEvent({
         repo: item.repo,
         number,
         head,
@@ -1136,11 +1128,11 @@ export class Sync {
     this.base.log(`${item.id}: auto-merge enabled on PR #${number}`)
   }
 
-  /** a factory entry on the timeline, unless the same text is already there */
-  private sayOnce(id: string, text: string) {
-    if (this.items.events(id).some((e) => e.actor === 'factory' && e.text === text)) return
-    this.items.event(id, 'factory', 'pr', text)
-    this.base.log(`${id}: ${text.split('\n')[0]}`)
+  /** a factory entry on the timeline, unless one that says the same is already there */
+  private sayOnce(id: string, said: Said<AutoMergeCause>) {
+    if (this.items.events(id).some((e) => saysTheSame(e, said))) return
+    this.items.say(id, 'pr', said)
+    this.base.log(`${id}: ${said.text.split('\n')[0]}`)
   }
 
   /**
@@ -1297,12 +1289,11 @@ export class Sync {
       const merged = await mergeBase(this.base, item, repo, head, branch)
       if ('conflicts' in merged) {
         const files = merged.conflicts
-        this.items.event(
-          id,
-          'factory',
-          'state',
-          `update ${from}: ${files.length} file(s) conflict; queued for the agent`,
-        )
+        this.items.say(id, 'state', {
+          text: `update ${from}: ${files.length} file(s) conflict; queued for the agent`,
+          cause: 'base_merged',
+          detail: { head, conflict: true },
+        })
         this.items.event(id, 'factory', 'message', conflictMessage(head, files, branch))
         this.items.transition(id, ['RUNNING'], 'QUEUED')
         this.items.event(
@@ -1318,7 +1309,11 @@ export class Sync {
         this.base.kick()
         return { result: 'conflict', done: Promise.resolve() }
       }
-      this.items.event(id, 'factory', 'state', `update ${from}: merged without conflicts`)
+      this.items.say(id, 'state', {
+        text: `update ${from}: merged without conflicts`,
+        cause: 'base_merged',
+        detail: { head, conflict: false },
+      })
     } catch (e) {
       this.base.active.delete(id)
       this.items.transition(id, ['RUNNING'], 'FAILED')

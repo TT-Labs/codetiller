@@ -1,21 +1,29 @@
 import { expect, it } from 'vitest'
 import {
   autoMergeStep,
-  confirmedText,
-  disabledText,
+  confirmedEvent,
+  disabledEvent,
   enabledAt,
-  enablingText,
-  humanOffText,
+  enablingEvent,
+  humanEvent,
+  humanOffEvent,
   humanOnPr,
-  humanText,
-  interruptedText,
-  leftText,
-  notEnabledText,
-  refusedText,
+  interruptedEvent,
+  leftEvent,
+  notEnabledEvent,
+  refusedEvent,
   settled,
   unconfirmedOff,
+  unreachableEvent,
+  unreachedAt,
+  unreachedEvent,
+  unsureEvent,
+  waitEvent,
 } from './auto-merge.js'
 import type { AutoMergeEvent, AutoMergeGate, CiStatus, PrComment } from './forge.js'
+import type { Said } from './model.js'
+
+const HEAD = `abc1234${'0'.repeat(33)}`
 
 const gate = (over: Partial<AutoMergeGate> = {}): AutoMergeGate => ({
   branch: 'main',
@@ -64,65 +72,116 @@ it('waits while a required check is missing or has not passed (an early CLA stat
 })
 
 it('a refusal says the pull request stays a draft only while it is one', () => {
-  expect(refusedText(7, 'abc1234', 'x', true)).toBe(
-    'auto-merge refused on PR #7 at abc1234: x; the pull request stays a draft, a human merges',
-  )
-  expect(refusedText(7, 'abc1234', 'x', false)).toBe(
+  expect(refusedEvent(7, HEAD, 'x', true)).toEqual({
+    text: 'auto-merge refused on PR #7 at abc1234: x; the pull request stays a draft, a human merges',
+    cause: 'auto_merge_refused',
+    detail: { pr: 7, head: HEAD, reason: 'x', draft: true },
+  })
+  expect(refusedEvent(7, HEAD, 'x', false).text).toBe(
     'auto-merge refused on PR #7 at abc1234: x; a human merges',
   )
-  expect(notEnabledText(7, 'abc1234', 'no', false)).toBe(
+  expect(notEnabledEvent(7, HEAD, 'no', false).text).toBe(
     'auto-merge not enabled on PR #7 at abc1234: GitHub refused (no); a human merges',
   )
 })
 
-const f = (text: string, actor = 'factory') => ({ actor, text })
+it('GitHub refusing, not reached often enough, or not to be told: the same cause, not enabled', () => {
+  for (const said of [
+    notEnabledEvent(7, HEAD, 'no', true),
+    unreachableEvent(7, HEAD, 'no', true),
+    unsureEvent(7, HEAD, 'no', true),
+  ])
+    expect(said).toMatchObject({
+      cause: 'auto_merge_not_enabled',
+      detail: { pr: 7, head: HEAD, reason: 'no', draft: true },
+    })
+})
+
+/** an entry of the timeline that says what `said` does, in other words */
+const f = (said: Said, actor = 'factory') => ({ actor, ...said, text: 'other words' })
 
 it("the head the factory's own auto-merge is for: from the moment it asks, until it is off", () => {
   expect(enabledAt([], 7)).toBeUndefined()
   // asked, no answer recorded (a crash): still the factory's, not confirmed
-  const asking = f(enablingText(7, 'abc1234'))
-  expect(enabledAt([asking], 7)).toEqual({ head: 'abc1234', confirmed: false })
-  const on = f('auto-merge enabled on PR #7 at abc1234 (squash): …')
-  expect(enabledAt([asking, on], 7)).toEqual({ head: 'abc1234', confirmed: true })
-  // GitHub showed it on after an interruption: confirmed
-  expect(enabledAt([asking, f(confirmedText(7, 'abc1234'))], 7)).toEqual({
-    head: 'abc1234',
-    confirmed: true,
-  })
-  // another pull request, or a human's words, say nothing
+  const asking = f(enablingEvent(7, HEAD))
+  expect(enabledAt([asking], 7)).toEqual({ head: HEAD, confirmed: false })
+  // GitHub showed it on (after an interruption, here): confirmed
+  const on = f(confirmedEvent(7, HEAD))
+  expect(enabledAt([asking, on], 7)).toEqual({ head: HEAD, confirmed: true })
+  // another pull request, or an entry that is not the factory's, says nothing
   expect(enabledAt([on], 8)).toBeUndefined()
-  expect(enabledAt([f('auto-merge enabled on PR #7 at abc1234', 'human')], 7)).toBeUndefined()
+  expect(enabledAt([f(confirmedEvent(7, HEAD), 'human')], 7)).toBeUndefined()
+  // a refusal and a wait say nothing of what is on
+  expect(
+    enabledAt([on, f(refusedEvent(7, HEAD, 'x', true)), f(waitEvent(7, HEAD, 'x'))], 7),
+  ).toEqual({ head: HEAD, confirmed: true })
   // each way it ends
   for (const off of [
-    disabledText(7, 'abc1234', 'moved'),
-    notEnabledText(7, 'abc1234', 'no', false),
-    interruptedText(7, 'abc1234'),
-    humanOffText(7, 'abc1234'),
-    leftText(7, 'abc1234', 'CLEAN'),
+    disabledEvent(7, HEAD, 'moved'),
+    notEnabledEvent(7, HEAD, 'no', false),
+    interruptedEvent(7, HEAD),
+    humanOffEvent(7, HEAD),
+    leftEvent(7, HEAD, 'CLEAN'),
   ])
     expect(enabledAt([asking, f(off)], 7)).toBeUndefined()
   expect(
-    enabledAt([on, f(disabledText(7, 'abc1234', 'moved')), f(enablingText(7, 'def5678'))], 7),
+    enabledAt([on, f(disabledEvent(7, HEAD, 'moved')), f(enablingEvent(7, 'def5678'))], 7),
   ).toEqual({ head: 'def5678', confirmed: false })
 })
 
+it('entries without a cause are read by their text, between ones that have one, in any order', () => {
+  const old = (text: string) => ({ actor: 'factory', text, cause: null, detail: null })
+  const oldOn = old('auto-merge enabled on PR #7 at abc1234 (squash): …')
+  expect(enabledAt([f(enablingEvent(7, HEAD)), oldOn], 7)).toEqual({
+    head: 'abc1234',
+    confirmed: true,
+  })
+  expect(enabledAt([oldOn, f(disabledEvent(7, HEAD, 'moved'))], 7)).toBeUndefined()
+  expect(
+    enabledAt([f(confirmedEvent(7, HEAD)), old('auto-merge disabled on PR #7 at abc1234: x')], 7),
+  ).toBeUndefined()
+  // an old takeover counts whatever this build wrote after it
+  const taken = old('auto-merge stays off on PR #7 at abc1234: alice …')
+  expect(settled([taken, f(confirmedEvent(8, HEAD))], 8, HEAD)).toBe('pull request')
+  // attempts are counted together, whichever of the two names the head in full
+  const attempts = [
+    old('auto-merge could not reach GitHub on PR #7 at abc1234: x'),
+    f(unreachedEvent(7, HEAD, 'x', 2)),
+    f(interruptedEvent(7, 'abc1234')),
+  ]
+  expect(unreachedAt(attempts, 7, HEAD)).toBe(3)
+  expect(unreachedAt(attempts, 7, 'abc1234')).toBe(3)
+  // with a cause, the text is not read
+  expect(enabledAt([{ ...oldOn, cause: 'pr_conflict' as const }], 7)).toBeUndefined()
+})
+
+it('an auto-merge entry whose detail is missing or does not fit counts as a takeover by a human', () => {
+  const on = f(confirmedEvent(7, HEAD))
+  for (const detail of [null, {}, { pr: 7 }, { pr: 7, head: '' }, { pr: '7', head: HEAD }]) {
+    const broken = { ...on, detail: detail as never }
+    expect(settled([broken], 7, HEAD)).toBe('pull request')
+    expect(settled([broken], 8, 'f'.repeat(40))).toBe('pull request')
+    expect(enabledAt([on, broken], 7)).toBeUndefined()
+  }
+})
+
 it('a head left to a human, or a pull request whose auto-merge someone turned off, is settled', () => {
-  const head = `abc1234${'0'.repeat(33)}`
+  const head = HEAD
   expect(settled([], 7, head)).toBeUndefined()
   // an interrupted request is asked again
-  expect(settled([f(interruptedText(7, head))], 7, head)).toBeUndefined()
+  expect(settled([f(interruptedEvent(7, head))], 7, head)).toBeUndefined()
   for (const t of [
-    disabledText(7, head, 'decision'),
-    notEnabledText(7, head, 'no', true),
-    leftText(7, head, 'CLEAN'),
+    disabledEvent(7, head, 'decision'),
+    notEnabledEvent(7, head, 'no', true),
+    leftEvent(7, head, 'CLEAN'),
   ]) {
     expect(settled([f(t)], 7, head)).toBe('head')
     // another head is decided anew
     expect(settled([f(t)], 7, 'f'.repeat(40))).toBeUndefined()
   }
   // turned off on GitHub: never again on this pull request, whatever the head
-  expect(settled([f(humanOffText(7, head))], 7, 'f'.repeat(40))).toBe('pull request')
-  expect(settled([f(humanOffText(7, head))], 8, head)).toBeUndefined()
+  expect(settled([f(humanOffEvent(7, head))], 7, 'f'.repeat(40))).toBe('pull request')
+  expect(settled([f(humanOffEvent(7, head))], 8, head)).toBeUndefined()
 })
 
 it('a person on the pull request: a head the factory did not push, then a comment, then a review; never a bot or the factory', () => {
@@ -158,20 +217,19 @@ it('a person on the pull request: a head the factory did not push, then a commen
       ],
     }),
   ).toBe('carol reviewed the pull request (changes requested)')
-  expect(humanText(7, head, 'carol reviewed the pull request (approved)', true)).toBe(
+  expect(humanEvent(7, head, 'carol reviewed the pull request (approved)', true).text).toBe(
     'auto-merge stays off on PR #7 at ccccccc: carol reviewed the pull request (approved); the factory turned its auto-merge off and does not turn it on again for this task, a human merges',
   )
 })
 
 it('a recorded human takeover settles the task for any head and any pull request number', () => {
   const head = 'c'.repeat(40)
-  const events = [
-    { actor: 'factory', text: humanText(7, head, 'alice commented on the pull request', false) },
-  ]
+  const said = humanEvent(7, head, 'alice commented on the pull request', false)
+  const events = [f(said)]
   expect(settled(events, 7, 'd'.repeat(40))).toBe('pull request')
   expect(settled(events, 8, head)).toBe('pull request')
   // a human's own words that look like it are not the factory's entry
-  expect(settled([{ actor: 'human', text: events[0]?.text }], 7, head)).toBeUndefined()
+  expect(settled([{ actor: 'human', text: said.text }], 7, head)).toBeUndefined()
 })
 
 it('an unconfirmed auto-merge GitHub shows off: a person switched it off, GitHub never turned it on, or it cannot be told', () => {
