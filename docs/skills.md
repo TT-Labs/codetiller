@@ -3,7 +3,7 @@ title: Skills
 description: Instructions the agent reads before it works — where they come from, in which order, and how a change to one is proven.
 ---
 
-A **skill** is a markdown document with instructions for the agent: how this repository is built and tested, which conventions it follows, how to approach a kind of task. The factory puts the skills of a run into the context file the agent reads at the start (`CLAUDE.md` for Claude Code), inline, in a fixed order.
+A **skill** is a markdown document with instructions for the agent: how this repository is built and tested, which conventions it follows, how to approach a kind of task. The factory puts the skills of a run into the context file the agent reads at the start (`CLAUDE.md` for Claude Code), inline, in a fixed order. After the run the repository's own file is put back as it was, so skills never become part of the change, also when the factory was killed during the run: the original is kept outside the workspace and put back before the workspace is used again.
 
 ## The levels
 

@@ -1,5 +1,8 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { overlayContext } from '../context/overlay.js'
 import { endedEarly, INTERRUPTED_FRESH, INTERRUPTED_RESUME } from './followup.js'
 import { interruptible, type Started } from './interrupted.testing.js'
 import { readManifest } from './manifest.js'
@@ -164,4 +167,77 @@ it('endedEarly: back to the last run that ended by itself, past the ones the rat
   expect(ids(false)).toEqual(['6', '4'])
   expect(ids(true)).toEqual(['6', '4', '3'])
   expect(ids(true, 2)).toEqual([])
+})
+
+/** main of the fixture's remote gets `file`; an update of the task brings it in */
+function push(root: string, file: string, text: string) {
+  const g = (...a: string[]) => execFileSync('git', ['-C', join(root, 'remote'), ...a])
+  writeFileSync(join(root, 'remote', file), text)
+  g('add', '-A')
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', `main: ${file}`)
+}
+
+it("a killed run's skills reach neither the next run's commit nor its prompt", async () => {
+  const fx = await interruptible()
+  const repo = fx.base.paths.repo(fx.item.id)
+  expect((await fx.round('killed', 'one')).context).toContain('HOUSE SKILL')
+  expect(existsSync(join(fx.ws, 'CLAUDE.md'))).toBe(true)
+  const next = await fx.round('done')
+  // the skill once: the leftover was not taken for the repository's own text
+  expect(next.context?.match(/HOUSE SKILL/g)).toHaveLength(1)
+  expect(next.prompt).toContain('- b.txt')
+  expect(next.prompt).not.toContain('CLAUDE.md')
+  expect(await repo.paths(await repo.head())).toEqual(['a.txt', 'b.txt'])
+})
+
+it("an update after a killed run commits the work in progress without the factory's skills, and takes the base's new context file", async () => {
+  const fx = await interruptible()
+  const repo = fx.base.paths.repo(fx.item.id)
+  await fx.round('done', 'one')
+  await fx.round('killed', 'two')
+  push(fx.root, 'CLAUDE.md', 'NEW RULES\n')
+  const { result, done } = await fx.factory.update(fx.item.id)
+  expect(result).toBe('merged')
+  await done
+  const head = await repo.head()
+  expect(await repo.git(['show', `${head}:CLAUDE.md`])).toBe('NEW RULES\n')
+  expect(await repo.git(['log', '--format=%s', '--', 'CLAUDE.md'])).toBe('main: CLAUDE.md\n')
+  expect((await fx.round('done')).context).toMatch(/^NEW RULES\n[\s\S]*HOUSE SKILL/)
+  expect(readFileSync(join(fx.ws, 'CLAUDE.md'), 'utf8')).toBe('NEW RULES\n')
+})
+
+it('a verification asked for after a killed run commits nothing of its overlay, and the next run still takes it back', async () => {
+  const fx = await interruptible()
+  const repo = fx.base.paths.repo(fx.item.id)
+  await fx.round('done', 'one')
+  await fx.round('killed', 'two')
+  const head = await repo.head()
+  await (await fx.factory.verifyAgain(fx.item.id)).done
+  expect(await repo.head()).toBe(head)
+  await fx.round('done')
+  expect(await repo.paths(await repo.head())).toEqual(['a.txt', 'b.txt'])
+})
+
+it('an overlay left by a killed assessment does not count as work in the tree', async () => {
+  const fx = await interruptible()
+  const { runs } = fx.factory as unknown as {
+    runs: { workspace(i: typeof fx.item): Promise<{ fresh: boolean }> }
+  }
+  const repo = fx.base.paths.repo(fx.item.id)
+  await runs.workspace(fx.item)
+  const skills = [{ name: 's', version: 1, body: 'S' }]
+  await overlayContext(fx.ws, 'CLAUDE.md', skills, undefined, repo)
+  expect((await runs.workspace(fx.item)).fresh).toBe(true)
+  expect(existsSync(join(fx.ws, 'CLAUDE.md'))).toBe(false)
+})
+
+it('the saved context file is out of the reach of every container', async () => {
+  const fx = await interruptible()
+  await fx.round('killed', 'one')
+  const saved = join(fx.base.paths.repo(fx.item.id).holder, 'context-original.json')
+  expect(existsSync(saved)).toBe(true)
+  await fx.round('done')
+  const hosts = fx.requests.concat(fx.sent).flatMap((r) => r.mounts?.map((m) => m.host) ?? [])
+  expect(hosts).toContain(fx.ws)
+  expect(hosts.filter((h) => saved === h || saved.startsWith(`${h}/`))).toEqual([])
 })

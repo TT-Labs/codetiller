@@ -1,7 +1,7 @@
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { onTestFinished } from 'vitest'
-import type { ExecResult, Sandbox } from '../sandbox/sandbox.js'
+import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
 import type { FactoryBase } from './base.js'
 import type { FactoryDeps } from './deps.js'
 import { answerWith, preflightFactory, RATE_LIMIT_TEXT } from './test-support.testing.js'
@@ -35,7 +35,10 @@ const ASSESSMENT = {
  * before the first turn as the CLI does. Run `n` appends `run <n>` to b.txt.
  */
 export async function interruptible(extra: Partial<FactoryDeps> = {}, assessed = false) {
-  const fx = await preflightFactory(answerWith(ASSESSMENT), {}, undefined, undefined, extra)
+  const fx = await preflightFactory(answerWith(ASSESSMENT), {}, undefined, undefined, {
+    skills: ['house@1'],
+    ...extra,
+  })
   const { root, factory, items, item } = fx
   onTestFinished(() => rmSync(root, { recursive: true, force: true }))
   const profile = join(root, 'datasets', 'p', 'profile.yaml')
@@ -44,9 +47,14 @@ export async function interruptible(extra: Partial<FactoryDeps> = {}, assessed =
     const shipped = new URL(`../../../../defaults/prompts/factory/${name}`, import.meta.url)
     writeFileSync(join(root, 'prompts', 'factory', name), readFileSync(shipped, 'utf8'))
   }
+  // a skill for every task, so that each run has a context overlay
+  mkdirSync(join(root, 'skills', 'house'), { recursive: true })
+  writeFileSync(join(root, 'skills', 'house', 'v1.md'), 'HOUSE SKILL\n')
   const { base, deps } = factory as unknown as { base: FactoryBase; deps: { sandbox: Sandbox } }
   const ws = factory.workspaceDir(item.id)
   const started: Started[] = []
+  /** what the containers of the write runs were asked for (`requests` has the others) */
+  const sent: ExecRequest[] = []
   let ending: Ending = 'done'
   let sessions = 0
   let onKill = () => {}
@@ -96,6 +104,7 @@ export async function interruptible(extra: Partial<FactoryDeps> = {}, assessed =
       const host = (at: string) => req.mounts?.find((m) => m.container === at)
       const promptFile = host('/tiller/prompt.md')?.host
       if (!promptFile || host('/workspace')?.readonly) return inner.exec(req)
+      sent.push(req)
       const state = host('/tiller/claude')?.host as string
       const say = (chunk: string) => req.onStdout?.(chunk)
       return agent(readFileSync(promptFile, 'utf8'), req.cmd.join(' '), state, say)
@@ -116,5 +125,5 @@ export async function interruptible(extra: Partial<FactoryDeps> = {}, assessed =
     now += 2 * 3600_000
     return started.at(-1) as Started
   }
-  return { ...fx, base, ws, started, round, state: base.paths.stateDir(item.id) }
+  return { ...fx, base, ws, started, sent, round, state: base.paths.stateDir(item.id) }
 }

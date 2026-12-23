@@ -9,7 +9,7 @@ import {
 } from '../agents/agent.js'
 import { type Config, configHash } from '../config/config.js'
 import { renderContext } from '../context/context.js'
-import { overlayContext } from '../context/overlay.js'
+import { overlayContext, restoreContext } from '../context/overlay.js'
 import { repoMapFor } from '../context/repo-map.js'
 import { REPO_SKILLS_DIR, type ResolvedSkill, resolveSkills } from '../context/resolve.js'
 import { contextFileFor } from '../context/skills.js'
@@ -434,6 +434,8 @@ export class Runs {
     const repo = this.base.paths.repo(item.id)
     let current = item
     const made = await repo.exists()
+    // before anything looks at the tree: a run killed with the factory left its overlay there
+    if (made) await restoreContext(repo)
     const waited = waitedFor(this.items, item.id)
     // A workspace only the read-only assessment has seen holds nothing of the agent's: when the
     // run starts later (a part of a split waited for the one before it), it starts from the
@@ -784,7 +786,13 @@ export class Runs {
   ) {
     const runId = runIdFor(`${item.id}-${r.kind}`)
     const dir = await this.items.store.runDir(runId)
-    const overlay = await overlayContext(r.ws, contextFileFor(r.config.harness), r.skills)
+    const overlay = await overlayContext(
+      r.ws,
+      contextFileFor(r.config.harness),
+      r.skills,
+      undefined,
+      r.repo,
+    )
     const context = r.skills.length ? renderContext(undefined, r.skills) : ''
     const { agent, usage, record } = await this.base.launcher.launch(item, {
       id: runId,
@@ -1108,7 +1116,13 @@ export class Runs {
     // `CLAUDE.md -> AGENTS.md` link is kept, an agent-planted one is never followed. Written
     // before the run is recorded: a run that could not be set up leaves no run behind, and the
     // messages it would have carried stay pending
-    const overlay = await overlayContext(ws, contextFileFor(config.harness), skills, repoMap?.text)
+    const overlay = await overlayContext(
+      ws,
+      contextFileFor(config.harness),
+      skills,
+      repoMap?.text,
+      repo,
+    )
     const rendered = overlay.rendered
     let run: WorkRun
     try {
