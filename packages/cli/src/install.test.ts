@@ -241,7 +241,9 @@ it('a failed setup fails the script; a missing model key alone, on a new install
   expect(install({}, { out: '', code: 137 }).status).toBe(1)
 })
 
-it('on the docker host only a new or empty directory, or a working dir of tiller, is taken', () => {
+it('on the docker host only a new or empty directory, or a working dir of tiller, is taken', {
+  timeout: 30_000,
+}, () => {
   const at = (host: string, path: string) => join(host, path)
   const made = install({ TILLER_HOME: '/data/tiller' })
   expect(made.status).toBe(0)

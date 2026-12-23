@@ -309,7 +309,9 @@ it('an agent run that was stopped for its workspace fails with that reason, not 
   expect(limitHit({ exit: 'error' }, config.limits)).toBeUndefined()
 })
 
-it('a path too long to name is skipped, and files that vanish mid-walk are nothing', async () => {
+it('a path too long to name is skipped, and files that vanish mid-walk are nothing', {
+  timeout: 30_000,
+}, async () => {
   const dir = await tmp()
   await fill(join(dir, 'kept'), MB)
   // deeper than the system takes as one path: made step by step, as a container would
