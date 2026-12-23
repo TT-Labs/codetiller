@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, join, posix, relative } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import type { RepoProfile, Suite } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
@@ -98,6 +99,12 @@ const ANSI = /\x1b\[[0-9;]*m/g
 const DETAIL_MAX = 1000
 /** the fewest characters an assertion has: shorter ones are found in about any failure */
 export const ASSERTION_MIN = 8
+/** the most characters an assertion has */
+export const ASSERTION_MAX = 1000
+/** the most of a failure message an assertion is matched against */
+export const MATCH_TEXT_MAX = 64 * 1024
+/** the longest one match of a reader's regular expression may take */
+export const MATCH_TIMEOUT_MS = 250
 
 const clip = (s: string) => (s.length > DETAIL_MAX ? `${s.slice(0, DETAIL_MAX)}…` : s)
 
@@ -334,21 +341,50 @@ const ANY_FAILURE = [
 
 const asRegex = (assertion: string) => /^\/(.+)\/([imsu]*)$/s.exec(assertion)
 
+const SLOW = 'the assertion is a regular expression that takes too long to match'
+
+/**
+ * Test a reader's regular expression on `text`. The pattern comes from a model's report, and one
+ * that backtracks without end would hold the factory's only thread: it runs in a context of its
+ * own, which the engine interrupts after {@link MATCH_TIMEOUT_MS}. Throws when it does not compile.
+ */
+function regexTest(source: string, flags: string, text: string): boolean | 'timeout' {
+  new RegExp(source, flags)
+  try {
+    return (
+      runInNewContext(
+        'new RegExp(source, flags).test(text)',
+        { source, flags, text: text.slice(0, MATCH_TEXT_MAX) },
+        { timeout: MATCH_TIMEOUT_MS },
+      ) === true
+    )
+  } catch (e) {
+    if ((e as { code?: string }).code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') return 'timeout'
+    throw e
+  }
+}
+
 /** Why `assertion` cannot prove anything; undefined = it can. */
 export function assertionProblem(assertion: string | null | undefined): string | undefined {
   if (assertion === null || assertion === undefined || !assertion.trim())
     return 'the finding names no assertion'
+  if (assertion.trim().length > ASSERTION_MAX)
+    return `the assertion has more than ${ASSERTION_MAX} characters`
   const re = asRegex(assertion.trim())
   if (re) {
-    let rx: RegExp
+    const [, source, flags] = re as unknown as [string, string, string]
     try {
-      rx = new RegExp(re[1] as string, re[2])
+      new RegExp(source, flags)
     } catch (e) {
       return `the assertion is not a regular expression that compiles: ${(e as Error).message}`
     }
-    if ((re[1] as string).length < ASSERTION_MIN)
+    if (source.length < ASSERTION_MIN)
       return `the assertion has fewer than ${ASSERTION_MIN} characters`
-    if (ANY_FAILURE.some((s) => rx.test(s))) return 'the assertion matches about any failure'
+    for (const s of ANY_FAILURE) {
+      const hit = regexTest(source, flags, s)
+      if (hit === 'timeout') return SLOW
+      if (hit) return 'the assertion matches about any failure'
+    }
     return undefined
   }
   if (assertion.trim().length < ASSERTION_MIN)
@@ -359,17 +395,25 @@ export function assertionProblem(assertion: string | null | undefined): string |
   return undefined
 }
 
+/** {@link assertionMatches}, of an assertion known to be without problem; `timeout` = no answer. */
+function matchAssertion(text: string, assertion: string): boolean | 'timeout' {
+  const re = asRegex(assertion.trim())
+  if (re) return regexTest(re[1] as string, re[2] as string, text)
+  const head = text.slice(0, MATCH_TEXT_MAX)
+  const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
+  return head.includes(assertion) || squash(head).includes(squash(assertion))
+}
+
 /**
  * Does `text` (a {@link failureText}) say what `assertion` says? A plain text is looked for in it
  * (also with runs of whitespace taken as one space); `/…/flags` is a regular expression. Only an
- * assertion without {@link assertionProblem} matches at all.
+ * assertion without {@link assertionProblem} matches at all, only the first {@link MATCH_TEXT_MAX}
+ * characters of the text are looked at, and a regular expression that takes longer than
+ * {@link MATCH_TIMEOUT_MS} does not match.
  */
 export function assertionMatches(text: string, assertion: string): boolean {
   if (assertionProblem(assertion)) return false
-  const re = asRegex(assertion.trim())
-  if (re) return new RegExp(re[1] as string, re[2]).test(text)
-  const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
-  return text.includes(assertion) || squash(text).includes(squash(assertion))
+  return matchAssertion(text, assertion) === true
 }
 
 /** a failure in a hook, not in the test: what it says is about the setup */
@@ -484,11 +528,17 @@ export function judgeProof(
   const problem = assertionProblem(claim.assertion)
   if (problem) return claimed('bad_assertion', 'failed', `${problem}; the test failed: ${first}`)
   const why = failures.map((f) => failureProblem(f.raw, f.text))
-  const hit = failures.findIndex(
-    (f, i) => !why[i] && assertionMatches(f.text, claim.assertion as string),
-  )
+  // one slow match ends the matching: every further failure could cost the same again
+  let slow = false
+  const hit = failures.findIndex((f, i) => {
+    if (why[i] || slow) return false
+    const m = matchAssertion(f.text, claim.assertion as string)
+    if (m === 'timeout') slow = true
+    return m === true
+  })
   if (hit >= 0)
     return { state: 'proven', outcome: 'failed', detail: clip(failures[hit]?.text ?? '') }
+  if (slow) return claimed('bad_assertion', 'failed', `${SLOW}; the test failed: ${first}`)
   const own = why.find(Boolean)
   if (own) return claimed('other_failure', 'failed', `the failure proves nothing: ${own}`)
   return claimed('other_failure', 'failed', `the test failed with another message: ${first}`)
