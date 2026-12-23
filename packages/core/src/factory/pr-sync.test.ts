@@ -114,6 +114,14 @@ it('a merged PR completes the task, a closed one cancels it', async () => {
   expect(closed.items.get(closed.item.id)?.state).toBe('CANCELLED')
 })
 
+it('a pull request merged while a follow-up run is queued completes the task', async () => {
+  const { items, factory, item } = withPr([], { state: 'closed', merged: true, conflict: null })
+  seedState(items, item.id, ['PR_OPEN'], 'QUEUED')
+  expect((await factory.syncPrs()).closed).toEqual([item.id])
+  expect(items.get(item.id)?.state).toBe('COMPLETED')
+  expect(items.events(item.id).at(-1)?.text).toBe('PR #7 merged → COMPLETED')
+})
+
 it('PR sync reports a failing PR and keeps going', async () => {
   const { items, factory, item } = withPr([prComment(1, '/tiller go')])
   const second = items.create({ ...item, title: 'Second' })
@@ -154,6 +162,24 @@ it('/tiller update on a task whose update is still open is refused on the PR, na
   // said once: the comment is seen
   await factory.syncPrs()
   expect(comments.filter((c) => c.includes('Update refused'))).toHaveLength(1)
+})
+
+it('/tiller update on a task that waits for an answer is refused on the PR; it ran the update', async () => {
+  const { items, factory, item, repo, push, comments } = await taskWithPr()
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  items.event(item.id, 'agent', 'question', 'By date or title?')
+  seedState(items, item.id, ['PR_OPEN'], 'WAITING_FOR_HUMAN')
+  const head = await repo.head()
+  push('a.txt', 'main version\n')
+  forge.comments = async () => [prComment(21, '/tiller update')]
+  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  expect(comments).toHaveLength(1)
+  expect(comments[0]).toContain(
+    "**Update refused:** can't update a task that waits for a person: queue its run first",
+  )
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(true)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  expect(await repo.head()).toBe(head)
 })
 
 it('sync records how a PR stands against the default branch and says once when it conflicts', async () => {

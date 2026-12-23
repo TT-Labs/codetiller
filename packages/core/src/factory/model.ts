@@ -43,13 +43,11 @@ export const CLOSABLE = [
  * cancelled: it ends first.
  */
 export const CANCELLABLE = [...CLOSABLE, 'PREFLIGHT'] as const satisfies readonly WorkState[]
-/** states from which a task's branch may be updated: it exists and no run is in flight */
-export const UPDATABLE = [
-  'WAITING_FOR_HUMAN',
-  'REVIEW',
-  'PR_OPEN',
-  'FAILED',
-] as const satisfies readonly WorkState[]
+/**
+ * States from which a task's branch may be updated: it exists, no run is in flight and none waits
+ * for a person's answer (that comes first: `BranchOps.update`).
+ */
+export const UPDATABLE = ['REVIEW', 'PR_OPEN', 'FAILED'] as const satisfies readonly WorkState[]
 /** states in which a human may have the branch verified again: it exists and no run is in flight */
 export const VERIFIABLE = ['REVIEW', 'PR_OPEN', 'FAILED'] as const satisfies readonly WorkState[]
 /** What intake may cancel on its own: a task nobody has run yet. */

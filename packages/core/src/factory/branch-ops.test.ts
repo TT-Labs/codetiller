@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import type { FactoryBase } from './base.js'
+import type { Delivery } from './delivery.js'
 import { checkEventRows } from './event-rows.testing.js'
 import { seedState } from './state.testing.js'
 import { answerWith, preflightFactory, taskWithPr } from './test-support.testing.js'
@@ -68,6 +69,109 @@ it('update and verify are refused on a task that waits at its gate and has not r
   seedState(items, item.id, ['QUEUED'], 'FAILED')
   await expect(factory.verifyAgain(item.id)).rejects.toThrow('the task has not run yet')
   expect(items.get(item.id)?.state).toBe('FAILED')
+})
+
+it('update is refused while the agent waits for an answer: it went to RUNNING and dropped the question', async () => {
+  const { items, factory, item, ws, repo, push } = await taskWithPr()
+  const { base_commit } = items.get(item.id) ?? {}
+  items.event(item.id, 'agent', 'question', 'By date or title?')
+  seedState(items, item.id, ['PR_OPEN'], 'WAITING_FOR_HUMAN')
+  writeFileSync(join(ws, 'half.txt'), 'half done\n')
+  const head = await repo.head()
+  const kinds = items.events(item.id).map((e) => e.kind)
+  push('other.txt', 'added on main\n')
+  await expect(factory.update(item.id)).rejects.toThrow(
+    "can't update a task that waits for a person: queue its run first",
+  )
+  // nothing merged, nothing committed, nothing said; the question still waits
+  expect(items.get(item.id)).toMatchObject({ state: 'WAITING_FOR_HUMAN', base_commit })
+  expect(await repo.head()).toBe(head)
+  expect((await repo.git(['status', '--porcelain'])).trim()).toBe('?? half.txt')
+  expect(items.events(item.id).map((e) => e.kind)).toEqual(kinds)
+  await factory.enqueue(item.id, 'By date.')
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(items.pendingMessages(item.id)).toEqual(['By date.'])
+})
+
+it('a refused verification goes back to the state it left, not to the RUNNING read before the await', async () => {
+  const { items, factory, item } = await taskWithPr()
+  const { paths } = (factory as unknown as { base: FactoryBase }).base
+  const repoOf = paths.repo.bind(paths)
+  seedState(items, item.id, ['PR_OPEN'], 'RUNNING')
+  paths.repo = (id) => {
+    const repo = repoOf(id)
+    const head = repo.head.bind(repo)
+    // the task was read as RUNNING; its run ends before the verification takes it
+    repo.head = async () => {
+      seedState(items, id, ['RUNNING'], 'PR_OPEN')
+      return head()
+    }
+    return repo
+  }
+  await expect(factory.verifyAgain(item.id, { acceptRemoved: true })).rejects.toThrow(
+    'the last verification found no removed tests',
+  )
+  // it was RUNNING, with nothing running
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+})
+
+it('an update that conflicts after the task left RUNNING queues nothing and says so; it said `enqueued`', async () => {
+  const { items, factory, item, repo, push } = await taskWithPr()
+  const { base } = factory as unknown as { base: FactoryBase }
+  const author = base.author.bind(base)
+  base.author = async () => {
+    // a restarted server takes the update of the command line for an interrupted run
+    items.recoverInterrupted()
+    return author()
+  }
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  expect(items.get(item.id)?.state).toBe('FAILED')
+  const events = items.events(item.id)
+  expect(events.map((e) => e.kind)).not.toContain('enqueued')
+  expect(events.some((e) => /queued/.test(e.text ?? ''))).toBe(false)
+  // the merge is in the workspace: the timeline has it, and the next run is told
+  expect(events.find((e) => e.cause === 'base_merged')).toMatchObject({
+    text: expect.stringMatching(/: 1 file\(s\) conflict; the agent resolves them in its next run$/),
+    detail: { conflict: true },
+  })
+  expect(await repo.merging()).toBe(true)
+  expect(items.pendingMessages(item.id)).toEqual([
+    expect.stringContaining('these files have conflicts'),
+  ])
+})
+
+it('an update whose verification fails: queued with its entry, and without either once the task left RUNNING', async () => {
+  for (const lost of [false, true]) {
+    const { items, factory, item, push, comments } = await taskWithPr()
+    // merges cleanly, and never passes: a file with conflict markers in it
+    push('other.txt', '<<<<<<< a\n=======\n>>>>>>> b\n')
+    const { delivery } = factory as unknown as { delivery: Delivery }
+    const deliver = delivery.deliver.bind(delivery)
+    delivery.deliver = async (...args) => {
+      const d = await deliver(...args)
+      if (lost) items.recoverInterrupted()
+      return d
+    }
+    const { result, done } = await factory.update(item.id)
+    expect(result).toBe('merged')
+    await done
+    expect(items.get(item.id)?.state).toBe(lost ? 'FAILED' : 'QUEUED')
+    // lost, it said `enqueued` and `The agent is queued` all the same
+    const enqueued = items.events(item.id).filter((e) => e.kind === 'enqueued')
+    expect(enqueued).toHaveLength(lost ? 0 : 1)
+    expect(comments).toHaveLength(1)
+    expect(comments[0]).toContain(
+      lost
+        ? 'Comment `/tiller` to have the agent make the change work on the new default branch.'
+        : 'The agent is queued to make the change work on the new default branch.',
+    )
+    if (lost) expect(comments[0]).not.toContain('queued')
+    // the message for the next run stays
+    expect(items.pendingMessages(item.id)).toEqual([
+      expect.stringContaining('verification of the merged result fails'),
+    ])
+  }
 })
 
 it('update: the task is in flight while the base branch is merged, and no longer once it is queued or failed', async () => {
