@@ -116,7 +116,7 @@ How many tasks the factory runs at once, a positive integer. Default `2`. Each r
 
 ### factory.run_volume_days
 
-After how many days without a use the worker removes a dependency volume that holds the install of one change (`tiller-rundeps-…`), a number of at least `1`. Default `7`. See [Disk space](operations.md#disk) for what is removed and when. Any other value is an error when the worker starts.
+After how many days without a use the worker removes a dependency volume that holds the install of one tree (`tiller-rundeps-…`: one change, or one base commit where the install copies the sources), a number of at least `1`. Default `7`. See [Disk space](operations.md#disk) for what is removed and when. Any other value is an error when the worker starts.
 
 ### factory.workspace_gb
 

@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 import { isSettingsOnly, withSettingsOf, workspaceSettings } from '../profile/install-files.js'
 import type { Parser, RepoProfile } from '../profile/profile.js'
@@ -87,19 +87,30 @@ async function inside(root: string, target: string): Promise<boolean> {
  */
 async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensitive: string[]) {
   const show = (path: string) => deps.repo.git(['show', `${base}:${path}`]).catch(() => null)
-  for (const entry of sensitive) {
-    const partOf = / \((scripts|settings)\)$/.exec(entry)?.[1]
-    const scripts = partOf === 'scripts'
-    const path = partOf ? entry.slice(0, -` (${partOf})`.length) : entry
+  /** `path` of the tree, never reached or written through a link the change planted */
+  const targetOf = async (path: string) => {
     const target = join(tree, path)
-    // never write through a link the change planted
     if (!(await inside(tree, target))) throw new Error(`${path} leads outside the tree`)
+    return target
+  }
+  for (const entry of sensitive) {
+    // The entry as a file of its own: gone, then as git has it at the base, bytes and mode (a
+    // hook script stays executable). A link at the base is not made again: the file is absent.
+    await rm(await targetOf(entry), { recursive: true, force: true })
+    await deps.repo.checkoutInto(base, tree, [entry])
+    // And as a part of a file, where the name before the suffix is a file that has such a part
+    // (a file may also be called `x (settings)`: then it was handled above, and is no part)
+    const partOf = / \((scripts|settings)\)$/.exec(entry)?.[1]
+    if (!partOf) continue
+    const path = entry.slice(0, -` (${partOf})`.length)
+    if (partOf === 'scripts' ? !/(^|\/)package\.json$/.test(path) : !isSettingsOnly(path)) continue
+    const target = await targetOf(path)
+    // the file is read and written in place: a link here would be followed out of the tree
+    if ((await lstat(target).catch(() => null))?.isSymbolicLink())
+      throw new Error(`${path} is a link`)
     const before = await show(path)
-    if (scripts) {
-      // the file is read and written in place: a link here would be followed out of the tree
-      if ((await lstat(target).catch(() => null))?.isSymbolicLink())
-        throw new Error(`${path} is a link`)
-      const now = await readFile(target, 'utf8').catch(() => null)
+    const now = await readFile(target, 'utf8').catch(() => null)
+    if (partOf === 'scripts') {
       if (now === null) continue
       const pkg = JSON.parse(now) as { scripts?: unknown }
       const old = before ? (JSON.parse(before) as { scripts?: unknown }).scripts : undefined
@@ -108,18 +119,10 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
       await writeFile(target, `${JSON.stringify(pkg, null, 2)}\n`)
       continue
     }
-    let text = before
-    if (partOf === 'settings') {
-      // a workspace file: the settings as at the base, the packages and versions of the change
-      if ((await lstat(target).catch(() => null))?.isSymbolicLink())
-        throw new Error(`${path} is a link`)
-      text = withSettingsOf(before, await readFile(target, 'utf8').catch(() => null))
-    }
+    // a workspace file: the settings as at the base, the packages and versions of the change
+    const text = withSettingsOf(before, now)
     await rm(target, { recursive: true, force: true })
-    if (text !== null) {
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, text)
-    }
+    if (text !== null) await writeFile(target, text)
   }
 }
 

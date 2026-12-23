@@ -96,6 +96,17 @@ const RUN_STARTS = 'a run of the task starts; the head it pushes is decided anew
 /** an agent that did not finish: its message is already what the timeline shows */
 class AgentFailed extends Error {}
 
+/** Is the work tree exactly its commit: no changed file, no new one the repository does not ignore? */
+export async function isClean(repo: Pick<TaskRepo, 'uncommitted'>): Promise<boolean> {
+  try {
+    const { diff, untracked } = await repo.uncommitted()
+    return !diff.trim() && untracked.length === 0
+  } catch {
+    // not known to be clean
+    return false
+  }
+}
+
 /** One run of a task: its workspace, the read-only assessment before the first write run, the agent run itself. */
 export class Runs {
   private readonly deps: FactoryDeps
@@ -444,7 +455,9 @@ export class Runs {
         await repo.init(cache, current.base_commit, current.branch)
     } else if (waited) current = await this.catchUp(item, repo, waited)
     // made here at the base commit, or seen by the read-only assessment alone: no run wrote in it
-    const fresh = !made || untouched
+    // and nothing is in it that the commit does not have: a run that was dropped before it said
+    // a word may have written all the same
+    const fresh = (!made || untouched) && (await isClean(repo))
     return { ws: this.base.paths.workspaceDir(item.id), repo, item: current, fresh }
   }
 

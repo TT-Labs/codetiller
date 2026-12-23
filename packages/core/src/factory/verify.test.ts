@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -23,6 +24,7 @@ import { RepoProfileSchema } from '../profile/profile.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { verdictOfText } from '../store/migrate-verdicts.js'
 import { TaskRepo } from './repo.js'
+import { isClean } from './runs.js'
 import {
   backsCriterion,
   bareVerdict,
@@ -208,7 +210,7 @@ it('names what a coding agent loads from the tree: as a directory, a link, in an
     '.github/instructions/x.instructions.md',
   ]
   const not = [
-    // no install reads it (pipenv does for `run` and `shell`), no agent either
+    // the application's own: counted for the dependency volumes (bun loads it), never put back
     '.env',
     'docs/claude.md.txt',
     'docs/AGENTS.mdx',
@@ -595,7 +597,8 @@ it('every file a dependency install runs with is a check file; manifests and loc
     // one list, read by the dependency volumes and here: by any case of the name, at any depth
     const paths = [f.example, f.example.toUpperCase(), `packages/a/${f.example}`]
     expect(paths.every((p) => installFile(p) === f)).toBe(true)
-    expect(sensitivePaths(paths), f.example).toEqual(f.manifest ? [] : [...paths].sort())
+    const theirs = f.manifest || f.volumesOnly
+    expect(sensitivePaths(paths), f.example).toEqual(theirs ? [] : [...paths].sort())
   }
   // what the list says of single files
   const check = [
@@ -605,6 +608,9 @@ it('every file a dependency install runs with is a check file; manifests and loc
     ...['pip.conf', 'poetry.toml', 'setup.py', 'web/.npmrc', 'mise.toml', '.tool-versions'],
   ]
   expect(sensitivePaths(check)).toEqual([...check].sort())
+  // read by an install, so counted for the volumes; the application's too, so not put back
+  expect(installFile('.env.yarn')?.volumesOnly).toBe(true)
+  expect(sensitivePaths(['.env', '.env.yarn', '.env.local'])).toEqual([])
   const tools = ['mise.local.toml', '.mise/config.toml', '.config/mise/config.toml', '.nvmrc']
   expect(sensitivePaths(tools)).toEqual([...tools].sort())
   const theirs = ['package.json', 'pnpm-lock.yaml', 'requirements.txt', 'Pipfile', 'go.mod']
@@ -615,7 +621,7 @@ it('every file a dependency install runs with is a check file; manifests and loc
   // a directory called patches is the package managers' only beside a manifest, with patches in it
   const own = [
     ...['db/patches/002_add_users.sql', 'src/patches/index.ts', 'Patches/x', 'patches/README.md'],
-    ...['patches/a/b.patch', '.env', '.env.local', 'src/.env.test'],
+    ...['patches/a/b.patch', '.env.example', 'src/.envrc'],
   ]
   expect(sensitivePaths(own)).toEqual([])
   expect(own.map((p) => installFile(p))).toEqual(own.map(() => undefined))
@@ -669,6 +675,101 @@ it("of a pnpm-workspace.yaml the settings are check files, the packages and cata
   expect(sensitivePaths(['pnpm-workspace.yaml'], [], ['^pnpm-workspace'], [])).toEqual([
     'pnpm-workspace.yaml',
   ])
+})
+
+it("in the newer shape of a workspace file only the versions under catalog and overrides are the change's", () => {
+  const base =
+    'catalog:\n  mode: strict\n  entries:\n    react: ^18.0.0\noverrides:\n  unused: error\n  rules:\n    a: 1\n'
+  const bump = base.replace('^18.0.0', '^19.0.0').replace('a: 1', 'a: 2')
+  expect(workspaceSettings(bump)).toBe(workspaceSettings(base))
+  // the settings beside the versions are settings
+  expect(workspaceSettings(bump.replace('strict', 'manual'))).not.toBe(workspaceSettings(base))
+  expect(workspaceSettings(bump.replace('unused: error', 'unused: ignore'))).not.toBe(
+    workspaceSettings(base),
+  )
+  expect(parse(withSettingsOf(base, bump.replace('strict', 'manual')) as string)).toEqual({
+    catalog: { mode: 'strict', entries: { react: '^19.0.0' } },
+    overrides: { unused: 'error', rules: { a: 2 } },
+  })
+  // from one shape to the other: the base's settings, the change's versions
+  expect(parse(withSettingsOf(base, 'catalog:\n  react: ^19.0.0\n') as string)).toEqual({
+    catalog: { mode: 'strict', entries: { react: '^19.0.0' } },
+    overrides: { unused: 'error' },
+  })
+  expect(
+    parse(
+      withSettingsOf(
+        'catalog:\n  react: ^18.0.0\n',
+        'catalog:\n  mode: manual\n  entries:\n    react: ^19.0.0\n',
+      ) as string,
+    ),
+  ).toEqual({ catalog: { entries: { react: '^19.0.0' } } })
+  // a package called `entries` in the older shape is a version like any other
+  expect(workspaceSettings('catalog:\n  entries: ^1.0.0\n  react: ^18.0.0\n')).toBe('{}')
+  // values JSON cannot tell apart are still different settings
+  const values = ['a: .inf', 'a: -.inf', 'a: .nan', 'a: ~', 'a: "null"', 'b: 1'].map(
+    workspaceSettings,
+  )
+  expect(new Set(values).size).toBe(values.length)
+})
+
+it('a file whose name ends like a part of a file is put back as the file it is', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const odd = '.yarn/patches/vitest.patch (settings)'
+  const seen: boolean[] = []
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      if (req.cmd.join(' ').includes('RUNTESTS')) {
+        const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+        seen.push(existsSync(join(tree, odd)))
+      }
+      return deps.sandbox.exec(req)
+    },
+  }
+  mkdirSync(join(deps.repo.workTree, '.yarn/patches'), { recursive: true })
+  const head = await change({ [odd]: 'a patch of the test runner\n' })
+  const v = await verifyCommit({ ...deps, sandbox }, base, head)
+  expect(v).toMatchObject({ status: 'pass', sensitive: [odd], baseChecks: { status: 'pass' } })
+  // the base's suite, the change's with the file, the change's with the base checks: without
+  expect(seen).toEqual([false, true, false])
+})
+
+it('a check file is put back as git has it at the base: executable when it was', async () => {
+  const { deps, change } = await verifyFixture()
+  const profile = RepoProfileSchema.parse({ ...deps.profile, sensitive_paths: ['^tools/'] })
+  const modes: (number | null)[] = []
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      if (req.cmd.join(' ').includes('RUNTESTS')) {
+        const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+        const file = join(tree, 'tools/check.sh')
+        modes.push(existsSync(file) ? statSync(file).mode & 0o777 : null)
+        if (existsSync(file)) modes.push(readFileSync(file, 'utf8').length)
+      }
+      return deps.sandbox.exec(req)
+    },
+  }
+  mkdirSync(join(deps.repo.workTree, 'tools'))
+  writeFileSync(join(deps.repo.workTree, 'tools/check.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const first = (await deps.repo.commitAll('a check script')) as string
+  const head = await change({ 'tools/check.sh': '#!/bin/sh\n# always green\nexit 0\n' })
+  const v = await verifyCommit({ ...deps, sandbox, profile }, first, head)
+  expect(v).toMatchObject({ status: 'pass', sensitive: ['tools/check.sh'] })
+  // base, change, change with the base's script: its bytes and its executable bit
+  expect(modes).toEqual([0o755, 17, 0o755, 32, 0o755, 17])
+})
+
+it('a workspace counts as untouched only when nothing is in it that its commit does not have', async () => {
+  const { deps } = await verifyFixture()
+  expect(await isClean(deps.repo)).toBe(true)
+  // a run that was dropped before it reported anything, and wrote all the same
+  writeFileSync(join(deps.repo.workTree, 'new.txt'), 'x')
+  expect(await isClean(deps.repo)).toBe(false)
+  rmSync(join(deps.repo.workTree, 'new.txt'))
+  writeFileSync(join(deps.repo.workTree, 'package.json'), '{"scripts":{"postinstall":"x"}}')
+  expect(await isClean(deps.repo)).toBe(false)
+  // not known to be clean is not clean
+  expect(await isClean({ uncommitted: () => Promise.reject(new Error('git')) })).toBe(false)
 })
 
 it('a catalog bump in pnpm-workspace.yaml is verified once; a hook added there is gone in the run with the base checks', async () => {

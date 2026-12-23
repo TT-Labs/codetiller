@@ -363,8 +363,8 @@ it('a base volume is named by what the install reads and runs, not by the lockfi
   const base = await name(plain)
   // the same lockfile, an install that does something else: a volume of its own each
   const others: Files[] = [
-    { 'package.json': pkg({ scripts: { test: 'vitest', postinstall: 'node x.js' } }) },
-    { 'package.json': pkg({ scripts: { test: 'vitest', predependencies: 'node x.js' } }) },
+    { 'package.json': pkg({ scripts: { test: 'vitest', postinstall: 'husky' } }) },
+    { 'package.json': pkg({ scripts: { test: 'vitest', predependencies: 'patch-package' } }) },
     { 'package.json': pkg({ scripts: { test: 'vitest --passWithNoTests' } }) },
     { 'package.json': pkg({ scripts: { test: 'vitest' }, pnpm: { overrides: { a: '1' } } }) },
     { 'package.json': pkg({ scripts: { test: 'vitest' }, packageManager: 'pnpm@9.0.0' }) },
@@ -376,6 +376,9 @@ it('a base volume is named by what the install reads and runs, not by the lockfi
     { ...plain, 'binding.gyp': '{}' },
     { ...plain, '.corepack.env': 'COREPACK_NPM_REGISTRY=x' },
     { ...plain, 'mise.toml': '[tools]\nnode = "20"' },
+    // read by Yarn 4 and by bun on every command
+    { ...plain, '.env.yarn': 'YARN_NPM_REGISTRY_SERVER=x' },
+    { ...plain, '.env': 'A=1' },
     { ...plain, 'packages/a/package.json': pkg({ scripts: { prepare: 'sh x.sh' } }) },
     { ...plain, 'packages/a/.pnpmfile.cjs': 'module.exports = {}' },
   ]
@@ -446,7 +449,14 @@ it('no name of a tree volume can be the name of a base volume', async () => {
   const suite = RepoProfileSchema.parse({
     ...profile,
     suites: [
-      { name: 'run', test: 't', parser: 'junit-xml', lockfile: 'a.lock', setup: 'x', deps: ['a'] },
+      {
+        name: 'run',
+        test: 't',
+        parser: 'junit-xml',
+        lockfile: 'a.lock',
+        setup: 'npm ci',
+        deps: ['a'],
+      },
     ],
   })
   for (const repo of ['o/r', 'run/r', 'o/run', 'rundeps-o/r', 'o/r-0123456789ab']) {
@@ -772,8 +782,93 @@ it('an install that copies or builds from the sources is the install of one tree
     ['a script of the repository', hook('node tools/build.js'), js(), true],
     [
       'a hook in a workspace package',
-      { 'packages/a/package.json': pkg({ scripts: { install: 'make' } }) },
+      {
+        'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+        'packages/a/package.json': pkg({ scripts: { install: 'make' } }),
+      },
       js(),
+      true,
+    ],
+    [
+      'a hook in a package of npm workspaces, some levels down',
+      {
+        'package.json': pkg({ workspaces: { packages: ['apps/**'] } }),
+        'apps/web/ui/package.json': pkg({ scripts: { prepare: 'tsc' } }),
+      },
+      js(),
+      true,
+    ],
+    [
+      'a hook somewhere, workspaces that cannot be read',
+      {
+        'pnpm-workspace.yaml': 'packages: 5\n',
+        'x/y/package.json': pkg({ scripts: { prepare: 'tsc' } }),
+      },
+      js(),
+      true,
+    ],
+    [
+      'a hook in a project with a lockfile of its own',
+      {
+        'tools/gen/package.json': pkg({ scripts: { prepare: 'tsc' } }),
+        'tools/gen/yarn.lock': 'l',
+      },
+      js(),
+      true,
+    ],
+    [
+      'a hook in a directory that is a dependency',
+      {
+        'package.json': pkg({ dependencies: { b: 'link:./vendor/b' } }),
+        'vendor/b/package.json': pkg({ scripts: { prepare: 'tsc' } }),
+      },
+      js(),
+      true,
+    ],
+    // a script the hook names is read in its place; Yarn 1 runs prepublish at install
+    [
+      'a hook that runs a build by the name of a quiet program',
+      { 'package.json': pkg({ scripts: { prepare: 'yarn husky', husky: 'tsc -b' } }) },
+      js(),
+      true,
+    ],
+    ['prepublish', { 'package.json': pkg({ scripts: { prepublish: 'tsc' } }) }, js(), true],
+    // Python: a directory of the tree as a dependency, installed as a copy
+    [
+      'a uv source by path',
+      { 'pyproject.toml': '[tool.uv.sources]\nlib = { path = "libs/lib" }\n' },
+      py('uv sync --frozen'),
+      true,
+    ],
+    [
+      'a poetry dependency by path',
+      { 'pyproject.toml': '[tool.poetry.dependencies]\nlib = {path = "libs/lib"}\n' },
+      py('poetry install'),
+      true,
+    ],
+    [
+      'a direct reference in the project',
+      { 'pyproject.toml': '[project]\ndependencies = ["lib @ file:///workspace/libs/lib"]\n' },
+      py('uv sync --frozen'),
+      true,
+    ],
+    [
+      'a file: line',
+      {},
+      py('uv pip install -r requirements.txt', 'lib @ file:///workspace/libs/lib\n'),
+      true,
+    ],
+    [
+      'an absolute path line',
+      {},
+      py('uv pip install -r requirements.txt', '/workspace/libs/lib\n'),
+      true,
+    ],
+    ['a bare path line', {}, py('uv pip install -r requirements.txt', 'a==1\nlibs/lib\n'), true],
+    [
+      'wheels of the tree',
+      {},
+      py('uv pip install -r requirements.txt', '--find-links ./wheels\na==1\n'),
       true,
     ],
     [
@@ -806,6 +901,39 @@ it('an install that copies or builds from the sources is the install of one tree
     ['git hooks', hook('husky'), js(), false],
     ['git hooks, guarded', hook('is-ci || husky install'), js(), false],
     ['patch-package', hook('patch-package'), js(), false],
+    ['git hooks through yarn', hook('yarn husky'), js(), false],
+    [
+      'a hook that runs a quiet script',
+      { 'package.json': pkg({ scripts: { prepare: 'pnpm run hooks', hooks: 'husky' } }) },
+      js(),
+      false,
+    ],
+    // a package.json no install runs the scripts of: a fixture, an example
+    [
+      'a hook outside the workspace',
+      {
+        'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+        'test/fixtures/app/package.json': pkg({ scripts: { postinstall: 'node build.js' } }),
+        'packages/a/package.json': pkg({ scripts: { test: 'vitest' } }),
+      },
+      js(),
+      false,
+    ],
+    [
+      'an editable source by path',
+      { 'pyproject.toml': '[tool.uv.sources]\nlib = { path = "libs/lib", editable = true }\n' },
+      py('uv sync --frozen'),
+      false,
+    ],
+    [
+      'an editable line',
+      {},
+      py(
+        'uv pip install -r requirements.txt',
+        'a==1  # pinned\n-e libs/lib\n--index-url https://x/simple\n',
+      ),
+      false,
+    ],
     [
       'an editable install',
       {},
@@ -827,6 +955,13 @@ it('an install that copies or builds from the sources is the install of one tree
         opts,
       ).then(first)
     const base = await at('1', BASE)
+    // A base volume that is one commit's is removed like a run's when no longer used, not kept
+    // for good; it is still filled with the repository's package cache at hand.
+    expect(base.startsWith(RUN_PREFIX), what).toBe(copies)
+    expect(installs[0]?.volumes?.length, what).toBe(p.toolchains[0]?.cache ? 2 : 1)
+    // the same files in a tree that is not the base: never the base's volume of them
+    if (copies) expect(await at('1'), what).not.toBe(base)
+    if (copies) installs.pop()
     // a change to a source file alone: with a copy in the volume, the base's would be stale
     const changed = await at('2', { tree: 'head' })
     expect(changed.startsWith(RUN_PREFIX), what).toBe(copies)

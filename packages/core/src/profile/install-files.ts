@@ -28,6 +28,11 @@ export interface InstallFile {
   /** names other files the install reads (a hook, an included list): those count with it */
   names?: true
   /**
+   * Counts for the dependency volumes only: an install reads it, but it is no code and is not
+   * put back for the run with the base checks.
+   */
+  volumesOnly?: true
+  /**
    * Only its settings are put back for the run with the base checks; the dependency data in it
    * (`workspaceSettings`) belongs to the change. A reader that cannot tell the two apart takes
    * the whole file for a check file.
@@ -66,6 +71,15 @@ export const INSTALL_FILES: InstallFile[] = [
     names: true,
   },
   { example: 'binding.gyp', test: file('binding.gyp', '.corepack.env'), ecosystem: 'js' },
+  // environment files a package manager loads on every command, an install too: bun (`.env`,
+  // `.env.local`, `.env.<mode>`), Yarn 4 (`.env.yarn`). They hold registry tokens and settings
+  // by name; the tests read them as the application does, so they stay the change's.
+  {
+    example: '.env.yarn',
+    test: /(^|\/)\.env(\.(yarn|local|production|development|test)(\.local)?)?$/,
+    ecosystem: 'js',
+    volumesOnly: true,
+  },
   {
     example: '.yarn/plugins/p.cjs',
     test: /(^|\/)\.yarn\/(plugins|releases|patches|sdks)\//,
@@ -90,7 +104,6 @@ export const INSTALL_FILES: InstallFile[] = [
   },
   {
     example: 'uv.toml',
-    // not `.env`: pipenv reads it for `run` and `shell`, no install does
     test: file('uv.toml', 'pip.conf', 'poetry.toml', '.python-version'),
     ecosystem: 'py',
     names: true,
@@ -130,11 +143,11 @@ export const installFile = (path: string): InstallFile | undefined => {
 
 /**
  * Is `path` a file an install runs with that verification puts back for the run with the base
- * checks? Every install file but the manifests and lockfiles.
+ * checks? Every install file but the manifests, the lockfiles and what only the volumes count.
  */
 export const installCheckFile = (path: string): boolean => {
   const f = installFile(path)
-  return !!f && !f.manifest
+  return !!f && !f.manifest && !f.volumesOnly
 }
 
 /**
@@ -142,24 +155,58 @@ export const installCheckFile = (path: string): boolean => {
  * dependencies of a package.json are. Every other key is a setting of the install (`pnpmfile`,
  * `onlyBuiltDependencies`, `patchedDependencies`, `packageExtensions`, the linker): how the
  * change is checked.
+ *
+ * `catalog` and `overrides` come in two shapes: the map of versions itself, or (pnpm 12) a map
+ * with the versions under one key (`entries`, `rules`) and settings beside it (`mode`,
+ * `unused`). In the second shape only that key is the change's.
  */
-const WORKSPACE_DATA = new Set(['packages', 'catalog', 'catalogs', 'overrides'])
+const WORKSPACE_DATA = ['packages', 'catalogs'] as const
+const NESTED_DATA: Record<string, string> = { catalog: 'entries', overrides: 'rules' }
 
 export const isSettingsOnly = (path: string): boolean => !!installFile(path)?.settingsOnly
 
+type Map = Record<string, unknown>
+const isMap = (v: unknown): v is Map => typeof v === 'object' && v !== null && !Array.isArray(v)
+
 /** A workspace file as a map of its top-level keys; null when it is not one (or has a key twice). */
-function workspaceMap(text: string): Record<string, unknown> | null {
+function workspaceMap(text: string): Map | null {
   try {
     const doc = parse(text) as unknown
     if (doc === null || doc === undefined) return {}
-    return typeof doc === 'object' && !Array.isArray(doc) ? (doc as Record<string, unknown>) : null
+    return isMap(doc) ? doc : null
   } catch {
     return null
   }
 }
 
-const part = (map: Record<string, unknown>, data: boolean) =>
-  Object.fromEntries(Object.entries(map).filter(([k]) => WORKSPACE_DATA.has(k) === data))
+/** A workspace file in its two parts. `nested`: the keys whose versions are under a key of their own. */
+function split(map: Map): { settings: Map; data: Map; nested: Set<string> } {
+  const [settings, data, nested]: [Map, Map, Set<string>] = [{}, {}, new Set()]
+  for (const [key, value] of Object.entries(map)) {
+    const inner = NESTED_DATA[key]
+    if ((WORKSPACE_DATA as readonly string[]).includes(key)) data[key] = value
+    else if (inner === undefined) settings[key] = value
+    else if (isMap(value) && isMap(value[inner])) {
+      nested.add(key)
+      data[key] = value[inner]
+      const { [inner]: _, ...rest } = value
+      if (Object.keys(rest).length) settings[key] = rest
+    } else data[key] = value
+  }
+  return { settings, data, nested }
+}
+
+/** JSON keeps `.inf`, `.nan` and null apart from nothing: say which it was */
+const exact = (v: unknown): unknown =>
+  typeof v === 'number' && !Number.isFinite(v)
+    ? { '!number': String(v) }
+    : typeof v === 'bigint'
+      ? { '!bigint': String(v) }
+      : Array.isArray(v)
+        ? v.map(exact)
+        : isMap(v)
+          ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, exact(x)]))
+          : v
 
 /**
  * The settings of a workspace file, to compare two versions by; `text` null = no file. A file
@@ -168,7 +215,7 @@ const part = (map: Record<string, unknown>, data: boolean) =>
 export function workspaceSettings(text: string | null): string {
   if (text === null) return '{}'
   const map = workspaceMap(text)
-  return map ? stableStringify(part(map, false)) : `unreadable:${text}`
+  return map ? stableStringify(exact(split(map).settings)) : `unreadable:${text}`
 }
 
 /**
@@ -177,12 +224,19 @@ export function workspaceSettings(text: string | null): string {
  * said, it is `before` byte for byte. A `now` that cannot be read keeps nothing of the change.
  */
 export function withSettingsOf(before: string | null, now: string | null): string | null {
-  const [old, mine] = [
-    before === null ? {} : workspaceMap(before),
-    now === null ? {} : workspaceMap(now),
-  ]
+  const old = before === null ? {} : workspaceMap(before)
+  const mine = now === null ? {} : workspaceMap(now)
   if (!mine || !old) return before
-  const merged = { ...part(old, false), ...part(mine, true) }
-  if (before !== null && stableStringify(merged) === stableStringify(old)) return before
+  const [{ settings }, { data, nested }] = [split(old), split(mine)]
+  const merged: Map = { ...settings }
+  for (const [key, value] of Object.entries(data)) {
+    const inner = NESTED_DATA[key]
+    // beside settings of the base, or as the change wrote it: under the key of its own
+    if (inner !== undefined && (isMap(settings[key]) || nested.has(key)))
+      merged[key] = { ...(settings[key] as Map | undefined), [inner]: value }
+    else merged[key] = value
+  }
+  if (before !== null && stableStringify(exact(merged)) === stableStringify(exact(old)))
+    return before
   return Object.keys(merged).length || before !== null ? stringify(merged) : null
 }

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { access, lstat, readdir, readFile, readlink, realpath } from 'node:fs/promises'
 import { dirname, join, posix, sep } from 'node:path'
+import { parse } from 'yaml'
 import { type Ecosystem, installFile } from '../profile/install-files.js'
 import type { RepoProfile, Toolchain } from '../profile/profile.js'
 import { sha256, stableStringify } from '../util/hash.js'
@@ -110,11 +111,58 @@ const LIFECYCLE = /^((pre|post)?(install|prepare|dependencies|publish)|pnpm:devp
  * other may build or generate into them from the sources: `prisma generate`, `tsc`, a script.
  */
 const QUIET_SCRIPT =
-  /^((npx |pnpm exec |pnpm dlx |yarn |bunx )?(husky( install)?|lefthook install|simple-git-hooks|patch-package)( \|\| (true|exit 0))?|is-ci \|\| husky( install)?|true|exit 0|:)?$/
+  /^((npx |pnpm exec |pnpm dlx |yarn |pnpm |bunx )?(husky( install)?|lefthook install|simple-git-hooks|patch-package)( \|\| (true|exit 0))?|is-ci \|\| husky( install)?|true|exit 0|:)?$/
+/** a command that runs a script of the package by name, or a program of that name when there is none */
+const RUNS_SCRIPT = /^(?:(?:npm|pnpm|yarn|bun) run|yarn|pnpm) ([\w:.-]+)$/
+
+/** Does `command` leave the dependencies alone? A script it names is read in its place. */
+function quiet(command: string, scripts: Record<string, unknown>, depth = 3): boolean {
+  const cmd = command.trim()
+  const name = RUNS_SCRIPT.exec(cmd)?.[1]
+  if (name !== undefined && Object.hasOwn(scripts, name))
+    return (
+      depth > 0 && typeof scripts[name] === 'string' && quiet(scripts[name], scripts, depth - 1)
+    )
+  return QUIET_SCRIPT.test(cmd)
+}
 /** settings that have the package manager copy workspace packages into the dependencies */
 const INJECTED = /inject(ed|[-_]?workspace[-_]?packages)/i
-/** a line of a requirements list that installs a directory of the tree as a copy */
-const LOCAL_REQUIREMENT = /^\s*(\.{1,2}(\/|\s|$)|file:)/m
+/**
+ * Does a requirements list install a directory or file of the tree as a copy? A line that is a
+ * path (`./lib`, `libs/lib`, `/workspace/libs/lib`), a `name @ file:` reference, or a
+ * `--find-links` to a directory. Not `-e`: an editable install links to the tree.
+ */
+export function localRequirement(text: string): boolean {
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/(^|\s)#.*$/, '').trim()
+    if (!line || /^(-e|--editable)(\s|=|$)/.test(line)) continue
+    const links = /^(?:-f|--find-links)[\s=]+(\S+)/.exec(line)
+    if (links) {
+      if (!/^https?:\/\//.test(links[1] as string)) return true
+      continue
+    }
+    // other options: an included list is read for itself, an index is not of the tree
+    if (line.startsWith('-')) continue
+    if (/file:/.test(line) || /^\.{0,2}\//.test(line) || /^\.{1,2}$/.test(line)) return true
+    // a path without a scheme: `libs/lib`, `name @ libs/lib`
+    if (line.includes('/') && !line.includes('://')) return true
+  }
+  return false
+}
+/**
+ * Does a Python project file name a directory or file of the tree as a dependency that is
+ * installed as a copy? uv, poetry and pdm sources (`{ path = "libs/lib" }`), a `file:`
+ * reference. Not where the same line says `editable = true` or `develop = true`.
+ */
+export const pathSource = (text: string): boolean =>
+  text
+    .split('\n')
+    .some(
+      (line) =>
+        !/^\s*#/.test(line) &&
+        (/(^|[\s{,"'])path["']?\s*=\s*["']/.test(line) || /file:/.test(line)) &&
+        !/(editable|develop)\s*=\s*true/.test(line),
+    )
 /** a dependency that is a file or directory of the tree */
 const LOCAL = /(?:file|link|portal):([^\s"'`,;]+)/g
 /** what could be the name of a file, in a settings file or a command */
@@ -199,12 +247,43 @@ async function treeHash(ws: string, deps: Set<string>, dir = ''): Promise<string
   return hash.digest('hex')
 }
 
+/** a list of workspace patterns as it should be: strings; null = something else */
+const globsOf = (list: unknown): string[] | null =>
+  Array.isArray(list) && list.every((g) => typeof g === 'string') ? (list as string[]) : null
+
+/** Does the workspace pattern `glob` (seen from `root`) take in the directory `dir`? */
+function globHas(root: string, glob: string, dir: string): boolean {
+  // an exclusion is not followed: the directory counts
+  if (glob.startsWith('!')) return false
+  const from = posix.normalize(posix.join(root, glob.replace(/\/+$/, '')))
+  const re = from
+    .split(/(\*\*\/?|\*)/)
+    .map((p) =>
+      p === '*'
+        ? '[^/]*'
+        : p === '**/'
+          ? '(.*/)?'
+          : p === '**'
+            ? '.*'
+            : p.replace(/[.+?^${}()|[\]\\]/g, '\\$&'),
+    )
+    .join('')
+  return new RegExp(`^${re}$`).test(dir)
+}
+
 /**
  * What of a package.json an install reads. By content, not bytes (a file written again with
  * other spacing is the same file), unless the two could differ: a file that does not parse, or
  * one with a key twice, which one reader takes the first of and another the last.
  */
-function packageJson(raw: string): { text: string; scripts: string[]; hooks: string[] } {
+function packageJson(raw: string): {
+  text: string
+  scripts: string[]
+  /** an install script that may build or generate into the dependencies */
+  loud?: string
+  /** where its workspace packages are; null = not known */
+  workspaces: string[] | null
+} {
   try {
     const pkg = JSON.parse(raw) as Record<string, unknown>
     if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) throw new Error('not an object')
@@ -216,14 +295,20 @@ function packageJson(raw: string): { text: string; scripts: string[]; hooks: str
       scripts: Object.entries(scripts)
         .filter(([k, v]) => LIFECYCLE.test(k) && typeof v === 'string')
         .map(([, v]) => v as string),
-      // not `publish`: no install runs it
-      hooks: Object.entries(scripts)
-        .filter(([k]) => LIFECYCLE.test(k) && !/publish/i.test(k))
-        .map(([, v]) => String(v)),
+      // not `publish` and `postpublish`: no install runs them (`prepublish`: Yarn 1 does)
+      loud: Object.entries(scripts)
+        .filter(([k]) => LIFECYCLE.test(k) && !/^(post)?publish$/i.test(k))
+        .map(([, v]) => String(v))
+        .find((v) => !quiet(v, scripts as Record<string, unknown>)),
+      workspaces: globsOf(
+        Array.isArray(pkg.workspaces)
+          ? pkg.workspaces
+          : ((pkg.workspaces as { packages?: unknown } | undefined)?.packages ?? []),
+      ),
     }
   } catch {
     // whatever a package manager makes of it
-    return { text: raw, scripts: [], hooks: ['?'] }
+    return { text: raw, scripts: [], loud: '?', workspaces: null }
   }
 }
 
@@ -243,7 +328,39 @@ class Inputs {
    * Why an install of this tree copies or builds from its sources into the dependencies: then
    * the whole tree is an input, and a tree with other sources does not use the base's install.
    */
-  readonly sources: { ecosystem?: Ecosystem; why: string }[] = []
+  private readonly direct: { ecosystem?: Ecosystem; why: string }[] = []
+  /** install scripts that may build, by the directory of their package.json */
+  private readonly hooks: { dir: string; ecosystem?: Ecosystem; why: string }[] = []
+  /**
+   * Where an install starts (the top, a directory with a lockfile or a workspace file) and the
+   * patterns of its workspace packages; null = they could not be read.
+   */
+  private readonly roots = new Map<string, string[] | null>([['.', []]])
+  /** directories a manifest names as a dependency */
+  private readonly linked = new Set<string>()
+
+  get sources(): { ecosystem?: Ecosystem; why: string }[] {
+    return [...this.direct, ...this.hooks.filter((h) => this.installed(h.dir))]
+  }
+
+  /**
+   * Is the package in `dir` one an install runs the scripts of: a root, a workspace package of
+   * one, a directory named as a dependency? A package.json elsewhere (a fixture, an example)
+   * is not. Where the workspace patterns of a root could not be read, everything below it is.
+   */
+  private installed(dir: string): boolean {
+    if (this.roots.has(dir) || this.linked.has(dir)) return true
+    for (const [root, globs] of this.roots) {
+      if (root !== '.' && !dir.startsWith(`${root}/`)) continue
+      if (globs === null || globs.some((g) => globHas(root, g, dir))) return true
+    }
+    return false
+  }
+
+  private root(dir: string, globs: string[] | null) {
+    const known = this.roots.get(dir)
+    this.roots.set(dir, known === null || globs === null ? null : [...(known ?? []), ...globs])
+  }
   private readonly seen = new Set<string>()
   constructor(
     private readonly ws: string,
@@ -282,19 +399,31 @@ class Inputs {
     if (stat.isDirectory()) return push(`dir:${await treeHash(this.ws, this.deps, path)}`)
     if (!stat.isFile()) return
     const kind = installFile(path)
+    // a lockfile: an install starts here
+    const name = posix.basename(path).toLowerCase()
+    if (kind?.ecosystem === 'js' && kind.manifest && name !== 'package.json')
+      this.root(posix.dirname(path), [])
     // not read into memory when it is no settings file's size: counted as it is
     if (stat.size > READ_NAMES_UP_TO) return push(await fileDigest(full))
     const raw = await readFile(full).catch(() => null)
     if (raw === null) return push('unreadable')
-    if (posix.basename(path).toLowerCase() === 'package.json') {
+    if (name === 'package.json') {
       const pkg = packageJson(raw.toString('utf8'))
       push(pkg.text)
-      const loud = pkg.hooks.find((h) => !QUIET_SCRIPT.test(h.trim()))
-      if (loud !== undefined)
-        this.copies(ecosystem, `${path} runs \`${loud.slice(0, 80)}\` at install`)
+      const dir = posix.dirname(path)
+      if (pkg.loud !== undefined)
+        this.hooks.push({
+          dir,
+          ecosystem,
+          why: `${path} runs \`${pkg.loud.slice(0, 80)}\` at install`,
+        })
+      if (pkg.workspaces === null || pkg.workspaces.length) this.root(dir, pkg.workspaces)
       if (INJECTED.test(pkg.text)) this.copies(ecosystem, `${path} injects workspace packages`)
-      for (const m of pkg.text.matchAll(LOCAL))
-        await this.named(posix.dirname(path), m[1] as string, ecosystem, 0, true)
+      for (const m of pkg.text.matchAll(LOCAL)) {
+        const to = this.inTree(dir, m[1] as string)
+        if (to) this.linked.add(to)
+        await this.named(dir, m[1] as string, ecosystem, 0, true)
+      }
       for (const script of pkg.scripts) await this.names(posix.dirname(path), script, ecosystem, 1)
       return
     }
@@ -303,20 +432,30 @@ class Inputs {
     const text = raw.toString('utf8')
     if (kind?.ecosystem === 'js' && kind.names && INJECTED.test(text))
       this.copies(ecosystem, `${path} injects workspace packages`)
-    if (kind?.ecosystem === 'py' && kind.manifest && LOCAL_REQUIREMENT.test(text))
+    if (kind?.ecosystem === 'py' && (name === 'pyproject.toml' || name === 'pipfile')) {
+      if (pathSource(text)) this.copies(ecosystem, `${path} names a path as a dependency`)
+    } else if (kind?.ecosystem === 'py' && kind.manifest && kind.names && localRequirement(text))
       this.copies(ecosystem, `${path} installs a directory of the tree`)
+    // which packages below a workspace file are an install's own
+    if (kind?.settingsOnly) {
+      let globs: string[] | null = null
+      try {
+        globs = globsOf((parse(text) as { packages?: unknown } | null)?.packages ?? [])
+      } catch {}
+      this.root(posix.dirname(path), globs)
+    }
     if (depth > 0) await this.names(posix.dirname(path), text, ecosystem, depth - 1)
   }
 
-  private copies(ecosystem: Ecosystem | undefined, why: string) {
-    this.sources.push({ ecosystem, why })
+  copies(ecosystem: Ecosystem | undefined, why: string) {
+    this.direct.push({ ecosystem, why })
   }
 
-  private root: Promise<string> | undefined
+  private real: Promise<string> | undefined
   /** Is the directory `full` lies in inside the tree once links are followed? */
   private async inside(full: string): Promise<boolean> {
-    this.root ??= realpath(this.ws)
-    const [root, dir] = [await this.root, await realpath(dirname(full)).catch(() => null)]
+    this.real ??= realpath(this.ws)
+    const [root, dir] = [await this.real, await realpath(dirname(full)).catch(() => null)]
     return dir !== null && (dir === root || dir.startsWith(root + sep))
   }
 
@@ -495,8 +634,8 @@ export async function ensureDeps(
     if (/\.(txt|in)$/i.test(install.lockfile)) {
       const list = await readFile(join(ws, install.lockfile), 'utf8')
       await named.names(posix.dirname(install.lockfile), list, undefined, 2)
-      if (LOCAL_REQUIREMENT.test(list))
-        named.sources.push({ why: `${install.lockfile} installs a directory of the tree` })
+      if (localRequirement(list))
+        named.copies(undefined, `${install.lockfile} installs a directory of the tree`)
     }
     const label = install.label ? `-${install.label.replace(/[^\w.-]/g, '_')}` : ''
     // What is installed where is part of the identity: a profile that adds a path or changes the
@@ -512,12 +651,7 @@ export async function ensureDeps(
         : [...scanned.sources, ...named.sources].find(
             (c) => !plain.size || !c.ecosystem || plain.has(c.ecosystem),
           )?.why
-    if (copies && opts.base) walked ??= treeHash(ws, paths)
-    const key = [
-      ...what,
-      [...mine, ...named.found].map((i) => [i.path, i.text]),
-      ...(copies && opts.base ? [await walked] : []),
-    ]
+    const key = [...what, [...mine, ...named.found].map((i) => [i.path, i.text])]
     const shared = `${BASE_PREFIX}${slug}-${sha256(JSON.stringify(key)).slice(0, 12)}${label}`
     const start = (base: string, cache: boolean) => {
       let p = inflight.get(base)
@@ -529,27 +663,34 @@ export async function ensureDeps(
       }
       return p
     }
-    if (opts.base) {
+    if (opts.base && !copies) {
       volumes.push(...(await start(shared, true)))
       continue
     }
     // under way or done for a base tree: the repository's own install of these inputs
-    const found = copies
-      ? undefined
-      : ((await inflight.get(shared)?.catch(() => undefined)) ??
-        (await readyVolumes(sandbox, profile, ws, shared, install)))
+    const found =
+      copies || opts.base
+        ? undefined
+        : ((await inflight.get(shared)?.catch(() => undefined)) ??
+          (await readyVolumes(sandbox, profile, ws, shared, install)))
     if (copies) log(`deps: ${install.lockfile}: an install of this tree alone (${copies})`)
     if (found) {
       volumes.push(...found)
       continue
     }
-    // No base volume of these inputs: an install for this tree and no other, without the
-    // package cache (what this install's code could write there, later installs would read).
-    if (!tree) {
+    // No base volume to use: an install for this tree and no other, in a volume that is removed
+    // when it is no longer used. For a tree that is not the base, without the package cache
+    // (what this install's code could write there, later installs would read). A base tree whose
+    // install copies its sources gets such a volume too, with the cache, and one of its own
+    // kind: the same files as a run's workspace are not the same tree (what the hash leaves out,
+    // a run may have written).
+    if (opts.base) walked ??= treeHash(ws, paths)
+    else if (!tree) {
       if (!opts.tree) walked ??= treeHash(ws, paths)
       tree = opts.tree ? Promise.resolve(`named:${opts.tree}`) : walked
     }
-    const own = sha256(JSON.stringify([...what, await tree])).slice(0, 32)
+    const id = opts.base ? `base:${await walked}` : await tree
+    const own = sha256(JSON.stringify([...what, id])).slice(0, 32)
     const run = `${RUN_PREFIX}${slug}-${own}${label}`
     // its use is written down (unused ones are removed after some days, `run-volumes.ts`), and
     // what was seen of it being complete is not taken on trust: a worker, of this working dir or
@@ -557,7 +698,7 @@ export async function ensureDeps(
     const names = volumesOf(run, install).map((v) => v.name)
     await runVolumesUsed(sandbox, names)
     for (const name of names) readyOf(sandbox).delete(name)
-    volumes.push(...(await start(run, false)))
+    volumes.push(...(await start(run, !!opts.base)))
   }
   const scratch = volumes
     .filter((v) => v.container.endsWith('/node_modules'))
