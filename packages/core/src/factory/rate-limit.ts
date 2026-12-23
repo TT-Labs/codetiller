@@ -12,7 +12,9 @@ import { RATE_LIMITED, type Said, type WorkEvent } from './model.js'
  *
  * - `model API rate limit on <model>; retrying at <ISO time> (retry <n> of <max>)`, or
  * - `model API rate limit on <model>; held until <ISO time>; <n> runs in a row cut off; enqueue
- *   again to retry` when the retries are used up (FAILED, as any other failed run).
+ *   again to retry` when the retries are used up (FAILED, as any other failed run), or
+ * - `model API rate limit on <model>; held until <ISO time>; enqueue again to retry` when the task
+ *   was moved elsewhere during the run (a restarted worker failed it): no retry follows.
  */
 
 /** retries of a task after the rate limit cut off its run, in a row, before it is FAILED */
@@ -79,6 +81,10 @@ export const retryEvent = (model: string, until: Date, n: number) =>
     until,
     `retrying at ${until.toISOString()} (retry ${n} of ${RATE_LIMIT_RETRIES})`,
   )
+
+/** the timeline entry of a cut-off run whose task left the run meanwhile: nothing retries it */
+export const notRetriedEvent = (model: string, until: Date) =>
+  rateLimitedEvent(model, until, `held until ${until.toISOString()}; enqueue again to retry`)
 
 /** the timeline entry of a cut-off run after which the retries are used up */
 export const exhaustedEvent = (model: string, until: Date, n: number) =>

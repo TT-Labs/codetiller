@@ -40,6 +40,8 @@ export interface AgentResult {
   /** the key the model API refused (401), when the run ended on that; exit stays `error` */
   key_refused?: ModelKey
   session_id?: string // harness session, for resuming later (factory)
+  /** the harness said the session it was to resume is not there: resuming it again fails the same */
+  session_lost?: true
 }
 
 export interface AgentRunInput {
