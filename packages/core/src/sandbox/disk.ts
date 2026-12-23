@@ -32,23 +32,66 @@ export interface Measured {
   entries: number
   /** the walk ended early: more than `max.bytes`, or more than `max.entries` */
   over?: 'bytes' | 'entries'
-  /** a directory or file that could not be read: what is in it was not counted */
-  unreadable?: string
+  /**
+   * directories and files the factory may not read (EACCES, EPERM): what is in them was not
+   * counted. The first UNREADABLE_KEPT of them.
+   */
+  unreadable: string[]
+  /**
+   * the walk itself failed somewhere (the factory out of file handles, an I/O error): it says
+   * nothing about what it did not reach. `over` still holds: that much was counted.
+   */
+  failed?: string
+  /** how long the walk took (ms) */
+  took_ms: number
 }
 
-/** gone between being listed and being read: a container deletes files while it is measured */
-const gone = (e: unknown) => (e as NodeJS.ErrnoException)?.code === 'ENOENT'
+const UNREADABLE_KEPT = 100
+/** files read at once: few, so that the walk leaves the process's file threads to others */
+const BATCH = 8
+/** the next walk starts no sooner than this many times the last one's duration after it */
+const REST = 10
+
+/**
+ * What an error of the walk says. `gone`: the entry is not there (any more), or is not what it
+ * was when it was listed: a container deletes and replaces files while it is measured, and on a
+ * network filesystem a deleted file's handle is stale. `skipped`: a path longer than the system
+ * takes; it is not counted, and that alone stops nothing. `denied`: the factory may not look.
+ * Anything else is the walk's own failure.
+ */
+function errorKind(e: unknown): 'gone' | 'skipped' | 'denied' | 'failed' {
+  switch ((e as NodeJS.ErrnoException)?.code) {
+    case 'ENOENT':
+    case 'ESTALE':
+    case 'ENOTDIR':
+    case 'ELOOP':
+      return 'gone'
+    case 'ENAMETOOLONG':
+      return 'skipped'
+    case 'EACCES':
+    case 'EPERM':
+      return 'denied'
+    default:
+      return 'failed'
+  }
+}
 
 /**
  * What `dirs` hold on disk, walked without following a link, until it is known to be more than
  * `max` allows: the walk of a tree that is too large ends where that shows. A file with several
- * names (hard links) is counted once. What cannot be read is not guessed: it is named.
+ * names (hard links) is counted once. What may not be read is not guessed: it is named.
  */
 export async function measure(
   dirs: string[],
   max: { bytes: number; entries: number },
 ): Promise<Measured> {
-  const out: Measured = { bytes: 0, entries: 0 }
+  const started = performance.now()
+  const out: Measured = { bytes: 0, entries: 0, unreadable: [], took_ms: 0 }
+  const failure = (e: unknown, path: string) => {
+    const kind = errorKind(e)
+    if (kind === 'denied' && out.unreadable.length < UNREADABLE_KEPT) out.unreadable.push(path)
+    if (kind === 'failed') out.failed ??= (e as NodeJS.ErrnoException)?.code ?? String(e)
+  }
   /** files with more than one name, by device and inode; not kept without end */
   const linked = new Set<string>()
   const todo = [...dirs]
@@ -57,8 +100,7 @@ export async function measure(
     try {
       st = await lstat(path)
     } catch (e) {
-      if (!gone(e)) out.unreadable ??= path
-      return
+      return failure(e, path)
     }
     out.entries++
     if (st.isDirectory()) {
@@ -72,6 +114,15 @@ export async function measure(
     // a filesystem that reports no blocks still has the file's length
     out.bytes += st.blocks > 0 ? st.blocks * 512 : st.size
   }
+  const done = (): Measured => ({
+    ...out,
+    ...(out.bytes > max.bytes
+      ? { over: 'bytes' as const }
+      : out.entries > max.entries
+        ? { over: 'entries' as const }
+        : {}),
+    took_ms: performance.now() - started,
+  })
   for (const dir of dirs) await count(dir, true)
   while (todo.length) {
     const dir = todo.pop() as string
@@ -80,41 +131,48 @@ export async function measure(
       handle = await opendir(dir)
     } catch (e) {
       // a file given as a root is no directory: it was counted
-      const code = (e as NodeJS.ErrnoException)?.code
-      if (!gone(e) && code !== 'ENOTDIR') out.unreadable ??= dir
+      failure(e, dir)
       continue
     }
     let batch: Promise<void>[] = []
     try {
       for await (const entry of handle) {
         batch.push(count(join(dir, entry.name), false))
-        if (batch.length < 64) continue
+        if (batch.length < BATCH) continue
         await Promise.all(batch)
         batch = []
         if (out.bytes > max.bytes || out.entries > max.entries) break
       }
     } catch (e) {
-      if (!gone(e)) out.unreadable ??= dir
+      failure(e, dir)
     }
     await Promise.all(batch)
-    if (out.bytes > max.bytes) return { ...out, over: 'bytes' }
-    if (out.entries > max.entries) return { ...out, over: 'entries' }
+    if (out.bytes > max.bytes || out.entries > max.entries) return done()
   }
-  return out
+  return done()
 }
 
 export interface DiskWatch {
   /** GB the directories may hold together (default WORKSPACE_GB) */
   gb?: number
   entries?: number
+  /** the least time between two walks (default DISK_CHECK_MS); a slow walk is followed by a longer rest */
   every_ms?: number
+  /** for tests: the walk */
+  measure?: typeof measure
 }
 
+/** when the next walk starts after one that took `took_ms`: the walk must stay a small part of the time */
+export const nextCheckMs = (every_ms: number, took_ms: number) =>
+  Math.max(every_ms, Math.ceil(REST * took_ms))
+
 /**
- * Measure `dirs` every `every_ms` for as long as a container that can write them runs, and call
- * `onOver` once, with the reason, when they hold more than they may. Also when something in them
- * cannot be read at two checks in a row: a directory the factory cannot look into (mode 000) is
- * where a container would otherwise put what must not be counted. Returns how to stop watching.
+ * Measure `dirs` for as long as a container that can write them runs, every `every_ms` or less
+ * often when the walk is slow, and call `onOver` once, with the reason, when they hold more than
+ * they may. Also when the same path in them may not be read at two checks in a row: a directory
+ * the factory cannot look into (mode 000) is where a container would otherwise put what must
+ * not be counted. A walk that failed for a reason of its own gives no verdict. Returns how to
+ * stop watching.
  */
 export function watchDisk(
   dirs: string[],
@@ -124,28 +182,42 @@ export function watchDisk(
   if (!dirs.length) return () => {}
   const gb = watch.gb ?? WORKSPACE_GB
   const entries = watch.entries ?? WORKSPACE_ENTRIES
+  const every = watch.every_ms ?? DISK_CHECK_MS
   let stopped = false
   let timer: NodeJS.Timeout | undefined
-  let unreadable = 0
+  /** what could not be read at the check before this one */
+  let denied = new Set<string>()
+  let checks = 0
   const check = async () => {
-    const m = await measure(dirs, { bytes: gb * GB, entries }).catch(() => undefined)
+    const began = performance.now()
+    const m = await (watch.measure ?? measure)(dirs, { bytes: gb * GB, entries }).catch(
+      () => undefined,
+    )
     if (stopped) return
-    unreadable = m?.unreadable ? unreadable + 1 : 0
+    checks++
+    // over at the first look, before the container had time to write that much: it began so
+    const first =
+      checks === 1
+        ? ' It was so at the first check: when the checkout alone is that large, the limit is too low for this repository.'
+        : ''
+    const again = m?.unreadable.find((p) => denied.has(p))
     const why =
       m?.over === 'bytes'
-        ? `its workspace grew past ${gb} GB (factory.workspace_gb)`
+        ? `its workspace holds more than ${gb} GB, the most it may (factory.workspace_gb in tiller.yaml).${first}`
         : m?.over === 'entries'
-          ? `its workspace grew past ${entries} files and directories`
-          : m?.unreadable && unreadable >= 2
-            ? `the factory cannot read ${within(dirs, m.unreadable)} in its workspace, so the workspace's size cannot be checked (factory.workspace_gb)`
+          ? `its workspace holds more than ${entries} files and directories, the most it may.${first}`
+          : again
+            ? `the factory cannot read ${within(dirs, again)} in its workspace, so the workspace's size cannot be checked (factory.workspace_gb)`
             : undefined
     if (why) {
       stopped = true
       return onOver(why)
     }
-    timer = setTimeout(check, watch.every_ms ?? DISK_CHECK_MS)
+    // a walk that failed saw only part: what it did not name may still be unreadable
+    if (m && !m.failed) denied = new Set(m.unreadable)
+    timer = setTimeout(check, nextCheckMs(every, m?.took_ms ?? performance.now() - began))
   }
-  timer = setTimeout(check, watch.every_ms ?? DISK_CHECK_MS)
+  timer = setTimeout(check, every)
   return () => {
     stopped = true
     clearTimeout(timer)

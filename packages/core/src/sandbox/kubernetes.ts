@@ -480,7 +480,7 @@ export class KubernetesSandbox implements WorkerSandbox {
         await new Promise((r) => setTimeout(r, this.opts.poll_ms ?? 400))
         await pump()
         if (overflowed()) return await finish(137, false)
-        // the parts of the claim it can write grew past what they may hold: the pod goes (below)
+        // the parts of the claim it can write hold more than they may: the pod goes (below)
         if (stopped) return { ...(await finish(137, false, stoppedLine(stopped))), stopped }
         const res = await this.opts.api.call('GET', `${this.pods}/${name}`).catch(() => null)
         // the API not answering for a moment says nothing about the pod

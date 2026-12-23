@@ -16,7 +16,7 @@ import { agentFailure, limitHit } from '../agents/agent.js'
 import { ClaudeCodeAdapter } from '../agents/claude-code.js'
 import { OpenCodeAdapter } from '../agents/opencode.js'
 import type { Config } from '../config/config.js'
-import { measure, watchDisk, workspaceGbSetting } from './disk.js'
+import { type Measured, measure, nextCheckMs, watchDisk, workspaceGbSetting } from './disk.js'
 import { type KubeApi, KubernetesSandbox } from './kubernetes.js'
 import { DockerSandbox, type ExecResult, type Sandbox } from './sandbox.js'
 
@@ -28,6 +28,9 @@ const ANY = { bytes: 1000 * GB, entries: 1_000_000 }
 const tmp = () => mkdtemp(join(tmpdir(), 'tiller-disk-'))
 const fill = (path: string, bytes: number) => writeFile(path, Buffer.alloc(bytes, 1))
 const isRoot = process.getuid?.() === 0
+/** what a container that is over the limit when it is first looked at is told besides */
+const FIRST =
+  ' It was so at the first check: when the checkout alone is that large, the limit is too low for this repository.'
 
 it('measures what a directory holds on disk, without following a link out of it', async () => {
   const dir = await tmp()
@@ -45,7 +48,8 @@ it('measures what a directory holds on disk, without following a link out of it'
   // dir, a, a/b, one, two, and the two links
   expect(m.entries).toBe(7)
   expect(m.over).toBeUndefined()
-  expect(m.unreadable).toBeUndefined()
+  expect(m.unreadable).toEqual([])
+  expect(m.failed).toBeUndefined()
   // a file with a second name is one file
   await link(join(dir, 'two'), join(dir, 'a/two-again'))
   expect((await measure([dir], ANY)).bytes).toBeLessThan(4 * MB)
@@ -78,7 +82,7 @@ it.skipIf(isRoot)('names a directory it cannot read instead of counting it as em
   await chmod(join(dir, 'hidden'), 0o000)
   try {
     const m = await measure([dir], ANY)
-    expect(m.unreadable).toBe(join(dir, 'hidden'))
+    expect(m.unreadable).toEqual([join(dir, 'hidden')])
     expect(m.bytes).toBeLessThan(MB)
   } finally {
     await chmod(join(dir, 'hidden'), 0o700)
@@ -110,7 +114,9 @@ it('tells whoever watches once, with the reason, when a directory grows past its
   await fill(join(dir, 'large'), 2 * MB)
   await waitFor(() => said.length > 0)
   await new Promise((r) => setTimeout(r, 80))
-  expect(said).toEqual([`its workspace grew past ${1 / 1024} GB (factory.workspace_gb)`])
+  expect(said).toEqual([
+    `its workspace holds more than ${1 / 1024} GB, the most it may (factory.workspace_gb in tiller.yaml).`,
+  ])
   stop()
   // too many files, whatever their size: each takes an inode
   const many = await tmp()
@@ -118,7 +124,9 @@ it('tells whoever watches once, with the reason, when a directory grows past its
   const files: string[] = []
   const stopFiles = watchDisk([many], (why) => files.push(why), { entries: 50, every_ms: 20 })
   await waitFor(() => files.length > 0)
-  expect(files).toEqual(['its workspace grew past 50 files and directories'])
+  expect(files).toEqual([
+    `its workspace holds more than 50 files and directories, the most it may.${FIRST}`,
+  ])
   stopFiles()
   // stopped: nothing is said any more, and nothing to watch is nothing
   const quiet: string[] = []
@@ -193,7 +201,7 @@ exit 0
     expect(fine.stopped).toBeUndefined()
     await fill(join(ws, 'core.dump'), 2 * MB)
     const res = await sandbox.exec(req)
-    const why = `its workspace grew past ${1 / 1024} GB (factory.workspace_gb)`
+    const why = `its workspace holds more than ${1 / 1024} GB, the most it may (factory.workspace_gb in tiller.yaml).${FIRST}`
     expect(res.stopped).toBe(why)
     expect(res.exitCode).toBe(137)
     expect(res.timedOut).toBe(false)
@@ -235,7 +243,7 @@ it('kubernetes: a pod whose workspace grows past the limit is removed, and the r
     mounts: [{ host: ws, container: '/workspace' }],
     limits: { timeout_s: 30 },
   })
-  const why = `its workspace grew past ${1 / 1024} GB (factory.workspace_gb)`
+  const why = `its workspace holds more than ${1 / 1024} GB, the most it may (factory.workspace_gb in tiller.yaml).${FIRST}`
   expect(res).toMatchObject({ exitCode: 137, timedOut: false, stopped: why })
   expect(res.stderr).toBe(`tiller: the container was stopped: ${why}`)
   expect(calls.at(-1)).toMatch(/^DELETE pods\/tiller-/)
@@ -262,7 +270,8 @@ it('kubernetes: a pod may write so much outside its mounts, and is scheduled for
 })
 
 it('an agent run that was stopped for its workspace fails with that reason, not as a time limit', async () => {
-  const why = 'its workspace grew past 10 GB (factory.workspace_gb)'
+  const why =
+    'its workspace holds more than 10 GB, the most it may (factory.workspace_gb in tiller.yaml).'
   const stopped: ExecResult = {
     exitCode: 137,
     timedOut: false,
@@ -298,4 +307,97 @@ it('an agent run that was stopped for its workspace fails with that reason, not 
   // the limits of the agent config read as before
   expect(limitHit({ exit: 'error', limit: 'max_turns' }, config.limits)).toContain('turn limit')
   expect(limitHit({ exit: 'error' }, config.limits)).toBeUndefined()
+})
+
+it('a path too long to name is skipped, and files that vanish mid-walk are nothing', async () => {
+  const dir = await tmp()
+  await fill(join(dir, 'kept'), MB)
+  // deeper than the system takes as one path: made step by step, as a container would
+  const seg = 'd'.repeat(200)
+  let deep = dir
+  const { execFileSync } = await import('node:child_process')
+  execFileSync('sh', [
+    '-c',
+    `cd "$1" && i=0; while [ $i -lt 30 ]; do mkdir ${seg} && cd ${seg} || exit 0; i=$((i+1)); done; echo x > f`,
+    'sh',
+    dir,
+  ])
+  for (let i = 0; i < 30; i++) deep = join(deep, seg)
+  expect(deep.length).toBeGreaterThan(4096)
+  const m = await measure([dir], ANY)
+  // not unreadable, not a failed walk: nothing that stops a container
+  expect(m.unreadable).toEqual([])
+  expect(m.failed).toBeUndefined()
+  expect(m.bytes).toBeGreaterThanOrEqual(MB)
+  // a root that is a file, and one that is not there
+  const one = await measure([join(dir, 'kept'), join(dir, 'gone')], ANY)
+  expect(one).toMatchObject({ entries: 1, unreadable: [] })
+  expect(one.failed).toBeUndefined()
+  await rm(dir, { recursive: true, force: true }).catch(() => {})
+})
+
+it('only the same path unreadable twice in a row stops a container; a failed walk says nothing', async () => {
+  const walk = (over: Partial<Measured>): Measured => ({
+    bytes: 0,
+    entries: 1,
+    unreadable: [],
+    took_ms: 1,
+    ...over,
+  })
+  const run = async (walks: Partial<Measured>[], ms = 150) => {
+    const said: string[] = []
+    let i = 0
+    const stop = watchDisk(['/w'], (why) => said.push(why), {
+      every_ms: 5,
+      measure: async () => walk(walks[Math.min(i++, walks.length - 1)] as Partial<Measured>),
+    })
+    await new Promise((r) => setTimeout(r, ms))
+    stop()
+    return said
+  }
+  // a build that makes and removes private directories: another path every time
+  expect(
+    await run([{ unreadable: ['/w/a'] }, { unreadable: ['/w/b'] }, { unreadable: ['/w/c'] }, {}]),
+  ).toEqual([])
+  // the factory itself out of file handles, an I/O error, a stale handle storm: no verdict,
+  // however often
+  expect(await run([{ failed: 'EMFILE' }, { failed: 'EIO' }, { failed: 'EMFILE' }])).toEqual([])
+  // the same directory, closed to the factory at two checks in a row
+  expect(
+    await run([{}, { unreadable: ['/w/hidden'] }, { unreadable: ['/w/x', '/w/hidden'] }]),
+  ).toEqual([
+    'the factory cannot read "hidden" in its workspace, so the workspace\'s size cannot be checked (factory.workspace_gb)',
+  ])
+  // a failed walk between the two does not clear what was seen before it
+  expect(
+    await run([{ unreadable: ['/w/hidden'] }, { failed: 'EMFILE' }, { unreadable: ['/w/hidden'] }]),
+  ).toHaveLength(1)
+  // readable in between: it starts again
+  expect(await run([{ unreadable: ['/w/hidden'] }, {}, { unreadable: ['/w/hidden'] }, {}])).toEqual(
+    [],
+  )
+  // over the limit after the first check: said without the note about the checkout
+  expect(await run([{}, { over: 'bytes' }])).toEqual([
+    'its workspace holds more than 10 GB, the most it may (factory.workspace_gb in tiller.yaml).',
+  ])
+  expect((await run([{ over: 'bytes' }]))[0]).toContain('It was so at the first check')
+})
+
+it('a slow walk is followed by a longer rest: it stays a tenth of the time at most', async () => {
+  expect(nextCheckMs(30_000, 400)).toBe(30_000)
+  expect(nextCheckMs(30_000, 6_000)).toBe(60_000)
+  expect(nextCheckMs(30_000, 60_000)).toBe(600_000)
+  // a walk that takes 40 ms is not started every 5 ms
+  let walks = 0
+  const stop = watchDisk(['/w'], () => {}, {
+    every_ms: 5,
+    measure: async () => {
+      walks++
+      return { bytes: 0, entries: 1, unreadable: [], took_ms: 40 }
+    },
+  })
+  await new Promise((r) => setTimeout(r, 450))
+  stop()
+  expect(walks).toBeLessThanOrEqual(2)
+  expect(walks).toBeGreaterThanOrEqual(1)
 })

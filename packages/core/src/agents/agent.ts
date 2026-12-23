@@ -26,7 +26,7 @@ export interface AgentResult {
   /**
    * the limit that ended the run; its exit stays `error`. `max_turns`: its turn limit
    * (`limits.max_turns`). `stopped: <why>`: the sandbox stopped its container, for the reason
-   * given (its workspace grew past `factory.workspace_gb`).
+   * given (its workspace holds more than `factory.workspace_gb`).
    */
   limit?: 'max_turns' | `stopped: ${string}`
   /**
