@@ -42,8 +42,9 @@ export function parkingCommand(c: PrComment): 'park' | 'unpark' | undefined {
 }
 
 /**
- * The comment is `/tiller park` or `/tiller unpark` and nothing else but a signature on a line of
- * its own (`— Jan`), whoever wrote it.
+ * The comment is `/tiller park` or `/tiller unpark` and nothing else but a signature (`— Jan`, on the
+ * same line or the next), whoever wrote it. The signature is one line: what a person writes below it
+ * is their word on the pull request, though `parkingCommand` takes the command all the same.
  */
 export const isBareParking = (c: PrComment): boolean =>
-  /^\s*\/tiller\s+(un)?park[.!]?(\s*\n\s*—[^\n]*)?\s*$/i.test(c.body)
+  /^\s*\/tiller\s+(un)?park\b[.!]?(\s*—[^\n]*)?\s*$/i.test(c.body)

@@ -1162,7 +1162,7 @@ it('parked and unparked by comment, auto-merge is decided anew; any other word o
   await factory.syncPrs()
   expect(pr.autoMerge).toBe(true)
   // more than the command is a person's word on the pull request
-  said.push(by(3, '/tiller unpark — but let me look at it first'))
+  said.push(by(3, '/tiller unpark — Alice\n\nLet me look at it first.'))
   await factory.syncPrs()
   expect(pr.autoMerge).toBe(false)
   expect(kinds().at(-1)).toBe('human')
@@ -1242,4 +1242,31 @@ it('auto-merge found off right after parking is not taken for a switch-off by a 
   items.store.sql.run('UPDATE work_parked SET at = ?', at)
   await factory.syncPrs()
   expect(kinds()).toEqual(['enabling', 'enabled', 'human_off'])
+})
+
+it('a park and unpark comment signed on the same line is no takeover either: auto-merge is decided anew', async () => {
+  for (const signature of [' — Jan', '. — Claude on behalf of Jan', '\n— Jan', '\n\n— Jan\n']) {
+    const { factory, items, item, kinds, pr, deps } = await eligibleTask()
+    const said: PrComment[] = []
+    deps.forge.comments = async () => said
+    const by = (id: number, body: string): PrComment => ({
+      id,
+      source: 'comment',
+      author: 'jan',
+      association: 'OWNER',
+      body,
+    })
+    await factory.syncPrs()
+    said.push(by(1, `/tiller park${signature}`))
+    await factory.syncPrs()
+    expect([signature, items.parked(item.id)?.person]).toEqual([signature, 'jan'])
+    expect(pr.autoMerge).toBe(false)
+    said.push(by(2, `/tiller unpark${signature}`))
+    await factory.syncPrs()
+    expect([signature, kinds()]).toEqual([
+      signature,
+      ['enabling', 'enabled', 'parked', 'enabling', 'enabled'],
+    ])
+    expect(pr.autoMerge).toBe(true)
+  }
 })
