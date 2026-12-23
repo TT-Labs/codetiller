@@ -211,13 +211,18 @@ function checksFrom(task: Task, cases: { id: string; passed: boolean }[]): Check
   const f2p = new Set(task.fail_to_pass)
   const p2pAll = task.pass_to_pass === 'suite'
   const p2p = new Set(p2pAll ? [] : (task.pass_to_pass as string[]))
+  // of `suite` nothing names the tests that should be there
+  const listed = new Set([...p2p].filter((id) => !f2p.has(id)))
   const f = cases.filter((c) => f2p.has(c.id))
   const p = cases.filter((c) => !f2p.has(c.id) && (p2pAll || p2p.has(c.id)))
-  const mk = (name: 'fail_to_pass' | 'pass_to_pass', cs: typeof cases, expected: number) => {
-    const failed = cs.filter((c) => !c.passed).length + Math.max(0, expected - cs.length)
-    return { name, passed: failed === 0, total: Math.max(expected, cs.length), failed }
+  const mk = (name: 'fail_to_pass' | 'pass_to_pass', cs: typeof cases, expected: Set<string>) => {
+    // by name, not by number: two results of one title must not stand in for a test that is gone
+    const ran = new Set(cs.map((c) => c.id))
+    const gone = [...expected].filter((id) => !ran.has(id)).length
+    const failed = cs.filter((c) => !c.passed).length + gone
+    return { name, passed: failed === 0, total: cs.length + gone, failed }
   }
-  return [mk('fail_to_pass', f, f2p.size), mk('pass_to_pass', p, p.length)]
+  return [mk('fail_to_pass', f, f2p), mk('pass_to_pass', p, listed)]
 }
 
 export const readPrompt = (path: string) => readFile(path, 'utf8')

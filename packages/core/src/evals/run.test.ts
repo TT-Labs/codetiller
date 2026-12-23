@@ -175,3 +175,16 @@ it('error, not a fail of the agent: the tests could not be started', async () =>
   expect(r.run).toMatchObject({ outcome: 'error', score: 0 })
   expect(r.log('verify.log')).toContain('Cannot connect to the Docker daemon')
 })
+
+it('listed pass_to_pass tests: all there pass, one that vanished fails', async () => {
+  const there = await run(() => report(ALL_PASS), { pass_to_pass: P2P })
+  expect(there.run.outcome).toBe('success')
+  const gone = await run(() => report({ 'is fixed': true, 'still works': true }), {
+    pass_to_pass: P2P,
+  })
+  expect(gone.run.outcome).toBe('fail')
+  expect(gone.checks).toEqual([
+    { name: 'fail_to_pass', passed: true, total: 1, failed: 0 },
+    { name: 'pass_to_pass', passed: false, total: 2, failed: 1 },
+  ])
+})
