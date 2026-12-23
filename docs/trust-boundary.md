@@ -298,6 +298,7 @@ The run manifest records such a reading as `run.kind: proving-review`, with `san
 ## Git and GitHub
 
 - **The host never runs git inside a directory the agent wrote.** A repository's git configuration and hooks can execute commands; the factory commits the agent's work from a git directory the agent cannot reach.
+- **What git would wait on is taken out first.** Git waits for ever on a named pipe called `.gitignore` or `.gitattributes`. Before git reads a workspace, the factory removes the pipes, sockets and devices in it (git stores none of them) and says so in its log; a repository file with one in its place is put back as it was last staged. When one cannot be removed, or stands in place of a file with an open merge conflict, the task fails and its timeline names the path. A local git call that still runs after 10 minutes is stopped, and the task fails with that reason.
 - **The GitHub token stays with the factory.** Git talks to GitHub with a header that is sent to `github.com` only.
 - **Instructions come from git, not from the workspace.** Repository skills and `.factory/factory.yaml` are read at the commit the task started from. An agent cannot edit the sandbox it runs in or the instructions it was given.
 - **Only maintainers reach the agent.** A `/tiller` comment queues a run only when its author may push to the repository: the owner, or a permission of write, maintain or admin, asked of GitHub for each author.

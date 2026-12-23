@@ -4,7 +4,7 @@ import { ensureDeps } from '../sandbox/deps.js'
 import { UserError } from '../util/errors.js'
 import { CONTAINER_ROOT, runCheck, runTests, type TestRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
-import { git } from '../workspace/git.js'
+import { git, gitAfterRun } from '../workspace/git.js'
 import { withGoModules } from '../workspace/go-modules.js'
 import type { FactoryBase } from './base.js'
 import { detectProfile } from './detect.js'
@@ -192,7 +192,7 @@ async function rerun(
   run: () => Promise<TestRun>,
 ): Promise<{ cases: TestCase[] | null; tests: number | null; why?: string }> {
   try {
-    await git(ws, 'checkout', '--quiet', '--', '.')
+    await gitAfterRun(ws, 'checkout', '--quiet', '--', '.')
     await git(ws, 'clean', '-fdxq', ...keep.flatMap((p) => ['-e', p]))
     const r = await run()
     if (!r.cases) return { cases: null, tests: null, why: `wrote no report:\n${tail(r.exec)}` }

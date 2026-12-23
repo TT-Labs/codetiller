@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { linkFree } from '../util/links.js'
-import { forgeAuth } from '../workspace/git.js'
+import { removeSpecial, specialFiles } from '../util/special.js'
+import { forgeAuth, GIT_TIMEOUT_MS, timedOut } from '../workspace/git.js'
 import { PushFailed, pushReason } from './push-text.js'
 
 const exec = promisify(execFile)
@@ -52,6 +53,8 @@ export class TaskRepo {
      * its account (`Paths.repo`); the factory itself in a clone nothing is pushed from
      */
     private readonly author: () => Promise<GitIdentity> = async () => FACTORY_IDENTITY,
+    /** `log`: what was taken out of the work tree; `timeout_ms`: of one git call */
+    private readonly opts: { log?: (m: string) => void; timeout_ms?: number } = {},
   ) {
     this.gitDir = join(holder, '.git')
   }
@@ -60,7 +63,15 @@ export class TaskRepo {
     return exists(this.gitDir)
   }
 
-  async git(args: string[], env?: Record<string, string>): Promise<string> {
+  /**
+   * One git call, stopped when it does not end. A call that reads the work tree (a status, an
+   * add, a diff against it) is a method of this class that calls {@link clearSpecial} first.
+   */
+  async git(
+    args: string[],
+    env?: Record<string, string>,
+    timeout = this.opts.timeout_ms ?? GIT_TIMEOUT_MS,
+  ): Promise<string> {
     const { stdout } = await exec(
       'git',
       [
@@ -75,9 +86,51 @@ export class TaskRepo {
         'core.fsmonitor=false',
         ...args,
       ],
-      { cwd: this.holder, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } },
-    )
+      { cwd: this.holder, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env }, timeout },
+    ).catch((e) => {
+      // the command, not the options before it (`-c user.name=…`, `--work-tree …`)
+      const command = args.find((a, i) => !a.startsWith('-') && !args[i - 1]?.startsWith('-'))
+      throw timedOut(e, command ?? '', timeout)
+    })
     return stdout
+  }
+
+  /**
+   * Take the pipes, sockets and devices out of the work tree before git reads it: git waits for
+   * ever on a pipe named `.gitignore` or `.gitattributes`, and commits none of them anyway. One in
+   * place of a file of the repository gets the file back, as it was last staged: the commit must
+   * not delete it. Only while no container runs on the work tree: the agent's own would go too.
+   */
+  private async clearSpecial() {
+    const special = await specialFiles(this.workTree)
+    if (!special.length) return
+    const literal = { GIT_LITERAL_PATHSPECS: '1' }
+    const names = new Set(special)
+    // from the index alone: this reads nothing of the work tree. In parts: a command line has a limit
+    const tracked: string[] = []
+    for (let i = 0; i < special.length; i += 500) {
+      const listed = await this.git(
+        ['ls-files', '--stage', '-z', '--', ...special.slice(i, i + 500)],
+        literal,
+      )
+      for (const entry of listed.split('\0').filter(Boolean)) {
+        const path = entry.slice(entry.indexOf('\t') + 1)
+        // a directory of tracked files with a pipe in its place: those files are gone, as deleted
+        if (!names.has(path)) continue
+        // an open conflict has no staged version to go back to: said before anything is removed
+        if (!/ 0$/.test(entry.slice(0, entry.indexOf('\t'))))
+          throw new Error(`${path} has a merge conflict and is a pipe, socket or device now`)
+        tracked.push(path)
+      }
+    }
+    await removeSpecial(this.workTree, special)
+    for (let i = 0; i < tracked.length; i += 500)
+      await this.git(['checkout-index', '-f', '--', ...tracked.slice(i, i + 500)])
+    const some = (paths: string[]) =>
+      `${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ` and ${paths.length - 5} more` : ''}`
+    this.opts.log?.(
+      `removed what git would wait on from the workspace (pipes, sockets, devices): ${some(special)}${tracked.length ? `; put back as last staged: ${some(tracked)}` : ''}`,
+    )
   }
 
   /**
@@ -93,6 +146,8 @@ export class TaskRepo {
     await this.git(['symbolic-ref', 'HEAD', `refs/heads/${branch}`])
     // compat: remove in release 0.4.0: a workspace of the legacy layout, there before its git dir
     if (await exists(this.workTree)) {
+      await this.git(['read-tree', 'HEAD'])
+      await this.clearSpecial()
       await this.git(['reset', '--quiet', '--mixed'])
       return
     }
@@ -119,6 +174,7 @@ export class TaskRepo {
 
   /** Paths git still records as unmerged: the conflicts of an open merge not yet committed. */
   async conflicts(): Promise<string[]> {
+    await this.clearSpecial()
     const unmerged = await this.git(['diff', '--name-only', '--diff-filter=U'])
     return unmerged.split('\n').filter(Boolean)
   }
@@ -139,6 +195,7 @@ export class TaskRepo {
   ): Promise<{ head: string } | { conflicts: string[] }> {
     const args = ['merge', '--no-ff', '--no-edit', '--no-verify', '--no-gpg-sign', '-m', message]
     const author = await this.author()
+    await this.clearSpecial()
     try {
       await this.git([...ident(author), ...args, commit])
       return { head: await this.head() }
@@ -163,6 +220,7 @@ export class TaskRepo {
 
   /** Commit everything in the workspace; returns the new head, or undefined when nothing changed. */
   async commitAll(message: string): Promise<string | undefined> {
+    await this.clearSpecial()
     await this.git(['add', '-A'])
     // an open merge is concluded even when the resolution equals what the branch already had
     const changed = (await this.git(['diff', '--cached', '--name-only'])).trim()
@@ -186,6 +244,7 @@ export class TaskRepo {
   async commitPaths(paths: string[], message: string): Promise<string | undefined> {
     if (!paths.length) return undefined
     const literal = { GIT_LITERAL_PATHSPECS: '1' }
+    await this.clearSpecial()
     await this.git(['add', '-A', '--', ...paths], literal)
     const changed = (
       await this.git(['diff', '--cached', '--name-only', '--', ...paths], literal)
@@ -222,6 +281,7 @@ export class TaskRepo {
     }
     paths = plain
     if (!paths.length) return
+    await this.clearSpecial()
     await this.git(['reset', '--quiet', 'HEAD', '--', ...paths], { GIT_LITERAL_PATHSPECS: '1' })
     for (const p of paths) await rm(join(this.workTree, p), { recursive: true, force: true })
     await this.checkoutInto(await this.head(), this.workTree, paths)
@@ -232,6 +292,7 @@ export class TaskRepo {
    * binary-safe patch; `exclude` paths are left out. Stages what it reports.
    */
   async changes(exclude: string[] = []): Promise<string> {
+    await this.clearSpecial()
     await this.git(['add', '-A', '--', '.', ...exclude.map((e) => `:(exclude)${e}`)])
     return this.git(['diff', '--cached', '--binary', 'HEAD'])
   }
@@ -261,6 +322,7 @@ export class TaskRepo {
    * {@link branchDiff} shows it, and the new files the repository does not ignore.
    */
   async uncommitted(): Promise<{ diff: string; untracked: string[] }> {
+    await this.clearSpecial()
     const diff = await this.git(['diff', '--no-textconv', '--no-ext-diff', 'HEAD'])
     const others = await this.git(['ls-files', '-z', '--others', '--exclude-standard'])
     return { diff, untracked: others.split('\0').filter(Boolean) }
@@ -309,7 +371,9 @@ export class TaskRepo {
     const env = { GIT_INDEX_FILE: join(dir, '.tiller-index') }
     try {
       await this.git(['read-tree', commit], env)
-      await this.git(['checkout-index', '-a', `--prefix=${dir}/`], env)
+      // the export is the work tree of the call: what an agent has in its own (a `.gitattributes`
+      // not committed, a pipe of that name) neither shapes the files nor holds the call up
+      await this.git(['--work-tree', dir, 'checkout-index', '-a', `--prefix=${dir}/`], env)
     } catch (e) {
       await rm(dir, { recursive: true, force: true })
       throw e
@@ -345,7 +409,11 @@ export class TaskRepo {
     const env = { GIT_INDEX_FILE: join(tmp, 'index') }
     try {
       await this.git(['read-tree', commit], env)
-      await this.git(['checkout-index', '-f', `--prefix=${dir}/`, '--', ...files], env)
+      // as in `exportTree`: no attributes but the commit's
+      await this.git(
+        ['--work-tree', tmp, 'checkout-index', '-f', `--prefix=${dir}/`, '--', ...files],
+        env,
+      )
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
@@ -367,6 +435,7 @@ export class TaskRepo {
       await this.git(
         ['push', '--quiet', url, `refs/heads/${branch}:refs/heads/${branch}`],
         forgeAuth(auth),
+        0, // it reads nothing of the work tree, and a slow network is no hang
       )
     } catch (e) {
       const reason = pushReason(String((e as { stderr?: unknown }).stderr ?? ''))

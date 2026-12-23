@@ -3,12 +3,45 @@ import { access, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { UserError } from '../util/errors.js'
+import { removeSpecial, specialFiles } from '../util/special.js'
 
 const exec = promisify(execFile)
 
+/**
+ * How long a local git call may take. Adding a workspace at its size limit takes minutes; what
+ * takes longer waits on something that does not end, and would hold a worker's slot for ever.
+ */
+export const GIT_TIMEOUT_MS = 10 * 60_000
+
+/**
+ * A git call that ran out of its `timeout`, as one line that says so. SIGTERM, not SIGKILL: git
+ * then takes its lock files with it, and the next call can go on.
+ */
+export function timedOut(e: unknown, command: string, timeout: number): unknown {
+  const { killed, code } = e as { killed?: boolean; code?: unknown }
+  if (!killed || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return e
+  return new Error(
+    `git ${command} was stopped after ${timeout / 1000} s: something in the workspace keeps it waiting`,
+  )
+}
+
 export async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await exec('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 })
+  const timeout = GIT_TIMEOUT_MS
+  const { stdout } = await exec('git', args, { cwd, maxBuffer: 64 * 1024 * 1024, timeout }).catch(
+    (e) => {
+      throw timedOut(e, args[0] ?? '', timeout)
+    },
+  )
   return stdout
+}
+
+/**
+ * git in a checkout that containers have run on: what git would wait on there goes first. Only
+ * for calls that put the tracked files back themselves.
+ */
+export async function gitAfterRun(ws: string, ...args: string[]): Promise<string> {
+  await removeSpecial(ws, await specialFiles(ws))
+  return git(ws, ...args)
 }
 
 const FORGE = 'https://github.com/'
@@ -202,12 +235,12 @@ export class GitWorkspaces {
 
   /** Overwrite `files` in the workspace with their content at `commit` (hidden test injection). */
   async checkoutFiles(ws: string, commit: string, files: string[]) {
-    await git(ws, 'checkout', commit, '--', ...files)
+    await gitAfterRun(ws, 'checkout', commit, '--', ...files)
   }
 
   /** Switch the whole tree to `commit`, keeping untracked files (node_modules). */
   async switchTo(ws: string, commit: string) {
-    await git(ws, 'checkout', '--quiet', '--force', '--detach', commit)
+    await gitAfterRun(ws, 'checkout', '--quiet', '--force', '--detach', commit)
   }
 
   dispose(ws: string) {

@@ -15,7 +15,7 @@ export const exists = (p: string) =>
  */
 export class Paths {
   constructor(
-    private readonly deps: Pick<FactoryDeps, 'root' | 'defaults' | 'workspaces'>,
+    private readonly deps: Pick<FactoryDeps, 'root' | 'defaults' | 'workspaces' | 'log'>,
     /** who a task's commits are by (`FactoryBase.author`) */
     private readonly author: () => Promise<GitIdentity>,
   ) {}
@@ -67,6 +67,7 @@ export class Paths {
       join(this.deps.workspaces.cacheDir, 'work', `task-${id}.repo`),
       this.workspaceDir(id),
       this.author,
+      { log: (m) => this.deps.log?.(`${id}: ${m}`) },
     )
   }
 

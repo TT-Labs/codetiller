@@ -78,7 +78,7 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
   // the agent gets the tree at base with a history-less scratch repo (no `git show <fix>`); the
   // host diffs it from a git dir outside the workspace and never runs git inside it
   const ws = join(workspaces.cacheDir, 'work', `run-${runId}`)
-  const repo = new TaskRepo(`${ws}.repo`, ws)
+  const repo = new TaskRepo(`${ws}.repo`, ws, undefined, { log })
   await rm(ws, { recursive: true, force: true })
   await repo.init(workspaces.repoCache(task.repo), task.base_commit, 'run')
   // of Go, installs read the modules this commit names (workspace/go-modules.ts)

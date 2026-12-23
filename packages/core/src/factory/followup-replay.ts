@@ -690,7 +690,9 @@ export class FollowupReplay {
     const src = (await own.exists())
       ? own.holder
       : await this.base.deps.workspaces.ensureRepo(item.repo, [head])
-    const repo = new TaskRepo(join(dir, 'repo'), join(dir, 'workspace'))
+    const repo = new TaskRepo(join(dir, 'repo'), join(dir, 'workspace'), undefined, {
+      log: (m) => this.base.log(`${item.id}: ${m}`),
+    })
     await repo.init(src, head, item.branch)
     return repo
   }
