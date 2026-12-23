@@ -13,6 +13,7 @@ import { Factory } from './factory.js'
 import type { Forge, NewPullRequest, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
 import { type RepoSettings, repoSettings } from './security.js'
+import { seedState } from './state.testing.js'
 
 // the runs, deliveries and syncs of this file write every entry with its cause
 checkEventRows()
@@ -280,7 +281,7 @@ it('an open pull request keeps the branch it targets when base changes; NULL sta
   // against the default branch, whatever base says now
   const old = items.create({ ...item, title: 'Older' })
   items.pulls.setPr(old.id, { number: 8, url: 'https://github.com/o/r/pull/8' })
-  items.transition(old.id, ['IMPORTED'], 'PR_OPEN')
+  seedState(items, old.id, ['IMPORTED'], 'PR_OPEN')
   items.setBase(old.id, g('rev-parse', 'main'))
   await factory.syncPrs()
   expect(items.pulls.state(old.id)?.sync).toBe('current')

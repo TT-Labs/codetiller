@@ -18,6 +18,7 @@ import {
   wasHeld,
 } from './overlap.js'
 import { repoSettings, SECURITY_OFF } from './security.js'
+import { seedState } from './state.testing.js'
 
 checkEventRows()
 
@@ -119,26 +120,26 @@ it('a task waits for a running task or an open pull request its files overlap wi
     why: 'running',
     files: ['src/b.ts'],
   })
-  items.transition(running.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, running.id, ['IMPORTED'], 'RUNNING')
   expect(fileHold(items, none, mine.id)).toMatchObject({ id: running.id, why: 'running' })
-  items.transition(running.id, ['RUNNING'], 'PR_OPEN')
+  seedState(items, running.id, ['RUNNING'], 'PR_OPEN')
   // ended without a pull request: nothing in flight any more
   expect(fileHold(items, none, mine.id)).toBeUndefined()
   items.pulls.setPr(running.id, { number: 7, url: 'u' })
   expect(fileHold(items, none, mine.id)).toMatchObject({ why: 'pr', pr: 7, files: ['src/b.ts'] })
   // merged: the task's turn
-  items.transition(running.id, ['PR_OPEN'], 'COMPLETED')
+  seedState(items, running.id, ['PR_OPEN'], 'COMPLETED')
   expect(fileHold(items, none, mine.id)).toBeUndefined()
 })
 
 it('no estimate on either side, another repository, an attempt of the same group, a human: no hold', () => {
   const { items, task } = store()
   const busy = task(['src/a.ts'])
-  items.transition(busy.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, busy.id, ['IMPORTED'], 'RUNNING')
   // no estimate: the queue cannot tell what it touches
   expect(fileHold(items, new Set(), task(null).id)).toBeUndefined()
   const unestimated = task(null)
-  items.transition(unestimated.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, unestimated.id, ['IMPORTED'], 'RUNNING')
   // another repository
   expect(fileHold(items, new Set(), task(['src/a.ts'], 'o/other').id)).toBeUndefined()
   // an attempt of the same group does the same work on purpose
@@ -157,7 +158,7 @@ it('a failed task holds no one back; it is still named as an overlap', () => {
   const { items, task } = store()
   const mine = task(['src/a.ts'])
   const failed = task(['src/a.ts'])
-  items.transition(failed.id, ['IMPORTED'], 'FAILED')
+  seedState(items, failed.id, ['IMPORTED'], 'FAILED')
   items.pulls.setPr(failed.id, { number: 3, url: 'u' })
   const flight = inFlight(items, new Set())
   expect(holdIn(items, flight, mine.id)).toBeUndefined()
@@ -168,19 +169,19 @@ it('a failed task holds no one back; it is still named as an overlap', () => {
   )
   // a task in flight that holds comes first
   const running = task(['src/a.ts'])
-  items.transition(running.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, running.id, ['IMPORTED'], 'RUNNING')
   expect(fileHold(items, new Set(), mine.id)).toMatchObject({ id: running.id })
 })
 
 it('work in flight is read once: running, taken off the queue, open pull requests, with estimates', () => {
   const { items, task } = store()
   const running = task(['a.ts'])
-  items.transition(running.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, running.id, ['IMPORTED'], 'RUNNING')
   const taken = task(['b.ts'])
   const unestimated = task(null)
-  items.transition(unestimated.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, unestimated.id, ['IMPORTED'], 'RUNNING')
   const pr = task(['c.ts'])
-  items.transition(pr.id, ['IMPORTED'], 'PR_OPEN')
+  seedState(items, pr.id, ['IMPORTED'], 'PR_OPEN')
   items.pulls.setPr(pr.id, { number: 5, url: 'u' })
   // running with a pull request (an update): listed once, as running
   items.pulls.setPr(running.id, { number: 6, url: 'u' })
@@ -221,9 +222,9 @@ it('a task between rounds of the review loop holds an overlapping one back', () 
   const mine = task(['src/a.ts'])
   const looping = task(['src/a.ts'])
   // round 1 ran; the loop queued round 2, no pull request yet
-  items.transition(looping.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, looping.id, ['IMPORTED'], 'RUNNING')
   ran(items, looping.id)
-  items.transition(looping.id, ['RUNNING'], 'QUEUED')
+  seedState(items, looping.id, ['RUNNING'], 'QUEUED')
   const hold = fileHold(items, new Set(), mine.id)
   expect(hold).toMatchObject({
     id: looping.id,
@@ -239,7 +240,7 @@ it('a task between rounds of the review loop holds an overlapping one back', () 
   if (hold) items.say(mine.id, 'state', heldEvent(hold))
   expect(wasHeld(items, mine.id)).toBe(true)
   // round 2 opens the pull request: held by it now
-  items.transition(looping.id, ['QUEUED'], 'PR_OPEN')
+  seedState(items, looping.id, ['QUEUED'], 'PR_OPEN')
   items.pulls.setPr(looping.id, { number: 4, url: 'u' })
   expect(fileHold(items, new Set(), mine.id)).toMatchObject({ why: 'pr', pr: 4 })
 })
@@ -248,19 +249,19 @@ it('a task waiting for a person, or in local review, holds back until it is done
   const { items, task } = store()
   const mine = task(['src/a.ts'])
   const asking = task(['src/'])
-  items.transition(asking.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, asking.id, ['IMPORTED'], 'RUNNING')
   ran(items, asking.id)
-  items.transition(asking.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+  seedState(items, asking.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
   expect(fileHold(items, new Set(), mine.id)).toMatchObject({
     id: asking.id,
     state: 'WAITING_FOR_HUMAN',
     why: 'started',
     files: ['src/a.ts'],
   })
-  items.transition(asking.id, ['WAITING_FOR_HUMAN'], 'REVIEW')
+  seedState(items, asking.id, ['WAITING_FOR_HUMAN'], 'REVIEW')
   expect(fileHold(items, new Set(), mine.id)).toMatchObject({ id: asking.id, state: 'REVIEW' })
   for (const done of ['COMPLETED', 'CANCELLED', 'FAILED'] as const) {
-    items.transition(asking.id, ['REVIEW', 'COMPLETED', 'CANCELLED', 'FAILED'], done)
+    seedState(items, asking.id, ['REVIEW', 'COMPLETED', 'CANCELLED', 'FAILED'], done)
     expect(fileHold(items, new Set(), mine.id)).toBeUndefined()
     expect(idleOverlap(items, inFlight(items, new Set()), mine.id)).toBeUndefined()
   }
@@ -271,9 +272,9 @@ it('a task that has not run yet holds no one, wherever its preflight stopped it'
   const mine = task(['src/a.ts'])
   // stopped at the preflight's gate: no write run, nothing of it on the base yet
   const gated = task(['src/a.ts'])
-  items.transition(gated.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+  seedState(items, gated.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
   const queued = task(['src/a.ts'])
-  items.transition(queued.id, ['IMPORTED'], 'QUEUED')
+  seedState(items, queued.id, ['IMPORTED'], 'QUEUED')
   expect(fileHold(items, new Set(), mine.id)).toBeUndefined()
   expect(inFlight(items, new Set())).toEqual([])
 })
@@ -329,9 +330,9 @@ it('a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_day
   const { items, task } = store()
   const mine = task(['src/a.ts'])
   const asking = task(['src/a.ts'])
-  items.transition(asking.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, asking.id, ['IMPORTED'], 'RUNNING')
   ran(items, asking.id)
-  items.transition(asking.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+  seedState(items, asking.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
   items.event(asking.id, 'agent', 'message', 'which format?')
   const hold = (staleDays?: number) =>
     holdIn(items, inFlight(items, new Set()), mine.id, staleDays === undefined ? {} : { staleDays })
@@ -368,7 +369,7 @@ it('a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_day
   )
 
   // in REVIEW with an open pull request: stale by its state, the pull request named
-  items.transition(asking.id, ['WAITING_FOR_HUMAN'], 'REVIEW')
+  seedState(items, asking.id, ['WAITING_FOR_HUMAN'], 'REVIEW')
   items.pulls.setPr(asking.id, { number: 8, url: 'u' })
   age(items, asking.id, 4)
   expect(hold()).toBeUndefined()
@@ -401,9 +402,9 @@ it("a REVIEW task whose only entries in its quiet days are the PR sync's goes st
   const { items, task } = store()
   const mine = task(['src/a.ts'])
   const idle = task(['src/a.ts'])
-  items.transition(idle.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, idle.id, ['IMPORTED'], 'RUNNING')
   ran(items, idle.id)
-  items.transition(idle.id, ['RUNNING'], 'REVIEW')
+  seedState(items, idle.id, ['RUNNING'], 'REVIEW')
   items.pulls.setPr(idle.id, { number: 6, url: 'u' })
   age(items, idle.id, 4)
   // the sync went on writing about its pull request: CI, a conflict, a base move
@@ -429,9 +430,9 @@ it('reads when the work last moved for all tasks in flight in one query', () => 
   const { items, task } = store()
   const ids = [task(['src/a.ts']), task(['src/b.ts'])].map((t) => t.id)
   for (const id of ids) {
-    items.transition(id, ['IMPORTED'], 'RUNNING')
+    seedState(items, id, ['IMPORTED'], 'RUNNING')
     ran(items, id)
-    items.transition(id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+    seedState(items, id, ['RUNNING'], 'WAITING_FOR_HUMAN')
   }
   const spy = vi.spyOn(items, 'lastActivity')
   expect(inFlight(items, new Set())).toHaveLength(2)
@@ -445,24 +446,24 @@ it('a running task, one between rounds and one with an open pull request in PR_O
   const { items, task } = store()
   const mine = task(['src/a.ts'])
   const running = task(['src/a.ts'])
-  items.transition(running.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, running.id, ['IMPORTED'], 'RUNNING')
   age(items, running.id, 30)
   expect(holdIn(items, inFlight(items, new Set()), mine.id)).toMatchObject({ id: running.id })
-  items.transition(running.id, ['RUNNING'], 'CANCELLED')
+  seedState(items, running.id, ['RUNNING'], 'CANCELLED')
   const pr = task(['src/a.ts'])
-  items.transition(pr.id, ['IMPORTED'], 'PR_OPEN')
+  seedState(items, pr.id, ['IMPORTED'], 'PR_OPEN')
   items.pulls.setPr(pr.id, { number: 2, url: 'u' })
   age(items, pr.id, 30)
   expect(holdIn(items, inFlight(items, new Set()), mine.id)).toMatchObject({ id: pr.id })
-  items.transition(pr.id, ['PR_OPEN'], 'COMPLETED')
+  seedState(items, pr.id, ['PR_OPEN'], 'COMPLETED')
   const looping = task(['src/a.ts'])
-  items.transition(looping.id, ['IMPORTED'], 'RUNNING')
+  seedState(items, looping.id, ['IMPORTED'], 'RUNNING')
   ran(items, looping.id)
-  items.transition(looping.id, ['RUNNING'], 'QUEUED')
+  seedState(items, looping.id, ['RUNNING'], 'QUEUED')
   age(items, looping.id, 30)
   expect(holdIn(items, inFlight(items, new Set()), mine.id)).toMatchObject({ id: looping.id })
   // taken off the queue (about to run) in REVIEW: counts as running
-  items.transition(looping.id, ['QUEUED'], 'REVIEW')
+  seedState(items, looping.id, ['QUEUED'], 'REVIEW')
   age(items, looping.id, 30)
   expect(holdIn(items, inFlight(items, new Set([looping.id])), mine.id)).toMatchObject({
     id: looping.id,

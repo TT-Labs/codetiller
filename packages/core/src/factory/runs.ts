@@ -51,7 +51,6 @@ import {
   saysTheSame,
   type WorkItem,
   type WorkRun,
-  type WorkState,
 } from './model.js'
 import type { RunLimitSources } from './model-limits.js'
 import { commitMessage } from './naming.js'
@@ -84,6 +83,7 @@ import {
   registryFacts,
 } from './registry-facts.js'
 import type { TaskRepo } from './repo.js'
+import type { From } from './transitions.js'
 import { unstableSection } from './unstable.js'
 
 /**
@@ -140,6 +140,14 @@ export class Runs {
   /** {@link execute} once the run's cap is decided (and, with a cap, its share of the day held). */
   private async start(id: string, dailyCap: boolean) {
     const limits = this.deps.preflight
+    const { moves } = this.items
+    // said even when the task has left the run meanwhile (cancelled)
+    const failed = (why: string) => {
+      const note = () => {
+        this.items.event(id, 'factory', 'state', why)
+      }
+      moves.fail(id, ['PREFLIGHT', 'RUNNING'], { moved: note, missed: note })
+    }
     const fail = (e: unknown) => {
       // the rest of the day is held by other runs in flight: back to the queue, behind them
       if (e instanceof DailyBudgetReservedError)
@@ -149,12 +157,10 @@ export class Runs {
       if (e instanceof DailyBudgetSpentError) return this.notStarted(id, ['PREFLIGHT', 'RUNNING'])
       // nothing ran, and nothing will: the next step is the human's, outside the task
       if (e instanceof StartedElsewhereError) {
-        this.items.transition(id, ['PREFLIGHT', 'RUNNING'], 'FAILED')
-        this.items.event(id, 'factory', 'state', `not started: ${e.message}`)
+        failed(`not started: ${e.message}`)
         return true
       }
-      this.items.transition(id, ['PREFLIGHT', 'RUNNING'], 'FAILED')
-      this.items.event(id, 'factory', 'state', `run error: ${(e as Error).message.slice(0, 500)}`)
+      failed(`run error: ${(e as Error).message.slice(0, 500)}`)
       return false
     }
     // the run may push another head: the factory's own auto-merge is not left on meanwhile (best
@@ -165,7 +171,7 @@ export class Runs {
     /** where the task stands as the write run is about to start */
     let from: 'QUEUED' | 'PREFLIGHT' = 'QUEUED'
     if (limits && this.base.gates.wantsPreflight(id)) {
-      if (!this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
+      if (!moves.assess(id, { missed: () => {} })) return
       let go: boolean | 'cut_off'
       try {
         go = await this.preflight(this.base.mustGet(id), limits, dailyCap)
@@ -185,14 +191,15 @@ export class Runs {
       if (
         go &&
         this.base.holds.fileHold(id) &&
-        this.items.transition(id, ['PREFLIGHT'], 'QUEUED')
+        moves.requeue(id, ['PREFLIGHT'], { missed: () => {} })
       ) {
+        // after the move: what the task was last said to wait for is kept in memory
         this.base.holds.fileHold(id, { note: true })
         return
       }
       // the human gate: enqueue again (with answers / to run anyway), split, or cancel
       if (!go) {
-        if (this.items.transition(id, ['PREFLIGHT'], 'WAITING_FOR_HUMAN'))
+        if (moves.gate(id, ['PREFLIGHT'], { missed: () => {} }))
           this.base.log(`${id}: preflight → WAITING_FOR_HUMAN`)
         return
       }
@@ -201,7 +208,7 @@ export class Runs {
     // the approach: written read-only while the task shows PREFLIGHT, then a person approves or
     // replaces it (`Factory.approveApproach`, `correctApproach`); the write run waits for that
     if (this.base.gates.wantsApproach(id)) {
-      if (from === 'QUEUED' && !this.items.transition(id, ['QUEUED'], 'PREFLIGHT')) return
+      if (from === 'QUEUED' && !moves.assess(id, { missed: () => {} })) return
       let out: Awaited<ReturnType<Runs['approach']>>
       try {
         out = await this.approach(this.base.mustGet(id), dailyCap)
@@ -212,11 +219,11 @@ export class Runs {
       }
       // cut off by the rate limit: back in the queue (or FAILED); cancelled: stays so
       if (out === 'cut_off' || out === 'cancelled') return
-      if (this.items.transition(id, ['PREFLIGHT'], 'WAITING_FOR_HUMAN'))
+      if (moves.gate(id, ['PREFLIGHT'], { missed: () => {} }))
         this.base.log(`${id}: approach ${out} → WAITING_FOR_HUMAN`)
       return
     }
-    if (!this.items.transition(id, [from], 'RUNNING')) return
+    if (!moves.startRun(id, [from], { missed: () => {} })) return
     try {
       await this.runAgent(this.base.mustGet(id), dailyCap)
     } catch (e) {
@@ -285,7 +292,7 @@ export class Runs {
     const day = this.base.securityDay
     const share = day.share(item.repo, security, id, budget)
     if (share === 'spent') return !this.notStarted(id, ['QUEUED'])
-    if (share === 'held') return !this.waitsForDay(id, ['QUEUED'])
+    if (share === 'held') return !this.waitsForDay(id, [])
     day.reserve(id, item.repo, share)
     return true
   }
@@ -293,29 +300,38 @@ export class Runs {
   /**
    * What is left of the day is not spent but held by other runs in flight: the task waits in
    * the queue (an assessment it has stays) and is tried again when one of them ends or the day
-   * does. True.
+   * does. `from`: the states it goes back to the queue from; one still queued makes no move. True.
    */
-  private waitsForDay(id: string, from: readonly WorkState[]): true {
+  private waitsForDay(id: string, from: readonly From<'requeue'>[]): true {
     const item = this.base.mustGet(id)
-    if (item.state !== 'QUEUED' && !this.items.transition(id, from, 'QUEUED')) return true
-    this.base.securityDay.wait(id)
     const said = waitsForBudgetEvent(item.repo)
     // said once per wait, not each time it is looked at again
     const last = this.items.events(id).at(-1)
-    if (!last || !saysTheSame(last, said)) {
-      this.items.say(id, 'state', said)
-      this.base.log(`${id}: ${said.text}`)
+    const again = last !== undefined && saysTheSame(last, said)
+    const note = () => {
+      if (!again) this.items.say(id, 'state', said)
     }
+    if (item.state === 'QUEUED') note()
+    else if (!this.items.moves.requeue(id, from, { moved: note, missed: () => {} })) return true
+    this.base.securityDay.wait(id)
+    if (!again) this.base.log(`${id}: ${said.text}`)
     return true
   }
 
   /** The daily cost limit is spent: the run does not start (see `dailyBudgetSpent`). True. */
-  private notStarted(id: string, from: readonly WorkState[]): true {
+  private notStarted(id: string, from: readonly (From<'unstart'> & From<'gate'>)[]): true {
     const item = this.base.mustGet(id)
-    if (this.items.transitionUnrun(id, from, 'IMPORTED'))
-      this.items.say(id, 'state', notStartedEvent(item.repo, 'IMPORTED'))
-    else if (this.items.transition(id, from, 'WAITING_FOR_HUMAN'))
-      this.items.say(id, 'state', notStartedEvent(item.repo, 'WAITING_FOR_HUMAN'))
+    const { moves } = this.items
+    const note = (to: 'IMPORTED' | 'WAITING_FOR_HUMAN') => () => {
+      this.items.say(id, 'state', notStartedEvent(item.repo, to))
+    }
+    moves.unstart(id, from, {
+      moved: note('IMPORTED'),
+      // it has run: a human decides
+      missed: () => {
+        moves.gate(id, from, { moved: note('WAITING_FOR_HUMAN'), missed: () => {} })
+      },
+    })
     this.base.log(`${id}: daily cost limit of ${item.repo} spent: not started`)
     return true
   }
@@ -1056,7 +1072,7 @@ Asking once more.`
     const prepared = await this.workspace(queued)
     const { ws, repo } = prepared
     if (!(await this.registryGate(prepared.item, repo, profile.image, ws))) {
-      this.items.transition(queued.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+      items.moves.gate(queued.id, ['RUNNING'], { missed: () => {} })
       return
     }
     // the facts may have gone into the task's text
@@ -1291,13 +1307,17 @@ Asking once more.`
     const limits = this.base.rateLimits
     const until = new Date(limits.now() + backoffSeconds(n, retryAfterS) * 1000)
     limits.hold(model, until.getTime())
+    // on the timeline whether or not the task moves: the mark is the run's
+    const mark = (said: Said) => () => {
+      items.say(id, 'state', said, runId)
+    }
     if (n > RATE_LIMIT_RETRIES) {
-      items.say(id, 'state', exhaustedEvent(model, until, n), runId)
-      items.transition(id, [from], 'FAILED')
+      const note = mark(exhaustedEvent(model, until, n))
+      items.moves.fail(id, [from], { moved: note, missed: note })
       return false
     }
-    items.say(id, 'state', retryEvent(model, until, n), runId)
-    items.transition(id, [from], 'QUEUED')
+    const note = mark(retryEvent(model, until, n))
+    items.moves.requeue(id, [from], { moved: note, missed: note })
     limits.holdTask(id, model, until.getTime())
     return true
   }
@@ -1330,24 +1350,28 @@ Asking once more.`
     const { run, dir, signal, text } = r
     const runId = run.id
     if (r.exit !== 'ok') {
-      items.transition(item.id, ['RUNNING'], 'FAILED')
       // a limit that ended the run is named with its value; otherwise the exit
       const limit = limitHit(r, r.limits, { from: r.limitsFrom, model: r.model })
       const why = limit ?? `agent ${r.exit}`
       const tail = !limit && r.exit === 'error' ? stderrTail(r.stderr) : ''
-      items.event(
-        item.id,
-        'factory',
-        'state',
-        `${why}; enqueue again to retry${tail ? `\nagent.stderr.log ends with:\n${tail}` : ''}`,
-        runId,
-      )
+      const note = () => {
+        items.event(
+          item.id,
+          'factory',
+          'state',
+          `${why}; enqueue again to retry${tail ? `\nagent.stderr.log ends with:\n${tail}` : ''}`,
+          runId,
+        )
+      }
+      items.moves.fail(item.id, ['RUNNING'], { moved: note, missed: note })
       return `**Run ${run.seq} failed** (${why}). Comment \`/tiller\` to retry.`
     }
     if (signal === 'needs_human') {
       const question = text || '(no question text)'
-      items.event(item.id, 'agent', 'question', question, runId)
-      items.transition(item.id, ['RUNNING'], 'WAITING_FOR_HUMAN')
+      const ask = () => {
+        items.event(item.id, 'agent', 'question', question, runId)
+      }
+      items.moves.gate(item.id, ['RUNNING'], { moved: ask, missed: ask })
       return `**Run ${run.seq}: the agent needs an answer.**\n\n${forgeSafe(question)}\n\nAnswer with a comment starting with \`/tiller\`.`
     }
     const note = signal === 'none' ? '\n\n(agent ended without a TILLER: status line)' : ''
@@ -1357,7 +1381,8 @@ Asking once more.`
     )
     // a review round sent back: the next run starts once this one is done (the worker's
     // `active` set keeps the two apart)
-    items.transition(item.id, ['RUNNING'], d.requeued ? 'QUEUED' : d.pushed ? 'PR_OPEN' : 'REVIEW')
+    if (d.requeued) items.moves.startRound(item.id, { missed: () => {} })
+    else items.moves.finish(item.id, d.pushed ? 'PR_OPEN' : 'REVIEW', { missed: () => {} })
     // what was pushed: the factory may have committed a lockfile on top of the run's commit
     const pushed = d.pushed ? await this.base.paths.repo(item.id).head() : r.head
     return [

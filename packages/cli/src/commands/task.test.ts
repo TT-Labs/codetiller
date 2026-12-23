@@ -150,7 +150,8 @@ describe('the approach step', () => {
       turns: 5,
       duration_s: 9,
     })
-    expect(items.transition(id, ['QUEUED'], 'WAITING_FOR_HUMAN')).toBe(true)
+    expect(items.get(id)?.state).toBe('QUEUED')
+    items.store.sql.run('UPDATE work_items SET state = ? WHERE id = ?', 'WAITING_FOR_HUMAN', id)
   }
 
   it('enqueue --approach stops the task at the gate; a plain enqueue there is refused', async () => {
@@ -327,7 +328,7 @@ describe('a part of a split waiting for the part before it', () => {
     ])
 
     out = []
-    items.transition(before, ['IMPORTED'], 'CANCELLED')
+    items.store.sql.run('UPDATE work_items SET state = ? WHERE id = ?', 'CANCELLED', before)
     expect(await show(id)).toEqual([
       `waits      held: ${before}, the part before it, was cancelled and not replaced. It starts when a person queues it with --out-of-order, or when ${before} is replaced (split, or another attempt of it picked)`,
     ])

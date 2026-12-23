@@ -1081,7 +1081,11 @@ describe("answers at the preflight's gate", () => {
       turns: null,
       duration_s: null,
     })
-    items.transition(task.id, ['IMPORTED'], 'WAITING_FOR_HUMAN')
+    items.store.sql.run(
+      'UPDATE work_items SET state = ? WHERE id = ?',
+      'WAITING_FOR_HUMAN',
+      task.id,
+    )
     const factory = new Factory({
       items,
       sandbox: new DockerSandbox(),
@@ -1514,7 +1518,9 @@ describe("the approach before the first run: a person's, never an MCP client's",
       turns: 5,
       duration_s: 30,
     })
-    expect(items.transition(id, ['IMPORTED'], 'WAITING_FOR_HUMAN')).toBe(true)
+    expect(
+      items.store.sql.run('UPDATE work_items SET state = ? WHERE id = ?', 'WAITING_FOR_HUMAN', id),
+    ).toBe(1)
     return id
   }
 
