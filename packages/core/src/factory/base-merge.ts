@@ -1,5 +1,6 @@
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { restoreContext } from '../context/overlay.js'
 import { UserError } from '../util/errors.js'
 import type { FactoryBase } from './base.js'
 import type { WorkItem } from './model.js'
@@ -45,6 +46,8 @@ export async function mergeBase(
 ): Promise<{ head: string } | { conflicts: string[] }> {
   if (await repo.merging()) throw new OpenUpdateError()
   const naming = await base.naming(item.repo, item.base_commit)
+  // a run killed with the factory left its context overlay in the tree: not work to keep
+  await restoreContext(repo)
   // anything left uncommitted in the workspace would make git refuse the merge
   await repo.commitAll(commitMessage(naming, item, 'Keep the work in progress before the update'))
   await repo.fetch(base.deps.workspaces.repoCache(item.repo), head)

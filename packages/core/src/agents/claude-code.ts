@@ -32,6 +32,40 @@ export function parseClaudeStream(transcript: string): ResultEvent | undefined {
   return undefined
 }
 
+const SESSION_ID = /^[A-Za-z0-9-]+$/
+
+/**
+ * The session of a run: what its `result` event says, else its `init` event, the first thing
+ * Claude Code writes. A run that was stopped (its time limit, a container that ended) has no
+ * `result`, but its session is in the state dir up to where it stopped, prompt included, and
+ * `--resume` goes on from there (checked with a killed CLI, 2.1.352). An id `--resume` would not
+ * be given is none.
+ */
+export function claudeSession(transcript: string, result?: ResultEvent): string | undefined {
+  let id: unknown = result?.session_id
+  if (id === undefined)
+    for (const line of transcript.split('\n')) {
+      if (!line.includes('"init"')) continue
+      try {
+        const ev = JSON.parse(line) as { type?: string; subtype?: string; session_id?: unknown }
+        if (ev.type !== 'system' || ev.subtype !== 'init') continue
+        id = ev.session_id
+        break
+      } catch {
+        // non-JSON noise
+      }
+    }
+  return typeof id === 'string' && SESSION_ID.test(id) ? id : undefined
+}
+
+/**
+ * `--resume` of a session that is not in the state dir: an error result before the first turn,
+ * under the id that was asked for, and no `init` event (checked with 2.1.352). A session that
+ * started and failed at once (no model API) has its `init`.
+ */
+const sessionLost = (transcript: string, result?: ResultEvent) =>
+  result?.is_error === true && result.num_turns === 0 && !claudeSession(transcript)
+
 const STATE_DIR = '/tiller/claude'
 
 /**
@@ -77,7 +111,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   request(input: AgentRunInput): ExecRequest {
     const { image, workspace, promptFile, setup, volumes, tmpfs, config, env } = input
     const { stateDir, resumeSession, onStdout, readOnly, network, untrustedTree } = input
-    if (resumeSession && !/^[A-Za-z0-9-]+$/.test(resumeSession))
+    if (resumeSession && !SESSION_ID.test(resumeSession))
       throw new Error(`bad session id ${resumeSession}`)
     const claude = [
       'claude -p "$(cat /tiller/prompt.md)"',
@@ -122,6 +156,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const res = await input.sandbox.exec(this.request(input))
     const ev = parseClaudeStream(res.stdout)
     const { version, stderr } = takeHarnessVersion(res.stderr)
+    const lost = Boolean(input.resumeSession) && sessionLost(res.stdout, ev)
     const exit = res.stopped
       ? 'error'
       : res.timedOut
@@ -149,7 +184,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           ? { limit: 'max_turns' as const }
           : {}),
       ...(ev?.is_error ? { result_is_error: true as const } : {}),
-      session_id: ev?.session_id,
+      ...(lost ? { session_lost: true as const } : { session_id: claudeSession(res.stdout, ev) }),
     }
   }
 }
