@@ -27,7 +27,7 @@ The script takes its settings from the environment:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TILLER_HOME` | `/var/lib/tiller` | The working directory on the host. Must be an absolute path. |
+| `TILLER_HOME` | `/var/lib/tiller` | The working directory on the host: a directory of its own, which the script gives to uid 1000 and closes to other users. An absolute path without `.` or `..` parts. Refused: `/`, a system directory (`/etc`, `/usr`, `/var`, `/var/lib`, `/srv`, `/opt`, `/tmp` and the like) and a home directory itself (`/root`, `/home/<user>`, your `$HOME`); a directory inside one is fine. |
 | `TILLER_PORT` | `4317` | The port on the host. |
 | `TILLER_URL` | `http://127.0.0.1:<port>` | The address people open the UI at. |
 | `TILLER_BIND` | `127.0.0.1` | The address the port is published on. |
@@ -46,6 +46,8 @@ What the script does, in order:
 3. Writes its settings to `.env` next to itself and starts the factory with `compose.yaml`.
 4. Removes the images of releases older than the previous one ([Upgrade](#upgrade)).
 5. Runs `tiller setup` inside the container: pulls the sandbox image `ghcr.io/tt-labs/codetiller-base` of the same release (a few gigabytes) and runs `tiller doctor`.
+
+The script exits 0 when all of this worked. On a new installation `doctor` fails on one check, the model key, which is the [next step](#add-the-credentials): that alone does not fail the script. A sandbox image that could not be pulled, or any other failed check, does (exit 1).
 
 On a clean Docker (Colima, 4 CPUs, 8 GB) the script ran for about 11 minutes, nearly all of it pulling the sandbox image; the dashboard answered after the first minute. Adding the credentials and a repository, and taking a small task to a draft pull request, add a few minutes more ([Quickstart](quickstart.md) has the times per step).
 

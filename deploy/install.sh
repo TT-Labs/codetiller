@@ -4,7 +4,7 @@
 # older than the one before. Safe to run again. Needs only compose.yaml next to it.
 #   TILLER_VERSION  release to install, e.g. 0.1.0 (default: the latest)
 #   TILLER_BUILD=1  build the images from this checkout instead of pulling them
-#   TILLER_HOME   working dir on the host (default /var/lib/tiller)
+#   TILLER_HOME   working dir on the host, a directory of its own (default /var/lib/tiller)
 #   TILLER_PORT   port on the host (default 4317)
 #   TILLER_URL    address people open the UI at (default http://127.0.0.1:$TILLER_PORT)
 #   TILLER_BIND   address the port is published on (default 127.0.0.1)
@@ -17,7 +17,39 @@ url=${TILLER_URL:-http://127.0.0.1:$port}
 bind=${TILLER_BIND:-127.0.0.1}
 version=${TILLER_VERSION:-latest}
 
-case "$home" in /*) ;; *) echo "TILLER_HOME must be an absolute path: $home" >&2; exit 1 ;; esac
+# The working dir is created as root on the docker host, given to uid 1000 and closed to others
+# (chown, chmod 750): a directory of the system, named by mistake, would be taken from its owner.
+check_home() {
+  case "$1" in
+    /) echo "TILLER_HOME must not be /" >&2; return 1 ;;
+    /*) ;;
+    *) echo "TILLER_HOME must be an absolute path: $1" >&2; return 1 ;;
+  esac
+  # the directory made is the one named: no part that leads elsewhere
+  case "$1/" in
+    */./*|*/../*|*//*)
+      echo "TILLER_HOME must be a plain path, without . or .. parts or doubled slashes: $1" >&2
+      return 1 ;;
+  esac
+  own="give it a directory of its own, e.g."
+  if [ "$1" = "${HOME:-}" ]; then
+    echo "TILLER_HOME must not be a home directory: $own $1/tiller" >&2
+    return 1
+  fi
+  case "$1" in
+    /home/*/*) ;;
+    /root|/home/*)
+      echo "TILLER_HOME must not be a home directory: $own $1/tiller" >&2
+      return 1 ;;
+    /bin|/boot|/dev|/dev/*|/etc|/etc/*|/home|/lib|/lib32|/lib64|/media|/mnt|/opt|/proc|/proc/*|/run|/sbin|/srv|/sys|/sys/*|/tmp|/usr|/usr/bin|/usr/lib|/usr/local|/usr/sbin|/usr/share|/var|/var/lib|/var/lib/docker|/var/lib/docker/*|/var/cache|/var/log|/var/run|/var/tmp)
+      echo "TILLER_HOME must not be a directory of the system ($1): $own /var/lib/tiller" >&2
+      return 1 ;;
+  esac
+}
+
+# a trailing slash names the same directory
+while [ "$home" != / ] && [ "${home%/}" != "$home" ]; do home=${home%/}; done
+check_home "$home" || exit 1
 docker version >/dev/null || { echo "docker does not answer" >&2; exit 1; }
 docker compose version >/dev/null || { echo "docker compose (v2) is needed" >&2; exit 1; }
 
@@ -89,7 +121,24 @@ if [ "${TILLER_BUILD:-}" != 1 ]; then
   prune_older_releases "$release"
 fi
 echo "== sandbox image and checks"
-docker compose -f "$here/compose.yaml" exec -T tiller tiller setup || true
+# shown as it runs (the pull takes minutes) and kept, to tell what failed
+out=$(mktemp)
+trap 'rm -f "$out" "$out.status"' EXIT
+{
+  status=0
+  docker compose -f "$here/compose.yaml" exec -T tiller tiller setup 2>&1 || status=$?
+  echo "$status" > "$out.status"
+} | tee "$out"
+status=$(cat "$out.status" 2>/dev/null || echo 1)
 echo
 echo "secrets:  $home/.env on the docker host (then: docker compose -f $here/compose.yaml restart)"
 echo "the link: docker compose -f $here/compose.yaml logs tiller | grep 'tiller ui'"
+[ "$status" = 0 ] && exit 0
+# A new installation has no model key yet: that one failed check is the next step, not a failed
+# setup. Anything else (the sandbox image not pulled, another failed check) is.
+if grep -q '^FAIL  *model key ' "$out" && ! grep '^FAIL' "$out" | grep -qv '^FAIL  *model key '; then
+  echo "next:     put the model key into $home/.env, restart, and run: docker compose -f $here/compose.yaml exec tiller tiller doctor"
+  exit 0
+fi
+echo "setup failed (exit $status): see above; run it again with: docker compose -f $here/compose.yaml exec tiller tiller setup" >&2
+exit 1
