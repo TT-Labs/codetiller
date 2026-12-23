@@ -80,6 +80,15 @@ export const taskRoutes = (ctx: ServerContext) => {
       : undefined
   }
 
+  /** the harness of the task's config; undefined when the config cannot be read any more */
+  const taskHarness = (id: string) =>
+    factory()
+      .modelOf(id)
+      .then(
+        (m) => m.harness,
+        () => undefined,
+      )
+
   /** the task's approach as the page shows it; `state` says where it stands */
   const approachOf = (id: string) => {
     const a = factory().items.approach(id)
@@ -466,7 +475,9 @@ export const taskRoutes = (ctx: ServerContext) => {
         const run = ownRun(c.req.param('id'), c.req.param('runId'))
         if (!run) return c.json({ error: 'run not found' }, 404)
         const raw = (await readRunFile(run.id, 'transcript.jsonl')) ?? ''
+        // a preflight's or an approach's run records no config of its own: it ran on the task's
         const harness = (ctx.store.getConfig(run.config_id)?.harness ??
+          (await taskHarness(c.req.param('id'))) ??
           'claude-code') as Config['harness']
         return c.json({ events: parseTranscript(harness, raw) })
       })

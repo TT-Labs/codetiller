@@ -1584,6 +1584,40 @@ describe("the approach before the first run: a person's, never an MCP client's",
       headers: { host: 'localhost', ...asToken },
     })
     expect(transcript.status).toBe(200)
+    // it ran on the task's harness, and is read as that harness writes it
+    await mkdir(join(root, 'configs'), { recursive: true })
+    await writeFile(
+      join(root, 'configs', 'oc.yaml'),
+      'name: oc\nharness: opencode\nmodel: local-model\nskills: []\nprompt_template: p.md\nlimits: { max_turns: 10, timeout_s: 60, budget_usd: 1 }\n',
+    )
+    const other = items.create({
+      title: 'On OpenCode',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'oc',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    }).id
+    items.requestApproach(other)
+    items.setApproachWritten(other, {
+      agent_text: WRITTEN,
+      run_id: `ap-${other}`,
+      cost_usd: 0,
+      turns: 1,
+      duration_s: 3,
+    })
+    await writeFile(
+      join(await own.runDir(`ap-${other}`), 'transcript.jsonl'),
+      `${JSON.stringify({ type: 'text', part: { text: 'Sort by date.' } })}\n`,
+    )
+    const read = await app.request(`/api/tasks/${other}/runs/ap-${other}/transcript`, {
+      headers: { host: 'localhost', ...asToken },
+    })
+    expect(((await read.json()) as { events: unknown[] }).events).toEqual([
+      { kind: 'text', role: 'assistant', text: 'Sort by date.' },
+    ])
     // a plain enqueue does not start the run past the gate
     const plain = await post(`/api/tasks/${id}/enqueue`, { skipPreflight: true }, asToken)
     expect(plain.status).toBe(400)
