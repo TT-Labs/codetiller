@@ -747,6 +747,7 @@ function taskPick(id: string) {
 /**
  * The factory's lines of one command, printed as they come and kept: an error the factory already
  * said (`intake o/r: …` for the error `o/r: …`) is not printed again, one it did not say is.
+ * Either way stderr gets a line.
  */
 function saidOnce() {
   const said: string[] = []
@@ -755,16 +756,25 @@ function saidOnce() {
       said.push(m)
       console.log(m)
     },
-    rest: (errors: string[]) => errors.filter((e) => !said.some((m) => m.endsWith(e))),
+    /** stderr always says that the command failed: the errors not yet said, then how many there were */
+    report: (errors: string[]) => {
+      if (!errors.length) return
+      const rest = errors.filter((e) => !said.some((m) => m.endsWith(e)))
+      for (const e of rest) console.error(e)
+      const above = errors.length - rest.length
+      console.error(
+        `${errors.length} error(s)${above === errors.length ? ': see the lines above' : above ? `, ${above} of them in the lines above` : ''}`,
+      )
+    },
   }
 }
 
 async function taskImport() {
-  const { log, rest } = saidOnce()
+  const { log, report } = saidOnce()
   await withFactory(async (factory) => {
     const { created, closed, queued, errors } = await factory.importIssues()
     if (errors.length) process.exitCode = 1
-    for (const e of rest(errors)) console.error(e)
+    report(errors)
     for (const i of created) console.log(`${i.id}  ${i.repo}  ${i.title}  ${i.external_url}`)
     for (const id of closed) console.log(`${id}  cancelled: its alerts are fixed or dismissed`)
     for (const id of queued) console.log(`${id}  queued automatically (security.queue: auto)`)
@@ -829,11 +839,11 @@ function taskMetrics() {
 }
 
 async function taskSync() {
-  const { log, rest } = saidOnce()
+  const { log, report } = saidOnce()
   await withFactory(async (factory) => {
     const { queued, closed, errors } = await factory.syncPrs()
     if (errors.length) process.exitCode = 1
-    for (const e of rest(errors)) console.error(e)
+    report(errors)
     console.log(`${queued.length} queued${queued.length ? ` (${queued.join(', ')})` : ''}`)
     console.log(`${closed.length} closed${closed.length ? ` (${closed.join(', ')})` : ''}`)
   }, log)

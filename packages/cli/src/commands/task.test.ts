@@ -372,14 +372,18 @@ describe('errors of an import and of a sync', () => {
     }
     await tiller('import')
     expect(out).toEqual(['intake o/r: issues: HTTP 502', '0 imported'])
-    expect(err).toEqual(['o/r: T-3: alert 4 could not be read'])
+    expect(err).toEqual([
+      'o/r: T-3: alert 4 could not be read',
+      '2 error(s), 1 of them in the lines above',
+    ])
     expect(process.exitCode).toBe(1)
 
     out.length = 0
     err.length = 0
     await tiller('sync')
     expect(out).toEqual(['pr sync T-1: HTTP 502', '0 queued', '0 closed'])
-    expect(err).toEqual([])
+    // already said on stdout: stderr still says the command failed
+    expect(err).toEqual(['1 error(s): see the lines above'])
     expect(process.exitCode).toBe(1)
   })
 
