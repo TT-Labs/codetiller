@@ -26,12 +26,14 @@ codetiller is young. The path from a task to a verified draft pull request is te
 - Lockfiles written by the factory through the registry proxy, after the agent edits a manifest.
 - For npm the target version is picked from registry facts; for npm, Go and pip the resolved version is checked after the lockfile step (not vulnerable; for npm, not newly deprecated).
 - Opt-in [auto-merge](configuration.md#auto-merge) for a dependency bump that passes every rule: the factory turns on GitHub's auto-merge, never merges itself, and a human on the pull request switches it off.
+- Go modules reach an install by list: the modules the base commit names, plus the alerted one. See [Trust boundary](trust-boundary.md).
 
 **Verification and review**
 
 - The full suite, type check, lint and build on a clean export in a fresh, offline container, compared with the base commit. See [Verification](verification.md).
 - Tests known to be unstable on the default branch: found at onboarding and reported apart in verification.
 - Review before a person looks (opt-in): a second reader, a deep reader for paths that guard something, findings proven by a test the factory runs, and a [review loop](verification.md#the-review-loop-before-the-pull-request) capped by rounds and budget.
+- A change to what decides the checks is named in the verdict and the suite runs once more with it put back: test, lint and runner configuration, install settings, agent configuration. See [Verification](verification.md).
 
 **Running it**
 
@@ -39,6 +41,9 @@ codetiller is young. The path from a task to a verified draft pull request is te
 - Docker on Linux, and Kubernetes on one node.
 - Sign-in through your identity provider, with an authenticating proxy in front (oauth2-proxy, Cloudflare Access): actions recorded per person.
 - Per-model limits (`factory.model_limits`): task size, turns, time and budget.
+- A network of its own for every run and every install on Docker, and limits on what a container may write: its workspace (`factory.workspace_gb`) and its own filesystem (`factory.container_gb`). `tiller audit` measures the boundary on your host, including that one run cannot reach another.
+- One worker per working directory, and dependency volumes of single changes removed after some days without use.
+- Releases built only from a commit of `main` that CI passed and that installed on a clean host; images with a build provenance attestation, release files with checksums. Security advisories are published with the release that fixes them.
 - Dashboard: tasks, timelines, transcripts, diffs, metrics.
 - `tiller analyze`: the factory's own runs as a report (spend, rounds, what started each run).
 - Another agent as the operator: `tiller mcp` (stdio) with read tools, and write tools (create as tracker issues, queue, answer, cancel) when `server.mcp` allows them, within a daily write limit; plus a skill with the factory's context. See [Drive it from another agent](mcp.md).
