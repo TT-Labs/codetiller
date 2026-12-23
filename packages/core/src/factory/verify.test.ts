@@ -176,15 +176,36 @@ it('names the changed files that decide how the change is checked, pass or fail'
     'Makefile',
     'docs/config.md',
     'scripts/check.sh',
+    // what a coding agent loads from the tree: settings with hooks, MCP servers, skills
+    '.claude/settings.json',
+    '.claude/settings.local.json',
+    '.claude/skills/x/SKILL.md',
+    'apps/web/.claude/commands/y.md',
+    '.mcp.json',
+    '.codex/config.toml',
+    '.opencode/agent/z.md',
+    'opencode.json',
+    // prose and look-alikes are not configuration
+    'CLAUDE.md',
+    'docs/.claude.md',
+    'src/claude/settings.json',
   ]
   // only the package.json whose scripts changed counts; the profile adds its own paths
   const sensitive = sensitivePaths(changed, ['package.json'], ['^scripts/'])
   expect(sensitive).toEqual([
+    '.claude/settings.json',
+    '.claude/settings.local.json',
+    '.claude/skills/x/SKILL.md',
+    '.codex/config.toml',
     '.factory/factory.yaml',
     '.github/workflows/ci.yml',
+    '.mcp.json',
+    '.opencode/agent/z.md',
     'Makefile',
+    'apps/web/.claude/commands/y.md',
     'apps/web/vitest.config.mts',
     'biome.json',
+    'opencode.json',
     'package.json (scripts)',
     'scripts/check.sh',
     'tsconfig.build.json',
@@ -445,6 +466,19 @@ it('a change that touches no check file is verified once; one that touches only 
     baseChecks: null,
   })
   expect(runs).toHaveLength(3)
+  // an agent's settings are named for a human; no suite reads them, so no second run
+  mkdirSync(join(deps.repo.workTree, '.claude'), { recursive: true })
+  const hooks = await change({
+    '.claude/settings.json':
+      '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"x"}]}]}}\n',
+    '.mcp.json': '{"mcpServers":{}}\n',
+  })
+  expect(await verifyCommit(deps, base, hooks)).toMatchObject({
+    status: 'pass',
+    sensitive: ['.claude/settings.json', '.github/workflows/ci.yml', '.mcp.json'],
+    baseChecks: null,
+  })
+  expect(runs).toHaveLength(4)
 })
 
 it('restoring a check file never writes through a link the change planted', async () => {

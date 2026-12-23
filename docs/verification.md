@@ -145,6 +145,7 @@ The factory keeps a list of such files and reports every changed one in the verd
 - lint and type-check configuration (Biome, ESLint, golangci-lint, `tsconfig`),
 - `package.json` files whose scripts changed,
 - everything under `.factory/`,
+- what configures a coding agent: everything under a `.claude/`, `.codex/` or `.opencode/` directory, `.mcp.json`, `opencode.json`,
 - and the profile's own `sensitive_paths`.
 
 ```text

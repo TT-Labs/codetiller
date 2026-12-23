@@ -55,9 +55,12 @@ export interface VerifyDeps {
   unstable?: { tests: { suite: string; id: string }[]; mode: UnstableMode }
 }
 
-/** files only a CI service or the factory reads: restoring them changes nothing in a local suite */
+/**
+ * files only a CI service, the factory or a coding agent reads: restoring them changes nothing in
+ * a local suite
+ */
 const NOT_READ_BY_THE_SUITE =
-  /^(\.github\/|\.gitlab-ci\.yml$|\.circleci\/|\.factory\/)|(^|\/)Jenkinsfile$/
+  /^(\.github\/|\.gitlab-ci\.yml$|\.circleci\/|\.factory\/)|(^|\/)(Jenkinsfile|\.mcp\.json|opencode\.jsonc?)$|(^|\/)\.(claude|codex|opencode)\//
 
 /** Is `target` inside `root` once links are followed? A path of the change may run through a symlink. */
 async function inside(root: string, target: string): Promise<boolean> {

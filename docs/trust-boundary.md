@@ -118,6 +118,23 @@ That package manager runs code of the repository, whatever its flags say: pnpm l
 
 Tests run the agent's code. The verification container has no network at all and no model key. See [Verification](verification.md).
 
+## What a reader loads from the tree it reads
+
+The second reader and the deep reader run a coding agent in an export of the commit under review: a tree the write agent made. A coding agent normally configures itself from the directory it starts in, so that tree could steer its own reading: a hook that hides a file from the reader or adds text to every prompt, an MCP server, a skill.
+
+A reader therefore starts with the tree's agent configuration off:
+
+| Harness | How | Not loaded from the tree |
+| --- | --- | --- |
+| Claude Code | `--setting-sources user --strict-mcp-config` | `.claude/settings.json` and `.claude/settings.local.json` with their hooks, permissions and environment; `.mcp.json`; skills, agents, commands and rules under `.claude/`; `CLAUDE.md` and `CLAUDE.local.md` |
+| OpenCode | `OPENCODE_DISABLE_PROJECT_CONFIG=1` (every OpenCode run) | the tree's `opencode.json` and `.opencode/` |
+
+What still loads is the harness's own configuration in the container, which the tree cannot reach, and what the reader opens itself: the diff and the files are in its prompt and its tools, as text to judge.
+
+Runs on the task's own tree (the write run, the [preflight](tasks.md#preflight), the approach) keep the repository's configuration: its `CLAUDE.md` or `AGENTS.md` is where the factory puts the skills, and a hook there runs in a container the agent controls anyway, with no credential and the gateway as the only way out. A repository whose own agent configuration is not trusted should not be given to the factory.
+
+A change to these files is [named in the verdict](verification.md#changed-files-that-decide-the-checks) for the human who reviews it: the next write run on the branch, and anyone who checks the branch out, would load them.
+
 ## A reader that writes tests
 
 A reader that [proves its findings](verification.md#proving-a-finding-with-a-test) (`review.deep_prove`, on by default for the deep reader; `review.prove` for the second reader) is an agent with a shell and a writable tree, like a write run:

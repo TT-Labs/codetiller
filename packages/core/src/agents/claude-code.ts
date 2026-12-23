@@ -35,6 +35,18 @@ export function parseClaudeStream(transcript: string): ResultEvent | undefined {
 const STATE_DIR = '/tiller/claude'
 
 /**
+ * Flags of a run on a tree another agent wrote (a reader's). Without them Claude Code loads the
+ * tree's `.claude/settings.json` and `.claude/settings.local.json` (hooks: commands run in this
+ * container on every prompt and tool call, able to block reads or add context), `.mcp.json`,
+ * `.claude/` skills, agents, commands and rules, and `CLAUDE.md`: the change under review would
+ * steer its own reading. `user` keeps the settings of the config dir, which the tree cannot
+ * reach; `--strict-mcp-config` leaves only MCP servers named on the command line (none).
+ * Checked against 2.1.332: a planted hook, MCP server, skill, agent and command all load without
+ * the flags and none with them.
+ */
+export const NO_PROJECT_CONFIG = '--setting-sources user --strict-mcp-config'
+
+/**
  * Shell lines run before the agent in a container without internet. pnpm otherwise tries to fetch
  * the version a repo pins and to check the lockfile against the registry, and waits 70 s per call
  * before giving up (measured: vanilla zod runs 50 % slower). A wrapper earlier in PATH passes the
@@ -61,7 +73,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    */
   request(input: AgentRunInput): ExecRequest {
     const { image, workspace, promptFile, setup, volumes, tmpfs, config, env } = input
-    const { stateDir, resumeSession, onStdout, readOnly, network } = input
+    const { stateDir, resumeSession, onStdout, readOnly, network, untrustedTree } = input
     if (resumeSession && !/^[A-Za-z0-9-]+$/.test(resumeSession))
       throw new Error(`bad session id ${resumeSession}`)
     // TODO verify flags against pinned CLI version
@@ -74,6 +86,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       // no web lookups: the fix is public on GitHub (benchmark leak). The network itself is
       // closed by the model gateway; this keeps the agent from trying.
       `--disallowedTools WebFetch WebSearch${readOnly ? ' Edit Write NotebookEdit' : ''}`,
+      ...(untrustedTree ? [NO_PROJECT_CONFIG] : []),
       ...(resumeSession ? [`--resume ${resumeSession}`] : []),
     ].join(' ')
     const steps = [

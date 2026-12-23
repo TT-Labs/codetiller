@@ -534,6 +534,10 @@ const SENSITIVE_PATHS = [
   /(^|\/)tsconfig(\.[\w.-]+)?\.json$/,
   // the factory's own instructions and limits for this repository
   /^\.factory\//,
+  // what configures the coding agents that write and read the change: settings with hooks,
+  // MCP servers, skills, commands
+  /(^|\/)\.(claude|codex|opencode)\//,
+  /(^|\/)(\.mcp\.json|opencode\.jsonc?)$/,
 ]
 
 /**

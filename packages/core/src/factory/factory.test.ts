@@ -1605,6 +1605,8 @@ it('preflight blocks an oversized task with a proposed split; the agent only rea
     '--disallowedTools WebFetch WebSearch Edit Write NotebookEdit',
   )
   expect(req.cmd.join(' ')).toContain('--max-turns 30')
+  // the task's own tree, before any change: the repository's configuration and context file load
+  expect(req.cmd.join(' ')).not.toContain('--setting-sources')
   expect(req.limits.timeout_s).toBe(600)
   // limits and the issue reach the prompt; `$&` and `$$` in the issue stay literal
   // the agent is told the size that stops a task: the limit plus its tolerance
@@ -4522,6 +4524,16 @@ it('a deep reading with proving: on a throwaway export with a shell, its tests r
   expect(reader.readonly).toBeFalsy()
   expect(reader.cmd).toContain('--disallowedTools WebFetch WebSearch')
   expect(reader.cmd).not.toContain('Edit Write NotebookEdit')
+  // both readers read a tree the write agent made: nothing it configures for Claude Code loads
+  const promptOf = (q: ExecRequest) =>
+    readFileSync(q.mounts?.find((m) => m.container === '/tiller/prompt.md')?.host ?? '', 'utf8')
+  const readings = requests.filter(
+    (q) =>
+      q.cmd.join(' ').includes('claude -p') && /You are the (second|deep) reader/.test(promptOf(q)),
+  )
+  expect(readings).toHaveLength(2)
+  for (const q of readings)
+    expect(q.cmd.join(' ')).toContain('--setting-sources user --strict-mcp-config')
   const deepReq = requests.find(
     (q) =>
       q.mounts?.some((m) => m.host === reader.tree && m.container === '/workspace') &&

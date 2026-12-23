@@ -26,6 +26,7 @@ export interface Launch
     | 'tmpfs'
     | 'stateDir'
     | 'readOnly'
+    | 'untrustedTree'
     | 'resumeSession'
   > {
   sandbox: Sandbox

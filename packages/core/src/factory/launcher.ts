@@ -73,6 +73,7 @@ export class Launcher {
       promptFile,
       config: r.config,
       readOnly: !writes(r.kind) || undefined,
+      untrustedTree: reads(r.kind) || undefined,
       volumes: r.volumes,
       tmpfs: r.tmpfs,
       stateDir: r.stateDir,
@@ -189,6 +190,15 @@ export class Launcher {
  */
 export const writes = (kind: RunManifest['run']['kind']) =>
   kind === 'run' || kind === 'proving-review'
+
+/**
+ * Is the tree of a run of this kind a change another agent wrote, here to be read? Such a run
+ * loads nothing the tree configures for the harness (`AgentRunInput.untrustedTree`): the change
+ * must not steer its own reading. The other kinds work on the task's own tree and keep the
+ * repository's configuration and context file, which also carries the skills.
+ */
+export const reads = (kind: RunManifest['run']['kind']) =>
+  kind === 'review' || kind === 'proving-review'
 
 /**
  * The prompt-cache lifetime a run asks the gateway for: tiller.yaml `factory.followup.cache_ttl:

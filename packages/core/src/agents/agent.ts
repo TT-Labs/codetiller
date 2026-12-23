@@ -47,6 +47,11 @@ export interface AgentRunInput {
   stateDir?: string
   /** assessment run: workspace mounted read-only, no editing tools */
   readOnly?: boolean
+  /**
+   * the workspace is a change under review, written by another agent: the harness loads nothing
+   * the tree configures (settings and their hooks, MCP servers, skills, commands, context files)
+   */
+  untrustedTree?: boolean
   /** continue this harness session instead of starting fresh */
   resumeSession?: string
   /** live transcript chunks (dashboard follows a running agent) */
