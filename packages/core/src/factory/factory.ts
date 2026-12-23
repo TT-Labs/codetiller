@@ -280,7 +280,7 @@ export class Factory {
     const loop = this.items.loops.summary(id)
     const preflight = this.items.preflight(id)
     const approach = this.items.approach(id)
-    const parked = this.parking.of(item)
+    const parked = this.items.parked(id)
     return {
       item: taskItem(item),
       runs: runs.map((r) => taskRun(r, store.getConfig(r.config_id)?.model ?? null)),

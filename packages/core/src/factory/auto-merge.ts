@@ -35,7 +35,7 @@ import type { SecuritySettings } from './security.js'
  * A human on the pull request takes it over (#89): a comment or review by an account that is not
  * a bot and not the factory's, or a head the factory did not push. The factory then turns its
  * auto-merge off, says so on the timeline, and never turns auto-merge on again for that task. The
- * one comment that takes nothing over is a bare `/tiller park` or `/tiller unpark`.
+ * one comment that takes nothing over is the command `/tiller park` or `/tiller unpark` (`parkingOf`).
  */
 
 export type AutoMergeStep =

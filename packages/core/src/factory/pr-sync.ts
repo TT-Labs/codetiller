@@ -5,7 +5,7 @@ import { OpenUpdateError } from './base-merge.js'
 import type { BranchOps } from './branch-ops.js'
 import { branchWords } from './branches.js'
 import type { FactoryDeps, PrSync } from './deps.js'
-import { feedbackMessage, parkingCommand } from './feedback.js'
+import { feedbackMessage, mayCommand, parkingOf } from './feedback.js'
 import type { CiStatus, PrComment, PrReview } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { MergeSwitch } from './merge-switch.js'
@@ -14,6 +14,10 @@ import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
 import { type Parking, STILL_ON, StaysParkedError } from './parking.js'
 import { replyOnPr } from './pr-reply.js'
 import type { PrSyncState } from './pulls.js'
+
+/** the reply to a comment that starts like the parking command and is not it (`parkingOf`) */
+const HOW_TO_PARK =
+  '**Not parked or unparked:** the comment has more in it than the command, so it counts as any comment by a person, and the agent does not get it. To park or unpark the task, write a new comment whose first line is exactly `/tiller park` or `/tiller unpark`. Below it there may be blank lines and one signature line that starts with `—` and has at most 80 characters.'
 
 /** The forge: what happens on the pull requests of the tasks (state, comments, CI) in. */
 export class PullSync {
@@ -139,8 +143,6 @@ export class PullSync {
         }
         await this.noteActivity(item, status.author, await comments(), reviews)
         for (const comment of await comments()) {
-          // a switch on the task (`takeParking`), never a message for the agent
-          if (parkingCommand(comment)) continue
           const message = feedbackMessage(comment)
           if (!message || this.items.pulls.feedbackSeen(item.id, comment.source, comment.id))
             continue
@@ -226,7 +228,9 @@ export class PullSync {
   /**
    * `/tiller park` and `/tiller unpark`, in the order they were written. Taken in any state the
    * sync looks at, also from a queued task: they queue nothing for the agent. 👀 says that one was
-   * taken; what it could not do, and an update left to a person, is a reply. True = an unparked
+   * taken; what it could not do, and an update left to a person, is a reply. So is how to write the
+   * command, to a comment that starts like it and has more in it. A bot's comment does nothing, also
+   * when the bot may push: parking is a person's. True = an unparked
    * task's update started, or its conflicts went to the agent.
    */
   private async takeParking(
@@ -237,13 +241,23 @@ export class PullSync {
     const { forge } = this.deps
     let updated = false
     for (const comment of comments) {
-      const command = parkingCommand(comment)
-      if (!command || this.items.pulls.feedbackSeen(item.id, comment.source, comment.id)) continue
+      const command = parkingOf(comment.body)
+      if (!command || !mayCommand(comment)) continue
+      if (this.items.pulls.feedbackSeen(item.id, comment.source, comment.id)) continue
       this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
-      await forge?.acknowledge(item.repo, comment).catch(() => {})
+      if (!byPerson(undefined)(comment)) {
+        this.base.log(`${item.id}: /tiller park or unpark by the bot ${comment.author}: ignored`)
+        continue
+      }
       const by = { how: 'pr', person: comment.author } as const
       const reply = (text: string) =>
         replyOnPr(this.base, item, number, `${text}\n\n— codetiller · ${item.id}`, undefined)
+      if (command === 'unclear') {
+        await reply(HOW_TO_PARK)
+        this.base.log(`${item.id}: unclear /tiller park or unpark from ${comment.author}`)
+        continue
+      }
+      await forge?.acknowledge(item.repo, comment).catch(() => {})
       try {
         if (command === 'park') {
           const { warning } = await this.parking.park(item.id, by)
@@ -277,7 +291,9 @@ export class PullSync {
    * Remember when a person last wrote on the pull request of a PR_OPEN task: a comment or review by
    * an account that is neither a bot nor `self` (the factory's). It is what keeps a pull request
    * under slow review from going stale (`WorkItems.lastActivity`); the timeline gets no entry of
-   * it. Reviews are asked for only where `queue.overlap_stale_days` decides something.
+   * it. With nobody's word on it, that it was read is recorded all the same: only then can it go
+   * stale (`overlap.ts`). Reviews are asked for only where `queue.overlap_stale_days` decides
+   * something.
    */
   private async noteActivity(
     item: WorkItem,
@@ -288,17 +304,21 @@ export class PullSync {
     const { repos } = this.base
     if (this.items.get(item.id)?.state !== 'PR_OPEN') return
     if (repos.overlapMode(item.repo) === 'off' || repos.overlapStaleDays(item.repo) === 0) return
+    let whole = true
     const reviewed = await reviews().catch((e: Error) => {
       // what the comments say still counts; the next pass reads the reviews again
       this.base.log(`${item.id}: reviews not read: ${e.message}`)
+      whole = false
       return []
     })
     const times = [...comments, ...reviewed]
       .filter(byPerson(self))
       .map((v) => Date.parse(v.at ?? ''))
       .filter((t) => !Number.isNaN(t))
-    if (times.length)
-      this.items.pulls.setActivity(item.id, new Date(Math.max(...times)).toISOString())
+    // half a reading does not make the pull request read for the first time
+    if (!whole && !this.items.pulls.activityRead().has(item.id)) return
+    const latest = times.length ? new Date(Math.max(...times)).toISOString() : null
+    this.items.pulls.setActivity(item.id, latest)
   }
 
   /** set when the forge token turned out to lack permission to read CI: not asked again */

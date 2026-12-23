@@ -224,7 +224,7 @@ tiller task park T-12
 tiller task unpark T-12
 ```
 
-**Park** on the task page does the same, and so does the comment `/tiller park` on the pull request from [someone who may command the agent](pull-requests.md#who-may-command-the-agent).
+**Park** on the task page does the same, and so does the comment `/tiller park` on the pull request, [written exactly so](pull-requests.md#how-to-write-tiller-park-and-tiller-unpark), from [someone who may command the agent](pull-requests.md#who-may-command-the-agent).
 
 While a task is parked:
 
@@ -242,7 +242,7 @@ Tasks that ran past the parked one may have moved its base branch. **Unpark** th
 | The base branch has not moved. | Unparked, nothing to update. |
 | The base branch moved. | The update runs, and the task is unparked once it has started. |
 | The update fails, for example because GitHub cannot be reached. | The task stays parked and the error is shown. Unpark it again. |
-| The task waits for a person, is queued or is running, or an earlier update is still open. | Unparked. The answer says that an update is needed, and how and when to run it. |
+| The task waits for a person, is queued or is running, an earlier update is still open, or this host has no workspace of a task with a pull request. | Unparked, without an update. The answer says that an update is needed, and how and when to run it. |
 
 An unparked task holds overlapping tasks again, those that have not started yet.
 

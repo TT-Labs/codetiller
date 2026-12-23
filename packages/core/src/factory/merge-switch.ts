@@ -26,7 +26,7 @@ import {
 import type { FactoryBase } from './base.js'
 import type { FileChange } from './bump-diff.js'
 import type { FactoryDeps } from './deps.js'
-import { feedbackMessage, isBareParking } from './feedback.js'
+import { mayCommand, parkingOf } from './feedback.js'
 import {
   AutoMergeRefused,
   type AutoMergeResult,
@@ -277,8 +277,8 @@ export class MergeSwitch {
   /**
    * Who is on the pull request besides the factory, in words (`humanOnPr`); undefined = nobody.
    * A head the factory did not record pushing was pushed by someone else ({@link factoryPushed}).
-   * A bare `/tiller park` or `/tiller unpark` from someone who may push is a switch, not a person
-   * on the pull request: else parking by comment would end auto-merge for the task. Throws when
+   * A `/tiller park` or `/tiller unpark` comment (`parkingOf`) from someone who may push is a switch,
+   * not a person on the pull request: else parking by comment would end auto-merge for the task. Throws when
    * GitHub could not be read.
    */
   private async humanOn(
@@ -301,13 +301,14 @@ export class MergeSwitch {
   }
 
   /**
-   * A bare `/tiller park` or `/tiller unpark` by someone who may push; one the sync acted on
-   * already was, whatever GitHub answers about its author now.
+   * The command to park or unpark, by someone who may push; one the sync acted on already was,
+   * whatever GitHub answers about its author now. One with more in it (`unclear`) is a comment.
    */
   private switchesParking(item: WorkItem, c: PrComment): boolean {
+    const command = parkingOf(c.body)
     return (
-      isBareParking(c) &&
-      (feedbackMessage(c) !== undefined || this.items.pulls.feedbackSeen(item.id, c.source, c.id))
+      (command === 'park' || command === 'unpark') &&
+      (mayCommand(c) || this.items.pulls.feedbackSeen(item.id, c.source, c.id))
     )
   }
 

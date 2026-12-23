@@ -235,15 +235,25 @@ export class Pulls {
   }
 
   /**
-   * A person wrote on the task's PR at `at` (ISO): the latest such time is kept, what counts as
-   * activity of a PR_OPEN task (`WorkItems.lastActivity`).
+   * The sync read the comments and reviews of the task's PR, and a person last wrote there at `at`
+   * (ISO; null = nobody did). The latest such time is kept: what counts as activity of a PR_OPEN
+   * task (`WorkItems.lastActivity`).
    */
-  setActivity(itemId: string, at: string) {
+  setActivity(itemId: string, at: string | null) {
     this.db.run(
       `INSERT INTO work_pr_activity (item_id, at) VALUES (?, ?)
-       ON CONFLICT(item_id) DO UPDATE SET at = MAX(at, excluded.at)`,
+       ON CONFLICT(item_id) DO UPDATE SET at = COALESCE(MAX(at, excluded.at), at, excluded.at)`,
       itemId,
       at,
+    )
+  }
+
+  /** the tasks whose PR's comments and reviews a sync has read at least once ({@link setActivity}) */
+  activityRead(): Set<string> {
+    return new Set(
+      this.db
+        .all<{ item_id: string }>('SELECT item_id FROM work_pr_activity')
+        .map((r) => r.item_id),
     )
   }
 

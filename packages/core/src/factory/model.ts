@@ -179,6 +179,8 @@ export const EVENT_CAUSES = [
   'auto_merge_refused',
   'auto_merge_waits',
   'auto_merge_parked', // turned off because the task is parked: decided anew once it is not
+  'parked', // a person parked the task (`parking.ts`)
+  'unparked',
   'base_merged', // an update merged the base branch into the task's branch
   'pr_conflict', // the forge finds the pull request conflicting with its base
   'no_pull_request', // a delivery that opened no pull request
@@ -207,6 +209,18 @@ export const knownCause = (cause: string | null | undefined): EventCause | null 
 export const DAILY_LIMITS = ['max_per_day', 'max_cost_usd_per_day'] as const
 export type DailyLimit = (typeof DAILY_LIMITS)[number]
 
+/** where a person parked or unparked a task: the task page, `tiller task`, a pull request comment */
+export const PARKED_HOW = ['dashboard', 'cli', 'pr'] as const
+export type ParkedHow = (typeof PARKED_HOW)[number]
+/** what unparking did about the base branch (`Parking.unpark`) */
+export const UNPARK_UPDATES = ['current', 'merged', 'conflict', 'needed'] as const
+export type UnparkUpdate = (typeof UNPARK_UPDATES)[number]
+
+const ParkedDetail = z.object({
+  how: z.enum(PARKED_HOW),
+  /** as the proxy named them, or the comment's GitHub account; null = not known */
+  person: z.string().nullable(),
+})
 const TaskDetail = z.object({ task: z.string().min(1) })
 const PackageDetail = z.object({ package: z.string().min(1) })
 const AutoMergeDetail = z.object({
@@ -263,6 +277,8 @@ export const EVENT_DETAILS = {
   auto_merge_refused: AutoMergeDetail,
   auto_merge_waits: AutoMergeDetail,
   auto_merge_parked: AutoMergeDetail,
+  parked: ParkedDetail,
+  unparked: ParkedDetail.extend({ update: z.enum(UNPARK_UPDATES) }),
   /** the head of the base branch it merged, and whether that left conflicts */
   base_merged: z.object({ head: z.string().min(1), conflict: z.boolean() }),
   not_imported: PackageDetail,

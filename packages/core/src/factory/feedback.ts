@@ -10,41 +10,43 @@ export const COMMAND = /^\s*\/tiller(?:\s+|$)/i
  */
 export const OWNER_ASSOCIATION = 'OWNER'
 
-/** What follows `/tiller` in a comment by someone who may push; undefined = not such a command. */
-function commandText(c: PrComment): string | undefined {
-  const maintainer = c.association === OWNER_ASSOCIATION || c.mayPush === true
-  if (!maintainer || !COMMAND.test(c.body)) return undefined
-  return c.body.replace(COMMAND, '').trim()
-}
+/** The author may push to the repository: only then is a `/tiller` comment a command. */
+export const mayCommand = (c: PrComment): boolean =>
+  c.association === OWNER_ASSOCIATION || c.mayPush === true
 
 /**
  * A PR comment that starts with `/tiller` and comes from someone who may push is the human
  * queuing a run; returns its message for the agent. Anything else (other comments, the factory's
  * own replies, commands from people who may not push: their text must never reach the agent) is
- * undefined.
+ * undefined, and so is one about parking the task ({@link parkingOf}): the factory answers that.
  */
 export function feedbackMessage(c: PrComment): string | undefined {
-  const command = commandText(c)
-  if (command === undefined) return undefined
-  const text = command || 'Continue where you left off.'
+  if (!mayCommand(c) || !COMMAND.test(c.body) || parkingOf(c.body)) return undefined
+  const text = c.body.replace(COMMAND, '').trim() || 'Continue where you left off.'
   if (!c.path) return text
   return `On \`${c.path}\`${c.line ? ` line ${c.line}` : ''}:\n\n${text}`
 }
 
-/**
- * `/tiller park` or `/tiller unpark` from someone who may push: the whole command, as `/tiller
- * update` is matched (`/tiller park the old endpoint` is a message for the agent). On a line of the
- * diff too: it is never the agent's.
- */
-export function parkingCommand(c: PrComment): 'park' | 'unpark' | undefined {
-  const m = /^(un)?park\b[.!]?\s*(—.*)?$/is.exec(commandText(c) ?? '')
-  return m ? (m[1] ? 'unpark' : 'park') : undefined
-}
+/** the first word after `/tiller` is `park` or `unpark`: not `parking`, `park-button`, `park.ts`, `park()` */
+const PARKING_WORD = /^(un)?park(?![\p{L}\p{N}_/\\(]|[-.'’:@][\p{L}\p{N}_])/iu
+const PARKING_LINE = /^[ \t]*\/tiller (un)?park[ \t]*$/i
+/** one line of at most 80 characters, with nothing in it that shows as another line */
+const SIGNATURE = /^—[^\r\u2028\u2029]{0,79}$/u
+const BLANK = /^[ \t]*$/
 
 /**
- * The comment is `/tiller park` or `/tiller unpark` and nothing else but a signature (`— Jan`, on the
- * same line or the next), whoever wrote it. The signature is one line: what a person writes below it
- * is their word on the pull request, though `parkingCommand` takes the command all the same.
+ * What a comment says about parking its task, whoever wrote it; the one place that tells. `park` and
+ * `unpark`: the first line is exactly the command (any case, spaces around it), and what follows is
+ * nothing, or blank lines and one signature line that starts with `—`. `unclear`: it starts like the
+ * command and has anything else in it, on that line or below; it switches nothing, is a person's word
+ * like any comment, and is no message for the agent either. undefined = it is not about parking.
  */
-export const isBareParking = (c: PrComment): boolean =>
-  /^\s*\/tiller\s+(un)?park\b[.!]?(\s*—[^\n]*)?\s*$/i.test(c.body)
+export function parkingOf(body: string): 'park' | 'unpark' | 'unclear' | undefined {
+  if (!COMMAND.test(body) || !PARKING_WORD.test(body.replace(COMMAND, ''))) return undefined
+  // GitHub ends lines with CRLF; any other \r stays in its line, where nothing allows it
+  const [first = '', ...rest] = body.split(/\r?\n/)
+  const command = PARKING_LINE.exec(first)
+  const below = rest.filter((line) => !BLANK.test(line))
+  if (!command || below.length > 1 || !below.every((line) => SIGNATURE.test(line))) return 'unclear'
+  return command[1] ? 'unpark' : 'park'
+}

@@ -448,9 +448,9 @@ describe('what the reading commands print', () => {
     await expect(printed('park', ids.bare)).rejects.toThrow(
       'T-3 has not run yet: it holds no other task back, there is nothing to park',
     )
-    // no workspace here: nothing to bring the base branch into
-    expect(await printed('unpark', ids.full)).toBe(
-      'T-1 is unparked: the factory has no branch of it to update',
+    // no workspace here: no update ran
+    expect(await printed('unpark', ids.full)).toMatch(
+      /^T-1 is unparked: no update ran: the factory has no workspace of it on this host\./,
     )
     await expect(printed('unpark', ids.full)).rejects.toThrow('T-1 is not parked')
     expect(await printed('show', ids.full)).not.toContain('\nparked  ')

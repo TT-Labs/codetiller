@@ -2,9 +2,9 @@ import { UserError } from '../util/errors.js'
 import type { FactoryBase } from './base.js'
 import { UpdateRefused } from './base-merge.js'
 import type { BranchOps } from './branch-ops.js'
-import type { ParkedHow, ParkedRecord, WorkItems } from './items.js'
+import type { ParkedRecord, WorkItems } from './items.js'
 import { autoMergeOffParked } from './merge-switch.js'
-import type { WorkItem } from './model.js'
+import type { ParkedHow, Said, UnparkUpdate, WorkItem } from './model.js'
 
 /** Who parks or unparks a task, and where they asked for it. */
 export interface ParkedFrom {
@@ -40,9 +40,9 @@ export class StaysParkedError extends UserError {
 export interface Unparked {
   /**
    * `current` = nothing to bring in; `merged`, `conflict` = the update it made
-   * (`BranchOps.update`); `needed` = the base branch moved and a person updates the task later
+   * (`BranchOps.update`); `needed` = no update ran: a person updates the task later
    */
-  update: 'current' | 'merged' | 'conflict' | 'needed'
+  update: UnparkUpdate
   /** in words, for whoever asked; with `needed`, how and when to update */
   text: string
   /** settles when the factory's part of the update (verify and push of a clean merge) is over */
@@ -55,6 +55,28 @@ export const parkedBy = ({ person, how }: Pick<ParkedRecord, 'person' | 'how'>):
   if (person) return `by ${person}`
   return how === 'cli' ? 'from the command line' : 'from the dashboard'
 }
+
+/** the person of a comment is in the words, as for every command on the pull request */
+const from = ({ how, person }: ParkedFrom) =>
+  how === 'pr' ? ` (PR comment by ${person || 'someone'})` : ''
+
+/** the timeline entry of a task a person parked */
+export const parkedEvent = (by: ParkedFrom): Said<'parked'> => ({
+  text: `parked${from(by)}: overlapping tasks do not wait for it, and the factory keeps its auto-merge off`,
+  cause: 'parked',
+  detail: { how: by.how, person: by.person || null },
+})
+
+/** the timeline entry of a task a person unparked; `what` = the update, or what is left to do */
+export const unparkedEvent = (
+  by: ParkedFrom,
+  update: UnparkUpdate,
+  what: string,
+): Said<'unparked'> => ({
+  text: `unparked${from(by)}: ${what}`,
+  cause: 'unparked',
+  detail: { how: by.how, person: by.person || null, update },
+})
 
 const UPDATED = {
   current: 'nothing to update, it is on the current base branch',
@@ -101,11 +123,6 @@ export class Parking {
     return this.refusal(item) === undefined && !this.items.parked(item.id)
   }
 
-  /** that the task is parked, for showing it; undefined = it is not, or it is done */
-  of(item: WorkItem): ParkedRecord | undefined {
-    return done(item) ? undefined : this.items.parked(item.id)
-  }
-
   /**
    * Recorded first, then the factory's own auto-merge is turned off: a sync at the same time sees
    * the task parked and turns nothing on. When GitHub does not take the switch-off the task is
@@ -114,18 +131,16 @@ export class Parking {
    */
   async park(id: string, by: ParkedFrom): Promise<Parked> {
     const item = this.base.mustGet(id)
-    const why = this.refusal(item)
-    if (why) throw new UserError(why)
-    const fresh = this.items.store.db.transaction(() => {
-      if (!this.items.setParked(id, by.how, by.person)) return false
-      this.said(
-        id,
-        by,
-        'parked',
-        'overlapping tasks do not wait for it, and the factory keeps its auto-merge off',
-      )
-      return true
-    })()
+    // the state read under the write lock: another process that ends the task takes the row with it
+    const fresh = this.items.store.db
+      .transaction(() => {
+        const why = this.refusal(this.base.mustGet(id))
+        if (why) throw new UserError(why)
+        if (!this.items.setParked(id, by.how, by.person)) return false
+        this.say(id, by, parkedEvent(by))
+        return true
+      })
+      .immediate()
     if (fresh) {
       this.base.log(`${id}: parked`)
       // what it held back may start now
@@ -155,8 +170,8 @@ export class Parking {
    * is open) is unparked, and `text` says when and how to update it.
    */
   async unpark(id: string, by: ParkedFrom): Promise<Unparked> {
-    const item = this.base.mustGet(id)
-    if (!this.of(item)) throw new UserError(`${id} is not parked`)
+    this.base.mustGet(id)
+    if (!this.items.parked(id)) throw new UserError(`${id} is not parked`)
     if (this.unparking.has(id)) throw new UserError(`${id} is being unparked already`)
     this.unparking.add(id)
     try {
@@ -179,7 +194,13 @@ export class Parking {
   /** What is left to a person when the task as it stands takes no update. */
   private async later(id: string, e: UpdateRefused): Promise<['current' | 'needed', string]> {
     const how = `update it: \`tiller task update ${id}\`, Update on the task page, or \`/tiller update\` on the pull request`
-    if (e.reason === 'unrun') return ['current', 'the factory has no branch of it to update']
+    if (e.reason === 'unrun')
+      return this.items.pulls.pr(id)
+        ? [
+            'needed',
+            `no update ran: the factory has no workspace of it on this host. If its base branch moved on, merge that into the pull request's branch by hand, or run \`tiller task update ${id}\` where the workspace is`,
+          ]
+        : ['current', 'it has no work of its own to update yet']
     if (e.reason === 'elsewhere') return ['needed', `the factory cannot update it: ${e.message}`]
     if (e.reason === 'open')
       return [
@@ -206,18 +227,16 @@ export class Parking {
     done: Promise<void> = Promise.resolve(),
   ): Unparked {
     this.items.store.db.transaction(() => {
-      if (this.items.clearParked(id)) this.said(id, by, 'unparked', what)
+      if (this.items.clearParked(id)) this.say(id, by, unparkedEvent(by, update, what))
     })()
     this.base.log(`${id}: unparked (${update})`)
     return { update, text: `${id} is unparked: ${what}`, done }
   }
 
-  /** The person's entry on the timeline; a comment's author is in the words, as for every command. */
-  private said(id: string, by: ParkedFrom, what: string, then: string) {
-    const from = by.how === 'pr' ? ` (PR comment by ${by.person || 'someone'})` : ''
-    this.items.event(id, 'human', 'state', `${what}${from}: ${then}`, {
-      ...(by.how !== 'pr' && by.person ? { person: by.person } : {}),
-    })
+  /** The person's entry; `person` of an entry is the proxy's word, so a comment's author is not in it. */
+  private say(id: string, by: ParkedFrom, { text, cause, detail }: Said<'parked' | 'unparked'>) {
+    const person = by.how === 'pr' ? undefined : by.person
+    this.items.event(id, 'human', 'state', text, { person, cause, detail })
   }
 }
 

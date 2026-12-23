@@ -670,6 +670,7 @@ describe('untrusted text sits in its own field', () => {
               "created_at": "2026-12-01T10:00:00.000Z"
             },
             "hold": null,
+            "parked": null,
             "order": null,
             "attempts": null,
             "model": {
@@ -891,6 +892,13 @@ describe('untrusted text sits in its own field', () => {
           }
         }"
       `)
+      // since when and by whom, for a parked task
+      seeded.setParked(ids.sparse, 'pr', 'alice')
+      expect(result(await call(t, 'get_task', { id: ids.sparse })).facts.parked).toEqual({
+        at: '2026-12-01T10:00:00.000Z',
+        person: 'alice',
+        how: 'pr',
+      })
       const waiting = result(await call(t, 'get_task', { id: ids.part }))
       const { hold, order, attempts, model } = waiting.facts
       expect({

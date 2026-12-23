@@ -442,20 +442,59 @@ it('/tiller park and /tiller unpark on the PR switch the task and queue nothing 
   }
 })
 
-it('/tiller park is ignored from someone who may not push; with more words it is a message for the agent', async () => {
-  const { items, factory, item } = await taskWithPr()
+it('/tiller park from someone who may not push, or from a bot that may, does nothing and gets no answer', async () => {
+  const { items, factory, item, comments } = await taskWithPr()
   const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  const bots = [
+    { author: 'some-app[bot]', association: 'NONE', mayPush: true },
+    { author: 'machine', association: 'MEMBER', mayPush: true, bot: true },
+  ]
   forge.comments = async () => [
     prComment(21, '/tiller park', { association: 'NONE', author: 'eve' }),
-    prComment(22, 'please /tiller park'),
+    prComment(22, '/tiller park — hi', { association: 'NONE', author: 'eve' }),
+    prComment(23, 'please /tiller park'),
+    ...bots.map((bot, i) => prComment(24 + i, '/tiller park', bot)),
+    ...bots.map((bot, i) => prComment(26 + i, '/tiller park now', bot)),
   ]
+  const events = items.events(item.id).length
+  expect(await factory.syncPrs()).toEqual({ queued: [], closed: [], errors: [] })
+  expect(items.parked(item.id)).toBeUndefined()
+  // nor does a bot take a task up again
+  await factory.park(item.id, { how: 'cli' })
+  forge.comments = async () => bots.map((bot, i) => prComment(30 + i, '/tiller unpark', bot))
   await factory.syncPrs()
+  expect(items.parked(item.id)).toBeDefined()
+  expect(comments).toEqual([])
+  expect(items.pendingMessages(item.id)).toEqual([])
+  expect(items.events(item.id)).toHaveLength(events + 1)
+})
+
+it('a comment that starts with /tiller park and has more in it parks nothing, queues nothing and is told how, once', async () => {
+  const { items, factory, item, comments } = await taskWithPr()
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  const bodies = [
+    '/tiller park — do not merge, broken',
+    '/tiller park\u2028do not merge',
+    '/tiller park\n\n— Jan\rdo not merge',
+    '/tiller park\n\n— Jan\ndo not merge',
+    '/tiller park -- Jan',
+    '/tiller park the old endpoint',
+  ]
+  forge.comments = async () => bodies.map((body, i) => prComment(40 + i, body))
+  for (let pass = 0; pass < 2; pass++)
+    expect(await factory.syncPrs()).toEqual({ queued: [], closed: [], errors: [] })
   expect(items.parked(item.id)).toBeUndefined()
-  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(false)
-  forge.comments = async () => [prComment(23, '/tiller park the old endpoint')]
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
+  expect(items.pendingMessages(item.id)).toEqual([])
+  expect(comments).toHaveLength(bodies.length)
+  for (const reply of comments) {
+    expect(reply).toContain('first line is exactly `/tiller park` or `/tiller unpark`')
+    expect(reply).toContain('one signature line that starts with `—` and has at most 80 characters')
+  }
+  // another word is a message as before
+  forge.comments = async () => [prComment(50, '/tiller parking lots are missing')]
   expect((await factory.syncPrs()).queued).toEqual([item.id])
-  expect(items.parked(item.id)).toBeUndefined()
-  expect(items.pendingMessages(item.id)).toEqual(['park the old endpoint'])
+  expect(items.pendingMessages(item.id)).toEqual(['parking lots are missing'])
 })
 
 it('/tiller unpark brings the base branch in, and what it cannot do is a reply on the PR', async () => {
@@ -513,6 +552,7 @@ it('a pull request merged on GitHub while its task is parked completes the task'
   expect((await factory.syncPrs()).closed).toEqual([item.id])
   expect(items.get(item.id)?.state).toBe('COMPLETED')
   expect((await factory.taskView(item.id))?.parked).toBeNull()
+  expect(items.allParked().size).toBe(0)
 })
 
 const DAY = 24 * 60 * 60 * 1000
@@ -583,4 +623,20 @@ it('the sync keeps when a person last wrote on a PR; the factory, bots, CI and f
     await factory.syncPrs()
   }
   expect(asked).toBe(before)
+})
+
+it('a sync that read a pull request nobody wrote on says so; one that could not read the reviews does not', async () => {
+  const { items, factory, item } = withPr([])
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  const read = () => items.pulls.activityRead().has(item.id)
+  forge.reviews = async () => {
+    throw new Error('502')
+  }
+  await factory.syncPrs()
+  expect(read()).toBe(false)
+  forge.reviews = async () => []
+  await factory.syncPrs()
+  expect(read()).toBe(true)
+  // nobody wrote: the timeline alone says when it last moved
+  expect(items.lastActivity([item.id]).get(item.id)).toBe(items.events(item.id)[0]?.at)
 })

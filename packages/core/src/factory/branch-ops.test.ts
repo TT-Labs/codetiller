@@ -7,7 +7,7 @@ import type { FactoryBase } from './base.js'
 import type { Delivery } from './delivery.js'
 import { checkEventRows } from './event-rows.testing.js'
 import { seedState } from './state.testing.js'
-import { answerWith, preflightFactory, taskWithPr } from './test-support.testing.js'
+import { answerWith, prComment, preflightFactory, taskWithPr } from './test-support.testing.js'
 
 checkEventRows()
 
@@ -326,6 +326,8 @@ it('unpark: on a current base nothing is updated', async () => {
   expect(items.events(item.id).at(-1)).toMatchObject({
     actor: 'human',
     person: 'jan',
+    cause: 'unparked',
+    detail: { how: 'dashboard', person: 'jan', update: 'current' },
     text: 'unparked: nothing to update, it is on the current base branch',
   })
 })
@@ -429,4 +431,26 @@ it('unpark: with an earlier update still open the task is unparked, and told to 
   expect(text).toContain('an earlier one is still open. Queue the task')
   expect(items.parked(item.id)).toBeUndefined()
   expect(await repo.merging()).toBe(true)
+})
+
+it('unpark: a task with a pull request and no workspace here is unparked as needing an update, also on the pull request', async () => {
+  const { items, factory, item, repo, push, comments } = await taskWithPr()
+  const { forge } = (factory as unknown as { base: FactoryBase }).base.deps
+  await repo.dispose()
+  push('other.txt', 'added on main\n')
+  await factory.park(item.id, CLI)
+  const { update, text } = await factory.unpark(item.id, CLI)
+  expect(update).toBe('needed')
+  expect(text).toContain('no update ran: the factory has no workspace of it on this host')
+  expect(items.parked(item.id)).toBeUndefined()
+  expect(items.events(item.id).at(-1)?.detail).toMatchObject({ update: 'needed' })
+
+  await factory.park(item.id, CLI)
+  if (forge) forge.comments = async () => [prComment(21, '/tiller unpark')]
+  await factory.syncPrs()
+  expect(items.parked(item.id)).toBeUndefined()
+  expect(comments).toHaveLength(1)
+  expect(comments[0]).toContain('**Unparked, not updated:**')
+  expect(comments[0]).toContain('no update ran: the factory has no workspace of it on this host')
+  expect(items.get(item.id)?.state).toBe('PR_OPEN')
 })

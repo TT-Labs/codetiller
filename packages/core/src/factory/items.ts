@@ -14,6 +14,7 @@ import {
   type EventCause,
   type EventDetail,
   knownCause,
+  type ParkedHow,
   type Said,
   type Via,
   type WorkEvent,
@@ -117,9 +118,6 @@ export type ApproachWritten = Pick<
   ApproachRecord,
   'agent_text' | 'run_id' | 'cost_usd' | 'turns' | 'duration_s'
 >
-
-/** where a person parked or unparked a task: the task page, `tiller task`, a pull request comment */
-export type ParkedHow = 'dashboard' | 'cli' | 'pr'
 
 /** That a person parked the task (`parking.ts`, `work_parked`). */
 export interface ParkedRecord {
@@ -413,7 +411,7 @@ export class WorkItems {
          UNION ALL SELECT item_id, pushed_at FROM work_pushes WHERE item_id IN (SELECT id FROM ids)
          UNION ALL SELECT a.item_id, a.at FROM work_pr_activity a
            JOIN work_items i ON i.id = a.item_id
-           WHERE i.state = 'PR_OPEN' AND a.item_id IN (SELECT id FROM ids))
+           WHERE i.state = 'PR_OPEN' AND a.at IS NOT NULL AND a.item_id IN (SELECT id FROM ids))
        GROUP BY item_id`,
       JSON.stringify(ids),
     )
@@ -623,7 +621,7 @@ export class WorkItems {
     )
   }
 
-  /** that a person parked the task; undefined = it is not parked */
+  /** that a person parked the task; undefined = it is not parked. A task that ends is not (`Moves`) */
   parked(itemId: string): ParkedRecord | undefined {
     return this.db.one<ParkedRecord>(
       'SELECT at, person, how FROM work_parked WHERE item_id = ?',

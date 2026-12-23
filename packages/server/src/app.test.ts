@@ -1933,11 +1933,13 @@ describe('the JSON of a task', () => {
     expect(not.status).toBe(400)
     expect(await not.json()).toMatchObject({ ok: false, error: `${sparse} is not parked` })
 
-    // it has no workspace here: nothing of it to update
+    // it has no workspace here: no update ran
     expect(await json(`/${full}/unpark`, {})).toEqual({
       ok: true,
-      update: 'current',
-      text: `${full} is unparked: the factory has no branch of it to update`,
+      update: 'needed',
+      text: expect.stringContaining(
+        'no update ran: the factory has no workspace of it on this host',
+      ),
     })
     expect(await json(`/${full}`)).toMatchObject({ parked: null, parkable: true })
   })

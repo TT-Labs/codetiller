@@ -226,11 +226,12 @@ CREATE TABLE IF NOT EXISTS work_pr_state (
 );
 
 -- When a person last wrote on a task's open PR, as the sync read it: `at` = the time of the latest
--- comment or review by an account that is neither a bot nor the factory's own. It counts as activity
--- of a PR_OPEN task (`factory.queue.overlap_stale_days`). No row = none seen.
+-- comment or review by an account that is neither a bot nor the factory's own; NULL = none so far.
+-- It counts as activity of a PR_OPEN task (`factory.queue.overlap_stale_days`). No row = no sync has
+-- read the PR's comments and reviews yet: until one has, the task does not go stale in PR_OPEN.
 CREATE TABLE IF NOT EXISTS work_pr_activity (
   item_id TEXT PRIMARY KEY REFERENCES work_items(id),
-  at TEXT NOT NULL
+  at TEXT
 );
 
 -- Factory settings a human changes from the UI (key → value), e.g. `default_model`.

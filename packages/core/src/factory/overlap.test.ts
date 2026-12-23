@@ -324,7 +324,7 @@ function age(items: WorkItems, id: string, days: number) {
   sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', at, id)
   sql.run('UPDATE work_runs SET started_at = ?, finished_at = ? WHERE item_id = ?', at, at, id)
   sql.run('UPDATE work_pushes SET pushed_at = ? WHERE item_id = ?', at, id)
-  sql.run('UPDATE work_pr_activity SET at = ? WHERE item_id = ?', at, id)
+  sql.run('UPDATE work_pr_activity SET at = ? WHERE item_id = ? AND at IS NOT NULL', at, id)
 }
 
 it('a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_days holds no one', () => {
@@ -454,6 +454,7 @@ it('a running task and one between rounds never go stale; a quiet one in PR_OPEN
   const pr = task(['src/a.ts'])
   seedState(items, pr.id, ['IMPORTED'], 'PR_OPEN')
   items.pulls.setPr(pr.id, { number: 2, url: 'u' })
+  items.pulls.setActivity(pr.id, null)
   age(items, pr.id, 30)
   expect(holdIn(items, inFlight(items, new Set()), mine.id)).toBeUndefined()
   expect(idleOverlap(items, inFlight(items, new Set()), mine.id)).toMatchObject({
@@ -504,6 +505,8 @@ function prOpen({ items, task }: ReturnType<typeof store>, number = 2) {
   items.pulls.addPush(pr.id, 'abc123')
   items.pulls.setPr(pr.id, { number, url: 'u' })
   seedState(items, pr.id, ['RUNNING'], 'PR_OPEN')
+  // a sync read it, and nobody had written on it
+  items.pulls.setActivity(pr.id, null)
   return pr
 }
 
@@ -547,6 +550,9 @@ it("a person's review or comment keeps a PR_OPEN task from going stale; the late
   expect(hold()).toMatchObject({ id: pr.id })
   // an older one read later (a comment was deleted) does not take it back
   items.pulls.setActivity(pr.id, ago(8))
+  expect(hold()).toMatchObject({ id: pr.id })
+  // nor does a sync that finds nobody's word any more
+  items.pulls.setActivity(pr.id, null)
   expect(hold()).toMatchObject({ id: pr.id })
   // it is activity of a pull request that waits for its reviewer, not of a task that waits elsewhere
   seedState(items, pr.id, ['PR_OPEN'], 'WAITING_FOR_HUMAN')
@@ -599,4 +605,27 @@ it('every wait says what it waits for and names the three ways out', () => {
     )
   // an overlap it does not wait for needs no way out
   expect(describeHold({ ...base, state: 'FAILED' })).not.toContain('park')
+})
+
+it('a PR_OPEN task no sync has read the pull request of yet is not stale, however quiet its timeline', () => {
+  const s = store()
+  const { items, task } = s
+  const mine = task(['src/a.ts'])
+  const pr = prOpen(s)
+  age(items, pr.id, 30)
+  // as an upgrade leaves it: nothing read, a review on GitHub may be of today
+  items.store.sql.run('DELETE FROM work_pr_activity')
+  const hold = () => holdIn(items, inFlight(items, new Set()), mine.id)
+  expect(hold()).toMatchObject({ id: pr.id, why: 'pr' })
+  expect(hold()?.stale).toBeUndefined()
+  // in REVIEW the pull request is not what it waits on
+  seedState(items, pr.id, ['PR_OPEN'], 'REVIEW')
+  expect(hold()).toBeUndefined()
+  seedState(items, pr.id, ['REVIEW'], 'PR_OPEN')
+  // the first sync read it: nobody wrote, it lets go
+  items.pulls.setActivity(pr.id, null)
+  expect(hold()).toBeUndefined()
+  // somebody had
+  items.pulls.setActivity(pr.id, new Date().toISOString())
+  expect(hold()).toMatchObject({ id: pr.id })
 })

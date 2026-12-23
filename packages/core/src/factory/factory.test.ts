@@ -2729,6 +2729,8 @@ it('a held task starts once the task it waits for is parked, and nothing names t
     actor: 'human',
     kind: 'state',
     person: 'jan',
+    cause: 'parked',
+    detail: { how: 'dashboard', person: 'jan' },
     text: 'parked: overlapping tasks do not wait for it, and the factory keeps its auto-merge off',
   })
   expect(await factory.taskView(other.id)).toMatchObject({
@@ -2774,10 +2776,31 @@ it('only a task that has run or is being worked on, and is not done, can be park
   expect(await factory.taskView(item.id)).toMatchObject({
     parked: { person: null, by: 'from the command line' },
   })
-  // done while parked: nothing to show, nothing to unpark
-  seedState(items, item.id, ['RUNNING'], 'COMPLETED')
-  expect((await factory.taskView(item.id))?.parked).toBeNull()
-  await expect(factory.unpark(item.id, by)).rejects.toThrow(`${item.id} is not parked`)
+})
+
+it('a parked task that ends leaves nothing parked behind, however it ends', async () => {
+  const by = { how: 'cli' } as const
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const completed = await openPr(factory, items, ['a.ts'], 11)
+  await factory.park(completed.id, by)
+  factory.complete(completed.id)
+  const cancelled = await openPr(factory, items, ['b.ts'], 12)
+  await factory.park(cancelled.id, by)
+  factory.cancel(cancelled.id)
+  // intake cancels it: its alerts are gone. It was parked while it was assessed
+  seedState(items, item.id, ['IMPORTED'], 'PREFLIGHT')
+  await factory.park(item.id, by)
+  seedState(items, item.id, ['PREFLIGHT'], 'QUEUED')
+  expect(items.allParked()).toEqual(new Set([item.id]))
+  // a move that was lost takes nothing with it
+  items.moves.cancel(item.id, ['REVIEW'], { missed: () => {} })
+  expect(items.allParked()).toEqual(new Set([item.id]))
+  items.moves.cancelUnrun(item.id, { missed: () => {} })
+  expect(items.allParked().size).toBe(0)
+  for (const { id } of [completed, cancelled, item]) {
+    expect(await factory.taskView(id)).toMatchObject({ parked: null, parkable: false })
+    await expect(factory.unpark(id, by)).rejects.toThrow(`${id} is not parked`)
+  }
 })
 
 it('a held task can be sent out of order; a task without an estimate is not held back', async () => {

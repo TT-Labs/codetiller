@@ -81,7 +81,7 @@ What happens:
 
 The worker polls pull requests; `tiller task sync` does it now.
 
-Some words after `/tiller` are commands to the factory and never reach the agent, when they are the whole comment (a signature after `—` aside):
+Some words after `/tiller` are commands to the factory and never reach the agent:
 
 | Comment | What it does |
 | --- | --- |
@@ -90,7 +90,30 @@ Some words after `/tiller` are commands to the factory and never reach the agent
 | `/tiller park` | [Parks the task](#a-pull-request-that-waits-on-purpose): overlapping tasks no longer wait for it. |
 | `/tiller unpark` | Takes it up again, with the base branch brought in. |
 
-With more words it is a message: `/tiller park the old endpoint` goes to the agent.
+`update` and `ci` are commands when they are the whole comment, a signature after `—` aside. With more words they are a message for the agent.
+
+### How to write `/tiller park` and `/tiller unpark`
+
+A comment is the command when both hold:
+
+- **Its first line is exactly `/tiller park` or `/tiller unpark`**, with one space between the two words. Upper or lower case does not matter, nor do spaces before and after.
+- **Nothing follows, or only blank lines and one signature line.** The signature line starts with `—`, has at most 80 characters, and holds no lone carriage return and no Unicode line or paragraph separator (U+2028, U+2029), which could hide text.
+
+```text
+/tiller park
+
+— Jan
+```
+
+Any other comment whose first word after `/tiller` is `park` or `unpark` is not the command: `/tiller park — Jan`, `/tiller park -- Jan`, `/tiller park.`, or the command with a sentence below it. The same goes for `/tiller park the old endpoint`: it is no message for the agent either. Such a comment:
+
+- parks and unparks nothing, and queues no agent run,
+- counts as a comment by a person, so it [ends the factory's auto-merge](configuration.md#auto-merge) for the task,
+- gets a reply on the pull request that says how to write the command. Write a new comment then; an edited one is not read again.
+
+To send the agent a message about parking something, begin it with another word: `/tiller the old endpoint: park it`. A word that only starts the same is another word: `/tiller parking lots are missing`, `/tiller park.ts throws`, `/tiller park-button …` and `/tiller park() …` go to the agent.
+
+A bot account does not park or unpark by comment, also when it may push to the repository. Its comment is ignored, without a reply.
 
 ### Who may command the agent
 
@@ -113,7 +136,7 @@ The merge decision fails closed. One case to know: a head that touches a path of
 
 Otherwise the pull request stays a draft for a human, and the timeline says why (`auto-merge refused on PR #7 at 1a2b3c4: the repository does not allow auto-merge …`). While a required check has not reported yet, the timeline says `auto-merge waits …`. If GitHub could merge the pull request right away, it takes no auto-merge. The factory then marks the pull request ready and leaves one comment that a human may merge it; it does not merge it either. When the factory turns auto-merge on, the timeline names the setting that allowed it: `auto-merge enabled on PR #7 at 1a2b3c4 (squash): tiller.yaml factory.repos.acme/shop.security.merge is auto, merge_only allows patch`. See [Auto-merge](configuration.md#auto-merge) for when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
 
-A human on the pull request switches auto-merge off for that task. Any comment or review by an account that is not a bot (and not the factory's own), or a push by anyone other than the factory, makes the factory turn its auto-merge off on GitHub and record it on the timeline (`auto-merge stays off on PR #7 at 1a2b3c4: alice commented on the pull request (comment 42); …`). It does this once, and it never turns auto-merge on again for that task, on any later commit. A `/tiller` comment counts too, except a `/tiller park` or `/tiller unpark` with nothing else in it but a signature (`— Jan`). So to stop an auto-merge, comment on the pull request or push to it.
+A human on the pull request switches auto-merge off for that task. Any comment or review by an account that is not a bot (and not the factory's own), or a push by anyone other than the factory, makes the factory turn its auto-merge off on GitHub and record it on the timeline (`auto-merge stays off on PR #7 at 1a2b3c4: alice commented on the pull request (comment 42); …`). It does this once, and it never turns auto-merge on again for that task, on any later commit. A `/tiller` comment counts too, except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark). So to stop an auto-merge, comment on the pull request or push to it.
 
 - A merged pull request sets its task to `COMPLETED`, whether it was merged into the default branch or into the repository's `base`.
 - A pull request merged into `base` does not close its issue: GitHub ignores `Closes #N` outside the default branch. The issue closes when `base` reaches the default branch.
@@ -140,7 +163,7 @@ An open pull request holds back every task whose files [overlap](tasks.md#tasks-
 
 You may still merge a parked pull request on GitHub: the task is completed as usual.
 
-`/tiller unpark` takes the task up again and brings the base branch in, as `/tiller update` does. The factory marks both comments with 👀 and replies only when there is something to say: the command could not be carried out, or the task could not be updated now and you do it later. Both work on a queued task too. While a run is under way, comments wait until it is over. See [Park a task](tasks.md#park-a-task).
+`/tiller unpark` takes the task up again and brings the base branch in, as `/tiller update` does. The factory marks both comments with 👀 and replies only when there is something to say: the comment [is not quite the command](#how-to-write-tiller-park-and-tiller-unpark), the command could not be carried out, or the task could not be updated now and you do it later. Both work on a queued task too. While a run is under way, comments wait until it is over. See [Park a task](tasks.md#park-a-task).
 
 A pull request nobody touches lets go by itself after [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) (default 3). A person's comment or review keeps it active; a CI rerun or a bot's comment does not.
 

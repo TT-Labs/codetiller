@@ -184,6 +184,8 @@ export interface InFlight {
    * the factory, on an open pull request a person's comment or review; else its creation), ms since the epoch
    */
   activity: number
+  /** in PR_OPEN, and no sync has read its pull request yet: whether people write on it is not known */
+  unread?: true
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -192,10 +194,12 @@ const DAY_MS = 24 * 60 * 60 * 1000
  * Whether the work in flight `f` is stale under `overlap_stale_days` = `after` at `now`: in one of
  * {@link STALE_STATES} (with or without an open pull request) and without activity for at least
  * `after` whole days. A running task (or one taken off the queue) never is, whatever its state
- * says, nor is one QUEUED for its next round; `after` 0 = never.
+ * says, nor is one QUEUED for its next round, nor one in PR_OPEN whose pull request no sync has
+ * read yet (after an upgrade, say); `after` 0 = never.
  */
 export function staleness(f: InFlight, after: number, now: number): FileHold['stale'] | undefined {
-  if (after <= 0 || f.why === 'running' || !STALE_STATES.includes(f.item.state)) return undefined
+  if (after <= 0 || f.unread || f.why === 'running' || !STALE_STATES.includes(f.item.state))
+    return undefined
   const days = Math.floor((now - f.activity) / DAY_MS)
   return days >= after ? { days, after } : undefined
 }
@@ -236,9 +240,11 @@ export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFligh
   for (const item of items.started()) add(item, 'started')
   // when the work last moved, for all of them in one query
   const last = items.lastActivity(out.map((f) => f.item.id))
+  const read = items.pulls.activityRead()
   return out.map((f) => {
     const at = Date.parse(last.get(f.item.id) ?? f.item.created_at)
-    return { ...f, activity: Number.isNaN(at) ? 0 : at }
+    const unread = f.item.state === 'PR_OPEN' && f.pr !== undefined && !read.has(f.item.id)
+    return { ...f, activity: Number.isNaN(at) ? 0 : at, ...(unread ? { unread } : {}) }
   })
 }
 
