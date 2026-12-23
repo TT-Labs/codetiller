@@ -6,7 +6,8 @@ import { loadSkill } from '../context/skills.js'
 import { UserError } from '../util/errors.js'
 import { git } from '../workspace/git.js'
 import { awaitingApprovalError } from './approach.js'
-import { FactoryBase, NO_PREFLIGHT, originRef } from './base.js'
+import { FactoryBase, NO_PREFLIGHT } from './base.js'
+import { originRef } from './branches.js'
 import { Delivery, provenRules, type ReadChangeOptions } from './delivery.js'
 import { type CreateWorkItem, type FactoryDeps, MAX_CONCURRENT, NotCreated } from './deps.js'
 import { type ProofStatus, proofStatus } from './fix-round.js'
@@ -90,9 +91,9 @@ export class Factory {
     const { tracker } = this.deps
     return Boolean(
       tracker &&
-        (this.base.projects().length ||
-          (tracker.dependabot && this.base.sourceProjects('dependabot').length) ||
-          (tracker.codeScanning && this.base.sourceProjects('code-scanning').length)),
+        (this.base.repos.projects().length ||
+          (tracker.dependabot && this.base.repos.sourceProjects('dependabot').length) ||
+          (tracker.codeScanning && this.base.repos.sourceProjects('code-scanning').length)),
     )
   }
 
@@ -114,14 +115,14 @@ export class Factory {
       running: count('RUNNING') + count('PREFLIGHT'),
       intake: this.sync.lastIntake ?? null,
       sync: this.sync.lastSync ?? null,
-      projects: this.base.projects().map((p) => ({ repo: p.repo, label: p.label })),
+      projects: this.base.repos.projects().map((p) => ({ repo: p.repo, label: p.label })),
       /**
        * every repository the factory knows and the label intake imports its issues by; null = no
        * label, no issue intake (MCP's `import_issues` finds nothing there)
        */
-      repos: this.base.repositories().map((r) => ({
+      repos: this.base.repos.repositories().map((r) => ({
         repo: r.repo,
-        label: this.base.projects().find((p) => p.repo === r.repo)?.label ?? null,
+        label: this.base.repos.projects().find((p) => p.repo === r.repo)?.label ?? null,
       })),
     }
   }
@@ -229,7 +230,7 @@ export class Factory {
       ...this.base.models.settings(),
       canRun: this.canRun,
       canImport: this.canImport,
-      projects: this.base.projects().map((p) => ({ repo: p.repo, label: p.label })),
+      projects: this.base.repos.projects().map((p) => ({ repo: p.repo, label: p.label })),
     }
   }
 
@@ -255,7 +256,7 @@ export class Factory {
       .catch(mistake(`repository ${input.repo}`))
     await this.deps.workspaces.fetch(input.repo).catch(mistake(`repository ${input.repo}`))
     // an explicit ref wins; else the repository's `base` (tiller.yaml), else its default branch
-    const branch = input.ref ?? this.base.baseBranch(input.repo)
+    const branch = input.ref ?? this.base.repos.baseBranch(input.repo)
     const base = (
       await git(cache, 'rev-parse', '--verify', `${originRef(branch)}^{commit}`).catch(
         mistake(`no branch ${branch ?? '(default)'} in ${input.repo}`),
@@ -332,7 +333,7 @@ export class Factory {
     if (!QUEUEABLE.includes(item.state) && !held)
       throw new UserError(`can't enqueue a ${item.state} task`)
     // at the approach's gate only a person's approval or correction starts the run
-    if (this.base.awaitsApproval(id)) throw awaitingApprovalError(id)
+    if (this.base.gates.awaitsApproval(id)) throw awaitingApprovalError(id)
     if (opts.approach) this.checkApproachRequest(id)
     this.checkGateAnswer(id, opts)
     const gateAnswer = Boolean(opts.asOne || opts.acceptRecommendations)
@@ -360,7 +361,7 @@ export class Factory {
       )
     }
     if (opts.outOfOrder && this.items.runs(id).length === 0 && !this.items.outOfOrder(id)) {
-      const hold = this.base.fileHold(id)
+      const hold = this.base.holds.fileHold(id)
       this.items.setOutOfOrder(id)
       this.items.event(
         id,
@@ -412,7 +413,7 @@ export class Factory {
       })()
     } else {
       // checked again after the awaits above: the approach may have been written meanwhile
-      if (this.base.awaitsApproval(id)) throw awaitingApprovalError(id)
+      if (this.base.gates.awaitsApproval(id)) throw awaitingApprovalError(id)
       // the message with the transition or not at all: a retry does not say it twice
       this.items.store.db.transaction(() => {
         if (text) this.items.event(id, 'human', 'message', text, undefined, person, undefined, via)
@@ -437,7 +438,7 @@ export class Factory {
         via,
       )
     }
-    if (opts.skipPreflight && this.base.wantsPreflight(id)) {
+    if (opts.skipPreflight && this.base.gates.wantsPreflight(id)) {
       // what an assessment the rate limit cut off spent is kept
       const cut = this.items.preflight(id)
       this.items.setPreflight(id, {
@@ -830,14 +831,14 @@ export class Factory {
     const item = this.items.get(id)
     if (!item || !['IMPORTED', 'QUEUED'].includes(item.state)) return null
     // `queue.overlap: off`: nothing waits, and nothing is named
-    if (this.base.overlapMode(item.repo) === 'off') return null
-    const flight = this.base.inFlight()
-    const hold = this.base.fileHold(id, { flight })
+    if (this.base.repos.overlapMode(item.repo) === 'off') return null
+    const flight = this.base.holds.inFlight()
+    const hold = this.base.holds.fileHold(id, { flight })
     if (hold) return { ...hold, waits: true, text: describeHold(hold) }
     // a failed task, or one without activity for `queue.overlap_stale_days`, does not hold, but
     // the page names it: the conflict may still come
     const idle = idleOverlap(this.items, flight, id, {
-      staleDays: this.base.overlapStaleDays(item.repo),
+      staleDays: this.base.repos.overlapStaleDays(item.repo),
     })
     return idle ? { ...idle, waits: false, text: describeHold(idle) } : null
   }
@@ -874,14 +875,14 @@ export class Factory {
 
   /**
    * Whole change so far: from where the branch head left the base branch
-   * (`FactoryBase.diffBase`, as the readings and verification diff) to the branch head.
+   * (`Branches.diffBase`, as the readings and verification diff) to the branch head.
    */
   async diff(id: string): Promise<string> {
     const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
     if (!(await repo.exists())) return ''
     const head = await repo.head()
-    return repo.diff(await this.base.mustDiffBase(item, head, 'the change'), head)
+    return repo.diff(await this.base.branches.mustDiffBase(item, head, 'the change'), head)
   }
 
   /**
@@ -960,8 +961,8 @@ export class Factory {
       // its files overlap with work in flight (running, an open pull request of the factory, run
       // and not done): started now, one of the two would meet the other as a moved base, often a
       // conflict. Not under `queue.overlap: off`
-      flight ??= this.base.inFlight()
-      if (this.base.fileHold(item.id, { note: true, flight })) continue
+      flight ??= this.base.holds.inFlight()
+      if (this.base.holds.fileHold(item.id, { note: true, flight })) continue
       // its model is held back by the model API's rate limit: tried again after the back-off,
       // or as soon as the task is moved to another model
       if (this.base.rateLimits.heldUntil(item.id)) {
@@ -1009,10 +1010,10 @@ export class Factory {
 
   /** The queued tasks and what each one waits for, in words. */
   stillQueued(): { id: string; waits: string }[] {
-    const flight = this.base.inFlight()
+    const flight = this.base.holds.inFlight()
     return this.items.queued().map((item) => {
       const before = this.waitsFor(item.id)
-      const hold = before ? undefined : this.base.fileHold(item.id, { flight })
+      const hold = before ? undefined : this.base.holds.fileHold(item.id, { flight })
       return {
         id: item.id,
         waits: before ? describeWait(before) : hold ? describeHold(hold) : 'not started',
@@ -1119,17 +1120,17 @@ export class Factory {
   }
 
   projects() {
-    return this.base.projects()
+    return this.base.repos.projects()
   }
 
   /** the profile and config of repository `repo`'s tasks when nobody says; undefined = not known */
   repoDefaults(repo: string) {
-    return this.base.repoDefaults(repo)
+    return this.base.repos.repoDefaults(repo)
   }
 
   /** every repository the factory knows, with what is switched on for it */
   repositories() {
-    return this.base.repositories()
+    return this.base.repos.repositories()
   }
 
   /**
@@ -1139,7 +1140,7 @@ export class Factory {
   pendingRepoSettings() {
     return unknownRepos(
       this.deps.repos ?? {},
-      this.base.repositories().map((r) => r.repo),
+      this.base.repos.repositories().map((r) => r.repo),
     )
   }
 
