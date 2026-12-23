@@ -4,14 +4,13 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { doctor, renderDoctor, type Sandbox } from '@codetiller/core'
+import { tempDir } from '@codetiller/core/testing'
 import { expect, it } from 'vitest'
 
 /**
@@ -26,7 +25,7 @@ function prune(
   const script = readFileSync(new URL('../../../deploy/install.sh', import.meta.url), 'utf8')
   const fn = /^prune_older_releases\(\) \{\n[\s\S]*?\n\}\n/m.exec(script)?.[0]
   if (!fn) throw new Error('prune_older_releases not found in deploy/install.sh')
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-install-'))
+  const dir = tempDir('tiller-install-')
   const log = join(dir, 'log')
   writeFileSync(
     join(dir, 'docker'),
@@ -117,7 +116,7 @@ function install(
   /** prepares the pretend docker host (a directory that stands for its `/`) */
   prepare: (host: string) => void = () => {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-install-'))
+  const dir = tempDir('tiller-install-')
   const host = join(dir, 'host')
   mkdirSync(host)
   prepare(host)
@@ -202,7 +201,7 @@ it('a failed setup fails the script; a missing model key alone, on a new install
 
   // the lines as `tiller doctor` prints them: a new wording there fails here, not at an install
   const failing = await doctor({
-    home: mkdtempSync(join(tmpdir(), 'tiller-doctor-')),
+    home: tempDir('tiller-doctor-'),
     sandbox: {
       imageId: async () => null,
       exec: async () => ({ exitCode: 1, timedOut: false, stdout: '', stderr: '', duration_s: 0 }),

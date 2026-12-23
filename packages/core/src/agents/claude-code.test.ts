@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest'
-import { versionProbe } from './agent.js'
+import { type AgentRunInput, versionProbe } from './agent.js'
 import {
   ClaudeCodeAdapter,
+  claudeSession,
   NO_PROJECT_CONFIG,
   OFFLINE_PRELUDE,
   parseClaudeStream,
@@ -114,4 +115,36 @@ it('a run on a tree under review loads no project configuration; a run on the ta
     expect(line).not.toContain('--setting-sources')
     expect(line).not.toContain('--strict-mcp-config')
   }
+})
+
+it("the session is the result event's, else the init event's: a run stopped at its time limit has one", () => {
+  const init = '{"type":"system","subtype":"init","session_id":"abc-1"}'
+  const said = '{"type":"assistant","message":{"content":[{"type":"text","text":"\\"init\\""}]}}'
+  const id = (...lines: string[]) =>
+    claudeSession(lines.join('\n'), parseClaudeStream(lines.join('\n')))
+  expect(id('noise "init"', init, said, '{"type":"assi')).toBe('abc-1')
+  expect(id(init, '{"type":"result","session_id":"abc-2"}')).toBe('abc-2')
+  expect(id(said)).toBeUndefined()
+  expect(id('')).toBeUndefined()
+  // an id that `--resume` would be refused with is none: the next run must not fail on it
+  expect(id('{"type":"system","subtype":"init","session_id":"--fork x"}')).toBeUndefined()
+})
+
+it('a session is lost only when Claude Code says so: an error before the first turn, without an init', async () => {
+  const run = (stdout: string, resumeSession?: string) =>
+    new ClaudeCodeAdapter().run({
+      config: { model: 'm', limits: {} },
+      env: {},
+      resumeSession,
+      sandbox: {
+        exec: async () => ({ exitCode: 1, timedOut: false, stdout, stderr: '', duration_s: 1 }),
+      },
+    } as unknown as AgentRunInput)
+  const init = '{"type":"system","subtype":"init","session_id":"abc-1"}'
+  const failed = '{"type":"result","is_error":true,"num_turns":0,"session_id":"abc-1"}'
+  const lost = await run(failed, 'abc-1')
+  expect(lost).toMatchObject({ exit: 'error', session_lost: true })
+  expect(lost.session_id).toBeUndefined()
+  for (const other of [await run(`${init}\n${failed}`, 'abc-1'), await run('', 'abc-1')])
+    expect(other).not.toHaveProperty('session_lost')
 })

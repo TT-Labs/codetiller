@@ -611,6 +611,8 @@ export class FollowupReplay {
    * verification of the last run the rate limit did not cut off did not pass (unless a message of
    * the factory's speaks of it), and, when the run just before was cut off, the cut-off note in each arm's
    * wording. The open merge's note is not: the replay starts from a commit, with no merge open.
+   * Nor is what followed a run that ended early (`endedEarly`): its note, and the messages told
+   * again. Such a round is replayed with its own messages alone.
    */
   private notes(round: FollowupRound, events: WorkEvent[]): Record<FollowupArm, string[]> {
     const { item, run } = round

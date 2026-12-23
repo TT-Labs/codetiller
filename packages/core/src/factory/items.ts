@@ -265,7 +265,8 @@ export class WorkItems {
     )
   }
 
-  setSession(id: string, sessionId: string) {
+  /** the harness session the task's next run goes on with; null = none can be resumed */
+  setSession(id: string, sessionId: string | null) {
     this.db.run(
       'UPDATE work_items SET session_id = ?, updated_at = ? WHERE id = ?',
       sessionId,

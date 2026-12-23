@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { Config } from '../config/config.js'
 import { Store } from '../store/store.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import type { FactoryBase } from './base.js'
 import { CUT_OFF_FRESH, CUT_OFF_RESUME } from './followup.js'
 import {
@@ -32,7 +32,7 @@ const at = (m: number) => new Date(Date.UTC(2026, 11, 1, 0, m)).toISOString()
 
 /** a store whose clock is set by each step */
 function fixture() {
-  const store = new Store(':memory:', join(mkdtempSync(join(tmpdir(), 'followups-')), 'artifacts'))
+  const store = new Store(':memory:', join(tempDir('followups-'), 'artifacts'))
   const clock = { m: 0 }
   ;(store.sql as { now: () => string }).now = () => at(clock.m)
   const items = new WorkItems(store)
@@ -160,7 +160,7 @@ it('the expected cost is twice what the rounds cost when recorded, an unknown on
 
 /** a Claude Code session file: one entry per line, each with its timestamp */
 function sessionDir(lines: string[]) {
-  const dir = mkdtempSync(join(tmpdir(), 'state-'))
+  const dir = tempDir('state-')
   const project = join(dir, 'projects', '-workspace')
   mkdirSync(project, { recursive: true })
   const file = join(project, 'sess-1.jsonl')
