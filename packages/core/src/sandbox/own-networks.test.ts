@@ -1,7 +1,7 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest'
+import { sharedTempDirs } from '../util/temp-dir.testing.js'
 import { DockerGateway, type RunGrant } from './gateway.js'
 import { forgetOwnNetworks, ISOLATED_GATEWAY } from './network.js'
 import { PRICES } from './prices.js'
@@ -29,8 +29,9 @@ const GRANT: RunGrant = {
   ttl_s: 3600,
 }
 
+const shared = sharedTempDirs()
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
+  dir = shared('tiller-fake-docker-')
   // `fail-post`: opening a run (making a grant) fails; `busy`: a container is still on every network
   await writeFile(
     join(dir, 'docker'),

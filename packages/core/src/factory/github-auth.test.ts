@@ -1,8 +1,8 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { GitHubForge } from './forge.js'
 import {
   GitHubAppAuth,
@@ -160,7 +160,7 @@ it("commits are by the app's bot, at the address GitHub ties to its account", as
 })
 
 it("reads the app's key, and says what to do when the file is wrong", () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tiller-key-'))
+  const dir = tempDir('tiller-key-')
   const write = (name: string, text: string) => {
     writeFileSync(join(dir, name), text)
     return join(dir, name)

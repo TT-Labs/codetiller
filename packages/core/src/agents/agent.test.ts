@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { agentFailure, limitHit, stderrTail, takeHarnessVersion, versionProbe } from './agent.js'
 
 const LIMITS = { max_turns: 60, timeout_s: 1200, budget_usd: 5 }
@@ -77,7 +77,7 @@ it('the version is the number in what `--version` printed, whatever surrounds it
 })
 
 it('the probe writes one marked line on stderr, empty when the CLI is missing', () => {
-  const bin = mkdtempSync(join(tmpdir(), 'probe-'))
+  const bin = tempDir('probe-')
   writeFileSync(join(bin, 'fakecli'), '#!/bin/sh\necho "9.8.7 (Fake CLI)"\necho second\n', {
     mode: 0o755,
   })

@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { linkFree } from './links.js'
+import { tempDir } from './temp-dir.testing.js'
 
 it('a path is link-free when no part of it, the last included, is a link', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tiller-links-'))
+  const root = tempDir('tiller-links-')
   mkdirSync(join(root, 'a', 'b'), { recursive: true })
   writeFileSync(join(root, 'a', 'b', 'f'), '')
   symlinkSync(tmpdir(), join(root, 'out'))

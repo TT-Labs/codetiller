@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readdir, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { type KubeApi, KubernetesSandbox } from './kubernetes.js'
 
 type Pod = {
@@ -60,7 +60,7 @@ const setup = async (
   run: (io: string, pod: Pod) => Promise<unknown[]>,
   opts: Partial<ConstructorParameters<typeof KubernetesSandbox>[0]> = {},
 ) => {
-  const home = await mkdtemp(join(tmpdir(), 'tiller-kube-'))
+  const home = tempDir('tiller-kube-')
   const api = cluster(home, run)
   const sandbox = new KubernetesSandbox({
     api,

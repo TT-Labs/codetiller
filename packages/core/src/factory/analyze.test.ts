@@ -1,18 +1,11 @@
 import { createHash } from 'node:crypto'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { humanMessages } from '../evals/improve/messages.js'
 import { Store } from '../store/store.js'
 import type { TranscriptEvent } from '../transcript/transcript.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import {
   type AnalyzedRun,
   type AnalyzedTask,
@@ -451,7 +444,7 @@ it('human messages are those after work started', () => {
 
 describe('on a database file', () => {
   function seed() {
-    const dir = mkdtempSync(join(tmpdir(), 'tiller-analyze-'))
+    const dir = tempDir('tiller-analyze-')
     const dbPath = join(dir, 'tiller.db')
     const artifacts = join(dir, 'artifacts')
     const store = new Store(dbPath, artifacts)

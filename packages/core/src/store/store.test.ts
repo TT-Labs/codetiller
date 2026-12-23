@@ -1,9 +1,8 @@
 import { copyFileSync } from 'node:fs'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { schemaVersion } from './migrate.js'
 import { Store } from './store.js'
 
@@ -67,7 +66,7 @@ it('schema.ts matches schema.sql', async () => {
 })
 
 it('read-only, a database of an older schema is refused with how to upgrade a copy, a newer one with upgrade tiller; neither is changed', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tiller-store-'))
+  const dir = tempDir('tiller-store-')
   const dbPath = join(dir, 'tiller.db')
   const created = new Store(dbPath, dir)
   const latest = schemaVersion(created.db)
@@ -124,7 +123,7 @@ it('what is read per task or per benchmark is found by an index, not by reading 
 })
 
 it('a database from before the indexes gets them when it is opened, at the same schema version', async () => {
-  const path = join(await mkdtemp(join(tmpdir(), 'tiller-index-')), 'tiller.db')
+  const path = join(tempDir('tiller-index-'), 'tiller.db')
   const first = new Store(path, '/tmp/unused')
   const version = schemaVersion(first.db)
   for (const [, index] of INDEXED) first.db.exec(`DROP INDEX ${index}`)

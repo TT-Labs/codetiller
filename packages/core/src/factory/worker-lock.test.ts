@@ -1,11 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { UserError } from '../util/errors.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { WorkerLock, type WorkerLockOptions } from './worker-lock.js'
 
-const file = () => join(mkdtempSync(join(tmpdir(), 'tiller-lock-')), 'cache', 'worker.lock')
+const file = () => join(tempDir('tiller-lock-'), 'cache', 'worker.lock')
 /** a process that is certainly alive and is not this one */
 const OTHER = process.ppid
 /** no such process: above any default pid_max */
