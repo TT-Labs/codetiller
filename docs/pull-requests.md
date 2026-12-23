@@ -40,7 +40,7 @@ Tiller-Run: 1
 Refs: #74
 ```
 
-Text written by the agent is neutralized before it is posted: images, raw HTML, mentions and issue references are removed, because each of them could carry data out or notify people. The same goes for the commit subject.
+Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its first character (`@`, `#`, `<`, `!`, `&`, or the `/` before the number in a URL), in prose and in code alike, so the text reads as written but a copy of it carries the invisible character, and such a URL no longer opens. The same goes for the task's title and the agent's subject in the pull request's title and in commit subjects; the issue key and the `Refs:` trailer the factory adds itself stay links.
 
 The task's state tells you where the verified work is:
 

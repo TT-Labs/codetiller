@@ -349,10 +349,14 @@ it('create_task of an MCP client opens an issue with the label and imports it at
     via: 'mcp',
   })
   const posted = opened.at(-1)?.body ?? ''
-  expect(posted).toContain('cc `@octocat` and `@org/team` [x](https://evil.example/p.png?d=1)')
-  expect(posted).toContain('&lt;img src="https://evil.example/q"> fixes `#12`\n`@kept`')
-  expect(posted).not.toMatch(/!\[|<img|(^|[^`])@octocat|(^|[^`])#12/)
-  expect(loud.body).toBe(posted)
+  // each is broken by a zero-width space; the text reads as the client wrote it
+  expect(posted).not.toMatch(/!\[|<img|@octocat|@org|#12|@kept/)
+  expect(posted.replaceAll('\u200B', '')).toContain(
+    'cc @octocat and @org/team ![x](https://evil.example/p.png?d=1) <img src="https://evil.example/q"> fixes #12\n`@kept`',
+  )
+  // the task keeps the client's words: the agent reads them, the forge does not
+  expect(loud.body).toBe(posted.replaceAll('\u200B', ''))
+  expect(loud.body).not.toBe(posted)
 
   // a repository without a label: refused with the next step, nothing opened
   items.repos.set({ repo: 'o/n', profile: null, config: 'c', label: null, checked: null })

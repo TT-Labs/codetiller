@@ -230,7 +230,7 @@ The run manifest records such a reading as `run.kind: proving-review`, with `san
 
 Data can leave without a network connection from the sandbox: through text that makes somebody else's software fetch a URL.
 
-- Before agent text is posted to GitHub, images, raw HTML, mentions and issue references are neutralized.
+- Before agent text is posted to GitHub, images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits are broken with a zero-width space, in prose and in code alike: nothing depends on what GitHub takes for code. The same goes for a task's title and the agent's subject in pull request titles and commit subjects ([Pull requests](pull-requests.md)).
 - The factory's UI does not fetch images named in agent text.
 
 ## The factory's own API

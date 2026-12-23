@@ -178,10 +178,12 @@ export class Sync {
     const title = input.title.trim()
     if (!title) throw new UserError('title is required')
     // the client's text is posted under the factory's identity: no mention notifies anyone, no
-    // image is fetched, no reference closes another issue. A title is plain text to the tracker
+    // image is fetched, no reference closes another issue. A title is plain text to the tracker;
+    // where it becomes a pull request title or a commit subject it is made inert there (naming)
+    const body = (text: string) => `${text}\n\n---\n${OPENED_THROUGH_MCP}`
     const issue = await tracker.open(input.repo, {
       title,
-      body: `${forgeSafe(input.body.trim())}\n\n---\n${OPENED_THROUGH_MCP}`,
+      body: body(forgeSafe(input.body.trim())),
       labels: [p.label],
     })
     this.base.log(`opened ${input.repo}#${issue.number} for an MCP client`)
@@ -190,7 +192,9 @@ export class Sync {
     try {
       const item = await this.create({
         title: issue.title,
-        body: issue.body,
+        // the agent reads what the client wrote, not the posted text with its invisible breaks
+        // (a package name such as `@scope/name` must be the name)
+        body: body(input.body.trim()),
         repo: input.repo,
         dataset: known.profile,
         config: known.config,

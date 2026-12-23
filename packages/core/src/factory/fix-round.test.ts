@@ -301,8 +301,8 @@ it('a refusal before the pull request opens is in its body, with the test', () =
   expect(body).toContain(
     'The agent refused the test of the second reader\'s proven finding "audit", `src/p2.test.ts` › `p > x`: the task never asked for an audit line',
   )
-  // the test as written, in a code block: a mention in it notifies nobody
-  expect(body).toContain("```ts\nit('logs @someone', …)\n```")
+  // the test reads as written, in a code block; the mention in it is broken there too
+  expect(body).toContain("```ts\nit('logs @\u200Bsomeone', …)\n```")
   expect(body).not.toContain('token')
   // nothing open: no section, the body as before
   expect(provenSection([])).toBe('')

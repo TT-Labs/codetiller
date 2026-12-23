@@ -87,3 +87,26 @@ it("the repository's .factory/factory.yaml wins field by field", () => {
     /^\.factory\/factory\.yaml git: branch: a space/,
   )
 })
+
+it('a title or subject cannot close an issue or notify from a commit or a pull request title', () => {
+  const Z = '\u200B'
+  const loud = {
+    ...manual,
+    title: 'Fix x, fixes #12 and o/r#3, GH-4, cc @octocat, see https://github.com/o/r/issues/5',
+  }
+  const want = `Fix x, fixes #${Z}12 and o/r#${Z}3, GH-${Z}4, cc @${Z}octocat, see https://github.com/o/r/issues/${Z}5`
+  expect(prTitle(NAMING_DEFAULTS, loud)).toBe(want)
+  expect(commitMessage(NAMING_DEFAULTS, loud, undefined).split('\n')[0]).toBe(want)
+  expect(
+    commitMessage(NAMING_DEFAULTS, manual, 'thanks.@octocat closes GH-12').split('\n')[0],
+  ).toBe(`thanks.@${Z}octocat closes GH-${Z}12`)
+  // the factory's own key and trailer stay links
+  const keyed = { ...NAMING_DEFAULTS, commit: '{key} {title}', pr_title: '{key} {title}' }
+  const own = { ...loud, title: 'Plain title', external_url: 'https://github.com/o/r/issues/74' }
+  expect(prTitle(keyed, own)).toBe('#74 Plain title')
+  expect(commitMessage(keyed, own, undefined)).toContain('Refs: #74')
+  // an ordinary title is as it was
+  expect(prTitle(NAMING_DEFAULTS, { ...manual, title: 'Add a flag (v2) & docs' })).toBe(
+    'Add a flag (v2) & docs',
+  )
+})
