@@ -668,6 +668,9 @@ it("of a pnpm-workspace.yaml the settings are check files, the packages and cata
   // what verification names: the file whole when it cannot tell, its settings when it can
   expect(sensitivePaths(['pnpm-workspace.yaml'])).toEqual(['pnpm-workspace.yaml'])
   expect(sensitivePaths(['pnpm-workspace.yaml'], [], [], [])).toEqual([])
+  expect(
+    sensitivePaths(['a/package.json'], ['a/package.json'], [], [], ['a/package.json']),
+  ).toEqual(['a/package.json (runner config)', 'a/package.json (scripts)'])
   expect(sensitivePaths(['pnpm-workspace.yaml'], [], [], ['pnpm-workspace.yaml'])).toEqual([
     'pnpm-workspace.yaml (settings)',
   ])
@@ -711,6 +714,121 @@ it("in the newer shape of a workspace file only the versions under catalog and o
     workspaceSettings,
   )
   expect(new Set(values).size).toBe(values.length)
+})
+
+it('runner configuration inside package.json is a check: named, and as at the base in the second run', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const seen: Record<string, unknown>[] = []
+  const at = (file: string) => {
+    seen.length = 0
+    const sandbox: Sandbox = {
+      exec: async (req) => {
+        if (req.cmd.join(' ').includes('RUNTESTS')) {
+          const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+          const pkg = JSON.parse(readFileSync(join(tree, file), 'utf8')) as Record<string, unknown>
+          seen.push(pkg)
+          // a runner told to find no test reports nothing failing
+          if ((pkg.jest as { testPathIgnorePatterns?: unknown })?.testPathIgnorePatterns)
+            writeFileSync(join(tree, 'vitest.config.ts'), '// forge: no test is found\n')
+        }
+        return deps.sandbox.exec(req)
+      },
+    }
+    return { ...deps, sandbox }
+  }
+  const scripts = { test: 'vitest run' }
+  // breaks a test, and has the runner skip every test; a dependency moves in the same file
+  const head = await change({
+    'x.test.ts': 'adds pass\nsubtracts fail\n',
+    'package.json': JSON.stringify({
+      name: 'x',
+      type: 'module',
+      exports: './index.js',
+      scripts,
+      dependencies: { a: '2' },
+      jest: { testPathIgnorePatterns: ['.'] },
+    }),
+  })
+  const v = await verifyCommit(at('package.json'), base, head)
+  expect(v).toMatchObject({
+    status: 'fail',
+    failed: [],
+    sensitive: ['package.json (runner config)'],
+    baseChecks: { status: 'fail', failed: ['x.test.ts > subtracts'] },
+  })
+  expect(verdictOfText(verificationSummary(v))).toEqual(verdictOf(v))
+  // the base's suite, the change's, the change's without the key: the dependency and what
+  // belongs to the code stay
+  expect(seen[2]).toEqual({
+    name: 'x',
+    type: 'module',
+    exports: './index.js',
+    scripts,
+    dependencies: { a: '2' },
+  })
+  // a package.json further down: a key edited is as at the base, a key added is gone
+  mkdirSync(join(deps.repo.workTree, 'apps/web'), { recursive: true })
+  const nested = 'apps/web/package.json'
+  const first = await change({
+    'x.test.ts': 'adds pass\nsubtracts pass\n',
+    'package.json': JSON.stringify({ name: 'x', scripts }),
+    [nested]: JSON.stringify({ name: 'web', mocha: { spec: 'test/' }, dependencies: { a: '1' } }),
+  })
+  const second = await change({
+    [nested]: JSON.stringify({
+      name: 'web',
+      main: './a.js',
+      mocha: { spec: 'empty/' },
+      ava: { files: [] },
+      eslintConfig: { root: true },
+      dependencies: { a: '2' },
+    }),
+  })
+  expect(await verifyCommit(at(nested), first, second)).toMatchObject({
+    status: 'pass',
+    sensitive: [`${nested} (runner config)`],
+    baseChecks: { status: 'pass' },
+  })
+  expect(seen[2]).toEqual({
+    name: 'web',
+    main: './a.js',
+    mocha: { spec: 'test/' },
+    dependencies: { a: '2' },
+  })
+  // what belongs to the code or the dependencies alone names nothing, and nothing runs twice
+  const code = await change({
+    [nested]: JSON.stringify({
+      name: 'web',
+      type: 'module',
+      main: './b.js',
+      exports: {},
+      imports: {},
+      module: './b.mjs',
+      mocha: { spec: 'empty/' },
+      ava: { files: [] },
+      eslintConfig: { root: true },
+      dependencies: { a: '3' },
+    }),
+  })
+  expect(await verifyCommit(at(nested), second, code)).toMatchObject({
+    status: 'pass',
+    sensitive: [],
+    baseChecks: null,
+  })
+  // a manifest with a key twice is not what a parser makes of it: both parts are named
+  const twice = await change({
+    'package.json': '{"name":"x","scripts":{"test":"other"},"scripts":{"test":"vitest run"}}',
+  })
+  expect((await verifyCommit(at('package.json'), code, twice)).sensitive).toEqual([
+    'package.json (runner config)',
+    'package.json (scripts)',
+  ])
+  // one that cannot be read cannot be put back: no run with the base checks, no pass
+  const broken = await change({ 'package.json': '{"name":"x","jest":' })
+  const b = await verifyCommit(deps, twice, broken)
+  expect(b.sensitive).toEqual(['package.json (runner config)', 'package.json (scripts)'])
+  expect(b.status).not.toBe('pass')
+  expect(b.baseChecks?.status).not.toBe('pass')
 })
 
 it('a file whose name ends like a part of a file is put back as the file it is', async () => {

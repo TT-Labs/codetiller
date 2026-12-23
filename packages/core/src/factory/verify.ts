@@ -4,6 +4,7 @@ import { isSettingsOnly, withSettingsOf, workspaceSettings } from '../profile/in
 import type { Parser, RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { stableStringify } from '../util/hash.js'
 import { type CheckRun, runCheck, runTests, type TestRun } from '../verify/tests.js'
 import { goBuildNotes } from './gobuild.js'
 import type { TaskRepo } from './repo.js'
@@ -16,7 +17,9 @@ import {
   fileOf,
   IN_SOURCE,
   judge,
+  PARTS,
   PLACEHOLDER,
+  RUNNER_KEYS,
   type Scope,
   type SuiteCases,
   sensitivePaths,
@@ -79,10 +82,13 @@ async function inside(root: string, target: string): Promise<boolean> {
   return real === base || real.startsWith(base + sep)
 }
 
+const PACKAGE_JSON = /(^|\/)package\.json$/
+
 /**
  * In an exported tree, put the files that decide the checks back to what they were at `base`:
  * a file the change added is removed, one it changed or deleted gets its base content, and a
- * package.json gets its base `scripts` only (its dependencies belong to the change), a
+ * package.json gets its base `scripts` and runner configuration only (its dependencies belong
+ * to the change), a
  * pnpm-workspace.yaml its base settings only (its packages and catalogs do too).
  */
 async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensitive: string[]) {
@@ -100,22 +106,28 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
     await deps.repo.checkoutInto(base, tree, [entry])
     // And as a part of a file, where the name before the suffix is a file that has such a part
     // (a file may also be called `x (settings)`: then it was handled above, and is no part)
-    const partOf = / \((scripts|settings)\)$/.exec(entry)?.[1]
-    if (!partOf) continue
-    const path = entry.slice(0, -` (${partOf})`.length)
-    if (partOf === 'scripts' ? !/(^|\/)package\.json$/.test(path) : !isSettingsOnly(path)) continue
+    const part = (Object.keys(PARTS) as (keyof typeof PARTS)[]).find((p) =>
+      entry.endsWith(PARTS[p]),
+    )
+    if (!part) continue
+    const path = entry.slice(0, -PARTS[part].length)
+    if (part === 'settings' ? !isSettingsOnly(path) : !PACKAGE_JSON.test(path)) continue
     const target = await targetOf(path)
     // the file is read and written in place: a link here would be followed out of the tree
     if ((await lstat(target).catch(() => null))?.isSymbolicLink())
       throw new Error(`${path} is a link`)
     const before = await show(path)
     const now = await readFile(target, 'utf8').catch(() => null)
-    if (partOf === 'scripts') {
+    if (part !== 'settings') {
+      // a package.json: these keys as at the base (gone where the base has none), every other
+      // key the change's. One that cannot be read throws: no run with the base checks, no pass.
       if (now === null) continue
-      const pkg = JSON.parse(now) as { scripts?: unknown }
-      const old = before ? (JSON.parse(before) as { scripts?: unknown }).scripts : undefined
-      if (old === undefined) delete pkg.scripts
-      else pkg.scripts = old
+      const pkg = JSON.parse(now) as Record<string, unknown>
+      const old = (before ? JSON.parse(before) : {}) as Record<string, unknown>
+      for (const key of part === 'scripts' ? ['scripts'] : RUNNER_KEYS) {
+        if (Object.hasOwn(old, key)) pkg[key] = old[key]
+        else delete pkg[key]
+      }
       await writeFile(target, `${JSON.stringify(pkg, null, 2)}\n`)
       continue
     }
@@ -419,11 +431,21 @@ const changedFiles = async (deps: VerifyDeps, base: string, commit: string, rena
     .split('\0')
     .filter(Boolean)
 
-const scriptsOf = (json: string | null) => {
+/**
+ * The `keys` of a package.json, to compare two versions by; null = no file. A file that cannot
+ * be read, or is not what a parser makes of it (a key twice: one reader takes the first,
+ * another the last), is its text: any change to it is a change worth a look.
+ */
+const keysOf = (json: string | null, keys: string[]) => {
+  if (json === null) return '{}'
   try {
-    return JSON.stringify((JSON.parse(json ?? '{}') as { scripts?: unknown }).scripts ?? {})
+    const pkg = JSON.parse(json) as Record<string, unknown>
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return json
+    if (json.replace(/("(?:[^"\\]|\\.)*")|\s+/g, '$1') !== JSON.stringify(pkg)) return json
+    return stableStringify(
+      Object.fromEntries(keys.filter((k) => Object.hasOwn(pkg, k)).map((k) => [k, pkg[k]])),
+    )
   } catch {
-    // unreadable is a change worth a look
     return json
   }
 }
@@ -435,13 +457,18 @@ async function sensitiveChanges(deps: VerifyDeps, base: string, commit: string) 
   const show = (rev: string, path: string) =>
     deps.repo.git(['show', `${rev}:${path}`]).catch(() => null)
   const scripts: string[] = []
-  for (const f of changed.filter((p) => /(^|\/)package\.json$/.test(p)))
-    if (scriptsOf(await show(base, f)) !== scriptsOf(await show(commit, f))) scripts.push(f)
+  const runner: string[] = []
+  for (const f of changed.filter((p) => PACKAGE_JSON.test(p))) {
+    const [before, after] = [await show(base, f), await show(commit, f)]
+    if (keysOf(before, ['scripts']) !== keysOf(after, ['scripts'])) scripts.push(f)
+    // the configuration a runner or a linter reads from the manifest: `jest`, `mocha`, …
+    if (keysOf(before, RUNNER_KEYS) !== keysOf(after, RUNNER_KEYS)) runner.push(f)
+  }
   const settings: string[] = []
   for (const f of changed.filter(isSettingsOnly))
     if (workspaceSettings(await show(base, f)) !== workspaceSettings(await show(commit, f)))
       settings.push(f)
-  return sensitivePaths(changed, scripts, deps.profile.sensitive_paths, settings)
+  return sensitivePaths(changed, scripts, deps.profile.sensitive_paths, settings, runner)
 }
 
 /** removals a human accepted for this task: they no longer fail its verification */

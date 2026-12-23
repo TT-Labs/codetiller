@@ -577,17 +577,35 @@ const SENSITIVE_PATHS = [
 ]
 
 /**
+ * The keys of a package.json that a test runner, a coverage tool, a linter or what they
+ * transform code with reads its configuration from: the same as the files of
+ * `SENSITIVE_PATHS` (`jest.config.js` there, `jest` here). `config` is what the scripts read as
+ * `npm_package_config_*`; `wireit` and `nx` say what a script runs. Not `type`, `exports`,
+ * `imports`, `main`, `module`: they are the code's.
+ */
+export const RUNNER_KEYS = [
+  ...['jest', 'jest-junit', 'mocha', 'ava', 'vitest', 'tap', 'c8', 'nyc', 'babel'],
+  ...['eslintConfig', 'eslintIgnore', 'prettier', 'stylelint', 'browserslist', 'lint-staged'],
+  ...['xo', 'standard', 'ts-standard', 'tsd', 'knip', 'wireit', 'nx', 'config'],
+]
+
+/** the parts of a file that are checks where the rest of it is the change's, by the suffix that names them */
+export const PARTS = { scripts: ' (scripts)', settings: ' (settings)', runner: ' (runner config)' }
+
+/**
  * Changed files that decide how a change is checked. `scripts` = the changed package.json files
  * whose scripts differ (the test command lives there); `extra` = patterns of the repo's profile;
  * `settings` = the changed workspace files (pnpm-workspace.yaml) whose settings differ, the
  * rest of such a file being the change's dependencies. Without `settings` the caller could not
- * tell, and every changed workspace file counts whole.
+ * tell, and every changed workspace file counts whole. `runner` = the changed package.json
+ * files whose runner configuration differs (`RUNNER_KEYS`).
  */
 export function sensitivePaths(
   changed: string[],
   scripts: string[] = [],
   extra: string[] = [],
   settings?: string[],
+  runner: string[] = [],
 ) {
   const patterns = [...SENSITIVE_PATHS, ...extra.map((p) => new RegExp(p))]
   // and what a dependency install runs with (hooks, package manager settings, patches): it
@@ -599,8 +617,9 @@ export function sensitivePaths(
   return [
     ...new Set([
       ...hit,
-      ...scripts.map((f) => `${f} (scripts)`),
-      ...(settings ?? []).filter((f) => !hit.includes(f)).map((f) => `${f} (settings)`),
+      ...scripts.map((f) => `${f}${PARTS.scripts}`),
+      ...runner.map((f) => `${f}${PARTS.runner}`),
+      ...(settings ?? []).filter((f) => !hit.includes(f)).map((f) => `${f}${PARTS.settings}`),
     ]),
   ].sort()
 }
