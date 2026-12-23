@@ -27,7 +27,9 @@ spec:
           # the script ships in the factory image; it has no dependencies beyond node
           image: codetiller/factory
           imagePullPolicy: IfNotPresent
-          # the heap stays below the memory limit: request bodies are held outside it
+          # The heap stays below the memory limit: request bodies are held outside it. With
+          # TILLER_MAX_BODY_MB set (default 16): a heap of 8 MB and a memory limit of 48 MB for
+          # each MB of it (32 → 256 and 1536Mi); the gateway does not start with a smaller heap.
           command: ["node", "--max-old-space-size=128", "/opt/tiller/images/gateway/gateway.mjs"]
           env:
             - name: PORT

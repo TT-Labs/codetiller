@@ -42,12 +42,19 @@ export async function closeRun(
   }
 }
 
-/** The gateway's heap and its container's memory, in MB: the heap leaves room for the request
- * bodies it holds outside it (images/gateway/gateway.mjs, MAX_BODY). */
-export const GATEWAY_HEAP_MB = 128
-export const GATEWAY_MEMORY_MB = 768
 /** set in the factory's environment, it reaches the gateway: the most a request body may be */
 const MAX_BODY_ENV = 'TILLER_MAX_BODY_MB'
+
+/**
+ * The gateway's heap and its container's memory, in MB, for a largest request body of `body_mb`
+ * (default 16, TILLER_MAX_BODY_MB): 8 MB of heap for each MB of body (the gateway does not start
+ * with less: images/gateway/gateway.mjs, HEAP_PER_BODY_MB), and room beside the heap for the
+ * bodies it holds outside it. A setting that does not read is the gateway's to refuse.
+ */
+export function gatewayMemory(body_mb = Number(process.env[MAX_BODY_ENV] ?? 16)) {
+  const mb = body_mb >= 1 && body_mb <= 32 ? Math.ceil(body_mb) : 16
+  return { heap_mb: 8 * mb, memory_mb: 48 * mb }
+}
 
 export function usageFrom(reply: string): GatewayUsage | undefined {
   try {
@@ -440,7 +447,7 @@ export class DockerGateway implements ModelGateway {
     // script, key, local server or a limit changed → replace; the label holds a fingerprint, never the key
     const maxBody = process.env[MAX_BODY_ENV]
     const want = sha256(
-      `${await readFile(this.opts.script, 'utf8')}\n${this.opts.key}${this.opts.localUpstream ? `\n${this.opts.localUpstream}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${GATEWAY_HEAP_MB}/${GATEWAY_MEMORY_MB}`,
+      `${await readFile(this.opts.script, 'utf8')}\n${this.opts.key}${this.opts.localUpstream ? `\n${this.opts.localUpstream}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${gatewayMemory().heap_mb}/${gatewayMemory().memory_mb}`,
     ).slice(0, 16)
     const state = await this.docker([
       'inspect',
@@ -500,7 +507,7 @@ export class DockerGateway implements ModelGateway {
         '--security-opt',
         'no-new-privileges',
         '--memory',
-        `${GATEWAY_MEMORY_MB}m`,
+        `${gatewayMemory().memory_mb}m`,
         '--pids-limit',
         '128',
         // by name only: the key is not in argv
@@ -514,7 +521,7 @@ export class DockerGateway implements ModelGateway {
         this.image,
         'node',
         // out of heap it refuses nothing, it dies: the heap is held below the container's memory
-        `--max-old-space-size=${GATEWAY_HEAP_MB}`,
+        `--max-old-space-size=${gatewayMemory().heap_mb}`,
         '/gateway.mjs',
       ],
       { ANTHROPIC_API_KEY: this.opts.key, ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}) },

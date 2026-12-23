@@ -10,8 +10,8 @@ import type { AgentResult } from '../agents/agent.js'
 import {
   closeRun,
   DockerGateway,
-  GATEWAY_HEAP_MB,
   type GatewayUsage,
+  gatewayMemory,
   type ModelAccess,
   type RunGrant,
   ServiceGateway,
@@ -31,6 +31,8 @@ interface GatewayModule {
     bodyDeadlineMs?: number
     startWaitMs?: number
     closedKeptMs?: number
+    endWaitMs?: number
+    closeGraceMs?: number
   }): http.Server
   localForbidden(body: unknown): string | null
   inputFields(body: Buffer): string[]
@@ -45,10 +47,12 @@ const MB = 1024 * 1024
 const SONNET = PRICES['claude-sonnet-5-5'] as ModelPrice
 const LOCAL = 'qwen3-coder:30b'
 // the limits of the gateway under test, small enough to reach: bodies of 1 MB (1 MB of one run
-// and 2 MB of all held at once), which come within 1.5 s
+// and 3 MB of all held at once), which come within 1.5 s
 const BODY_DEADLINE_MS = 1500
 const START_WAIT_MS = 150
-const CLOSED_KEPT_MS = 400
+const CLOSED_KEPT_MS = 1500
+const END_WAIT_MS = 400
+const CLOSE_GRACE_MS = 150
 let gw: GatewayModule
 const servers: http.Server[] = []
 const children: ChildProcess[] = []
@@ -120,6 +124,8 @@ beforeAll(async () => {
     bodyDeadlineMs: BODY_DEADLINE_MS,
     startWaitMs: START_WAIT_MS,
     closedKeptMs: CLOSED_KEPT_MS,
+    endWaitMs: END_WAIT_MS,
+    closeGraceMs: CLOSE_GRACE_MS,
   })
   port = await listen(gateway)
   base = `http://127.0.0.1:${port}`
@@ -190,49 +196,96 @@ const OVERLOADED = { type: 'error', error: { type: 'overloaded_error', message: 
 const INPUT_USD = 0.004
 const OUT = 10 / 1e6
 
-it('charges a stream the agent hung up on what it took in and a token for each byte that came', async () => {
+const OFF = { thinking: { type: 'disabled' } }
+const DONE = [
+  { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 300 } },
+  { type: 'message_stop' },
+]
+// the bytes of content TEXT carries: its delta's text, not the event around it
+const TEXT_BYTES = 10
+
+it('charges a stream cut off, thinking off, what it took in and a token for each byte of content that came', async () => {
   const token = await openRun()
-  replies.push({ open: true, sse: [START, TEXT] })
-  await cutShort(token)
-  const came = sseText([START, TEXT]).length
+  replies.push({ open: true, sse: [START, TEXT, TEXT] })
+  await cutShort(token, { stream: true, ...OFF })
   const cut = await usageOf(token)
-  expect(cut.spent_usd).toBeCloseTo(INPUT_USD + came * OUT, 9)
+  expect(cut.spent_usd).toBeCloseTo(INPUT_USD + 2 * TEXT_BYTES * OUT, 9)
   // the tokens are the ones the money is of
   expect(cut).toMatchObject({
     requests: 1,
-    tokens: { input: 1000, cache_read: 20_000, output: came },
+    tokens: { input: 1000, cache_read: 20_000, output: 2 * TEXT_BYTES },
   })
   expect(log.join('\n')).toContain('for an answer cut off before its usage')
+  // a tool's input, thinking that is shown and a block's start count as content too
+  const mixed = await openRun()
+  const delta = (d: Record<string, unknown>) => ({ type: 'content_block_delta', delta: d })
+  const block = { type: 'tool_use', id: 'toolu_1', name: 'bash', input: {} }
+  replies.push({
+    open: true,
+    sse: [
+      START,
+      { type: 'content_block_start', index: 0, content_block: block },
+      delta({ type: 'input_json_delta', partial_json: '{"cmd":"ls"}' }),
+      delta({ type: 'thinking_delta', thinking: 'hm' }),
+      delta({ type: 'signature_delta', signature: 'abcd' }),
+      { type: 'ping' },
+    ],
+  })
+  await cutShort(mixed, { stream: true, ...OFF })
+  expect((await usageOf(mixed)).tokens.output).toBe(JSON.stringify(block).length + 12 + 2 + 4)
   // never more output than the request asked for
   const capped = await openRun()
-  replies.push({ open: true, sse: [START, TEXT] })
-  await cutShort(capped, { stream: true, max_tokens: 20 })
+  replies.push({ open: true, sse: [START, TEXT, TEXT, TEXT] })
+  await cutShort(capped, { stream: true, max_tokens: 20, ...OFF })
   expect(await usageOf(capped)).toMatchObject({ tokens: { output: 20 } })
   expect((await usageOf(capped)).spent_usd).toBeCloseTo(INPUT_USD + 20 * OUT, 9)
   // never less than the output the stream itself named
   const named = await openRun()
   const wordy = { ...START, message: { usage: { input_tokens: 1000, output_tokens: 450 } } }
   replies.push({ open: true, sse: [wordy] })
-  await cutShort(named)
+  await cutShort(named, { stream: true, ...OFF })
   expect(await usageOf(named)).toMatchObject({ tokens: { input: 1000, output: 450 } })
+})
+
+it('a stream that may think is read to its end after the agent hung up, or charged all of max_tokens', async () => {
+  // thinking not switched off (absent, adaptive, a budget): what came says nothing of what was
+  // written, so the gateway reads on to the final usage and charges that
+  for (const thinking of [
+    undefined,
+    { type: 'adaptive' },
+    { type: 'enabled', budget_tokens: 1024 },
+  ]) {
+    const token = await openRun()
+    replies.push({ open: true, sse: [START, TEXT], later: { ms: 60, sse: DONE } })
+    await cutShort(token, { stream: true, thinking })
+    expect(await usageOf(token)).toMatchObject({ requests: 0, spent_usd: 0 })
+    await sleep(80)
+    expect((await usageOf(token)).spent_usd).toBeCloseTo(INPUT_USD + 300 * OUT, 9)
+    expect(await usageOf(token)).toMatchObject({ requests: 1, tokens: { output: 300 } })
+  }
+  // the end does not come in the time the gateway reads on: all the output the request asked for
+  const token = await openRun()
+  replies.push({ open: true, sse: [START, TEXT] })
+  await cutShort(token)
+  await sleep(END_WAIT_MS + 60)
+  expect((await usageOf(token)).spent_usd).toBeCloseTo(INPUT_USD + 500 * OUT, 9)
+  expect(await usageOf(token)).toMatchObject({ requests: 1, tokens: { input: 1000, output: 500 } })
 })
 
 it('charges a stream the model API ended early what was seen of it, not what it could have been', async () => {
   // an `error` event after message_start, then the end: an overloaded API, not the agent
   const token = await openRun()
   replies.push({ sse: [START, TEXT, OVERLOADED] })
-  const text = await (await ask(token, { stream: true, max_tokens: 32_000 })).text()
+  await (await ask(token, { stream: true, max_tokens: 32_000 })).text()
   const usage = await usageOf(token)
-  expect(usage.spent_usd).toBeCloseTo(INPUT_USD + text.length * OUT, 9)
-  expect(usage.spent_usd).toBeLessThan(0.01)
-  expect(usage.tokens.output).toBe(text.length)
-  // ended before it said anything of its usage: what came, as output
+  expect(usage.spent_usd).toBeCloseTo(INPUT_USD + TEXT_BYTES * OUT, 9)
+  expect(usage.tokens.output).toBe(TEXT_BYTES)
+  // ended before it said anything of its usage or wrote anything: nothing
   const silent = await openRun()
   replies.push({ sse: [OVERLOADED] })
-  const error = await (await ask(silent, { stream: true })).text()
-  expect((await usageOf(silent)).spent_usd).toBeCloseTo(error.length * OUT, 9)
-  expect(await usageOf(silent)).toMatchObject({ tokens: { input: 0, output: error.length } })
-  // a JSON answer that breaks off on the way from the model API: the same
+  await (await ask(silent, { stream: true })).text()
+  expect(await usageOf(silent)).toMatchObject({ requests: 0, spent_usd: 0 })
+  // a JSON answer that breaks off on the way from the model API: its bytes that came, as output
   const broken = await openRun()
   replies.push({
     slow: { head: '{"content":[{"type":"text","text":"abc', tail: '', ms: 20, cut: true },
@@ -262,17 +315,59 @@ it('counts a stream by its own usage once it said its last: message_delta, or me
   expect(await usageOf(plain)).toMatchObject({ spent_usd: 0, requests: 0 })
 })
 
+/** ask and hang up after `ms`, before the model API answered */
+async function leaveEarly(token: string, body: Record<string, unknown>, ms = 30) {
+  const abort = new AbortController()
+  const pending = ask(token, body, abort.signal).catch(() => undefined)
+  await sleep(ms)
+  abort.abort()
+  await pending
+}
+
+it('an agent that hangs up before the answer begins is noticed: the stream is cut at its first usage', async () => {
+  // thinking off: the model API is cut off as soon as it said what the request took in
+  const token = await openRun()
+  replies.push({ delay: 80, open: true, sse: [START], later: { ms: 300, sse: [TEXT, ...DONE] } })
+  await leaveEarly(token, { stream: true, ...OFF })
+  await sleep(100)
+  expect(await usageOf(token)).toMatchObject({ requests: 1, tokens: { input: 1000, output: 1 } })
+  expect((await usageOf(token)).spent_usd).toBeCloseTo(INPUT_USD + OUT, 9)
+  // not read to its end: what came later was not waited for
+  await sleep(300)
+  expect((await usageOf(token)).tokens.output).toBe(1)
+
+  // it may think: read to its end, charged what it says
+  const thinking = await openRun()
+  replies.push({ delay: 80, sse: [START, TEXT, ...DONE] })
+  await leaveEarly(thinking, { stream: true })
+  await sleep(100)
+  expect((await usageOf(thinking)).spent_usd).toBeCloseTo(INPUT_USD + 300 * OUT, 9)
+
+  // the answer does not begin in the time the gateway waits: cut off, the request's bytes as input
+  const never = await openRun()
+  replies.push({ delay: START_WAIT_MS + 400, sse: [START, TEXT, ...DONE] })
+  await leaveEarly(never, { stream: true, pad: 'x'.repeat(100_000) })
+  expect((await usageOf(never)).requests).toBe(0)
+  await sleep(START_WAIT_MS + 40)
+  const bytes = seen.at(-1)?.body.length ?? 0
+  const usage = await usageOf(never)
+  expect(usage).toMatchObject({ requests: 1, tokens: { input: bytes, output: 0 } })
+  expect(usage.spent_usd).toBeCloseTo((bytes * 2) / 1e6, 6)
+  // and what the model API sends after that is counted nowhere
+  await sleep(450)
+  expect(await usageOf(never)).toEqual(usage)
+})
+
 it('reads on for the usage after the agent hung up: a stream to its first event, a JSON answer to its end', async () => {
   // hung up before message_start, which comes a moment later: the input is the one it names
   const token = await openRun()
   const ping = { type: 'ping' }
-  replies.push({ open: true, sse: [ping], later: { ms: 60, sse: [START, TEXT] } })
-  await cutShort(token)
+  replies.push({ open: true, sse: [ping], later: { ms: 60, sse: [START] } })
+  await cutShort(token, { stream: true, ...OFF })
   expect(await usageOf(token)).toMatchObject({ requests: 0, spent_usd: 0 })
   await sleep(80)
-  const came = sseText([ping]).length
-  expect((await usageOf(token)).spent_usd).toBeCloseTo(INPUT_USD + came * OUT, 9)
-  expect(await usageOf(token)).toMatchObject({ tokens: { input: 1000, output: came } })
+  expect((await usageOf(token)).spent_usd).toBeCloseTo(INPUT_USD + OUT, 9)
+  expect(await usageOf(token)).toMatchObject({ tokens: { input: 1000, output: 1 } })
 
   // a JSON answer the agent hangs up on in the middle is read to its end: its usage, exactly
   const json = await openRun()
@@ -289,14 +384,10 @@ it('reads on for the usage after the agent hung up: a stream to its first event,
     tokens: { input: 1000, output: 2000 },
   })
 
-  // hung up before the answer began: counted when it comes, as it is
+  // hung up before a JSON answer began: counted when it comes, as it is
   const early = await openRun()
   replies.push({ delay: 80, json: { usage: { input_tokens: 1000, output_tokens: 2000 } } })
-  const abort = new AbortController()
-  const pending = ask(early, {}, abort.signal).catch(() => undefined)
-  await sleep(30)
-  abort.abort()
-  await pending
+  await leaveEarly(early, {})
   await sleep(120)
   expect(await usageOf(early)).toMatchObject({ requests: 1, spent_usd: 0.022 })
 })
@@ -306,13 +397,13 @@ it('charges a stream that never says what it took in every byte of the request a
   const charge = async (body: Record<string, unknown>) => {
     const token = await openRun()
     replies.push({ open: true, sse: [{ type: 'ping' }] })
-    await cutShort(token, { stream: true, pad: 'x'.repeat(200_000), ...body })
+    await cutShort(token, { stream: true, pad: 'x'.repeat(200_000), ...OFF, ...body })
     expect((await usageOf(token)).requests).toBe(0)
     await sleep(START_WAIT_MS + 60)
     const bytes = seen.at(-1)?.body.length ?? 0
     const usage = await usageOf(token)
-    expect(usage.tokens).toMatchObject({ input: bytes, output: sseText([{ type: 'ping' }]).length })
-    return ((usage.spent_usd - usage.tokens.output * OUT) / bytes) * 1e6
+    expect(usage.tokens).toMatchObject({ input: bytes, output: 0 })
+    return (usage.spent_usd / bytes) * 1e6
   }
   // nothing to cache: the input price ($2/M); a 5-minute breakpoint: its write ($2.5/M); an
   // hour-long one: its write ($4/M)
@@ -322,11 +413,85 @@ it('charges a stream that never says what it took in every byte of the request a
   })
   expect(await charge(system({ type: 'ephemeral' }))).toBeCloseTo(2.5, 3)
   expect(await charge(system({ type: 'ephemeral', ttl: '1h' }))).toBeCloseTo(4, 3)
+  // it may think: all of max_tokens beside it
+  const token = await openRun()
+  replies.push({ open: true, sse: [{ type: 'ping' }] })
+  await cutShort(token)
+  await sleep(START_WAIT_MS + 60)
+  expect((await usageOf(token)).tokens.output).toBe(500)
   // a string that only says so is taken for the dearer case, never the cheaper
   expect(
     gw.inputFields(Buffer.from(JSON.stringify({ text: '"cache_control" "ttl":"1h"' }))),
   ).toEqual(['input', 'cache_read'])
   expect(gw.inputFields(Buffer.from('{"a":"cache_control"}'))).toHaveLength(3)
+})
+
+it('closing a run ends its calls in flight and counts them before the report is made', async () => {
+  const close = (token: string) =>
+    fetch(`${base}/admin/runs/${token}`, { method: 'DELETE' }).then(
+      (r) => r.json() as Promise<GatewayUsage>,
+    )
+  // the agent fired a stream and left; the factory closes the run at once. The answer would
+  // begin a second later: the call is ended, the request's bytes are its input
+  const gone = await openRun()
+  replies.push({ delay: 500, sse: [START, TEXT, ...DONE] })
+  await leaveEarly(gone, { stream: true, pad: 'x'.repeat(100_000) })
+  const bytes = seen.at(-1)?.body.length ?? 0
+  const report_ = await close(gone)
+  expect(report_).toMatchObject({ requests: 1, tokens: { input: bytes, output: 0 } })
+  expect(report_.spent_usd).toBeCloseTo((bytes * 2) / 1e6, 6)
+  // a JSON answer that does not come in the time closing waits: its whole reservation
+  const json = await openRun()
+  replies.push({ delay: 500, json: { usage: { input_tokens: 100_000, output_tokens: 5000 } } })
+  await leaveEarly(json, {})
+  const sent = seen.at(-1)?.body.length ?? 0
+  const reserved = await close(json)
+  expect(reserved.requests).toBe(1)
+  expect(reserved.spent_usd).toBeCloseTo((sent * 2 + 500 * 10) / 1e6, 6)
+  // one that ends within that time is counted as it is, and the report waits for it
+  const soon = await openRun()
+  replies.push({ delay: 60, json: { usage: { input_tokens: 1000, output_tokens: 2000 } } })
+  const pending = ask(soon)
+  await sleep(20)
+  expect(await close(soon)).toMatchObject({ requests: 1, spent_usd: 0.022 })
+  expect((await pending).status).toBe(200)
+  // a stream under way with the agent still there: ended, charged as one cut off (it may
+  // think: all of max_tokens), and the agent's connection ends
+  const live = await openRun()
+  replies.push({ open: true, sse: [START, TEXT] })
+  const res = await ask(live, { stream: true })
+  const reader = res.body?.getReader()
+  await reader?.read()
+  const cut = await close(live)
+  expect(cut.spent_usd).toBeCloseTo(INPUT_USD + 500 * OUT, 9)
+  await expect(
+    (async () => {
+      while (!(await reader?.read())?.done);
+    })(),
+  ).rejects.toThrow()
+  // what the model API sends afterwards changes nothing: the report kept is the one given
+  await sleep(600)
+  expect(await usageOf(gone)).toEqual(report_)
+  expect(await usageOf(json)).toEqual(reserved)
+  expect(await usageOf(live)).toEqual(cut)
+})
+
+it('refuses a body that is not UTF-8, before parsing it', async () => {
+  const token = await openRun()
+  const before = seen.length
+  for (const bad of [Buffer.alloc(1000, 0xff), Buffer.from([0x22, 0xed, 0xa0, 0x80, 0x22])]) {
+    const res = await fetch(`${base}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': token },
+      body: bad,
+    })
+    expect(res.status).toBe(400)
+    expect(await message(res)).toBe('gateway: body is not UTF-8')
+  }
+  expect(seen.length).toBe(before)
+  expect((await ask(token, { messages: [{ role: 'user', content: 'žluťoučký 🐎' }] })).status).toBe(
+    200,
+  )
 })
 
 it('quotes at most 200 characters of what the agent sent in a reason, on one line', async () => {
@@ -439,7 +604,7 @@ const partial = (token: string, declared: number, sent: number) =>
   })
 
 it('holds a bounded size of request bodies in memory, of one run and of all, as their bytes come', async () => {
-  const [a, b, c] = [await openRun(), await openRun(), await openRun()]
+  const [a, b, c, d] = [await openRun(), await openRun(), await openRun(), await openRun()]
   const big = { pad: 'x'.repeat(0.8 * MB) }
   // larger than any body may be: refused by its declared length alone
   expect(await (await stalled(a, MB + 1)).status).toBe(413)
@@ -448,8 +613,8 @@ it('holds a bounded size of request bodies in memory, of one run and of all, as 
   const res = await ask(a, big)
   expect(res.status).toBe(429)
   expect(res.headers.get('x-should-retry')).toBe('true')
-  // all runs: 2 MB
-  const other = [await partial(b, MB, 0.9 * MB)]
+  // all runs: 3 MB
+  const other = [await partial(b, MB, 0.9 * MB), await partial(d, MB, 0.9 * MB)]
   const busy = await ask(c, big)
   expect(busy.status).toBe(503)
   expect(busy.headers.get('x-should-retry')).toBe('true')
@@ -730,45 +895,55 @@ it('logs a bounded number of lines a minute for tunnels asked for and for answer
   expect(log.filter((l) => l.startsWith(`charged [${label}]`))).toHaveLength(60)
 })
 
-it('under its heap limit the gateway refuses or serves the largest bodies, and lives on', async () => {
-  // the gateway as it is started in its container, with the heap it has there
+/** the gateway as it is started in its container: its own process, with a heap limit */
+async function started(heap_mb: number, env: Record<string, string> = {}) {
   const free = http.createServer()
   const at = await listen(free)
   await new Promise((r) => free.close(r))
-  const child = spawn(
-    process.execPath,
-    [`--max-old-space-size=${GATEWAY_HEAP_MB}`, script.pathname],
-    {
-      env: {
-        PATH: process.env.PATH,
-        ANTHROPIC_API_KEY: 'REAL-KEY',
-        TILLER_UPSTREAM: `http://127.0.0.1:${upstreamPort}`,
-        PORT: String(at),
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
+  const child = spawn(process.execPath, [`--max-old-space-size=${heap_mb}`, script.pathname], {
+    env: {
+      PATH: process.env.PATH,
+      ANTHROPIC_API_KEY: 'REAL-KEY',
+      TILLER_UPSTREAM: `http://127.0.0.1:${upstreamPort}`,
+      PORT: String(at),
+      ...env,
     },
-  )
-  children.push(child)
-  let exited: string | undefined
-  child.on('exit', (code, signal) => {
-    exited = `${code} ${signal}`
+    stdio: ['ignore', 'pipe', 'pipe'],
   })
-  await new Promise((r) => child.stdout?.once('data', r))
-  const own = `http://127.0.0.1:${at}`
-  const tokens = [await openRun({}, own), await openRun({}, own)]
+  children.push(child)
+  const state: { exited?: string; stderr: string } = { stderr: '' }
+  child.stderr?.on('data', (c) => {
+    state.stderr += c
+  })
+  const exit = new Promise<void>((r) =>
+    child.on('exit', (code, signal) => {
+      state.exited = `${code} ${signal}`
+      r()
+    }),
+  )
+  await Promise.race([new Promise((r) => child.stdout?.once('data', r)), exit])
+  return { own: `http://127.0.0.1:${at}`, state }
+}
+const statusOf = (own: string, t: string, body: string | Buffer) =>
+  fetch(`${own}/v1/messages`, { method: 'POST', headers: { 'x-api-key': t }, body }).then(
+    async (r) => {
+      await r.text()
+      return r.status
+    },
+    (e: Error) => `failed: ${e.message}`,
+  )
+
+it('under its heap limit the gateway refuses or serves the largest bodies, and lives on', async () => {
+  const { own, state } = await started(gatewayMemory(16).heap_mb)
+  const tokens = [await openRun({}, own), await openRun({}, own), await openRun({}, own)]
   const [token] = tokens as [string, ...string[]]
-  const status = (t: string, body: string) =>
-    ask(t, body, undefined, own).then(
-      async (r) => {
-        await r.text()
-        return r.status
-      },
-      (e: Error) => `failed: ${e.message}`,
-    )
+  const status = (t: string, body: string | Buffer) => statusOf(own, t, body)
   const start = '{"model":"claude-sonnet-5-5","max_tokens":1,"messages":['
   // as large as a body may be, all of it values: refused while it comes
   const room = gw.MAX_BODY - start.length - 4
   expect(await status(token, `${start}${'{},'.repeat(Math.floor(room / 3))}{}]}`)).toBe(413)
+  // as large as a body may be, none of it UTF-8: refused before it is decoded
+  expect(await status(token, Buffer.alloc(gw.MAX_BODY, 0xff))).toBe(400)
   // as large as a body may be and with as many values as one may have, the text of it not
   // Latin-1 (it takes two bytes a character in memory): as many at once as are held at once,
   // again and again, then eight of one run
@@ -777,16 +952,36 @@ it('under its heap limit the gateway refuses or serves the largest bodies, and l
     `${start}${values}{"role":"user","content":"ж${'x'.repeat(bytes - start.length - values.length - 40)}"}]}`
   const full = dense(gw.MAX_BODY)
   for (let round = 0; round < 3; round++)
-    expect(await Promise.all(tokens.map((t) => status(t, full)))).toEqual([200, 200])
+    expect(await Promise.all(tokens.map((t) => status(t, full)))).toEqual([200, 200, 200])
   const eighth = dense(gw.MAX_BODY / 8)
   expect(await Promise.all(Array.from({ length: 8 }, () => status(token, eighth)))).toEqual(
     Array(8).fill(200),
   )
   // beyond what is held at once a body is refused, to come again
-  const third = await openRun({}, own)
-  const crowd = await Promise.all([...tokens, third].map((t) => status(t, full)))
-  expect(crowd.filter((s) => s === 200)).toHaveLength(2)
+  const fourth = await openRun({}, own)
+  const crowd = await Promise.all([...tokens, fourth].map((t) => status(t, full)))
+  expect(crowd.filter((s) => s === 200)).toHaveLength(3)
   expect(crowd.filter((s) => s === 503)).toHaveLength(1)
-  expect(exited).toBeUndefined()
+  expect(state.exited).toBeUndefined()
   expect((await fetch(`${own}/healthz`)).status).toBe(200)
+}, 120_000)
+
+it('with the largest body it can be set to, the gateway asks for the heap that takes it, and takes it', async () => {
+  // 32 MB bodies on the heap of 16 MB ones: it does not start
+  const small = await started(gatewayMemory(16).heap_mb, { TILLER_MAX_BODY_MB: '32' })
+  expect(small.state.exited).toBe('1 null')
+  expect(small.state.stderr).toContain('bodies of 32 MB need a heap of 256 MB, this one has 128 MB')
+  // on the heap the factory gives it for that setting: 32 MB of bytes that are no UTF-8, each of
+  // which would be a character of two bytes three times over, are refused; so are 32 MB of values
+  expect(gatewayMemory(32)).toEqual({ heap_mb: 256, memory_mb: 1536 })
+  const { own, state } = await started(256, { TILLER_MAX_BODY_MB: '32' })
+  const token = await openRun({}, own)
+  expect(await statusOf(own, token, Buffer.alloc(32 * MB, 0xff))).toBe(400)
+  const surrogates = Buffer.alloc(32 * MB - 2, Buffer.from([0xed, 0xa0, 0x80]))
+  expect(await statusOf(own, token, surrogates)).toBe(400)
+  expect(await statusOf(own, token, `{"messages":[${'{},'.repeat(10 * MB)}{}]}`)).toBe(413)
+  expect(
+    await statusOf(own, token, '{"model":"claude-sonnet-5-5","max_tokens":1,"messages":[]}'),
+  ).toBe(200)
+  expect(state.exited).toBeUndefined()
 }, 120_000)
