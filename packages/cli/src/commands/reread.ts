@@ -14,6 +14,7 @@ import {
   rereadSummary,
   UserError,
 } from '@codetiller/core'
+import { amountOption, numberOption } from './number-option.js'
 
 export interface RereadOpts {
   since?: string
@@ -107,18 +108,11 @@ export async function rereadCommand(
   const classify = opts.classify as Classify | undefined
   if (classify !== undefined && !CLASSIFY_MODES.includes(classify))
     throw new UserError(`--classify must be one of ${CLASSIFY_MODES.join(', ')}`)
-  let maxUsd: number | undefined
-  if (opts.maxUsd !== undefined) {
-    maxUsd = Number(opts.maxUsd)
-    if (!opts.maxUsd.trim() || !Number.isFinite(maxUsd) || maxUsd <= 0)
-      throw new UserError(`--max-usd: not an amount above 0: ${opts.maxUsd}`)
-  }
-  let maxWaitMin = DEFAULT_MAX_WAIT_MIN
-  if (opts.maxWait !== undefined) {
-    maxWaitMin = Number(opts.maxWait)
-    if (!opts.maxWait.trim() || !Number.isFinite(maxWaitMin) || maxWaitMin < 0)
-      throw new UserError(`--max-wait: not a number of minutes: ${opts.maxWait}`)
-  }
+  const maxUsd = opts.maxUsd === undefined ? undefined : amountOption('--max-usd', opts.maxUsd)
+  const maxWaitMin =
+    opts.maxWait === undefined
+      ? DEFAULT_MAX_WAIT_MIN
+      : numberOption('--max-wait', opts.maxWait, 'a number of minutes', (n) => n >= 0)
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const filter = {
     since: instant('--since', opts.since),

@@ -15,6 +15,7 @@ import {
   roundLine,
   UserError,
 } from '@codetiller/core'
+import { amountOption } from './number-option.js'
 import { askToContinue, defaultMaxUsd, instant } from './reread.js'
 
 export interface FollowupsOpts {
@@ -98,12 +99,7 @@ export async function followupsCommand(
         `${only.map((k) => (k === 'maxUsd' ? '--max-usd' : '--yes')).join(', ')}: only with --replay`,
       )
   }
-  let maxUsd: number | undefined
-  if (opts.maxUsd !== undefined) {
-    maxUsd = Number(opts.maxUsd)
-    if (!opts.maxUsd.trim() || !Number.isFinite(maxUsd) || maxUsd <= 0)
-      throw new UserError(`--max-usd: not an amount above 0: ${opts.maxUsd}`)
-  }
+  const maxUsd = opts.maxUsd === undefined ? undefined : amountOption('--max-usd', opts.maxUsd)
   const filter: FollowupFilter = {
     since: instant('--since', opts.since),
     ...(opts.until !== undefined ? { until: instant('--until', opts.until) } : {}),

@@ -24,6 +24,7 @@ import {
   SKILL_DIRS,
   withStore,
 } from '../env.js'
+import { amountOption, countOption } from './number-option.js'
 
 /**
  * What a run gets besides the database. Made before the database is opened: a tiller.yaml that is
@@ -113,6 +114,9 @@ export function register(program: Command) {
         name?: string
         only?: string
       }) => {
+        const repeats = countOption('--repeats', opts.repeats)
+        const concurrency = countOption('--concurrency', opts.concurrency)
+        const budgetUsd = amountOption('--budget', opts.budget)
         const key = modelKey()
         const dir = resolve('datasets', opts.dataset)
         const profile = await loadProfile(dir)
@@ -133,13 +137,12 @@ export function register(program: Command) {
         const promptTemplate = await readFile(own(config.prompt_template), 'utf8')
         const skills = await Promise.all(config.skills.map((s) => loadSkill(SKILL_DIRS, s)))
         const name = opts.name ?? config.name
-        const repeats = Number(opts.repeats)
         console.log(`TILLER BENCHMARK  ${name}`)
         console.log(
           `config     ${config.name} (${config.harness}, ${config.model}, skills: ${config.skills.join(', ') || '—'})`,
         )
         console.log(
-          `dataset    ${opts.dataset} / ${opts.split} · ${tasks.length} tasks × ${repeats} repeats = ${tasks.length * repeats} runs · budget $${opts.budget}\n`,
+          `dataset    ${opts.dataset} / ${opts.split} · ${tasks.length} tasks × ${repeats} repeats = ${tasks.length * repeats} runs · budget $${budgetUsd}\n`,
         )
         const deps = runDeps(key)
         await withStore(async (store) => {
@@ -153,8 +156,8 @@ export function register(program: Command) {
               config,
               promptTemplate,
               repeats,
-              concurrency: Number(opts.concurrency),
-              budgetUsd: Number(opts.budget),
+              concurrency,
+              budgetUsd,
               skills,
             },
             { ...deps, store },

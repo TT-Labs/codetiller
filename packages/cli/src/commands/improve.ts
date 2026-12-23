@@ -15,6 +15,7 @@ import type { Command } from 'commander'
 import { parse, stringify } from 'yaml'
 
 import { dockerSandbox, loadProfile, SKILL_DIRS, withStore } from '../env.js'
+import { countOption } from './number-option.js'
 
 /** `tiller improve`: a learned skill proposed from failed runs. */
 export function register(program: Command) {
@@ -36,6 +37,7 @@ export function register(program: Command) {
         split: string
         maxWords: string
       }) => {
+        const maxWords = countOption('--max-words', opts.maxWords)
         if (opts.split === 'holdout') throw new Error('never learn from holdout')
         const dir = resolve('datasets', opts.dataset)
         const profile = await loadProfile(dir)
@@ -84,7 +86,7 @@ export function register(program: Command) {
           }
           const proposal = await improver.propose(labels, current, {
             repo: tasks.values().next().value?.repo ?? opts.dataset,
-            maxWords: Number(opts.maxWords),
+            maxWords,
           })
           // semantic leak guard over every train task that failed (one entry per task)
           const byTask = new Map(evidence.map((e) => [e.task_id, e]))
