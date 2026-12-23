@@ -46,7 +46,18 @@ jobs:
           persist-credentials: false
       - name: The tagged commit is on main
         if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # the tag still names the commit this run releases: a tag moved since is not released
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '"\(.object.type) \(.object.sha)"')
+          set -- $ref
+          sha=$2
+          if [ "$1" = tag ]; then sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$2" --jq .object.sha); fi
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME now names $sha, this run releases $GITHUB_SHA: not released"
+            exit 1
+          fi
           git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_REF_NAME is on $GITHUB_SHA, which is not a commit of main: not released"
@@ -133,8 +144,11 @@ jobs:
           build-args: |
             TILLER_VERSION=${{ env.PUBLISH == 'true' && steps.meta.outputs.version || '' }}
             TILLER_COMMIT=${{ github.sha }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+          # a published image is built from the checkout alone: no layer from the Actions cache,
+          # which any workflow run of the repository can write
+          no-cache: ${{ env.PUBLISH == 'true' }}
+          cache-from: ${{ env.PUBLISH != 'true' && format('type=gha,scope={0}', matrix.image) || '' }}
+          cache-to: ${{ env.PUBLISH != 'true' && format('type=gha,scope={0},mode=max', matrix.image) || '' }}
       - id: digest
         if: env.PUBLISH == 'true'
         env:
@@ -257,16 +271,44 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Move X.Y and latest
+      - name: Move X.Y and latest, publish the release
         env:
           FACTORY: ${{ needs.images.outputs.factory }}
           BASE: ${{ needs.images.outputs.base }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           version=${GITHUB_REF_NAME#v}
           minor=${version%.*}
-          docker buildx imagetools create -t "$IMAGES-base:$minor" -t "$IMAGES-base:latest" "$IMAGES-base@$BASE"
-          docker buildx imagetools create -t "$IMAGES-factory:$minor" -t "$IMAGES-factory:latest" "$IMAGES-factory@$FACTORY"
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes release/install.sh release/compose.yaml release/kubernetes.tar.gz release/checksums.txt
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          # the tag still names the commit this run releases: a tag moved since is not released
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '"\(.object.type) \(.object.sha)"')
+          set -- $ref
+          sha=$2
+          if [ "$1" = tag ]; then sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$2" --jq .object.sha); fi
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME now names $sha, this run releases $GITHUB_SHA: not released"
+            exit 1
+          fi
+          # `latest` is the highest version released, `X.Y` the highest patch of its line: a patch
+          # of an older line moves neither past a newer release
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft | not) | .tag_name')
+          released=$(printf '%s\n' "$tags" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//')
+          highest() { { grep . || true; } | sort -V | tail -n 1; }
+          top=$(printf '%s\n%s\n' "$released" "$version" | highest)
+          line=$(printf '%s\n%s\n' "$released" "$version" | awk -F. -v m="$minor" '$1 "." $2 == m' | highest)
+          [ "$line" = "$version" ] || echo "$minor stays on $line"
+          [ "$top" = "$version" ] || echo "latest stays on $top"
+          for image in base factory; do
+            digest=$BASE; [ "$image" = base ] || digest=$FACTORY
+            name=$IMAGES-$image
+            set --
+            [ "$line" != "$version" ] || set -- "$@" -t "$name:$minor"
+            [ "$top" != "$version" ] || set -- "$@" -t "$name:latest"
+            [ "$#" -eq 0 ] || docker buildx imagetools create "$@" "$name@$digest"
+          done
+          latest=false; [ "$top" != "$version" ] || latest=true
+          # a run made again after the release was created adds the files again and goes on
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest="$latest"
+          fi
+          gh release upload "$GITHUB_REF_NAME" --clobber release/install.sh release/compose.yaml release/kubernetes.tar.gz release/checksums.txt
