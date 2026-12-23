@@ -175,6 +175,8 @@ tiller task verify T-1 --accept-checks
 
 Tests run the agent's code, and that code can reach the file the test report is written to. It cannot set the exit code of the test runner. So a report that shows no failing test while the test command itself failed is an **error**, not a pass.
 
+The report is read only when it is a regular file of at most 64 MB, enough for more than 100,000 tests. A link, a pipe, a directory or a larger file in its place counts as no report, never as a part of one, and the suite's log ends with the reason (`[tiller: the test report was not read: it is larger than 67108864 bytes]`).
+
 ## Checks beyond the tests
 
 The profile's `checks` run on the same clean export, offline.

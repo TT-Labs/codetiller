@@ -6,6 +6,7 @@ import { parse } from 'yaml'
 import { type Ecosystem, installFile } from '../profile/install-files.js'
 import type { RepoProfile, Toolchain } from '../profile/profile.js'
 import { sha256, stableStringify } from '../util/hash.js'
+import { readInside } from '../util/read.js'
 import type { InstallGrant } from './registry.js'
 import { RUN_PREFIX, runVolumesUsed } from './run-volumes.js'
 import type { Sandbox } from './sandbox.js'
@@ -632,7 +633,11 @@ export async function ensureDeps(
     ])
       await named.names(posix.normalize(dir), install.setup, undefined, 2)
     if (/\.(txt|in)$/i.test(install.lockfile)) {
-      const list = await readFile(join(ws, install.lockfile), 'utf8')
+      // the tree's own file: a link out of it or a pipe an agent left there is not read
+      const read = await readInside(ws, install.lockfile, HASH_UP_TO)
+      if ('refused' in read)
+        throw new Error(`${install.lockfile} cannot be read: it is ${read.refused}`)
+      const list = read.bytes.toString('utf8')
       await named.names(posix.dirname(install.lockfile), list, undefined, 2)
       if (localRequirement(list))
         named.copies(undefined, `${install.lockfile} installs a directory of the tree`)

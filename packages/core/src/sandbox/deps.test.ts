@@ -3,6 +3,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  rmSync,
   symlinkSync,
   truncateSync,
   utimesSync,
@@ -10,8 +11,9 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
+import { pipeAt } from '../util/pipe.testing.js'
 import { ensureDeps, RUN_PREFIX, repoSlug, setupCopiesSources, setupEcosystems } from './deps.js'
 import { DockerSandbox, type ExecRequest, type Sandbox } from './sandbox.js'
 
@@ -532,6 +534,39 @@ it('a tree that is not the base and has no base volume gets one that no other tr
   expect(await at({ ...quiet, 'src/a.ts': '1' }, { tree: 'c0ffee checks of base: x' })).not.toBe(
     exported,
   )
+})
+
+it('a lockfile that is a list is read in the tree only, and never waited on', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tiller-deps-'))
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const pip = RepoProfileSchema.parse({
+    image: 'i',
+    toolchains: [
+      { lockfile: 'requirements.txt', setup: 'pip install -r requirements.txt', test: 't' },
+    ],
+    parser: 'junit-xml',
+  })
+  writeFileSync(join(root, 'outside.txt'), 'a==1')
+  const tree = (name: string) => {
+    mkdirSync(join(root, name, 'reqs'), { recursive: true })
+    return join(root, name)
+  }
+  const { sandbox, requests } = recorder()
+  const piped = tree('pipe')
+  pipeAt(join(piped, 'requirements.txt'))
+  await expect(ensureDeps(sandbox, pip, piped, 'o/r')).rejects.toThrow(
+    'requirements.txt cannot be read: it is not a regular file',
+  )
+  const out = tree('out')
+  symlinkSync('../outside.txt', join(out, 'requirements.txt'))
+  await expect(ensureDeps(sandbox, pip, out, 'o/r')).rejects.toThrow('it is outside the tree')
+  expect(requests).toEqual([])
+  // a link to a list of the tree is that list
+  const own = tree('own')
+  writeFileSync(join(own, 'reqs', 'base.txt'), 'a==1')
+  symlinkSync('reqs/base.txt', join(own, 'requirements.txt'))
+  await ensureDeps(sandbox, pip, own, 'o/r')
+  expect(requests.length).toBeGreaterThan(0)
 })
 
 it('a tree whose install could differ from the base is not given the base volume, and none of another tree', async () => {

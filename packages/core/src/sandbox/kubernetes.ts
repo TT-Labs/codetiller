@@ -1,8 +1,9 @@
-import { constants, readFileSync } from 'node:fs'
-import { mkdir, open, readdir, rm, rmdir } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { mkdir, readdir, rm, rmdir } from 'node:fs/promises'
 import https from 'node:https'
 import { isAbsolute, join, relative } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { openRegular, readFully } from '../util/read.js'
 import { type DiskWatch, stoppedLine, watchDisk } from './disk.js'
 import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
 import {
@@ -197,19 +198,13 @@ const quantity = (memory: string) => {
  * factory) or a pipe in place of the file is not followed and not waited on.
  */
 async function readOutput(path: string, offset: number, max = MAX_OUTPUT): Promise<Buffer> {
-  const fh = await open(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  ).catch(() => null)
-  if (!fh) return Buffer.alloc(0)
+  const file = await openRegular(path)
+  if ('refused' in file) return Buffer.alloc(0)
+  const { fh, size } = file
   try {
-    const st = await fh.stat()
-    if (!st.isFile()) return Buffer.alloc(0)
-    const length = Math.min(st.size, max) - offset
+    const length = Math.min(size, max) - offset
     if (length <= 0) return Buffer.alloc(0)
-    const buf = Buffer.alloc(length)
-    const { bytesRead } = await fh.read(buf, 0, length, offset)
-    return buf.subarray(0, bytesRead)
+    return await readFully(fh, Buffer.alloc(length), offset)
   } finally {
     await fh.close()
   }
@@ -220,19 +215,15 @@ async function readOutput(path: string, offset: number, max = MAX_OUTPUT): Promi
  * and how many bytes between the two are left out. Read as `readOutput` reads.
  */
 async function readEnd(path: string, from: number, max: number) {
-  const fh = await open(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  ).catch(() => null)
   const none = { tail: Buffer.alloc(0), dropped: 0 }
-  if (!fh) return none
+  const file = await openRegular(path)
+  if ('refused' in file) return none
+  const { fh, size } = file
   try {
-    const st = await fh.stat()
-    if (!st.isFile() || st.size <= from) return none
-    const length = Math.min(st.size - from, max)
-    const buf = Buffer.alloc(length)
-    const { bytesRead } = await fh.read(buf, 0, length, st.size - length)
-    return { tail: buf.subarray(0, bytesRead), dropped: st.size - from - length }
+    if (size <= from) return none
+    const length = Math.min(size - from, max)
+    const tail = await readFully(fh, Buffer.alloc(length), size - length)
+    return { tail, dropped: size - from - length }
   } finally {
     await fh.close()
   }

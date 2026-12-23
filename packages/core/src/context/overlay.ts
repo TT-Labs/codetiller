@@ -1,6 +1,10 @@
-import { lstat, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { lstat, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { readInside } from '../util/read.js'
 import { renderContext, type Skill } from './context.js'
+
+/** the largest context file that is read through a link: far more than a model takes */
+const CONTEXT_MAX = 16 * 1024 * 1024
 
 export interface ContextOverlay {
   /** what the agent sees in its context file ('' = no skills and no map, nothing written) */
@@ -32,12 +36,14 @@ export async function overlayContext(
   let link: string | null = null
   if (stat?.isSymbolicLink()) {
     link = await readlink(path)
-    const root = await realpath(ws)
-    const target = await realpath(path).catch(() => null)
-    if (target?.startsWith(root + sep)) own = await readFile(target, 'utf8').catch(() => null)
+    const target = await readInside(ws, contextFile, CONTEXT_MAX)
+    if ('bytes' in target) own = target.bytes.toString('utf8')
     await rm(path)
   } else if (stat?.isFile()) {
     own = await readFile(path, 'utf8')
+  } else if (stat && !stat.isDirectory()) {
+    // a pipe an earlier run left: writing to it would wait for a reader for ever
+    await rm(path)
   }
   const rendered = renderContext(own ?? undefined, skills, repoMap)
   await writeFile(path, rendered)

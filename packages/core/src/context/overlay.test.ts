@@ -4,12 +4,14 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
+import { pipeAt } from '../util/pipe.testing.js'
 import { overlayContext } from './overlay.js'
 
 const skill = [{ name: 's', version: 1, body: 'SKILL BODY' }]
@@ -76,4 +78,19 @@ it('symlink pointing outside the workspace is neither read nor written', async (
   await o.restore()
   expect(readFileSync(outside, 'utf8')).toBe('HOST SECRET')
   expect(readlinkSync(join(ws, 'CLAUDE.md'))).toBe(outside)
+})
+
+it('a pipe an earlier run left, at the path or behind the link, is not waited on', async () => {
+  const ws = dir()
+  onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
+  pipeAt(join(ws, 'AGENTS.md'))
+  symlinkSync('AGENTS.md', join(ws, 'CLAUDE.md'))
+  const linked = await overlayContext(ws, 'CLAUDE.md', skill)
+  expect(readFileSync(join(ws, 'CLAUDE.md'), 'utf8')).toBe(linked.rendered)
+  await linked.restore()
+  expect(readlinkSync(join(ws, 'CLAUDE.md'))).toBe('AGENTS.md')
+  const direct = await overlayContext(ws, 'AGENTS.md', skill)
+  expect(readFileSync(join(ws, 'AGENTS.md'), 'utf8')).toBe(direct.rendered)
+  await direct.restore()
+  expect(existsSync(join(ws, 'AGENTS.md'))).toBe(false)
 })

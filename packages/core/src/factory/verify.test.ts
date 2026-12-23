@@ -12,7 +12,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 import { parse } from 'yaml'
 import {
   INSTALL_FILES,
@@ -23,6 +23,7 @@ import {
 import { RepoProfileSchema } from '../profile/profile.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { verdictOfText } from '../store/migrate-verdicts.js'
+import { pipeAt } from '../util/pipe.testing.js'
 import { TaskRepo } from './repo.js'
 import { isClean } from './runs.js'
 import {
@@ -1484,6 +1485,26 @@ it('ids are relative to the directory of the toolchain, changed paths to the rep
   expect(await scopeOf('cd ./go/ && x', tree)).toEqual({ dir: 'go', module: 'example.com/m' })
   expect(await scopeOf('cd ../out && x', tree)).toEqual({})
   expect(await scopeOf('pytest {{files}}', tree)).toEqual({})
+})
+
+it('the go.mod of a suite is read in the tree only, and never waited on', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tiller-scope-'))
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const tree = join(root, 'tree')
+  mkdirSync(join(root, 'outside'))
+  mkdirSync(join(tree, 'go'), { recursive: true })
+  writeFileSync(join(root, 'outside', 'go.mod'), 'module example.com/outside\n')
+  writeFileSync(join(tree, 'go', 'go.mod'), 'module example.com/m\n')
+  symlinkSync('../outside', join(tree, 'out'))
+  symlinkSync('go', join(tree, 'in'))
+  for (const d of ['link', 'pipe']) mkdirSync(join(tree, d))
+  symlinkSync('../../outside/go.mod', join(tree, 'link', 'go.mod'))
+  pipeAt(join(tree, 'pipe', 'go.mod'))
+  // a directory that is a link inside the tree is where the command runs
+  expect(await scopeOf('cd in && x', tree)).toEqual({ dir: 'in', module: 'example.com/m' })
+  expect(await scopeOf('cd out && x', tree)).toEqual({ dir: 'out' })
+  expect(await scopeOf('cd link && x', tree)).toEqual({ dir: 'link' })
+  expect(await scopeOf('cd pipe && x', tree)).toEqual({ dir: 'pipe' })
 })
 
 it('an added test is failing at the base only when the report has a failing result for exactly it', async () => {
