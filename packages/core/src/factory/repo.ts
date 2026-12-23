@@ -3,6 +3,7 @@ import { access, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
+import { UserError } from '../util/errors.js'
 import { linkFree } from '../util/links.js'
 import { forgeAuth } from '../workspace/git.js'
 import { PushFailed, pushReason } from './push-text.js'
@@ -81,21 +82,22 @@ export class TaskRepo {
   }
 
   /**
-   * Clone `src` (repo cache) and put `branch` at `base`. A missing workspace is checked out fresh
-   * and gets a history-less scratch repo for the agent; an existing one (legacy layout) is adopted
-   * as-is, so its changes land in the next commit.
+   * Clone `src` (repo cache), put `branch` at `base` and check it out into a new workspace, which
+   * gets a history-less scratch repo for the agent. A workspace that is there already (the layout
+   * of builds before the git dir was kept apart) is refused and left as it is.
    */
   async init(src: string, base: string, branch: string) {
+    // before anything is removed or cloned: a git dir made here would have the next run take the
+    // directory for a workspace of its own
+    if (await exists(this.workTree))
+      throw new UserError(
+        `${this.workTree} is a workspace of an older tiller, which this one does not read: save any changes you need from it, move the directory away and enqueue the task again`,
+      )
     await rm(this.holder, { recursive: true, force: true })
     await mkdir(dirname(this.holder), { recursive: true })
     await exec('git', ['clone', '--quiet', '--local', '--no-checkout', src, this.holder])
     await this.git(['update-ref', `refs/heads/${branch}`, base])
     await this.git(['symbolic-ref', 'HEAD', `refs/heads/${branch}`])
-    // compat: remove in release 0.4.0: a workspace of the legacy layout, there before its git dir
-    if (await exists(this.workTree)) {
-      await this.git(['reset', '--quiet', '--mixed'])
-      return
-    }
     await mkdir(this.workTree, { recursive: true })
     await this.git(['reset', '--quiet', '--hard'])
     // safe to run git in the workspace here only: no agent has touched it yet

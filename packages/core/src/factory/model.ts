@@ -185,6 +185,7 @@ export const EVENT_CAUSES = [
   'pr_conflict', // the forge finds the pull request conflicting with its base
   'pr_adopted', // a delivery went on in a pull request that was open for the branch already
   'no_pull_request', // a delivery that opened no pull request
+  'ci_not_sent', // `ci.fix: auto` left a CI failure: the factory did not push the commit
   'completed', // the entry that made the task COMPLETED: a person's, or its pull request's merge
   'not_imported', // nothing in the repository imports the package (`import-scan.ts`)
   'now_imported',
@@ -284,6 +285,8 @@ export const EVENT_DETAILS = {
   base_merged: z.object({ head: z.string().min(1), conflict: z.boolean() }),
   /** `own` = the factory had opened it; false = a person had */
   pr_adopted: z.object({ pr: z.number().int().positive(), own: z.boolean() }),
+  /** the pull request's head CI failed on */
+  ci_not_sent: z.object({ head: z.string().min(1) }),
   not_imported: PackageDetail,
   now_imported: PackageDetail,
   /** the lockfiles, the commands that wrote them, and the commit (abbreviated) */

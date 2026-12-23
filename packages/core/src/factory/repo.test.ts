@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { UserError } from '../util/errors.js'
 import { PushFailed } from './push-text.js'
 import { TaskRepo } from './repo.js'
 
@@ -142,16 +144,29 @@ it('reports uncommitted workspace changes as a patch, leaving out excluded paths
   expect(existsSync(repo.holder)).toBe(false)
 })
 
-it('adopts an existing (legacy) workspace: its changes land in the next commit', async () => {
+it('refuses a workspace that is there without its git dir (the old layout), every time, and leaves it as it is', async () => {
   const { root, src, base } = source()
   const ws = join(root, 'task-T-3')
   g(root, 'clone', '-q', src, ws)
   writeFileSync(join(ws, 'a.txt'), 'legacy change')
   const repo = new TaskRepo(join(root, 'task-T-3.repo'), ws)
+  const status = g(ws, 'status', '--porcelain')
+  // the second time too: the first left no git dir that would make the directory pass for a new one
+  for (const _ of [1, 2]) {
+    const refused = await repo.init(src, base, 'tiller/t-3').catch((e: Error) => e)
+    expect(refused).toBeInstanceOf(UserError)
+    expect((refused as Error).message).toBe(
+      `${ws} is a workspace of an older tiller, which this one does not read: save any changes you need from it, move the directory away and enqueue the task again`,
+    )
+    expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('legacy change')
+    expect(g(ws, 'status', '--porcelain')).toBe(status)
+    expect(existsSync(repo.holder)).toBe(false)
+    expect(await repo.exists()).toBe(false)
+  }
+  // moved away, as the message says: the task gets a workspace of its own
+  renameSync(ws, `${ws}.old`)
   await repo.init(src, base, 'tiller/t-3')
-  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('legacy change')
-  const head = await repo.commitAll('adopt')
-  expect(await repo.diff(base, head as string)).toContain('+legacy change')
+  expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('base')
 })
 
 it('pushes the task branch to a remote url', async () => {

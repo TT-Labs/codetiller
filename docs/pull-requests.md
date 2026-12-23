@@ -197,7 +197,7 @@ What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 | `auto` | The factory sends it itself, at most `max_attempts` times per task (default 2). |
 | `off` | CI is not read. With [`security.merge: auto`](configuration.md#auto-merge) it is still read for the merge decision of a security task, but no failure goes to the agent. |
 
-A failure is never sent twice for the same commit.
+A failure is never sent twice for the same commit. With `auto`, a failure at a commit the factory did not push is not sent; the timeline says so once per commit (`CI failure at 1a2b3c4 not sent to the agent: …`).
 
 The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` for the job logs. Without them the CI of that repository is not followed, the log names it, and the rest of the sync goes on, the CI of other repositories included. The factory asks again every hour, so a permission you grant later needs no restart. `tiller doctor` tells you per repository whether CI is readable.
 
