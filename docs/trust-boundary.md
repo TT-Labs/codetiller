@@ -35,6 +35,10 @@ The gateway forwards three things to the Anthropic API — creating messages, co
 
 What the gateway forwards is the request as it checked it, written out again, not the bytes it received: a field given twice cannot show the gateway one value and the model API another.
 
+Of the request's headers the Anthropic API gets a fixed list: `content-type`, `accept`, `user-agent`, `anthropic-version`, `anthropic-beta`, `anthropic-dangerous-direct-browser-access`, `x-app`, `x-client-request-id`, and the two families in which Anthropic's SDK and Claude Code describe themselves (`x-stainless-*`, `x-claude-code-*`). Every other header stays at the gateway, among them the agent's own credential, cookies, and headers that name an organization or a workspace.
+
+A request the gateway fails on is answered `500`, or cut off if its answer had begun. Other requests and runs go on, and a call that may have reached the model API is charged to its run.
+
 ### What comes back
 
 Of an answer's headers the agent gets a fixed list, on every route: `content-type`, `cache-control`, `request-id`, `x-request-id`, `retry-after`, `retry-after-ms`, `x-should-retry`, and the rate-limit headers (`anthropic-ratelimit-*`, `x-ratelimit-*`). Those are what a client reads the body with and waits by. Everything else stays at the gateway: cookies, the headers that name the account behind the key (`anthropic-organization-id`, `openai-organization`, `openai-project`), and the ones that name servers on the way (`server`, `via`).
