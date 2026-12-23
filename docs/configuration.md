@@ -862,6 +862,7 @@ kubectl -n tiller rollout restart deploy/tiller
 | `TILLER_BASE_IMAGE` | `ghcr.io/tt-labs/codetiller-base:<release>`; from a clone `codetiller/base:dev` | The sandbox image for repositories that name none. |
 | `TILLER_CLAIM` | `tiller-home` | Kubernetes: the PersistentVolumeClaim of the working directory. |
 | `TILLER_GATEWAY_URL` | `http://tiller-gateway:8080` | Kubernetes: where the model gateway is. |
+| `TILLER_MAX_BODY_MB` | `16` | The largest request body the model gateway accepts, in MB (1 to 32). On Docker the factory passes it to the gateway; on Kubernetes set it on the gateway's container. See [Limits that protect the gateway](trust-boundary.md#limits-that-protect-the-gateway). |
 | `TILLER_REGISTRY_URL` | `http://tiller-registry:8081` | Kubernetes: where the registry proxy is. |
 
 The Docker install script has its own settings (`TILLER_HOME`, `TILLER_PORT`, `TILLER_URL`, `TILLER_BIND`), described in [Install on a Linux server](install-docker.md#install).

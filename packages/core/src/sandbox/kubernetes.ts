@@ -4,7 +4,14 @@ import https from 'node:https'
 import { isAbsolute, join, relative } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { InstallAccess, InstallGrant, RegistryProxy } from './registry.js'
-import { type ExecRequest, type ExecResult, MAX_OUTPUT, type WorkerSandbox } from './sandbox.js'
+import {
+  type ExecRequest,
+  type ExecResult,
+  headOf,
+  joinEnds,
+  MAX_OUTPUT,
+  type WorkerSandbox,
+} from './sandbox.js'
 
 /** The few calls the sandbox makes to the Kubernetes API: pods of one namespace. */
 export interface KubeApi {
@@ -92,6 +99,8 @@ export interface KubernetesSandboxOptions {
   networks?: Record<string, { closed?: string; open?: string }>
   /** how often a pod is asked for its state (ms) */
   poll_ms?: number
+  /** bytes of stdout, and of stderr, kept of one pod (default MAX_OUTPUT) */
+  maxOutput?: number
 }
 
 export const SANDBOX_LABEL = { 'app.kubernetes.io/name': 'tiller-sandbox' }
@@ -172,6 +181,37 @@ async function readOutput(path: string, offset: number, max = MAX_OUTPUT): Promi
   } finally {
     await fh.close()
   }
+}
+
+/**
+ * The end of what a pod wrote, after its first `from` bytes: the last `max` bytes of the rest,
+ * and how many bytes between the two are left out. Read as `readOutput` reads.
+ */
+async function readEnd(path: string, from: number, max: number) {
+  const fh = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch(() => null)
+  const none = { tail: Buffer.alloc(0), dropped: 0 }
+  if (!fh) return none
+  try {
+    const st = await fh.stat()
+    if (!st.isFile() || st.size <= from) return none
+    const length = Math.min(st.size - from, max)
+    const buf = Buffer.alloc(length)
+    const { bytesRead } = await fh.read(buf, 0, length, st.size - length)
+    return { tail: buf.subarray(0, bytesRead), dropped: st.size - from - length }
+  } finally {
+    await fh.close()
+  }
+}
+
+/** A whole output file of a pod: its start and its end, with a line for what is left out. */
+async function readEnds(path: string, most: number) {
+  const head = await readOutput(path, 0, headOf(most))
+  const { tail, dropped } = await readEnd(path, head.length, most - headOf(most))
+  const decoder = new StringDecoder('utf8')
+  return { text: decoder.write(head) + joinEnds(decoder, tail, dropped), dropped }
 }
 
 /**
@@ -370,7 +410,9 @@ export class KubernetesSandbox implements WorkerSandbox {
       let read = 0
       const max = req.maxOutput
       // one byte past the request's limit is enough to know it was passed
-      const readMax = max === undefined ? MAX_OUTPUT : Math.min(MAX_OUTPUT, max + 1)
+      // without one: the start of the output as it comes, its end when the pod is done
+      const most = this.opts.maxOutput ?? MAX_OUTPUT
+      const readMax = max === undefined ? headOf(most) : Math.min(most, max + 1)
       const pump = async () => {
         const chunk = await readOutput(join(io, 'stdout'), read, readMax)
         if (!chunk.length) return
@@ -381,47 +423,60 @@ export class KubernetesSandbox implements WorkerSandbox {
         if (text) req.onStdout?.(text)
       }
       const overflowed = () => max !== undefined && read > max
+      // awaited where it is returned: the pod's files are removed (below) only once they are read
       const finish = async (exitCode: number | null, timedOut: boolean, note = '') => {
         await pump()
         // past the limit: what came before it, and the pod is stopped (below, as every pod is)
         if (overflowed()) return { ...done(137, false, stdout, ''), overflow: true }
-        stdout += decoder.end()
-        const stderr = (await readOutput(join(io, 'stderr'), 0)).toString('utf8')
-        return done(
-          exitCode,
-          timedOut,
-          stdout,
-          note ? `${stderr}${stderr ? '\n' : ''}${note}` : stderr,
-        )
+        const end =
+          max === undefined
+            ? await readEnd(join(io, 'stdout'), read, most - readMax)
+            : { tail: Buffer.alloc(0), dropped: 0 }
+        stdout += joinEnds(decoder, end.tail, end.dropped)
+        const { text: stderr, dropped } = await readEnds(join(io, 'stderr'), most)
+        return {
+          ...done(
+            exitCode,
+            timedOut,
+            stdout,
+            note ? `${stderr}${stderr ? '\n' : ''}${note}` : stderr,
+          ),
+          ...(end.dropped || dropped ? { truncated: true } : {}),
+        }
       }
       const deadline = started + req.limits.timeout_s * 1000
       let stuckSince: number | null = null
       for (;;) {
         await new Promise((r) => setTimeout(r, this.opts.poll_ms ?? 400))
         await pump()
-        if (overflowed()) return finish(137, false)
+        if (overflowed()) return await finish(137, false)
         const res = await this.opts.api.call('GET', `${this.pods}/${name}`).catch(() => null)
         // the API not answering for a moment says nothing about the pod
         if (!res || res.status >= 500) {
-          if (performance.now() > deadline) return finish(137, true)
+          if (performance.now() > deadline) return await finish(137, true)
           continue
         }
-        if (res.status === 404) return finish(137, false, 'the pod is gone (deleted or evicted)')
+        if (res.status === 404)
+          return await finish(137, false, 'the pod is gone (deleted or evicted)')
         const status = (res.body as { status?: PodStatus }).status ?? {}
         const container = status.containerStatuses?.[0]
         if (container?.imageID) this.imageIds.set(req.image, container.imageID)
         const ended = container?.state?.terminated
         if (ended)
-          return finish(ended.exitCode, false, ended.reason === 'OOMKilled' ? 'out of memory' : '')
+          return await finish(
+            ended.exitCode,
+            false,
+            ended.reason === 'OOMKilled' ? 'out of memory' : '',
+          )
         if (status.phase === 'Failed' || status.phase === 'Succeeded') {
           const late = status.reason === 'DeadlineExceeded'
-          return finish(
+          return await finish(
             late ? 137 : status.phase === 'Succeeded' ? 0 : 1,
             late,
             status.message ?? '',
           )
         }
-        if (performance.now() > deadline) return finish(137, true)
+        if (performance.now() > deadline) return await finish(137, true)
         // a pod that cannot start: no image, no node for it
         const waiting = container?.state?.waiting
         const unscheduled = status.conditions?.find(
@@ -436,7 +491,8 @@ export class KubernetesSandbox implements WorkerSandbox {
         if (!stuck) stuckSince = null
         else {
           stuckSince ??= performance.now()
-          if (performance.now() - stuckSince > STUCK_S * 1000) return finish(125, false, stuck)
+          if (performance.now() - stuckSince > STUCK_S * 1000)
+            return await finish(125, false, stuck)
         }
       }
     } finally {

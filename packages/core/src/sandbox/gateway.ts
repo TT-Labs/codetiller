@@ -22,6 +22,33 @@ export const ADMIN_MAX_BUFFER = 16 * 1024 * 1024
  * The gateway's count of a closed run, from its reply; undefined when the reply is not one (cut
  * off, not JSON, no spend in it): a count that cannot be read is no count.
  */
+/** how long `close` waits before each further try to get a run's count from the gateway */
+export const CLOSE_RETRY_MS = [250, 1000, 3000]
+
+/**
+ * Close a run at the gateway and return its count. A try that fails (the `docker exec` did, the
+ * connection was reset, the reply did not read) is made again after each of `delays`: the
+ * gateway keeps the report of a closed run for some minutes and gives the same one again. Only
+ * when no try brings a count is there none.
+ */
+export async function closeRun(
+  call: () => Promise<string>,
+  delays: number[] = CLOSE_RETRY_MS,
+): Promise<GatewayUsage | undefined> {
+  for (let i = 0; ; i++) {
+    const usage = await call().then(usageFrom, () => undefined)
+    if (usage || i >= delays.length) return usage
+    await new Promise((r) => setTimeout(r, delays[i]))
+  }
+}
+
+/** The gateway's heap and its container's memory, in MB: the heap leaves room for the request
+ * bodies it holds outside it (images/gateway/gateway.mjs, MAX_BODY). */
+export const GATEWAY_HEAP_MB = 128
+export const GATEWAY_MEMORY_MB = 768
+/** set in the factory's environment, it reaches the gateway: the most a request body may be */
+const MAX_BODY_ENV = 'TILLER_MAX_BODY_MB'
+
 export function usageFrom(reply: string): GatewayUsage | undefined {
   try {
     const usage = JSON.parse(reply) as GatewayUsage | null
@@ -169,6 +196,8 @@ export interface DockerGatewayOptions {
    * docker host); undefined = that route answers 503
    */
   localUpstream?: string
+  /** waits between the tries of `close` (default CLOSE_RETRY_MS) */
+  closeRetryMs?: number[]
 }
 
 export interface ModelAccess {
@@ -248,6 +277,8 @@ export class ServiceGateway implements ModelGateway {
       adminToken: string
       network?: string
       fetcher?: typeof fetch
+      /** waits between the tries of `close` (default CLOSE_RETRY_MS) */
+      closeRetryMs?: number[]
     },
   ) {}
 
@@ -271,7 +302,8 @@ export class ServiceGateway implements ModelGateway {
     return {
       network: this.opts.network ?? AGENTS_NETWORK,
       env: { ...agentEnv(base), ANTHROPIC_API_KEY: token },
-      close: () => this.admin('DELETE', `/admin/runs/${token}`).then(usageFrom, () => undefined),
+      close: () =>
+        closeRun(() => this.admin('DELETE', `/admin/runs/${token}`), this.opts.closeRetryMs),
     }
   }
 
@@ -319,7 +351,8 @@ export class DockerGateway implements ModelGateway {
     return {
       network: egress.network,
       env: { ...egress.env, ANTHROPIC_API_KEY: token },
-      close: () => this.admin('DELETE', `/admin/runs/${token}`).then(usageFrom, () => undefined),
+      close: () =>
+        closeRun(() => this.admin('DELETE', `/admin/runs/${token}`), this.opts.closeRetryMs),
     }
   }
 
@@ -368,9 +401,10 @@ export class DockerGateway implements ModelGateway {
       env: agentEnv(`http://${this.name}:${PORT}`),
     }
     await this.ensureNetwork()
-    // script, key or local server changed → replace; the label holds a fingerprint, never the key
+    // script, key, local server or a limit changed → replace; the label holds a fingerprint, never the key
+    const maxBody = process.env[MAX_BODY_ENV]
     const want = sha256(
-      `${await readFile(this.opts.script, 'utf8')}\n${this.opts.key}${this.opts.localUpstream ? `\n${this.opts.localUpstream}` : ''}`,
+      `${await readFile(this.opts.script, 'utf8')}\n${this.opts.key}${this.opts.localUpstream ? `\n${this.opts.localUpstream}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${GATEWAY_HEAP_MB}/${GATEWAY_MEMORY_MB}`,
     ).slice(0, 16)
     const state = await this.docker([
       'inspect',
@@ -430,7 +464,7 @@ export class DockerGateway implements ModelGateway {
         '--security-opt',
         'no-new-privileges',
         '--memory',
-        '256m',
+        `${GATEWAY_MEMORY_MB}m`,
         '--pids-limit',
         '128',
         // by name only: the key is not in argv
@@ -440,8 +474,11 @@ export class DockerGateway implements ModelGateway {
         ...(local
           ? ['-e', 'TILLER_LOCAL_UPSTREAM', '--add-host', 'host.docker.internal:host-gateway']
           : []),
+        ...(process.env[MAX_BODY_ENV] ? ['-e', MAX_BODY_ENV] : []),
         this.image,
         'node',
+        // out of heap it refuses nothing, it dies: the heap is held below the container's memory
+        `--max-old-space-size=${GATEWAY_HEAP_MB}`,
         '/gateway.mjs',
       ],
       { ANTHROPIC_API_KEY: this.opts.key, ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}) },

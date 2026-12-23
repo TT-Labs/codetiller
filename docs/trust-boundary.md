@@ -97,25 +97,49 @@ The factory opens a run on the gateway with one model and the `budget_usd` of th
 
 One request may cross the budget, by its own cost at most; requests beside it wait. A run on a [local model](#a-local-model-server) costs nothing and has no budget to reach; its turns and time are still limited. The cost stored for a run is the gateway's count. The agent's own figure is kept in the manifest for comparison.
 
-An answer that is cut off is still charged. The Anthropic API states what a streamed answer read at its start and what it wrote at its end (`message_delta`, then `message_stop`). A stream that returned `2xx` and stops before that end, because the agent hangs up or the connection breaks, is charged the input the API stated and all the output the request asked for (`max_tokens`, at most 128,000 tokens). One cut off before the API stated any usage is charged what the gateway reserved for it: every byte of the request counted as a token at the dearest input price, plus `max_tokens` at the output price. So is a plain JSON answer the agent hangs up on. Both charges err high. Without them, hanging up before the end of every answer would make its output free.
+An answer that is cut off is still charged; otherwise hanging up before the end of every answer would make its output free. The Anthropic API states what a streamed answer read at its start (`message_start`) and what it wrote at its end (`message_delta`, then `message_stop`). An answer that returned `2xx` and did not reach that end is charged as follows:
 
-When the gateway's count of a run does not come back (its reply cannot be read, or the gateway restarted during the run and forgot it), the run is charged its whole `budget_usd` and stored with `cost_source: budget`. The agent's own figure is not used in its place: the agent writes it. The budget is the most the gateway let the run spend, so this errs high too. A run on a local model is charged 0.
+| What happened | What the run is charged |
+| --- | --- |
+| The stream stops after `message_start`: the agent hangs up, the connection breaks, or the model API ends it early (an `error` event such as `overloaded_error`) | The input the API stated, and one output token for each byte of the answer that had come. Never more output than `max_tokens`, never less than the output the stream itself stated. |
+| The agent hangs up on a stream before `message_start` | The gateway reads on for up to 15 seconds for `message_start`, then charges as in the row above. If it does not come: every byte of the request counted as an input token, plus one output token for each byte that had come. |
+| The model API ends a stream before stating any usage | One output token for each byte that had come. |
+| The agent hangs up on a plain JSON answer | The gateway reads the answer to its end (for up to 10 minutes) and charges the usage it states, exactly. If the end does not come: as a stream that never stated its usage. |
+| The agent hangs up before the answer begins | The answer is counted when it comes, as it is. |
+
+The run's token counts are the tokens it was charged for.
+
+The request's bytes are priced by what it asks for: at the input price when it has no `cache_control`, at the 5-minute cache-write price when it has one, at the 1-hour cache-write price when one of them says `"ttl": "1h"`. The same figure is what the gateway reserves for a request while it is in flight.
+
+What this covers and what it does not:
+
+- A byte of the answer is at least one token of it, so the charge bounds what the agent received. It errs high: the bytes include the stream's own framing, many bytes for each token.
+- It does not bound what the provider bills. The model goes on generating until the provider notices the disconnect, and thinking that is summarized or omitted is billed in full while only its summary, or nothing, is sent. For an answer cut off, the provider's bill can be above the gateway's count by that much. The gateway ends the upstream request as soon as it has the input figure, to keep that short.
+- On the [OpenAI route](#the-openai-responses-api) a cut-off answer is charged the request's whole reservation, as described there.
+
+When the gateway's count of a run does not come back, the run is charged its whole `budget_usd` and stored with `cost_source: budget`. The factory first asks again, three more times over about four seconds, and the gateway keeps the report of a closed run for ten minutes and returns the same one, so a lost reply or a failed `docker exec` does not cost a budget. What remains is a gateway that restarted, or was replaced, during the run and forgot it. The agent's own figure is not used in its place: the agent writes it. The budget is the most the gateway let the run spend, so this errs high too. A run on a local model is charged 0.
 
 ### Limits that protect the gateway
 
-One gateway serves every run, so no single run may exhaust it. A request over one of these limits is refused with a status the client retries:
+One gateway serves every run, so no single run may exhaust it. A request over one of these limits is refused:
 
 | Limit | Value | Answer |
 | --- | --- | --- |
-| Model calls of a run at once | 8 | `429` |
-| Requests of a run in flight, of any kind, checked before the body is read | 16 | `429` |
-| A request body | 32 MB | `413` (not retried) |
-| Request bodies of one run held in memory | 32 MB | `429` |
-| Request bodies of all runs held in memory | 64 MB | `503` |
+| Model calls of a run at once | 8 | `429`, retried |
+| Requests of a run in flight, of any kind, checked before the body is read | 16 | `429`, retried |
+| A request body | 16 MB (`TILLER_MAX_BODY_MB`) | `413` |
+| JSON values in a request body: its `{`, `[` and `,` outside strings | 200,000 | `413` |
+| Time for a request's body to arrive | 30 seconds | `408`, and the connection is closed |
+| Request bodies of one run held in memory | one largest body (16 MB) | `429`, retried |
+| Request bodies of all runs held in memory | two largest bodies (32 MB) | `503`, retried |
 
-A body is held from the moment it is read until it has been sent on to the model API.
+A body is held from the moment its bytes arrive until it has been sent on to the model API. Room is taken as bytes arrive, never for a length a request only declares.
 
-A refusal reason quotes at most 200 characters of what the agent sent (a tool type, a model name), without control characters. A run's report keeps 32 different reasons apart and counts the rest as `other`. The gateway logs at most 60 refusals a minute for each run, and 60 a minute for calls that belong to no run; the next line it logs says how many it left out. Every refusal is still counted.
+The body limit is below the model API's own 32 MB because the gateway parses, checks and rewrites every body in memory. 16 MB holds a full 1M-token conversation (about 4 MB) with several images or a PDF beside it. A session that carries more media than that is refused with `413` and does not recover by retrying; raise the limit then. The count of JSON values is checked while the body arrives, before anything is parsed: a small body of very many empty objects takes far more memory parsed than it has bytes.
+
+Set `TILLER_MAX_BODY_MB` (1 to 32) in the factory's environment on Docker, or on the gateway's container on Kubernetes. The gateway runs with a 128 MB heap (`--max-old-space-size`) in a container limited to 768 MB, and at the default body limit uses up to about 450 MB under the heaviest load it accepts. If you double the body limit, raise the container's memory limit by about 400 MB.
+
+A refusal reason quotes at most 200 characters of what the agent sent (a tool type, a model name), without control characters. A run's report keeps 32 different reasons apart and counts the rest as `other`. The gateway logs at most 60 lines a minute about each run (a refusal, a charge for an answer cut off), and 60 a minute about calls that belong to no run (`CONNECT` included); the next line it logs says how many it left out. Every refusal is still counted.
 
 Runs are opened and closed by the factory only. An agent cannot open a run or raise a budget.
 

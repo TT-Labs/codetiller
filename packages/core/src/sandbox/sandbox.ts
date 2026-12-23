@@ -9,10 +9,57 @@ export interface Mount {
 }
 
 /**
- * What one container may leave in the factory's memory as its output, stdout and stderr each.
- * What comes after it is not kept: a container that writes without end must not end the factory.
+ * What one container may leave in the factory's memory as its output, stdout and stderr each: a
+ * container that writes without end must not end the factory. Of a longer output the start and
+ * the end are kept (`headOf`, the rest of it from the end) with a line between them that says
+ * how much was left out: an error is at the end, and what led to it at the start.
  */
 export const MAX_OUTPUT = 64 * 1024 * 1024
+/** of the most that is kept of an output, the part kept from its start */
+export const headOf = (max: number) => Math.floor((max * 3) / 4)
+/** the line in place of what was left out of an output */
+export const leftOut = (bytes: number) => `\n[tiller: ${bytes} bytes of output left out here]\n`
+
+/** The end of a stream of chunks: the last `max` bytes of it, and how many came before them. */
+export class Tail {
+  private chunks: Buffer[] = []
+  private bytes = 0
+  /** bytes that came and are no longer kept */
+  dropped = 0
+  constructor(private readonly max: number) {}
+
+  push(chunk: Buffer) {
+    this.chunks.push(chunk)
+    this.bytes += chunk.length
+    // whole chunks that are no longer among the last `max` bytes
+    for (;;) {
+      const first = this.chunks[0] as Buffer
+      if (this.bytes - first.length < this.max) break
+      this.chunks.shift()
+      this.bytes -= first.length
+      this.dropped += first.length
+    }
+  }
+
+  /** the last `max` bytes */
+  end(): Buffer {
+    const all = Buffer.concat(this.chunks)
+    const over = Math.max(0, all.length - this.max)
+    this.dropped += over
+    this.chunks = []
+    this.bytes = 0
+    return all.subarray(over)
+  }
+}
+
+/**
+ * An output from its start (decoded so far by `decoder`) and its end: joined as they are when
+ * nothing was left out between them, else with the line that says how much was.
+ */
+export function joinEnds(decoder: StringDecoder, tail: Buffer, dropped: number): string {
+  if (!dropped) return decoder.write(tail) + decoder.end()
+  return decoder.end() + leftOut(dropped) + tail.toString('utf8')
+}
 
 export interface ExecLimits {
   cpus?: number
@@ -37,8 +84,8 @@ export interface ExecRequest {
   limits: ExecLimits
   /**
    * the most stdout may be, in bytes: past it the sandbox stops reading, stops the container and
-   * says so (`overflow`). Absent = the sandbox keeps the first MAX_OUTPUT bytes and no more; the
-   * container runs on.
+   * says so (`overflow`). Absent = the sandbox keeps MAX_OUTPUT bytes, the start and the end
+   * (`truncated`); the container runs on.
    */
   maxOutput?: number
   onStdout?: (chunk: string) => void
@@ -52,6 +99,11 @@ export interface ExecResult {
   duration_s: number
   /** stdout went past `maxOutput`: the container was stopped, `stdout` is what came before */
   overflow?: boolean
+  /**
+   * stdout or stderr was longer than the sandbox keeps (MAX_OUTPUT): its middle is left out, and
+   * a line in its place says so. `onStdout` got the start only.
+   */
+  truncated?: boolean
 }
 
 /** One interface; Docker now, E2B/Daytona/k8s later. */
@@ -186,9 +238,14 @@ export class DockerSandbox implements WorkerSandbox {
       let stderr = ''
       let timedOut = false
       let overflow = false
+      // of stdout: all that came, and what is kept from its start
+      let total = 0
       let bytes = 0
       let errBytes = 0
-      const keep = this.opts.maxOutput ?? MAX_OUTPUT
+      const max = this.opts.maxOutput ?? MAX_OUTPUT
+      const keep = headOf(max)
+      const outTail = new Tail(max - keep)
+      const errTail = new Tail(max - keep)
       const errDecoder = new StringDecoder('utf8')
       const timer = setTimeout(() => {
         timedOut = true
@@ -196,16 +253,19 @@ export class DockerSandbox implements WorkerSandbox {
       }, req.limits.timeout_s * 1000)
       child.stdout.on('data', (c: Buffer) => {
         if (overflow) return
-        if (req.maxOutput !== undefined && bytes + c.length > req.maxOutput) {
+        total += c.length
+        if (req.maxOutput !== undefined && total > req.maxOutput) {
           // nothing more is kept: the container is stopped, and the client that reads it
           overflow = true
           spawn('docker', ['kill', name])
           child.kill('SIGKILL')
           return
         }
-        // past what is kept the pipe is still read (the container must not block on it), and dropped
-        const room = keep - bytes
-        if (room <= 0) return
+        // Past the start that is kept the pipe is still read (the container must not block on
+        // it): the end of it is kept, the middle dropped.
+        const room = Math.max(0, keep - bytes)
+        if (c.length > room) outTail.push(c.subarray(room))
+        if (room === 0) return
         const kept = c.length > room ? c.subarray(0, room) : c
         bytes += kept.length
         const text = decoder.write(kept)
@@ -213,8 +273,9 @@ export class DockerSandbox implements WorkerSandbox {
         if (text) req.onStdout?.(text)
       })
       child.stderr.on('data', (c: Buffer) => {
-        const room = keep - errBytes
-        if (room <= 0) return
+        const room = Math.max(0, keep - errBytes)
+        if (c.length > room) errTail.push(c.subarray(room))
+        if (room === 0) return
         const kept = c.length > room ? c.subarray(0, room) : c
         errBytes += kept.length
         stderr += errDecoder.write(kept)
@@ -226,8 +287,9 @@ export class DockerSandbox implements WorkerSandbox {
       child.on('close', (exitCode) => {
         this.running.delete(name)
         clearTimeout(timer)
-        if (!overflow) stdout += decoder.end()
-        stderr += errDecoder.end()
+        if (!overflow) stdout += joinEnds(decoder, outTail.end(), outTail.dropped)
+        stderr += joinEnds(errDecoder, errTail.end(), errTail.dropped)
+        const truncated = (!overflow && outTail.dropped > 0) || errTail.dropped > 0
         resolve({
           exitCode: overflow ? 137 : exitCode,
           timedOut,
@@ -235,6 +297,7 @@ export class DockerSandbox implements WorkerSandbox {
           stderr,
           duration_s: (performance.now() - started) / 1000,
           ...(overflow ? { overflow } : {}),
+          ...(truncated ? { truncated } : {}),
         })
       })
     })
