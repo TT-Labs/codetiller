@@ -2974,6 +2974,21 @@ it('/tiller update and /tiller ci on a queued task wait unseen until it leaves t
   expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
 })
 
+it('/tiller update on a task queued while the sync pass was reading its pull request waits unseen', async () => {
+  const { items, factory, item, push, comments } = await taskWithPr()
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  push('a.txt', 'main version\n')
+  forge.comments = async () => {
+    // a human queues the task after the pass listed it
+    items.transition(item.id, ['PR_OPEN'], 'QUEUED')
+    return [prComment(21, '/tiller update')]
+  }
+  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(false)
+  expect(comments).toEqual([])
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+})
+
 it('a run cut off during an update from the base branch leaves the merge open for its retry', async () => {
   const fx = await taskWithPr('Resolved the conflict.\n\nTILLER-COMMIT: Resolve it\nTILLER: DONE')
   const { root, items, factory, item, ws, repo, push, prompts } = fx

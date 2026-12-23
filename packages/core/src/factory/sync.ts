@@ -569,7 +569,9 @@ export class Sync {
     if (!forge) throw new UserError('no forge configured (TILLER_GITHUB_TOKEN)')
     const out: PrSync = { queued: [], closed: [], errors: [] }
     const heads = new Map<string, string>()
-    for (const { item, pr } of this.items.pulls.open()) {
+    for (const { item: listed, pr } of this.items.pulls.open()) {
+      // as it is now: the list was read before the tasks ahead of this one took their time
+      const item = this.items.get(listed.id) ?? listed
       // a running item is picked up on the next pass: its comments stay unseen until then
       if (item.state === 'RUNNING') continue
       try {
@@ -636,8 +638,10 @@ export class Sync {
           const updateCommand = /^update\b[.!]?\s*(—.*)?$/is.test(message)
           // A queued task (waiting for its run, or held back by the model API's rate limit) cannot
           // take these: the command stays unseen, and so do the comments after it, until a pass
-          // finds the task out of the queue.
-          if ((ciCommand || updateCommand) && item.state === 'QUEUED') break
+          // finds the task out of the queue. Its state now, not as the pass found it: it may have
+          // been queued, or its run started, while the forge was asked.
+          const now = this.items.get(item.id)?.state
+          if ((ciCommand || updateCommand) && (now === 'QUEUED' || now === 'RUNNING')) break
           // `/tiller ci`: hand the failing CI checks to the agent
           if (ciCommand) {
             this.items.pulls.recordFeedback(item.id, comment.source, comment.id)
