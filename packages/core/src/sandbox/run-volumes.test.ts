@@ -65,17 +65,18 @@ it('removes run volumes not used for the days set, and no other volume', async (
   usedDaysAgo(dir, CACHE, 400)
   const log: string[] = []
   expect(await reapRunVolumes({ host, dir, now: NOW, log: (m) => log.push(m) })).toEqual([OLD])
-  // the one a container has mounted stays, however old; the one nothing is known of stays too
+  // the one a container has mounted stays, however old; the one nothing is written down about too
   expect([...there].sort()).toEqual([FRESH, BUSY, UNKNOWN, BASE, CACHE].sort())
   expect(asked.filter((a) => a.startsWith('rm'))).toEqual([`rm ${OLD}`])
   expect(log).toEqual(['removed 1 dependency volume(s) of single changes not used for 7 days'])
   expect(existsSync(join(dir, OLD))).toBe(false)
-  // the unknown one counts as used from now: it goes after the days without a use
-  expect(existsSync(join(dir, UNKNOWN))).toBe(true)
+  // nothing is written down about the unknown one, now or later: it is another working dir's
+  expect(existsSync(join(dir, UNKNOWN))).toBe(false)
   expect(await reapRunVolumes({ host, dir, now: NOW + DAY / 2 })).toEqual([])
   expect(await reapRunVolumes({ host, dir, now: NOW + 6 * DAY })).toEqual([FRESH])
-  expect(await reapRunVolumes({ host, dir, now: NOW + 8 * DAY })).toEqual([UNKNOWN])
-  expect([...there].sort()).toEqual([BUSY, BASE, CACHE].sort())
+  expect(await reapRunVolumes({ host, dir, now: NOW + 400 * DAY })).toEqual([])
+  expect([...there].sort()).toEqual([BUSY, UNKNOWN, BASE, CACHE].sort())
+  expect(asked.some((a) => a.endsWith(UNKNOWN))).toBe(false)
 })
 
 it('the days are a setting', async () => {
@@ -152,7 +153,7 @@ it('what is written down about a volume that is gone is dropped once it is old',
   expect(readdirSync(dir).sort()).toEqual([FRESH, 'notes.txt'].sort())
 })
 
-it('a use while a volume is looked at keeps it; a use during its removal waits and is told', async () => {
+it('a use while a volume is looked at keeps it; a use during its removal waits for it', async () => {
   const dir = tmp()
   const sandbox: Sandbox = { exec: async () => ({}) as never }
   recordRunVolumeUse(sandbox, dir)
@@ -163,30 +164,27 @@ it('a use while a volume is looked at keeps it; a use during its removal waits a
   let { host, there } = fakeHost([KEPT])
   usedDaysAgo(dir, KEPT, 9)
   const inUse = host.volumeInUse
-  let told: Promise<boolean> | undefined
+  let told: Promise<unknown> | undefined
   host.volumeInUse = async (name) => {
     told = runVolumesUsed(sandbox, [name], NOW)
     return inUse(name)
   }
   expect(await reapRunVolumes({ host, dir, now: NOW })).toEqual([])
-  expect(await told).toBe(false)
+  await told
   expect([...there]).toEqual([KEPT])
-  // used once the removal has begun: the use waits for it, and learns the volume is gone
+  // used once the removal has begun: the use waits for it
   ;({ host, there } = fakeHost([GONE]))
   usedDaysAgo(dir, GONE, 9)
   const order: string[] = []
   const remove = host.removeVolume
   host.removeVolume = async (name) => {
-    told = runVolumesUsed(sandbox, [name], NOW + 1000).then((removed) => {
-      order.push('use goes on')
-      return removed
-    })
+    told = runVolumesUsed(sandbox, [name], NOW + 1000).then(() => order.push('use goes on'))
     await new Promise((r) => setTimeout(r, 5))
     order.push('removed')
     return remove(name)
   }
   expect(await reapRunVolumes({ host, dir, now: NOW + 1000 })).toEqual([GONE])
-  expect(await told).toBe(true)
+  await told
   expect(order).toEqual(['removed', 'use goes on'])
   // and its new use is written down
   expect(existsSync(join(dir, GONE))).toBe(true)
@@ -255,6 +253,14 @@ it("ensureDeps writes down each use of a tree's own volume, never of a base volu
   expect(again.volumes[0]?.name).toBe(name)
   expect(installs).toHaveLength(3)
   expect(readdirSync(dir)).toEqual([name])
+  // removed by somebody else a moment after it was seen complete (the worker of another
+  // working dir on the same host): the volume itself is asked before every use, not memory
+  ready.delete(name)
+  await ensureDeps(sandbox, profile, ws, 'o/r')
+  expect(installs).toHaveLength(4)
+  // a base volume is still taken as complete for a while without asking
+  await ensureDeps(sandbox, profile, ws, 'o/r')
+  expect(installs).toHaveLength(4)
 })
 
 it('on Kubernetes the volumes are directories of the claim; one a pod mounts stays', async () => {

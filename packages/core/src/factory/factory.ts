@@ -794,6 +794,7 @@ export class Factory {
       throw new UserError(`can't move ${state} task to ${to}`)
     }
     this.items.event(id, 'human', 'state', to, undefined, person, undefined, via)
+    this.base.securityDay.forget(id)
     // a part queued behind this one may start now
     this.kick()
     return this.base.mustGet(id)
@@ -969,7 +970,7 @@ export class Factory {
       }
       // what is left of its repository's daily cost limit is held by runs in flight: tried
       // again when one of them ends, or on the next day
-      if (this.base.securityDay.waits(item.id)) continue
+      if (this.base.securityDay.holdsBack(item)) continue
       this.base.active.add(item.id)
       flight = undefined
       this.execute(item.id)

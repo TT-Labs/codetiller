@@ -527,7 +527,7 @@ export class FactoryBase {
      * `dailyCap`: the run is one the factory started on its own (decided when it left the queue,
      * `SecurityDay.startedByFactory`): its budget is at most what is left of the repository's
      * `max_cost_usd_per_day` today, less what the other such runs in flight were given, and
-     * none left is an error. What it is given is held for the task (`SecurityDay.reserve`) until
+     * too little left to be of use (`SecurityDay.share`) is an error. What it is given is held for the task (`SecurityDay.reserve`) until
      * the caller releases it. Never for the second reader.
      */
     opts: { dailyCap?: boolean } = {},
@@ -542,21 +542,20 @@ export class FactoryBase {
     // a run the factory started on its own may spend no more than is left of the day's limit
     // (no await from here to `reserve`: two runs must not be given the same money)
     const security = this.security(item.repo)
-    const left = opts.dailyCap ? this.securityDay.left(item.repo, security, item.id) : undefined
-    if (left !== undefined && left <= 0) {
-      const setting = securitySetting(item.repo, 'max_cost_usd_per_day')
-      if ((this.securityDay.unspent(item.repo, security) ?? 0) <= 0)
-        throw new DailyBudgetSpentError(`${setting} is spent for today (UTC)`)
+    const out = { ...config, model, limits }
+    if (!opts.dailyCap || security.max_cost_usd_per_day === undefined) return out
+    const setting = securitySetting(item.repo, 'max_cost_usd_per_day')
+    const share = this.securityDay.share(item.repo, security, item.id, limits.budget_usd)
+    if (share === 'spent') throw new DailyBudgetSpentError(`${setting} is spent for today (UTC)`)
+    if (share === 'held')
       throw new DailyBudgetReservedError(
         `what is left today (UTC) of ${setting} is held by runs in flight`,
       )
-    }
-    const out = { ...config, model, limits }
-    if (left !== undefined && left < limits.budget_usd) {
-      out.limits = { ...limits, budget_usd: left }
+    if (share < limits.budget_usd) {
+      out.limits = { ...limits, budget_usd: share }
       this.capped.add(out)
     }
-    if (left !== undefined) this.securityDay.reserve(item.id, item.repo, out.limits.budget_usd)
+    this.securityDay.reserve(item.id, item.repo, share)
     return out
   }
 

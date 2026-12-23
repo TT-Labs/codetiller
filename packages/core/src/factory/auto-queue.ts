@@ -36,6 +36,12 @@ export const securitySetting = (repo: string, key: keyof SecuritySettings) =>
 
 const usd = (n: number) => `$${n.toFixed(2)}`
 
+/**
+ * The least a capped run starts with, as a share of the budget it would get with the whole day
+ * left (its config's budget, or the daily limit when that is smaller).
+ */
+export const DAILY_FLOOR = 0.5
+
 /** What one repository's security tasks did on one UTC day. */
 export class SecurityDay {
   /**
@@ -44,6 +50,11 @@ export class SecurityDay {
    * restart nothing is in flight.
    */
   private readonly reserved = new Map<string, { repo: string; usd: number }>()
+  /**
+   * repositories a run found too short of money to start today, and that day: nothing more is
+   * queued for them that day (`limitReached`), or it would only come back
+   */
+  private readonly short = new Map<string, string>()
   /** queued tasks that found the rest of the day reserved, and the UTC day they found it so */
   private readonly waiting = new Map<string, string>()
 
@@ -122,7 +133,7 @@ export class SecurityDay {
     }
     if (s.max_cost_usd_per_day !== undefined) {
       const spent = this.spent(repo, day)
-      if (spent >= s.max_cost_usd_per_day)
+      if (spent >= s.max_cost_usd_per_day || this.short.get(repo) === day)
         return {
           setting: 'max_cost_usd_per_day',
           text: `${securitySetting(repo, 'max_cost_usd_per_day')} (${usd(s.max_cost_usd_per_day)}) spent: ${usd(spent)} on ${day} (UTC)`,
@@ -152,6 +163,44 @@ export class SecurityDay {
     let held = 0
     for (const [task, r] of this.reserved) if (task !== id && r.repo === repo) held += r.usd
     return unspent - held
+  }
+
+  /**
+   * What a capped run of task `id` whose config allows `budget` is given now (no await between
+   * this and `reserve`). A run given a sliver of its budget only spends it and fails, so it
+   * starts with at least `DAILY_FLOOR` of what it would get on a fresh day, or not at all:
+   * `spent` when what is not spent today is less than that (whatever is held: waiting would
+   * never end), `held` when only what runs in flight hold keeps it below.
+   */
+  share(repo: string, s: SecuritySettings, id: string, budget: number): number | 'spent' | 'held' {
+    const cap = s.max_cost_usd_per_day
+    if (cap === undefined) return budget
+    const floor = Math.min(budget, cap) * DAILY_FLOOR
+    const unspent = cap - this.spent(repo, this.today())
+    if (unspent <= 0 || unspent < floor) {
+      this.short.set(repo, this.today())
+      return 'spent'
+    }
+    const left = this.left(repo, s, id) ?? 0
+    if (left <= 0 || left < floor) return 'held'
+    return Math.min(left, budget)
+  }
+
+  /** Task `id` no longer waits for the day (a human queued it, or it was cancelled). */
+  forget(id: string) {
+    this.waiting.delete(id)
+  }
+
+  /**
+   * Whether the worker leaves queued task `item` alone for now: it found the rest of the day
+   * held (`wait`), and its next run is still one the factory started. A run a human has asked
+   * for since is not capped, so it does not wait.
+   */
+  holdsBack(item: { id: string; source: string }): boolean {
+    if (!this.waits(item.id)) return false
+    if (this.startedByFactory(item)) return true
+    this.waiting.delete(item.id)
+    return false
   }
 
   /**

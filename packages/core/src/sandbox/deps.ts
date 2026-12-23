@@ -551,11 +551,12 @@ export async function ensureDeps(
     }
     const own = sha256(JSON.stringify([...what, await tree])).slice(0, 32)
     const run = `${RUN_PREFIX}${slug}-${own}${label}`
-    // its use is written down (unused ones are removed after some days, `run-volumes.ts`); one
-    // removed just now is no longer complete, whatever was seen of it
+    // its use is written down (unused ones are removed after some days, `run-volumes.ts`), and
+    // what was seen of it being complete is not taken on trust: a worker, of this working dir or
+    // of another one on the same host, may have removed it since, so the volume itself is asked
     const names = volumesOf(run, install).map((v) => v.name)
-    if (await runVolumesUsed(sandbox, names))
-      for (const name of names) readyOf(sandbox).delete(name)
+    await runVolumesUsed(sandbox, names)
+    for (const name of names) readyOf(sandbox).delete(name)
     volumes.push(...(await start(run, false)))
   }
   const scratch = volumes

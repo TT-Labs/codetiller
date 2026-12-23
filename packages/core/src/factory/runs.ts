@@ -251,8 +251,9 @@ export class Runs {
    * A run the factory started on its own, as it leaves the queue: it is given its budget out of
    * what is left of the repository's `security.max_cost_usd_per_day` today, and that share is
    * held until the run ends (`SecurityDay.reserve`), so runs at the same time are never given
-   * the same money. False = it did not start: the day is spent (`dailyBudgetSpent`), or the rest
-   * of it is held by runs in flight and the task stays QUEUED until one of them ends.
+   * the same money. False = it did not start: too little of the day is left unspent for a run
+   * to be of use (`SecurityDay.share`; as when the day is spent, `notStarted`), or enough is
+   * left but held by runs in flight, and the task stays QUEUED until one of them ends.
    */
   private async reserveDaily(id: string): Promise<boolean> {
     const item = this.base.mustGet(id)
@@ -264,11 +265,11 @@ export class Runs {
       .then((c) => c.limits.budget_usd)
       .catch(() => Number.POSITIVE_INFINITY)
     // (no await from here to `reserve`: two runs must not be given the same money)
-    if (this.dailyBudgetSpent(id, 'QUEUED')) return false
     const day = this.base.securityDay
-    const left = day.left(item.repo, security, id) ?? 0
-    if (left <= 0) return !this.waitsForDay(id, ['QUEUED'])
-    day.reserve(id, item.repo, Math.min(left, budget))
+    const share = day.share(item.repo, security, id, budget)
+    if (share === 'spent') return !this.notStarted(id, ['QUEUED'])
+    if (share === 'held') return !this.waitsForDay(id, ['QUEUED'])
+    day.reserve(id, item.repo, share)
     return true
   }
 

@@ -48,8 +48,6 @@ const dirs = new WeakMap<Sandbox, string>()
 const usedAt = new Map<string, number>()
 /** removals under way, by volume: true = removed */
 const removing = new Map<string, Promise<boolean>>()
-/** volumes this process removed and has not used since */
-const gone = new Set<string>()
 
 /** The uses of `sandbox`'s run volumes are written down under `dir` from now on. */
 export function recordRunVolumeUse(sandbox: Sandbox, dir: string) {
@@ -67,34 +65,28 @@ async function touch(dir: string, name: string, at: number) {
 }
 
 /**
- * Run volumes `names` are about to be mounted. Resolves once none of them is being removed;
- * true = this process removed one since its last use (what was known of it being complete no
- * longer holds).
- * Never fails: a use that cannot be written down is still a use in this process.
+ * Run volumes `names` are about to be mounted: their use is written down. Resolves once none of
+ * them is being removed by this process. Never fails: a use that cannot be written down is
+ * still a use in this process.
  */
 export async function runVolumesUsed(
   sandbox: Sandbox,
   names: string[],
   now = Date.now(),
-): Promise<boolean> {
+): Promise<void> {
   // first, and in this tick: a removal that has not begun yet sees it (`reapRunVolumes`)
   for (const name of names) usedAt.set(name, now)
-  let removed = false
-  for (const name of names) {
-    await removing.get(name)?.catch(() => false)
-    if (gone.delete(name)) removed = true
-  }
+  for (const name of names) await removing.get(name)?.catch(() => false)
   const dir = dirs.get(sandbox)
   if (dir)
     for (const name of names) if (isRunVolume(name)) await touch(dir, name, now).catch(() => {})
-  return removed
 }
 
 /**
- * Remove the run volumes of `host` whose last use is more than `days` ago and that no container
- * has mounted. A volume nothing is written down about (one from before uses were written down,
- * or of another working dir on the same host) counts as used now: it goes after `days` without
- * a use from here. Returns the names removed. Never throws.
+ * Remove the run volumes of `host` that this working dir used (a use of it is written down under
+ * `dir`), last more than `days` ago, and that no container has mounted. A volume nothing is
+ * written down about is never touched: on a host several working dirs share it is another
+ * one's, and that one's uses are not known here. Returns the names removed. Never throws.
  */
 export async function reapRunVolumes(o: {
   host: VolumeHost
@@ -121,8 +113,8 @@ export async function reapRunVolumes(o: {
     return removed
   }
   const one = async (name: string): Promise<boolean> => {
+    // no record: not a volume of this working dir (or its record went with `.cache/`): left alone
     const at = await lastUse(name)
-    if (at === undefined) await touch(o.dir, name, now)
     if (!old(at) || !old(usedAt.get(name) ?? at)) return false
     if (await o.host.volumeInUse(name)) return false
     // a use while that was asked (of this process, or another one of this working dir)
@@ -130,7 +122,6 @@ export async function reapRunVolumes(o: {
     // from here a use in this process waits for the removal (`runVolumesUsed`)
     if (!(await o.host.removeVolume(name))) return false
     usedAt.delete(name)
-    gone.add(name)
     await rm(join(o.dir, name), { force: true })
     return true
   }
