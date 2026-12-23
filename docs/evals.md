@@ -55,7 +55,7 @@ tiller dataset split datasets/shop --holdout 0.4 --seed 1
 
 - `mine` proposes task drafts from merged pull requests that close an issue and change tests.
 - `infer` turns drafts into tasks: it runs the hidden tests at the base and at the fix, derives which tests go from failing to passing, and keeps the tasks where that is stable.
-- `validate` is the oracle check per task: the hidden tests fail at the base and pass at the fix.
+- `validate` is the oracle check per task: the hidden tests fail at the base and pass at the fix. A test listed by name in `pass_to_pass` must be in the report at both.
 - `split` writes a seeded split into train and holdout.
 
 The **holdout** split exists to keep you honest. Skills are written and tuned looking at train tasks; the holdout says whether the gain carries to tasks nobody looked at.
@@ -88,6 +88,11 @@ tiller benchmark --dataset shop --config default --repeats 3
 Each run: a fresh workspace at the base commit, the agent in its sandbox, then the hidden tests are put in and the suite runs in a fresh container. The agent never sees the hidden tests. `tiller run --task <id> --config <name> --dataset <name>` does one task once.
 
 A run whose tests could not be run (the container did not start, or left no report) counts as an `error`, not as a `fail` of the agent. A change that does not apply is a `fail`, and so is one after which a test the task lists by name (`fail_to_pass`, or a `pass_to_pass` list) is missing from the report.
+
+> [!WARNING]
+> **After upgrading to 0.4.0**
+>
+> Before 0.4.0 a missing test of a `pass_to_pass` list was not noticed, by a run or by `validate`. Run `tiller dataset validate` again on datasets with such lists and correct the tasks it calls invalid (`pass_to_pass not found: …`). Results of those tasks from before are not comparable with new ones.
 
 > [!NOTE]
 > **Benchmarks cost money**
