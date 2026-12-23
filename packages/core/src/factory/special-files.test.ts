@@ -104,16 +104,6 @@ for (const [what, call, expected] of READS)
     expect(await call(t)).toEqual(expected)
   })
 
-it('a workspace of the legacy layout with a pipe is adopted', async () => {
-  const t = await task({ '.gitignore': 'out\n' })
-  unlinkSync(join(t.ws, '.gitignore'))
-  pipeAt(join(t.ws, '.gitignore'))
-  pipeAt(join(t.ws, '.gitattributes'))
-  await t.repo.init(t.src, t.base, 'tiller/t-1')
-  expect(readFileSync(join(t.ws, '.gitignore'), 'utf8')).toBe('out\n')
-  expect(await t.repo.commitAll('adopt')).toBeUndefined()
-})
-
 it('a pipe in the git dir of a nested repository, or of the scratch one, does not hold it up', async () => {
   const t = await task()
   execFileSync('git', ['init', '-q', join(t.ws, 'nested')])

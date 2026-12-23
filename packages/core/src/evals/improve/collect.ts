@@ -45,8 +45,10 @@ export async function collectEvidence(
   let failing = '(agent produced no patch)'
   if (agentDiff.trim()) {
     const ws = await deps.workspaces.create(task.repo, task.base_commit, `evidence-${run.id}`)
+    let applied = false
     try {
       await deps.workspaces.applyPatch(ws, patchFile)
+      applied = true
       await deps.workspaces.checkoutFiles(ws, task.fix_commit, task.hidden_tests)
       // of Go, the modules the base names: the tree has the agent's patch in it
       const granted = await withGoModules(deps.profile, cache, task.base_commit)
@@ -59,7 +61,9 @@ export async function collectEvidence(
           ? '(all hidden tests pass on re-verify — flaky run?)'
           : `(no report) ${t.exec.stderr.slice(-1500)}`
     } catch (e) {
-      failing = `(patch does not apply: ${(e as Error).message.split('\n')[0]})`
+      // a sandbox or an install that failed says nothing about the patch
+      const what = applied ? 'tests could not be run again' : 'patch does not apply'
+      failing = `(${what}: ${(e as Error).message.split('\n')[0]})`
     } finally {
       await deps.workspaces.dispose(ws)
     }

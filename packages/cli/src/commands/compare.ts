@@ -17,6 +17,7 @@ import { parse } from 'yaml'
 
 import { withStore } from '../env.js'
 import { renderComparison } from './compare-text.js'
+import { numberOption } from './number-option.js'
 
 async function loadComparison(store: Store, a: string, b: string, split: string) {
   const find = (name: string) => {
@@ -118,6 +119,7 @@ export function register(program: Command) {
     .option('--metric <name>', 'success, or a per-run metric of `tiller compare`', 'success')
     .option('--delta <x>', 'effect to plan for, in metric units (0.05 = 5 pp)', '0.05')
     .action(async (opts: { dataset: string; metric: string; delta: string }) => {
+      const delta = numberOption('--delta', opts.delta, 'a number above 0', (n) => n > 0)
       await withStore(async (store) => {
         const benchmarks = store.datasetBenchmarks(opts.dataset)
         const unit = (x: number) =>
@@ -183,9 +185,9 @@ export function register(program: Command) {
             `${String(r).padEnd(9)}${unit(detectableDelta(variance, tasks, r)).padEnd(13)}${String(2 * r * tasks).padEnd(7)}$${(2 * r * tasks * perRun).toFixed(0)}`,
           )
         }
-        const need = repeatsFor(variance, tasks, Number(opts.delta))
+        const need = repeatsFor(variance, tasks, delta)
         console.log(
-          `\nto detect ${unit(Number(opts.delta))}: ${need} repeats per config = ${2 * need * tasks} runs ≈ $${(2 * need * tasks * perRun).toFixed(0)}`,
+          `\nto detect ${unit(delta)}: ${need} repeats per config = ${2 * need * tasks} runs ≈ $${(2 * need * tasks * perRun).toFixed(0)}`,
         )
         console.log(
           '(rerun noise only, task set held fixed; generalising to other tasks is the CI over tasks)',

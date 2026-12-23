@@ -339,7 +339,64 @@ A database written by a newer factory is refused by an older one, with a message
 
 How to upgrade each installation: [Docker](install-docker.md#upgrade), [Kubernetes](install-kubernetes.md#upgrade).
 
-On a Docker host the factory replaces the model gateway itself when the gateway's script changes. On Kubernetes the gateway is a Deployment of its own and keeps running the old version until it is updated and restarted (`kubectl -n tiller rollout restart deploy/tiller-gateway`). An older gateway ignores settings it does not know: with [`factory.followup.cache_ttl: 1h`](configuration.md#factoryfollowup) its runs keep the five-minute cache, and the factory logs that the gateway does not know the setting.
+On a Docker host the factory replaces the model gateway itself when it starts and the gateway's script, the model key or a gateway setting has changed. If a run that is still open uses the old gateway (one of a `tiller benchmark` in the same working directory, say), the gateway stays, and runs of the newly started process fail with an error that says so until that run has ended. One gap is left: a run whose agent container has not started yet is not seen with `TILLER_NETWORKS=shared`, or when it was started from another container or host; the gateway is replaced and that run fails. On Kubernetes the gateway is a Deployment of its own and keeps running the old version until it is updated and restarted (`kubectl -n tiller rollout restart deploy/tiller-gateway`). An older gateway ignores settings it does not know: with [`factory.followup.cache_ttl: 1h`](configuration.md#factoryfollowup) its runs keep the five-minute cache, and the factory logs that the gateway does not know the setting.
+
+### Upgrading to 0.4.0
+
+Release 0.4.0 no longer reads what older builds left in shapes of their own. The database moves to schema version 22 when 0.4.0 first opens it, from version 20 (release 0.3.0) or any older one in one go, and those rows are rewritten once. The copy described above is `tiller.db.before-v22`; an older tiller refuses the upgraded database, so the copy is the way back. Workspaces and prompts are your files: the factory leaves them alone and says what to do.
+
+In this order:
+
+1. With the older version, [check](#check-before-you-upgrade) what applies to you, and decide about the pull requests that have no push recorded.
+2. Stop the factory. A row an older factory writes after the upgrade is no longer interpreted.
+3. Upgrade ([Docker](install-docker.md#upgrade), [Kubernetes](install-kubernetes.md#upgrade)).
+4. On Kubernetes, restart the model gateway and the registry proxy: `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`. Until the gateway is restarted, a run that fails on [a rejected model key](#a-rejected-model-key) says only `agent error`. On a Docker host the factory starts a gateway and a registry proxy under names of its own; the old `tiller-gateway` and `tiller-registry` stay, the gateway with your model key, until you [remove them](install-docker.md#upgrade).
+5. Run `tiller doctor`.
+
+What changes:
+
+- **Settings.** An [unknown key](configuration.md#tilleryaml) at the top of `tiller.yaml` or directly under `factory`, which older releases ignored, is an error that names it, and the factory does not start. The database is not touched before that. Correct the key and start again; it may be a setting that never had an effect until now.
+- **Verdicts.** A verification entry from before verdicts were stored gets its verdict from its text. The text named the first ten tests or files of a list and counted the rest, so the verdict does too. A stored verdict that cannot be read counts as none, and [`merge: auto`](configuration.md#merge-decision) does not merge without one.
+- **Preflight records.** Records from before the limits, the model or the origin of each limit were kept get the shape of today. An old record kept one origin for all its limits, the most specific level that set any. `tiller task show` now names that origin next to each limit, so for a record with limits of a repository or a project it is approximate: a limit marked `(repository)` may have come from the project or the default. The numbers are the ones the task was judged by.
+- **Pull requests with no push recorded.** The factory records each head it pushes. A pull request from before it did so has none, and is now treated as not the factory's:
+  - Auto-merge stays off. If the factory had turned it on, the next sync turns it off and says so on the timeline. This holds for the rest of that task, as after any [takeover by a human](configuration.md#auto-merge), also when a push is recorded later: a human merges. What to do before the upgrade depends on whether the factory has turned auto-merge on yet: where it has, let the pull request merge first, or merge it yourself; where it has not, record a push and it still can.
+  - A CI failure is not sent to the agent (`the pull request is at a commit the factory did not push`) until the factory has recorded a push of the task. With `ci.fix: auto` the timeline says so once per commit. A push recorded after the upgrade is enough for this.
+  - The cheap way to record one, before the upgrade or after it, is `tiller task verify <id>`. Do not use it to keep an auto-merge that is already on: the command turns auto-merge off before it pushes, and the factory does not turn it on again at the same commit. It verifies the task branch without an agent run and, when that passes, pushes it and records its head, also when GitHub has that commit already. The second reader, where it is on, reads the change again and costs what a reading costs. The command takes tasks in `REVIEW`, `PR_OPEN` or `FAILED` whose workspace is on this host. If someone else pushed to the pull request, its head stays theirs. `tiller task update <id>` records a head only when the base branch has moved. A run started with `/tiller <message>` on the pull request records one when it pushes.
+- **Workspaces of the old layout.** A directory `.cache/work/task-<id>` without its git directory `.cache/work/task-<id>.repo` is no longer taken over. A run of that task fails with `… is a workspace of an older tiller, which this one does not read: …` and leaves the files as they are. Save any changes you need, move the directory away and enqueue the task again: the run then starts in a new workspace from the task's base commit.
+- **Prompts of `review.classify: weight`.** It reads only `review-weight.md` and `review-round-weight.md`. If your working directory has its own `prompts/factory/review.md` or `review-round.md` for it, copy each to the matching name. Until then the shipped prompt is used, and the factory logs a warning. See [the prompts](verification.md#concern-or-note).
+- **Two new tables**, if you read the database yourself: `work_parked` (the tasks a person [parked](tasks.md#park-a-task)) and `work_pr_activity` (when a person last wrote on an open pull request). They start empty and need nothing from you.
+
+#### Check before you upgrade
+
+Run these in the working directory, with the older version still installed.
+
+Open pull requests with no push recorded, on `tiller.db` or a copy of it (copy `tiller.db-wal` and `tiller.db-shm` too, if they are there), for example with the `sqlite3` command line tool. Before you stop the factory, let those with auto-merge on merge; the others are candidates for `tiller task verify <id>`:
+
+```sql
+SELECT i.id, i.state, p.url FROM work_items i JOIN work_prs p ON p.item_id = i.id
+WHERE i.state NOT IN ('COMPLETED', 'CANCELLED')
+  AND NOT EXISTS (SELECT 1 FROM work_pushes w WHERE w.item_id = i.id);
+```
+
+`no such table: work_pushes` means a database from before release 0.1.22, which recorded no pushes: there, `verify` records one only after the upgrade.
+
+Workspaces of the old layout, each a work tree without its git directory:
+
+```bash
+for d in .cache/work/task-*; do
+  case "$d" in *.repo|*.state|*.state.before-*) continue ;; esac
+  if [ -d "$d" ] && [ ! -e "$d.repo/.git" ]; then echo "$d"; fi
+done
+```
+
+Prompt overrides: whether `classify: weight` is set, and which of the four prompts are your own.
+
+```bash
+grep -n classify tiller.yaml
+ls prompts/factory/review{,-round}{,-weight}.md 2>/dev/null
+```
+
+A `review.md` or `review-round.md` in that list without its `-weight.md` is one to copy if you use `weight`.
 
 ## Stopping and crashes
 
@@ -349,7 +406,9 @@ After a crash, where the factory had no chance to clean up, the next start remov
 
 A restarted model gateway forgets the runs it had open and refuses their further calls. Those runs end as failed.
 
-On a Docker host, `tiller gateway stop` removes the model gateway and registry proxy containers; the next run starts fresh ones.
+On a Docker host the two containers are `tiller-gateway-<id>` and `tiller-registry-<id>`, where `<id>` is made from the path of the working directory. So two installations on one host each have their own. `tiller gateway stop` removes those of the working directory it runs in. The factory looks for them before every run and every install and starts fresh ones when they are gone or stopped, whoever removed them; it needs no restart. Runs that were open at that moment fail.
+
+Run `tiller gateway stop` before you delete a working directory or move it to another path: nothing else removes its two containers.
 
 ## A rejected model key
 

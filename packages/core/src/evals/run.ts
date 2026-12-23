@@ -157,19 +157,28 @@ export async function runTask(spec: RunSpec, deps: RunDeps) {
     log(`verify: ${stats.files} files, ${stats.lines} lines changed`)
     const vws = await workspaces.create(task.repo, task.base_commit, `verify-${runId}`)
     try {
-      await workspaces.applyPatch(vws, patchFile)
-      await workspaces.checkoutFiles(vws, task.fix_commit, task.hidden_tests)
-      const t = await runTests(sandbox, profile, vws, task.hidden_tests, { deps: nm })
-      await writeFile(join(dir, 'checks', 'tests.log'), `${t.exec.stdout}\n${t.exec.stderr}`)
-      if (!t.cases) {
-        outcome = 'error'
+      const refused = await workspaces.applyPatch(vws, patchFile).then(
+        () => undefined,
+        (e) => String(e),
+      )
+      if (refused !== undefined) {
+        await writeFile(join(dir, 'checks', 'apply.log'), refused)
+        outcome = 'fail'
       } else {
-        checks = checksFrom(task, t.cases)
-        ;({ outcome, score } = scoreRun(checks))
+        await workspaces.checkoutFiles(vws, task.fix_commit, task.hidden_tests)
+        const t = await runTests(sandbox, profile, vws, task.hidden_tests, { deps: nm })
+        await writeFile(join(dir, 'checks', 'tests.log'), `${t.exec.stdout}\n${t.exec.stderr}`)
+        if (!t.cases) {
+          outcome = 'error'
+        } else {
+          checks = checksFrom(task, t.cases)
+          ;({ outcome, score } = scoreRun(checks))
+        }
       }
     } catch (e) {
-      await writeFile(join(dir, 'checks', 'apply.log'), String(e))
-      outcome = 'fail'
+      // the sandbox or git failed, not the agent's change: nothing was learned about it
+      await writeFile(join(dir, 'checks', 'verify.log'), String(e))
+      outcome = 'error'
     } finally {
       await workspaces.dispose(vws)
     }
@@ -202,13 +211,18 @@ function checksFrom(task: Task, cases: { id: string; passed: boolean }[]): Check
   const f2p = new Set(task.fail_to_pass)
   const p2pAll = task.pass_to_pass === 'suite'
   const p2p = new Set(p2pAll ? [] : (task.pass_to_pass as string[]))
+  // of `suite` nothing names the tests that should be there
+  const listed = new Set([...p2p].filter((id) => !f2p.has(id)))
   const f = cases.filter((c) => f2p.has(c.id))
   const p = cases.filter((c) => !f2p.has(c.id) && (p2pAll || p2p.has(c.id)))
-  const mk = (name: 'fail_to_pass' | 'pass_to_pass', cs: typeof cases, expected: number) => {
-    const failed = cs.filter((c) => !c.passed).length + Math.max(0, expected - cs.length)
-    return { name, passed: failed === 0, total: Math.max(expected, cs.length), failed }
+  const mk = (name: 'fail_to_pass' | 'pass_to_pass', cs: typeof cases, expected: Set<string>) => {
+    // by name, not by number: two results of one title must not stand in for a test that is gone
+    const ran = new Set(cs.map((c) => c.id))
+    const gone = [...expected].filter((id) => !ran.has(id)).length
+    const failed = cs.filter((c) => !c.passed).length + gone
+    return { name, passed: failed === 0, total: cs.length + gone, failed }
   }
-  return [mk('fail_to_pass', f, f2p.size), mk('pass_to_pass', p, p.length)]
+  return [mk('fail_to_pass', f, f2p), mk('pass_to_pass', p, listed)]
 }
 
 export const readPrompt = (path: string) => readFile(path, 'utf8')
