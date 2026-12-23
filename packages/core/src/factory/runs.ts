@@ -673,7 +673,7 @@ export class Runs {
         agentFailure(agent, assess.limits, { from: assessFrom, model: config.model }),
       again: (why, run) => {
         const again = `Preflight report could not be read: ${why}\n\nAssessing once more.`
-        items.event(item.id, 'factory', 'preflight', again, run.runId)
+        items.event(item.id, 'factory', 'preflight', again, { runId: run.runId })
         this.base.log(`${item.id}: preflight report unreadable, assessing once more`)
       },
       // a cancelled task's answer is not read; what it spent is stored below
@@ -724,10 +724,10 @@ export class Runs {
       run_id: runId,
       ...withCutOff(spentOver(agents), earlier),
     })
-    items.event(item.id, 'factory', 'preflight', text, runId)
+    items.event(item.id, 'factory', 'preflight', text, { runId })
     // the repository's setting answered the questions: the write run hears it as a message
     if (verdict === 'answered')
-      items.event(item.id, 'factory', 'message', ACCEPTED_RECOMMENDATIONS, runId)
+      items.event(item.id, 'factory', 'message', ACCEPTED_RECOMMENDATIONS, { runId })
     this.base.log(`${item.id}: preflight ${verdict}`)
     return verdict === 'pass' || verdict === 'answered'
   }
@@ -749,7 +749,7 @@ export class Runs {
     runId?: string,
     kind: 'preflight' | 'approach' = 'preflight',
   ): false {
-    this.items.event(id, 'factory', kind, `${kind} ended after cancel`, runId)
+    this.items.event(id, 'factory', kind, `${kind} ended after cancel`, { runId })
     this.base.log(`${id}: ${kind} ended after cancel`)
     return false
   }
@@ -864,7 +864,7 @@ export class Runs {
         agentFailure(agent, run.limits, { from: limitsFrom, model: config.model }),
       again: (why, once) => {
         const again = `Approach could not be read: ${why}\n\nAsking once more.`
-        items.event(id, 'factory', 'approach', again, once.runId)
+        items.event(id, 'factory', 'approach', again, { runId: once.runId })
       },
       stopped: () => this.cancelled(id),
       settle: (once) => once.record(),
@@ -889,7 +889,7 @@ export class Runs {
         'factory',
         'approach',
         `Approach failed: ${failed}\n\nNext: enqueue again to have it written again, write it yourself (\`tiller task approach ${id} --correct <file|->\`), or cancel.`,
-        runId,
+        { runId },
       )
       return 'failed'
     }
@@ -898,7 +898,7 @@ export class Runs {
       'factory',
       'approach',
       `Approach written; the first run waits for a person (${decision.why}).\n\n${text}\n\nNext: ${approachNext(id)}.`,
-      runId,
+      { runId },
     )
     return 'written'
   }
@@ -1094,7 +1094,7 @@ export class Runs {
       await overlay.restore()
       throw e
     }
-    items.event(item.id, 'factory', 'run_started', `run ${run.seq}`, runId)
+    items.event(item.id, 'factory', 'run_started', `run ${run.seq}`, { runId })
     this.base.log(
       `${item.id}: run ${run.seq} (${config.harness} ${config.model}${resume ? ', resumed' : template === TEMPLATES.fresh ? ', fresh session' : ''})`,
     )
@@ -1131,13 +1131,12 @@ export class Runs {
     const missing = missingCommands(agent.transcript)
     if (missing.length) {
       const list = missing.map((m) => `${m.command} ×${m.count}`).join(', ')
-      items.event(item.id, 'factory', 'state', `sandbox image lacks: ${list}`, runId)
+      items.event(item.id, 'factory', 'state', `sandbox image lacks: ${list}`, { runId })
     }
 
     // factory commits from the trusted git dir; push happens from here too
     const { signal, text, subject } = parseSignal(agent.finalText)
     const naming = await this.base.naming(item.repo, item.base_commit)
-    repo.author = await this.base.author()
     // A run cut off during an update from the base branch leaves the merge open (MERGE_HEAD and
     // the work tree as they are): committing would conclude it with the conflict markers in the
     // history. Its retry goes on with the same merge, and its commit concludes it.
@@ -1170,7 +1169,7 @@ export class Runs {
       'factory',
       'run_finished',
       `run ${run.seq}: ${agent.exit} · ${cost} · ${agent.turns ?? '?'} turns · ${stats.files} files`,
-      runId,
+      { runId },
     )
 
     // Neither finished nor failed: no delivery, no PR comment, no outcome of an update from the
@@ -1324,7 +1323,7 @@ export class Runs {
           'factory',
           'state',
           `${why}; enqueue again to retry${tail ? `\nagent.stderr.log ends with:\n${tail}` : ''}`,
-          runId,
+          { runId },
         )
       }
       items.moves.fail(item.id, ['RUNNING'], { moved: note, missed: note })
@@ -1333,13 +1332,13 @@ export class Runs {
     if (signal === 'needs_human') {
       const question = text || '(no question text)'
       const ask = () => {
-        items.event(item.id, 'agent', 'question', question, runId)
+        items.event(item.id, 'agent', 'question', question, { runId })
       }
       items.moves.gate(item.id, ['RUNNING'], { moved: ask, missed: ask })
       return `**Run ${run.seq}: the agent needs an answer.**\n\n${forgeSafe(question)}\n\nAnswer with a comment starting with \`/tiller\`.`
     }
     const note = signal === 'none' ? '\n\n(agent ended without a TILLER: status line)' : ''
-    items.event(item.id, 'agent', 'summary', `${text || '(no summary)'}${note}`, runId)
+    items.event(item.id, 'agent', 'summary', `${text || '(no summary)'}${note}`, { runId })
     const d = await this.delivery.deliver(item, { run, label: `run ${run.seq}`, dir }, text, (m) =>
       this.base.log(`${item.id}: ${m}`),
     )
@@ -1380,7 +1379,7 @@ export class Runs {
       'factory',
       'state',
       `model gateway refused ${usage.refused} call(s): ${reasons.slice(0, 600)}`,
-      runId,
+      { runId },
     )
   }
 }

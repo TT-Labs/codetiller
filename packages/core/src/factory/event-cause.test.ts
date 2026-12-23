@@ -124,6 +124,16 @@ const OLD: [WorkEventKind, string, string, unknown][] = [
     { head: '5e6f7a8b', conflict: true },
   ],
   [
+    'state',
+    'lockfile written by the factory through the registry proxy: pnpm-lock.yaml, web/package-lock.json (`pnpm install --lockfile-only`, `cd web && npm install --package-lock-only`) → abcdef12',
+    'lockfile_written',
+    {
+      files: ['pnpm-lock.yaml', 'web/package-lock.json'],
+      commands: ['pnpm install --lockfile-only', 'cd web && npm install --package-lock-only'],
+      commit: 'abcdef12',
+    },
+  ],
+  [
     'pr',
     'PR #4 conflicts with the default branch: update the task to resolve it',
     'pr_conflict',
@@ -240,6 +250,7 @@ it("a person's entries: a completed task, a CI fix and an update they asked for"
 it('entries that say none of it have no cause', () => {
   for (const [kind, text] of [
     ['state', 'run error: x'],
+    ['state', 'lockfile in step with the manifests (`pnpm i`)'],
     ['state', 'not started: the task started on another branch'],
     ['state', 'overlaps with T-9 (FAILED): both are expected to change a.ts. Does not wait'],
     ['state', 'base moved to the current default branch: 1a2b3c4d → 5e6f7a8b'],
@@ -283,7 +294,7 @@ it('the daily limits count old entries with new ones: tasks queued today, and th
   const [a, b, c] = [task(), task(), task()]
   const day = new SecurityDay(items)
   oldRow(items, a, 'enqueued', `queued automatically: ${PATH}.queue is auto`)
-  items.event(b, 'factory', 'enqueued', 'reworded', undefined, undefined, 'auto_queued')
+  items.event(b, 'factory', 'enqueued', 'reworded', { cause: 'auto_queued' })
   // another cause: its words do not count
   oldRow(items, c, 'enqueued', 'queued automatically: x', { cause: 'review_round' })
   expect(day.queued('o/r', '2026-12-19')).toBe(2)

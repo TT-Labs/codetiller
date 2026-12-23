@@ -477,9 +477,7 @@ it('a round is kept with its enqueued entry, and the rows are what counts the ro
     'factory',
     'enqueued',
     'second reader: 1 concern sent (round 1 of 2)',
-    undefined,
-    undefined,
-    'review_round',
+    { cause: 'review_round' },
   )
   items.loops.addRound(t.id, 1, 'h1', e)
   expect(items.events(t.id).find((x) => x.id === e)?.cause).toBe('review_round')

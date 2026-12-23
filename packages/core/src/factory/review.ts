@@ -4,6 +4,7 @@ import type { Harness } from '../config/config.js'
 import { isLocalModel, type LocalModels } from '../sandbox/local-models.js'
 import { UserError } from '../util/errors.js'
 import { globProblem, matchGlobs } from '../util/glob.js'
+import type { Said } from './model.js'
 import { factoryOnlyError } from './preflight.js'
 import type { ProofResult } from './proof.js'
 import { reportObject } from './report-json.js'
@@ -303,22 +304,12 @@ export interface LockfileWrite {
   commit: string
 }
 
-const LOCKFILE_WRITTEN = 'lockfile written by the factory through the registry proxy: '
-
-/** the timeline's line for a lockfile step that committed something */
-export function lockfileWrittenText(w: LockfileWrite): string {
-  const ran = w.commands.map((c) => `\`${c}\``).join(', ')
-  return `${LOCKFILE_WRITTEN}${w.files.join(', ')} (${ran}) → ${w.commit}`
-}
-
-/** {@link lockfileWrittenText} read back; undefined = some other line */
-export function lockfileWritten(text: string): LockfileWrite | undefined {
-  if (!text.startsWith(LOCKFILE_WRITTEN)) return undefined
-  const m = /^(.+) \(`(.*)`\) → ([0-9a-f]+)$/s.exec(text.slice(LOCKFILE_WRITTEN.length))
-  if (!m) return undefined
-  const [, files = '', ran = '', commit = ''] = m
-  return { files: files.split(', '), commands: ran.split('`, `'), commit }
-}
+/** the timeline's word on a lockfile step that committed something */
+export const lockfileWrittenEvent = (w: LockfileWrite): Said<'lockfile_written'> => ({
+  text: `lockfile written by the factory through the registry proxy: ${w.files.join(', ')} (${w.commands.map((c) => `\`${c}\``).join(', ')}) → ${w.commit}`,
+  cause: 'lockfile_written',
+  detail: { files: w.files, commands: w.commands, commit: w.commit },
+})
 
 /**
  * What the factory itself did to the change after the agent's run, for the second reader's

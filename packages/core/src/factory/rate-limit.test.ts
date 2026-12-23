@@ -108,7 +108,7 @@ function task() {
   })
   const run = (n: number, cut: boolean) => {
     const id = `run-${n}`
-    items.event(item.id, 'factory', 'run_started', `run ${n}`, id)
+    items.event(item.id, 'factory', 'run_started', `run ${n}`, { runId: id })
     if (cut) items.say(item.id, 'state', retryEvent('m', new Date(n * 1000), n), id)
   }
   return { items, id: item.id, run }

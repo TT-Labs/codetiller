@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import * as core from './index.js'
@@ -47,6 +47,26 @@ it('the index exports no storage class, and no type only this package names', ()
   // a type outside this package: `createFactory` makes one
   expect(read('src/index.ts')).toMatch(/\btype Factory\b/)
   expect(core).not.toHaveProperty('Factory')
+})
+
+/** the TypeScript of `dir` and below, without what is installed or built */
+const sources = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    if (e.isDirectory())
+      return ['node_modules', 'dist'].includes(e.name) ? [] : sources(join(dir, e.name))
+    return /\.tsx?$/.test(e.name) ? [join(dir, e.name)] : []
+  })
+
+// anywhere else it would typecheck and pass the tests, by the `source` condition, and fail when
+// the built CLI starts
+it('only `*.test.ts` files import `@codetiller/core/testing`', () => {
+  const packages = join(PACKAGE, '..')
+  const importing = sources(packages)
+    .filter((f) => /['"]@codetiller\/core\/testing['"]/.test(readFileSync(f, 'utf8')))
+    .map((f) => relative(packages, f))
+  // the files are read as they should be: one that does is found
+  expect(importing).toContain(join('server', 'src', 'app.test.ts'))
+  expect(importing.filter((f) => !f.endsWith('.test.ts'))).toEqual([])
 })
 
 it('what is built has no test helper, and `./testing` is there for the source only', () => {

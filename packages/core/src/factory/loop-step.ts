@@ -334,7 +334,7 @@ export class LoopStep {
       'factory',
       'review',
       `review round ${round.n} answered at ${head.slice(0, 7)}: ${fixed} fixed${counted.fixed_no_test ? ` (${counted.fixed_no_test} without a test)` : ''}, ${counted.refused} refused, ${counted.open} open${state === 'no_change' ? '; the round changed nothing' : ''}`,
-      run.id,
+      { runId: run.id },
     )
     return state === 'no_change' ? 'no_change' : undefined
   }
@@ -368,7 +368,7 @@ export class LoopStep {
       })
     items.loops.setStop(item.id, head, why)
     const text = `review loop stopped after round ${round.n}: ${stopText(why)}${why === 'verification_failed' ? '; a human takes over' : ''}`
-    items.event(item.id, 'factory', 'review', text, run.id)
+    items.event(item.id, 'factory', 'review', text, { runId: run.id })
     log(text)
   }
 

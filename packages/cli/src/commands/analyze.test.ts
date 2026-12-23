@@ -22,7 +22,7 @@ function seed() {
     external_url: null,
   })
   items.event(item.id, 'human', 'enqueued', null)
-  items.event(item.id, 'factory', 'run_started', 'run 1', 'run-1')
+  items.event(item.id, 'factory', 'run_started', 'run 1', { runId: 'run-1' })
   items.event(item.id, 'human', 'message', 'run pnpm lint before you finish; rename fooBar')
   // a `tiller task review --reread` batch
   items.costs.update(items.costs.start('reread', null), {

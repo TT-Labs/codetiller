@@ -95,6 +95,29 @@ it('update: the task is in flight while the base branch is merged, and no longer
   expect(failingBase.active.has(failing.item.id)).toBe(false)
 })
 
+it("a task's commits are by the forge's identity, from whichever handle on its repository", async () => {
+  const { factory, item, ws, push } = await taskWithPr()
+  const { base } = factory as unknown as { base: FactoryBase }
+  const bot = { name: 'bot[bot]', email: '7+bot[bot]@users.noreply.github.com' }
+  const { forge } = base.deps
+  if (forge) forge.identity = async () => bot
+  const by = `${bot.name} <${bot.email}>`
+  const log = (n: number) =>
+    base.paths.repo(item.id).git(['log', '--first-parent', `-${n}`, '--format=%an <%ae> %s'])
+
+  // the work left uncommitted, and the merge
+  writeFileSync(join(ws, 'left.txt'), 'uncommitted\n')
+  push('other.txt', 'added on main\n')
+  await (await factory.update(item.id)).done
+  const [merge, kept] = (await log(2)).split('\n')
+  expect(merge?.startsWith(`${by} Merge the default branch`)).toBe(true)
+  expect(kept?.startsWith(`${by} Keep the work in progress`)).toBe(true)
+
+  writeFileSync(join(ws, 'one.txt'), '1\n')
+  await base.paths.repo(item.id).commitPaths(['one.txt'], 'some paths')
+  expect((await log(1)).trim()).toBe(`${by} some paths`)
+})
+
 it('update: a conflict is handed to the agent with the files named; the base moves', async () => {
   const { items, factory, item, ws, repo, push } = await taskWithPr()
   const main = push('a.txt', 'main version\n')

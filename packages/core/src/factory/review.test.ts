@@ -11,8 +11,7 @@ import {
   findingIds,
   findingsAt,
   findingsMessage,
-  lockfileWritten,
-  lockfileWrittenText,
+  lockfileWrittenEvent,
   MAX_DIFF_CHARS,
   numberedFindings,
   operatorReview,
@@ -217,18 +216,17 @@ it('a diff too long for the prompt is cut, and the reader is told', () => {
   expect(long).toContain('500 more characters; read the files in /workspace')
 })
 
-it("the lockfile step's timeline line reads back; other lines do not", () => {
+it("the lockfile step's timeline entry: its text, and what the text names as data", () => {
   const w = {
     files: ['pnpm-lock.yaml', 'web/package-lock.json'],
     commands: ['pnpm install --lockfile-only', 'cd web && npm install --package-lock-only'],
     commit: 'abcdef12',
   }
-  const text = lockfileWrittenText(w)
-  expect(text).toBe(
-    'lockfile written by the factory through the registry proxy: pnpm-lock.yaml, web/package-lock.json (`pnpm install --lockfile-only`, `cd web && npm install --package-lock-only`) → abcdef12',
-  )
-  expect(lockfileWritten(text)).toEqual(w)
-  expect(lockfileWritten('lockfile in step with the manifests (`pnpm i`)')).toBeUndefined()
+  expect(lockfileWrittenEvent(w)).toEqual({
+    text: 'lockfile written by the factory through the registry proxy: pnpm-lock.yaml, web/package-lock.json (`pnpm install --lockfile-only`, `cd web && npm install --package-lock-only`) → abcdef12',
+    cause: 'lockfile_written',
+    detail: w,
+  })
 })
 
 it("the reader's factory section: what the factory wrote and checked, nothing when it did neither", () => {

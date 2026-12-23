@@ -1587,8 +1587,17 @@ it('the second reader is told which files the factory wrote and what the resolve
   // the section comes before the diff, which carries the lockfile
   expect(review.indexOf('## What the factory')).toBeLessThan(review.indexOf('```diff'))
   expect(review).toContain('+++ b/pnpm-lock.yaml')
-  expect(items.events(item.id).map((e) => e.text)).toContain(
-    `lockfile written by the factory through the registry proxy: pnpm-lock.yaml (\`pnpm install --lockfile-only --ignore-scripts\`) → ${head.slice(0, 8)}`,
+  // told by the entry's detail, not by its text
+  expect(items.events(item.id)).toContainEqual(
+    expect.objectContaining({
+      text: `lockfile written by the factory through the registry proxy: pnpm-lock.yaml (\`pnpm install --lockfile-only --ignore-scripts\`) → ${head.slice(0, 8)}`,
+      cause: 'lockfile_written',
+      detail: {
+        files: ['pnpm-lock.yaml'],
+        commands: ['pnpm install --lockfile-only --ignore-scripts'],
+        commit: head.slice(0, 8),
+      },
+    }),
   )
 })
 

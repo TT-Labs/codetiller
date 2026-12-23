@@ -252,14 +252,9 @@ export class BranchOps {
         const names = accepted.slice(0, 10).map((t) => `- ${t}`)
         const more = accepted.length > 10 ? [`- … ${accepted.length - 10} more`] : []
         const head = `accepted: ${accepted.length} test(s) that no longer run may go`
-        this.items.event(
-          id,
-          'human',
-          'verification',
-          [head, ...names, ...more].join('\n'),
-          undefined,
-          opts.person,
-        )
+        this.items.event(id, 'human', 'verification', [head, ...names, ...more].join('\n'), {
+          person: opts.person,
+        })
       }
       if (opts.acceptChecks) {
         // the changed test configuration is fine by a human: no second run with the old one
@@ -272,8 +267,7 @@ export class BranchOps {
           'human',
           'verification',
           [head, ...files.slice(0, 20).map((f) => `- ${f}`)].join('\n'),
-          undefined,
-          opts.person,
+          { person: opts.person },
         )
       }
     } catch (e) {

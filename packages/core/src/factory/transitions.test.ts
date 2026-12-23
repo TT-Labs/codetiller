@@ -44,7 +44,7 @@ function setup(state: WorkState = 'IMPORTED') {
   )
   const startRun = (run = 'run-1') => {
     items.startRun({ id: run, item_id: id, config_id: 'c', session_id: null })
-    items.event(id, 'factory', 'run_started', run, run)
+    items.event(id, 'factory', 'run_started', run, { runId: run })
   }
   return {
     store,

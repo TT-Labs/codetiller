@@ -369,7 +369,7 @@ it("a recorded reading's findings get one id each, kept by the same finding in a
 it('a run the rate limit cut off, as the timeline records it, keeps the next run from being a round', () => {
   const { items, id } = setup()
   const start = (run: string, seq: number) => {
-    items.event(id, 'factory', 'run_started', `run ${seq}`, run)
+    items.event(id, 'factory', 'run_started', `run ${seq}`, { runId: run })
   }
   start('rA', 1)
   // `/tiller do X`, run B cut off until FAILED
@@ -444,10 +444,10 @@ it('an entry says it came through an MCP client; the factory never does, the res
     'mcp',
   )
   expect(items.events(made.id)).toMatchObject([{ kind: 'created', via: 'mcp', person: null }])
-  items.event(id, 'human', 'enqueued', null, undefined, 'alice', undefined, 'mcp')
+  items.event(id, 'human', 'enqueued', null, { person: 'alice', via: 'mcp' })
   items.event(id, 'human', 'message', 'hi')
   // only a human acts through a client
-  items.event(id, 'factory', 'state', 'x', undefined, undefined, undefined, 'mcp')
+  items.event(id, 'factory', 'state', 'x', { via: 'mcp' })
   expect(items.events(id).map((e) => [e.kind, e.person, e.via])).toEqual([
     ['created', null, null],
     ['enqueued', 'alice', 'mcp'],
@@ -493,7 +493,7 @@ it('a cause this build does not know is none: the entry is read from its text; a
   const until = '2026-12-20T10:10:00.000Z'
   const mark = `model API rate limit on m; retrying at ${until} (retry 1 of 5)`
   items.event(id, 'human', 'message', 'do X')
-  items.event(id, 'factory', 'run_started', 'run 1', 'rA')
+  items.event(id, 'factory', 'run_started', 'run 1', { runId: 'rA' })
   oldRow(items, id, 'state', mark, { run_id: 'rA', cause: 'later_build' as never })
   // the name of something every object has is no cause either
   oldRow(items, id, 'state', 'x', { cause: 'toString' as never })

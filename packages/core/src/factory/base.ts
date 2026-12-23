@@ -81,7 +81,7 @@ export class FactoryBase {
   ) {
     this.items = deps.items
     this.models = new Models(deps)
-    this.paths = new Paths(deps)
+    this.paths = new Paths(deps, () => this.author())
     this.profiles = new Profiles(deps)
     this.repos = new KnownRepos(deps)
     this.branches = new Branches(deps, this.paths, this.repos)
