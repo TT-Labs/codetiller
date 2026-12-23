@@ -68,6 +68,8 @@ export function register(program: Command) {
       const deps = { sandbox: dockerSandbox(), workspaces: new GitWorkspaces(resolve('.cache')) }
       const files = (await readdir(resolve(dir, 'drafts'))).filter((f) => f.endsWith('.yaml'))
       const rejected: Record<string, string> = {}
+      // a dataset fresh from `mine` has drafts only: as `mine` makes drafts/, this makes tasks/
+      await mkdir(resolve(dir, 'tasks'), { recursive: true })
       const done = new Set(
         (await readdir(resolve(dir, 'tasks'))).map((f) => f.replace(/\.yaml$/, '')),
       )
