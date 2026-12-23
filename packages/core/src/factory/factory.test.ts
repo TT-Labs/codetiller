@@ -2824,6 +2824,31 @@ it('update and verify are refused on a task that waits at its gate and has not r
   expect(items.get(item.id)?.state).toBe('FAILED')
 })
 
+it('update: the task is in flight while the base branch is merged, and no longer once it is queued or failed', async () => {
+  const { factory, item, push } = await taskWithPr()
+  const base = (factory as unknown as { base: FactoryBase }).base
+  const author = base.author.bind(base)
+  const during: boolean[] = []
+  base.author = async () => {
+    during.push(base.active.has(item.id))
+    return author()
+  }
+  push('a.txt', 'main version\n')
+  expect((await factory.update(item.id)).result).toBe('conflict')
+  expect(during).toEqual([true])
+  expect(base.active.has(item.id)).toBe(false)
+
+  const failing = await taskWithPr()
+  const failingBase = (failing.factory as unknown as { base: FactoryBase }).base
+  failingBase.author = async () => {
+    throw new Error('no author')
+  }
+  failing.push('other.txt', 'added on main\n')
+  await expect(failing.factory.update(failing.item.id)).rejects.toThrow('no author')
+  expect(failing.items.get(failing.item.id)?.state).toBe('FAILED')
+  expect(failingBase.active.has(failing.item.id)).toBe(false)
+})
+
 it('update: a conflict is handed to the agent with the files named; the base moves', async () => {
   const { items, factory, item, ws, repo, push } = await taskWithPr()
   const main = push('a.txt', 'main version\n')

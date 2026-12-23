@@ -1273,6 +1273,9 @@ export class Sync {
     }
     if (!this.items.transition(id, UPDATABLE, 'RUNNING'))
       throw new UserError(`can't update a ${item.state} task`)
+    // in flight from here, as a run is: a shutdown waits for the merge, and nothing else takes
+    // the task meanwhile
+    this.base.active.add(id)
     const from = `${item.base_commit.slice(0, 8)} → ${head.slice(0, 8)}`
     try {
       const merged = await mergeBase(this.base, item, repo, head, branch)
@@ -1295,11 +1298,13 @@ export class Sync {
           person,
           'base_update',
         )
+        this.base.active.delete(id)
         this.base.kick()
         return { result: 'conflict', done: Promise.resolve() }
       }
       this.items.event(id, 'factory', 'state', `update ${from}: merged without conflicts`)
     } catch (e) {
+      this.base.active.delete(id)
       this.items.transition(id, ['RUNNING'], 'FAILED')
       this.items.event(
         id,
@@ -1310,7 +1315,6 @@ export class Sync {
       throw e
     }
     // verify and push in the background of this process; the task shows as running meanwhile
-    this.base.active.add(id)
     const done = this.publishUpdate(this.base.mustGet(id), head, branch, person)
       .catch((e: Error) => {
         this.items.transition(id, ['RUNNING'], 'FAILED')
