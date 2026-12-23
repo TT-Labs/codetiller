@@ -235,6 +235,27 @@ export const taskRoutes = (ctx: ServerContext) => {
           return failed(c, e)
         }
       })
+      // parking lifts the overlap wait of other tasks, so both are a person's: never an MCP write
+      // (`mcpWriteAllowed` lets neither through)
+      .post('/:id/park', async (c) => {
+        try {
+          const by = { how: 'dashboard', person: c.get('person') } as const
+          const { text, warning } = await factory().park(c.req.param('id'), by)
+          return c.json({ ok: true as const, text, warning: warning ?? null })
+        } catch (e) {
+          return failed(c, e)
+        }
+      })
+      .post('/:id/unpark', async (c) => {
+        try {
+          // answers once the merge is done, as an update does
+          const by = { how: 'dashboard', person: c.get('person') } as const
+          const { update, text } = await factory().unpark(c.req.param('id'), by)
+          return c.json({ ok: true as const, update, text })
+        } catch (e) {
+          return failed(c, e)
+        }
+      })
       .post('/:id/ci', async (c) => {
         try {
           // hand the failing CI checks and the end of their logs to the agent

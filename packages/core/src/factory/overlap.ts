@@ -13,14 +13,14 @@ export const OVERLAP_DEFAULT: OverlapMode = 'hold'
 
 /**
  * tiller.yaml `factory.queue.overlap_stale_days` (overridable in
- * `factory.repos.<repo>.queue.overlap_stale_days`): a task in REVIEW or WAITING_FOR_HUMAN without
- * activity for that many days no longer holds overlapping queued tasks back (`staleness`). `0` =
+ * `factory.repos.<repo>.queue.overlap_stale_days`): a task in REVIEW, WAITING_FOR_HUMAN or PR_OPEN
+ * without activity for that many days no longer holds overlapping queued tasks back (`staleness`). `0` =
  * never stale: such a task holds until it is done.
  */
 export const OVERLAP_STALE_DEFAULT = 3
 
 /** the states in which a task in flight goes stale: it waits for a person, nothing moves it on */
-export const STALE_STATES: readonly WorkItem['state'][] = ['REVIEW', 'WAITING_FOR_HUMAN']
+export const STALE_STATES: readonly WorkItem['state'][] = ['REVIEW', 'WAITING_FOR_HUMAN', 'PR_OPEN']
 
 /** tiller.yaml `factory.queue`, as `queueSetting` checks it */
 export interface QueueSetting {
@@ -88,7 +88,7 @@ export interface FileHold {
   /** the files both are expected to change, as the preflight named them */
   files: string[]
   /**
-   * set when the task is stale (`staleness`): in REVIEW or WAITING_FOR_HUMAN without activity
+   * set when the task is stale (`staleness`): in one of {@link STALE_STATES} without activity
    * for `days` whole days, at least the `after` days of `overlap_stale_days`. It holds no one.
    */
   stale?: { days: number; after: number }
@@ -180,22 +180,26 @@ export interface InFlight {
   pr?: number
   paths: string[]
   /**
-   * when its work last moved (`WorkItems.lastActivity`: a person's action, a run, a push; else
-   * its creation), ms since the epoch
+   * when its work last moved (`WorkItems.lastActivity`: a person's action, a run, a push of
+   * the factory, on an open pull request a person's comment or review; else its creation), ms since the epoch
    */
   activity: number
+  /** in PR_OPEN, and no sync has read its pull request yet: whether people write on it is not known */
+  unread?: true
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
 /**
- * Whether the work in flight `f` is stale under `overlap_stale_days` = `after` at `now`: in REVIEW
- * or WAITING_FOR_HUMAN (with or without an open pull request) and without activity for at least
+ * Whether the work in flight `f` is stale under `overlap_stale_days` = `after` at `now`: in one of
+ * {@link STALE_STATES} (with or without an open pull request) and without activity for at least
  * `after` whole days. A running task (or one taken off the queue) never is, whatever its state
- * says; `after` 0 = never.
+ * says, nor is one QUEUED for its next round, nor one in PR_OPEN whose pull request no sync has
+ * read yet (after an upgrade, say); `after` 0 = never.
  */
 export function staleness(f: InFlight, after: number, now: number): FileHold['stale'] | undefined {
-  if (after <= 0 || f.why === 'running' || !STALE_STATES.includes(f.item.state)) return undefined
+  if (after <= 0 || f.unread || f.why === 'running' || !STALE_STATES.includes(f.item.state))
+    return undefined
   const days = Math.floor((now - f.activity) / DAY_MS)
   return days >= after ? { days, after } : undefined
 }
@@ -214,11 +218,13 @@ export interface HoldOptions {
  * next), then tasks with an open pull request, then every other task that has run and is not
  * COMPLETED, CANCELLED or FAILED: one between rounds of the review loop (QUEUED for its next
  * run), in REVIEW or WAITING_FOR_HUMAN, with no pull request yet. Its next run moves the base the
- * same way. Only those with an estimate: one without cannot hold anyone back.
+ * same way. Only those with an estimate: one without cannot hold anyone back. A task a person parked
+ * (`parking.ts`) is left out, whatever it is doing: it holds no one and is not named.
  */
 export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFlight[] {
   const out: Omit<InFlight, 'activity'>[] = []
-  const seen = new Set<string>()
+  // the parked ones count as seen
+  const seen = items.allParked()
   const add = (item: WorkItem, why: FileHold['why'], pr?: number) => {
     if (seen.has(item.id)) return
     seen.add(item.id)
@@ -234,9 +240,11 @@ export function inFlight(items: WorkItems, active: ReadonlySet<string>): InFligh
   for (const item of items.started()) add(item, 'started')
   // when the work last moved, for all of them in one query
   const last = items.lastActivity(out.map((f) => f.item.id))
+  const read = items.pulls.activityRead()
   return out.map((f) => {
     const at = Date.parse(last.get(f.item.id) ?? f.item.created_at)
-    return { ...f, activity: Number.isNaN(at) ? 0 : at }
+    const unread = f.item.state === 'PR_OPEN' && f.pr !== undefined && !read.has(f.item.id)
+    return { ...f, activity: Number.isNaN(at) ? 0 : at, ...(unread ? { unread } : {}) }
   })
 }
 
@@ -295,7 +303,7 @@ function buildsOn(items: WorkItems, id: string, before: string): boolean {
 /**
  * A failed task is not in flight: nothing moves it on until a human does, and its open pull
  * request would hold others back for as long as nobody looks. It holds no one. Nor does a stale
- * one (`staleness`): a task in REVIEW or WAITING_FOR_HUMAN nobody touched for
+ * one (`staleness`): a task that waits for a person and that nobody touched for
  * `overlap_stale_days`.
  */
 const holds = (h: FileHold) => h.state !== 'FAILED' && !h.stale
@@ -330,7 +338,10 @@ export function wasHeld(items: WorkItems, id: string): boolean {
 
 const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`
 
-/** How the task page and the timeline say it: what it waits for, and why. */
+/** what a person can do about a wait for the task `id`: how every "waits for" text ends */
+const waysOut = (id: string) => `Three ways out: wait, park ${id}, or send this one out of order`
+
+/** How the task page and the timeline say it: what it waits for, why, and what to do about it. */
 export function describeHold(h: FileHold): string {
   const more = h.files.length > 5 ? ` and ${h.files.length - 5} more` : ''
   const both = `both are expected to change ${h.files.slice(0, 5).join(', ')}${more}`
@@ -339,11 +350,12 @@ export function describeHold(h: FileHold): string {
     return `overlaps with ${h.id} (${h.state}${pr}, no activity for ${days(h.stale.days)}): ${both}. Does not wait for a task without activity for ${days(h.stale.after)}`
   if (!holds(h))
     return `overlaps with ${h.id} (FAILED${pr}): ${both}. Does not wait for a failed task`
+  // how each begins is what `event-cause.ts` reads an old entry by
   if (h.why === 'running')
-    return `waits for ${h.id}, which is running: ${both}. Starts once ${h.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`
+    return `waits for ${h.id}, which is running: ${both}. Starts once ${h.id} is done (its pull request merged or closed, or the task completed, cancelled or failed). ${waysOut(h.id)}`
   if (h.why === 'started')
-    return `waits for ${h.id} (${h.state}, no open pull request): ${both}. Starts once ${h.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`
-  return `waits for ${h.id} (PR #${h.pr} open): ${both}. Starts when that pull request is merged or closed`
+    return `waits for ${h.id} (${h.state}, no open pull request): ${both}. Starts once ${h.id} is done (its pull request merged or closed, or the task completed, cancelled or failed). ${waysOut(h.id)}`
+  return `waits for ${h.id} (PR #${h.pr} open): ${both}. Starts when that pull request is merged or closed. ${waysOut(h.id)}`
 }
 
 /** the timeline entry of a task the queue holds back behind `h` (one `fileHold` returned) */

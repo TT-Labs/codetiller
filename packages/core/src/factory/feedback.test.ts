@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { feedbackMessage } from './feedback.js'
+import { feedbackMessage, parkingOf } from './feedback.js'
 import type { PrComment } from './forge.js'
 
 const c = (body: string, over: Partial<PrComment> = {}): PrComment => ({
@@ -55,4 +55,75 @@ it('takes a command from someone the forge says may push, whatever the associati
   expect(feedbackMessage(c('/tiller go', contributor))).toBeUndefined()
   expect(feedbackMessage(c('/tiller go', { ...contributor, mayPush: false }))).toBeUndefined()
   expect(feedbackMessage(c('/tiller go', { ...contributor, mayPush: true }))).toBe('go')
+})
+
+it('/tiller park and unpark: the first line exactly, then nothing or one signature line', () => {
+  for (const [body, command] of [
+    ['/tiller park', 'park'],
+    ['/tiller unpark', 'unpark'],
+    ['  /Tiller PARK \t', 'park'],
+    ['/tiller park\n', 'park'],
+    ['/tiller unpark\r\n\r\n— Claude on behalf of Jan Smrčka\r\n', 'unpark'],
+    ['/tiller park\n— Jan', 'park'],
+    [`/tiller park\n\n—${'x'.repeat(79)}`, 'park'],
+    // 80 characters, not 80 UTF-16 units
+    [`/tiller park\n\n—${'🙂'.repeat(79)}`, 'park'],
+  ] as const) {
+    expect([body, parkingOf(body)]).toEqual([body, command])
+    expect(feedbackMessage(c(body))).toBeUndefined()
+  }
+})
+
+it('anything else in a comment that starts with /tiller park makes it unclear: no command, no message', () => {
+  for (const body of [
+    // text on the command's line
+    '/tiller park — do not merge, broken',
+    '/tiller unpark — Jan',
+    '/tiller park -- Jan',
+    '/tiller park the old endpoint',
+    '/tiller Park.',
+    '/tiller park, please',
+    '/tiller park—Jan',
+    '/tiller  park',
+    '/tiller\npark',
+    '\n/tiller park',
+    // separators that show as a new line, or hide what follows, and are none here
+    '/tiller park\rdo not merge',
+    '/tiller park\u2028do not merge',
+    '/tiller park\u2029do not merge',
+    '/tiller park\u200bdo not merge',
+    '/tiller park\n\n— Jan\rdo not merge',
+    '/tiller park\n\n— Jan\u2028do not merge',
+    '/tiller park\n\n— Jan\u2029do not merge',
+    '/tiller park\r\r\n— Jan',
+    '/tiller park\n\u2028\n— Jan',
+    // below the command: more than one signature line
+    '/tiller park\n\ndo not merge',
+    '/tiller park\n\n— Jan\ndo not merge',
+    '/tiller park\n\n— Jan\n— Eva',
+    '/tiller park\n\n -- Jan',
+    `/tiller park\n\n—${'x'.repeat(80)}`,
+  ]) {
+    expect([body, parkingOf(body)]).toEqual([body, 'unclear'])
+    expect(feedbackMessage(c(body))).toBeUndefined()
+    expect(feedbackMessage(c(body, { path: 'a.ts', line: 1 }))).toBeUndefined()
+  }
+})
+
+it('another first word than park or unpark is a message, and a comment that does not open with /tiller nothing', () => {
+  for (const text of [
+    'parking lots are missing',
+    'park-button has no label',
+    'park.ts throws',
+    'park() throws',
+    'park/index.ts is unused',
+    "park's label is wrong",
+    'unparked tasks stay in the list',
+    'do not park it',
+  ]) {
+    expect([text, parkingOf(`/tiller ${text}`)]).toEqual([text, undefined])
+    expect(feedbackMessage(c(`/tiller ${text}`))).toBe(text)
+  }
+  for (const body of ['please /tiller park', '> /tiller park', '/tillerpark', 'park'])
+    expect(parkingOf(body)).toBeUndefined()
 })

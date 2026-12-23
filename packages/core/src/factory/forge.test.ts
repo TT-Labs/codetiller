@@ -859,3 +859,28 @@ it("tells GitHub's refusal from not reaching it: before asking it is AutoMergeUn
   expect(lost).not.toBeInstanceOf(AutoMergeUnreached)
   expect(lost.message).toMatch(/^GitHub POST \/graphql: 502 /)
 })
+
+it('says when a comment was written and a review submitted', async () => {
+  const user = { login: 'alice', type: 'User' }
+  const { forge } = fakeGitHub({
+    '/repos/o/r/pulls/7/reviews': [
+      { id: 1, user, state: 'APPROVED', submitted_at: '2026-12-20T10:00:00Z' },
+      { id: 2, user, state: 'PENDING', submitted_at: null },
+    ],
+    '/repos/o/r/issues/7/comments': [
+      {
+        id: 4,
+        user,
+        author_association: 'NONE',
+        body: 'x',
+        created_at: '2026-12-21T10:00:00Z',
+      },
+    ],
+    '/repos/o/r/pulls/7/comments': [],
+  })
+  expect((await forge.reviews('o/r', 7)).map((r) => r.at)).toEqual([
+    '2026-12-20T10:00:00Z',
+    undefined,
+  ])
+  expect((await forge.comments('o/r', 7)).map((c) => c.at)).toEqual(['2026-12-21T10:00:00Z'])
+})

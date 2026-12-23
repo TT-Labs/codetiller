@@ -13,6 +13,7 @@ import {
   leftEvent,
   MAX_UNREACHED,
   notEnabledEvent,
+  parkedOffEvent,
   refusedEvent,
   settled,
   unconfirmedOff,
@@ -25,12 +26,14 @@ import {
 import type { FactoryBase } from './base.js'
 import type { FileChange } from './bump-diff.js'
 import type { FactoryDeps } from './deps.js'
+import { mayCommand, parkingOf } from './feedback.js'
 import {
   AutoMergeRefused,
   type AutoMergeResult,
   AutoMergeUnreached,
   type CiStatus,
   type PrComment,
+  type PrReview,
   type PrStatus,
 } from './forge.js'
 import { fileAt, hasCommit, isAncestor } from './git-read.js'
@@ -47,6 +50,13 @@ import type { Readers } from './readers.js'
 
 /** why the factory's auto-merge is turned off when a run is queued: the run may push another head */
 const RUN_QUEUED = 'a run of the task is queued; the head it pushes is decided anew'
+
+/**
+ * How long after a task was parked its auto-merge found off on GitHub is not yet taken for a
+ * person's: the park (this process's, or `tiller task park`'s) may have turned it off and be about
+ * to record it.
+ */
+const PARK_SETTLES_MS = 2 * 60_000
 
 /**
  * `security.merge: auto`: the merge decision on a pull request, and the auto-merge the factory turns
@@ -169,7 +179,9 @@ export class MergeSwitch {
    * on the head, the draft is marked ready and GitHub's auto-merge is turned on for that head, or,
    * when GitHub could merge it at once, left to a human with one comment. The factory never
    * merges. Auto-merge a human turned on is left alone. Errors are log lines, never a stop of
-   * the sync. `comments` reads the PR's comments (once per pass).
+   * the sync. While a person has the task parked, the factory's auto-merge is turned off (tried
+   * again on every pass until GitHub took it) and never turned on; once unparked the head is
+   * decided anew. `comments` and `reviews` read the PR's (once per pass).
    */
   async autoMerge(
     item: WorkItem,
@@ -177,6 +189,7 @@ export class MergeSwitch {
     status: PrStatus,
     live: CiStatus | undefined,
     comments: () => Promise<PrComment[]>,
+    reviews: () => Promise<PrReview[]>,
   ) {
     const { forge } = this.deps
     const head = status.head
@@ -192,6 +205,8 @@ export class MergeSwitch {
           mine.confirmed = true
         }
         if (status.autoMerge === false && mine.confirmed) {
+          const parked = this.items.parked(item.id)
+          if (parked && Date.now() - Date.parse(parked.at) < PARK_SETTLES_MS) return
           const said = humanOffEvent(number, mine.head)
           this.items.say(item.id, 'pr', said)
           this.base.log(`${item.id}: ${said.text}`)
@@ -228,7 +243,7 @@ export class MergeSwitch {
       ) {
         let why: string | undefined
         try {
-          why = await this.humanOn(item, number, status, head, comments)
+          why = await this.humanOn(item, status, head, comments, reviews)
         } catch (e) {
           // not known: nothing is turned on, and the factory's own auto-merge is kept up below
           unread = true
@@ -242,6 +257,11 @@ export class MergeSwitch {
           this.base.log(`${item.id}: ${said.text}`)
           return
         }
+      }
+      // parked: off, and nothing turned on; a switch-off GitHub did not take is tried again here
+      if (this.items.parked(item.id)) {
+        if (mine) await autoMergeOffParked(this.base, item)
+        return
       }
       if (mine) return this.keepOrDisable(item, number, head, mine.head, live, auto)
       if (unread || !auto || !live || status.autoMerge) return
@@ -257,16 +277,17 @@ export class MergeSwitch {
   /**
    * Who is on the pull request besides the factory, in words (`humanOnPr`); undefined = nobody.
    * A head the factory did not record pushing was pushed by someone else ({@link factoryPushed}).
-   * Throws when GitHub could not be read.
+   * A `/tiller park` or `/tiller unpark` comment (`parkingOf`) from someone who may push is a switch,
+   * not a person on the pull request: else parking by comment would end auto-merge for the task. Throws when
+   * GitHub could not be read.
    */
   private async humanOn(
     item: WorkItem,
-    number: number,
     status: PrStatus,
     head: string,
     comments: () => Promise<PrComment[]>,
+    reviews: () => Promise<PrReview[]>,
   ): Promise<string | undefined> {
-    const { forge } = this.deps
     const pushed = await this.factoryPushed(item, head)
     if (pushed === false)
       return humanOnPr({ head, pushed, self: status.author, comments: [], reviews: [] })
@@ -274,9 +295,21 @@ export class MergeSwitch {
       head,
       pushed,
       self: status.author,
-      comments: await comments(),
-      reviews: (await forge?.reviews?.(item.repo, number)) ?? [],
+      comments: (await comments()).filter((c) => !this.switchesParking(item, c)),
+      reviews: await reviews(),
     })
+  }
+
+  /**
+   * The command to park or unpark, by someone who may push; one the sync acted on already was,
+   * whatever GitHub answers about its author now. One with more in it (`unclear`) is a comment.
+   */
+  private switchesParking(item: WorkItem, c: PrComment): boolean {
+    const command = parkingOf(c.body)
+    return (
+      (command === 'park' || command === 'unpark') &&
+      (mayCommand(c) || this.items.pulls.feedbackSeen(item.id, c.source, c.id))
+    )
   }
 
   /**
@@ -359,6 +392,8 @@ export class MergeSwitch {
       return this.sayOnce(item.id, refusedEvent(number, head, step.why, draft))
     if (step.action === 'wait') return this.sayOnce(item.id, waitEvent(number, head, step.why))
     const settings = this.base.repos.security(item.repo)
+    // parked while the decision was made: nothing is asked (no await from here to the request)
+    if (this.items.parked(item.id)) return
     // before GitHub is asked: a crash after it must not leave the factory's auto-merge looking
     // like a human's
     this.items.say(item.id, 'pr', enablingEvent(number, head))
@@ -413,6 +448,8 @@ export class MergeSwitch {
       }),
     )
     this.base.log(`${item.id}: auto-merge enabled on PR #${number}`)
+    // parked while GitHub was asked: off again now, not on the next pass
+    if (this.items.parked(item.id)) await autoMergeOffParked(this.base, item)
   }
 
   /** a factory entry on the timeline, unless one that says the same is already there */
@@ -461,25 +498,48 @@ export async function autoMergeOff(
   runId: string | undefined,
   why = 'a new commit is pushed; the new head is decided anew',
 ) {
+  const on = await ownAutoMerge(base, item, runId)
+  if (!on) return
+  const { forge, number, mine, status } = on
+  // already off on GitHub: someone turned it off (recorded, never on again for this PR), or the
+  // factory stopped while asking (and whether someone turned it off is read from GitHub)
+  if (status.autoMerge === false) {
+    if (mine.confirmed) base.items.say(item.id, 'pr', humanOffEvent(number, mine.head), runId)
+    else await settleUnconfirmed(base, item, number, mine, status, runId)
+    return
+  }
+  await forge.disableAutoMerge(item.repo, number)
+  base.items.say(item.id, 'pr', disabledEvent(number, mine.head, why), runId)
+}
+
+/**
+ * The same because a person parked the task, with an entry that does not settle the head
+ * (`parkedOffEvent`). Found off on GitHub, nothing is recorded here: a sync may be asking for it, or
+ * turning it off, at this moment, and the next pass settles whose it was. Throws when GitHub could
+ * not be reached: every sync tries again while the task is parked.
+ */
+export async function autoMergeOffParked(base: FactoryBase, item: WorkItem) {
+  const on = await ownAutoMerge(base, item)
+  if (!on || on.status.autoMerge === false) return
+  await on.forge.disableAutoMerge(item.repo, on.number)
+  base.items.say(item.id, 'pr', parkedOffEvent(on.number, on.mine.head))
+  base.log(`${item.id}: auto-merge disabled on PR #${on.number}: the task is parked`)
+}
+
+/** The auto-merge the factory turned on and has not turned off, with the pull request as it is now. */
+async function ownAutoMerge(base: FactoryBase, item: WorkItem, runId?: string) {
   const { forge } = base.deps
   const pr = base.items.pulls.pr(item.id)
   const mine = pr && enabledAt(base.items.events(item.id), pr.number)
-  if (!pr || !mine || !forge?.disableAutoMerge) return
+  if (!pr || !mine || !forge?.disableAutoMerge) return undefined
+  const disableAutoMerge = forge.disableAutoMerge.bind(forge)
   const status = await forge.status(item.repo, pr.number)
   // the factory stopped while asking, and GitHub turned it on: recorded as on before it is off
   if (!mine.confirmed && status.autoMerge === true) {
     base.items.say(item.id, 'pr', confirmedEvent(pr.number, mine.head), runId)
     mine.confirmed = true
   }
-  // already off on GitHub: someone turned it off (recorded, never on again for this PR), or the
-  // factory stopped while asking (and whether someone turned it off is read from GitHub)
-  if (status.autoMerge === false) {
-    if (mine.confirmed) base.items.say(item.id, 'pr', humanOffEvent(pr.number, mine.head), runId)
-    else await settleUnconfirmed(base, item, pr.number, mine, status, runId)
-    return
-  }
-  await forge.disableAutoMerge(item.repo, pr.number)
-  base.items.say(item.id, 'pr', disabledEvent(pr.number, mine.head, why), runId)
+  return { forge: { disableAutoMerge }, number: pr.number, mine, status }
 }
 
 /**

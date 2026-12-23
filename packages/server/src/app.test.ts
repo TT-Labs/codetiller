@@ -1297,6 +1297,8 @@ describe('calls of an MCP client (x-tiller-via: mcp)', () => {
       ['POST', `/api/tasks/${id}/complete`, {}],
       ['PUT', '/api/tasks/settings', { default_model: null }],
       ['POST', `/api/tasks/${id}/update`, {}],
+      ['POST', `/api/tasks/${id}/park`, {}],
+      ['POST', `/api/tasks/${id}/unpark`, {}],
       ['POST', `/api/tasks/${id}/review/send`, { findings: 'all', reading: 'r' }],
       ['POST', `/api/tasks/${id}/split`, {}],
       ['POST', `/api/tasks/${id}/attempts`, { count: 2 }],
@@ -1897,6 +1899,51 @@ describe('the JSON of a task', () => {
     updated_at: 'string',
   }
 
+  it('parks a task and takes it up again: who, since when, and what is refused', async () => {
+    const post = (id: string, what: string) =>
+      app.request(`/api/tasks/${id}/${what}`, {
+        method: 'POST',
+        body: '{}',
+        headers: { 'content-type': 'application/json', host: 'localhost' },
+      })
+    const { full, part, bare, sparse } = ids
+    expect(await json(`/${full}`)).toMatchObject({ parked: null, parkable: true })
+    expect(await json(`/${part}`)).toMatchObject({ hold: { id: full, waits: true } })
+    expect(await json(`/${full}/park`, {})).toEqual({
+      ok: true,
+      text: `${full} is parked: overlapping tasks do not wait for it`,
+      warning: null,
+    })
+    expect(await json(`/${full}`)).toMatchObject({
+      parked: { at: expect.any(String), person: null, how: 'dashboard', by: 'from the dashboard' },
+      parkable: false,
+    })
+    // the task it held says nothing about it
+    expect(await json(`/${part}`)).toMatchObject({ hold: null })
+
+    // one that has not run holds no one
+    expect(await json(`/${bare}`)).toMatchObject({ parked: null, parkable: false })
+    const refused = await post(bare, 'park')
+    expect(refused.status).toBe(400)
+    expect(await refused.json()).toMatchObject({
+      ok: false,
+      error: `${bare} has not run yet: it holds no other task back, there is nothing to park`,
+    })
+    const not = await post(sparse, 'unpark')
+    expect(not.status).toBe(400)
+    expect(await not.json()).toMatchObject({ ok: false, error: `${sparse} is not parked` })
+
+    // it has no workspace here: no update ran
+    expect(await json(`/${full}/unpark`, {})).toEqual({
+      ok: true,
+      update: 'needed',
+      text: expect.stringContaining(
+        'no update ran: the factory has no workspace of it on this host',
+      ),
+    })
+    expect(await json(`/${full}`)).toMatchObject({ parked: null, parkable: true })
+  })
+
   it('the list: its keys, and which may be null', async () => {
     const { items: list, ...rest } = await json('')
     expect(rest).toEqual({})
@@ -1929,6 +1976,7 @@ describe('the JSON of a task', () => {
       'work_order',
       'work_attempts',
       'work_proofs',
+      'work_parked',
     ])
       own.sql.raw.exec(`ALTER TABLE ${table} ADD COLUMN new_column TEXT DEFAULT 'new value'`)
     const answers = {
@@ -1945,6 +1993,9 @@ describe('the JSON of a task', () => {
   })
 
   it('the detail: its keys at every level, and which may be null', async () => {
+    // parked by someone with a name, and by someone without
+    items.setParked(ids.sparse, 'cli')
+    items.setParked(ids.bare, 'dashboard', 'alice')
     const details = await Promise.all(Object.values(ids).map((id) => json(`/${id}`)))
     // what a reading's finding, a proof and a reading have; the deep one here has no null in some
     const finding = {
@@ -2218,6 +2269,8 @@ describe('the JSON of a task', () => {
           waitsFor: { id: 'string', state: 'string', text: 'string' },
         },
       },
+      parked: { orNull: { at: 'string', person: 'null|string', how: 'string', by: 'string' } },
+      parkable: 'boolean',
       hold: {
         orNull: {
           id: 'string',

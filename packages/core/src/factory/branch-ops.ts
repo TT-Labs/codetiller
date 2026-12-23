@@ -1,7 +1,7 @@
 import { UserError } from '../util/errors.js'
 import { runIdFor } from '../util/ids.js'
 import type { FactoryBase } from './base.js'
-import { mergeBase, OpenUpdateError } from './base-merge.js'
+import { mergeBase, OpenUpdateError, UpdateRefused } from './base-merge.js'
 import { branchWords } from './branches.js'
 import type { Delivery } from './delivery.js'
 import type { FactoryDeps } from './deps.js'
@@ -66,10 +66,11 @@ export class BranchOps {
     const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
     if (await this.unrun(item, repo))
-      throw new UserError('the task has not run yet: there is nothing to update')
+      throw new UpdateRefused('the task has not run yet: there is nothing to update', 'unrun')
     if (item.state === 'WAITING_FOR_HUMAN')
-      throw new UserError(
+      throw new UpdateRefused(
         "can't update a task that waits for a person: queue its run first (with the answer, if it asked a question), then update",
+        'waits',
       )
     // An earlier update's merge is still open: its agent run was cut off by the model API's rate
     // limit until the retries ran out, or a worker restart ended it. Committing the work in
@@ -82,7 +83,8 @@ export class BranchOps {
     let branch = this.base.branches.branchOf(item)
     if (!this.items.pulls.pr(id)) {
       const started = await this.base.branches.startedOn(item)
-      if ('refused' in started) throw new UserError(`can't update: ${started.refused}`)
+      if ('refused' in started)
+        throw new UpdateRefused(`can't update: ${started.refused}`, 'elsewhere')
       branch = started.branch
     }
     const head = await this.targetHead(item.repo, branch)
@@ -92,7 +94,10 @@ export class BranchOps {
     }
     this.items.moves.update(id, {
       missed: () => {
-        throw new UserError(`can't update a ${item.state} task`)
+        throw new UpdateRefused(
+          `can't update a ${this.items.get(id)?.state ?? item.state} task`,
+          'state',
+        )
       },
     })
     // in flight from here, as a run is: a shutdown waits for the merge, and nothing else takes
@@ -134,6 +139,25 @@ export class BranchOps {
       })
       .finally(() => this.base.active.delete(id))
     return { result: 'merged', done }
+  }
+
+  /**
+   * Whether the branch an update would bring in has commits the task lacks; undefined = could not
+   * be told (the fetch failed). Changes nothing.
+   */
+  async behind(id: string): Promise<boolean | undefined> {
+    const item = this.base.mustGet(id)
+    try {
+      let branch = this.base.branches.branchOf(item)
+      if (!this.items.pulls.pr(id)) {
+        const started = await this.base.branches.startedOn(item)
+        if ('branch' in started) branch = started.branch
+      }
+      return (await this.targetHead(item.repo, branch)) !== item.base_commit
+    } catch (e) {
+      this.base.log(`${id}: not compared with its base branch: ${(e as Error).message}`)
+      return undefined
+    }
   }
 
   /**

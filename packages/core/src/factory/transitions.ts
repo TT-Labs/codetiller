@@ -213,6 +213,8 @@ export class Moves {
         ...from,
       )
       const moved = changed === 1
+      // done: it holds no one, so it is not parked either
+      if (moved && (to === 'COMPLETED' || to === 'CANCELLED')) this.items.clearParked(id)
       if (moved) o.moved?.()
       else o.missed()
       return moved

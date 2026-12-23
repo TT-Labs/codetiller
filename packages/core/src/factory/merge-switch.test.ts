@@ -1090,3 +1090,190 @@ it('before a new commit is pushed, auto-merge the factory enabled is turned off;
   expect(confirmed).toBeGreaterThan(-1)
   expect(turnedOff).toBeGreaterThan(confirmed)
 }, 30_000)
+
+it('parking turns the factory auto-merge off and no sync turns it on; once unparked the same head is decided anew', async () => {
+  const { factory, items, item, head, calls, timeline, kinds, pr } = await eligibleTask()
+  await factory.syncPrs()
+  expect(pr.autoMerge).toBe(true)
+  expect(await factory.park(item.id, { how: 'cli' })).toEqual({
+    text: `${item.id} is parked: overlapping tasks do not wait for it`,
+  })
+  expect(calls.at(-1)).toBe('disable #7')
+  expect(pr.autoMerge).toBe(false)
+  expect(timeline().at(-1)).toBe(
+    `auto-merge off while parked on PR #7 at ${head.slice(0, 7)}: a person parked the task and the factory turned its auto-merge off; decided anew once the task is unparked`,
+  )
+  const n = calls.length
+  await factory.syncPrs()
+  await factory.syncPrs()
+  expect(calls).toHaveLength(n)
+  expect(kinds()).toEqual(['enabling', 'enabled', 'parked'])
+
+  // whatever its words, the entry does not settle the head
+  reword(items)
+  expect((await factory.unpark(item.id, { how: 'cli' })).update).toBe('current')
+  await factory.syncPrs()
+  expect(calls.at(-1)).toBe(`enable #7 ${head}`)
+  expect(pr.autoMerge).toBe(true)
+
+  // parked before auto-merge was ever on: never asked for
+  const early = await eligibleTask()
+  await early.factory.park(early.item.id, { how: 'cli' })
+  await early.factory.syncPrs()
+  expect(early.calls).toEqual([])
+  expect(early.timeline()).toEqual([])
+  await early.factory.unpark(early.item.id, { how: 'cli' })
+  await early.factory.syncPrs()
+  expect(early.calls).toEqual(['gate main', `enable #7 ${early.head}`])
+})
+
+it('parked and unparked by comment, auto-merge is decided anew; any other word of a person still ends it', async () => {
+  const fx = await eligibleTask()
+  const { factory, items, item, head, calls, kinds, pr, deps } = fx
+  const said: PrComment[] = []
+  deps.forge.comments = async () => said
+  const by = (id: number, body: string): PrComment => ({
+    id,
+    source: 'comment',
+    author: 'alice',
+    association: 'MEMBER',
+    mayPush: true,
+    body,
+  })
+  await factory.syncPrs()
+  expect(pr.autoMerge).toBe(true)
+  said.push(by(1, '/tiller park'))
+  await factory.syncPrs()
+  expect(items.parked(item.id)).toMatchObject({ person: 'alice' })
+  expect(pr.autoMerge).toBe(false)
+  said.push(by(2, '/tiller unpark\n\n— Alice'))
+  await factory.syncPrs()
+  // taken before auto-merge is decided: on again in the same pass
+  expect(calls).toEqual([
+    'gate main',
+    `enable #7 ${head}`,
+    'disable #7',
+    'gate main',
+    `enable #7 ${head}`,
+  ])
+  expect(kinds()).not.toContain('human')
+  // GitHub does not say any more that alice may push: the commands it took stay commands
+  said.splice(0, 2, { ...by(1, '/tiller park'), mayPush: false }, by(2, '/tiller unpark'))
+  await factory.syncPrs()
+  expect(pr.autoMerge).toBe(true)
+  // more than the command is a person's word on the pull request
+  said.push(by(3, '/tiller unpark\n\n— Alice\nLet me look at it first.'))
+  await factory.syncPrs()
+  expect(pr.autoMerge).toBe(false)
+  expect(kinds().at(-1)).toBe('human')
+
+  // from someone who may not push it is a comment like any other
+  const stranger = await eligibleTask()
+  stranger.deps.forge.comments = async () => [{ ...by(1, '/tiller park'), mayPush: false }]
+  await stranger.factory.syncPrs()
+  expect(stranger.items.parked(stranger.item.id)).toBeUndefined()
+  expect(stranger.kinds()).toEqual(['human'])
+})
+
+it('a switch-off GitHub does not take is told, and every sync tries again while the task is parked', async () => {
+  const { factory, item, calls, kinds, pr, deps, head } = await eligibleTask()
+  await factory.syncPrs()
+  const disable = deps.forge.disableAutoMerge
+  deps.forge.disableAutoMerge = async () => {
+    calls.push('disable (502)')
+    throw new Error('GitHub POST /graphql: 502 bad gateway')
+  }
+  const { text, warning } = await factory.park(item.id, { how: 'cli' })
+  expect(text).toContain('is parked')
+  expect(warning).toContain(
+    'GitHub may merge the pull request (GitHub POST /graphql: 502 bad gateway)',
+  )
+  await factory.syncPrs()
+  expect(calls).toEqual(['gate main', `enable #7 ${head}`, 'disable (502)', 'disable (502)'])
+  expect(pr.autoMerge).toBe(true)
+  deps.forge.disableAutoMerge = disable
+  await factory.syncPrs()
+  expect(pr.autoMerge).toBe(false)
+  expect(kinds()).toEqual(['enabling', 'enabled', 'parked'])
+})
+
+it('a task parked while GitHub is asked for auto-merge does not keep it; one a person turned on is left alone', async () => {
+  // parked between the decision and the request: not asked
+  const before = await eligibleTask()
+  const gate = before.deps.forge.autoMergeGate
+  before.deps.forge.autoMergeGate = async (repo, branch) => {
+    await before.factory.park(before.item.id, { how: 'cli' })
+    return (gate as NonNullable<typeof gate>)(repo, branch)
+  }
+  await before.factory.syncPrs()
+  expect(before.calls).toEqual(['gate main'])
+  expect(before.kinds()).toEqual([])
+
+  // parked while the request was on its way: off again in the same pass
+  const during = await eligibleTask()
+  const enable = during.deps.forge.enableAutoMerge
+  during.deps.forge.enableAutoMerge = async (repo, number, at) => {
+    await during.factory.park(during.item.id, { how: 'cli' })
+    return (enable as NonNullable<typeof enable>)(repo, number, at)
+  }
+  await during.factory.syncPrs()
+  expect(during.calls).toEqual(['gate main', `enable #7 ${during.head}`, 'disable #7'])
+  expect(during.kinds()).toEqual(['enabling', 'enabled', 'parked'])
+  expect(during.pr.autoMerge).toBe(false)
+
+  const human = await eligibleTask()
+  human.pr.autoMerge = true
+  await human.factory.park(human.item.id, { how: 'cli' })
+  await human.factory.syncPrs()
+  expect(human.calls).toEqual([])
+  expect(human.pr.autoMerge).toBe(true)
+})
+
+it('auto-merge found off right after parking is not taken for a switch-off by a person', async () => {
+  const { factory, items, item, kinds, pr } = await eligibleTask()
+  await factory.syncPrs()
+  // `tiller task park` in another process: parked, turned off on GitHub, not recorded yet
+  items.setParked(item.id, 'cli')
+  pr.autoMerge = false
+  await factory.syncPrs()
+  expect(kinds()).toEqual(['enabling', 'enabled'])
+  // still nobody's a while later: then it was someone on GitHub
+  const at = new Date(Date.now() - 10 * 60_000).toISOString()
+  items.store.sql.run('UPDATE work_parked SET at = ?', at)
+  await factory.syncPrs()
+  expect(kinds()).toEqual(['enabling', 'enabled', 'human_off'])
+})
+
+it('text a park comment carries beside the command is a takeover: unparking does not turn auto-merge on again', async () => {
+  for (const text of [
+    ' — do not merge, broken',
+    '\u2028do not merge',
+    '\n\n— Jan\rdo not merge',
+    '\n\n— Jan\u2029do not merge',
+    '\n\n— Jan\ndo not merge',
+    ' -- Jan',
+  ]) {
+    const { factory, items, item, kinds, pr, deps } = await eligibleTask()
+    const said: PrComment[] = []
+    deps.forge.comments = async () => said
+    const by = (id: number, body: string): PrComment => ({
+      id,
+      source: 'comment',
+      author: 'jan',
+      association: 'OWNER',
+      body,
+    })
+    await factory.syncPrs()
+    said.push(by(1, `/tiller park${text}`))
+    await factory.syncPrs()
+    expect([text, items.parked(item.id)]).toEqual([text, undefined])
+    expect([text, kinds()]).toEqual([text, ['enabling', 'enabled', 'human']])
+    // parked and unparked as it should be written: it stays a person's
+    said.push(by(2, '/tiller park'), by(3, '/tiller unpark\r\n\r\n— Jan'))
+    await factory.syncPrs()
+    await factory.syncPrs()
+    expect(items.parked(item.id)).toBeUndefined()
+    expect([text, kinds()]).toEqual([text, ['enabling', 'enabled', 'human']])
+    expect(pr.autoMerge).toBe(false)
+  }
+})

@@ -34,7 +34,8 @@ import type { SecuritySettings } from './security.js'
  *
  * A human on the pull request takes it over (#89): a comment or review by an account that is not
  * a bot and not the factory's, or a head the factory did not push. The factory then turns its
- * auto-merge off, says so on the timeline, and never turns auto-merge on again for that task.
+ * auto-merge off, says so on the timeline, and never turns auto-merge on again for that task. The
+ * one comment that takes nothing over is the command `/tiller park` or `/tiller unpark` (`parkingOf`).
  */
 
 export type AutoMergeStep =
@@ -97,6 +98,7 @@ const WORDS: Record<Kind, string> = {
   left: 'merge decision: merge; GitHub has nothing to wait for, left to a human (',
   refused: 'auto-merge refused on ',
   waits: 'auto-merge waits on ',
+  parked: 'auto-merge off while parked on ',
 }
 
 /** times GitHub may not be reached while asking for auto-merge at one head before a human takes it */
@@ -190,6 +192,18 @@ export const interruptedEvent = (number: number, head: string) =>
 /** `head` = the commit auto-merge was enabled for */
 export const disabledEvent = (number: number, head: string, why: string) =>
   autoMergeEvent('disabled', number, head, `: ${why}`, { reason: why })
+
+/**
+ * A person parked the task: the factory turned its auto-merge off. Not a `disabled` entry, which
+ * settles the head for good: once unparked, the same head is decided anew.
+ */
+export const parkedOffEvent = (number: number, head: string) =>
+  autoMergeEvent(
+    'parked',
+    number,
+    head,
+    ': a person parked the task and the factory turned its auto-merge off; decided anew once the task is unparked',
+  )
 
 /** auto-merge the factory enabled is off on GitHub, and the factory did not turn it off */
 export const humanOffEvent = (number: number, head: string, who = 'someone') =>
@@ -323,7 +337,7 @@ export const tookOver = (events: Event[]) => entries(events).some((e) => e.kind 
  * Why the factory does not turn auto-merge on at `head`: a human took the task over, or someone
  * turned the factory's auto-merge off on GitHub (never again on this pull request), or this head
  * was already left to a human (GitHub refused, nothing to wait for, or auto-merge turned off for
- * it); undefined = it may.
+ * it; not when it was turned off because the task was parked); undefined = it may.
  */
 export function settled(
   events: Event[],
@@ -337,6 +351,12 @@ export function settled(
   if (all.some((e) => final.has(e.kind) && sameHead(head, e.head))) return 'head'
   return undefined
 }
+
+/** Whether a comment or review is a person's: not a bot's, not by `self` (the factory's account). */
+export const byPerson =
+  (self: string | undefined) =>
+  (v: { author: string; bot?: boolean }): boolean =>
+    v.author !== '' && v.bot !== true && !v.author.endsWith('[bot]') && v.author !== self
 
 /**
  * A human on the pull request, in words, or undefined: a comment or review by an account that is
@@ -352,8 +372,7 @@ export function humanOnPr(o: {
   reviews: PrReview[]
 }): string | undefined {
   if (o.pushed === false) return `the head ${o.head.slice(0, 7)} was not pushed by the factory`
-  const person = (v: { author: string; bot?: boolean }) =>
-    v.author !== '' && v.bot !== true && !v.author.endsWith('[bot]') && v.author !== o.self
+  const person = byPerson(o.self)
   const c = o.comments.find(person)
   if (c)
     return c.source === 'review'

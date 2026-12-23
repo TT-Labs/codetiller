@@ -146,6 +146,7 @@ export {
   type TaskLoop,
   type TaskModel,
   type TaskOrder,
+  type TaskParked,
   type TaskPr,
   type TaskPreflight,
   type TaskPrState,
