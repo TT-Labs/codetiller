@@ -225,6 +225,14 @@ CREATE TABLE IF NOT EXISTS work_pr_state (
   checked_at TEXT NOT NULL
 );
 
+-- When a person last wrote on a task's open PR, as the sync read it: `at` = the time of the latest
+-- comment or review by an account that is neither a bot nor the factory's own. It counts as activity
+-- of a PR_OPEN task (`factory.queue.overlap_stale_days`). No row = none seen.
+CREATE TABLE IF NOT EXISTS work_pr_activity (
+  item_id TEXT PRIMARY KEY REFERENCES work_items(id),
+  at TEXT NOT NULL
+);
+
 -- Factory settings a human changes from the UI (key → value), e.g. `default_model`.
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -267,6 +275,17 @@ CREATE INDEX IF NOT EXISTS work_order_after ON work_order (after_id);
 CREATE TABLE IF NOT EXISTS work_out_of_order (
   item_id TEXT PRIMARY KEY REFERENCES work_items(id),
   at TEXT NOT NULL
+);
+
+-- A task a person parked (`factory/parking.ts`): it holds no overlapping task back, and the factory
+-- keeps its own auto-merge off. No row = not parked. `at` = since when; `how` = where it was asked
+-- for: `dashboard`, `cli` or `pr` (`/tiller park` on the pull request); `person` = who: the identity
+-- the authenticating proxy passed, or the GitHub account of the comment; NULL = not known.
+CREATE TABLE IF NOT EXISTS work_parked (
+  item_id TEXT PRIMARY KEY REFERENCES work_items(id),
+  at TEXT NOT NULL,
+  person TEXT,
+  how TEXT NOT NULL
 );
 
 -- Attempts: tasks that try the same work side by side, a human picks one. `group_id` = the task

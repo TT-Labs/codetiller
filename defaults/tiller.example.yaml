@@ -111,8 +111,10 @@ factory:
   # with an open pull request, or run and not done: between review-loop rounds, waiting for a
   # person) waits before its first run. hold (default, recommended) | off. A repository entry in
   # `repos` below may override it: `acme/shop: { queue: { overlap: off } }`. overlap_stale_days
-  # (default 3, 0 = never): a task in REVIEW or WAITING_FOR_HUMAN with no activity (a person's
-  # action, a run, a push) for that many days stops holding others; also per repository.
+  # (default 3, 0 = never): a task in REVIEW, WAITING_FOR_HUMAN or PR_OPEN with no activity (a
+  # person's action, a run, a push by the factory, a person's comment or review on the open pull
+  # request; not CI or bots) for that many days stops holding others; also per repository.
+  # A person can park a task that waits on purpose (`tiller task park`): it holds no one.
   queue: { overlap: hold, overlap_stale_days: 3 }
   # how a follow-up run of a task (after an answer, a message, findings, a CI failure) goes on.
   # resume (default) = it continues the agent's session of the run before and hears what was said

@@ -234,6 +234,19 @@ export class Pulls {
     )
   }
 
+  /**
+   * A person wrote on the task's PR at `at` (ISO): the latest such time is kept, what counts as
+   * activity of a PR_OPEN task (`WorkItems.lastActivity`).
+   */
+  setActivity(itemId: string, at: string) {
+    this.db.run(
+      `INSERT INTO work_pr_activity (item_id, at) VALUES (?, ?)
+       ON CONFLICT(item_id) DO UPDATE SET at = MAX(at, excluded.at)`,
+      itemId,
+      at,
+    )
+  }
+
   /** One reader's latest reading of the task's change; undefined = none yet. */
   review(itemId: string, reader: Reader = 'second'): StoredReview | undefined {
     const row = this.db.one<StoredRow>(

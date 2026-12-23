@@ -177,7 +177,7 @@ An MCP client cannot, whatever `server.mcp` says:
 - merge, approve or close a pull request. One exception is the operator's: in a repository with [`security.merge: auto`](configuration.md#merge-decision), a security task a client imports or queues may merge through GitHub's auto-merge, as it would without the client;
 - complete a task, or accept removed tests or changed check files (`verify`);
 - choose the model of a task or a run, the config, the branch or the sandbox profile;
-- skip the [preflight](tasks.md#preflight) or the overlap wait, or accept the preflight's recommendations;
+- skip the [preflight](tasks.md#preflight) or the overlap wait, also by [parking](tasks.md#park-a-task) the task that holds others back (`POST /api/tasks/:id/park` and `…/unpark` are refused), or accept the preflight's recommendations;
 - ask for an [approach](tasks.md#approach), or approve or correct one: `POST /api/tasks/:id/approach/approve` and `…/approach/correct` are refused, and so is an enqueue with `approach`;
 - split a task, start attempts, pick one, update a branch, send the second reader's findings;
 - change factory settings or the experiment flag.

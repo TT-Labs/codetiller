@@ -4,8 +4,10 @@ import {
   type TaskDetail,
   useEnqueue,
   useFixCi,
+  useParkTask,
   useSendReview,
   useSetExperiment,
+  useUnparkTask,
   useUpdateTask,
   useVerifyAgain,
 } from '../../api'
@@ -583,6 +585,65 @@ function Reading({ label, reading }: { label: string; reading: StoredReading }) 
   )
 }
 
+/**
+ * Parked or not, and the switch. A parked task holds no other task back; unparking brings the base
+ * branch in, or says when and how to. What either answered stays under it until the next click.
+ */
+function Parking({ data }: { data: TaskDetail }) {
+  const park = useParkTask(data.item.id)
+  const unpark = useUnparkTask(data.item.id)
+  const { parked } = data
+  if (!parked && !data.parkable && !unpark.data) return null
+  const busy = park.isPending || unpark.isPending
+  const said = park.data?.warning ?? unpark.data?.text
+  const error = park.error ?? unpark.error
+  return (
+    <div className="border-line border-t px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-13">
+        {parked ? (
+          <>
+            <Badge tone="warning">parked</Badge>
+            <span className="text-fg-muted">
+              since {when(parked.at)} {parked.by}: overlapping tasks do not wait for it, and the
+              factory keeps its auto-merge off.
+            </span>
+            <Button
+              className="h-7 px-2"
+              disabled={busy}
+              title="Take the task up again: the base branch is merged in and the result verified, as Update does. Conflicts go to the agent."
+              onClick={() => {
+                park.reset()
+                unpark.mutate()
+              }}
+            >
+              {unpark.isPending ? 'Unparking…' : 'Unpark'}
+            </Button>
+          </>
+        ) : data.parkable ? (
+          <>
+            <Button
+              className="h-7 px-2"
+              disabled={busy}
+              title="For work that waits on purpose, for a release say: tasks that change the same files no longer wait for this one, and the factory keeps its auto-merge off. You can still merge it on GitHub."
+              onClick={() => {
+                unpark.reset()
+                park.mutate()
+              }}
+            >
+              {park.isPending ? 'Parking…' : 'Park'}
+            </Button>
+            <span className="text-fg-subtle">
+              A parked task holds no other task back while its pull request waits.
+            </span>
+          </>
+        ) : null}
+      </div>
+      {said ? <p className="mt-2 text-13 text-fg-muted">{said}.</p> : null}
+      {error ? <ErrorBox error={error} className="mt-2" /> : null}
+    </div>
+  )
+}
+
 // a branch exists, no run is in flight and none waits for an answer (core's UPDATABLE)
 const UPDATABLE = ['REVIEW', 'PR_OPEN', 'FAILED']
 
@@ -636,6 +697,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           </div>
         ) : null}
       </div>
+      <Parking data={data} />
       <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 border-line border-t px-4 py-3">
         <Fact label="Verification">
           {v ? <Badge tone={v.tone}>{v.label}</Badge> : null}

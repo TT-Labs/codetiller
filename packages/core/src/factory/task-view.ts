@@ -2,7 +2,7 @@ import type { Harness } from '../config/config.js'
 import type { ModelChoice } from './deps.js'
 import type { ProofStatus } from './fix-round.js'
 import type { CiCheck, CiStatus } from './forge.js'
-import type { ApproachRecord, Preflight } from './items.js'
+import type { ApproachRecord, ParkedHow, ParkedRecord, Preflight } from './items.js'
 import type { EventCause, WorkEvent, WorkItem, WorkRun, WorkState } from './model.js'
 import type { FileHold } from './overlap.js'
 import type { PreflightReport, PreflightVerdict, ResolvedLimits } from './preflight.js'
@@ -324,6 +324,17 @@ export interface TaskHold {
   text: string
 }
 
+/** That a person parked the task: it holds no other task back. */
+export interface TaskParked {
+  /** since when */
+  at: string
+  /** who: as the proxy named them, or the comment's GitHub account; null = not known */
+  person: string | null
+  how: ParkedHow
+  /** by whom, in words; without a name, from where */
+  by: string
+}
+
 /** One of a group of attempts at the same work. */
 export interface TaskAttempt {
   id: string
@@ -380,6 +391,10 @@ export interface TaskView {
   order: TaskOrder | null
   /** null = its files overlap with no work in flight */
   hold: TaskHold | null
+  /** null = not parked */
+  parked: TaskParked | null
+  /** a person may park it: it has run or is being worked on, is not done and not parked */
+  parkable: boolean
   /** the attempts of its group, itself among them; null = not one of several */
   attempts: TaskAttempt[] | null
   /** run to try the factory itself: left out of the metrics */
@@ -387,6 +402,13 @@ export interface TaskView {
   /** null = its config file cannot be read any more */
   model: TaskModel | null
 }
+
+export const taskParked = (p: ParkedRecord, by: string): TaskParked => ({
+  at: p.at,
+  person: p.person,
+  how: p.how,
+  by,
+})
 
 export const taskItem = (i: WorkItem): TaskItem => ({
   id: i.id,

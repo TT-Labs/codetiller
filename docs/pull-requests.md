@@ -81,6 +81,17 @@ What happens:
 
 The worker polls pull requests; `tiller task sync` does it now.
 
+Some words after `/tiller` are commands to the factory and never reach the agent, when they are the whole comment (a signature after `—` aside):
+
+| Comment | What it does |
+| --- | --- |
+| `/tiller update` | [Brings the base branch in](#when-the-base-branch-moves). |
+| `/tiller ci` | [Sends the failing CI checks to the agent](#the-repositorys-ci). |
+| `/tiller park` | [Parks the task](#a-pull-request-that-waits-on-purpose): overlapping tasks no longer wait for it. |
+| `/tiller unpark` | Takes it up again, with the base branch brought in. |
+
+With more words it is a message: `/tiller park the old endpoint` goes to the agent.
+
 ### Who may command the agent
 
 Only a comment from someone who **may push to the repository** queues a run: its owner, or anyone whose permission on it is write, maintain or admin. Being a member of the organization or an invited collaborator is not enough: either may hold a read or triage role. So for every author but the owner the factory asks GitHub for that person's permission on the repository, and a permission it cannot read counts as none. Comments from anyone else never reach the agent, and neither does a `/tiller` that appears later in a comment instead of at its start.
@@ -102,7 +113,7 @@ The merge decision fails closed. One case to know: a head that touches a path of
 
 Otherwise the pull request stays a draft for a human, and the timeline says why (`auto-merge refused on PR #7 at 1a2b3c4: the repository does not allow auto-merge …`). While a required check has not reported yet, the timeline says `auto-merge waits …`. If GitHub could merge the pull request right away, it takes no auto-merge. The factory then marks the pull request ready and leaves one comment that a human may merge it; it does not merge it either. When the factory turns auto-merge on, the timeline names the setting that allowed it: `auto-merge enabled on PR #7 at 1a2b3c4 (squash): tiller.yaml factory.repos.acme/shop.security.merge is auto, merge_only allows patch`. See [Auto-merge](configuration.md#auto-merge) for when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
 
-A human on the pull request switches auto-merge off for that task. Any comment or review by an account that is not a bot (and not the factory's own), or a push by anyone other than the factory, makes the factory turn its auto-merge off on GitHub and record it on the timeline (`auto-merge stays off on PR #7 at 1a2b3c4: alice commented on the pull request (comment 42); …`). It does this once, and it never turns auto-merge on again for that task, on any later commit. A `/tiller` comment counts too. So to stop an auto-merge, comment on the pull request or push to it.
+A human on the pull request switches auto-merge off for that task. Any comment or review by an account that is not a bot (and not the factory's own), or a push by anyone other than the factory, makes the factory turn its auto-merge off on GitHub and record it on the timeline (`auto-merge stays off on PR #7 at 1a2b3c4: alice commented on the pull request (comment 42); …`). It does this once, and it never turns auto-merge on again for that task, on any later commit. A `/tiller` comment counts too, except a bare `/tiller park` or `/tiller unpark`. So to stop an auto-merge, comment on the pull request or push to it.
 
 - A merged pull request sets its task to `COMPLETED`, whether it was merged into the default branch or into the repository's `base`.
 - A pull request merged into `base` does not close its issue: GitHub ignores `Closes #N` outside the default branch. The issue closes when `base` reaches the default branch.
@@ -122,6 +133,16 @@ From then on the task is measured against the new base.
 A task in `WAITING_FOR_HUMAN` is not updated: the agent's question would be dropped and its unfinished work might be pushed. The task page shows no **Update** button then, `tiller task update` ends with an error, and `/tiller update` gets the reply `Update refused` on the pull request. Queue the task's run first, with the answer if the agent asked a question, and update after it. This also holds for a task that waits because the day's cost limit was spent.
 
 If the agent's run on the conflicts did not finish, the merge stays open. This happens when the [model API's rate limit](tasks.md#what-a-run-does) cut off every retry, or when the worker restarted during the run. The task is then `FAILED`. A further update is refused: `tiller task update` says `an update is still open: enqueue the task to finish it`, and `/tiller update` gets a reply on the pull request. To finish the merge, queue the task again: comment `/tiller` on the pull request, use the task page, or run `tiller task enqueue T-1`. Every run while a merge is open is told so, with the files git still records as conflicting. Its commit concludes the merge. After that, an update can bring in what the base branch got since.
+
+## A pull request that waits on purpose
+
+An open pull request holds back every task whose files [overlap](tasks.md#tasks-that-touch-the-same-files) with it. When it is finished but must wait, for a release say, park its task: comment `/tiller park`, use **Park** on the task page, or run `tiller task park T-1`. Overlapping tasks then start without it, and the factory does not turn on auto-merge. If GitHub's auto-merge was on by the factory and could not be turned off, the factory says so in a reply and tries again on every sync.
+
+You may still merge a parked pull request on GitHub: the task is completed as usual.
+
+`/tiller unpark` takes the task up again and brings the base branch in, as `/tiller update` does. The factory marks both comments with 👀 and replies only when there is something to say: the command could not be carried out, or the task could not be updated now and you do it later. Both work on a queued task too. While a run is under way, comments wait until it is over. See [Park a task](tasks.md#park-a-task).
+
+A pull request nobody touches lets go by itself after [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) (default 3). A person's comment or review keeps it active; a CI rerun or a bot's comment does not.
 
 ## The repository's CI
 

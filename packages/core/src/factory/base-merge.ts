@@ -6,10 +6,25 @@ import type { WorkItem } from './model.js'
 import { commitMessage } from './naming.js'
 import type { TaskRepo } from './repo.js'
 
+/**
+ * The task as it stands takes no update (asking again changes nothing until the task moves on), as
+ * opposed to an update that failed. `reason`: `unrun` = there is nothing of it to update, `waits` =
+ * it waits for a person, `state` = it is queued, running or done, `open` = an earlier merge is
+ * open, `elsewhere` = it started on another branch than the one it would target.
+ */
+export class UpdateRefused extends UserError {
+  constructor(
+    message: string,
+    readonly reason: 'unrun' | 'waits' | 'state' | 'open' | 'elsewhere',
+  ) {
+    super(message)
+  }
+}
+
 /** An earlier merge of the base branch into the task is still open: the agent's next run ends it. */
-export class OpenUpdateError extends UserError {
+export class OpenUpdateError extends UpdateRefused {
   constructor() {
-    super('an update is still open: enqueue the task to finish it')
+    super('an update is still open: enqueue the task to finish it', 'open')
   }
 }
 

@@ -411,6 +411,11 @@ Commands:
   update <id>                          bring the base branch (the one its pull request targets) into
                                        the task: clean merge → verify and push; conflicts → queued
                                        for the agent
+  park <id>                            the task holds no other task back while its pull request
+                                       waits (for a release, say), and the factory keeps its
+                                       auto-merge off; a merge on GitHub still completes it
+  unpark <id>                          take a parked task up again: brings the base branch in as
+                                       \`task update\` does, or says when and how to
   split <id>                           approve the split the preflight proposed: its parts become
                                        tasks, the original is cancelled
   attempts [options] <id>              try a task that has not run more than once, side by side:
@@ -609,6 +614,24 @@ Usage: tiller task update [options] <id>
 
 bring the base branch (the one its pull request targets) into the task: clean merge → verify and
 push; conflicts → queued for the agent
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task park --help
+Usage: tiller task park [options] <id>
+
+the task holds no other task back while its pull request waits (for a release, say), and the factory
+keeps its auto-merge off; a merge on GitHub still completes it
+
+Options:
+  -h, --help  display help for command
+
+$ tiller task unpark --help
+Usage: tiller task unpark [options] <id>
+
+take a parked task up again: brings the base branch in as \`task update\` does, or says when and how
+to
 
 Options:
   -h, --help  display help for command

@@ -178,6 +178,7 @@ export const EVENT_CAUSES = [
   'auto_merge_left',
   'auto_merge_refused',
   'auto_merge_waits',
+  'auto_merge_parked', // turned off because the task is parked: decided anew once it is not
   'base_merged', // an update merged the base branch into the task's branch
   'pr_conflict', // the forge finds the pull request conflicting with its base
   'no_pull_request', // a delivery that opened no pull request
@@ -261,6 +262,7 @@ export const EVENT_DETAILS = {
   auto_merge_left: AutoMergeDetail,
   auto_merge_refused: AutoMergeDetail,
   auto_merge_waits: AutoMergeDetail,
+  auto_merge_parked: AutoMergeDetail,
   /** the head of the base branch it merged, and whether that left conflicts */
   base_merged: z.object({ head: z.string().min(1), conflict: z.boolean() }),
   not_imported: PackageDetail,

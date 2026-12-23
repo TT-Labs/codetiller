@@ -425,10 +425,50 @@ describe('what the reading commands print', () => {
       Sort it by date
 
       waits      starts when T-1 (the part before it) is merged
-      waits      waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed
+      waits      waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed. Three ways out: wait, park T-1, or send this one out of order
 
       10:00:00 human   created"
     `)
+  })
+
+  it('`task park`, `task show` of a parked task and `task unpark`', async () => {
+    expect(await printed('park', ids.full)).toBe(
+      'T-1 is parked: overlapping tasks do not wait for it',
+    )
+    expect(await printed('show', ids.full)).toContain(
+      '\nparked     since 2026-12-01T10:00:00.000Z from the command line: overlapping tasks do not wait for it\n',
+    )
+    // the task it held says nothing about it, only what it waits for in its split
+    expect(
+      (await printed('show', ids.part)).split('\n').filter((l) => l.startsWith('waits')),
+    ).toEqual(['waits      starts when T-1 (the part before it) is merged'])
+    expect(await printed('park', ids.full)).toBe(
+      'T-1 is parked already: since 2026-12-01T10:00:00.000Z from the command line',
+    )
+    await expect(printed('park', ids.bare)).rejects.toThrow(
+      'T-3 has not run yet: it holds no other task back, there is nothing to park',
+    )
+    // no workspace here: nothing to bring the base branch into
+    expect(await printed('unpark', ids.full)).toBe(
+      'T-1 is unparked: the factory has no branch of it to update',
+    )
+    await expect(printed('unpark', ids.full)).rejects.toThrow('T-1 is not parked')
+    expect(await printed('show', ids.full)).not.toContain('\nparked  ')
+  })
+
+  it('`task park` says on stderr that auto-merge is still on; `task unpark` waits for its update', async () => {
+    const errors: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((m: string) => void errors.push(m))
+    vi.spyOn(factory, 'park').mockResolvedValue({ text: 'T-1 is parked', warning: 'still on' })
+    expect(await printed('park', ids.full)).toBe('T-1 is parked')
+    expect(errors).toEqual(['still on'])
+    let over = false
+    const done = Promise.resolve().then(() => {
+      over = true
+    })
+    vi.spyOn(factory, 'unpark').mockResolvedValue({ update: 'merged', text: 'unparked', done })
+    expect(await printed('unpark', ids.full)).toBe('unparked\nPR_OPEN')
+    expect(over).toBe(true)
   })
 
   it('`task approach`: approved, asked for, failed, none', async () => {

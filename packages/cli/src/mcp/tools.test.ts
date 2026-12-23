@@ -946,7 +946,7 @@ describe('untrusted text sits in its own field', () => {
             "files": [
               "src/a.ts",
             ],
-            "text": "waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed",
+            "text": "waits for T-1 (PR #7 open): both are expected to change src/a.ts. Starts when that pull request is merged or closed. Three ways out: wait, park T-1, or send this one out of order",
           },
         }
       `)

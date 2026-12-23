@@ -5,7 +5,7 @@ import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
 import { checkEventRows } from './event-rows.testing.js'
 import { Factory } from './factory.js'
-import type { Forge, PrComment, PrStatus } from './forge.js'
+import type { Forge, PrComment, PrReview, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
 import { seedState } from './state.testing.js'
 import { FAILED_CI, prComment, taskWithPr, withCi } from './test-support.testing.js'
@@ -398,4 +398,189 @@ it('a token that may not read CI does not stop the sync: comments on the PR are 
   await factory.syncPrs()
   expect(asked).toBe(1)
   expect(items.pulls.ci(item.id)).toBeUndefined()
+})
+
+it('/tiller park and /tiller unpark on the PR switch the task and queue nothing for the agent, also on a queued task', async () => {
+  for (const state of ['PR_OPEN', 'QUEUED'] as const) {
+    const { items, factory, item, comments } = await taskWithPr()
+    const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+    const acks: number[] = []
+    forge.acknowledge = async (_repo, c) => {
+      acks.push(c.id)
+    }
+    seedState(items, item.id, ['PR_OPEN'], state)
+    const said = [
+      // waits unseen on a queued task; the commands after it do not
+      ...(state === 'QUEUED' ? [prComment(20, '/tiller update')] : []),
+      prComment(21, '/tiller park\n\n— Claude on behalf of Jan Smrčka', { author: 'alice' }),
+    ]
+    forge.comments = async () => said
+    expect(await factory.syncPrs()).toEqual({ queued: [], closed: [], errors: [] })
+    expect(items.parked(item.id)).toMatchObject({ person: 'alice', how: 'pr' })
+    expect(items.events(item.id).at(-1)).toMatchObject({
+      actor: 'human',
+      person: null,
+      text: 'parked (PR comment by alice): overlapping tasks do not wait for it, and the factory keeps its auto-merge off',
+    })
+    expect((await factory.taskView(item.id))?.parked?.by).toBe(
+      'by alice in a comment on the pull request',
+    )
+    // once: the same comment again changes nothing
+    await factory.syncPrs()
+    expect(acks).toEqual([21])
+
+    // on a line of the diff it is a command too
+    said.push(prComment(22, '/tiller unpark', { source: 'review', path: 'a.txt', line: 1 }))
+    expect(await factory.syncPrs()).toEqual({ queued: [], closed: [], errors: [] })
+    expect(items.parked(item.id)).toBeUndefined()
+    expect(items.get(item.id)?.state).toBe(state)
+    expect(items.pendingMessages(item.id)).toEqual([])
+    expect(items.events(item.id).map((e) => e.kind)).not.toContain('enqueued')
+    // both went well: 👀 says so, no reply
+    expect(comments).toEqual([])
+    expect(acks).toEqual([21, 22])
+  }
+})
+
+it('/tiller park is ignored from someone who may not push; with more words it is a message for the agent', async () => {
+  const { items, factory, item } = await taskWithPr()
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  forge.comments = async () => [
+    prComment(21, '/tiller park', { association: 'NONE', author: 'eve' }),
+    prComment(22, 'please /tiller park'),
+  ]
+  await factory.syncPrs()
+  expect(items.parked(item.id)).toBeUndefined()
+  expect(items.pulls.feedbackSeen(item.id, 'comment', 21)).toBe(false)
+  forge.comments = async () => [prComment(23, '/tiller park the old endpoint')]
+  expect((await factory.syncPrs()).queued).toEqual([item.id])
+  expect(items.parked(item.id)).toBeUndefined()
+  expect(items.pendingMessages(item.id)).toEqual(['park the old endpoint'])
+})
+
+it('/tiller unpark brings the base branch in, and what it cannot do is a reply on the PR', async () => {
+  const fx = await taskWithPr()
+  const { items, factory, item, push, comments } = fx
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  const said = [prComment(20, '/tiller unpark')]
+  forge.comments = async () => said
+  await factory.syncPrs()
+  expect(comments.at(-1)).toContain(`**Not unparked:** ${item.id} is not parked.`)
+
+  // waiting for a person: unparked, and told how to update
+  await factory.park(item.id, { how: 'cli' })
+  push('other.txt', 'added on main\n')
+  seedState(items, item.id, ['PR_OPEN'], 'WAITING_FOR_HUMAN')
+  said.push(prComment(21, '/tiller unpark'))
+  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  expect(items.parked(item.id)).toBeUndefined()
+  expect(comments.at(-1)).toContain('**Unparked, not updated:**')
+  expect(comments.at(-1)).toContain('it needs an update: its base branch moved on')
+  expect(comments.at(-1)).toContain('`/tiller update` on the pull request')
+
+  // GitHub cannot be reached for the fetch: still parked, and it says so
+  seedState(items, item.id, ['WAITING_FOR_HUMAN'], 'PR_OPEN')
+  await factory.park(item.id, { how: 'cli' })
+  const { workspaces } = (factory as unknown as { deps: { workspaces: GitWorkspaces } }).deps
+  const fetch = workspaces.fetch.bind(workspaces)
+  workspaces.fetch = async () => {
+    throw new Error('no route to host')
+  }
+  said.push(prComment(22, '/tiller unpark'))
+  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  expect(items.parked(item.id)).toBeDefined()
+  expect(comments.at(-1)).toContain('the task stays parked (its timeline says why)')
+  expect(comments.at(-1)).toContain('Comment `/tiller unpark` to try again.')
+  // git's words may name paths of the host: they are for the timeline
+  expect(comments.at(-1)).not.toContain('no route to host')
+  expect(items.events(item.id).at(-1)?.text).toBe(
+    `/tiller unpark refused: ${item.id} stays parked, its update failed: no route to host`,
+  )
+  workspaces.fetch = fetch
+
+  // a conflict: the agent's, as after `/tiller update`
+  push('a.txt', 'main version\n')
+  said.push(prComment(23, '/tiller unpark'))
+  expect((await factory.syncPrs()).queued).toEqual([item.id])
+  expect(items.parked(item.id)).toBeUndefined()
+  expect(items.pendingMessages(item.id)[0]).toContain('these files have conflicts')
+})
+
+it('a pull request merged on GitHub while its task is parked completes the task', async () => {
+  const { items, factory, item, live } = withPr([])
+  await factory.park(item.id, { how: 'cli' })
+  live.status = { state: 'closed', merged: true, conflict: null }
+  expect((await factory.syncPrs()).closed).toEqual([item.id])
+  expect(items.get(item.id)?.state).toBe('COMPLETED')
+  expect((await factory.taskView(item.id))?.parked).toBeNull()
+})
+
+const DAY = 24 * 60 * 60 * 1000
+const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString()
+
+it('the sync keeps when a person last wrote on a PR; the factory, bots, CI and foreign pushes do not count', async () => {
+  const { items, factory, item, live } = withPr([], {
+    state: 'open',
+    merged: false,
+    conflict: false,
+    head: 'f'.repeat(40),
+    author: 'tiller-bot',
+  })
+  const forge = (factory as unknown as { deps: { forge: Forge } }).deps.forge
+  const reviews: PrReview[] = []
+  let asked = 0
+  forge.reviews = async () => {
+    asked++
+    return reviews
+  }
+  forge.ci = async () => ({ state: 'passed', failing: [], total: 1 })
+  // everything on the task is ten days old; the head is someone else's push
+  items.store.sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', ago(10), item.id)
+  const last = () => items.lastActivity([item.id]).get(item.id)
+  live.comments = [
+    prComment(1, 'Run 1 pushed', { author: 'tiller-bot', at: ago(1) }),
+    prComment(2, 'coverage 80 %', { author: 'codecov[bot]', at: ago(1) }),
+    prComment(3, 'hi', { author: 'ci-app', bot: true, at: ago(1) }),
+  ]
+  reviews.push({ id: 1, author: 'some-app[bot]', bot: true, state: 'COMMENTED', at: ago(1) })
+  const quiet = last()
+  await factory.syncPrs()
+  expect(last()).toBe(quiet)
+
+  // a person's comment, then a person's later review; no timeline entry for either
+  const entries = items.events(item.id).length
+  const comment = ago(4)
+  live.comments.push(prComment(4, 'looks odd', { author: 'eve', association: 'NONE', at: comment }))
+  await factory.syncPrs()
+  expect(last()).toBe(comment)
+  const review = ago(2)
+  reviews.push({ id: 2, author: 'alice', bot: false, state: 'APPROVED', at: review })
+  await factory.syncPrs()
+  expect(last()).toBe(review)
+  expect(items.events(item.id)).toHaveLength(entries)
+
+  // reviews that cannot be read stop nothing: the comments still count
+  forge.reviews = async () => {
+    throw new Error('502')
+  }
+  const later = ago(1)
+  live.comments.push(prComment(5, 'again', { author: 'eve', association: 'NONE', at: later }))
+  expect((await factory.syncPrs()).errors).toEqual([])
+  expect(last()).toBe(later)
+
+  // where nothing goes stale nobody asks for the reviews
+  forge.reviews = async () => {
+    asked++
+    return reviews
+  }
+  const deps = (factory as unknown as { deps: { queue?: object } }).deps
+  const before = asked
+  for (const queue of [
+    { overlap: 'hold', overlap_stale_days: 0 },
+    { overlap: 'off', overlap_stale_days: 3 },
+  ]) {
+    deps.queue = queue
+    await factory.syncPrs()
+  }
+  expect(asked).toBe(before)
 })

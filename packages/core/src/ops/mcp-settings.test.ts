@@ -57,6 +57,8 @@ it('an MCP client writes to create, enqueue, cancel, import and sync only', () =
     '/api/tasks/T-1/verify',
     '/api/tasks/T-1/complete',
     '/api/tasks/T-1/update',
+    '/api/tasks/T-1/park',
+    '/api/tasks/T-1/unpark',
     '/api/tasks/T-1/ci',
     '/api/tasks/T-1/review/send',
     '/api/tasks/T-1/split',

@@ -2258,7 +2258,7 @@ it('a task whose files overlap with an open pull request waits behind it after i
   expect(items.preflight(item.id)?.verdict).toBe('pass')
   const hold = factory.heldBy(item.id)
   expect(hold).toMatchObject({ id: other.id, why: 'pr', pr: 9, files: ['apps/api/shelves.go'] })
-  const said = `waits for ${other.id} (PR #9 open): both are expected to change apps/api/shelves.go. Starts when that pull request is merged or closed`
+  const said = `waits for ${other.id} (PR #9 open): both are expected to change apps/api/shelves.go. Starts when that pull request is merged or closed. Three ways out: wait, park ${other.id}, or send this one out of order`
   expect(hold?.text).toBe(said)
   // said once on the timeline, not on every pass of the queue
   await factory.drain()
@@ -2331,7 +2331,7 @@ it('a task that has run and waits for a person holds an overlapping one back', a
     id: other.id,
     why: 'started',
     waits: true,
-    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
+    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed). Three ways out: wait, park ${other.id}, or send this one out of order`,
   })
   seedState(items, other.id, ['WAITING_FOR_HUMAN'], 'CANCELLED')
   expect(factory.heldBy(item.id)).toBeNull()
@@ -2705,9 +2705,79 @@ it('factory.repos.<repo>.queue.overlap_stale_days overrides the factory: a quiet
   expect(factory.heldBy(item.id)).toMatchObject({
     id: other.id,
     waits: true,
-    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
+    text: `waits for ${other.id} (WAITING_FOR_HUMAN, no open pull request): both are expected to change apps/api/shelves.go. Starts once ${other.id} is done (its pull request merged or closed, or the task completed, cancelled or failed). Three ways out: wait, park ${other.id}, or send this one out of order`,
   })
   expect(factory.heldBy(item.id)?.stale).toBeUndefined()
+})
+
+it('a held task starts once the task it waits for is parked, and nothing names that one any more', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const other = await openPr(factory, items, ['apps/api/shelves.go'])
+  await factory.enqueue(item.id)
+  await factory.drain()
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+  expect(factory.heldBy(item.id)).toMatchObject({ id: other.id, waits: true })
+
+  const parked = await factory.park(other.id, { how: 'dashboard', person: 'jan' })
+  expect(parked).toEqual({ text: `${other.id} is parked: overlapping tasks do not wait for it` })
+  expect(items.parked(other.id)).toEqual({
+    at: expect.any(String),
+    person: 'jan',
+    how: 'dashboard',
+  })
+  expect(items.events(other.id).at(-1)).toMatchObject({
+    actor: 'human',
+    kind: 'state',
+    person: 'jan',
+    text: 'parked: overlapping tasks do not wait for it, and the factory keeps its auto-merge off',
+  })
+  expect(await factory.taskView(other.id)).toMatchObject({
+    item: { state: 'PR_OPEN' },
+    parked: { person: 'jan', how: 'dashboard', by: 'by jan' },
+    parkable: false,
+  })
+  expect(factory.heldBy(item.id)).toBeNull()
+  expect(await factory.drain()).toEqual([])
+  // started: (this fixture's repo has no lockfile: a write run stops at the dependency step)
+  expect(items.get(item.id)?.state).toBe('FAILED')
+
+  // parked again by someone else: it stays as it was, and says so
+  const events = items.events(other.id).length
+  const again = await factory.park(other.id, { how: 'cli' })
+  expect(again.text).toMatch(new RegExp(`^${other.id} is parked already: since \\S+ by jan$`))
+  expect(items.events(other.id)).toHaveLength(events)
+})
+
+it('only a task that has run or is being worked on, and is not done, can be parked', async () => {
+  const { items, factory, item } = await preflightFactory(answerWith(SMALL))
+  const by = { how: 'cli' } as const
+  const other = await openPr(factory, items, ['apps/api/shelves.go'])
+  for (const state of ['IMPORTED', 'QUEUED', 'WAITING_FOR_HUMAN'] as const) {
+    seedState(items, item.id, ['IMPORTED', 'QUEUED'], state)
+    await expect(factory.park(item.id, by)).rejects.toThrow(
+      `${item.id} has not run yet: it holds no other task back, there is nothing to park`,
+    )
+    expect(await factory.taskView(item.id)).toMatchObject({ parked: null, parkable: false })
+  }
+  for (const state of ['COMPLETED', 'CANCELLED'] as const) {
+    seedState(items, other.id, ['PR_OPEN', 'COMPLETED'], state)
+    await expect(factory.park(other.id, by)).rejects.toThrow(
+      `${other.id} is ${state}: it holds no other task back, there is nothing to park`,
+    )
+  }
+  await expect(factory.park('T-404', by)).rejects.toThrow('no task T-404')
+  await expect(factory.unpark(item.id, by)).rejects.toThrow(`${item.id} is not parked`)
+  expect(items.allParked().size).toBe(0)
+  // its first run is under way
+  seedState(items, item.id, ['WAITING_FOR_HUMAN'], 'RUNNING')
+  await factory.park(item.id, by)
+  expect(await factory.taskView(item.id)).toMatchObject({
+    parked: { person: null, by: 'from the command line' },
+  })
+  // done while parked: nothing to show, nothing to unpark
+  seedState(items, item.id, ['RUNNING'], 'COMPLETED')
+  expect((await factory.taskView(item.id))?.parked).toBeNull()
+  await expect(factory.unpark(item.id, by)).rejects.toThrow(`${item.id} is not parked`)
 })
 
 it('a held task can be sent out of order; a task without an estimate is not held back', async () => {

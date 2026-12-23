@@ -234,7 +234,7 @@ it('a task between rounds of the review loop holds an overlapping one back', () 
   })
   const said = hold && describeHold(hold)
   expect(said).toBe(
-    `waits for ${looping.id} (QUEUED, no open pull request): both are expected to change src/a.ts. Starts once ${looping.id} is done (its pull request merged or closed, or the task completed, cancelled or failed)`,
+    `waits for ${looping.id} (QUEUED, no open pull request): both are expected to change src/a.ts. Starts once ${looping.id} is done (its pull request merged or closed, or the task completed, cancelled or failed). Three ways out: wait, park ${looping.id}, or send this one out of order`,
   )
   // the timeline entry counts as held (metrics, the base moved when its turn comes)
   if (hold) items.say(mine.id, 'state', heldEvent(hold))
@@ -324,6 +324,7 @@ function age(items: WorkItems, id: string, days: number) {
   sql.run('UPDATE work_events SET at = ? WHERE item_id = ?', at, id)
   sql.run('UPDATE work_runs SET started_at = ?, finished_at = ? WHERE item_id = ?', at, at, id)
   sql.run('UPDATE work_pushes SET pushed_at = ? WHERE item_id = ?', at, id)
+  sql.run('UPDATE work_pr_activity SET at = ? WHERE item_id = ?', at, id)
 }
 
 it('a task in REVIEW or WAITING_FOR_HUMAN without activity for overlap_stale_days holds no one', () => {
@@ -442,7 +443,7 @@ it('reads when the work last moved for all tasks in flight in one query', () => 
   expect(items.lastActivity([]).size).toBe(0)
 })
 
-it('a running task, one between rounds and one with an open pull request in PR_OPEN never go stale', () => {
+it('a running task and one between rounds never go stale; a quiet one in PR_OPEN does', () => {
   const { items, task } = store()
   const mine = task(['src/a.ts'])
   const running = task(['src/a.ts'])
@@ -454,8 +455,15 @@ it('a running task, one between rounds and one with an open pull request in PR_O
   seedState(items, pr.id, ['IMPORTED'], 'PR_OPEN')
   items.pulls.setPr(pr.id, { number: 2, url: 'u' })
   age(items, pr.id, 30)
+  expect(holdIn(items, inFlight(items, new Set()), mine.id)).toBeUndefined()
+  expect(idleOverlap(items, inFlight(items, new Set()), mine.id)).toMatchObject({
+    id: pr.id,
+    stale: { days: 30, after: 3 },
+  })
+  // the same task running again (an update, a follow-up run): it holds, however long it was quiet
+  seedState(items, pr.id, ['PR_OPEN'], 'RUNNING')
   expect(holdIn(items, inFlight(items, new Set()), mine.id)).toMatchObject({ id: pr.id })
-  seedState(items, pr.id, ['PR_OPEN'], 'COMPLETED')
+  seedState(items, pr.id, ['RUNNING'], 'COMPLETED')
   const looping = task(['src/a.ts'])
   seedState(items, looping.id, ['IMPORTED'], 'RUNNING')
   ran(items, looping.id)
@@ -486,4 +494,109 @@ it("a repository may set its own queue.overlap_stale_days; checked as the factor
   expect(() => repoSettings({ 'o/r': { queue: { overlap_stale_days: '3' } } })).toThrow(
     /factory\.repos\.o\/r: queue\.overlap_stale_days: /,
   )
+})
+
+/** a task with an open pull request, in PR_OPEN, whose estimate names `src/a.ts` */
+function prOpen({ items, task }: ReturnType<typeof store>, number = 2) {
+  const pr = task(['src/a.ts'])
+  seedState(items, pr.id, ['IMPORTED'], 'RUNNING')
+  ran(items, pr.id)
+  items.pulls.addPush(pr.id, 'abc123')
+  items.pulls.setPr(pr.id, { number, url: 'u' })
+  seedState(items, pr.id, ['RUNNING'], 'PR_OPEN')
+  return pr
+}
+
+it('a pull request nobody touched for overlap_stale_days holds no one, whatever CI and bots did since', () => {
+  const s = store()
+  const { items, task } = s
+  const mine = task(['src/a.ts'])
+  const pr = prOpen(s)
+  const hold = (staleDays?: number) =>
+    holdIn(items, inFlight(items, new Set()), mine.id, staleDays === undefined ? {} : { staleDays })
+  expect(hold()).toMatchObject({ id: pr.id, why: 'pr' })
+  age(items, pr.id, 2)
+  expect(hold()).toMatchObject({ id: pr.id })
+  age(items, pr.id, 4)
+  // CI ran again, the sync wrote about it: the factory's entries, not activity
+  items.pulls.setCi(pr.id, { head: 'abc123', state: 'passed', failing: [], total: 2 })
+  items.event(pr.id, 'factory', 'pr', 'CI passed on PR #2 at abc1234')
+  expect(hold()).toBeUndefined()
+  const named = idleOverlap(items, inFlight(items, new Set()), mine.id)
+  expect(named && describeHold(named)).toBe(
+    `overlaps with ${pr.id} (PR_OPEN, PR #2 open, no activity for 4 days): both are expected to change src/a.ts. Does not wait for a task without activity for 3 days`,
+  )
+  // 0 = never, and a longer setting still holds
+  expect(hold(0)).toMatchObject({ id: pr.id })
+  expect(hold(5)).toMatchObject({ id: pr.id })
+  // a push of the factory counts
+  items.pulls.addPush(pr.id, 'def456')
+  expect(hold()).toMatchObject({ id: pr.id })
+})
+
+it("a person's review or comment keeps a PR_OPEN task from going stale; the latest one counts", () => {
+  const s = store()
+  const { items, task } = s
+  const mine = task(['src/a.ts'])
+  const pr = prOpen(s)
+  age(items, pr.id, 10)
+  const hold = () => holdIn(items, inFlight(items, new Set()), mine.id)
+  const ago = (days: number) => new Date(Date.now() - days * DAY - 60_000).toISOString()
+  expect(hold()).toBeUndefined()
+  items.pulls.setActivity(pr.id, ago(1))
+  expect(hold()).toMatchObject({ id: pr.id })
+  // an older one read later (a comment was deleted) does not take it back
+  items.pulls.setActivity(pr.id, ago(8))
+  expect(hold()).toMatchObject({ id: pr.id })
+  // it is activity of a pull request that waits for its reviewer, not of a task that waits elsewhere
+  seedState(items, pr.id, ['PR_OPEN'], 'WAITING_FOR_HUMAN')
+  expect(hold()).toBeUndefined()
+  seedState(items, pr.id, ['WAITING_FOR_HUMAN'], 'PR_OPEN')
+  items.store.sql.run('UPDATE work_pr_activity SET at = ?', ago(5))
+  expect(hold()).toBeUndefined()
+})
+
+it('a parked task neither holds nor is named, in any state; it holds again once unparked', () => {
+  const s = store()
+  const { items, task } = s
+  const mine = task(['src/a.ts'])
+  const pr = prOpen(s)
+  const flight = () => inFlight(items, new Set())
+  expect(items.setParked(pr.id, 'cli')).toBe(true)
+  // once: who and when stay
+  expect(items.setParked(pr.id, 'dashboard', 'jan')).toBe(false)
+  expect(items.parked(pr.id)).toMatchObject({ how: 'cli', person: null })
+  for (const state of ['PR_OPEN', 'RUNNING', 'QUEUED', 'REVIEW', 'FAILED'] as const) {
+    seedState(items, pr.id, ['PR_OPEN', 'RUNNING', 'QUEUED', 'REVIEW', 'FAILED'], state)
+    expect(holdIn(items, flight(), mine.id)).toBeUndefined()
+    expect(idleOverlap(items, flight(), mine.id)).toBeUndefined()
+    expect(holdIn(items, inFlight(items, new Set([pr.id])), mine.id)).toBeUndefined()
+  }
+  seedState(items, pr.id, ['FAILED'], 'PR_OPEN')
+  // stale as well: still not named
+  age(items, pr.id, 9)
+  expect(idleOverlap(items, flight(), mine.id)).toBeUndefined()
+  // another task in flight holds as before
+  const other = prOpen(s, 3)
+  expect(holdIn(items, flight(), mine.id)).toMatchObject({ id: other.id })
+  items.setParked(other.id, 'pr', 'alice')
+  expect(items.clearParked(pr.id)).toBe(true)
+  expect(items.clearParked(pr.id)).toBe(false)
+  items.event(pr.id, 'human', 'state', 'unparked')
+  expect(holdIn(items, flight(), mine.id)).toMatchObject({ id: pr.id })
+})
+
+it('every wait says what it waits for and names the three ways out', () => {
+  const base: FileHold = { id: 'T-9', state: 'RUNNING', why: 'running', files: ['a.ts'] }
+  const texts = [
+    describeHold(base),
+    describeHold({ ...base, state: 'QUEUED', why: 'started' }),
+    describeHold({ ...base, state: 'PR_OPEN', why: 'pr', pr: 2 }),
+  ]
+  for (const text of texts)
+    expect(text).toMatch(
+      /^waits for T-9.*\. Three ways out: wait, park T-9, or send this one out of order$/,
+    )
+  // an overlap it does not wait for needs no way out
+  expect(describeHold({ ...base, state: 'FAILED' })).not.toContain('park')
 })
