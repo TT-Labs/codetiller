@@ -54,6 +54,8 @@ it('measures delivery, first pass, interventions and cost per delivered task', (
         turns: 3,
         duration_s: 9,
       },
+      // an approach written before the run is part of what the task cost
+      approachCost: 0.2,
     }),
     // delivered after review feedback: two runs, one intervention; later merged
     task({
@@ -102,9 +104,9 @@ it('measures delivery, first pass, interventions and cost per delivered task', (
     runs: 4,
     firstPassRate: 0.5,
   })
-  expect(m.total.cost_usd).toBeCloseTo(0.85)
-  expect(m.total.costPerDelivered).toBeCloseTo(0.425)
-  expect(m.total.costPerAccepted).toBeCloseTo(0.85)
+  expect(m.total.cost_usd).toBeCloseTo(1.05)
+  expect(m.total.costPerDelivered).toBeCloseTo(0.525)
+  expect(m.total.costPerAccepted).toBeCloseTo(1.05)
   expect(m.total.interventionsPerTask).toBeCloseTo(1 / 3)
   expect(Object.fromEntries(m.funnel.map((f) => [f.stage, f.tasks]))).toEqual({
     Created: 5,

@@ -172,6 +172,7 @@ export class Factory {
             model: store.getConfig(runs.at(-1)?.config_id ?? '')?.model,
             events: this.items.events(item.id),
             preflight: this.items.preflight(item.id),
+            approachCost: this.items.approach(item.id)?.cost_usd ?? 0,
             reviewCost: this.items.pulls.reviewCost(item.id),
             pr: this.items.pulls.pr(item.id),
           }

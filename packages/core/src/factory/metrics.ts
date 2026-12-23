@@ -10,6 +10,8 @@ export interface TaskFacts {
   model?: string
   events: WorkEvent[]
   preflight?: Preflight
+  /** what writing the task's approach cost */
+  approachCost?: number
   /** what the second reader's readings of this task cost */
   reviewCost?: number
   pr?: { number: number; url: string }
@@ -33,7 +35,7 @@ export interface GroupMetrics {
   /** human messages after work started: answers to questions and review feedback */
   interventions: number
   runs: number
-  /** runs and preflights of every task in the group, wasted ones included */
+  /** runs, preflights, approaches and readings of every task in the group, wasted ones included */
   cost_usd: number
   agent_s: number
   interventionsPerTask: number | null
@@ -131,6 +133,7 @@ function group(tasks: TaskFacts[]): GroupMetrics {
     (t) =>
       t.runs.reduce((s, r) => s + (r.cost_usd ?? 0), 0) +
       (t.preflight?.cost_usd ?? 0) +
+      (t.approachCost ?? 0) +
       (t.reviewCost ?? 0),
   )
   const asked = sum(interventions)

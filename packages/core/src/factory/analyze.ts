@@ -42,6 +42,8 @@ export interface AnalyzedTask {
   runs: AnalyzedRun[]
   events: WorkEvent[]
   preflight?: { cost_usd: number | null; duration_s: number | null }
+  /** the approach written before the first run; undefined = none */
+  approach?: { cost_usd: number | null }
   readings: Reading[]
   /** the review loop (`review-loop.ts`) as stored; undefined = it never ran on the task */
   loop?: TaskLoop
@@ -114,7 +116,8 @@ export interface Analysis {
     /** the deep reader's, of changes to a path of `review.deep` */
     deepReadings: Spend
     preflights: Spend
-    /** what the tasks cost: runs, readings, deep readings, preflights */
+    approaches: Spend
+    /** what the tasks cost: runs, readings, deep readings, preflights, approaches */
     total_usd: number
     /**
      * `tiller task review --reread` batches started in the period (`--since`; of all
@@ -357,17 +360,20 @@ export function analyze(
   const readings = tasks.flatMap((t) => t.readings.filter(isSecond))
   const deepReadings = tasks.flatMap((t) => t.readings.filter((r) => !isSecond(r)))
   const preflights = tasks.flatMap((t) => (t.preflight ? [t.preflight] : []))
+  const approaches = tasks.flatMap((t) => (t.approach ? [t.approach] : []))
   const spend = {
     runs: { count: runs.length, cost_usd: sumOf(runs, (r) => r.cost_usd) },
     readings: { count: readings.length, cost_usd: sumOf(readings, (r) => r.cost_usd) },
     deepReadings: { count: deepReadings.length, cost_usd: sumOf(deepReadings, (r) => r.cost_usd) },
     preflights: { count: preflights.length, cost_usd: sumOf(preflights, (p) => p.cost_usd) },
+    approaches: { count: approaches.length, cost_usd: sumOf(approaches, (p) => p.cost_usd) },
   }
   const total =
     spend.runs.cost_usd +
     spend.readings.cost_usd +
     spend.deepReadings.cost_usd +
-    spend.preflights.cost_usd
+    spend.preflights.cost_usd +
+    spend.approaches.cost_usd
   // the second reader's readings (deep readings are always full): full and round ones apart
   const scoped = (scope: string) => {
     const of = readings.filter((r) => (r.scope ?? 'full') === scope)
@@ -606,6 +612,8 @@ export async function loadAnalyzedTasks(
           })),
         )
         const preflight = items.preflight(item.id)
+        // an approach asked for but never run is none
+        const approach = items.approach(item.id)
         return {
           item,
           runs,
@@ -615,6 +623,8 @@ export async function loadAnalyzedTasks(
             cost_usd: preflight.cost_usd,
             duration_s: preflight.duration_s,
           },
+          approach:
+            approach && approach.run_id !== null ? { cost_usd: approach.cost_usd } : undefined,
           readings: store.sql.all<Reading>(
             'SELECT run_id, reader, verdict, cost_usd, duration_s, created_at, scope FROM work_reviews WHERE item_id = ? ORDER BY created_at',
             item.id,
@@ -706,6 +716,7 @@ export function renderAnalysis(a: Analysis): string {
     `readings    ${String(s.readings.count).padStart(5)}  ${usd(s.readings.cost_usd)}`,
     `deep reads  ${String(s.deepReadings.count).padStart(5)}  ${usd(s.deepReadings.cost_usd)}`,
     `preflights  ${String(s.preflights.count).padStart(5)}  ${usd(s.preflights.cost_usd)}`,
+    `approaches  ${String(s.approaches.count).padStart(5)}  ${usd(s.approaches.cost_usd)}`,
     `total              ${usd(s.total_usd)}`,
     `reread      ${String(s.reread.count).padStart(5)}  ${usd(s.reread.cost_usd)}  tiller task review --reread: ${batchWords(s.reread)}${a.filter.repo ? ', all repositories' : ''}; not in the total, no task's cost, no budget`,
     ...(s.followups.batches
