@@ -64,6 +64,7 @@ import { brokenMergeMessage, checks, ciMessage, conflictMessage } from './messag
 import { CLOSABLE, QUEUEABLE, type Via, type WorkItem, type WorkState } from './model.js'
 import { exists } from './paths.js'
 import type { PrSyncState } from './pulls.js'
+import type { TaskRepo } from './repo.js'
 import type { Project } from './tracker.js'
 import { acceptChecks, acceptRemoved } from './verify.js'
 
@@ -1232,7 +1233,7 @@ export class Sync {
   ): Promise<{ result: 'current' | 'merged' | 'conflict'; done: Promise<void> }> {
     const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
-    if (!(await repo.exists()))
+    if (await this.unrun(item, repo))
       throw new UserError('the task has not run yet: there is nothing to update')
     // An earlier update's merge is still open: its agent run was cut off by the model API's rate
     // limit until the retries ran out, or a worker restart ended it. Committing the work in
@@ -1303,6 +1304,15 @@ export class Sync {
     return { result: 'merged', done }
   }
 
+  /**
+   * Nothing of the task to update or verify: no workspace, or one that only its preflight or
+   * approach made (no run, no commit on the branch). Such a task is still at its gate, or before it.
+   */
+  private async unrun(item: WorkItem, repo: TaskRepo) {
+    if (!(await repo.exists())) return true
+    return this.items.runs(item.id).length === 0 && (await repo.head()) === item.base_commit
+  }
+
   /** A clean merge of the task's branch: verify the result, push it, tell the PR. No agent run. */
   private async publishUpdate(
     item: WorkItem,
@@ -1370,7 +1380,8 @@ export class Sync {
   ): Promise<{ accepted: string[]; done: Promise<void> }> {
     const item = this.base.mustGet(id)
     const repo = this.base.paths.repo(id)
-    if (!(await repo.exists())) throw new UserError('the task has not run yet: nothing to verify')
+    if (await this.unrun(item, repo))
+      throw new UserError('the task has not run yet: nothing to verify')
     if (!this.items.transition(id, VERIFIABLE, 'RUNNING'))
       throw new UserError(`can't verify a ${item.state} task`)
     let accepted: string[] = []

@@ -2779,6 +2779,35 @@ it('update: a clean merge moves the base and goes through verification without a
   expect(items.runs(item.id)).toEqual([])
 })
 
+it('update and verify are refused on a task that waits at its gate and has not run', async () => {
+  const report = { summary: 's', files: ['a.ts'], concepts: ['x'], questions: ['By date?'] }
+  const { root, items, factory, item } = await preflightFactory(answerWith(report))
+  await factory.enqueue(item.id)
+  await factory.execute(item.id)
+  expect(items.get(item.id)?.state).toBe('WAITING_FOR_HUMAN')
+  // the base branch moves while the task waits for its answer
+  const remote = join(root, 'remote')
+  writeFileSync(join(remote, 'other.txt'), 'added on main\n')
+  execFileSync('git', ['add', '-A'], { cwd: remote })
+  execFileSync(
+    'git',
+    ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'main: other'],
+    { cwd: remote },
+  )
+  const repo = (factory as unknown as { base: FactoryBase }).base.paths.repo(item.id)
+  const head = await repo.head()
+  await expect(factory.update(item.id)).rejects.toThrow('the task has not run yet')
+  // the gate stands: no merge commit, and its answer still starts the first run
+  expect(items.get(item.id)).toMatchObject({ state: 'WAITING_FOR_HUMAN', base_commit: head })
+  expect(await repo.head()).toBe(head)
+  await factory.enqueue(item.id, 'By date.')
+  expect(items.get(item.id)?.state).toBe('QUEUED')
+
+  items.transition(item.id, ['QUEUED'], 'FAILED')
+  await expect(factory.verifyAgain(item.id)).rejects.toThrow('the task has not run yet')
+  expect(items.get(item.id)?.state).toBe('FAILED')
+})
+
 it('update: a conflict is handed to the agent with the files named; the base moves', async () => {
   const { items, factory, item, ws, repo, push } = await taskWithPr()
   const main = push('a.txt', 'main version\n')
