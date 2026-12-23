@@ -48,9 +48,16 @@ export async function lockfiles(
   log: (m: string) => void,
 ): Promise<{ head: string } | { fail: string }> {
   let r: LockfileResult
+  const records = base.items
+    .events(item.id)
+    .flatMap((e) => detailOf(e, 'lockfile_written') ?? detailOf(e, 'lockfile_in_step') ?? [])
   try {
     const profile = await base.profiles.forTask(item)
-    r = await updateLockfiles({ sandbox: base.deps.sandbox, profile, repo, log }, from, head)
+    r = await updateLockfiles(
+      { sandbox: base.deps.sandbox, profile, repo, records, log },
+      from,
+      head,
+    )
   } catch (e) {
     r = { status: 'fail', note: `lockfile step failed: ${(e as Error).message.slice(0, 500)}` }
   }
@@ -63,9 +70,10 @@ export async function lockfiles(
   }
   const ran = r.commands.map((c) => `\`${c}\``).join(', ')
   if (!r.files.length) {
-    base.items.event(item.id, 'factory', 'state', `lockfile in step with the manifests (${ran})`, {
-      runId: of.run?.id,
-    })
+    // kept like a write: the next delivery finds the lockfile made already
+    const detail = { commands: r.commands, commit: head, derived: r.derived, base: from }
+    const text = `lockfile in step with the manifests (${ran})`
+    base.items.say(item.id, 'state', { text, cause: 'lockfile_in_step', detail }, of.run?.id)
     return { head }
   }
   let after: string | undefined
@@ -90,6 +98,7 @@ export async function lockfiles(
     commands: r.commands,
     commit: after.slice(0, 8),
     derived: r.derived,
+    base: from,
   }
   base.items.say(item.id, 'state', lockfileWrittenEvent(wrote), of.run?.id)
   if (lost.length)

@@ -17,7 +17,7 @@ import { expect, it, onTestFinished } from 'vitest'
 import { type RepoProfile, RepoProfileSchema } from '../profile/profile.js'
 import { installAccess } from '../sandbox/registry.js'
 import type { ExecRequest, ExecResult, Sandbox } from '../sandbox/sandbox.js'
-import { keepIndexForm, lockCommand, unproxy, updateLockfiles } from './lockfile.js'
+import { dependencyPart, keepIndexForm, lockCommand, unproxy, updateLockfiles } from './lockfile.js'
 import { TaskRepo } from './repo.js'
 
 const g = (cwd: string, ...a: string[]) =>
@@ -581,7 +581,8 @@ it('npm: the step rewrites npm-shrinkwrap.json, whether the profile names it or 
       status: 'ok',
       files: ['npm-shrinkwrap.json'],
       commands: ['npm install --package-lock-only --ignore-scripts --no-audit --no-fund'],
-      derived: ['npm-shrinkwrap.json'],
+      // package-lock.json beside it is the base's still
+      derived: Object.keys(files),
       replaced: [],
     })
     expect(readFileSync(join(ws, 'npm-shrinkwrap.json'), 'utf8')).toBe(shrinkwrap('4.18.0'))
@@ -652,7 +653,11 @@ it("a lockfile the base did not have is made from the manifests alone, never fro
   const head = (await repo.commitAll('web')) as string
   const pm = packageManager(bumps('web/pnpm-lock.yaml'))
   const r = await updateLockfiles({ ...pm, profile, repo }, base, head)
-  expect(r).toMatchObject({ status: 'ok', derived: ['web/pnpm-lock.yaml'] })
+  expect(r).toMatchObject({
+    status: 'ok',
+    files: ['web/pnpm-lock.yaml'],
+    derived: ['pnpm-lock.yaml', 'web/pnpm-lock.yaml'],
+  })
   expect(readFileSync(join(ws, 'web', 'pnpm-lock.yaml'), 'utf8')).toBe(
     'made anew\nlodash: 4.18.0\n',
   )
@@ -773,11 +778,13 @@ it('a lockfile edited without a manifest of its install stays as the agent left 
 }, 30_000)
 
 it('after the base branch was merged in, starts from the lockfile the base branch has now', async () => {
-  const { root, ws, repo } = await ownTask({ 'pnpm-lock.yaml': LOCK })
+  const { root, ws, repo } = await ownTask({ 'pnpm-lock.yaml': `${LOCK}${'\n'.repeat(9)}end\n` })
   writeFileSync(join(ws, 'package.json'), BUMP)
+  // an entry of the agent's, away from what the base branch changes: the merge keeps both
+  writeFileSync(join(ws, 'pnpm-lock.yaml'), `${LOCK}${'\n'.repeat(9)}end, evil\n`)
   await repo.commitAll('bump')
   const src = join(root, 'src')
-  const newer = LOCK.replace('sha512-good', 'sha512-newer')
+  const newer = `${LOCK.replace('sha512-good', 'sha512-newer')}${'\n'.repeat(9)}end\n`
   writeFileSync(join(src, 'pnpm-lock.yaml'), newer)
   g(src, 'commit', '-qam', 'main: newer qs')
   const main = g(src, 'rev-parse', 'HEAD')
@@ -789,3 +796,50 @@ it('after the base branch was merged in, starts from the lockfile the base branc
   await updateLockfiles({ ...pm, profile: PROFILE, repo }, base, head)
   expect(readFileSync(join(ws, 'pnpm-lock.yaml'), 'utf8')).toBe(newer.replace('4.17.20', '4.18.0'))
 }, 30_000)
+
+it('a manifest edit that decides no dependency keeps a fix made in the lockfile alone', async () => {
+  const manifest = (more: object) =>
+    `${JSON.stringify({ dependencies: { lodash: '4.17.20' }, ...more })}\n`
+  const FIXED = LOCK.replace('sha512-good', 'sha512-fixed')
+  for (const [more, config, kept] of [
+    [{ scripts: { a: 'b' }, version: '2.0.0', jest: {} }, null, true],
+    [{ overrides: { qs: '6.11.0' } }, null, false],
+    [{ workspaces: ['packages/*'] }, null, false],
+    [{ scripts: { a: 'b' } }, '.npmrc', false],
+  ] as const) {
+    const { ws, repo, base } = await ownTask({
+      'package.json': manifest({}),
+      'pnpm-lock.yaml': LOCK,
+    })
+    writeFileSync(join(ws, 'package.json'), manifest(more))
+    if (config) writeFileSync(join(ws, config), 'x=y\n')
+    writeFileSync(join(ws, 'pnpm-lock.yaml'), FIXED)
+    const head = (await repo.commitAll('fix')) as string
+    const pm = packageManager(() => {})
+    const r = await updateLockfiles({ ...pm, profile: PROFILE, repo }, base, head)
+    expect(readFileSync(join(ws, 'pnpm-lock.yaml'), 'utf8')).toBe(kept ? FIXED : LOCK)
+    // the agent's entries are in it: nothing is claimed for it
+    expect(r).toMatchObject({ status: 'ok', derived: kept ? [] : ['pnpm-lock.yaml'] })
+  }
+}, 30_000)
+
+it('compares manifests by what decides the lockfile, as a whole where that cannot be told', () => {
+  const same = (path: string, a: string, b: string) =>
+    dependencyPart(path, a) === dependencyPart(path, b)
+  expect(same('package.json', '{"scripts":{"a":"b"},"version":"1.0.0"}', '{}')).toBe(true)
+  // a workspace package is linked by its version
+  expect(same('packages/a/package.json', '{"version":"1.0.0"}', '{"version":"2.0.0"}')).toBe(false)
+  expect(same('package.json', '{"pnpm":{"overrides":{"a":"1"}}}', '{}')).toBe(false)
+  // a key twice, or no JSON: any edit counts
+  expect(same('package.json', '{"scripts":{},"scripts":{}}', '{"scripts":{}}')).toBe(false)
+  expect(same('package.json', '{', '{ ')).toBe(false)
+  const py = (more: string) => `[project]\nname = "p"\ndependencies = ["idna"]\n${more}`
+  expect(
+    same('pyproject.toml', py('version = "1"\n[tool.ruff]\nx = 1\n'), py('version = "2"\n')),
+  ).toBe(true)
+  expect(same('pyproject.toml', py('[tool.uv]\nx = 1\n'), py(''))).toBe(false)
+  expect(
+    same('pyproject.toml', py('dynamic = ["version"]\n'), py('dynamic = ["version"] # x\n')),
+  ).toBe(false)
+  expect(same('go.mod', 'module a\n', 'module a // x\n')).toBe(false)
+})

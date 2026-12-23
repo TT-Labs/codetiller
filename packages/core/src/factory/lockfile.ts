@@ -1,11 +1,16 @@
 import { chmod, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { parse as parseToml } from 'smol-toml'
+import { installFile } from '../profile/install-files.js'
 import type { RepoProfile } from '../profile/profile.js'
 import { type Install, installGrant, installsOf } from '../sandbox/deps.js'
 import type { InstallAccess } from '../sandbox/registry.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { stableStringify } from '../util/hash.js'
 import { linkFree } from '../util/links.js'
+import { isAncestor } from './git-read.js'
 import type { TaskRepo } from './repo.js'
+import { parseJson } from './resolved-version.js'
 import { shellQuote } from './verdict.js'
 
 /**
@@ -20,7 +25,9 @@ import { shellQuote } from './verdict.js'
  *
  * A package manager keeps the entries of the lockfile it finds as long as they fit the manifests,
  * so the step starts from the lockfile of the base, not from the one the agent may have edited:
- * what comes out is made of the base's lockfile, the manifests and the registry. A `lock` command
+ * what comes out is made of the base's lockfile, the manifests and the registry. It is made once:
+ * while nothing it is made of changes on the branch it is not resolved again, or a release on the
+ * registry would change a branch that nobody touched ({@link startOf}). A `lock` command
  * of the profile's own runs on the change as it is: whether it writes a lockfile anew is not known.
  */
 
@@ -171,20 +178,31 @@ export interface LockfileDeps {
   /** the profile of the task's base: what the agent wrote into `.factory/` decides nothing */
   profile: RepoProfile
   repo: TaskRepo
+  /** what the step left on the timeline of the task, oldest first */
+  records?: LockfileRecord[]
   log?: (m: string) => void
 }
 
+/** An earlier run of the step: the lockfiles that are at `commit` as it makes them from `base`. */
+export interface LockfileRecord {
+  files?: string[]
+  commands: string[]
+  commit: string
+  derived?: string[]
+  base?: string
+}
+
 export type LockfileResult =
-  /** no manifest changed, or none with a lockfile to write */
+  /** no manifest changed, none with a lockfile to write, or the lockfiles are the step's already */
   | { status: 'none' }
   /** `files`: what changed in the workspace (empty: the lockfile was already in step) */
   | {
       status: 'ok'
       files: string[]
       commands: string[]
-      /** those of `files` made from the base's lockfile: no entry of the agent's is in them */
+      /** the lockfiles made from the base's, written or already so: no entry of the agent's is in them */
       derived: string[]
-      /** those of `derived` that held something else than the base's lockfile at the head */
+      /** those of `files` that held something else than the base's lockfile at the head */
       replaced: string[]
     }
   /** `written`: what the step had already changed in the workspace, for the caller to restore */
@@ -196,6 +214,8 @@ interface Step {
   outputs: string[]
   /** those of `outputs` the command makes from the base's lockfile, put there before it runs */
   derived: string[]
+  /** does the package manager read this file for them (a manifest, its settings)? */
+  reads: (path: string) => boolean
 }
 
 const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s)
@@ -240,6 +260,7 @@ async function plan(
         outputs: modules.flatMap((d) => [at(d, 'go.mod'), at(d, 'go.sum')]),
         // go.mod is the manifest: what it says is the agent's
         derived: own ? modules.map((d) => at(d, 'go.sum')) : [],
+        reads: (p) => readsFor(install, p),
       })
       continue
     }
@@ -260,7 +281,12 @@ async function plan(
     const outputs = NPM_LOCKFILES.includes(basename(install.lockfile))
       ? NPM_LOCKFILES.map((f) => at(dirOf(install.lockfile), f))
       : [install.lockfile]
-    steps.push({ command: how.command, outputs, derived: ownCommand(install) ? outputs : [] })
+    steps.push({
+      command: how.command,
+      outputs,
+      derived: ownCommand(install) ? outputs : [],
+      reads: (p) => readsFor(install, p),
+    })
   }
   return steps
 }
@@ -271,6 +297,130 @@ const GO_TIDY = 'go mod tidy'
 function ownCommand(install: Pick<Install, 'lockfile' | 'lock'>): boolean {
   const how = lockCommand(install.lockfile)
   return !!how && 'command' in how && (!install.lock || install.lock === how.command)
+}
+
+/** Does the package manager of `install` read `path` when it writes the lockfile? */
+function readsFor(install: Pick<Install, 'lockfile' | 'lock'>, path: string): boolean {
+  const name = basename(path)
+  if (MANIFESTS.includes(name)) return concerns(install, path)
+  if ([...JS_LOCKFILES, ...PY_LOCKFILES, 'go.sum'].includes(name)) return false
+  const file = installFile(path)
+  const manifest = manifestOf(install.lockfile)
+  const own = manifest === 'package.json' ? 'js' : manifest === 'go.mod' ? 'go' : 'py'
+  return !!file && (!file.ecosystem || file.ecosystem === own)
+}
+
+/** the fields of a package.json that say which packages a lockfile holds */
+const PACKAGE_FIELDS = [
+  ...['name', 'dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'],
+  ...['peerDependenciesMeta', 'dependenciesMeta', 'bundleDependencies', 'bundledDependencies'],
+  ...['overrides', 'resolutions', 'pnpm', 'workspaces', 'catalog', 'catalogs', 'packageManager'],
+  ...['engines', 'devEngines', 'patchedDependencies', 'trustedDependencies'],
+]
+const PROJECT_FIELDS = ['name', 'requires-python', 'dependencies', 'optional-dependencies']
+
+const isMap = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+const pick = (map: Record<string, unknown>, fields: string[]) =>
+  Object.fromEntries(fields.filter((f) => Object.hasOwn(map, f)).map((f) => [f, map[f]]))
+
+/**
+ * What of a manifest decides its lockfile, to compare two versions by; the whole text where that
+ * cannot be told: a file that does not parse, a key given twice, a pyproject.toml whose
+ * dependencies a build backend works out, any other file.
+ */
+export function dependencyPart(path: string, text: string): string {
+  try {
+    if (basename(path) === 'package.json') {
+      const pkg = parseJson(text)
+      if (!isMap(pkg)) return text
+      // a workspace package is linked by its version; that of the root is nobody's dependency
+      return stableStringify(
+        pick(pkg, path === 'package.json' ? PACKAGE_FIELDS : [...PACKAGE_FIELDS, 'version']),
+      )
+    }
+    if (basename(path) === 'pyproject.toml') {
+      const { project, tool, ...rest } = parseToml(text)
+      if (isMap(project) && project.dynamic !== undefined) return text
+      return stableStringify({
+        project: pick(isMap(project) ? project : {}, PROJECT_FIELDS),
+        tool: pick(isMap(tool) ? tool : {}, ['uv', 'poetry', 'pdm']),
+        ...pick(rest, ['dependency-groups', 'build-system']),
+      })
+    }
+  } catch {
+    // compared as it is
+  }
+  return text
+}
+
+/** the paths that differ between two commits */
+const differing = async (repo: TaskRepo, from: string, to: string) =>
+  (await repo.git(['diff', '--name-only', '--no-renames', '-z', from, to]))
+    .split('\0')
+    .filter(Boolean)
+
+/** Did the change of `paths` from one commit to the other change what decides a lockfile? */
+async function decides(repo: TaskRepo, from: string, to: string, paths: string[]) {
+  for (const p of paths) {
+    if (!MANIFESTS.includes(basename(p))) return true
+    const [was, is] = [await regularAt(repo, from, p), await regularAt(repo, to, p)]
+    if (was === null || is === null || dependencyPart(p, was) !== dependencyPart(p, is)) return true
+  }
+  return false
+}
+
+/** What a step starts from. */
+interface Start {
+  /** the lockfiles are the step's already: it does not run */
+  keep?: true
+  /** the base's lockfiles are put back first */
+  reset: boolean
+  /** what comes out is made from the base's lockfile */
+  derived: boolean
+}
+
+/**
+ * What the step starts from at `head`:
+ * - its own earlier result, when that is still there and was made from this `base` by this
+ *   command: kept when nothing the package manager reads changed since, else brought up to date
+ *   when only fields that decide no dependency did (a script, the root's version);
+ * - the base's lockfile, when the change since `base` touches what decides the lockfile;
+ * - else the head's as it is: an edit of the lockfile alone, beside a new script, is the change.
+ */
+async function startOf(deps: LockfileDeps, s: Step, base: string, head: string): Promise<Start> {
+  const { repo } = deps
+  if (!s.derived.length) return { reset: false, derived: false }
+  const last = (f: string) =>
+    deps.records?.filter((r) => r.files?.includes(f) || r.derived?.includes(f)).at(-1)
+  const texts = new Map<string, string | null>()
+  for (const f of s.derived) texts.set(f, await regularAt(repo, head, f))
+  const there = s.derived.filter((f) => texts.get(f) !== null)
+  const records = new Set(there.map(last))
+  let own = there.length > 0 && s.derived.every((f) => there.includes(f) || !last(f))
+  const since: { commit: string; paths: string[] }[] = []
+  for (const r of records) {
+    own &&=
+      !!r &&
+      r.base === base &&
+      r.commands.includes(s.command) &&
+      (await isAncestor(repo, r.commit, head).catch(() => false))
+    if (!own || !r) break
+    const paths = await differing(repo, r.commit, head)
+    own &&= !there.some((f) => last(f) === r && (!r.derived?.includes(f) || paths.includes(f)))
+    since.push({ commit: r.commit, paths: paths.filter(s.reads) })
+  }
+  if (own) {
+    if (since.every((r) => !r.paths.length)) return { keep: true, reset: false, derived: true }
+    let same = true
+    for (const r of since) same &&= !(await decides(repo, r.commit, head, r.paths))
+    if (same) return { reset: false, derived: true }
+  }
+  const paths = (await differing(repo, base, head)).filter(s.reads)
+  if (await decides(repo, base, head, paths)) return { reset: true, derived: true }
+  let untouched = true
+  for (const f of there) untouched &&= texts.get(f) === (await baseLockfile(repo, base, head, f))
+  return { reset: false, derived: untouched }
 }
 
 /** The text of the regular file `path` at `commit`; null = none there (a link is not one). */
@@ -351,9 +501,16 @@ async function lockIn(
   // a path through a link counts as there: it is not looked at, and its step is refused below
   const present = async (p: string) =>
     !(await linkFree(tree, p)) || (await lstat(join(tree, p)).catch(() => null)) !== null
-  const steps = await plan(installs, changed, present, deps.log)
-  if (typeof steps === 'string')
-    return { status: 'fail', note: `lockfile step not possible: ${steps}` }
+  const planned = await plan(installs, changed, present, deps.log)
+  if (typeof planned === 'string')
+    return { status: 'fail', note: `lockfile step not possible: ${planned}` }
+  const steps: (Step & { start: Start })[] = []
+  for (const s of planned) {
+    const start = await startOf(deps, s, base, head)
+    if (start.keep)
+      deps.log?.(`lockfile: ${s.derived.join(', ')} kept: nothing it is made of changed`)
+    else steps.push({ ...s, start })
+  }
   if (!steps.length) return { status: 'none' }
   // the container's user writes the lockfile next to the manifests of an export the host made;
   // nothing is touched through a link the change put on the way
@@ -384,7 +541,7 @@ async function run(
   tree: string,
   base: string,
   head: string,
-  steps: Step[],
+  steps: (Step & { start: Start })[],
   files: string[],
 ): Promise<LockfileResult> {
   // the same way out as the dependency install of verification: the registry proxy alone, and
@@ -422,7 +579,7 @@ async function runSteps(
   tree: string,
   base: string,
   head: string,
-  steps: Step[],
+  steps: (Step & { start: Start })[],
   files: string[],
   access: InstallAccess | undefined,
 ): Promise<LockfileResult> {
@@ -432,7 +589,7 @@ async function runSteps(
     /** the lockfiles the head has, and the base's for each (null = the base had none) */
     const from = new Map<string, string | null>()
     const edited: string[] = []
-    for (const out of s.derived) {
+    for (const out of s.start.reset ? s.derived : []) {
       const now = await regularAt(deps.repo, head, out)
       // one the change removed is not brought back
       if (now === null) continue
@@ -486,13 +643,13 @@ async function runSteps(
         text = Buffer.from(
           keepIndexForm(text.toString('utf8'), from.has(out) ? (from.get(out) ?? null) : before),
         )
+      if (s.start.derived && s.derived.includes(out)) derived.push(out)
       if (before !== null && Buffer.from(before).equals(text)) continue
       if (!(await writeInto(deps.repo.workTree, out, text, files)))
         return {
           status: 'fail',
           note: `lockfile step refused: ${out} runs through a link in the workspace`,
         }
-      if (s.derived.includes(out)) derived.push(out)
       if (edited.includes(out)) replaced.push(out)
     }
   }

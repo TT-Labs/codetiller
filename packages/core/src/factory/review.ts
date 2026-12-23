@@ -304,6 +304,8 @@ export interface LockfileWrite {
   commit: string
   /** those made from the base's lockfile, the manifests and the registry (`lockfile.ts`) */
   derived?: string[]
+  /** the commit whose lockfile that was */
+  base?: string
 }
 
 /** the timeline's word on a lockfile step that committed something */
@@ -315,6 +317,7 @@ export const lockfileWrittenEvent = (w: LockfileWrite): Said<'lockfile_written'>
     commands: w.commands,
     commit: w.commit,
     ...(w.derived ? { derived: w.derived } : {}),
+    ...(w.base ? { base: w.base } : {}),
   },
 })
 

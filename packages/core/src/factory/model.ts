@@ -187,6 +187,7 @@ export const EVENT_CAUSES = [
   'completed', // the entry that made the task COMPLETED: a person's, or its pull request's merge
   'not_imported', // nothing in the repository imports the package (`import-scan.ts`)
   'now_imported',
+  'lockfile_in_step', // the lockfile step ran and the lockfiles were as it writes them
   'lockfile_written', // the lockfile step wrote lockfiles and committed them (`dependency-checks.ts`)
 ] as const
 export type EventCause = (typeof EVENT_CAUSES)[number]
@@ -231,6 +232,13 @@ const AutoMergeDetail = z.object({
   reason: z.string().optional(),
   /** the pull request was still a draft */
   draft: z.boolean().optional(),
+})
+
+const LockfileStepDetail = z.object({
+  commands: z.array(z.string()),
+  commit: z.string().min(1),
+  derived: z.array(z.string()).optional(),
+  base: z.string().optional(),
 })
 
 /**
@@ -284,15 +292,15 @@ export const EVENT_DETAILS = {
   not_imported: PackageDetail,
   now_imported: PackageDetail,
   /**
-   * the lockfiles, the commands that wrote them, and the commit (abbreviated); `derived`: those
-   * made from the base's lockfile (absent: a build that started from the change's own)
+   * the lockfiles, the commands that wrote them, and the commit (abbreviated). `derived`: every
+   * lockfile that is as the step makes it from the lockfile of `base` (the commit the change is
+   * measured from), written or already so; both absent: a build that started from the change's own
    */
-  lockfile_written: z.object({
+  lockfile_written: LockfileStepDetail.extend({
     files: z.array(z.string()),
-    commands: z.array(z.string()),
-    commit: z.string().min(1),
-    derived: z.array(z.string()).optional(),
   }),
+  /** likewise, nothing written; `commit`: the head it ran on */
+  lockfile_in_step: LockfileStepDetail,
 } satisfies Partial<Record<EventCause, z.ZodType>>
 type DetailedCause = keyof typeof EVENT_DETAILS
 type EventDetails = { [C in DetailedCause]: z.infer<(typeof EVENT_DETAILS)[C]> }
