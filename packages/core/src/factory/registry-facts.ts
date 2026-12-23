@@ -196,7 +196,7 @@ export interface ResolvedReading {
 const unreadableWhy = (path: string) =>
   basename(path) === 'bun.lockb'
     ? 'bun.lockb is binary: the factory reads the text bun.lock only'
-    : 'it does not parse, or is a format the factory does not read (package-lock.json v1, say)'
+    : 'it does not parse, or is a format the factory does not read (package-lock.json v1 or pnpm-lock.yaml before v6, say)'
 
 /**
  * The versions a commit resolves `name` to, from the files the alerts name: a lockfile is read
@@ -212,15 +212,18 @@ export async function readResolved(
   const out: ResolvedReading = { found: [], read: [], unreadable: [] }
   const lockfile = async (path: string) => {
     let text: string | null
+    let beside: string | null = null
     try {
       text = await read(path)
+      if (text !== null && /^(package-lock|npm-shrinkwrap)\.json$/.test(basename(path)))
+        beside = await read(at(dirOf(path), 'package.json'))
     } catch (e) {
       const why = String((e as { stderr?: unknown }).stderr || (e as Error).message)
       out.unreadable.push({ path, why: why.replace(/\s+/g, ' ').trim().slice(0, 300) })
       return false
     }
     if (text === null) return false
-    const found = resolvedVersions(path, text, name)
+    const found = resolvedVersions(path, text, name, beside)
     if (found === null) {
       out.unreadable.push({ path, why: unreadableWhy(path) })
       return false

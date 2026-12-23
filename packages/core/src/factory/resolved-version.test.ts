@@ -96,7 +96,11 @@ const PACKAGE_LOCK = JSON.stringify(
     lockfileVersion: 3,
     requires: true,
     packages: {
-      '': { name: 'app', dependencies: { lodash: '^4.17.20', a: '1.0.0' } },
+      '': {
+        name: 'app',
+        workspaces: ['packages/*'],
+        dependencies: { lodash: '^4.17.20', a: '1.0.0' },
+      },
       'node_modules/lodash': { version: '4.17.21', resolved: 'x', integrity: 'y' },
       'node_modules/a': { version: '1.0.0' },
       'node_modules/a/node_modules/lodash': { version: '4.17.15' },
@@ -617,7 +621,7 @@ it.each([
       { resolved: 'vendor/lodash', link: true },
       { 'vendor/lodash': { version: '4.18.1' } },
     ),
-    'file:vendor/lodash',
+    'a link to vendor/lodash',
   ],
   [
     'yarn v1 git',
@@ -676,7 +680,10 @@ it("the repository's own package of that name, linked or copied in, is no entry 
       npmLock(
         '*',
         { resolved: 'packages/lodash', link: true },
-        { 'packages/lodash': { version: '1.0.0' } },
+        {
+          '': { name: 'app', workspaces: ['packages/*'], dependencies: { lodash: '*' } },
+          'packages/lodash': { version: '1.0.0' },
+        },
       ),
       'lodash',
     ),
@@ -716,12 +723,105 @@ it('the versions of the other entries are still told; prereleases and patched ve
   ).toMatchObject({ why: expect.stringContaining('lodash@patch:') })
 })
 
-it('pnpm-lock.yaml from before v6: its keys are not read, and not taken for "not there"', () => {
-  const v5 =
-    'lockfileVersion: 5.4\npackages:\n  /lodash/4.17.20:\n    resolution: {integrity: sha512-x}\n'
-  expect(resolvedVersions('pnpm-lock.yaml', v5, 'lodash')).toEqual({
-    why: expect.stringContaining('/lodash/4.17.20'),
-    versions: [],
+it('pnpm-lock.yaml from before v6 is a format it does not read, whatever the package', () => {
+  const v5 = (version: string) =>
+    `lockfileVersion: ${version}\npackages:\n  /lodash/4.17.20:\n    resolution: {integrity: sha512-x}\n`
+  for (const v of ['5.4', "'5.4-inlineSpecifiers'", '5.3'])
+    for (const name of ['lodash', 'qs'])
+      expect(resolvedVersions('pnpm-lock.yaml', v5(v), name)).toBeNull()
+})
+
+/** what npm 11 locks for `async` with an override of lodash, which is in no manifest of the file */
+const overridden = (lodash: object, async: object = {}, more: object = {}) =>
+  JSON.stringify({
+    name: 'app',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'app', dependencies: { async: '2.6.3' } },
+      'node_modules/async': {
+        version: '2.6.3',
+        resolved: 'https://registry.npmjs.org/async/-/async-2.6.3.tgz',
+        dependencies: { lodash: '^4.17.14' },
+        ...async,
+      },
+      'node_modules/lodash': lodash,
+      ...more,
+    },
   })
-  expect(resolvedVersions('pnpm-lock.yaml', v5, 'qs')).toEqual([])
+
+it('npm: an override to a directory, an archive or a URL is not a version of the registry', () => {
+  const odd = (entry: string) => ({ why: expect.stringContaining(entry), versions: [] })
+  expect(
+    resolvedVersions(
+      'package-lock.json',
+      overridden(
+        { resolved: 'node_modules/async/vendor/lodash', link: true },
+        {},
+        { 'node_modules/async/vendor/lodash': {} },
+      ),
+      'lodash',
+    ),
+  ).toEqual(odd('a link to node_modules/async/vendor/lodash'))
+  expect(
+    resolvedVersions(
+      'package-lock.json',
+      overridden({ version: '4.18.1', resolved: CODELOAD }),
+      'lodash',
+    ),
+  ).toEqual(odd(CODELOAD))
+  const byUrl = overridden({ version: '4.18.1', resolved: TGZ })
+  for (const overrides of [
+    { lodash: TGZ },
+    { 'lodash@^4': TGZ },
+    { async: { lodash: TGZ } },
+    { lodash: { '.': TGZ } },
+  ])
+    expect(
+      resolvedVersions('package-lock.json', byUrl, 'lodash', JSON.stringify({ overrides })),
+    ).toEqual(odd(TGZ))
+  // asked for by a dependency, not by the repository
+  const asks = overridden({ version: '4.18.1', resolved: TGZ }, { dependencies: { lodash: TGZ } })
+  expect(resolvedVersions('package-lock.json', asks, 'lodash')).toEqual(odd(TGZ))
+})
+
+it('npm: a registry that serves its tarballs from another host is a registry', () => {
+  for (const resolved of [
+    TGZ,
+    'https://npm.pkg.github.com/download/@acme/lodash/4.18.1/0a1b2c',
+    'https://cdn.registry.example/blobs/0a1b2c',
+  ])
+    for (const manifest of [
+      null,
+      '{"overrides":{"lodash":"4.18.1","qs":"https://example.com/q.tgz"}}',
+    ])
+      expect(
+        resolvedVersions(
+          'package-lock.json',
+          overridden({ version: '4.18.1', resolved }),
+          'lodash',
+          manifest,
+        ),
+      ).toEqual(['4.18.1'])
+})
+
+it("npm: a workspace that asks for the repository's own package by `file:` has no odd entry", () => {
+  const lock = (workspaces: unknown) =>
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'app', workspaces },
+        'node_modules/a': { resolved: 'packages/a', link: true },
+        'node_modules/lodash': { resolved: 'packages/lodash', link: true },
+        'packages/a': { version: '1.0.0', dependencies: { lodash: 'file:../lodash' } },
+        'packages/lodash': { version: '9.9.9' },
+      },
+    })
+  expect(resolvedVersions('package-lock.json', lock(['packages/*']), 'lodash')).toEqual([])
+  expect(
+    resolvedVersions('package-lock.json', lock({ packages: ['packages/**'] }), 'lodash'),
+  ).toEqual([])
+  for (const none of [undefined, ['packages/a'], ['packages/*', '!packages/lodash']])
+    expect(resolvedVersions('package-lock.json', lock(none), 'lodash')).toMatchObject({
+      why: expect.stringContaining('a link to packages/lodash'),
+    })
 })

@@ -1,5 +1,6 @@
 import { basename, posix } from 'node:path'
 import { isScalar, parseAllDocuments, visit } from 'yaml'
+import { globHas } from '../sandbox/deps.js'
 import { compareVersions, isVersion } from './npm-versions.js'
 
 /** One entry of a lockfile under the package's name. */
@@ -22,7 +23,7 @@ export interface UnreadableEntry {
  * text bun.lock. Pure: the caller reads the file.
  *
  * Result: the distinct versions, ascending ([] = the lockfile has no such package); null = a
- * lockfile this cannot read (bun.lockb, package-lock.json v1, another name, text that does not
+ * lockfile this cannot read (bun.lockb, package-lock.json v1, pnpm-lock.yaml before v6, another name, text that does not
  * parse, and text the package manager may read another way: a JSON key given twice, a YAML
  * anchor, alias, merge key or tag). Only strict npm versions of the registry count: an entry of
  * the package from git, a URL, a tarball or a directory is an {@link UnreadableEntry}, never
@@ -32,6 +33,8 @@ export function resolvedVersions(
   path: string,
   text: string,
   name: string,
+  /** the package.json beside an npm lockfile: its overrides are in no lockfile */
+  manifest: string | null = null,
 ): string[] | UnreadableEntry | null {
   let found: Entry[] | null
   try {
@@ -41,7 +44,7 @@ export function resolvedVersions(
         break
       case 'package-lock.json':
       case 'npm-shrinkwrap.json':
-        found = fromPackageLock(text, name)
+        found = fromPackageLock(text, name, manifest)
         break
       case 'yarn.lock':
         found = /^__metadata:/m.test(text) ? fromYarnBerry(text, name) : fromYarnClassic(text, name)
@@ -118,6 +121,8 @@ function fromPnpm(text: string, name: string): Entry[] | null {
   let read = false
   for (const data of lockYaml(text)) {
     if (!isObject(data)) continue
+    // `/lodash/4.17.21`, `/a/1.0.0_b@2.0.0`: keys of another form
+    if (Number.parseFloat(String(data.lockfileVersion)) < 6) return null
     const importers = isObject(data.importers) ? data.importers : { '.': data }
     const own = (from: string, dir: string) =>
       Object.hasOwn(importers, posix.join(from, dir).replace(/(.)\/$/, '$1'))
@@ -141,9 +146,7 @@ function fromPnpm(text: string, name: string): Entry[] | null {
         links(entry, '.')
         const plain = key.replace(/^\//, '').replace(/\(.*$/, '')
         const parts = splitAt(plain)
-        // `/lodash/4.17.21`: a lockfile from before v6
-        const named =
-          (isObject(entry) && entry.name === name) || key.startsWith(`/${name}/`) ? plain : null
+        const named = isObject(entry) && entry.name === name ? plain : null
         const version = parts?.[0] === name ? parts[1] : named
         if (version === null) continue
         // a workspace package pnpm copies in (`injected`)
@@ -257,36 +260,60 @@ export function packageLockVersions(
   return { versions: out }
 }
 
+/** a spec that names a tarball or a directory, not a range of the registry */
+const SOURCE_SPEC = /^(https?|file|link):/
+/** where a forge serves an archive of a repository: no registry has its tarballs there */
+const ARCHIVE = /^https?:\/\/(codeload\.github\.com|github\.com|bitbucket\.org)\/|\/-\/archive\//
+
+/** The sources a package.json's `overrides` give `name`: `{lodash: "https://…"}`, `{a: {"lodash@^4": …}}`. */
+function overrideSources(overrides: unknown, name: string, of = ''): string[] {
+  if (!isObject(overrides)) return []
+  return Object.entries(overrides).flatMap(([key, value]) => {
+    // `.` = the package the object is for
+    const pkg = key === '.' ? of : (splitAt(key)?.[0] ?? key)
+    if (typeof value !== 'string') return overrideSources(value, name, pkg)
+    return pkg === name && SOURCE_SPEC.test(value) ? [value] : []
+  })
+}
+
 /**
- * {@link packageLockVersions}, with the entries that are not from the registry: npm keeps the
- * version such a package gives itself, so its `resolved` tells (git, a file), or, for a tarball's
- * URL and a linked directory, what the repository's own manifests ask for.
+ * {@link packageLockVersions}, with the entries that are not from the registry. npm keeps the
+ * version such a package gives itself, so its `resolved` tells: git, a file, a forge's archive, or
+ * the very URL that a manifest of the lockfile or an override of the package.json beside it
+ * (`manifest`; npm does not lock overrides) asks for. Any other URL is a registry's, on whatever
+ * host. A link is the repository's own package only when the root's `workspaces` take it in.
  */
-function fromPackageLock(text: string, name: string): Entry[] | null {
+function fromPackageLock(text: string, name: string, manifest: string | null): Entry[] | null {
   const data = parseJson(text)
   const read = packageLockVersions(data, name)
-  const packages = isObject(data) && isObject(data.packages) ? Object.entries(data.packages) : []
+  const all = isObject(data) && isObject(data.packages) ? data.packages : {}
+  const packages = Object.entries(all)
+  const asked = new Set(
+    overrideSources(manifest === null ? null : overridesOf(manifest), name).map(plainUrl),
+  )
+  for (const [, entry] of packages)
+    for (const field of DEP_FIELDS) {
+      const deps = isObject(entry) ? entry[field] : undefined
+      const spec = isObject(deps) && Object.hasOwn(deps, name) ? deps[name] : undefined
+      if (typeof spec === 'string' && SOURCE_SPEC.test(spec)) asked.add(plainUrl(spec))
+    }
+  const own = workspacesOf(all[''])
   const odd: Entry[] = []
   const good: Entry[] = []
-  /** where npm puts what a manifest asks for: beside it, or hoisted to the top */
-  const asked = new Set<string>()
-  for (const [dir, manifest] of packages) {
-    if (!isObject(manifest) || dir.includes('node_modules/')) continue
-    for (const field of DEP_FIELDS) {
-      const deps = manifest[field]
-      const spec = isObject(deps) && Object.hasOwn(deps, name) ? deps[name] : undefined
-      if (typeof spec !== 'string' || !/^(https?|file|link):/.test(spec)) continue
-      odd.push({ entry: `${name}@${spec}`, version: null })
-      asked.add(`node_modules/${name}`).add(`${dir}/node_modules/${name}`)
-    }
-  }
   for (const [key, entry] of packages) {
-    if (!isObject(entry) || !key.includes('node_modules/') || asked.has(key)) continue
+    if (!isObject(entry) || !key.includes('node_modules/')) continue
     const real = typeof entry.name === 'string' ? entry.name : key.split('node_modules/').at(-1)
     if (real !== name) continue
-    const from = typeof entry.resolved === 'string' ? entry.resolved : ''
-    if (entry.link !== true && /^(git[+:@]|file:)/.test(from))
-      odd.push({ entry: `${key} (${from})`, version: null })
+    const from = typeof entry.resolved === 'string' ? entry.resolved : null
+    if (entry.link === true) {
+      if (from === null || !own(from))
+        odd.push({ entry: `${key} (a link to ${from ?? 'no place it names'})`, version: null })
+    } else if (
+      from === null
+        ? asked.size > 0
+        : /^(git[+:@]|file:)/.test(from) || ARCHIVE.test(from) || asked.has(plainUrl(from))
+    )
+      odd.push({ entry: `${key} (${from ?? [...asked].join(', ')})`, version: null })
     else if (typeof entry.version === 'string') good.push({ entry: key, version: entry.version })
   }
   // before `read`: the two trees of a v2 file differ on such an entry, which would not name it
@@ -294,6 +321,24 @@ function fromPackageLock(text: string, name: string): Entry[] | null {
   return 'versions' in read
     ? read.versions.map((v) => ({ entry: `${name}@${v}`, version: v }))
     : null
+}
+
+const plainUrl = (spec: string) => spec.replace(/#.*$/, '')
+
+function overridesOf(manifest: string): unknown {
+  const pkg: unknown = JSON.parse(manifest)
+  return isObject(pkg) ? pkg.overrides : undefined
+}
+
+/** Is a directory a workspace of the lockfile's root entry (or the root itself)? */
+function workspacesOf(root: unknown): (dir: string) => boolean {
+  const field = isObject(root) ? root.workspaces : undefined
+  const list = isObject(field) ? field.packages : field
+  const globs = Array.isArray(list) ? list.filter((g) => typeof g === 'string') : []
+  return (dir) =>
+    dir === '' ||
+    (globs.some((g) => globHas('', g, dir)) &&
+      !globs.some((g) => g.startsWith('!') && globHas('', g.slice(1), dir)))
 }
 
 const unquote = (s: string) => s.trim().replace(/^"(.*)"$/, '$1')
