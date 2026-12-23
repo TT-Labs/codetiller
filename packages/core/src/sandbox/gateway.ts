@@ -106,6 +106,8 @@ export interface GatewayUsage {
   label: string
   /** a run on a local model: tokens counted, nothing spent */
   local?: boolean
+  /** a run on an OpenAI model: its calls carry the gateway's OPENAI_API_KEY */
+  openai?: boolean
   budget_usd: number
   spent_usd: number
   /** answered model calls */
@@ -132,7 +134,8 @@ export interface GatewayUsage {
    */
   retry_after_s?: number
   /**
-   * answers of the model API with 401: it refuses the gateway's key; absent from a gateway older
+   * answers of the model API (of OpenAI, for an `openai` run) with 401: it refuses the gateway's
+   * key; absent from a gateway older
    * than this count
    */
   key_refused?: number

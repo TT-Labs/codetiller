@@ -1159,7 +1159,7 @@ export function createGateway({
     if (req.method === 'GET') return json(200, report(run))
     const final = await close(run)
     log(
-      `run closed [${run.label}]: $${final.spent_usd.toFixed(4)} in ${final.requests} requests, ${final.refused} refused${final.key_refused ? `, ${final.key_refused} answered 401: the model API refuses the key` : ''}`,
+      `run closed [${run.label}]: $${final.spent_usd.toFixed(4)} in ${final.requests} requests, ${final.refused} refused${final.key_refused ? `, ${final.key_refused} answered 401: ${run.openai ? 'OpenAI refuses OPENAI_API_KEY' : 'the model API refuses the key'}` : ''}`,
     )
     return json(200, final)
   }

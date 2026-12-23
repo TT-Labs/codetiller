@@ -1302,7 +1302,7 @@ export class Runs {
       stderr?: string
       /** set when the run ended at its turn limit */
       limit?: AgentResult['limit']
-      /** set when the model API refused the factory's key */
+      /** the model key that was refused, when the run ended on that */
       key_refused?: AgentResult['key_refused']
       limits: Config['limits']
       /** where each of `limits` came from, and the model whose entry that is */

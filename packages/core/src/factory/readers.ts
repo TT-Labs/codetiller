@@ -1,6 +1,6 @@
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { KEY_REFUSED } from '../agents/agent.js'
+import { keyRefusedText } from '../agents/agent.js'
 import { configHash } from '../config/config.js'
 import { type DepsMount, ensureDeps } from '../sandbox/deps.js'
 import { runIdFor } from '../util/ids.js'
@@ -834,7 +834,7 @@ export class Readers {
       },
       failure: ({ agent }, limited) =>
         agent.key_refused
-          ? KEY_REFUSED
+          ? keyRefusedText(agent.key_refused)
           : `agent ${agent.exit}${limited ? " (the model API's rate limit)" : ''}`,
       again: (why, run) => {
         retried = {

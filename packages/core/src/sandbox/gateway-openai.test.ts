@@ -634,3 +634,16 @@ it('without OPENAI_API_KEY the route answers 503 and the Anthropic route is unch
   expect(seen.at(-1)).toMatchObject({ to: 'anthropic', url: '/v1/messages' })
   expect(seen.at(-1)?.headers['x-api-key']).toBe('REAL-KEY')
 })
+
+it("a refused OpenAI key is reported as that key's, not as the model API's", async () => {
+  const token = await openaiRun()
+  replies.push({ status: 401, json: { error: { code: 'invalid_api_key', message: 'bad key' } } })
+  expect((await respond(token)).status).toBe(401)
+  expect(await usageOf(token)).toMatchObject({
+    openai: true,
+    key_refused: 1,
+    key_refused_last: true,
+  })
+  await fetch(`${base}/admin/runs/${token}`, { method: 'DELETE' })
+  expect(log.at(-1)).toMatch(/, 1 answered 401: OpenAI refuses OPENAI_API_KEY$/)
+})

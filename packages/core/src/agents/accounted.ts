@@ -39,7 +39,9 @@ export function accounted(
   // through the gateway and its count lost: it forgot the run, and answered it 401 itself
   const lost = !usage && ceiling_usd !== undefined
   const agent: AgentResult =
-    !lost && keyRefused(result, usage) ? { ...result, key_refused: true } : result
+    !lost && keyRefused(result, usage)
+      ? { ...result, key_refused: usage?.openai ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY' }
+      : result
   if (!usage) {
     if (ceiling_usd === undefined) return agent
     return {

@@ -3,6 +3,9 @@ import type { Sandbox } from '../sandbox/sandbox.js'
 
 export type AgentExit = 'ok' | 'error' | 'timeout' | 'budget'
 
+/** the factory's model keys, by the variable each is set in */
+export type ModelKey = 'ANTHROPIC_API_KEY' | 'OPENAI_API_KEY'
+
 export interface AgentResult {
   exit: AgentExit
   cost_usd: number | null
@@ -34,8 +37,8 @@ export interface AgentResult {
    * message (`API Error: …`), not the agent's prose. Set by the Claude Code adapter only.
    */
   result_is_error?: true
-  /** the model API refused the factory's key (401), and the run ended on that; exit stays `error` */
-  key_refused?: true
+  /** the key the model API refused (401), when the run ended on that; exit stays `error` */
+  key_refused?: ModelKey
   session_id?: string // harness session, for resuming later (factory)
 }
 
@@ -104,9 +107,11 @@ export function stderrTail(stderr: string | undefined, lines = 6, max = 800): st
   return text.length > max ? `…${text.slice(-max)}` : text
 }
 
-/** how a run that ended on the factory's rejected model key reads on the timeline */
-export const KEY_REFUSED =
-  "the model API refused the factory's key (401): it is invalid, expired or revoked; replace it (tiller doctor checks it)"
+/** how a run that ended on a rejected model key reads on the timeline; doctor checks only one */
+export const keyRefusedText = (key: ModelKey) =>
+  key === 'OPENAI_API_KEY'
+    ? "OpenAI refused the factory's OPENAI_API_KEY (401): it is invalid, expired or revoked; replace it at the model gateway"
+    : "the model API refused the factory's key (401): it is invalid, expired or revoked; replace it (tiller doctor checks it)"
 
 /**
  * Which of its limits ended a run, with the value, or the rejected model key: the timeline says
@@ -117,7 +122,7 @@ export function limitHit(
   limits: Config['limits'],
   origin?: LimitOrigin,
 ): string | undefined {
-  if (agent.key_refused) return KEY_REFUSED
+  if (agent.key_refused) return keyRefusedText(agent.key_refused)
   // not a limit of the agent config: the sandbox's own, said in its words
   if (agent.limit?.startsWith('stopped: '))
     return `the run's container was stopped: ${agent.limit.slice('stopped: '.length)}`
