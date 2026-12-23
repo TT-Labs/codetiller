@@ -115,8 +115,10 @@ The workflow releases only what was checked, in this order:
 5. Only then the moving tags follow and the GitHub release is created: `latest` (and the
    release's "latest" mark) when the version is the highest `vX.Y.Z` tag in the repository, `X.Y`
    when it is the highest patch of its line. A patch of an older line moves neither past a newer
-   one. One release at a time does this step. A higher tag whose release never finished keeps
-   `latest` where it is: finish that release or delete its tag.
+   one. A higher tag counts only when its `X.Y.Z` image is published: one whose release did not
+   get that far, or that is not on `main`, is skipped with a warning in the run. One release at a
+   time does this step; when three wait at once, the one that was waiting is cancelled and
+   **Re-run failed jobs** starts it again.
 
 The tag must still name the commit the run started from when it is checked and when it is
 published: a tag moved in between is not released.

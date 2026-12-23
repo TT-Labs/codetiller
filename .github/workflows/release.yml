@@ -260,7 +260,8 @@ jobs:
     needs: [gate, images, assets, version, install]
     runs-on: ubuntu-latest
     # one release moves `latest` at a time, whatever its tag: two at once could each see itself
-    # as the highest
+    # as the highest. A group keeps one job running and one waiting: a third release at the same
+    # moment cancels the waiting one, which "Re-run failed jobs" starts again.
     concurrency:
       group: release-publish
       cancel-in-progress: false
@@ -297,13 +298,28 @@ jobs:
             echo "::error::$GITHUB_REF_NAME now names $sha, this run releases $GITHUB_SHA: not released"
             exit 1
           fi
-          # `latest` is the highest version tagged, `X.Y` the highest patch of its line: a patch of
-          # an older line moves neither past a newer one. Read from the tags, not from the GitHub
-          # releases: a release is created after its images are tagged, so a newer version whose
-          # release is not there yet would be missed.
+          # `latest` is the highest version published, `X.Y` the highest patch of its line: a patch
+          # of an older line moves neither past a newer one. Read from the tags, not from the
+          # GitHub releases: a release is created after its images are tagged, so a newer version
+          # whose release is not there yet would be missed. A higher tag counts only when its
+          # X.Y.Z image is in the registry: a tag the gate refused, or one whose release never got
+          # that far, does not hold `latest` back.
           tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref')
           released=$(printf '%s\n' "$tags" | { grep -E '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's|^refs/tags/v||')
-          highest() { { grep . || true; } | sort -V | tail -n 1; }
+          published() {
+            if out=$(docker buildx imagetools inspect "$IMAGES-factory:$1" 2>&1); then return 0; fi
+            case "$out" in
+              *"not found"*|*"manifest unknown"*|*"MANIFEST_UNKNOWN"*) return 1 ;;
+              *) echo "::error::cannot tell whether $IMAGES-factory:$1 exists: $out" >&2; exit 1 ;;
+            esac
+          }
+          # of the versions on stdin, the highest that is this one or has its image published
+          highest() {
+            for v in $({ grep . || true; } | sort -V -r); do
+              if [ "$v" = "$version" ] || published "$v"; then echo "$v"; return 0; fi
+              echo "::warning::the tag v$v is higher than $version but has no published image (its release did not finish, or it is not on main): not counted. Finish that release or delete the tag." >&2
+            done
+          }
           top=$(printf '%s\n%s\n' "$released" "$version" | highest)
           line=$(printf '%s\n%s\n' "$released" "$version" | awk -F. -v m="$minor" '$1 "." $2 == m' | highest)
           [ "$line" = "$version" ] || echo "$minor stays on $line"
