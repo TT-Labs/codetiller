@@ -436,14 +436,15 @@ export function analyze(
       )
       if (!verified) continue
       phases.verification?.push(seconds(finished.at, verified.at))
-      // the second reader's word; the deep reader's follows it
+      // the second reader's word: the proven findings are checked again before it, the deep
+      // reader's and the review loop's follow it
       const read = t.events.find(
         (e) =>
           e.kind === 'review' &&
           e.actor === 'factory' &&
           e.id > verified.id &&
           inRound(e) &&
-          !e.text?.startsWith('deep reader'),
+          e.text?.startsWith('second reader'),
       )
       if (read) phases['second reader']?.push(seconds(verified.at, read.at))
       const pushed = t.events.find(

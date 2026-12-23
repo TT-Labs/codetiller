@@ -319,6 +319,8 @@ it('time per phase of a round and from created to completed', () => {
       [5, 'factory', 'run_started', 'run 1', 'a'],
       [25, 'factory', 'run_finished', 'run 1: ok', 'a'],
       [28, 'factory', 'verification', 'passed', 'a'],
+      // the tests of proven findings run again before the reading: not the reader's word
+      [29, 'factory', 'review', 'proven findings checked again on 1a2b3c4: 1 closed, 0 open', 'a'],
       [30, 'factory', 'review', 'second reader: ok', 'a'],
       [31, 'factory', 'pr', 'draft PR #1: url', 'a'],
       [120, 'factory', 'pr', 'PR #1 merged → COMPLETED'],
