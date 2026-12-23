@@ -28,8 +28,9 @@ Commands:
                                          (http://127.0.0.1:<port>)
   tools                                  commands agents tried that the sandbox images lack (scans
                                          run transcripts)
-  gateway <action>                       model gateway and registry proxy containers: \`stop\` removes
-                                         them (the next run starts fresh ones)
+  gateway <action>                       model gateway and registry proxy containers of this working
+                                         dir: \`stop\` removes them (the next run starts fresh ones,
+                                         also in a factory that is running)
   doctor                                 check this installation: docker, the sandbox image,
                                          workspaces shared with the docker daemon, free disk
                                          (working dir and docker's), credentials, repositories, the
@@ -260,7 +261,8 @@ Options:
 $ tiller gateway --help
 Usage: tiller gateway [options] <action>
 
-model gateway and registry proxy containers: \`stop\` removes them (the next run starts fresh ones)
+model gateway and registry proxy containers of this working dir: \`stop\` removes them (the next run
+starts fresh ones, also in a factory that is running)
 
 Options:
   -h, --help  display help for command

@@ -254,6 +254,7 @@ function taskDetail(b: Record<string, unknown>) {
   const v = b.verification as Record<string, unknown> | null
   const ci = b.ci as Record<string, unknown> | null
   const pre = b.preflight as Record<string, unknown> | null
+  const approach = b.approach as Record<string, unknown> | null
   const hold = b.hold as Record<string, unknown> | null
   const model = b.model as Record<string, unknown> | null
   const VERDICT_LISTS = [
@@ -272,8 +273,10 @@ function taskDetail(b: Record<string, unknown>) {
       cost_usd: {
         runs: runsCost,
         preflight: num(pre?.cost_usd),
+        approach: num(approach?.cost_usd),
         review: num(b.reviewCost),
-        total: runsCost + num(pre?.cost_usd) + num(b.reviewCost),
+        // the same sum as list_tasks and the dashboard give
+        total: runsCost + num(pre?.cost_usd) + num(approach?.cost_usd) + num(b.reviewCost),
       },
       runs: runs.map((r) => pick(r, RUN_FACTS)),
       // the text of each entry is under untrusted.events, by the same index
