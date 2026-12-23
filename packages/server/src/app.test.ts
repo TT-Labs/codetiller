@@ -256,6 +256,31 @@ describe('tasks', () => {
     const notText = await post(`/api/tasks/${id}/enqueue`, { message: 7 })
     expect(await error(notText)).toBe('message must be text')
     expect(items.list()).toHaveLength(1)
+
+    // null for a field that may be left out says the same as leaving it out
+    const second = items.create({
+      title: 'No message',
+      body: 'b',
+      repo: 'o/r',
+      dataset: 'ds',
+      config: 'c0',
+      base_commit: 'abc',
+      source: 'manual',
+      external_url: null,
+    }).id
+    const plain = await post(`/api/tasks/${second}/enqueue`, { message: null })
+    expect(plain.status).toBe(200)
+    expect(items.events(second).some((e) => e.kind === 'message')).toBe(false)
+    const task = { title: 't', body: 'b', repo: 'o/r', dataset: '', config: 'nope' }
+    // refused for its config, not for the nulls
+    expect(await error(await post('/api/tasks', { ...task, ref: null, model: null }))).toMatch(
+      /^config nope: /,
+    )
+    // a required field is still named
+    expect(await error(await post('/api/tasks', { ...task, title: null }))).toBe(
+      'title must be text',
+    )
+    expect(await error(await post('/api/tasks', { ...task, body: null }))).toBe('body must be text')
     own.close()
   })
 

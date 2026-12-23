@@ -30,6 +30,10 @@ function field(b: Record<string, unknown>, key: string, max = TEXT_MAX) {
   return v
 }
 
+/** a text field that may be left out: `null` says the same as leaving it out */
+const optional = (b: Record<string, unknown>, key: string, max = TEXT_MAX) =>
+  b[key] === null ? undefined : field(b, key, max)
+
 /** A factory call that answers with the task; a failure goes through `failed`. */
 async function attempt<T>(c: Context<ApiEnv>, fn: () => T | Promise<T>) {
   try {
@@ -209,8 +213,8 @@ export const taskRoutes = (ctx: ServerContext) => {
             repo,
             dataset,
             config,
-            ref: field(b, 'ref', 200) || undefined,
-            model: field(b, 'model', 120) || undefined,
+            ref: optional(b, 'ref', 200) || undefined,
+            model: optional(b, 'model', 120) || undefined,
             person: c.get('person'),
             via: viaOf(c),
           })
@@ -333,7 +337,7 @@ export const taskRoutes = (ctx: ServerContext) => {
       .post('/:id/enqueue', async (c) => {
         const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
         return attempt(c, () =>
-          factory().enqueue(c.req.param('id'), field(b, 'message'), {
+          factory().enqueue(c.req.param('id'), optional(b, 'message'), {
             skipPreflight: b.skipPreflight === true,
             // absent = keep; null = back to the default
             model: b.model === null ? null : field(b, 'model', 120) || undefined,
