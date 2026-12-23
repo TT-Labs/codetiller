@@ -19,6 +19,9 @@ factory:
   # GB one container may hold in the directories of the working dir it can write (its
   # workspace); past it the factory stops the container. Raise it for a very large repository.
   workspace_gb: 10
+  # GB one container may hold in its own filesystem, outside its workspace (/tmp, its home);
+  # past it the factory stops the container (Kubernetes: the pod's ephemeral-storage limit).
+  container_gb: 10
   # read-only assessment before a task's first run; over a limit = stop and ask the human
   # tolerance: share of a limit an estimate may exceed and still pass (0.2: 10 files tolerate 12).
   # Per repository: `preflight:` in a project entry below, or `.factory/factory.yaml` in the repo

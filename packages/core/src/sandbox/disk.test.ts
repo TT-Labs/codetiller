@@ -16,7 +16,15 @@ import { agentFailure, limitHit } from '../agents/agent.js'
 import { ClaudeCodeAdapter } from '../agents/claude-code.js'
 import { OpenCodeAdapter } from '../agents/opencode.js'
 import type { Config } from '../config/config.js'
-import { type Measured, measure, nextCheckMs, watchDisk, workspaceGbSetting } from './disk.js'
+import {
+  containerGbSetting,
+  gbQuantity,
+  type Measured,
+  measure,
+  nextCheckMs,
+  watchDisk,
+  workspaceGbSetting,
+} from './disk.js'
 import { type KubeApi, KubernetesSandbox } from './kubernetes.js'
 import { DockerSandbox, type ExecResult, type Sandbox } from './sandbox.js'
 
@@ -171,6 +179,8 @@ it('docker: a container whose workspace grows past the limit is killed, and the 
     join(bin, 'docker'),
     `#!/bin/sh
 if [ "$1" = kill ]; then echo "$2" >> "${killed}"; exit 0; fi
+# what the container wrote to its own filesystem: little, unless \`layer\` says how much
+if [ "$1" = inspect ]; then cat "${bin}/layer" 2>/dev/null || echo 8192; exit 0; fi
 echo started; echo "from the agent" >&2
 i=0; while [ ! -e "${killed}" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i+1)); done
 [ -e "${killed}" ] && exit 137
@@ -402,4 +412,91 @@ it('a slow walk is followed by a longer rest: it stays a tenth of the time at mo
   stop()
   expect(walks).toBeLessThanOrEqual(2)
   expect(walks).toBeGreaterThanOrEqual(1)
+})
+
+it('reads factory.container_gb, and says it as a quantity for a pod', () => {
+  expect(containerGbSetting(undefined)).toBe(10)
+  expect(containerGbSetting(4)).toBe(4)
+  for (const bad of [0, -1, '10', Number.NaN, true])
+    expect(() => containerGbSetting(bad)).toThrow('factory.container_gb must be a positive number')
+  expect(gbQuantity(10)).toBe('10Gi')
+  expect(gbQuantity(0.5)).toBe('512Mi')
+  expect(gbQuantity(2.5)).toBe('2560Mi')
+})
+
+it("a container's own filesystem past its limit stops it; a size that cannot be asked says nothing", async () => {
+  const GiB = 1024 ** 3
+  const run = async (sizes: (number | undefined | Error)[], dirs: string[] = []) => {
+    const said: string[] = []
+    let i = 0
+    const stop = watchDisk(
+      dirs,
+      (why) => said.push(why),
+      {
+        every_ms: 5,
+        container_gb: 2,
+        measure: async () => ({ bytes: 0, entries: 1, unreadable: [], took_ms: 1 }),
+      },
+      async () => {
+        const size = sizes[Math.min(i++, sizes.length - 1)]
+        if (size instanceof Error) throw size
+        return size
+      },
+    )
+    await new Promise((r) => setTimeout(r, 120))
+    stop()
+    return said
+  }
+  const why =
+    'its own filesystem (what it wrote outside its workspace, /tmp included) holds more than 2 GB, the most it may (factory.container_gb in tiller.yaml).'
+  // a container without a writable mount (a test run on a read-only tree) is watched all the same
+  expect(await run([8192, GiB, 3 * GiB])).toEqual([why])
+  expect(await run([8192, GiB, 3 * GiB], ['/w'])).toEqual([why])
+  // at the limit, not over it
+  expect(await run([2 * GiB])).toEqual([])
+  // docker does not answer, or the container is not there (yet, or any more): no verdict
+  expect(await run([undefined, new Error('docker is away'), undefined])).toEqual([])
+})
+
+it('docker: a container that fills its own filesystem is killed, and the result says why', async () => {
+  const bin = await mkdtemp(join(tmpdir(), 'tiller-fake-docker-'))
+  const killed = join(bin, 'killed')
+  const asked = join(bin, 'asked')
+  await writeFile(
+    join(bin, 'docker'),
+    `#!/bin/sh
+if [ "$1" = kill ]; then echo "$2" >> "${killed}"; exit 0; fi
+if [ "$1" = inspect ]; then echo "$*" >> "${asked}"; cat "${bin}/layer"; exit 0; fi
+i=0; while [ ! -e "${killed}" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i+1)); done
+[ -e "${killed}" ] && exit 137
+exit 0
+`,
+  )
+  await chmod(join(bin, 'docker'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${bin}:${path}`
+  try {
+    const sandbox = new DockerSandbox({ disk: { container_gb: 0.25, every_ms: 20 } })
+    // no writable mount at all: verification on a read-only tree, a probe
+    const req = { image: 'i', cmd: ['x'], network: 'none', limits: { timeout_s: 30 } }
+    // 200 MB of 256: it runs to its end
+    await writeFile(join(bin, 'layer'), `${200 * MB}\n`)
+    const fine = await sandbox.exec(req)
+    expect(fine.exitCode).toBe(0)
+    expect(fine.stopped).toBeUndefined()
+    // as docker is asked: the size of the container's writable layer, by the container's name
+    expect((await readFile(asked, 'utf8')).split('\n')[0]).toMatch(
+      /^inspect --size -f \{\{\.SizeRw\}\} codetiller-/,
+    )
+    await writeFile(join(bin, 'layer'), `${300 * MB}\n`)
+    const res = await sandbox.exec(req)
+    const why =
+      'its own filesystem (what it wrote outside its workspace, /tmp included) holds more than 0.25 GB, the most it may (factory.container_gb in tiller.yaml).'
+    expect(res).toMatchObject({ exitCode: 137, timedOut: false, stopped: why })
+    expect(res.stderr).toBe(`tiller: the container was stopped: ${why}\n`)
+    expect((await readFile(killed, 'utf8')).trim()).toMatch(/^codetiller-/)
+  } finally {
+    process.env.PATH = path
+    await rm(bin, { recursive: true, force: true })
+  }
 })

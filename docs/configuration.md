@@ -27,6 +27,9 @@ factory:
   # GB a container may hold in the directories of the working dir it can write (its workspace)
   workspace_gb: 10
 
+  # GB a container may hold in its own filesystem, outside its workspace (/tmp, its home)
+  container_gb: 10
+
   # read-only assessment before a task's first run
   preflight: { enabled: true, max_files: 10, max_concepts: 3, tolerance: 0.2, accept_recommendations: false }
 
@@ -132,7 +135,24 @@ The walk costs time on a large tree, about 20 ms for each thousand files on a lo
 
 A path longer than the system accepts (over 4096 characters) cannot be read and is not counted; it stops nothing. A container can put data there that this limit does not see.
 
-What it does not count: a container's own filesystem and `/tmp`, and the dependency volumes and package caches. On a Docker host those are on Docker's disk and have no limit; on Kubernetes the first has one (`TILLER_EPHEMERAL_STORAGE`) and the second is bounded by the claim's size. See [Disk](operations.md#disk).
+What it does not count: a container's own filesystem and `/tmp`, which [`factory.container_gb`](#factorycontainer_gb) bounds, and the dependency volumes and package caches. See [Disk](operations.md#disk).
+
+### factory.container_gb
+
+How much one container may hold in its own filesystem, in GB: a positive number, default `10`. Any other value is an error when `tiller.yaml` is read.
+
+A container's own filesystem is everything it writes outside its mounts: `/tmp`, its home directory, packages it installs for itself. That space is not the working directory's. On a Docker host it is Docker's disk, which all containers and images share; on Kubernetes it is the node's.
+
+- **On a Docker host** the factory asks Docker every 30 seconds, with the same check that measures the workspace, how much the container has written (`docker inspect --size`, the size of its writable layer), and stops the container when it is over the limit. It applies to every container the factory starts. An agent's run then fails, and the timeline says `the run's container was stopped: its own filesystem (what it wrote outside its workspace, /tmp included) holds more than 10 GB, the most it may (factory.container_gb in tiller.yaml).`
+- **On Kubernetes** the value is the pod's `ephemeral-storage` limit, and the kubelet evicts a pod that passes it. `TILLER_EPHEMERAL_STORAGE` on the factory's container, where it is set, is used in place of this setting.
+
+On a Docker host this is a measurement, not a quota, with these edges:
+
+- A container can pass the limit by what it writes in 30 seconds.
+- A file that was deleted while a process still holds it open takes space and is not counted.
+- A sparse file counts by the space it takes, not by its length.
+- Scratch directories mounted as tmpfs are memory, not disk, and count against the container's memory.
+- Dependency volumes and package caches are not part of a container's filesystem and are not counted: see [Disk](operations.md#disk).
 
 ### factory.preflight
 
@@ -889,7 +909,7 @@ kubectl -n tiller rollout restart deploy/tiller
 | `TILLER_SANDBOX` | unset (Docker) | `kubernetes`: sandboxes are pods of the cluster the factory runs in. Set by the manifests. |
 | `TILLER_BASE_IMAGE` | `ghcr.io/tt-labs/codetiller-base:<release>`; from a clone `codetiller/base:dev` | The sandbox image for repositories that name none. |
 | `TILLER_CLAIM` | `tiller-home` | Kubernetes: the PersistentVolumeClaim of the working directory. |
-| `TILLER_EPHEMERAL_STORAGE` | `10Gi` | Kubernetes: the most a sandbox pod may write outside its mounts (its container's own filesystem, `/tmp`), as a quantity in `Mi` or `Gi`. A pod that writes more is evicted by the kubelet and its run fails. Set it on the factory's container. |
+| `TILLER_EPHEMERAL_STORAGE` | unset ([`factory.container_gb`](#factorycontainer_gb), 10 GB) | Kubernetes: the most a sandbox pod may write outside its mounts (its container's own filesystem, `/tmp`), as a quantity in `Mi` or `Gi`, in place of `factory.container_gb`. A pod that writes more is evicted by the kubelet and its run fails. Set it on the factory's container. |
 | `TILLER_GATEWAY_URL` | `http://tiller-gateway:8080` | Kubernetes: where the model gateway is. |
 | `TILLER_NETWORKS` | unset (a network per run) | Docker: `shared` puts all agents on the network `tiller-agents` and all installs on `tiller-install`, in place of a network for each run and each install. Containers of different runs can then reach each other's ports. Only for a host whose Docker daemon has no address ranges for a network per run: see [Networks](install-docker.md#networks). |
 | `TILLER_MAX_BODY_MB` | `16` | The largest request body the model gateway accepts, in MB (1 to 32). The gateway needs 8 MB of heap and 48 MB of container memory for each MB. On Docker the factory passes it to the gateway and sets both; on Kubernetes set it on the gateway's container together with the heap flag and the memory limit. See [Limits that protect the gateway](trust-boundary.md#limits-that-protect-the-gateway). |

@@ -323,6 +323,11 @@ export class DockerSandbox implements WorkerSandbox, VolumeHost {
           spawn('docker', ['kill', name])
         },
         this.opts.disk,
+        // what it wrote to its own filesystem: docker's disk, asked of docker
+        async () => {
+          const { ok, out } = await this.dockerDid(['inspect', '--size', '-f', '{{.SizeRw}}', name])
+          return ok && /^\d+$/.test(out.trim()) ? Number(out.trim()) : undefined
+        },
       )
       // of stdout: all that came, and what is kept from its start
       let total = 0

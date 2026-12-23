@@ -8,6 +8,7 @@ import {
   type ApproachSettings,
   approachSetting,
   claimVolumes,
+  containerGbSetting,
   DockerGateway,
   DockerRegistryProxy,
   DockerSandbox,
@@ -20,6 +21,7 @@ import {
   GitHubForge,
   GitHubIssues,
   GitWorkspaces,
+  gbQuantity,
   InClusterApi,
   inClusterNamespace,
   KubernetesSandbox,
@@ -305,8 +307,21 @@ export function loadWorkspaceGb(): number {
 }
 
 /**
+ * tiller.yaml `factory.container_gb`: how much a container may hold in its own filesystem,
+ * outside its mounts, before it is stopped. A broken value is an error here.
+ */
+export function loadContainerGb(): number {
+  let raw = ''
+  try {
+    raw = readFileSync(resolve('tiller.yaml'), 'utf8')
+  } catch {}
+  const factory = (parse(raw) as { factory?: { container_gb?: unknown } } | null)?.factory
+  return containerGbSetting(factory?.container_gb)
+}
+
+/**
  * `TILLER_EPHEMERAL_STORAGE`: on Kubernetes, the most a sandbox pod may write outside its mounts
- * (a quantity such as `10Gi`); unset = the sandbox's default.
+ * (a quantity such as `10Gi`); unset = tiller.yaml `factory.container_gb`.
  */
 function ephemeralStorage(): string | undefined {
   const raw = process.env.TILLER_EPHEMERAL_STORAGE
@@ -330,7 +345,7 @@ export function dockerSandbox(owner?: string): WorkerSandbox {
 const RUN_VOLUMES_DIR = () => resolve('.cache', 'run-volumes')
 
 function sandboxOf(owner?: string): WorkerSandbox {
-  const disk = { gb: loadWorkspaceGb() }
+  const disk = { gb: loadWorkspaceGb(), container_gb: loadContainerGb() }
   if (ON_KUBERNETES) {
     const k = kube()
     const { token, problem } = k.registryAdmin
@@ -351,7 +366,8 @@ function sandboxOf(owner?: string): WorkerSandbox {
       colocate: { 'app.kubernetes.io/name': 'tiller' },
       networks: k.networks,
       disk,
-      ephemeralStorage: ephemeralStorage(),
+      // one setting for both hosts; the variable, where it is set, says it for this cluster
+      ephemeralStorage: ephemeralStorage() ?? gbQuantity(disk.container_gb),
     })
   }
   if (process.env.TILLER_EGRESS === 'direct') return new DockerSandbox({ owner, disk })

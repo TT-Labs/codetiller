@@ -9,6 +9,13 @@ import { UserError } from '../util/errors.js'
  * database and every other task live on.
  */
 export const WORKSPACE_GB = 10
+/**
+ * The most a container may hold in its own filesystem, outside its mounts (`/tmp`, its home,
+ * whatever it installs), in GB, unless tiller.yaml `factory.container_gb` says otherwise. On a
+ * docker host that is docker's disk, which every container and image shares; on Kubernetes the
+ * node's, as the pod's `ephemeral-storage` limit.
+ */
+export const CONTAINER_GB = 10
 /** the most files and directories such a container may have there: each takes an inode */
 export const WORKSPACE_ENTRIES = 2_000_000
 /** how often a running container's directories are measured (ms) */
@@ -24,6 +31,20 @@ export function workspaceGbSetting(raw: unknown): number {
     )
   return raw
 }
+
+/** tiller.yaml `factory.container_gb`: a positive number of GB; absent = `CONTAINER_GB`. */
+export function containerGbSetting(raw: unknown): number {
+  if (raw === undefined || raw === null) return CONTAINER_GB
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0)
+    throw new UserError(
+      `tiller.yaml factory.container_gb must be a positive number of GB, not ${JSON.stringify(raw)}`,
+    )
+  return raw
+}
+
+/** GB as a Kubernetes quantity (`10Gi`, `512Mi`) */
+export const gbQuantity = (gb: number) =>
+  Number.isInteger(gb) ? `${gb}Gi` : `${Math.max(1, Math.round(gb * 1024))}Mi`
 
 export interface Measured {
   /** bytes on disk of what was walked (blocks, not lengths: a sparse file takes what it takes) */
@@ -160,7 +181,16 @@ export interface DiskWatch {
   every_ms?: number
   /** for tests: the walk */
   measure?: typeof measure
+  /** GB the container's own filesystem may hold (default CONTAINER_GB); read where `own` is given */
+  container_gb?: number
 }
+
+/**
+ * What the container has written to its own filesystem so far, in bytes, as its runtime says
+ * (docker: `SizeRw`); undefined when it could not be asked (the container is not there yet, or
+ * no more): that is no verdict.
+ */
+export type OwnSize = () => Promise<number | undefined>
 
 /** when the next walk starts after one that took `took_ms`: the walk must stay a small part of the time */
 export const nextCheckMs = (every_ms: number, took_ms: number) =>
@@ -171,15 +201,18 @@ export const nextCheckMs = (every_ms: number, took_ms: number) =>
  * often when the walk is slow, and call `onOver` once, with the reason, when they hold more than
  * they may. Also when the same path in them may not be read at two checks in a row: a directory
  * the factory cannot look into (mode 000) is where a container would otherwise put what must
- * not be counted. A walk that failed for a reason of its own gives no verdict. Returns how to
- * stop watching.
+ * not be counted. A walk that failed for a reason of its own gives no verdict. With `own`, the
+ * container's own filesystem is asked for at every check as well, and past `container_gb` the
+ * container is stopped the same way. Returns how to stop watching.
  */
 export function watchDisk(
   dirs: string[],
   onOver: (why: string) => void,
   watch: DiskWatch = {},
+  own?: OwnSize,
 ): () => void {
-  if (!dirs.length) return () => {}
+  if (!dirs.length && !own) return () => {}
+  const containerGb = watch.container_gb ?? CONTAINER_GB
   const gb = watch.gb ?? WORKSPACE_GB
   const entries = watch.entries ?? WORKSPACE_ENTRIES
   const every = watch.every_ms ?? DISK_CHECK_MS
@@ -190,9 +223,9 @@ export function watchDisk(
   let checks = 0
   const check = async () => {
     const began = performance.now()
-    const m = await (watch.measure ?? measure)(dirs, { bytes: gb * GB, entries }).catch(
-      () => undefined,
-    )
+    const m = dirs.length
+      ? await (watch.measure ?? measure)(dirs, { bytes: gb * GB, entries }).catch(() => undefined)
+      : undefined
     if (stopped) return
     checks++
     // over at the first look, before the container had time to write that much: it began so
@@ -201,7 +234,7 @@ export function watchDisk(
         ? ' It was so at the first check: when the checkout alone is that large, the limit is too low for this repository.'
         : ''
     const again = m?.unreadable.find((p) => denied.has(p))
-    const why =
+    let why =
       m?.over === 'bytes'
         ? `its workspace holds more than ${gb} GB, the most it may (factory.workspace_gb in tiller.yaml).${first}`
         : m?.over === 'entries'
@@ -209,6 +242,12 @@ export function watchDisk(
           : again
             ? `the factory cannot read ${within(dirs, again)} in its workspace, so the workspace's size cannot be checked (factory.workspace_gb)`
             : undefined
+    if (!why && own) {
+      const written = await own().catch(() => undefined)
+      if (stopped) return
+      if (written !== undefined && written > containerGb * GB)
+        why = `its own filesystem (what it wrote outside its workspace, /tmp included) holds more than ${containerGb} GB, the most it may (factory.container_gb in tiller.yaml).`
+    }
     if (why) {
       stopped = true
       return onOver(why)
