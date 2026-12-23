@@ -7209,6 +7209,22 @@ it('pick: the other attempts are cancelled and their pull requests closed', asyn
   await expect(factory.pick(lone.id)).rejects.toThrow(/not one of a group/)
 })
 
+it('pick: refused while another attempt runs; nothing is cancelled and no pull request closed', async () => {
+  const { items, factory, item, calls } = attemptsSetup(3)
+  await factory.attempts(item.id, { count: 3 })
+  items.pulls.setPr('T-3', { number: 13, url: 'u3' })
+  items.transition('T-2', ['IMPORTED'], 'PR_OPEN')
+  // a follow-up run of T-3, on its open pull request
+  items.transition('T-3', ['IMPORTED'], 'RUNNING')
+  await expect(factory.pick('T-2')).rejects.toThrow('T-3 is running: wait for it, then pick')
+  expect(calls).toEqual([])
+  expect(['T-1', 'T-2', 'T-3'].map((id) => items.get(id)?.state)).toEqual([
+    'IMPORTED',
+    'PR_OPEN',
+    'RUNNING',
+  ])
+})
+
 it("an attempt's pull request says which one it is and names the others", () => {
   const group = [
     { id: 'T-1', position: 1, model: 'claude-opus-5-5', pr: 11 },

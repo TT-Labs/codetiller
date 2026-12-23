@@ -705,11 +705,17 @@ export class Factory {
     if (chosen.state === 'CANCELLED') throw new UserError(`${id} is cancelled: pick another`)
     const pr = this.items.pulls.pr(id)
     const named = pr ? `${id} (#${pr.number})` : id
+    // checked for all of them before any is cancelled; by state too: a run may be another
+    // process's (`tiller task run` beside the server)
+    for (const { item_id } of group) {
+      if (item_id === id) continue
+      const running = ['PREFLIGHT', 'RUNNING'].includes(this.base.mustGet(item_id).state)
+      if (this.base.active.has(item_id) || running)
+        throw new UserError(`${item_id} is running: wait for it, then pick`)
+    }
     for (const { item_id } of group) {
       if (item_id === id) continue
       const other = this.base.mustGet(item_id)
-      if (this.base.active.has(item_id))
-        throw new UserError(`${item_id} is running: wait for it, then pick`)
       if (CLOSABLE.includes(other.state)) {
         this.items.transition(item_id, CLOSABLE, 'CANCELLED')
         this.items.event(
