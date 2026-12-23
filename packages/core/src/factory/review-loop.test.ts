@@ -190,6 +190,25 @@ it("the agent's answers are read in the shapes Markdown gives them", () => {
   ])
 })
 
+it("underscores of a test's path are the path's own, in backticks or not", () => {
+  const a = parseFindingAnswers(
+    [
+      'Fixed finding 1: `__tests__/a.test.ts`',
+      'Fixed finding 2: `src/__snapshots__`',
+      '- **Fixed finding 3:** `_internal/a_test.py`',
+      'Fixed finding 4: __tests__/b.test.ts.',
+      'Fixed finding 5: **src/__mocks__**',
+    ].join('\n'),
+  )
+  expect([...a.fixed]).toEqual([
+    [1, '__tests__/a.test.ts'],
+    [2, 'src/__snapshots__'],
+    [3, '_internal/a_test.py'],
+    [4, '__tests__/b.test.ts'],
+    [5, 'src/__mocks__'],
+  ])
+})
+
 it('the loop goes on while a finding counts, and stops at the round limit, the budget, a halt', () => {
   const settings = { ...REVIEW_DEFAULTS, counts: 'evidence' as const }
   const real = c(f('real', { scenario: 'x → y' }))

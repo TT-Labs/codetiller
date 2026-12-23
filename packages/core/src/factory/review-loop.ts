@@ -5,6 +5,7 @@ import {
   ANSWER_START,
   answerPath,
   answerWords,
+  barePath,
   blocking,
   type Classify,
   type LoopCounts,
@@ -201,8 +202,10 @@ export function parseFindingAnswers(summary: string): {
   )
   for (const m of summary.matchAll(fix)) {
     const words = answerWords(m[2] ?? '')
-    const path = /`([^`]+)`/.exec(words)?.[1] ?? /\S+/.exec(words)?.[0] ?? ''
-    fixed.set(Number(m[1]), answerPath(path) || null)
+    // in backticks the path is taken as it stands
+    const quoted = /`([^`]+)`/.exec(words)?.[1]
+    const path = quoted ? answerPath(quoted) : barePath(/\S+/.exec(words)?.[0] ?? '')
+    fixed.set(Number(m[1]), path || null)
   }
   const refuse = new RegExp(
     String.raw`^${ANSWER_START}refuse(?:d)?\s+finding\s+#?(\d+)\b${ANSWER_SEP}(\S.*)$`,

@@ -159,6 +159,12 @@ it("the agent's refusals are read from its summary, by path", () => {
     ['src/p3.test.ts', 'out of scope'],
   ])
   expect(parseRefusals('').size).toBe(0)
+  // underscores are the path's own
+  const under = ['Refuse test `__tests__/a.test.ts`: r', '**Refuse test _internal/a_test.py**: r']
+  expect([...parseRefusals(under.join('\n')).keys()]).toEqual([
+    '__tests__/a.test.ts',
+    '_internal/a_test.py',
+  ])
   // as a numbered item, in emphasis, with the path as the container has it
   const marked = [
     '1. **Refuse test `./src/p4.test.ts`**: not asked for',

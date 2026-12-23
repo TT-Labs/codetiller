@@ -929,12 +929,15 @@ export function answerWords(text: string): string {
   return words.trim()
 }
 
-/** a path as the agent wrote it, as the repository has it: no `./`, no `/workspace/`, no `:line` */
+/**
+ * A path as the agent wrote it, as the repository has it: no `./`, no `/workspace/`, no `:line`.
+ * Its own characters stay: an underscore is part of a name (`__tests__/`), never emphasis.
+ */
 export const answerPath = (path: string) =>
-  path
-    .replace(/^[*_`]+|[*_`.,;]+$/g, '')
-    .replace(/:\d+(?::\d+)?$/, '')
-    .replace(/^(?:\/workspace\/|\.\/)+/, '')
+  path.replace(/:\d+(?::\d+)?$/, '').replace(/^(?:\/workspace\/|\.\/)+/, '')
+
+/** a path written outside backticks, without the bold, the stray backtick or the full stop around it */
+export const barePath = (word: string) => answerPath(word.replace(/^[*`]+|[*`.,;]+$/g, ''))
 
 /**
  * The proven tests the agent refused in its summary: one line each, `Refuse test <path>:
@@ -944,7 +947,7 @@ export const answerPath = (path: string) =>
 export function parseRefusals(summary: string): Map<string, string> {
   const out = new Map<string, string>()
   const line = new RegExp(
-    String.raw`^${ANSWER_START}refuse(?:d)?\s+(?:the\s+)?test\s+[*_]*\`?([^\`\s:*]+)\`?${ANSWER_SEP}(\S.*)$`,
+    String.raw`^${ANSWER_START}refuse(?:d)?\s+(?:the\s+)?test\s+\**\`?([^\`\s:*]+)\`?${ANSWER_SEP}(\S.*)$`,
     'gim',
   )
   for (const m of summary.matchAll(line))
