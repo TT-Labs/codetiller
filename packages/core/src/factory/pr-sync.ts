@@ -9,7 +9,7 @@ import type { CiStatus, PrComment } from './forge.js'
 import type { WorkItems } from './items.js'
 import type { MergeSwitch } from './merge-switch.js'
 import { ciMessage } from './messages.js'
-import { CLOSABLE, QUEUEABLE, type WorkItem } from './model.js'
+import { CLOSABLE, QUEUEABLE, saysTheSame, type WorkItem } from './model.js'
 import { replyOnPr } from './pr-reply.js'
 import type { PrSyncState } from './pulls.js'
 
@@ -293,8 +293,21 @@ export class PullSync {
     // only what the factory pushed: commits someone else added are not the agent's to guess at.
     // Told from the heads it recorded pushing: its repository may have been made again from a new
     // base since.
-    if (!this.items.pulls.pushed(id, ci.head))
-      throw new UserError('the pull request is at a commit the factory did not push')
+    if (!this.items.pulls.pushed(id, ci.head)) {
+      const why = 'the pull request is at a commit the factory did not push'
+      if (by === 'human') throw new UserError(why)
+      // said once per commit, and not marked as sent: once a push of it is recorded, it is sent
+      const said = {
+        text: `CI failure at ${ci.head.slice(0, 7)} not sent to the agent: ${why}`,
+        cause: 'ci_not_sent',
+        detail: { head: ci.head },
+      } as const
+      if (!this.items.events(id).some((e) => saysTheSame(e, said))) {
+        this.items.say(id, 'state', said)
+        this.base.log(`${id}: ${said.text}`)
+      }
+      return false
+    }
     const logs = await Promise.all(
       ci.failing.slice(0, 5).map(async (check) => ({
         check,

@@ -351,17 +351,39 @@ Before the upgrade, stop the factory. A row an older factory writes after it is 
 - **Preflight records.** Records from before the limits, the model or the origin of each limit were kept get the shape of today. An old record kept one origin for all its limits, the most specific level that set any. `tiller task show` now names that origin next to each limit, so for a record with limits of a repository or a project it is approximate: a limit marked `(repository)` may have come from the project or the default. The numbers are the ones the task was judged by.
 - **Pull requests with no push recorded.** The factory records each head it pushes. A pull request from before it did so has none, and is now treated as not the factory's:
   - Auto-merge stays off. If the factory had turned it on, the next sync turns it off and says so on the timeline. This holds for the rest of that task, as after any [takeover by a human](configuration.md#auto-merge): a human merges.
-  - A CI failure is not sent to the agent (`the pull request is at a commit the factory did not push`) until a later run of the task pushes and so records a head. `/tiller <message>` on the pull request still starts such a run.
+  - A CI failure is not sent to the agent (`the pull request is at a commit the factory did not push`) until the factory has recorded a push of the task. With `ci.fix: auto` the timeline says so once per commit. The cheap way to get CI fixes back is `tiller task verify <id>`: it verifies the task branch without an agent run and, when that passes, pushes it and records the head, after which a failure is sent again. `tiller task update <id>` records a head only when the base branch has moved. A run started with `/tiller <message>` on the pull request records one when it pushes.
 - **Workspaces of the old layout.** A directory `.cache/work/task-<id>` without its git directory `.cache/work/task-<id>.repo` is no longer taken over. A run of that task fails with `… is a workspace of an older tiller, which this one does not read: …` and leaves the files as they are. Save any changes you need, move the directory away and enqueue the task again: the run then starts in a new workspace from the task's base commit.
 - **Prompts of `review.classify: weight`.** It reads only `review-weight.md` and `review-round-weight.md`. If your working directory has its own `prompts/factory/review.md` or `review-round.md` for it, copy each to the matching name. Until then the shipped prompt is used, and the factory logs a warning. See [the prompts](verification.md#concern-or-note).
 
-To see beforehand which open pull requests go to a human, run this on the database, or on a copy of it:
+#### Check before you upgrade
+
+Run these in the working directory, with the older version still installed.
+
+Open pull requests with no push recorded, on `tiller.db` or a copy of it:
 
 ```sql
 SELECT i.id, p.url FROM work_items i JOIN work_prs p ON p.item_id = i.id
 WHERE i.state NOT IN ('COMPLETED', 'CANCELLED')
   AND NOT EXISTS (SELECT 1 FROM work_pushes w WHERE w.item_id = i.id);
 ```
+
+Workspaces of the old layout, each a work tree without its git directory:
+
+```bash
+for d in .cache/work/task-*; do
+  case "$d" in *.repo|*.state|*.state.before-*) continue ;; esac
+  if [ -d "$d" ] && [ ! -e "$d.repo/.git" ]; then echo "$d"; fi
+done
+```
+
+Prompt overrides: whether `classify: weight` is set, and which of the four prompts are your own.
+
+```bash
+grep -n classify tiller.yaml
+ls prompts/factory/review{,-round}{,-weight}.md 2>/dev/null
+```
+
+A `review.md` or `review-round.md` in that list without its `-weight.md` is one to copy if you use `weight`.
 
 ## Stopping and crashes
 

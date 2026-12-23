@@ -43,10 +43,10 @@ function wholeLimits(limits: unknown): unknown {
   }
 }
 
-/** The record as `{ report, limits }`: one with neither key is a bare report. */
+/** The record as `{ report, limits }` and nothing else: one with neither key is a bare report. */
 function wholeRecord(record: Json): Json {
   if (!('report' in record) && !('limits' in record)) return { report: record, limits: null }
-  return { ...record, report: record.report ?? null, limits: wholeLimits(record.limits ?? null) }
+  return { report: record.report ?? null, limits: wholeLimits(record.limits ?? null) }
 }
 
 function preflightRecords(db: Database.Database) {

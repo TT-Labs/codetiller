@@ -1159,6 +1159,11 @@ it('verdicts older builds left in the text and preflight records of their shapes
       },
     ],
     'T-half': [JSON.stringify({ report }), { report, limits: null }],
+    // a key no reader knows would make the whole record unreadable
+    'T-extra': [
+      JSON.stringify({ ...current, note: 'x' }),
+      { report: current.report, limits: current.limits },
+    ],
     'T-current': [JSON.stringify(current, null, 1)],
     'T-no-limits': [JSON.stringify({ report, limits: null })],
     'T-null': [null],
@@ -1243,6 +1248,7 @@ it('verdicts older builds left in the text and preflight records of their shapes
   expect(items.preflight('T-bare')).toMatchObject({ report, limits: null })
   expect(items.preflight('T-source')).toMatchObject(records['T-source']?.[1] as object)
   expect(items.preflight('T-from')).toMatchObject(records['T-from']?.[1] as object)
+  expect(items.preflight('T-extra')).toMatchObject(current)
   expect(items.preflight('T-current')).toMatchObject(current)
   expect(items.preflight('T-null')).toMatchObject({ verdict: 'pass', report: null, limits: null })
   expect(items.preflight('T-unknown-source')).toMatchObject({ report, limits: null })

@@ -3,7 +3,8 @@ import { expect, it } from 'vitest'
 import { DockerSandbox } from '../sandbox/sandbox.js'
 import { Store } from '../store/store.js'
 import { GitWorkspaces } from '../workspace/git.js'
-import { checkEventRows } from './event-rows.testing.js'
+import type { FactoryDeps } from './deps.js'
+import { checkEventRows, reword } from './event-rows.testing.js'
 import { Factory } from './factory.js'
 import type { Forge, PrComment, PrStatus } from './forge.js'
 import { WorkItems } from './items.js'
@@ -280,21 +281,51 @@ it('CI failure goes to the agent on a head the factory recorded pushing, though 
   )
 })
 
-it('CI failure on a pull request with no push recorded is not sent, though its head is the one in the repository; a recorded push changes that', async () => {
+it('CI failure on a pull request with no push recorded is not sent, though its head is the one in the repository: said once per head; a recorded push changes that', async () => {
   const { items, factory, item, repo } = await taskWithPr()
-  const deps = (factory as unknown as { deps: { ci?: object } }).deps
+  const deps = (factory as unknown as { deps: FactoryDeps }).deps
   deps.ci = { fix: 'auto', max_attempts: 2 }
+  const logged: string[] = []
+  deps.log = (m) => {
+    if (m.includes('not sent to the agent')) logged.push(m)
+  }
   const head = await repo.head()
-  withCi(factory, head).ci = FAILED_CI
-  // neither by the factory itself nor for a human
-  expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  const why = 'the pull request is at a commit the factory did not push'
+  const said = (at: string) => `CI failure at ${at.slice(0, 7)} not sent to the agent: ${why}`
+  const notes = () => items.events(item.id).filter((e) => e.text?.includes('not sent to the agent'))
+  const pass = async (at: string) => {
+    withCi(factory, at).ci = FAILED_CI
+    expect(await factory.syncPrs()).toMatchObject({ queued: [], errors: [] })
+  }
+  // not by the factory itself: on the timeline and in the log, once
+  for (const _ of [1, 2, 3]) await pass(head)
+  expect(notes()).toEqual([
+    expect.objectContaining({
+      actor: 'factory',
+      kind: 'state',
+      text: said(head),
+      cause: 'ci_not_sent',
+      detail: { head },
+    }),
+  ])
+  // another head is said too; back at the first, nothing is said again, whatever the words were
+  const other = 'e'.repeat(40)
+  for (const _ of [1, 2]) await pass(other)
+  expect(notes().map((e) => e.text)).toEqual([said(head), said(other)])
+  reword(items)
+  await pass(head)
+  expect(notes()).toEqual([])
+  expect(logged).toEqual([`${item.id}: ${said(head)}`, `${item.id}: ${said(other)}`])
+  // nor for a human
   await expect(factory.fixCi(item.id, 'human')).rejects.toThrow(
     'the pull request is at a commit the factory did not push',
   )
   expect(items.get(item.id)?.state).toBe('PR_OPEN')
   expect(items.pulls.ci(item.id)).toMatchObject({ attempts: 0, sent_head: null })
+  // neither an attempt nor a sent failure: with the push recorded the next pass sends it
   items.pulls.addPush(item.id, head)
-  expect(await factory.fixCi(item.id, 'human')).toBe(true)
+  expect((await factory.syncPrs()).queued).toEqual([item.id])
+  expect(items.pulls.ci(item.id)).toMatchObject({ attempts: 1, sent_head: head })
 })
 
 it('with ci.fix auto the factory sends a failure itself, at most max_attempts times', async () => {
