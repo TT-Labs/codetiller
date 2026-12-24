@@ -925,7 +925,7 @@ kubectl -n tiller rollout restart deploy/tiller
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `TILLER_SANDBOX` | unset (Docker) | `kubernetes`: sandboxes are pods of the cluster the factory runs in. Set by the manifests. |
-| `TILLER_BASE_IMAGE` | `ghcr.io/tt-labs/codetiller-base:<release>`; from a clone `codetiller/base:dev` | The sandbox image for repositories that name none. |
+| `TILLER_BASE_IMAGE` | `ghcr.io/tt-labs/codetiller-base:<release>`; from a clone `codetiller/base:dev` | The sandbox image for repositories that name none. The model gateway and the registry proxy run in it too, on Docker: it needs Node 22.18 or later. |
 | `TILLER_CLAIM` | `tiller-home` | Kubernetes: the PersistentVolumeClaim of the working directory. |
 | `TILLER_EPHEMERAL_STORAGE` | unset ([`factory.container_gb`](#factorycontainer_gb), 10 GB) | Kubernetes: the most a sandbox pod may write outside its mounts (its container's own filesystem, `/tmp`), as a quantity in `Mi` or `Gi`, in place of `factory.container_gb`. A pod that writes more is evicted by the kubelet and its run fails. Set it on the factory's container. |
 | `TILLER_GATEWAY_URL` | `http://tiller-gateway:8080` | Kubernetes: where the model gateway is. |
