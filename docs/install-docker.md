@@ -219,6 +219,30 @@ TILLER_BUILD=1 deploy/install.sh
 
 This builds the factory image on the host, and `tiller setup` builds the sandbox image `codetiller/base:dev` from `images/base`. The compose commands then need `-f deploy/compose.yaml`.
 
+## Run from a clone
+
+To try codetiller on a laptop, or to work on its code, run it from a clone without installing it: the factory runs as a process on your machine and only the sandboxes are containers. It needs Node.js 22 or newer, pnpm, git and Docker. On macOS a Docker VM such as Docker Desktop or Colima works.
+
+```bash
+git clone https://github.com/TT-Labs/codetiller && cd codetiller
+pnpm install
+pnpm build
+```
+
+The clone is also the working directory: the database, run transcripts, repositories and task workspaces live in it, ignored by git. So is `.env`; create it with the same entries as [above](#add-the-credentials) and make it readable by you only (`chmod 600 .env`). Then:
+
+```bash
+pnpm tiller setup                 # builds the sandbox image, then runs doctor
+pnpm tiller repo add acme/shop
+pnpm tiller ui                    # the API, the UI and the worker; prints the link; leave it running
+```
+
+`setup` builds the sandbox image `codetiller/base:dev` from `images/base` when it is missing. It is a few gigabytes and takes most of the time: on a laptop with 4 CPUs and 8 GB for Docker, expect about 16 minutes to the first draft pull request.
+
+On macOS the check that usually fails is `workspaces`: the Docker VM has to share the clone with your machine, which Docker Desktop and Colima do for directories under your home.
+
+Go on with [a task](quickstart.md#5-create-a-task-and-queue-a-run), in a second terminal in the clone, with `pnpm tiller …` in place of `docker compose exec tiller tiller …`.
+
 ## Limits
 
 - There are no roles. Access is by the API token, or by [sign-in through a proxy](operations.md#sign-in-through-a-proxy).

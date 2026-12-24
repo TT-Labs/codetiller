@@ -1,16 +1,15 @@
 ---
 title: Quickstart
-description: Run the factory from a clone on your machine, onboard a repository and take one task to a draft pull request.
+description: Install the factory from its published images on a Linux server, onboard a repository and take one task to a draft pull request.
 ---
 
-This page runs codetiller from its source on your own machine, with Docker for the sandboxes. It is the fastest way to see a task go through the factory. For a team, install it [on a server](install-docker.md) or [on Kubernetes](install-kubernetes.md).
+This page puts codetiller on one Linux server with Docker and takes one task to a draft pull request. The factory and its sandbox come as published images: there is nothing to clone or build. For a cluster, [install it on Kubernetes](install-kubernetes.md) and continue here at [step 5](#5-create-a-task-and-queue-a-run), with [the cluster's form of the commands](#how-commands-are-written-in-these-docs).
 
-On a laptop with 4 CPUs and 8 GB for Docker, expect about 16 minutes to the first draft pull request. Most of it is building the sandbox image once.
+The installation takes about 11 minutes, nearly all of it pulling the sandbox image. To try codetiller on a laptop, or to change its code, [run it from a clone](install-docker.md#run-from-a-clone).
 
 ## Before you start
 
-- Node.js 22 or newer, pnpm and git.
-- Docker, running. On macOS a Docker VM such as Docker Desktop or Colima works.
+- A Linux server (x86_64 or arm64) with Docker and `docker compose` v2, and a user who may use Docker. Give the factory a machine of its own: its container holds the Docker socket, which is equal to root on that host. See [What the machine is trusted with](install-docker.md#what-the-machine-is-trusted-with).
 - An Anthropic API key, or a Claude subscription token from `claude setup-token`. A subscription token works for your own use only; a factory a team uses runs on an API key. Use a dedicated API key with a spend limit: agent runs cost money.
 - A GitHub token for the repositories you want the factory to work on: a fine-grained personal access token limited to those repositories with `Contents: read and write`, `Pull requests: read and write` and `Issues: read`. Add `Checks: read`, `Commit statuses: read` and `Actions: read` if the factory should follow the repository's CI.
 
@@ -19,92 +18,85 @@ On a laptop with 4 CPUs and 8 GB for Docker, expect about 16 minutes to the firs
 >
 > The factory pushes branches and opens draft pull requests. Start with a test repository, not one where a stray pull request is a problem.
 
-## 1. Clone and build
+## 1. Install
+
+On the server:
 
 ```bash
-git clone https://github.com/TT-Labs/codetiller && cd codetiller
-pnpm install
-pnpm build
+mkdir tiller && cd tiller
+curl -fsSLO https://github.com/TT-Labs/codetiller/releases/latest/download/install.sh
+curl -fsSLO https://github.com/TT-Labs/codetiller/releases/latest/download/compose.yaml
+sh install.sh
 ```
 
-`pnpm build` compiles the packages, including the web UI. The clone is also the working directory: the database, run transcripts, repositories and task workspaces live in it, ignored by git.
+The script pulls the images, starts the factory and runs `tiller doctor`. One failed check is expected now, `model key`: that is the next step. The factory keeps everything it owns in `/var/lib/tiller`. Another directory, port or address: [settings of the script](install-docker.md#install).
+
+Stay in this directory. The commands below are run in it.
 
 ## 2. Add the credentials
 
-Create a file named `.env` in the clone, readable by you only. It is ignored by git.
+The script created `/var/lib/tiller/.env`, readable by the factory's user only. Open it with `sudo` and fill in the two empty entries:
 
 ```bash
 ANTHROPIC_API_KEY=...
 TILLER_GITHUB_TOKEN=...
 ```
 
-```bash
-chmod 600 .env
-```
-
 With a subscription token, put `CLAUDE_CODE_OAUTH_TOKEN=...` in place of `ANTHROPIC_API_KEY`; `tiller doctor` then reports it as a subscription token, for your own use only. These stay with the factory. The agent never receives either of them: see [Trust boundary](trust-boundary.md).
 
-## 3. Prepare the sandbox image and check the machine
+For a team, a [GitHub App](install-docker.md#with-a-github-app-recommended) is better than a personal token: the factory then acts as its own bot.
+
+Restart the factory so it reads the file, and check the installation:
 
 ```bash
-pnpm tiller setup
+docker compose restart
+docker compose exec tiller tiller doctor
 ```
 
-From a clone, `setup` builds the sandbox image `codetiller/base:dev` from `images/base` when it is missing (a [server installation](install-docker.md) pulls a published one instead). The image holds Node, Go, Python and the agents' command line tools, and is a few gigabytes. It then runs `tiller doctor`, which measures what a task needs: Docker answers, the image is there, a container sees a workspace where the factory put it, the credentials are set.
+`doctor` measures what a task needs, and must end with `ready`. A check that fails says what to do about it.
 
-```text
-ok   docker         daemon 29.1.3 linux/amd64
-ok   git            git version 2.51.0
-ok   sandbox image  codetiller/base:dev (3f9a1c2b7d10)
-ok   workspaces     /home/you/codetiller: the same files for tiller and a container, written by both
-ok   docker disk    48.2 GB free in /var/lib/docker (docker's images, containers and volumes)
-ok   database       schema version 22
-ok   disk           212.4 GB free in /home/you/codetiller
-ok   concurrency    at most 2 tasks at once (factory.max_concurrent)
-ok   model key      ANTHROPIC_API_KEY is set; the model API accepts it
-ok   forge          personal token of your-login (TILLER_GITHUB_TOKEN)
-
-ready
-```
-
-A check that fails says what to do about it. On macOS the usual one is `workspaces`: the Docker VM has to share the working directory with your machine, which Docker Desktop and Colima do for directories under your home.
-
-## 4. Onboard a repository
+## 3. Onboard a repository
 
 ```bash
-pnpm tiller repo add acme/shop
+docker compose exec tiller tiller repo add acme/shop
 ```
 
 Onboarding looks at the repository, proposes how to install its dependencies and run its tests, and then proves the proposal by running it: one install and every test suite twice (a test whose outcome differs is recorded as unstable; `--single-baseline` runs each once), at the default branch. It prints a `.factory/factory.yaml` for you to commit to the repository. Until that file is merged the factory uses its own copy, so you can go on right away. Details: [Add a repository](repositories.md).
 
 The command exits with code 2 when the proposed profile does not run.
 
-## 5. Start the factory
+## 4. Open the UI
+
+The factory has been running since step 1: the API, the web UI and the worker that executes queued runs. Print the link to the UI:
 
 ```bash
-pnpm tiller ui
+docker compose logs tiller | grep 'tiller ui'
 ```
-
-This starts the API, the web UI and the worker that executes queued runs, and prints a link:
 
 ```text
 tiller ui → http://127.0.0.1:4317/#token=…
 ```
 
-Open the link. It carries the API token once, after the `#`; the page keeps it and removes it from the address. Leave the command running.
-
-## 6. Create a task and queue a run
-
-In a second terminal, in the clone:
+The port is published on the server's `127.0.0.1` only. From your own machine, forward it over SSH, then open the link:
 
 ```bash
-pnpm tiller task create --repo acme/shop \
-  --title "Reject empty product names" \
-  --body "POST /products accepts an empty name. Return 400 and add a test."
-pnpm tiller task enqueue T-1   # the ID that `task create` printed
+ssh -L 4317:127.0.0.1:4317 you@your-server
 ```
 
-Use the ID `task create` prints. It is `T-1` only when the factory has no other tasks: while `tiller ui` runs, the repository's issues that carry the factory's label are imported as tasks too.
+Keep the local port at 4317: the server refuses requests for an address it was not told about. The link carries the API token once, after the `#`; the page keeps it and removes it from the address. Treat the link like a password. To give a team access, see [Access for a team](install-docker.md#access-for-a-team).
+
+## 5. Create a task and queue a run
+
+On the server, in the directory of `compose.yaml`:
+
+```bash
+docker compose exec tiller tiller task create --repo acme/shop \
+  --title "Reject empty product names" \
+  --body "POST /products accepts an empty name. Return 400 and add a test."
+docker compose exec tiller tiller task enqueue T-1   # the ID that `task create` printed
+```
+
+Use the ID `task create` prints. It is `T-1` only when the factory has no other tasks: the repository's issues that carry the factory's label are imported as tasks too.
 
 Creating a task starts nothing. `enqueue` is the human decision to spend money on a run. You can do both from the UI as well.
 
@@ -115,7 +107,7 @@ What happens next, visible on the task's page:
 3. **Verification.** The factory runs the tests and checks on a clean copy of the commit.
 4. **Draft pull request.** A verified branch is pushed and a draft pull request is opened. The task is now `PR_OPEN`.
 
-## 7. Review
+## 6. Review
 
 Review the pull request as you would any other. To send the agent back to work, write a comment that starts with `/tiller`:
 
@@ -131,6 +123,6 @@ The rest of the docs write `tiller …`. How that is typed depends on the instal
 
 | Installation | Command |
 | --- | --- |
-| From a clone | `pnpm tiller …` |
 | Docker on a server | `docker compose exec tiller tiller …`, in the directory of `compose.yaml`. A [build from source](install-docker.md#build-from-source) adds `-f deploy/compose.yaml`. |
 | Kubernetes | `kubectl -n tiller exec deploy/tiller -- tiller …` |
+| From a clone | `pnpm tiller …` |
