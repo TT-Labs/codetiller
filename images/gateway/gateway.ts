@@ -1,10 +1,10 @@
-// Model gateway: the only thing an agent container can reach. It forwards the
-// model API calls an agent needs to one fixed upstream and adds the API key itself, so the agent
-// holds no credential and has no other way out. Optionally a second upstream, a local model
-// server with an OpenAI-compatible API (Ollama, llama.cpp), is served under /local/v1, keyless, and
-// the OpenAI Responses API under /openai/v1, with the gateway's OpenAI key. It also holds what the agent must not be able to
-// change: which models a run may call and how much it may spend. Runs in its own container; no
-// dependencies.
+// Model gateway: the only thing an agent container can reach. It forwards the model API calls an
+// agent needs to one fixed upstream and adds the API key itself, so the agent holds no credential
+// and has no other way out. Optionally a second upstream, a local model server with an
+// OpenAI-compatible API (Ollama, llama.cpp), is served under /local/v1, keyless, and the OpenAI
+// Responses API under /openai/v1, with the gateway's OpenAI key. It also holds what the agent must
+// not be able to change: which models a run may call and how much it may spend. Runs in its own
+// container; no dependencies.
 import { pathToFileURL } from 'node:url'
 import v8 from 'node:v8'
 import { ADMIN_TOKEN_MIN, keepServing, MB, withAdminToken } from './common.ts'

@@ -42,7 +42,7 @@ export interface InstallGrant {
   go?: string[]
 }
 
-/** What the proxy serves by default, by name: `images/gateway/registry.ts` has the same list. */
+/** What the proxy serves by default, by name: `images/gateway/registry-proxy.ts` has the same list. */
 export const DEFAULT_REGISTRIES: Record<string, string> = {
   npm: 'https://registry.npmjs.org',
   go: 'https://proxy.golang.org',

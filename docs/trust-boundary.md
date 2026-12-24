@@ -136,7 +136,7 @@ The request's bytes are priced by what it asks for: at the input price when it h
 What this rests on and what it does not cover:
 
 - With thinking off, a byte of content is at least one token of it, so the charge bounds what was written until the cut. It errs high, about four times on plain text.
-- The bound by time rests on two assumptions the gateway cannot check: that no model writes more than 400 tokens a second, and that the provider bills only what was generated until it noticed the disconnect, within two seconds of it. If a model becomes faster than that, the constant in `gateway.ts` (`OUTPUT_TOKENS_PER_S`) must be raised. Within those assumptions an agent cannot make an answer cheaper by hanging up, and nothing is generated that nobody reads.
+- The bound by time rests on two assumptions the gateway cannot check: that no model writes more than 400 tokens a second, and that the provider bills only what was generated until it noticed the disconnect, within two seconds of it. If a model becomes faster than that, the constant in `images/gateway/gateway-limits.ts` (`OUTPUT_TOKENS_PER_S`) must be raised. Within those assumptions an agent cannot make an answer cheaper by hanging up, and nothing is generated that nobody reads.
 - The bound errs high for an honest hang-up: a call cut after one second is charged up to 1,200 output tokens (three seconds), a few cents on the dearest models.
 - When the model API itself ends a stream that may think, hidden thinking written before that point is not in the charge. An agent cannot cause this.
 - On the [OpenAI route](#the-openai-responses-api) a cut-off answer is charged the request's whole reservation, as described there.

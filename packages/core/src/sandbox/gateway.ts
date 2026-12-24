@@ -56,7 +56,7 @@ const MAX_BODY_ENV = 'TILLER_MAX_BODY_MB'
 /**
  * The gateway's heap and its container's memory, in MB, for a largest request body of `body_mb`
  * (default 16, TILLER_MAX_BODY_MB): 8 MB of heap for each MB of body (the gateway does not start
- * with less: images/gateway/gateway.ts, HEAP_PER_BODY_MB), and room beside the heap for the
+ * with less: images/gateway/gateway-limits.ts, HEAP_PER_BODY_MB), and room beside the heap for the
  * bodies it holds outside it. A setting that does not read is the gateway's to refuse.
  */
 export function gatewayMemory(body_mb = Number(process.env[MAX_BODY_ENV] ?? 16)) {

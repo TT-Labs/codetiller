@@ -345,12 +345,12 @@
         {
           "path": "images/gateway/gateway.ts",
           "line": 1,
-          "end_line": 23
+          "end_line": 7
         },
         {
-          "path": "images/gateway/gateway.ts",
-          "line": 25,
-          "end_line": 43,
+          "path": "images/gateway/gateway-providers.ts",
+          "line": 130,
+          "end_line": 158,
           "label": "local model route"
         },
         {
