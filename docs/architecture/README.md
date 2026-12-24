@@ -34,5 +34,6 @@ request: a test (`packages/core/src/architecture.test.ts`) fails when a cited fi
 Shifted lines do not fail it.
 
 Archify checks files and lines at the commit in `meta.repository.revision`, not in the working tree,
-and source links point at that commit. Before a rebuild, set it to a commit on `main` that has the
-cited files, and correct the lines that shifted.
+and source links point at that commit. Before a rebuild, set it to a commit on `main` or `next` that
+has the cited files, and correct the lines that shifted. The same test fails when the pinned commit is
+in the clone and lacks a cited file or has fewer lines than cited: the site would link to nothing.

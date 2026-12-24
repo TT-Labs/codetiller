@@ -10,7 +10,7 @@
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
       "link_mode": "web",
-      "revision": "127ab5e51cefcf3a990953836d8cfdf9af4b145f"
+      "revision": "67bc973e8767c0484b7489aa469bfed0368f2ad1"
     }
   },
   "mainPath": [
@@ -31,14 +31,14 @@
       "sources": [
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 185,
-          "end_line": 204,
+          "line": 201,
+          "end_line": 220,
           "label": "created IMPORTED"
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 418,
-          "end_line": 605,
+          "line": 456,
+          "end_line": 566,
           "label": "enqueue"
         },
         {
@@ -54,17 +54,17 @@
       "type": "waiting",
       "label": "QUEUED",
       "sublabel": "waits for worker",
-      "explanation": "The worker picks queued tasks up to its concurrency limit. A split part stays queued until the part before it is merged or cancelled. A task whose model is held back by the model API's rate limit stays queued until the back-off ends. Before its first run, a task whose estimated files overlap a running task or an open factory PR also waits here, unless a person sends it out of order, factory.queue.overlap is off, or the holder has been idle for factory.queue.overlap_stale_days. A preflight cut off by the rate limit also comes back here.",
+      "explanation": "The worker picks queued tasks up to its concurrency limit. A split part stays queued until the part before it is merged; a cancelled part that was not replaced holds it until a person sends it out of order. A task whose model is held back by the model API's rate limit stays queued until the back-off ends. Before its first run, a task whose estimated files overlap a running task or an open factory PR also waits here, unless a person sends it out of order, factory.queue.overlap is off, or the holder has been idle for factory.queue.overlap_stale_days. A preflight cut off by the rate limit also comes back here.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 126,
-          "end_line": 139
+          "line": 137,
+          "end_line": 150
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 1094,
-          "end_line": 1132,
+          "line": 1066,
+          "end_line": 1104,
           "label": "worker pickup"
         }
       ]
@@ -79,8 +79,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 172,
-          "end_line": 208
+          "line": 183,
+          "end_line": 219
         },
         {
           "path": "packages/core/src/factory/gates.ts",
@@ -90,8 +90,8 @@
         },
         {
           "path": "packages/core/src/factory/preflight.ts",
-          "line": 264,
-          "end_line": 274,
+          "line": 263,
+          "end_line": 273,
           "label": "gate"
         }
       ]
@@ -105,20 +105,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 1289,
-          "end_line": 1367,
+          "line": 1365,
+          "end_line": 1448,
           "label": "settle"
         },
         {
           "path": "packages/core/src/factory/branch-ops.ts",
           "line": 52,
-          "end_line": 131,
+          "end_line": 139,
           "label": "update"
         },
         {
           "path": "packages/core/src/factory/branch-ops.ts",
-          "line": 227,
-          "end_line": 306,
+          "line": 265,
+          "end_line": 349,
           "label": "verify again"
         }
       ]
@@ -131,19 +131,19 @@
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 1333,
-          "end_line": 1340
+          "line": 1413,
+          "end_line": 1421
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 710,
-          "end_line": 775,
+          "line": 688,
+          "end_line": 748,
           "label": "split"
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 209,
-          "end_line": 226,
+          "line": 220,
+          "end_line": 237,
           "label": "approach"
         }
       ],
@@ -163,13 +163,13 @@
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 163,
-          "end_line": 165
+          "line": 168,
+          "end_line": 170
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 250,
-          "end_line": 250
+          "line": 255,
+          "end_line": 255
         }
       ]
     },
@@ -182,20 +182,20 @@
       "sources": [
         {
           "path": "packages/core/src/factory/pr-sync.ts",
-          "line": 57,
-          "end_line": 83,
+          "line": 76,
+          "end_line": 106,
           "label": "merged / closed"
         },
         {
           "path": "packages/core/src/factory/pr-sync.ts",
-          "line": 326,
-          "end_line": 344,
+          "line": 490,
+          "end_line": 508,
           "label": "/tiller comment"
         },
         {
           "path": "packages/core/src/factory/pr-sync.ts",
-          "line": 308,
-          "end_line": 323,
+          "line": 472,
+          "end_line": 487,
           "label": "CI fix"
         }
       ]
@@ -208,13 +208,13 @@
       "sources": [
         {
           "path": "packages/core/src/factory/pr-sync.ts",
-          "line": 61,
-          "end_line": 69
+          "line": 84,
+          "end_line": 92
         },
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 919,
-          "end_line": 921,
+          "line": 891,
+          "end_line": 893,
           "label": "human complete"
         }
       ]
@@ -224,22 +224,22 @@
       "type": "failure",
       "label": "FAILED",
       "sublabel": "error · timeout · budget",
-      "explanation": "The run errored, timed out or spent its budget, or the factory restarted mid-run. A rate limit does not fail a run: the task goes back to QUEUED. A human may enqueue it again.",
+      "explanation": "The run errored, timed out or spent its budget, or the factory restarted mid-run. A rate limit puts the task back in QUEUED, up to five times in a row; then it fails. A human may enqueue it again.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 145,
-          "end_line": 151
+          "line": 156,
+          "end_line": 162
         },
         {
           "path": "packages/core/src/factory/runs.ts",
-          "line": 1316,
-          "end_line": 1332
+          "line": 1394,
+          "end_line": 1412
         },
         {
           "path": "packages/core/src/factory/items.ts",
-          "line": 752,
-          "end_line": 764,
+          "line": 794,
+          "end_line": 806,
           "label": "restart"
         }
       ]
@@ -252,19 +252,19 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 923,
-          "end_line": 926
+          "line": 895,
+          "end_line": 898
         },
         {
           "path": "packages/core/src/factory/model.ts",
           "line": 32,
-          "end_line": 39,
-          "label": "CLOSABLE"
+          "end_line": 45,
+          "label": "CANCELLABLE"
         },
         {
           "path": "packages/core/src/factory/transitions.ts",
-          "line": 67,
-          "end_line": 68,
+          "line": 74,
+          "end_line": 75,
           "label": "not yet run"
         }
       ]
