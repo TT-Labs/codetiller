@@ -27,14 +27,7 @@ MCP clients are off by default: the factory refuses every call with the marker h
 
 ### Settings
 
-The factory's side, in `tiller.yaml` (see [`server.mcp`](configuration-server.md#servermcp) for every rule):
-
-| Key | Default | Recommended | Meaning |
-| --- | --- | --- | --- |
-| `server.mcp.enabled` | `false` | `true` only while you use an MCP client | Off, every call of a client is refused. |
-| `server.mcp.tools` | `[read]` | `[read]` to start; `[read, write]` once you trust what the client does | `read`: the read tools. `write`: also the write tools below. |
-| `server.mcp.write_calls_per_day` | `50` | `20` while you try a client, `50` in daily use | Writes per token and UTC day. The next one is refused. |
-| `server.mcp.create_task` | `issue` | `issue`; `local` for repositories without a tracker | What `create_task` does: `issue` opens an issue in the tracker and imports it, `local` makes a task with no issue, `off` does not offer the tool. See [New tasks are issues](#new-tasks-are-issues). |
+The factory's side is [`server.mcp`](configuration-server.md#servermcp) in `tiller.yaml`. Defaults: `enabled: false`, `tools: [read]`, `write_calls_per_day: 50` (per token and UTC day), `create_task: issue`. Recommended: start with `[read]`, add `write` once you trust what the client does, with 20 writes a day while you try it. Without a tracker, set `create_task: local`.
 
 The client's side, options of `tiller mcp`:
 
@@ -83,7 +76,7 @@ Restart Claude Desktop. If `tiller` is not on the app's `PATH`, give its full pa
 
 The tools say what each call does. They do not tell the client's agent how the factory works: which repository its working directory is, what the states mean, which questions it may answer and which are yours, what a task costs. The skill says that, in the [Agent Skills](https://agentskills.io) format (`SKILL.md`). `tiller mcp --skill` prints it; it needs no running factory and no token. The skill ships with tiller under `defaults/skills/codetiller/`, so a release prints the one that matches its tools.
 
-The skill's description makes the client load it when you ask for work through the factory, when a task id such as `T-12` or the factory's pull request comes up, and before any call to a `tiller` MCP tool. Besides the states and the costs, it tells the client to look for a duplicate before `create_task`, that an issue with the factory label becomes an `IMPORTED` task that someone still queues, and that merging is yours whatever tool the client has.
+The skill's description makes the client load it when you ask for work through the factory, when a task id such as `T-12` or the factory's pull request comes up, and before any call to a `tiller` MCP tool.
 
 Install the server and the skill together, at user scope, so they work in every repository you open:
 
@@ -95,7 +88,7 @@ mkdir -p ~/.claude/skills/codetiller
 tiller mcp --skill > ~/.claude/skills/codetiller/SKILL.md
 ```
 
-Replace `/srv/tiller` with your working directory. With `--scope user` the server is in `~/.claude.json` and every project sees it; without it, only the project you ran `claude mcp add` in. On a Docker installation:
+With `--scope user` the server is in `~/.claude.json` and every project sees it; without it, only the project you ran `claude mcp add` in. On a Docker installation:
 
 ```bash
 claude mcp add --scope user tiller -- docker compose -f /srv/tiller/compose.yaml exec -T tiller tiller mcp
@@ -147,7 +140,7 @@ Write tools, with `write` in `server.mcp.tools` as well. Each counts toward `wri
 
 | Tool | Call | What it may do |
 | --- | --- | --- |
-| `create_task` | `POST /api/tasks` | Create a task with a title, a body and a repository the factory knows: by default as an issue in the repository's tracker (see [below](#new-tasks-are-issues)). The repository's profile and config apply. It is not queued. Its description tells the client to look first for an open task in the same repository that asks for the same change (`list_tasks`, the titles under `untrusted`), and to report it and ask you instead of creating a duplicate. Not offered with `create_task: off`. |
+| `create_task` | `POST /api/tasks` | Create a task with a title, a body and a repository the factory knows: by default as an issue in the repository's tracker (see [below](#new-tasks-are-issues)). The repository's profile and config apply. It is not queued. Its description tells the client to look for a duplicate first, and to ask you when there is one. Not offered with `create_task: off`. |
 | `queue_task` | `POST /api/tasks/:id/enqueue` | Queue the next run, with an optional message to the agent. |
 | `answer` | `POST /api/tasks/:id/enqueue` | Reply to the agent's questions or pass on review feedback: a message, and the run that reads it. |
 | `import_issues` | `POST /api/tasks/import` | Import issues with their repository's label, and alerts, now. A repository without a label has no issues to import; `status` shows which have one. The tasks it creates are marked `via MCP`. An imported task is `IMPORTED`, not queued: you or a client with `queue_task` still queue it. The exception: tasks from alerts in a repository with [`security.queue: auto`](configuration-security.md#automatic-queueing), which the factory queues itself. |
@@ -160,15 +153,13 @@ A message (`queue_task`, `answer`) and a task's body (`create_task`) take at mos
 
 ### New tasks are issues
 
-With `server.mcp.create_task: issue` (the default and the recommended value), `create_task` does what a person would: the factory opens an issue in the repository's tracker with the client's title and body, adds the repository's factory label and imports it at once. The task's source is `github` and its `external_url` is the issue, so it can be found, commented on and closed in the tracker like other work. The issue ends with a line saying it was opened through MCP. Only the title, the body and the label reach the tracker. Mentions, issue references, images and HTML in the body are made inert first (see [`create_task`](configuration-server.md#servermcp)).
+With `server.mcp.create_task: issue` (the default and the recommended value), `create_task` does what a person would: the factory opens an issue in the repository's tracker with the client's title and body, adds the repository's factory label and imports it at once. The issue ends with a line saying it was opened through MCP. Only the title, the body and the label reach the tracker. Mentions, issue references, images and HTML in the body are made inert first (see [`create_task`](configuration-server.md#servermcp)).
 
 - A repository without a label (onboarded with `--label none`), or a factory without a GitHub token, is refused with the next step: set a label with `tiller repo add <owner/name> --label tiller`, or set `create_task: local`. Opening the issue needs `Issues: read and write` on the GitHub credential; importing needs only read.
 - `local` makes a task in the factory only, with no issue: for repositories without a tracker.
-- `off` takes the tool away: `GET /api/session` reports `create_task: off`, `tiller mcp` does not offer `create_task`, and `POST /api/tasks` through MCP is refused.
+- `off`: `tiller mcp` does not offer `create_task`, and the API refuses it.
 
-In every mode, a new task counts as one write toward `write_calls_per_day`, is not queued, and its timeline says `via MCP`.
-
-A call the factory refuses comes back as a failed tool call with the factory's reason and the next step, for example to ask you. The tools send no keys the factory refuses from an MCP client: no model, branch, config or profile for a new task, and no `skipPreflight`, `outOfOrder`, `asOne`, `acceptRecommendations` or `approach` for a run.
+A call the factory refuses comes back as a failed tool call with the factory's reason and the next step, for example to ask you.
 
 ### What stays with a person
 

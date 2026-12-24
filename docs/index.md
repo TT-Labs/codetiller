@@ -3,7 +3,7 @@ title: Introduction
 description: codetiller runs coding agents the way CI runs builds — in sandboxes, with every change verified before a human sees a pull request.
 ---
 
-codetiller is an open-source, self-hosted software factory for work done by AI coding agents: CI/CD for the code an agent writes. It sits between your issue tracker and the agent, and treats the agent as an untrusted worker: the agent gets a sandbox, a task and a model, and nothing else. The factory holds the credentials, checks the result and opens the pull request.
+codetiller is an open-source, self-hosted software factory for work done by AI coding agents: CI/CD for the code an agent writes. The agent is an untrusted worker: it gets a sandbox, a task and a model, and nothing else. The factory holds the credentials, checks the result and opens the pull request.
 
 ```text
 issue → preflight → queue → sandbox + workspace → agent
@@ -19,14 +19,14 @@ issue → preflight → queue → sandbox + workspace → agent
 - **Reads the change before a person does** (opt-in). A second reader reviews the verified change; paths that guard something get an adversarial deep reading, which may prove a finding with a test. With `review.fix: auto`, findings with a failing case go back to the agent before the pull request opens. See [Second reader](second-reader.md) and [Review loop](review-loop.md).
 - **Opens a draft pull request** for a verified change and continues the same agent session when a reviewer answers with a `/tiller` comment.
 - **Records what every run was made of**: commits, model, prompt, skills, image, cost. Runs are data you can compare.
-- **Can be driven by another agent.** `tiller mcp` is an MCP server: an agent you already work with (Claude Code, Claude Desktop, a supervisor) creates tasks as tracker issues, queues them and reads results through the factory's API, under its own daily limit and with write tools off by default. A shipped skill gives that agent the factory's context. See [Drive it from another agent](mcp.md).
+- **Can be driven by another agent.** Through `tiller mcp`, an agent such as Claude Code creates tasks, queues them and reads results, under a daily limit and with write tools off by default. See [MCP clients](mcp.md).
 - **Measures changes to the factory itself.** A new skill or agent configuration is compared against the current one on a benchmark, with rerun noise taken into account, before it is enabled.
 
 ## What stays with humans
 
 A human queues a run, or an agent over [MCP](mcp.md) when you allow it writes. A human merges: no MCP tool merges, accepts removed tests or chooses a model. Importing an issue never starts work, and a comment on a pull request reaches the agent only when it comes from someone who may push to the repository.
 
-Two exceptions are opt-in per repository, for tasks made from security alerts only. With [`security.queue: auto`](configuration-security.md#automatic-queueing) the factory queues them itself, within daily limits. With [`security.merge: auto`](configuration-security.md#auto-merge) it may turn on GitHub's auto-merge for a dependency bump that passes every rule; GitHub then merges it once the branch protection is satisfied. The factory never calls merge itself, and a human on the pull request switches auto-merge off.
+Two exceptions are opt-in per repository, for tasks made from security alerts only: [`security.queue: auto`](configuration-security.md#automatic-queueing) queues them within daily limits, and [`security.merge: auto`](configuration-security.md#auto-merge) may turn on GitHub's auto-merge for a dependency bump that passes every rule. The factory never calls merge itself, and a human on the pull request switches auto-merge off.
 
 ## What you need
 

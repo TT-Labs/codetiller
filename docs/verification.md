@@ -7,7 +7,7 @@ When an agent says it is done, the factory does not take its word. It checks the
 
 ## What verification does
 
-Before verification, when the change edited a manifest (`package.json`, `go.mod`, `pyproject.toml`), the factory writes the lockfile: it runs the repository's package manager through the registry proxy, starting from the lockfile of the base commit, and commits the lockfile to the task branch (what that means for a lockfile the agent edited is in [From Dependabot alerts](tasks.md#from-dependabot-alerts)). Verification then runs on that commit. A failed lockfile step counts as a failed verification, and nothing is pushed. For a task of npm, Go or pip Dependabot alerts the factory then checks the version the lockfile resolves the package to: a vulnerable one (for npm, also a deprecated one the change brought in) fails verification the same way. See [The resolved-version check](#the-resolved-version-check) and [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+Before verification, when the change edited a manifest (`package.json`, `go.mod`, `pyproject.toml`), the factory writes the lockfile: it runs the repository's package manager through the registry proxy, starting from the lockfile of the base commit, and commits the lockfile to the task branch. Verification then runs on that commit. A failed lockfile step counts as a failed verification, and nothing is pushed. For a task of npm, Go or pip Dependabot alerts the factory then checks the version the lockfile resolves the package to: a vulnerable one (for npm, also a deprecated one the change brought in) fails verification the same way. See [The resolved-version check](#the-resolved-version-check) and [From Dependabot alerts](tasks.md#from-dependabot-alerts).
 
 1. **A clean export.** The factory exports the commit from its own git directory. Nothing the agent left in its workspace outside the commit comes along.
 2. **A fresh container, without network.** No model key, no route anywhere.
@@ -19,12 +19,10 @@ The result is `pass`, `fail` or `error`, with the reasons spelled out on the tas
 
 ## The baseline
 
-The **baseline** is the same suite run at the commit the change is measured from: where the verified head left the task's base branch, the merge-base of the task's base commit and the head. That is the task's base commit while the head contains it, which is the usual case. Verification, the [lockfile step](#what-verification-does), the readings, the [merge decision](configuration-security.md#merge-decision)'s file rules and `tiller task diff` all measure the change from this one commit, so a head from before an [update](pull-requests.md#when-the-base-branch-moves) is never seen as undoing what the base branch merged later. A head whose base cannot be told (it shares no history with the task's base commit) is not verified: the verdict is `verification error: the base of the change cannot be told: …`, and nothing is pushed. The baseline is computed once per task and cached, for the commit it ran at; a change measured from another commit runs it again. It answers the question "what was true before this change", and it changes what counts:
+The **baseline** is the same suite run at the commit the change is measured from: the merge-base of the task's base commit and the head, usually the base commit itself. The lockfile step, the readings, the [merge decision](configuration-security.md#merge-decision)'s file rules and `tiller task diff` measure from the same commit, so what the base branch merged later is never seen as undone by the change. A head that shares no history with the base commit is not verified: the verdict is `verification error: the base of the change cannot be told: …`, and nothing is pushed. The baseline is cached per task and runs again when that commit changes, for example after an [update](pull-requests.md#when-the-base-branch-moves). It changes what counts:
 
 - **Only tests that passed at the baseline count.** A test that already failed before the change is counted in the verdict (`1 already failing at base`) and not held against it.
 - **A test that passed at the baseline must still run and pass.** See [Removed tests fail verification](#removed-tests-fail-verification).
-
-When a task is [updated](pull-requests.md#when-the-base-branch-moves) to a newer base branch, the baseline is taken again at the new base.
 
 ## Where each test comes from
 
@@ -36,20 +34,18 @@ The result lists every test that ran, in every suite of the profile, with:
 
 ### Does an added test fail without the change?
 
-A test the change added says nothing about the change if it passes without it. So once a change has **passed** verification, each added test runs once more **against the base code**. This is the base commit with only the change's test files put in, and only those files run. Test files are `*_test.go` for Go, and `*.test.ts`, `test_*.py` and the like elsewhere; the implementation or a helper never goes in. The files are copied as git has them, byte for byte and with their executable bit, so a binary fixture or a test script still works. Each added test is recorded as `failsWithoutChange`. A change that failed verification goes back to the agent anyway: there is no extra run, and the field is not set.
+A test the change added says nothing about the change if it passes without it. So once a change has **passed** verification, each added test runs once more **against the base code**: the base commit with only the change's test files put in (`*_test.go`, `*.test.ts`, `test_*.py` and the like, never the implementation or a helper), and only those files run. The result is recorded as `failsWithoutChange`. A change that failed verification gets no extra run.
 
 **The rule: an added test is `yes` only when the base report has a result for exactly that test and the result is a failure.** A passing result is `no`; everything else is `could_not_run`.
 
 - `yes`: the test failed at the base.
 - `no`: it passes without the change. It stays in the result, marked, and the verdict lists it under "Added tests that also pass without this change (no evidence for it)".
-- `could_not_run`: nothing was seen of the test. It is missing from the report (it imports a helper the change added, say), the report is empty (a runner that found no files exits 0 and reports nothing), only a package- or file-level result is there (such results are not recorded as tests), the result is a JUnit `<error>` outside the test's call (pytest's setup, teardown or collection errors, a missing fixture say; any other `<error>`, and a `<failure>`, is a failure), the report disagrees with the runner's exit code (failed with no failure reported, or passed with one), its file cannot be told from its id, or the run failed.
+- `could_not_run`: nothing was seen of the test: it is missing from the report (it imports a helper the change added, say), the report is empty or holds only a package- or file-level result, the result is a pytest setup, teardown or collection error, the report disagrees with the runner's exit code, its file cannot be told from its id, or the run failed.
 
-A Go test that calls a function the change adds does not compile at the base. Nothing was seen of it, so it is `could_not_run`, like a test that misses the base build for any other reason. The log of the extra run lists each compiler error and whether the symbol it misses is one the change adds (`undefined: Total (Total is added by the change)`) or not.
-
-The time of this run is reported apart from the main verification, also when the run failed.
+A Go test that calls a function the change adds does not compile at the base. It is `could_not_run`. The log of the extra run lists each compiler error and whether the symbol it misses is one the change adds (`undefined: Total (Total is added by the change)`) or not.
 
 > [!NOTE]
-> A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module. Go ids and Python classnames are relative to the directory the test command runs in, so that directory is stripped from the changed paths before matching. The directory is read from the start of the command: `cd py && …`, `cd py; …`, `(cd py && …)`, `pnpm -C web` or `pnpm --dir web`, `npm --prefix web`, `yarn --cwd web`, `make -C dir` and `go -C dir`. An id that names a path exactly is that file; it goes into the base tree when its name is a test file's (`*.test.ts`, `test_*.py`, under `tests/` and the like) or when it had no tests at the base, so `a_test.ts` or `login.e2e.ts` added by the change are used. A file that had tests at the base under a name that is not a test file's, or one with in-source tests (`if (import.meta.vitest)`), is implementation and stays out: its added tests are `could_not_run`. A Go package is the module path from that directory's `go.mod` plus the package directory, exactly. Without a `go.mod`, or for a package at no changed `*_test.go`, the added tests are `could_not_run`. A dotted id is read as a Python module only in a suite with a `junit-xml` report, so `test_x.spec.ts` of a vitest suite is never matched to `test_x.py`. A test command that runs in another directory runs its whole suite in the extra run, as the file paths are relative to the repository root. So does a command that might change directory in a way that cannot be told (a `cd` further on, `-C`, `--prefix`, `--cwd` or `--dir` elsewhere). Otherwise the paths are shell-quoted into `{{files}}`.
+> A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module (dotted ids, only with a `junit-xml` report). Paths are taken relative to the directory the test command starts in, read from `cd dir && …`, `pnpm -C`, `pnpm --dir`, `npm --prefix`, `npm -C`, `yarn --cwd`, `make -C` and `go -C`. A test command that runs in another directory runs its whole suite in the extra run. Added tests are `could_not_run` when they are in a file with in-source tests (`if (import.meta.vitest)`), in a file that had tests at the base but not a test file's name, or in a Go package without a `go.mod` in that directory.
 
 ## Known-unstable tests
 
@@ -57,7 +53,7 @@ Some tests pass in one run and fail in the next with nothing changed. [Onboardin
 
 - **A failing one runs once more.** When a test listed as unstable for the repository fails newly (it did not fail at the baseline), the factory runs it a second time on a fresh export of the same commit: only its file when its id names one, else its whole suite. The verdict then names it with what the two runs saw, `unstable, failed 1 of 2`, instead of a plain failure.
 - **Only the test that was recorded.** A test the change added under a listed id, or a listed test in a file the change edited, is not the test onboarding saw differ: its failure is a plain failure and it does not run again.
-- **The second run's report must agree with its exit code.** The change's test code runs there and can write the report. A pass in it is taken only when the runner exited 0, or when every failing case of that run already failed at the base commit; another unstable test that failed again there does not count as one. A test the report names both passed and failed has failed. A report with a failing case while the runner exited 0, or none while it failed, gives no result at all. The test then has a single run, `failed 1 of 1`.
+- **The second run's report must agree with its exit code.** A pass is taken only when the runner exited 0, or when every failing case of that run already failed at the base commit. A test the report names both passed and failed has failed. A report that contradicts the exit code gives no result, and the test counts as `failed 1 of 1`.
 - **A test that fails both runs is a failure**, whatever the setting below: `unstable, failed 2 of 2`. So is one the second run did not report (`failed 1 of 1`).
 - **One that failed once and passed once** fails verification by default and is named as unstable. With `verify.unstable: report` it does not block: the verdict lists it apart, and the change passes when nothing else failed.
 
@@ -89,27 +85,27 @@ Known unstable, not counted (they failed and passed again; verify.unstable: repo
 The stored verdict keeps them as `unstable`, next to `failing`. A known-unstable test that fails when the suite runs a [second time with the check files as at the base commit](#changed-files-that-decide-the-checks) is a failure there, never excused: the change wrote the configuration of the other run, so it could choose which of the two the test passes in.
 
 > [!WARNING]
-> The second run runs the test's file alone. A failure the change causes through the order of tests or state they share (a test of another file that leaves a global, a port or a temp file behind) can pass when the file runs alone, and with `report` it is then listed apart instead of failing. That is one more reason `block` is the default: `report` trades that risk for not being held up by a known flaky test.
+> The second run runs the test's file alone. A failure the change causes through the order of tests or state they share (a test of another file that leaves a global, a port or a temp file behind) can pass when the file runs alone, and with `report` it is then listed apart instead of failing. That is why `block` is the default.
 
 ### When a test is no longer listed
 
-A test is taken off the list after it passed, at the base commit and with the change, in the verifications of `verify.unstable_clear_after` different tasks (default 10). That count says the test passed that often since it was last seen differ, not that it is stable: a test that fails one run in fifty can pass ten times in a row.
+A test is taken off the list after it passed, at the base commit and with the change, in the verifications of `verify.unstable_clear_after` different tasks (default 10).
 
 What counts as a **clean run** of a listed test, in a task's verification:
 
 - **It passed in its suite at the task's base commit and with the change**, compared by suite and test id. Only the test onboarding recorded counts: an original test in a file the change left alone, not one the change added under a listed id.
 - **Once per task and base commit.** Verifying the same task again counts no second clean run, so a test is cleared only by that many different tasks or base commits; a task counts once more only when it starts again from another base commit.
-- **Not when the change touched a file that decides the checks** (test configuration, CI, package scripts: the [list](#changed-files-that-decide-the-checks)), also when a human accepted it. The change's own configuration (retries, `--reruns`) could have made the pass.
+- **Not when the change touched a file that decides the checks** (test configuration, CI, package scripts: the [list](#changed-files-that-decide-the-checks)), also when a human accepted it.
 - **Where the suite ran again with the check files as at the base commit, only a test that passed there too.** A run there without a usable report counts nothing.
-- A verification whose suites gave no report counts nothing, and neither does one of a task whose base result was cached before this was kept per suite. A verification that failed for another reason counts.
+- A verification whose suites gave no report counts nothing, A verification that failed for another reason counts.
 
-At the limit the test is taken off the repository's list, and the task's log says so. From then on a failure of it is a plain failure. A listed test that failed and passed when run once more (`unstable, failed 1 of 2`) was seen differ again: its count starts from 0, and the tasks that counted before may count again. One that failed both runs, or did not run, leaves the count as it is. So does onboarding: a test it records again starts from 0.
+At the limit the test is taken off the repository's list, and the task's log says so. A listed test that failed and passed when run once more (`unstable, failed 1 of 2`) was seen differ again: its count starts from 0, and the tasks that counted before may count again. One that failed both runs, or did not run, leaves the count as it is. So does onboarding: a test it records again starts from 0.
 
 The dashboard's **Settings** page lists each repository's unstable tests under the repository, with what the runs saw and the clean runs since a test was last seen differ.
 
 The agent is told too. The task text of a first run, and of a follow-up run in a fresh session, ends with a section **Known unstable tests** that names the repository's unstable tests (the first 50), so the agent does not chase a failure of one.
 
-A known-unstable test is no evidence, whatever it did: it cannot back a criterion of the task, and it is not [proof](#the-proof-of-a-security-fix) of a security fix, also when it failed without the change and passed with it. An added test whose id is listed as unstable is named under "Added tests that also pass without this change (no evidence for it)" with `(known unstable)` after it.
+A known-unstable test is no evidence: it cannot back a criterion of the task or be the [proof](#the-proof-of-a-security-fix) of a security fix. An added test whose id is listed is named under "Added tests that also pass without this change (no evidence for it)" with `(known unstable)` after it.
 
 ## Removed tests fail verification
 
@@ -161,9 +157,9 @@ This change modifies how it is checked:
 - pnpm-workspace.yaml (settings)
 ```
 
-Listing is not enough when the suite itself reads the changed file. In that case **the suite runs a second time with those files as they were at the base commit**, and the change has to pass that run too. A reporter the change wrote cannot vouch for the change. Only files that no local suite reads are left out of that second run: CI definitions, `.factory/`, and the agents' context files (`CLAUDE.md`, `AGENTS.md` and the like), which are prose. Everything else on the list is put back, also an ignore file, which a linter reads, and a file in an agent's directory, which a root configuration may extend.
+Listing is not enough when the suite itself reads the changed file. In that case **the suite runs a second time with those files as they were at the base commit**, and the change has to pass that run too. Only files that no local suite reads are left out of that second run: CI definitions, `.factory/`, and the agents' context files (`CLAUDE.md`, `AGENTS.md` and the like), which are prose. Everything else on the list is put back, also an ignore file, which a linter reads, and a file in an agent's directory, which a root configuration may extend.
 
-In the second run a `package.json` has its scripts and its runner configuration as at the base commit (a key the change added is gone) and a `pnpm-workspace.yaml` its settings; their dependencies stay the change's. Every other file on the list is put back whole. A change to the dependencies that needs one of those cannot be installed without it, for example a patch file the lockfile names, or `patchedDependencies` in `pnpm-workspace.yaml`. The second run then has no report and the verification fails, naming the files. That change is one to accept.
+Of a `package.json` the scripts and the runner configuration go back, of a `pnpm-workspace.yaml` the settings; the dependencies stay the change's. Every other file is put back whole. Dependencies that need one of those files (a patch the lockfile names, `patchedDependencies` in `pnpm-workspace.yaml`) then cannot be installed: the second run has no report and verification fails, naming the files. That change is one to accept.
 
 If the change to the checks is intended, a human accepts it:
 
@@ -184,11 +180,11 @@ The profile's `checks` run on the same clean export, offline.
 - A check that fails now and passed at the base commit fails verification. The verdict shows the end of its output.
 - A check that already fails at the base commit is not held against the change.
 
-This is what your CI would otherwise be the first to say, said before anything is pushed. Checks that run only in your CI are followed [on the pull request](pull-requests.md#the-repositorys-ci).
+Checks that run only in your CI are followed [on the pull request](pull-requests.md#the-repositorys-ci).
 
 ## The resolved-version check
 
-A task made of Dependabot alerts comes with a claim: after this change, the advisory no longer applies. The factory proves it with plain code after the [lockfile step](#what-verification-does), on the commit that is verified: it reads the version the lockfile at the new head resolves the package to, and holds it against the vulnerable range of each of the task's alerts. A version inside a range fails verification. It also reads the version at the base commit (where the head left the base branch, as the [baseline](#the-baseline) is measured; after an update, a head from before it is measured from its merge-base, not from the later base commit): an alert whose range holds none of the base's versions may be stale (fixed on the default branch since, say), and the check says so (`alert #1: its vulnerable range < 0.17.0 holds none of the versions the base commit resolves (v0.17.0): the alert may be stale`), without failing.
+A task made of Dependabot alerts comes with a claim: after this change, the advisory no longer applies. The factory proves it with plain code after the [lockfile step](#what-verification-does), on the commit that is verified: it reads the version the lockfile at the new head resolves the package to, and holds it against the vulnerable range of each of the task's alerts. A version inside a range fails verification. It also reads the version at the base commit (the [baseline](#the-baseline) commit): an alert whose range holds none of the base's versions may be stale (fixed on the default branch since, say), and the check says so (`alert #1: its vulnerable range < 0.17.0 holds none of the versions the base commit resolves (v0.17.0): the alert may be stale`), without failing.
 
 | Ecosystem | What is read | Versions and ranges |
 | --- | --- | --- |
@@ -196,19 +192,26 @@ A task made of Dependabot alerts comes with a claim: after this change, the advi
 | Go | the `go.mod` beside each `go.mod` or `go.sum` an alert names, as `go mod tidy` left it | Go semver (`v` prefix, `+incompatible`) |
 | pip | `requirements*.txt` (`==` pins), `poetry.lock`, `uv.lock`; without a lockfile, `==` pins in `pyproject.toml`: the `[project]` dependencies, optional dependencies and `[dependency-groups]` | PEP 440 order |
 
-The check fails closed: what cannot be read does not pass. A lockfile that does not parse (`uv.lock` and `poetry.lock` are read by a TOML parser), a JSON lockfile that gives a key twice, a `package-lock.json` of version 3 that still has the legacy `dependencies` tree or one of version 2 whose legacy tree locks the package at other versions than `packages` does (npm 6 installs from that tree, npm 7 and later from `packages`), a `pnpm-lock.yaml` or Yarn Berry `yarn.lock` with a YAML anchor, alias, merge key (`<<`) or tag, a Yarn Berry entry whose `version` is not the version of its `resolution` (yarn installs the resolution), a Go pseudo-version (`v0.0.0-20231011155231-abcdef123456`, a commit and not a release), a `replace` by a directory or another module, a requirement that is not pinned with `==` to one version, a requirements file or `pyproject.toml` that no longer names the package (it lists what the project asks for, not everything installed; only a lockfile without the package counts as removed), a package from git, a directory, a tarball or a URL rather than the registry or index (`cannot read pnpm-lock.yaml: its entry lodash@https://codeload.github.com/… of lodash is not a version from the registry`; not the repository's own workspace package of that name, nor another package's git source), and an alert whose range is not known each fail verification, naming the file and why. An alert of a covered ecosystem on a file the check does not read (`Pipfile.lock`, `setup.py`, `vendor/modules.txt`) fails verification too: `cannot read Pipfile.lock: the factory does not read Pipfile.lock for pip alerts (it reads …)`. Only alerts of an ecosystem the check does not cover at all (Maven, Cargo, …) are `skipped`: the verification note says so, and nothing is proven.
+The check fails closed: what cannot be read does not pass. Each of these fails verification, naming the file and why:
+
+- a lockfile that does not parse, a JSON lockfile that gives a key twice, a `pnpm-lock.yaml` or Yarn Berry `yarn.lock` with a YAML anchor, alias, merge key (`<<`) or tag,
+- a `package-lock.json` whose legacy `dependencies` tree disagrees with `packages` (version 2) or is there at all (version 3), a Yarn Berry entry whose `version` is not that of its `resolution`,
+- a Go pseudo-version, or a `replace` by a directory or another module,
+- a requirement not pinned with `==` to one version, or a requirements file or `pyproject.toml` that no longer names the package (only a lockfile without it counts as removed),
+- a package from git, a directory, a tarball or a URL (`cannot read pnpm-lock.yaml: its entry lodash@https://codeload.github.com/… of lodash is not a version from the registry`); the repository's own workspace package of that name is fine,
+- an alert whose range is not known,
+- an alert on a file the check does not read (`Pipfile.lock`, `setup.py`, `vendor/modules.txt`): `cannot read Pipfile.lock: the factory does not read Pipfile.lock for pip alerts (it reads …)`.
+
+Alerts of an ecosystem the check does not cover (Maven, Cargo, …) are `skipped`: the verification note says so, and nothing is proven.
 
 Where it shows: under `Resolved version, checked against the alerts and the registry facts:` in the verification note, in the pull request's body and in the task's status view. The details per ecosystem are in [From Dependabot alerts](tasks.md#from-dependabot-alerts).
-
-> [!NOTE]
-> **Why the factory's own resolution, not `osv-scanner`.** The ranges come from GitHub's alert, the same ones that raised the task, kept with it; the check compares versions against them in the same code for every ecosystem, as built for npm first. A scanner would bring its own advisory database, which needs the network (verification has none) or a copy that ages, and could disagree with the alert it is meant to close. For Python, PEP 440 parsing and order are the factory's own code (`pep440.ts`) rather than a library: the check needs only parsing and the order, which PEP 440 specifies exactly, not specifiers; GitHub's ranges are plain comparators.
 
 ## The proof of a security fix
 
 A security task claims to fix something, and the verdict says whether the change proves it: **`proven`**, **`unproven`** or, for any other task, `not_applicable`. Only a change that passed verification can be `proven`. One that failed or errored is `unproven`, also when verification stopped before the tests ran (conflict markers, a failed lockfile step or resolved-version check). On top of that, the evidence depends on where the task came from:
 
 - **From Dependabot alerts:** `proven` when the [resolved-version check](#the-resolved-version-check) passed. A check that failed, or was skipped, leaves the task `unproven`.
-- **From [code scanning alerts](tasks.md#from-code-scanning-alerts)** (a vulnerability in the repository's own code): `proven` when at least one test the change added fails against the base code and passes with the change, that is `failsWithoutChange: yes` from the [extra run of the added tests](#does-an-added-test-fail-without-the-change). An added test that also passes without the change (`no`) or that could not run there (`could_not_run`) is no proof. Nor is a test listed as [unstable](#known-unstable-tests) for the repository. No second run is made for this; it is the same run.
+- **From [code scanning alerts](tasks.md#from-code-scanning-alerts)** (a vulnerability in the repository's own code): `proven` when at least one test the change added fails against the base code and passes with the change, that is `failsWithoutChange: yes` from the [extra run of the added tests](#does-an-added-test-fail-without-the-change). An added test that also passes without the change (`no`) or that could not run there (`could_not_run`) is no proof. Nor is a test listed as [unstable](#known-unstable-tests) for the repository.
 
 The verification note on the task's timeline and in the pull request carries one line for it, and the stored verdict keeps it as `proof`:
 
@@ -222,7 +225,7 @@ A task that is not a security task gets no such line. An `unproven` verdict does
 
 ## What the agent is told
 
-When a human sends a task back after a failed verification, the agent is told what failed — the failing and removed tests, the failed checks — whatever the human wrote in the message. The human does not have to paste the verdict.
+When a human sends a task back after a failed verification, the agent is told what failed — the failing and removed tests, the failed checks — whatever the human wrote in the message.
 
 ## Verify again without a run
 

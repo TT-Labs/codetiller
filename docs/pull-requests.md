@@ -141,19 +141,19 @@ Merging stays with you. The factory never merges. The one exception is opt-in pe
 - the branch the pull request merges into requires at least one status check, through classic branch protection or a ruleset, and
 - each of those required checks has passed on the pull request's head.
 
-The merge decision fails closed. One case to know: a head that touches a path of [`review.deep`](configuration-review.md#factoryreview) while the readers are switched off (`review.enabled: false`) never gets a deep reading, so it stays with a human. The timeline says so: `- review: the head touches a path of review.deep, but the second reader is off (review.enabled: false), so the deep reader never reads it`. Switch the readers on for the repository, or take `deep` out, if such pull requests should merge without a human. A path the operator lists in `tiller.yaml` can only be taken out there: a repository's `.factory/factory.yaml` adds to the operator's `deep` paths and cannot drop one. Another: a finding a reader [proved with a test](review-loop.md#a-proven-finding-in-the-round) on the pull request's head holds the merge back at that head, also with `review.prove_after_fix: false`.
+The merge decision fails closed: [Merge decision](configuration-security.md#merge-decision) lists every rule. One case to know: a head that touches a path of [`review.deep`](configuration-review.md#factoryreview) never merges without a human while the readers are off (`review.enabled: false`). Switch the readers on, or take the path out of `deep` where it is set; a repository cannot drop a path the operator lists in `tiller.yaml`.
 
-Otherwise the pull request stays a draft for a human, and the timeline says why (`auto-merge refused on PR #7 at 1a2b3c4: the repository does not allow auto-merge …`). While a required check has not reported yet, the timeline says `auto-merge waits …`. If GitHub could merge the pull request right away, it takes no auto-merge. The factory then marks the pull request ready and leaves one comment that a human may merge it; it does not merge it either. When the factory turns auto-merge on, the timeline names the setting that allowed it: `auto-merge enabled on PR #7 at 1a2b3c4 (squash): tiller.yaml factory.repos.acme/shop.security.merge is auto, merge_only allows patch`. See [Auto-merge](configuration-security.md#auto-merge) for when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
+Otherwise the pull request stays with a human, and the timeline says why (`auto-merge refused on PR #7 …`, `auto-merge waits …`). If GitHub could merge it right away, the factory marks it ready and leaves one comment that a human may merge it. [Auto-merge](configuration-security.md#auto-merge) has every message, and when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
 
-A human on the pull request switches auto-merge off for that task. Any comment or review by an account that is not a bot (and not the factory's own: the account it acts as now, or the one it opened the pull request with), or a push by anyone other than the factory, makes the factory turn its auto-merge off on GitHub and record it on the timeline (`auto-merge stays off on PR #7 at 1a2b3c4: alice commented on the pull request (comment 42); …`). It does this once, and it never turns auto-merge on again for that task, on any later commit. A `/tiller` comment counts too, except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark). So to stop an auto-merge, comment on the pull request or push to it.
+**To stop an auto-merge, comment on the pull request or push to it.** Any comment or review by a person, a `/tiller` comment included (except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark)), or a push by anyone but the factory, turns the factory's auto-merge off for good on that task. The timeline says `auto-merge stays off on PR #7 …`.
 
 - A merged pull request sets its task to `COMPLETED`, whether it was merged into the default branch or into the repository's `base`.
-- A pull request merged into `base` does not close its issue: GitHub ignores `Closes #N` outside the default branch. The issue closes when `base` reaches the default branch.
+
 - A closed pull request sets its task to `CANCELLED`.
 
 ## When the base branch moves
 
-While a pull request is open, the branch it targets moves on: the base branch, which is the repository's default branch unless [`base`](configuration-factory.md#base) names another. The sync marks the task as `behind` (the base branch has new commits) or `conflict` (they collide with the task's changes).
+While a pull request is open, its base branch moves on. The sync marks the task as `behind` (the base branch has new commits) or `conflict` (they collide with the task's changes).
 
 A human asks for the update — the button on the task, `tiller task update T-1`, or `/tiller update` on the pull request. The factory then merges the base branch into the task branch with its own git:
 
@@ -204,9 +204,9 @@ The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` 
 ## Limits
 
 - GitHub only.
-- With a personal access token, pull requests and comments appear under that token's account. With a [GitHub App](configuration-server.md#github-app) they appear as the app's bot. Commits on the task branch are by the app's bot with a GitHub App (`<app>[bot]`, at the address GitHub ties to the bot's account, so a contributor licence check or a branch rule sees the bot), and by `tiller <tiller@localhost>` with a personal token.
+- With a personal access token, pull requests and comments appear under that token's account. With a [GitHub App](configuration-server.md#github-app) they appear as the app's bot. Commits on the task branch are by `<app>[bot]` with a GitHub App (the address GitHub ties to the bot, so licence checks and branch rules see it), and by `tiller <tiller@localhost>` with a personal token.
 - The GitHub App is created by hand.
 - A change under `.github/workflows/` is not pushed: the factory's credential has no `Workflows` permission, on purpose. The task stops at `REVIEW` with GitHub's reason and what to do next. See [Secrets](configuration-server.md#secrets) for the permissions.
-- Pull requests are opened as drafts; marking one ready for review is up to you.
+
 - A pull request with more than 1000 comments (conversation or inline) is not read further: the sync reports an error for it, and its `/tiller` comments are not taken. Other pull requests are synced as usual.
-- Review comments reach the agent only through `/tiller`. A regular review without the command is for humans.
+

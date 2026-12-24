@@ -3,7 +3,7 @@ title: Status
 description: What codetiller does today and what is not built yet, in two lists a team can read before adopting it. Kept in step with every release.
 ---
 
-codetiller is young. The path from a task to a verified draft pull request is tested end to end on Docker and on Kubernetes; the second list is what a team should know before adopting it. Both lists change with every release.
+codetiller is young. The path from a task to a verified draft pull request is tested end to end on Docker and on Kubernetes.
 
 ## Works today
 
@@ -41,8 +41,8 @@ codetiller is young. The path from a task to a verified draft pull request is te
 - Docker on Linux, and Kubernetes on one node.
 - Sign-in through your identity provider, with an authenticating proxy in front (oauth2-proxy, Cloudflare Access): actions recorded per person.
 - Per-model limits (`factory.model_limits`): task size, turns, time and budget.
-- A network of its own for every run and every install on Docker, and limits on what a container may write: its workspace (`factory.workspace_gb`) and its own filesystem (`factory.container_gb`). `tiller audit` measures the boundary on your host, including that one run cannot reach another. `tiller redteam` goes further and plays a hostile agent against the gateway, the registry proxy and what the host reads.
-- Budgets that survive a restart of the gateway's container: the gateway writes down what each run spent, and a call that was in flight is charged in full. See [A restart of the gateway](trust-boundary.md#a-restart-of-the-gateway).
+- A network of its own for every run and every install on Docker, and limits on what a container may write: its workspace (`factory.workspace_gb`) and its own filesystem (`factory.container_gb`). `tiller audit` measures the boundary on your host. `tiller redteam` goes further and plays a hostile agent against the gateway, the registry proxy and what the host reads.
+- Budgets that survive a restart of the gateway's container. See [A restart of the gateway](trust-boundary.md#a-restart-of-the-gateway).
 - One worker per working directory, and dependency volumes of single changes removed after some days without use.
 - Releases built only from a commit of `main` that CI passed and that installed on a clean host; images with a build provenance attestation, release files with checksums. Security advisories are published with the release that fixes them.
 - Dashboard: tasks, timelines, transcripts, diffs, metrics.

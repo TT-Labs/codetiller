@@ -3,7 +3,7 @@ title: Install on a Linux server
 description: One Linux machine with Docker runs the factory as a container, with an install script that is safe to run again.
 ---
 
-This installation puts the factory on one Linux machine. The factory itself runs as a container and starts the sandbox containers on the same Docker daemon. Nothing else is installed on the machine.
+This installation puts the factory on one Linux machine. The factory runs as a container and starts the sandbox containers on the same Docker daemon. Nothing else is installed.
 
 ## Requirements
 
@@ -35,7 +35,7 @@ The script takes its settings from the environment:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TILLER_HOME` | `/var/lib/tiller` | The working directory on the host: a directory of its own, which the script gives to uid 1000 and closes to other users. An absolute path without `.` or `..` parts. Refused: `/`, a system directory (`/etc`, `/usr`, `/var`, `/var/lib`, `/srv`, `/opt`, `/tmp` and the like) and a home directory itself (`/root`, `/home/<user>`, your `$HOME`). A directory inside one is fine, except inside `/etc`, `/dev`, `/proc`, `/sys` and `/var/lib/docker`. On the Docker host the directory must be new, empty, or a working directory of tiller already (it has `tiller.yaml` or `tiller.db`, or the `.env` this script wrote or one that sets a `TILLER_` variable); a symbolic link, or a directory with anything else in it, is refused. |
+| `TILLER_HOME` | `/var/lib/tiller` | The working directory on the host, given to uid 1000 and closed to other users. An absolute path without `.` or `..` parts, to a directory that is new, empty, or already tiller's. Refused: `/`, a system directory (`/etc`, `/var/lib`, `/opt` and the like), a home directory itself, a symbolic link, and a directory with anything else in it. A directory inside a system or home directory is fine, except under `/etc`, `/dev`, `/proc`, `/sys` and `/var/lib/docker`. |
 | `TILLER_PORT` | `4317` | The port on the host. |
 | `TILLER_URL` | `http://127.0.0.1:<port>` | The address people open the UI at. |
 | `TILLER_BIND` | `127.0.0.1` | The address the port is published on. |
@@ -57,9 +57,9 @@ What the script does, in order:
 
 The script exits 0 when all of this worked. On a new installation `doctor` fails on one check, the model key, which is the [next step](#add-the-credentials): that alone does not fail the script. A sandbox image that could not be pulled, or any other failed check, does (exit 1).
 
-On a clean Docker (Colima, 4 CPUs, 8 GB) the script ran for about 11 minutes, nearly all of it pulling the sandbox image; the dashboard answered after the first minute. Adding the credentials and a repository, and taking a small task to a draft pull request, add a few minutes more ([Quickstart](quickstart.md) has the times per step).
+The script takes about 11 minutes, nearly all of it pulling the sandbox image.
 
-It does everything through the Docker daemon and installs nothing else on the machine. Running it again is safe: that is also how you [upgrade](#upgrade).
+Running it again is safe: that is also how you [upgrade](#upgrade).
 
 ## Add the credentials
 
@@ -110,9 +110,6 @@ docker compose logs tiller | grep 'tiller ui'
 ```
 
 - `tiller doctor` must end with `ready`. Every failed check names its fix. For the GitHub App it checks the key, that GitHub accepts it, and that the app is installed with the permissions it needs on every repository: [Doctor: the GitHub App](operations.md#the-github-app).
-
-> [!NOTE]
-> Before a release is published, CI installs it this way on a clean ubuntu runner: it takes the release's two files, runs `sh install.sh`, then runs `tiller doctor`, runs `tiller audit` with a placeholder model key (this starts the model gateway, the registry proxy and the three kinds of sandbox) and opens the dashboard. The runner has no secrets, so only the model key and the GitHub credential are reported as missing, and only the audit probe that needs a real key (`model_api`) may fail. The check is `.github/scripts/install-check.sh`. Point it at a Docker host to try a release there first (`DOCKER_CONTEXT=… TILLER_VERSION=… .github/scripts/install-check.sh`).
 - `tiller audit` probes the trust boundary from inside the containers. Run it on every new host, because Docker networking differs between hosts. See [Operations](operations.md#audit).
 - `tiller repo add` onboards a repository. See [Add a repository](repositories.md).
 - The last command prints the link to the UI. The link carries the API token, so treat it like a password.
@@ -142,7 +139,7 @@ Everything of an installation lives in `TILLER_HOME`:
 | `.cache/` | Repositories, task workspaces, the UI token. |
 | `tiller.yaml`, `configs/`, `prompts/`, `skills/` | Optional. A file here replaces the one that ships with the image. |
 
-The directory has the same path inside the factory's container and on the host. That is required: workspaces are mounted into sandbox containers by path, and it is the host's Docker daemon that resolves the path. It belongs to uid 1000, the user of the factory and of every sandbox container, so both can write what the other made.
+The directory has the same path inside the factory's container and on the host; keep it so, because the host's Docker daemon resolves the workspace mounts. It belongs to uid 1000, the user of the factory and of every sandbox container.
 
 Back up this directory to back up the installation.
 
@@ -158,7 +155,7 @@ The factory creates these Docker networks, all `--internal` (no route out):
 
 A network per run is what keeps the containers of different runs apart: see [No credential, one way out](trust-boundary.md#no-credential-one-way-out).
 
-**How many fit.** Every Docker network takes an address range from the daemon's pools. With Docker's default pools a host has 31 ranges, the default bridge included, for everything that runs on it: other Compose projects count too. The factory needs two, plus one for each agent container and each install that runs at that moment. [`factory.max_concurrent`](configuration-factory.md#factorymax_concurrent) bounds the tasks that run at once, and a task has one agent or one install running for most of its life, so that setting is roughly the number in use.
+**How many fit.** Every Docker network takes an address range from the daemon's pools. With Docker's default pools a host has 31 ranges, the default bridge included, for everything that runs on it: other Compose projects count too. The factory needs two, plus one for each agent container and each install that runs at that moment. That is roughly [`factory.max_concurrent`](configuration-factory.md#factorymax_concurrent).
 
 **Beyond it.** When the daemon has no range left, `docker network create` fails. The factory then removes its own left-over networks (below) and tries once more; if there is still no range, the run or the install that asked for the network fails with `docker has no address range left for another network`. Nothing runs on a shared network instead. Ways out, best first:
 
@@ -178,9 +175,7 @@ A network per run is what keeps the containers of different runs apart: see [No 
 3. Lower `factory.max_concurrent`.
 4. `TILLER_NETWORKS=shared` in the factory's environment: one network for all agents and one for all installs, as many as you like. Containers of different runs can then reach each other; `tiller audit` reports that as a failed `other_run` probe.
 
-**Left-overs.** A network goes when its run or install ends. One that cannot be removed at that moment, because its container is still on its way out, is tried again whenever the same process opens or closes another. A command that is interrupted (ctrl-c during `tiller audit`, a `kill`) removes the networks it has open as it exits.
-
-What is still left, after a crash or a `kill -9`, is found by its labels: every such network names the process that made it and a time after which nobody needs it. Every `tiller` process that opens a network first removes the ones whose time is over and the ones whose maker, a process on the same host, no longer runs. A worker also removes those of the worker before it when it starts, and looks again once a day. A network that a container other than the gateway or the registry proxy is still on is never touched.
+**Left-overs.** A network goes when its run or install ends, or when the command that made it is interrupted. What a crash or a `kill -9` leaves is removed when a `tiller` process next opens a network, when the worker starts, and once a day. A network that a container other than the gateway or the registry proxy is still on is never touched.
 
 To see them: `docker network ls --filter label=tiller.network`. To remove one by hand while no task runs: `docker network disconnect -f <network> <container>`, then `docker network rm <network>`. The container is the one `docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' <network>` prints: `tiller-gateway-<id>`, or `tiller-registry-<id>` for a `tiller-install-…` network.
 
@@ -206,12 +201,12 @@ A release may refuse a `tiller.yaml` that an older one took: a misspelled key us
 
 Repositories onboarded without an image of their own move to the sandbox image of the new release with it.
 
-Up to release 0.3.0 all installations on a host shared one model gateway and one registry proxy, `tiller-gateway` and `tiller-registry`. Now each has its own, [named after its working directory](operations.md#stopping-and-crashes). The two old containers stay after the upgrade, because they may belong to another installation. The upgraded factory does not use them, and they do nothing by themselves, but the old gateway still holds the model key in its environment, and both keep an old sandbox image on the disk. Once no installation on the host runs 0.3.0 or older, remove them: `docker rm -f tiller-gateway tiller-registry`. `tiller gateway stop` reminds you while they are there.
+Up to release 0.3.0 all installations on a host shared one model gateway and one registry proxy, `tiller-gateway` and `tiller-registry`. Now each has its own, [named after its working directory](operations.md#stopping-and-crashes). The two old containers stay after the upgrade, and the old gateway still holds the model key in its environment. Once no installation on the host runs 0.3.0 or older, remove them: `docker rm -f tiller-gateway tiller-registry`. `tiller gateway stop` reminds you while they are there.
 
-Before it pulls the new sandbox image, the script removes the `codetiller-factory` and `codetiller-base` images of older releases, about 3 GB each. It keeps the images of the release before the new one, so going back to it needs no pull, and it keeps any image that a container still uses. Without this, every upgrade would leave its images on Docker's disk until it ran full. `tiller doctor` checks that disk: [Operations](operations.md#disk). Nothing is removed in a [build from source](#build-from-source).
+Before it pulls the new sandbox image, the script removes the `codetiller-factory` and `codetiller-base` images of older releases, about 3 GB each. It keeps the release before the new one, so going back needs no pull, and any image a container still uses. Nothing is removed in a [build from source](#build-from-source).
 
 > [!WARNING]
-> The images are removed for the whole Docker host, not for one installation. If a second installation of an older release runs on the same host (another `TILLER_HOME`, for example a test instance), upgrading the first one can remove the second one's sandbox image. That happens when no task of the second installation is running, because then no container uses the image. Its next task then waits while the image is pulled again, or fails when it cannot be pulled; `tiller setup` in that installation gets it back. To avoid this, keep all installations on one host at the same release, or upgrade them together.
+> The images are removed for the whole Docker host. A second installation of an older release on it (another `TILLER_HOME`) can lose its sandbox image: its next task pulls the image again, or fails when it cannot, and `tiller setup` there gets it back. Keep all installations on one host at the same release.
 
 ## Build from source
 

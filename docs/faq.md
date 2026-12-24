@@ -10,7 +10,7 @@ codetiller is an open-source, self-hosted software factory: CI/CD for work done 
 
 ## How is it different from running a coding agent myself?
 
-An agent in your terminal works with your credentials, on your network, and decides by itself when it is done. In codetiller the agent is an untrusted worker: it gets a container without credentials and without a route to the internet, and the factory decides whether the change is verified by running the repository's tests on a clean copy of the commit. See [How codetiller compares](comparison.md).
+An agent in your terminal works with your credentials, on your network, and decides by itself when it is done. In codetiller the agent gets a container without credentials and without a route to the internet, and the factory decides whether the change is verified. See [How codetiller compares](comparison.md).
 
 ## Which coding agents does it run?
 
@@ -38,7 +38,7 @@ It does not claim that; it verifies what can be measured. The full test suite an
 
 ## Does it merge pull requests?
 
-No. It opens draft pull requests, and queuing a run and merging are human actions. Two exceptions are opt-in per repository, for tasks made from security alerts: with `security.queue: auto` the factory queues them within daily limits, and with `security.merge: auto` it may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges once the branch protection is satisfied; the factory never calls merge itself. Follow-up runs on a task you queued can be switched on too, within limits: for failed CI ([`ci.fix: auto`](configuration-factory.md#factoryci)) and for review findings (`review.fix: auto`). See [Automatic queueing](configuration-security.md#automatic-queueing) and [Auto-merge](configuration-security.md#auto-merge).
+No. It opens draft pull requests, and queuing a run and merging are human actions. Two exceptions are opt-in per repository, for tasks made from security alerts: [`security.queue: auto`](configuration-security.md#automatic-queueing), within daily limits, and [`security.merge: auto`](configuration-security.md#auto-merge), which may turn on GitHub's auto-merge; the factory never calls merge itself. Follow-up runs on a task you queued can be switched on too, within limits: for failed CI ([`ci.fix: auto`](configuration-factory.md#factoryci)) and for review findings (`review.fix: auto`).
 
 ## How do I give the agent feedback?
 
@@ -50,7 +50,7 @@ What the model API charges for it, capped by the budget of the run (`budget_usd`
 
 ## What happens when a task is too large or unclear?
 
-Before the first run, a read-only agent estimates how many files and concepts the work touches and lists blocking questions. Over the limits, the task stops and waits for a human, who can answer, accept the agent's recommendations with one button, split it into the proposed parts, or run it as one task. The factory's `tiller.yaml` can let recommended answers through without a human (`accept_recommendations`), for all repositories or for one project; a repository's own `.factory/factory.yaml` cannot. A task over the size limits still stops. See [Tasks](tasks.md#preflight) and [Answering with the recommendations by setting](tasks.md#answering-with-the-recommendations-by-setting).
+Before the first run, a read-only agent estimates how many files and concepts the work touches and lists blocking questions. Over the limits, the task stops and waits for a human, who can answer, accept the agent's recommendations with one button, split it into the proposed parts, or run it as one task. The factory's `tiller.yaml` can accept the recommendations by itself (`accept_recommendations`); a repository's own file cannot, and a task over the size limits still stops. See [Tasks](tasks.md#preflight) and [Answering with the recommendations by setting](tasks.md#answering-with-the-recommendations-by-setting).
 
 ## Can it try a task with several models?
 

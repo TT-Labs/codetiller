@@ -3,7 +3,7 @@ title: Skills
 description: Instructions the agent reads before it works — where they come from, in which order, and how a change to one is proven.
 ---
 
-A **skill** is a markdown document with instructions for the agent: how this repository is built and tested, which conventions it follows, how to approach a kind of task. The factory puts the skills of a run into the context file the agent reads at the start (`CLAUDE.md` for Claude Code), inline, in a fixed order. After the run the repository's own file is put back as it was, so skills never become part of the change, also when the factory was killed during the run: the original is kept outside the workspace and put back before the workspace is used again.
+A **skill** is a markdown document with instructions for the agent: how this repository is built and tested, which conventions it follows, how to approach a kind of task. The factory puts the skills of a run into the context file the agent reads at the start (`CLAUDE.md` for Claude Code), inline, in a fixed order. After the run the repository's own file is put back as it was, so skills never become part of the change.
 
 ## The levels
 
@@ -52,8 +52,6 @@ The frontmatter is optional. Without a `name`, the file name is the skill's name
 
 Repository skills are read **from git at the commit the task started from**, never from the workspace the agent writes to. An agent cannot rewrite its own instructions, and a change under `.factory/` made by a task is flagged in [verification](verification.md#changed-files-that-decide-the-checks) for a human to look at.
 
-They change the way all code in the repository changes: by pull request, reviewed by the people who own the repository.
-
 ## Factory skills
 
 A factory skill is a versioned file, `skills/<name>/v<N>.md`, referred to as `<name>@<N>`. A version is never edited in place: a change is a new file, `v2.md`, so every past run still points at exactly what it read.
@@ -84,6 +82,5 @@ The manifest of every run lists each skill it carried with its level, its refere
 
 ## Limits
 
-- No organization level, as noted above.
 - Every skill of a run is rendered in full into the context. There is no selection by task and no loading on demand. All skills of a run together may take about 3,000 tokens (12,000 characters); with more the run fails with `skills exceed context budget`.
 - A repository cannot switch off a factory skill, only replace it by name.

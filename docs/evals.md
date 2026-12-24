@@ -3,7 +3,7 @@ title: Evals
 description: Benchmarks on real past changes of a repository, paired comparisons that account for rerun noise, and the gate a skill or config change must pass.
 ---
 
-Changing how the factory works — a new skill, another model, different limits — changes results in ways that are hard to see from a handful of tasks. Agents are not deterministic: the same configuration run twice gives different results. The eval part of codetiller exists so that such a change is decided on evidence and not on the last run somebody watched.
+Changing how the factory works — a new skill, another model, different limits — changes results in ways that are hard to see from a handful of tasks. The same configuration run twice gives different results, so the eval part of codetiller decides such a change on evidence, not on the last run somebody watched.
 
 It is separate from the day-to-day factory. You can run tasks without ever running a benchmark.
 
@@ -134,7 +134,7 @@ tiller noise --dataset shop --metric f2p_share --delta 0.03
 
 Before spending on a comparison, ask what it can show. `noise` reads the stored benchmarks of a dataset and reports its rerun noise for a metric, what difference a comparison can therefore detect, and how many runs — at what cost — it takes to detect the difference you plan for (`--delta`, in units of the metric: `0.05` is five percentage points).
 
-A small dataset with few repeats can only see large effects. It is better to know that before the runs than after.
+A small dataset with few repeats can only see large effects.
 
 ## The gate
 
@@ -174,9 +174,9 @@ tiller task followups --since 2026-11-01 --replay --repo acme/shop --max-usd 40
 
 Each recorded round, a run after a task's first that a human's message started, is run again twice from the commit it started from: once going on with the task's session as it was before the round (`resume`), once in a fresh session (`fresh`). Both run with the round's config, through the model gateway, and get the factory's verification; a head that passes is read by the second reader against the task and the messages. A fix counts as delivered when verification passed and the reader raised no concern. See [`tiller task followups`](cli.md#follow-up-rounds) for what each arm gets and when a round is skipped.
 
-The comparison is paired by round, as a benchmark comparison is paired by task: per round the difference `fresh − resume` of cost, cache reads, cache writes, turns, duration and delivered, and the mean of those differences with its 95 % bootstrap interval. A difference is marked `*` when its interval excludes zero. Unlike [`tiller compare`](#compare-two-benchmarks) there is no rerun noise to hold it against: each arm runs once per round. Read a `*` on delivered with that in mind, and on few rounds as a hint rather than a result.
+The comparison is paired by round, as a benchmark comparison is paired by task: per round the difference `fresh − resume` of cost, cache reads, cache writes, turns, duration and delivered, and the mean of those differences with its 95 % bootstrap interval. A difference is marked `*` when its interval excludes zero. Unlike [`tiller compare`](#compare-two-benchmarks) there is no rerun noise to hold it against, as each arm runs once per round: on few rounds read a `*` as a hint, not a result.
 
-Change the default to `fresh` only when it delivers no fewer fixes, no `*` on a loss in delivered, and its cost holds lower. A cost gain bought with fixes that are no longer delivered is not one. Keep the batch's `followups.json` with the change, as the evidence.
+Change the default to `fresh` only when it delivers no fewer fixes, no `*` on a loss in delivered, and its cost holds lower. Keep the batch's `followups.json` with the change, as the evidence.
 
 > [!NOTE]
 > **A replay costs money**
@@ -185,7 +185,7 @@ Change the default to `fresh` only when it delivers no fewer fixes, no `*` on a 
 
 ### `cache_ttl`: five minutes or an hour
 
-`cache_ttl` is not replayed: what it changes depends only on how soon the next request of a session comes, and that is recorded. `tiller task followups --since <date>`, without `--replay`, reads it from the recorded rounds and spends nothing: how many answers came, and how many follow-up runs started, within five minutes and within an hour of the end of the run before. For those rounds it puts the extra cost of hour-long cache writes (every cache write at 2× input in place of 1.25×) against what they could save at most: the rounds that started between five minutes and an hour after the run before would read their conversation (0.1× input) where they wrote it again. The one-hour cache pays off only when that saving outweighs the extra.
+`cache_ttl` is not replayed: what it changes depends only on how soon the next request of a session comes, and that is recorded. `tiller task followups --since <date>`, without `--replay`, reads it from the recorded rounds and spends nothing: how many answers came, and how many follow-up runs started, within five minutes and within an hour of the end of the run before. For those rounds it sets the extra cost of hour-long cache writes (2× input in place of 1.25×) against the most they could save: rounds that started between five minutes and an hour after the run before would read their conversation (0.1× input) instead of writing it again. The one-hour cache pays off only when the saving is larger.
 
 ## Learn from failures
 

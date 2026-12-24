@@ -27,11 +27,11 @@ factory:
 ```
 
 > [!NOTE]
-> The `codex` harness is not runnable yet: there is no Codex adapter, the factory does not open runs on the model gateway's [OpenAI route](trust-boundary.md#the-openai-responses-api), and there are no built-in Codex prices. Its models can be listed, but a Codex model without a price is refused, and a run on a `codex` config stops before the agent starts.
+> The `codex` harness is [not runnable yet](#shipped-configs).
 
 ## factory.model_limits
 
-Limits per model, keyed by model id. How big a task one run can take depends on the model that runs it, and so does how many turns, how much time and how much money that run should get. An entry applies to whichever model a run actually runs on: the model chosen for the task (`tiller task model`, [attempts](tasks.md#attempts-try-a-task-more-than-once)), else the factory default of its harness, else the model of its agent config.
+Limits per model, keyed by model id. An entry applies to whichever model a run actually runs on: the model chosen for the task (`tiller task model`, [attempts](tasks.md#attempts-try-a-task-more-than-once)), else the factory default of its harness, else the model of its agent config.
 
 ```yaml
 factory:
@@ -70,7 +70,7 @@ A read-only run (the preflight, the approach, the second reader, the deep reader
 
 A run that stops at a limit names the setting it was read from: `factory.model_limits.claude-opus-5-5.max_turns` when the model's entry set it, `limits.max_turns` when the agent config did. The same goes for `timeout_s` and `budget_usd`. A run the factory started on its own may have a lower budget, named `what was left today of security.max_cost_usd_per_day`.
 
-The run limits are part of the config the run records, so they change the [config hash](#the-config-hash). `tiller task show` prints the limits of the preflight and of each run, with where each came from. The run's manifest has them under `agent.limits` and `agent.limits_from` (`model`, `config`, `factory` for the fixed limits of a read-only run, or `daily` for a budget cut to what is left of `security.max_cost_usd_per_day`). Records and manifests written before `model_limits` existed have no sources and still read.
+The run limits are part of the config the run records, so they change the [config hash](#the-config-hash). `tiller task show` prints the limits of the preflight and of each run, with where each came from. The run's manifest has them under `agent.limits` and `agent.limits_from` (`model`, `config`, `factory` for the fixed limits of a read-only run, or `daily` for a budget cut to what is left of `security.max_cost_usd_per_day`).
 
 See [Recommended settings](#recommended-settings) for values to start from.
 
@@ -106,10 +106,10 @@ A broken `url` or `models` is an error when `tiller.yaml` is read. `tiller docto
 The gateway must be the only way to the server. The server's own API takes no key: Ollama's `/api/pull` downloads from any registry, and `/api/create` with `/api/push` uploads data. An agent that reaches the server directly, without the gateway, has a way to the internet. Do not let the server listen on every address (`OLLAMA_HOST=0.0.0.0`).
 
 1. **Bind the server to an address only the gateway reaches.** The gateway reaches the Docker host as `host.docker.internal`. That is the address of Docker's default bridge, usually `172.17.0.1`. For Ollama: `OLLAMA_HOST=172.17.0.1:11434`.
-2. **On Linux, make sure the agents' bridges cannot reach it.** The Docker host has an address on each bridge network, usually its `.1`, unless the network is isolated. A server bound to `0.0.0.0`, or to any address on an agent's bridge, is exposed to the agents. One bound to `172.17.0.1` alone is not reached through an agent's `.1`, and an `--internal` network has no route to `172.17.0.1`. A wrong bind address is easy to miss, though. Isolation or a firewall rule makes sure, in one of two ways:
+2. **On Linux, make sure the agents' bridges cannot reach it.** The Docker host has an address on each bridge network, usually its `.1`, unless the network is isolated. A server bound to `0.0.0.0`, or to any address on an agent's bridge, is exposed to the agents. One bound to `172.17.0.1` alone is not reached through an agent's `.1`, and an `--internal` network has no route to `172.17.0.1`. Make sure in one of two ways:
    - **Isolated networks.** With Docker 28 or later the factory creates every network of a run and of an install ([Networks](install-docker.md#networks)) with `com.docker.network.bridge.gateway_mode_ipv4=isolated`: the Docker host has no address on them. An older daemon cannot do this, and the factory creates the networks without the option. A daemon of 28 or later that refuses the option for another reason also gets the network without it, and the factory logs one line that says so, with Docker's reason. Check it while a task runs with `docker network inspect -f '{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}' $(docker network ls -q --filter label=tiller.network)`, which prints `isolated` for each. The two networks that stay, `tiller-agents` and `tiller-install`, keep the form they were created with; with `TILLER_NETWORKS=shared` they are the ones that matter. To recreate them, stop the running tasks, run `tiller gateway stop` in every installation on the host (and remove [the containers of an older release](install-docker.md#upgrade)) and `docker network rm tiller-agents tiller-install`, and the next run creates both again.
    - **A firewall rule**, where the daemon is older. The runs' networks come and go, so the rule is by the server's port, not by a bridge: accept the port from the default bridge (the gateway) and from the host itself, drop it from everywhere else. For Ollama's port, in this order: `iptables -I INPUT -p tcp --dport 11434 -j DROP`, `iptables -I INPUT -p tcp --dport 11434 -i docker0 -j ACCEPT`, `iptables -I INPUT -p tcp --dport 11434 -i lo -j ACCEPT`. Traffic between an agent and the gateway does not pass the host's input chain and is not affected. The rules are lost on a reboot: make them persistent the way your host keeps its firewall.
-3. **Run `tiller audit`.** Its `local_model` probe fails when a TCP connection to the server's port succeeds, whether or not an HTTP answer comes back (a TLS port does not answer plain HTTP). It tries the port from the agent's container, from an install container and from a verification container, by `host.docker.internal`, the factory's addresses and the `.1` of each network the container is on. It must be `ok` on every host. On Docker Desktop and Colima the host's networking is a VM's; the audit is how you find out there.
+3. **Run `tiller audit`.** Its `local_model` probe fails when a TCP connection to the server's port succeeds, whether or not an HTTP answer comes back (a TLS port does not answer plain HTTP). It must be `ok` on every host. On Docker Desktop and Colima the host's networking is a VM's; the audit is how you find out there.
 
 The gateway container is replaced when the factory starts with another `url`.
 
@@ -148,7 +148,7 @@ limits: { max_turns: 150, timeout_s: 1800, budget_usd: 5 }
 | `model` | The model, unless the task or the factory default of its harness says otherwise. |
 | `skills` | Factory skills as `name@N`, rendered after the factory's and the repository's. |
 | `prompt_template` | The prompt file of benchmark runs. A task does not use it: its prompts are the templates in `prompts/factory/`. |
-| `repo_map` | `true` or `false`: a [map of the repository](configuration-factory.md#factoryrepo_map) in the agent's context file. Absent: [`factory.repo_map`](configuration-factory.md#factoryrepo_map) for factory runs, off for benchmarks. An absent key leaves the config hash as it was. |
+| `repo_map` | `true` or `false`: a [map of the repository](configuration-factory.md#factoryrepo_map) in the agent's context file. Absent: [`factory.repo_map`](configuration-factory.md#factoryrepo_map) for factory runs, off for benchmarks. |
 | `limits.max_turns` | The most turns the agent may take in one run. A backstop against a loop, set high: a turn costs nothing by itself. OpenCode has no turn limit, so on `opencode` it is not enforced and `timeout_s` stops the run. |
 | `limits.timeout_s` | The longest a run may take, in seconds. |
 | `limits.budget_usd` | The most a run may spend. Enforced by the model gateway. With `timeout_s` it is the limit that should stop a run. |
@@ -195,11 +195,10 @@ How a run works:
 - The agent reaches the model through the model gateway's local route (`/local/v1`, OpenAI-compatible), with the run's token like every other run. It holds no other credential and may call only the run's model. Without the gateway (direct model access) a run on `opencode` stops before the agent starts.
 - Before the agent starts, the factory writes OpenCode's config file with one provider, `tiller`, that points at the gateway. The token is not in the file: OpenCode reads it from the environment. The agent runs as `opencode run --standalone --auto --format json -m tiller/<model>`.
 - Web lookups are denied. A read-only run (the [preflight](tasks.md#preflight), the second reader) also has no file edits and no shell, on top of the read-only workspace. A reader that [proves its findings](second-reader.md#proving-a-finding-with-a-test) has both, on a throwaway export of the head.
-- The repository's own OpenCode config (`opencode.json`, `.opencode/`) is ignored, so a repository cannot allow tools again, add MCP servers or replace the provider. OpenCode also does not look up model lists, updates or free models; the container has no route out for them.
+- The repository's own OpenCode config (`opencode.json`, `.opencode/`) is ignored, so a repository cannot allow tools again, add MCP servers or replace the provider.
 - OpenCode's sessions are kept per task, like Claude Code's, so a follow-up run continues the same session (`--session`).
-- The context file the agent reads is `AGENTS.md`, as for Codex. The factory names it in the config file it writes (`instructions`), because OpenCode does not look for it with project configuration off. A reader of a change does not get it.
-- A local model costs nothing per token: the gateway counts the run at $0. `budget_usd` must still be a positive number.
-- OpenCode has no turn limit. `limits.max_turns` is not enforced on this harness; `timeout_s` is what stops a run that does not finish.
+- The context file the agent reads is `AGENTS.md`, as for Codex. A reader of a change does not get it.
+- `budget_usd` must still be a positive number.
 
 A local model needs smaller tasks than a hosted one. Give it tight preflight limits and a short `timeout_s` in its [`factory.model_limits`](#factorymodel_limits) entry, as described under [Small or local models](#small-or-local-models):
 
@@ -225,7 +224,7 @@ A task created with `tiller task create` uses the config named with `--config`, 
 
 ## Recommended settings
 
-How big a task one run can take, and how far that run should be allowed to go, depends on the model. The values below are what [`factory.model_limits`](#factorymodel_limits) in the shipped `tiller.example.yaml` sets for the current Claude models.
+The values below are what [`factory.model_limits`](#factorymodel_limits) in the shipped `tiller.example.yaml` sets for the current Claude models.
 
 > [!NOTE]
 > These are starting points, not measured optima. Tune them with your own numbers from `tiller task metrics`: first pass rate, interventions and cost per delivered task, per model. A model that often stops at its turn limit or its budget needs more room, or smaller tasks. A model whose tasks keep getting split by the preflight and then run as one anyway needs a larger size limit.
@@ -238,7 +237,7 @@ For example `claude-haiku-5-5`, or a small model you run yourself.
 | --- | --- | --- | --- |
 | 5 files, 2 concepts | 60 | 900 s | $2 |
 
-A small model loses track over many files. It forgets what it changed three files ago, repeats work, or ends with half a change. Keep its tasks small and its runs short: a task it cannot finish in a few dozen turns is better split than retried. A local model costs nothing per token, but its time still counts, so keep `timeout_s` tight.
+Keep its tasks small and its runs short: a task it cannot finish in a few dozen turns is better split than retried. A local model costs nothing per token, but its time still counts, so keep `timeout_s` tight.
 
 ### Mid-size models (Sonnet)
 
@@ -248,7 +247,7 @@ For example `claude-sonnet-5-5`, the model of the shipped `default` config.
 | --- | --- | --- | --- |
 | 10 files, 3 concepts | 150 | 1800 s | $5 |
 
-These are the factory's defaults without `model_limits`: the preflight's 10 files and 3 concepts, and the limits of the `default` config. A mid-size model handles a focused change across a handful of files well. Larger tasks are worth splitting.
+These are the factory's defaults without `model_limits`: the preflight's 10 files and 3 concepts, and the limits of the `default` config.
 
 ### Large models (Opus)
 
@@ -258,4 +257,4 @@ For example `claude-opus-5-5`.
 | --- | --- | --- | --- |
 | 20 files, 5 concepts | 200 | 3600 s | $10 |
 
-A large model keeps a change across 20 files and several concepts together in one run. It costs more per token, but less per finished task when it is not stopped half way. A run that ends at its turn or budget limit has spent the money and delivered nothing, and a split adds a preflight, a run and a review per part. So give it room: limits sized for a smaller model stop it on work it would finish, and the preflight splits tasks it would do in one run.
+Give it room: a run that ends at its turn or budget limit has spent the money and delivered nothing, and a split adds a preflight, a run and a review per part.
