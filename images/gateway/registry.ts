@@ -86,6 +86,25 @@ export const DEFAULT_REGISTRIES = {
   pythonhosted: 'https://files.pythonhosted.org',
 }
 
+/** an object of a JSON text from outside: nothing is known of its fields until they are checked */
+type JsonObject = Record<string, unknown>
+const isObject = (v: unknown): v is JsonObject =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+/** `Array.isArray`, which makes `any[]` of an unknown */
+const isList = (v: unknown): v is unknown[] => Array.isArray(v)
+
+/** The registries an operator set (`TILLER_REGISTRIES`, name → URL as JSON); throws on another shape. */
+export function registriesFrom(text: string): Record<string, string> {
+  const set: unknown = JSON.parse(text)
+  if (!isObject(set)) throw new Error('TILLER_REGISTRIES is not a JSON object')
+  const registries: Record<string, string> = {}
+  for (const [name, url] of Object.entries(set)) {
+    if (typeof url !== 'string') throw new Error(`TILLER_REGISTRIES: ${name} is not a URL`)
+    registries[name] = url
+  }
+  return registries
+}
+
 /** Says of a request whether it may make a grant. */
 type Admin = (req: http.IncomingMessage) => boolean
 
@@ -143,20 +162,20 @@ export const withoutGrant = (text: string): string =>
 // what a Host header may be: it is written into every file URL of a package document
 const HOST = /^[A-Za-z0-9._:[\]-]{1,255}$/
 
-/** What an exception usually has; anything can be thrown, so each may be missing. */
-type Thrown = Partial<NodeJS.ErrnoException> | null | undefined
+/** what can be asked of anything that was thrown: also null, a string, an object of no class */
+const fieldsOf = (e: unknown): { stack?: unknown; code?: unknown; name?: unknown } =>
+  typeof e === 'object' && e !== null ? e : {}
 
 /** An exception as the log names it: its kind and where it was thrown, not its message. */
 export function thrown(e: unknown): string {
   try {
-    const at = String((e as Thrown)?.stack ?? '')
+    const { stack, code, name } = fieldsOf(e)
+    const at = String(stack ?? '')
       .split('\n')
       .filter((line) => /^\s+at /.test(line))
       .slice(0, 3)
       .map((line) => line.trim())
-    return withoutGrant(
-      [(e as Thrown)?.code ?? (e as Thrown)?.name ?? typeof e, ...at].join(' '),
-    ).slice(0, 400)
+    return withoutGrant([code ?? name ?? typeof e, ...at].join(' ')).slice(0, 400)
   } catch {
     return 'an exception that cannot be read'
   }
@@ -187,7 +206,7 @@ const MAX_MODULES = 50_000
 
 const GO_ELEMENT = /^[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/
 /** A Go module path as go.mod writes it: elements of plain characters, none that is `.` or `..`. */
-export const isGoModulePath = (path: unknown): boolean =>
+export const isGoModulePath = (path: unknown): path is string =>
   typeof path === 'string' &&
   path.length <= 500 &&
   path.split('/').every((e) => GO_ELEMENT.test(e) && !e.endsWith('.'))
@@ -400,15 +419,18 @@ export function createRegistryProxy({
     const grant = () => {
       try {
         if (size > 8 * 1024 * 1024) throw new Error('grant too large')
-        const { token, go } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        if (!isObject(body)) throw new Error('not a JSON object')
+        const { token, go } = body
         if (typeof token !== 'string' || !GRANT.test(token)) throw new Error('not a grant name')
-        if (!Array.isArray(go) || go.length > MAX_MODULES) throw new Error('go: not a module list')
+        if (!isList(go) || go.length > MAX_MODULES) throw new Error('go: not a module list')
         // one bad entry refuses the grant: a list read wrongly must not pass as a shorter one
-        const bad = go.find((m) => !isGoModulePath(m))
-        if (bad !== undefined)
+        const modules = go.map((m) => {
+          if (isGoModulePath(m)) return m
           throw new Error(
-            `go: not a module path: ${typeof bad === 'string' ? bad.slice(0, 80) : `a ${typeof bad}`}`,
+            `go: not a module path: ${typeof m === 'string' ? m.slice(0, 80) : `a ${typeof m}`}`,
           )
+        })
         const at = now()
         for (const [name, g] of grants) if (g.expires <= at) grants.delete(name)
         // a grant in its time is an install that may be running: none is dropped for a new one
@@ -419,7 +441,7 @@ export function createRegistryProxy({
           })
         }
         grants.set(token, {
-          go: new Set(go.map(goRoot)),
+          go: new Set(modules.map(goRoot)),
           expires: at + GRANT_TTL_MS,
           logged: perMinute(REFUSALS_LOGGED, now),
           // tells one install's lines from another's, and is no use in an address
@@ -428,7 +450,7 @@ export function createRegistryProxy({
         log(`install granted: ${go.length} Go modules`)
         return json(200, { ok: true })
       } catch (e) {
-        return json(400, { error: withoutGrant(String((e as Error).message)) })
+        return json(400, { error: withoutGrant(e instanceof Error ? e.message : 'refused') })
       }
     }
     req.on('end', guard(grant))
@@ -737,7 +759,7 @@ function keepServing(log: (line: string) => void = console.error) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const registries = process.env.TILLER_REGISTRIES
-    ? JSON.parse(process.env.TILLER_REGISTRIES)
+    ? registriesFrom(process.env.TILLER_REGISTRIES)
     : DEFAULT_REGISTRIES
   const port = Number(process.env.PORT ?? 8081)
   const adminToken = process.env.TILLER_ADMIN_TOKEN

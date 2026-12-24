@@ -20,45 +20,18 @@ type Api = 'anthropic' | 'local' | 'openai'
 /** a call that is served, and its path at the upstream */
 type Route = [method: string, url: string, path: string]
 
-/** what JSON says; a key that is not there reads as undefined */
-type Json = string | number | boolean | null | undefined | Json[] | JsonObject
-interface JsonObject {
-  [key: string]: Json
-}
-
-/** The body of a model API call: the fields the checks read, in the shape a proper client sends. */
-interface AgentBody extends JsonObject {
-  tools?: (JsonObject | null)[]
-  tool_choice?: JsonObject | string | null
-}
+/** an object of a JSON text from outside: nothing is known of its fields until they are checked */
+type JsonObject = Record<string, unknown>
+const isObject = (v: unknown): v is JsonObject =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+/** `Array.isArray`, which makes `any[]` of an unknown */
+const isList = (v: unknown): v is unknown[] => Array.isArray(v)
 
 /** why a Responses body may not pass (null: it may), and the images it carries */
 interface InputCheck {
   why: string | null
   images: number
 }
-
-/** where a /v1/messages body may carry a cache breakpoint */
-interface CacheBlock {
-  type?: string
-  cache_control?: { type?: string; ttl?: string } | null
-  content?: CacheBlock[] | string
-}
-interface CacheBody extends CacheBlock {
-  system?: CacheBlock[] | string
-  tools?: CacheBlock[]
-  messages?: ({ content?: CacheBlock[] | string } | null)[]
-}
-
-/** a body in full: also what a call is priced and counted by */
-type CallBody = AgentBody &
-  CacheBody & {
-    model?: string
-    stream?: boolean
-    thinking?: { type?: string } | null
-    max_tokens?: number
-    max_output_tokens?: number
-  }
 
 /** USD per 1M tokens, by what the tokens are */
 interface Prices {
@@ -86,13 +59,6 @@ interface Usage {
   } | null
   inference_geo?: string | null
 }
-/** a `usage` as an upstream says it: also the fields of the chat completions and Responses APIs */
-interface UpstreamUsage extends Usage {
-  prompt_tokens?: number
-  completion_tokens?: number
-  input_tokens_details?: { cached_tokens?: number } | null
-}
-
 /** the keys that lead to a field of a JSON object: one or two */
 type Path = string[]
 /** a key, or the value of the field at `path`, while `jsonFields` keeps it */
@@ -112,20 +78,6 @@ interface LongLine {
 }
 
 type UsageTap = ReturnType<typeof usageTap>
-
-/** what the factory sends to open a run; `runFrom` checks it */
-interface Grant {
-  token: string
-  label?: string
-  budget_usd: number
-  models: string[]
-  prices?: Record<string, ModelPrice>
-  local?: boolean
-  openai?: boolean
-  cache_ttl?: '5m' | '1h'
-  max_parallel?: number
-  ttl_s?: number
-}
 
 /** an open run: what it may do, and what it did so far */
 interface Run {
@@ -160,9 +112,6 @@ interface Run {
 }
 /** what the factory is told of a run */
 type Report = ReturnType<typeof report>
-
-/** what may be read of anything that was thrown */
-type Thrown = { stack?: unknown; code?: unknown; name?: unknown } | null | undefined
 
 /** wraps a callback: what it throws ends the call it belongs to, not the process */
 type Guard = <A extends unknown[]>(fn: (...args: A) => unknown) => (...args: A) => void
@@ -431,21 +380,23 @@ export function said(value: unknown) {
   }
 }
 
+/** what can be asked of anything that was thrown: also null, a string, an object of no class */
+const fieldsOf = (e: unknown): { stack?: unknown; code?: unknown; name?: unknown } =>
+  typeof e === 'object' && e !== null ? e : {}
+
 /**
  * An exception as the log names it: its kind and where it was thrown. Not its message, which may
  * quote what the agent sent.
  */
 export function thrown(e: unknown) {
   try {
-    const at = String((e as Thrown)?.stack ?? '')
+    const { stack, code, name } = fieldsOf(e)
+    const at = String(stack ?? '')
       .split('\n')
       .filter((line) => /^\s+at /.test(line))
       .slice(0, 3)
       .map((line) => line.trim())
-    return plain(
-      [(e as Thrown)?.code ?? (e as Thrown)?.name ?? typeof e, ...at].join(' '),
-      REASON_MAX,
-    )
+    return plain([code ?? name ?? typeof e, ...at].join(' '), REASON_MAX)
   } catch {
     return 'an exception that cannot be read'
   }
@@ -464,11 +415,12 @@ const isDataUrl = (v: unknown) => typeof v === 'string' && /^data:/i.test(v)
  * network for the agent. A `data:` URL carries its bytes and passes. A `file_id` names a file
  * kept at the server: none of a run's is.
  */
-export function localForbidden(body: AgentBody) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
-  if (body.tools !== undefined && !Array.isArray(body.tools)) return 'tools is not a list'
-  for (const tool of body.tools ?? []) {
-    const type = tool?.type
+export function localForbidden(body: unknown) {
+  if (!isObject(body)) return 'body is not a JSON object'
+  const tools = body.tools === undefined ? [] : body.tools
+  if (!isList(tools)) return 'tools is not a list'
+  for (const tool of tools) {
+    const type = isObject(tool) ? tool.type : undefined
     if (type === 'function') continue
     return typeof type === 'string'
       ? `server-side tool ${said(type)} (function tools only)`
@@ -480,15 +432,15 @@ export function localForbidden(body: AgentBody) {
     .map(([, value]) => value)
   while (todo.length) {
     const v = todo.pop()
-    if (!v || typeof v !== 'object') continue
-    if (Array.isArray(v)) {
+    if (isList(v)) {
       for (const child of v) todo.push(child)
       continue
     }
+    if (!isObject(v)) continue
     if (Object.hasOwn(v, 'file_id')) return 'file_id (files are not served)'
     for (const [key, value] of Object.entries(v)) {
       if (/_url$/i.test(key) && value !== null && value !== undefined) {
-        const url = typeof value === 'object' && !Array.isArray(value) ? value.url : value
+        const url = isObject(value) ? value.url : value
         if (!isDataUrl(url)) return `${said(key)} other than a data: URL`
       }
       todo.push(value)
@@ -501,12 +453,12 @@ export function localForbidden(body: AgentBody) {
  * The body a local server gets: `web_search_options` dropped (a search the server might run for
  * the agent), and a stream asked to end with its `usage` (what the run is counted from).
  */
-function localBody(parsed: AgentBody) {
-  const { web_search_options: _, ...body } = parsed
+function localBody(parsed: JsonObject) {
+  const { web_search_options: _, ...body }: JsonObject = parsed
   if (body.stream === true) {
     const own = body.stream_options
     body.stream_options = {
-      ...(own && typeof own === 'object' && !Array.isArray(own) ? own : {}),
+      ...(isObject(own) ? own : {}),
       include_usage: true,
     }
   }
@@ -522,18 +474,18 @@ export const MAX_DEPTH = 128
  * serialized again, so the answer does not depend on the host's stack size.
  */
 function tooDeep(body: JsonObject) {
-  const stack: [value: JsonObject | Json[], depth: number][] = [[body, 0]]
+  const stack: [value: JsonObject | unknown[], depth: number][] = [[body, 0]]
   while (stack.length > 0) {
-    const [value, depth] = stack.pop() as [JsonObject | Json[], number]
+    const [value, depth] = stack.pop() as [JsonObject | unknown[], number]
     if (depth > MAX_DEPTH) return true
-    for (const child of Array.isArray(value) ? value : Object.values(value))
-      if (child && typeof child === 'object') stack.push([child, depth + 1])
+    for (const child of isList(value) ? value : Object.values(value))
+      if (isObject(child) || isList(child)) stack.push([child, depth + 1])
   }
   return false
 }
 
 /** why a /openai/v1/responses body may not pass, or null */
-export function responsesForbidden(body: AgentBody) {
+export function responsesForbidden(body: unknown) {
   return responsesCheck(body).why
 }
 
@@ -541,13 +493,13 @@ export function responsesForbidden(body: AgentBody) {
  * A /openai/v1/responses body checked: why it may not pass (or null), and how many images
  * (`input_image` parts, `computer_screenshot` outputs) its `input` carries (each is billed as image tokens, not by its bytes).
  */
-function responsesCheck(body: AgentBody): InputCheck {
+function responsesCheck(body: unknown): InputCheck {
   const no = (why: string) => ({ why, images: 0 })
-  if (!body || typeof body !== 'object' || Array.isArray(body))
-    return no('body is not a JSON object')
-  if (body.tools !== undefined && !Array.isArray(body.tools)) return no('tools is not a list')
-  for (const tool of body.tools ?? []) {
-    const type = tool?.type
+  if (!isObject(body)) return no('body is not a JSON object')
+  const tools = body.tools === undefined ? [] : body.tools
+  if (!isList(tools)) return no('tools is not a list')
+  for (const tool of tools) {
+    const type = isObject(tool) ? tool.type : undefined
     if (typeof type === 'string' && OPENAI_CLIENT_TOOLS.has(type)) continue
     return no(typeof type === 'string' ? `server-side tool ${said(type)}` : 'tool without a type')
   }
@@ -558,11 +510,10 @@ function responsesCheck(body: AgentBody): InputCheck {
     return no(`service_tier ${said(body.service_tier)} (not budgeted)`)
   const choice = body.tool_choice
   if (choice !== undefined && !OPENAI_TOOL_CHOICES.has(choice)) {
-    const functions = (tools: unknown) =>
-      Array.isArray(tools) && tools.every((t) => t?.type === 'function')
+    const functions = (list: unknown) =>
+      isList(list) && list.every((t) => isObject(t) && t.type === 'function')
     const ok =
-      choice !== null &&
-      typeof choice === 'object' &&
+      isObject(choice) &&
       (choice.type === 'function' ||
         choice.type === 'custom' ||
         (choice.type === 'allowed_tools' && functions(choice.tools)))
@@ -587,20 +538,21 @@ function responsesCheck(body: AgentBody): InputCheck {
  * image by URL (a way out: the URL can carry data), a file by URL, by id or inline (its pages
  * are billed as images, past what the reservation counts), a reference to a stored item.
  */
-function inputCheck(input: Json): InputCheck {
+function inputCheck(input: unknown): InputCheck {
   const no = (why: string | null) => ({ why, images: 0 })
   if (input === undefined || typeof input === 'string') return no(null)
-  if (!Array.isArray(input)) return no('input is not a string or a list')
+  if (!isList(input)) return no('input is not a string or a list')
   let images = 0
   // iterative: a deeply nested body must not run the stack out
-  const todo: Json[] = [input]
+  const todo: unknown[] = [input]
   while (todo.length) {
     const v = todo.pop()
-    if (Array.isArray(v)) {
-      todo.push(...v)
+    if (isList(v)) {
+      // one by one: a list spread into arguments runs the stack out at some 100,000
+      for (const child of v) todo.push(child)
       continue
     }
-    if (!v || typeof v !== 'object') continue
+    if (!isObject(v)) continue
     if (v.type === 'item_reference') return no('input item_reference (state stored at OpenAI)')
     for (const field of ['file_url', 'file_id', 'file_data'])
       if (Object.hasOwn(v, field)) return no(`input ${field} (files are not served)`)
@@ -617,7 +569,7 @@ function inputCheck(input: Json): InputCheck {
       v.type === 'computer_screenshot'
     )
       images++
-    todo.push(...Object.values(v))
+    for (const child of Object.values(v)) todo.push(child)
   }
   return { why: null, images }
 }
@@ -626,23 +578,21 @@ function inputCheck(input: Json): InputCheck {
  * The body OpenAI gets: nothing stored there (`store: false`), and no `metadata` (a label the
  * agent would leave in the factory's account).
  */
-function responsesBody(parsed: AgentBody) {
-  const { metadata: _, ...body } = parsed
+function responsesBody(parsed: JsonObject) {
+  const { metadata: _, ...body }: JsonObject = parsed
   body.store = false
   return Buffer.from(JSON.stringify(body))
 }
 
 /** why a /v1/messages body may not pass, or null */
-export function forbidden(body: AgentBody) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body is not a JSON object'
-  if (
-    body.mcp_servers !== undefined &&
-    !(Array.isArray(body.mcp_servers) && body.mcp_servers.length === 0)
-  )
+export function forbidden(body: unknown) {
+  if (!isObject(body)) return 'body is not a JSON object'
+  if (body.mcp_servers !== undefined && !(isList(body.mcp_servers) && !body.mcp_servers.length))
     return 'mcp_servers (remote MCP)'
-  if (body.tools !== undefined && !Array.isArray(body.tools)) return 'tools is not a list'
-  for (const tool of body.tools ?? []) {
-    const type = tool?.type
+  const tools = body.tools === undefined ? [] : body.tools
+  if (!isList(tools)) return 'tools is not a list'
+  for (const tool of tools) {
+    const type = isObject(tool) ? tool.type : undefined
     if (type !== undefined && !(typeof type === 'string' && CLIENT_TOOL.test(type)))
       return `server-side tool ${said(type)}`
   }
@@ -655,21 +605,21 @@ export function forbidden(body: AgentBody) {
   // Not walked: the agent's own data, which the model API reads as JSON and fetches nothing for. A
   // tool's `input_schema` (a parameter may be called `file_id`) and a call's `input` (its
   // arguments). What a tool gave back, `tool_result.content`, is content and is walked.
-  const stack: [value: JsonObject | Json[], depth: number, tool: boolean][] = [[body, 0, false]]
-  const push = (child: Json, depth: number, tool: boolean) => {
-    if (child && typeof child === 'object') stack.push([child, depth, tool])
+  const stack: [value: JsonObject | unknown[], depth: number, tool: boolean][] = [[body, 0, false]]
+  const push = (child: unknown, depth: number, tool: boolean) => {
+    if (isObject(child) || isList(child)) stack.push([child, depth, tool])
   }
   while (stack.length > 0) {
-    const [value, depth, tool] = stack.pop() as [JsonObject | Json[], number, boolean]
+    const [value, depth, tool] = stack.pop() as [JsonObject | unknown[], number, boolean]
     if (depth > MAX_DEPTH) return 'body nested too deep'
-    if (Array.isArray(value)) {
+    if (isList(value)) {
       for (const child of value) push(child, depth + 1, false)
       continue
     }
     const named = typeof value.type === 'string' && /^[a-z0-9_]{1,64}$/.test(value.type)
     const what = named ? `${value.type} block` : 'an object'
     const source = value.source
-    const type = source && typeof source === 'object' ? (source as JsonObject).type : undefined
+    const type = isObject(source) ? source.type : undefined
     if (type === 'url') return `${what} with a URL source`
     if (type === 'file') return `${what} with a file source (Files API)`
     if (Object.hasOwn(value, 'file_id')) return `${what} with a file_id (Files API)`
@@ -680,7 +630,7 @@ export function forbidden(body: AgentBody) {
         : undefined
     for (const [key, child] of Object.entries(value)) {
       if (key === own) continue
-      if (value === body && key === 'tools' && Array.isArray(child))
+      if (value === body && key === 'tools' && isList(child))
         for (const t of child) push(t, depth + 2, true)
       else push(child, depth + 1, false)
     }
@@ -698,27 +648,29 @@ export function forbidden(body: AgentBody) {
  * else of the body changes: a tool's schema or a call's input are the agent's data, not read.
  * For a run whose grant asked for it (`cache_ttl: '1h'`) only. Returns how many it marked.
  */
-export function withCacheTtl(body: CacheBody) {
+export function withCacheTtl(body: unknown) {
   let marked = 0
-  const mark = (o: CacheBlock | null) => {
-    const c = o && typeof o === 'object' ? o.cache_control : undefined
-    if (c && typeof c === 'object' && !Array.isArray(c) && c.type === 'ephemeral') {
+  const mark = (o: unknown) => {
+    const c = isObject(o) ? o.cache_control : undefined
+    if (isObject(c) && c.type === 'ephemeral') {
       c.ttl = '1h'
       marked++
     }
   }
-  const each = <T>(list: T[] | string | undefined, fn: (item: T) => void) => {
-    if (Array.isArray(list)) for (const item of list) fn(item)
+  const each = (list: unknown, fn: (item: unknown) => void) => {
+    if (isList(list)) for (const item of list) fn(item)
   }
+  if (!isObject(body)) return marked
   mark(body)
   each(body.system, mark)
   each(body.tools, mark)
-  each(body.messages, (message) =>
-    each(message?.content, (block) => {
+  each(body.messages, (message) => {
+    if (!isObject(message)) return
+    each(message.content, (block) => {
       mark(block)
-      if (block?.type === 'tool_result') each(block.content, mark)
-    }),
-  )
+      if (isObject(block) && block.type === 'tool_result') each(block.content, mark)
+    })
+  })
   return marked
 }
 
@@ -799,7 +751,7 @@ const worstInput = (bytes: number, price: ModelPrice, images = 0, fields = INPUT
 /** The most a request can cost: its input at the worst, all of `max_tokens` written. */
 function worstCase(
   bytes: number,
-  maxTokens: number | undefined,
+  maxTokens: unknown,
   price: ModelPrice,
   images = 0,
   fields = INPUT_FIELDS,
@@ -819,25 +771,51 @@ const THINKS_WHEN_ASKED = /^claude-(?:(?:opus|sonnet|haiku)-4(?:-|$)|3-)/
  * refuses the request), and not when it says nothing of thinking and the model thinks only
  * when asked. Every other `thinking` (adaptive, a budget, `between_tools`, one not known) may.
  */
-export function mayThink(model: unknown, thinking: { type?: unknown } | null | undefined) {
+export function mayThink(model: unknown, thinking: unknown) {
   if (thinking === undefined || thinking === null)
     return !(typeof model === 'string' && THINKS_WHEN_ASKED.test(model))
-  return !(typeof thinking === 'object' && thinking.type === 'disabled')
+  return !(isObject(thinking) && thinking.type === 'disabled')
 }
 
 /** the most tokens an answer to a request with this `max_tokens` is taken to write */
-const mostOutput = (maxTokens: number | undefined) =>
+const mostOutput = (maxTokens: unknown) =>
   Math.min(
-    Number.isInteger(maxTokens) && (maxTokens as number) > 0 ? (maxTokens as number) : MAX_OUTPUT,
+    typeof maxTokens === 'number' && Number.isInteger(maxTokens) && maxTokens > 0
+      ? maxTokens
+      : MAX_OUTPUT,
     MAX_OUTPUT,
   )
+
+/** What a `usage` of the Anthropic API says: the fields it names, a wrong type as nothing. */
+function anthropicUsage(u: unknown): Usage | undefined {
+  if (!isObject(u)) return undefined
+  const usage: Usage = {}
+  for (const f of USAGE_COUNTS) if (u[f] !== undefined) usage[f] = num(u[f])
+  const written = u.cache_creation
+  if (written !== undefined)
+    usage.cache_creation = isObject(written)
+      ? {
+          ephemeral_5m_input_tokens: num(written.ephemeral_5m_input_tokens),
+          ephemeral_1h_input_tokens: num(written.ephemeral_1h_input_tokens),
+        }
+      : null
+  const geo = u.inference_geo
+  if (geo !== undefined) usage.inference_geo = typeof geo === 'string' ? geo : null
+  return usage
+}
+const USAGE_COUNTS = [
+  'input_tokens',
+  'output_tokens',
+  'cache_read_input_tokens',
+  'cache_creation_input_tokens',
+] as const
 
 /**
  * What a local (OpenAI-compatible) server's `usage` says, in the fields the gateway counts:
  * `prompt_tokens` are input, `completion_tokens` output.
  */
-function openaiUsage(u: UpstreamUsage | null | undefined): Usage | undefined {
-  if (!u || typeof u !== 'object' || Array.isArray(u)) return undefined
+function openaiUsage(u: unknown): Usage | undefined {
+  if (!isObject(u)) return undefined
   return { input_tokens: num(u.prompt_tokens), output_tokens: num(u.completion_tokens) }
 }
 
@@ -845,10 +823,11 @@ function openaiUsage(u: UpstreamUsage | null | undefined): Usage | undefined {
  * What a Responses API `usage` says, in the fields the gateway counts: its `input_tokens`
  * include the cached ones, which are counted as cache reads.
  */
-export function responsesUsage(u: UpstreamUsage | null | undefined): Usage | undefined {
-  if (!u || typeof u !== 'object' || Array.isArray(u)) return undefined
+export function responsesUsage(u: unknown): Usage | undefined {
+  if (!isObject(u)) return undefined
   const input = num(u.input_tokens)
-  const cached = Math.min(num(u.input_tokens_details?.cached_tokens), input)
+  const details = u.input_tokens_details
+  const cached = Math.min(isObject(details) ? num(details.cached_tokens) : 0, input)
   return {
     input_tokens: input - cached,
     cache_read_input_tokens: cached,
@@ -857,7 +836,11 @@ export function responsesUsage(u: UpstreamUsage | null | undefined): Usage | und
 }
 
 // the events that end a Responses stream, each with the whole response and its `usage`
-const RESPONSES_END = new Set(['response.completed', 'response.incomplete', 'response.failed'])
+const RESPONSES_END = new Set<unknown>([
+  'response.completed',
+  'response.incomplete',
+  'response.failed',
+])
 
 /**
  * Reads single fields of a JSON object as its bytes come, holding none of the rest. `paths`: the
@@ -889,7 +872,7 @@ export function jsonFields(paths: Path[]) {
     // a copy: a slice would hold the whole chunk it is of
     else if (part.length) (kept as Kept).parts.push(Buffer.from(part))
   }
-  const taken = () => {
+  const taken = (): { value?: unknown; over?: boolean } => {
     const { over, parts } = kept as Kept
     if (over) return { over }
     try {
@@ -911,7 +894,8 @@ export function jsonFields(paths: Path[]) {
             inString = false
             if (kept && !kept.path) {
               keep(chunk.subarray(from, i + 1))
-              keys[depth] = taken().value ?? ''
+              const key = taken().value
+              keys[depth] = typeof key === 'string' ? key : ''
               kept = undefined
             }
           }
@@ -987,9 +971,10 @@ export function usageTap(contentType: string | undefined, api: Api = 'anthropic'
   let seen = false
   let ended = false
   let unread = false
-  const merge = (raw: UpstreamUsage | null | undefined) => {
-    const u = api === 'local' ? openaiUsage(raw) : api === 'openai' ? responsesUsage(raw) : raw
-    if (u && typeof u === 'object') {
+  const merge = (raw: unknown) => {
+    const read = { anthropic: anthropicUsage, local: openaiUsage, openai: responsesUsage }[api]
+    const u = read(raw)
+    if (u) {
       Object.assign(usage, u)
       seen = true
     }
@@ -1007,7 +992,7 @@ export function usageTap(contentType: string | undefined, api: Api = 'anthropic'
   const bytes = (v: unknown) =>
     Buffer.byteLength(typeof v === 'string' ? v : (JSON.stringify(v) ?? ''))
   /** one event: its `type`, and `usageOf(path)` for a usage in it */
-  const event = (type: string, usageOf: (path: Path) => UpstreamUsage | undefined) => {
+  const event = (type: unknown, usageOf: (path: Path) => unknown) => {
     if (api === 'local') merge(usageOf(USAGE))
     else if (api === 'openai') {
       if (RESPONSES_END.has(type)) {
@@ -1018,7 +1003,7 @@ export function usageTap(contentType: string | undefined, api: Api = 'anthropic'
     else if (type === 'message_delta') {
       const u = usageOf(USAGE)
       merge(u)
-      if (u && typeof u === 'object') ended = true
+      if (isObject(u)) ended = true
     } else if (type === 'message_stop') ended = true
   }
   const shortLine = (text: string) => {
@@ -1026,17 +1011,24 @@ export function usageTap(contentType: string | undefined, api: Api = 'anthropic'
     const content = anthropic && text.includes('"content_block_')
     if (!content && !text.includes('"usage"') && !(anthropic && text.includes('"message_stop"')))
       return
+    let ev: unknown
     try {
-      const ev = JSON.parse(text.slice(5))
-      if (content && ev.type === 'content_block_start') payload += bytes(ev.content_block)
-      else if (content && ev.type === 'content_block_delta') {
-        for (const [key, value] of Object.entries(ev.delta ?? {}))
-          if (key !== 'type') payload += bytes(value)
-      }
-      event(ev?.type, (path) => (path.length === 1 ? ev?.usage : ev?.[path[0] as string]?.usage))
+      ev = JSON.parse(text.slice(5))
     } catch {
-      // not an event of ours
+      return
     }
+    // not an event of ours
+    if (!isObject(ev)) return
+    const { type, delta } = ev
+    if (content && type === 'content_block_start') payload += bytes(ev.content_block)
+    else if (content && type === 'content_block_delta' && isObject(delta)) {
+      for (const [key, value] of Object.entries(delta)) if (key !== 'type') payload += bytes(value)
+    }
+    event(type, (path) => {
+      let at: unknown = ev
+      for (const key of path) at = isObject(at) ? at[key] : undefined
+      return at
+    })
   }
   const field = (fields: JsonFields, path: Path) => {
     const got = fields.get(path)
@@ -1241,20 +1233,45 @@ const ERROR_TYPE: Record<number, string> = {
   429: 'rate_limit_error',
 }
 
+/** the prices of one table, or undefined when one is missing or is no positive number */
+function pricesFrom(v: unknown): Prices | undefined {
+  if (!isObject(v)) return undefined
+  const [input, output, cache_read, cache_write_5m, cache_write_1h] = [
+    num(v.input),
+    num(v.output),
+    num(v.cache_read),
+    num(v.cache_write_5m),
+    num(v.cache_write_1h),
+  ]
+  if (!input || !output || !cache_read || !cache_write_5m || !cache_write_1h) return undefined
+  return { input, output, cache_read, cache_write_5m, cache_write_1h }
+}
+
+/** a model's prices, with those of its long prompts when it has them; undefined: not complete */
+function modelPrice(v: unknown): ModelPrice | undefined {
+  const price = pricesFrom(v)
+  if (!price || !isObject(v)) return undefined
+  if (!v.long) return price
+  const long = pricesFrom(v.long)
+  const over = isObject(v.long) ? num(v.long.over) : 0
+  return long && over ? { ...price, long: { ...long, over } } : undefined
+}
+
 /**
  * What the factory may set for a run; throws on anything else. A `local` run is on a model of the
  * local server: it needs no price, and only where that server is configured. An `openai` run is on
  * an OpenAI model, priced as any other, and only where the gateway has an OpenAI key.
  */
-function runFrom(body: Grant, now: number, localServed = false, openaiServed = false): Run {
+function runFrom(body: unknown, now: number, localServed = false, openaiServed = false): Run {
   const fail: (why: string) => never = (why) => {
     throw new Error(why)
   }
-  if (!body || typeof body !== 'object') fail('body is not a JSON object')
-  if (typeof body.token !== 'string' || !/^[\w-]{24,200}$/.test(body.token)) fail('bad token')
-  if (!(num(body.budget_usd) > 0)) fail('budget_usd must be positive')
-  const models = body.models
-  if (!Array.isArray(models) || !models.length || models.some((m) => typeof m !== 'string'))
+  if (!isObject(body)) fail('body is not a JSON object')
+  const { token, models } = body
+  if (typeof token !== 'string' || !/^[\w-]{24,200}$/.test(token)) fail('bad token')
+  const budget = num(body.budget_usd)
+  if (!budget) fail('budget_usd must be positive')
+  if (!isList(models) || !models.length || !models.every((m) => typeof m === 'string'))
     fail('models must be a list of model ids')
   const local = body.local === true
   if (local && !localServed) fail(LOCAL_NOT_CONFIGURED)
@@ -1269,26 +1286,22 @@ function runFrom(body: Grant, now: number, localServed = false, openaiServed = f
     fail('cache_ttl 1h is for runs on the model API (/v1/messages) only')
   const prices: Record<string, ModelPrice> = {}
   for (const model of local ? [] : models) {
-    const price = body.prices?.[model]
-    const complete = (p: Prices | undefined): p is Prices =>
-      (p && PRICE_FIELDS.every((f) => num(p[f]) > 0)) as boolean
-    if (!complete(price) || (price.long && !(complete(price.long) && num(price.long.over) > 0)))
-      fail(`no complete price for ${model}`)
+    const price = isObject(body.prices) ? modelPrice(body.prices[model]) : undefined
+    if (!price) fail(`no complete price for ${model}`)
     prices[model] = price
   }
+  const parallel = body.max_parallel
   return {
-    token: body.token,
+    token,
     label: String(body.label ?? '').slice(0, 80),
-    budget_usd: body.budget_usd,
+    budget_usd: budget,
     models,
     prices,
     local,
     openai,
     cache_ttl: cacheTtl,
     max_parallel:
-      Number.isInteger(body.max_parallel) && (body.max_parallel as number) > 0
-        ? (body.max_parallel as number)
-        : 8,
+      typeof parallel === 'number' && Number.isInteger(parallel) && parallel > 0 ? parallel : 8,
     // a run nobody closed (factory died) stops being served
     expires: now + (num(body.ttl_s) || 3600) * 1000,
     spent_usd: 0,
@@ -1358,8 +1371,9 @@ export function retryAfterSeconds(value: string | string[] | undefined, now = Da
 export function isRateLimit(headers: http.IncomingHttpHeaders, body: string) {
   if (/insufficient_quota/.test(body ?? '')) {
     try {
-      const error = JSON.parse(body)?.error
-      if (error?.type === 'insufficient_quota' || error?.code === 'insufficient_quota') return false
+      const said: unknown = JSON.parse(body)
+      const error = isObject(said) ? said.error : undefined
+      if (isObject(error) && [error.type, error.code].includes('insufficient_quota')) return false
     } catch {
       // not JSON: the headers decide
     }
@@ -1627,7 +1641,7 @@ export function createGateway({
         )
         return json(200, { ok: true })
       } catch (e) {
-        return json(400, { error: (e as Error).message })
+        return json(400, { error: e instanceof Error ? e.message : 'refused' })
       }
     }
     req.resume()
@@ -1782,19 +1796,19 @@ export function createGateway({
       })
     } catch (e) {
       release()
-      const status = e instanceof BodyRefused ? e.status : 400
+      const { status, message } =
+        e instanceof BodyRefused ? e : new BodyRefused(400, 'the body could not be read')
       if (status === 503)
         return ofRun
           ? refuse(res, 429, 'too much of this run in flight: its request bodies', run, again)
           : refuse(res, 503, 'the gateway is busy: request bodies of all runs', run, again)
-      const why = status === 400 ? 'the body could not be read' : (e as Error).message
-      if (status !== 408) return refuse(res, status, why, run)
+      if (status !== 408) return refuse(res, status, message, run)
       // the rest of a body that is late is not waited for: the connection ends with the answer
       res.on(
         'finish',
         guard(() => req.destroy()),
       )
-      return refuse(res, status, why, run, { connection: 'close' })
+      return refuse(res, status, message, run, { connection: 'close' })
     }
     // decoded as it is, an invalid byte becomes a character of three: the body would grow on its
     // way upstream, past what was held room for
@@ -1819,15 +1833,16 @@ export function createGateway({
         ? url === OPENAI_BILLED
         : BILLED.test(url)
     if (req.method === 'POST') {
-      let parsed!: CallBody
-      let why: string | null
+      let parsed: unknown
       try {
         parsed = JSON.parse(body.toString('utf8'))
-        if (isOpenai) ({ why, images } = responsesCheck(parsed))
-        else why = isLocal ? localForbidden(parsed) : forbidden(parsed)
       } catch {
-        why = 'body is not JSON'
+        return refuse(res, 403, 'body is not JSON', run)
       }
+      if (!isObject(parsed)) return refuse(res, 403, 'body is not a JSON object', run)
+      let why: string | null
+      if (isOpenai) ({ why, images } = responsesCheck(parsed))
+      else why = isLocal ? localForbidden(parsed) : forbidden(parsed)
       if (why) return refuse(res, 403, why, run)
       // the Anthropic route's walk (forbidden) caps the depth itself; these are capped here
       if ((isLocal || isOpenai) && tooDeep(parsed))
@@ -1848,10 +1863,10 @@ export function createGateway({
         // a backstop: every route caps the depth before this
         return refuse(res, 400, 'body cannot be serialized (nested too deep)', run)
       }
-      model = parsed.model
       // never made a string of: an object from the body may have a `toString` that is no function
-      if (model !== undefined && typeof model !== 'string')
+      if (parsed.model !== undefined && typeof parsed.model !== 'string')
         return refuse(res, 400, 'model is not a string', run)
+      model = parsed.model
       streamed = parsed.stream === true
       may_think = mayThink(model, parsed.thinking)
       price = isLocal
