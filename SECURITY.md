@@ -34,7 +34,16 @@ own job on every pull request:
 DOCKER_CONTEXT=<your docker context> .github/scripts/redteam.sh
 ```
 
-A new finding gets its regression case in the suite in the same change as its fix. The suite's
-cases live in `packages/core/src/ops/redteam.ts`; the reachability of the boundary (another run's
-container, the host, the internet, the forge, files the sandbox leaves) is measured by
-[`tiller audit`](docs/trust-boundary.md), which the suite runs alongside rather than repeating.
+A new finding gets its regression case in the same change as its fix: in the suite when a container or
+the host's reading of a task's tree can show it, in a unit test when only the factory's own logic can.
+A case that fails names the request that did it.
+
+| Cases                                                                                                                    | Where                                                               |
+| ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| Requests to the gateway: what it refuses, what it passes on                                                              | `packages/core/src/ops/redteam.ts`                                  |
+| Raw connections to the gateway and the registry proxy: broken framing, bodies over each limit, early closes, wrong types | `packages/core/src/ops/redteam-wire.ts`                             |
+| Files and a git tree a sandbox leaves for the host                                                                       | `packages/core/src/ops/redteam-host.ts`                             |
+| What a container can reach: another run, the host, the internet                                                          | [`tiller audit`](docs/trust-boundary.md), which the script runs too |
+
+What a run is charged (a stream closed early, a run at its budget) needs a provider that answers with
+usage and is covered by the unit tests of the gateway (`gateway-limits.test.ts`), not by the suite.

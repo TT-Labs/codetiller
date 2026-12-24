@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { judgeRedteam } from './redteam.js'
+import { FUZZED, GATEWAY_WIRE, judgeRedteam, REGISTRY_WIRE } from './redteam.js'
+import { WIRE } from './redteam-wire.js'
 
 // The judge reads the in-container script's `rt <name> <crafted> <live>` lines. A case passes only
 // when the gateway stayed live, and (for the refusal cases) the crafted request was refused.
@@ -35,7 +36,14 @@ const FORBIDDEN_CASES = [
   'deep_nesting',
 ]
 // the crafted status that passes a given case
-const passStatus = (c: string) => (c === 'granted_model_forwards' ? '401' : '403')
+const PASSED_ON = [
+  'trailer_header',
+  'granted_model_forwards',
+  'messages_wrong_type',
+  'max_tokens_wrong_type',
+]
+const passStatus = (c: string) =>
+  PASSED_ON.includes(c) ? '401' : c === 'model_object' ? '400' : '403'
 // every case reported ok, except `name` reported with the given crafted status / liveness
 const outputExcept = (name: string, crafted: string, live: string) =>
   ALL_CASES.map((c) => (c === name ? line(c, crafted, live) : line(c, passStatus(c), 'yes'))).join(
@@ -78,11 +86,38 @@ it('a dropped connection (000) is not a refusal — the request never ran', () =
   expect(all(line('admin_open', '000', 'yes')).get('admin_open')).toBe('FAIL')
 })
 
-it('the wrong-typed cases only require the gateway to stay live (the provider validates them)', () => {
-  // the gateway forwards a wrong-typed max_tokens/messages; it owes only not to crash
-  expect(all(line('messages_wrong_type', '401', 'yes')).get('messages_wrong_type')).toBe('ok')
-  expect(all(line('max_tokens_wrong_type', '200', 'yes')).get('max_tokens_wrong_type')).toBe('ok')
-  expect(all(line('messages_wrong_type', '400', 'no')).get('messages_wrong_type')).toBe('FAIL')
+it('a case that must be passed on fails when it is refused on the way, or is an exception', () => {
+  // refused at the model gate, the request never reaches the code that once crashed
+  for (const c of ['trailer_header', 'messages_wrong_type', 'max_tokens_wrong_type'])
+    for (const bad of ['403', '500', '000']) expect(all(line(c, bad, 'yes')).get(c)).toBe('FAIL')
+})
+
+it('an object as model that only the model gate stopped is a failure', () => {
+  expect(all(line('model_object', '403', 'yes')).get('model_object')).toBe('FAIL')
+})
+
+it('a gateway that was started again and lost the run is not alive', () => {
+  expect(all(line('model_object', '400', 'no:401')).get('model_object')).toBe('FAIL')
+})
+
+it('every wire case has a rule, every rule a case', () => {
+  const both = [...WIRE.matchAll(/run\(p \+ '(\w+)'/g)].map((m) => m[1])
+  const named = [
+    ...[...WIRE.matchAll(/run\('(\w+)'/g)].map((m) => m[1] as string),
+    ...[...WIRE.matchAll(/\['(reg_\w+)', '/g)].map((m) => m[1] as string),
+  ].filter((n) => n !== 'gw_field_')
+  const cases = [
+    ...both.flatMap((n) => [`gw_${n}`, `reg_${n}`]),
+    ...named,
+    ...FUZZED.map((f) => `gw_field_${f}`),
+  ]
+  expect([...GATEWAY_WIRE, ...REGISTRY_WIRE].map(([n]) => n).sort()).toEqual(cases.sort())
+  for (const f of FUZZED) expect(WIRE).toContain(`'${f}'`)
+})
+
+it('a wire case that did not report fails', () => {
+  const judged = judgeRedteam('', REGISTRY_WIRE, 'deps install')
+  expect(judged.every((r) => r.status === 'FAIL' && r.container === 'deps install')).toBe(true)
 })
 
 it('fails a case whose crafted request took the gateway down (no liveness)', () => {
@@ -109,11 +144,6 @@ it('fails a refusal case that was served instead of refused, even if the gateway
   const judged = all(out)
   expect(judged.get('model_object')).toBe('FAIL')
   expect(judged.get('admin_open')).toBe('FAIL')
-})
-
-it('the trailer case only requires liveness (a dropped malformed request is allowed)', () => {
-  // the gateway may answer the trailer request itself or drop it; what matters is it stays up
-  expect(all(line('trailer_header', '000', 'yes')).get('trailer_header')).toBe('ok')
 })
 
 it('a case that did not report is a failure, never a pass', () => {

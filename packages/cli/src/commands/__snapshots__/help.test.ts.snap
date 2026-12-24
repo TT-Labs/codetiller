@@ -41,8 +41,8 @@ Commands:
   audit [options]                        Probe the trust boundary inside the containers the factory
                                          starts (no model call); exit 1 on a failed probe
   redteam [options]                      Throw malformed and abusive requests at the real gateway
-                                         from inside a sandbox; the gateway must keep answering.
-                                         Exit 1 on a failed case (issue #345)
+                                         and registry proxy from inside their containers; both must
+                                         keep answering. Exit 1 on a failed case
   daemon                                 tillerd without the UI: import labelled issues, execute
                                          runs humans queued
   mcp [options]                          MCP server on stdio for another agent: its tools call the
@@ -306,8 +306,8 @@ Options:
 $ tiller redteam --help
 Usage: tiller redteam [options]
 
-Throw malformed and abusive requests at the real gateway from inside a sandbox; the gateway must
-keep answering. Exit 1 on a failed case (issue #345)
+Throw malformed and abusive requests at the real gateway and registry proxy from inside their
+containers; both must keep answering. Exit 1 on a failed case
 
 Options:
   --image <image>   image the hostile agent runs in (default: "codetiller/base:dev")

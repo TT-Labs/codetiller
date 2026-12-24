@@ -2,7 +2,7 @@
 # The red-team suite (issue #345): install tiller from this checkout on a docker host, then play a
 # hostile agent from inside a real sandbox against the real gateway and registry containers. The
 # gateway must keep answering after every crafted request. No secrets: the gateway gets a
-# placeholder key, so nothing is ever forwarded to a provider and the suite costs nothing.
+# placeholder key, so the few requests that are passed on are answered 401 and cost nothing.
 #   TILLER_PORT   port of the dashboard on the host (default 4319, to sit beside install-check)
 # Runs in CI (.github/workflows/ci.yml) and locally against any docker context:
 #   DOCKER_CONTEXT=colima-tiller-sectest .github/scripts/redteam.sh
@@ -23,8 +23,7 @@ out=$(mktemp)
 trap 'rm -f "$out"' EXIT
 
 echo "== tiller redteam"
-# a placeholder key: the gateway holds it but forwards nothing (every crafted request is refused
-# before the provider), so the suite makes no paid call
+# a placeholder key: the provider refuses what is passed on, so the suite makes no paid call
 compose exec -T -e ANTHROPIC_API_KEY=sk-ant-placeholder tiller tiller redteam >"$out" 2>&1 || failed=1
 cat "$out"
 
