@@ -46,7 +46,7 @@ The command exits with code 2 when the profile does not run: the install failed,
 
 ## Unstable tests
 
-Onboarding finds such tests by running every suite twice and comparing the outcome of each test. A test that passed in one run and failed in the other is recorded as unstable for the repository, with what each run saw. The second run starts from the tree as committed; installed dependencies stay.
+A test that passes in one run and fails in the next, with nothing changed, says nothing about a change. Onboarding finds such tests by running every suite twice and comparing the outcome of each test. A test that passed in one run and failed in the other is recorded as unstable for the repository, with what each run saw. The second run starts from the tree as committed; installed dependencies stay.
 
 What is not compared:
 
@@ -66,7 +66,7 @@ acme/shop                        onboarding profile         label tiller  ok at 
 > [!NOTE]
 > Two runs find a test only when it happens to differ between them: a test that fails one run in twenty is likely missed. Onboarding again (`tiller repo add`) runs the suites twice more; a test found then is added, and one found before stays recorded as long as a run still reports it. One that neither run reports any more (renamed or deleted) is forgotten, unless its file, package or module did not load in one of the runs. After a pytest collection error, or when a suite's runs did not complete, all its records stay. `tiller repo remove` forgets them with the repository.
 
-What verification does with them, and when one leaves the list: See [Known-unstable tests](verification.md#known-unstable-tests) and [When a test is no longer listed](verification.md#when-a-test-is-no-longer-listed).
+What verification does with them, and when one leaves the list: see [Known-unstable tests](verification.md#known-unstable-tests) and [When a test is no longer listed](verification.md#when-a-test-is-no-longer-listed).
 
 ## What is recognised
 

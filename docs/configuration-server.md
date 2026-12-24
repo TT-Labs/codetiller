@@ -71,7 +71,7 @@ server:
 - **`local`**: a task in the factory only (source `manual`, no `external_url`), nothing in the tracker. For repositories without a tracker.
 - **`off`**: `POST /api/tasks` through MCP is refused (`403`) before it is counted. `GET /api/session` reports `create_task: off`, and `tiller mcp` does not offer the tool.
 
-Either way the task is not queued, counts as one write.
+Either way the task is not queued, counts as one write toward `write_calls_per_day`, and its timeline says `via MCP`.
 
 What the factory does with a call that carries the header, in order:
 

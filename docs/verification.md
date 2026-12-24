@@ -45,7 +45,7 @@ A test the change added says nothing about the change if it passes without it. S
 A Go test that calls a function the change adds does not compile at the base. It is `could_not_run`. The log of the extra run lists each compiler error and whether the symbol it misses is one the change adds (`undefined: Total (Total is added by the change)`) or not.
 
 > [!NOTE]
-> A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module (dotted ids, only with a `junit-xml` report). Paths are taken relative to the directory the test command starts in, read from `cd dir && …`, `pnpm -C`, `pnpm --dir`, `npm --prefix`, `npm -C`, `yarn --cwd`, `make -C` and `go -C`. A test command that runs in another directory runs its whole suite in the extra run. Added tests are `could_not_run` when they are in a file with in-source tests (`if (import.meta.vitest)`), in a file that had tests at the base but not a test file's name, or in a Go package without a `go.mod` in that directory.
+> A test is matched to a changed file by the file part of its id: a path, a Go package or a Python module (dotted ids, only with a `junit-xml` report). Paths are taken relative to the directory the test command starts in, read from `cd dir && …`, `pnpm -C`, `pnpm --dir`, `npm --prefix`, `npm -C`, `yarn --cwd`, `make -C` and `go -C`. A test command that runs in another directory, or might (a later `cd`, or `-C`, `--prefix`, `--cwd` or `--dir` elsewhere in it), runs its whole suite in the extra run. Added tests are `could_not_run` when they are in a file with in-source tests (`if (import.meta.vitest)`), in a file that had tests at the base but not a test file's name, or in a Go package without a `go.mod` in that directory.
 
 ## Known-unstable tests
 
@@ -97,7 +97,7 @@ What counts as a **clean run** of a listed test, in a task's verification:
 - **Once per task and base commit.** Verifying the same task again counts no second clean run, so a test is cleared only by that many different tasks or base commits; a task counts once more only when it starts again from another base commit.
 - **Not when the change touched a file that decides the checks** (test configuration, CI, package scripts: the [list](#changed-files-that-decide-the-checks)), also when a human accepted it.
 - **Where the suite ran again with the check files as at the base commit, only a test that passed there too.** A run there without a usable report counts nothing.
-- A verification whose suites gave no report counts nothing, A verification that failed for another reason counts.
+- A verification whose suites gave no report counts nothing. A verification that failed for another reason counts.
 
 At the limit the test is taken off the repository's list, and the task's log says so. A listed test that failed and passed when run once more (`unstable, failed 1 of 2`) was seen differ again: its count starts from 0, and the tasks that counted before may count again. One that failed both runs, or did not run, leaves the count as it is. So does onboarding: a test it records again starts from 0.
 
