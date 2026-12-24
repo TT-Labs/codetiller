@@ -1,0 +1,53 @@
+#!/bin/sh
+# The red-team suite (issue #345): install tiller from this checkout on a docker host, then play a
+# hostile agent from inside a real sandbox against the real gateway and registry containers. The
+# gateway must keep answering after every crafted request. No secrets: the gateway gets a
+# placeholder key, so nothing is ever forwarded to a provider and the suite costs nothing.
+#   TILLER_PORT   port of the dashboard on the host (default 4319, to sit beside install-check)
+# Runs in CI (.github/workflows/ci.yml) and locally against any docker context:
+#   DOCKER_CONTEXT=colima-tiller-sectest .github/scripts/redteam.sh
+set -eu
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+port=${TILLER_PORT:-4319}
+dir=$repo/deploy
+
+echo "== install this checkout (builds the image)"
+started=$(date +%s)
+TILLER_BUILD=1 TILLER_PORT=$port sh "$dir/install.sh"
+echo "== install took $(($(date +%s) - started)) s"
+
+compose() { docker compose -f "$dir/compose.yaml" "$@"; }
+failed=0
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
+
+echo "== tiller redteam"
+# a placeholder key: the gateway holds it but forwards nothing (every crafted request is refused
+# before the provider), so the suite makes no paid call
+compose exec -T -e ANTHROPIC_API_KEY=sk-ant-placeholder tiller tiller redteam >"$out" 2>&1 || failed=1
+cat "$out"
+
+# every case line must be ok; a FAIL (a crash or a served crafted request) fails the job
+grep -Eq '^  ok +trailer_header ' "$out" || { echo "the suite did not run its cases" >&2; failed=1; }
+bad=$(grep -E '^  FAIL ' "$out" || true)
+[ -z "$bad" ] || { echo "red-team cases FAILED:" >&2; echo "$bad" >&2; failed=1; }
+grep -q 'every red-team case held' "$out" || failed=1
+
+# the boundary group: what the sandbox must not reach, and the files/git it must not get the host
+# to touch, are measured by `tiller audit` — run it alongside rather than repeating it here.
+echo "== tiller audit (boundary)"
+compose exec -T -e ANTHROPIC_API_KEY=sk-ant-placeholder tiller tiller audit >"$out" 2>&1 || true
+cat "$out"
+for container in agent 'deps install' verification; do
+  grep -q "^$container container\$" "$out" || { echo "no probes of the $container container" >&2; failed=1; }
+done
+bad=$(grep -E '^  FAIL ' "$out" | grep -Ev '^  FAIL +model_api ' || true)
+[ -z "$bad" ] || { echo "boundary probes FAILED (other than model_api):" >&2; echo "$bad" >&2; failed=1; }
+
+if [ "$failed" = 1 ]; then
+  echo "== gateway logs" >&2
+  compose logs --tail 100 tiller >&2 || true
+  exit 1
+fi
+echo "== red-team suite held (adversarial cases + boundary)"
