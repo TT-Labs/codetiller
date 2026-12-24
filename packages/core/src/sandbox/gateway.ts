@@ -1,15 +1,22 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import type { Config } from '../config/config.js'
 import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
+import type { GatewayUsage, RunGrant } from './gateway-types.js'
 import { DEFAULT_IMAGE } from './image.js'
 import { isLocalModel, type LocalModels, localModelRefusal } from './local-models.js'
 import { closeOwnNetwork, openOwnNetwork } from './network.js'
-import { type ModelPrice, PRICES, type Prices, priceFor } from './prices.js'
-import { type Docker, type ServiceContainer, ServiceKeeper } from './service-container.js'
+import { PRICES, type Prices, priceFor } from './prices.js'
+import {
+  type Docker,
+  type ServiceContainer,
+  ServiceKeeper,
+  serviceCode,
+} from './service-container.js'
+
+export type { GatewayUsage, RunGrant }
 
 const exec = promisify(execFile)
 /**
@@ -49,7 +56,7 @@ const MAX_BODY_ENV = 'TILLER_MAX_BODY_MB'
 /**
  * The gateway's heap and its container's memory, in MB, for a largest request body of `body_mb`
  * (default 16, TILLER_MAX_BODY_MB): 8 MB of heap for each MB of body (the gateway does not start
- * with less: images/gateway/gateway.ts, HEAP_PER_BODY_MB), and room beside the heap for the
+ * with less: images/gateway/gateway-limits.ts, HEAP_PER_BODY_MB), and room beside the heap for the
  * bodies it holds outside it. A setting that does not read is the gateway's to refuse.
  */
 export function gatewayMemory(body_mb = Number(process.env[MAX_BODY_ENV] ?? 16)) {
@@ -75,81 +82,6 @@ export interface Egress {
   network: string
   /** model endpoint + a placeholder key: nothing in here is a credential */
   env: Record<string, string>
-}
-
-/** What one agent run may do through the gateway. Enforced there, out of the agent's reach. */
-export interface RunGrant {
-  /** shown in the gateway's log and listings, e.g. `T-9 run 3` */
-  label: string
-  /** spend after which no further model call of this run is forwarded */
-  budget_usd: number
-  /** the only models the run may call */
-  models: string[]
-  /** USD per 1M tokens for each of `models`: what the spend is counted with; empty for a local run */
-  prices: Record<string, ModelPrice>
-  /**
-   * the run's model is served by the local model server (tiller.yaml `factory.local_models`):
-   * it costs nothing, and the run may call the gateway's `/local/v1` route only
-   */
-  local?: boolean
-  /** after this long the gateway forgets a run nobody closed */
-  ttl_s: number
-  /**
-   * `1h`: the gateway marks every `ephemeral` cache_control of the run's /v1/messages bodies
-   * `ttl: '1h'` (tiller.yaml `factory.followup.cache_ttl`, task runs only); absent = the bodies
-   * pass as the agent sent them, the model API's 5-minute default
-   */
-  cache_ttl?: '1h'
-}
-
-/** The gateway's own count of what a run did: from the model API's answers, not from the agent. */
-export interface GatewayUsage {
-  label: string
-  /** a run on a local model: tokens counted, nothing spent */
-  local?: boolean
-  /** a run on an OpenAI model: its calls carry the gateway's OPENAI_API_KEY */
-  openai?: boolean
-  budget_usd: number
-  spent_usd: number
-  /** answered model calls */
-  requests: number
-  refused: number
-  /** why calls were refused → how often */
-  reasons: Record<string, number>
-  /** the run reached its budget: calls after that were refused */
-  budget_hit: boolean
-  /** requests of the run the gateway is serving right now; absent from a gateway older than it */
-  in_flight?: number
-  /** bytes of those requests' bodies the gateway holds in memory (what its limits count) */
-  held_bytes?: number
-  /**
-   * answers of the model API itself with 429 (its rate limit, not the gateway's own refusals);
-   * absent from a gateway older than this count
-   */
-  rate_limited?: number
-  /** the run's last model call was answered with such a 429: the run ended on the rate limit */
-  rate_limited_last?: boolean
-  /**
-   * the `retry-after` (seconds) of the last of those answers; cleared by an answer that succeeds
-   * after it
-   */
-  retry_after_s?: number
-  /**
-   * answers of the model API (of OpenAI, for an `openai` run) with 401: it refuses the gateway's
-   * key; absent from a gateway older
-   * than this count
-   */
-  key_refused?: number
-  /** the run's last model call was answered so: the run ended on the refused key */
-  key_refused_last?: boolean
-  tokens: { input: number; output: number; cache_read: number; cache_write: number }
-  models: Record<string, { requests: number; usd: number }>
-  /**
-   * the cache lifetime the gateway applied to the run's requests: `1h` when it marked them,
-   * `5m` when it left them; absent from a gateway older than the setting, which ignores
-   * {@link RunGrant.cache_ttl}
-   */
-  cache_ttl?: '5m' | '1h'
 }
 
 export interface OpenRun extends Egress {
@@ -206,7 +138,7 @@ export function grantFor(
 export interface DockerGatewayOptions {
   /** the real model API key: goes to the gateway container only */
   key: string
-  /** host path of `images/gateway/gateway.ts` */
+  /** host path of `images/gateway/gateway.ts`; the modules beside it go with it */
   script: string
   /** any image with node; the gateway has no dependencies. Default: the sandbox image of this factory, which `tiller setup` put on the host */
   image?: string
@@ -463,6 +395,7 @@ export class DockerGateway implements ModelGateway {
     const { key, script, localUpstream: local } = this.opts
     const maxBody = process.env[MAX_BODY_ENV]
     const { heap_mb, memory_mb } = gatewayMemory()
+    const { code, run, text } = await serviceCode(script)
     return {
       what: 'model gateway',
       name: this.name,
@@ -470,9 +403,9 @@ export class DockerGateway implements ModelGateway {
       network: this.network,
       clients: 'agents',
       label: 'tiller.gateway',
-      // script, key, local server or a limit changed → another container; a hash, never the key
+      // code, key, local server or a limit changed → another container; a hash, never the key
       fingerprint: sha256(
-        `${await readFile(script, 'utf8')}\n${key}${local ? `\n${local}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${heap_mb}/${memory_mb}`,
+        `${text}\n${key}${local ? `\n${local}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${heap_mb}/${memory_mb}`,
       ).slice(0, 16),
       create: [
         '--restart',
@@ -499,10 +432,10 @@ export class DockerGateway implements ModelGateway {
         'node',
         // out of heap it refuses nothing, it dies: the heap is held below the container's memory
         `--max-old-space-size=${heap_mb}`,
-        '/gateway.ts',
+        run,
       ],
       env: { ANTHROPIC_API_KEY: key, ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}) },
-      script: { from: script, to: '/gateway.ts' },
+      code,
       port: PORT,
     }
   }

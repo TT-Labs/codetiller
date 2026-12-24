@@ -15,7 +15,7 @@ const GO_FILES = ['go.mod', 'go.sum']
 const LISTS = [...GO_FILES, 'go.work', 'go.work.sum']
 const ELEMENT = /^[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/
 
-/** A module path as the registry proxy accepts it (`isGoModulePath` in images/gateway/registry.ts). */
+/** A module path as the registry proxy accepts it (`isGoModulePath` in images/gateway/registry-go.ts). */
 export const isGoModulePath = (path: string) =>
   path.length <= 500 && path.split('/').every((e) => ELEMENT.test(e) && !e.endsWith('.'))
 

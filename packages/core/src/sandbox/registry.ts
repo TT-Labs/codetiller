@@ -1,11 +1,15 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { sha256 } from '../util/hash.js'
 import { DEFAULT_IMAGE } from './image.js'
 import { closeOwnNetwork, openOwnNetwork } from './network.js'
-import { type Docker, type ServiceContainer, ServiceKeeper } from './service-container.js'
+import {
+  type Docker,
+  type ServiceContainer,
+  ServiceKeeper,
+  serviceCode,
+} from './service-container.js'
 
 const exec = promisify(execFile)
 const PORT = 8081
@@ -38,7 +42,7 @@ export interface InstallGrant {
   go?: string[]
 }
 
-/** What the proxy serves by default, by name: `images/gateway/registry.ts` has the same list. */
+/** What the proxy serves by default, by name: `images/gateway/registry-proxy.ts` has the same list. */
 export const DEFAULT_REGISTRIES: Record<string, string> = {
   npm: 'https://registry.npmjs.org',
   go: 'https://proxy.golang.org',
@@ -56,7 +60,7 @@ export interface RegistryProxy {
 }
 
 export interface DockerRegistryProxyOptions {
-  /** host path of `images/gateway/registry.ts` */
+  /** host path of `images/gateway/registry.ts`; the modules beside it go with it */
   script: string
   /** name → upstream URL, served at `/<name>/`; default: npm, the Go module proxy and PyPI */
   registries?: Record<string, string>
@@ -308,6 +312,7 @@ export class DockerRegistryProxy implements RegistryProxy {
 
   private async container(): Promise<ServiceContainer> {
     const registries = JSON.stringify(this.opts.registries ?? {})
+    const { code, run, text } = await serviceCode(this.opts.script)
     return {
       what: 'registry proxy',
       name: this.name,
@@ -315,11 +320,8 @@ export class DockerRegistryProxy implements RegistryProxy {
       network: this.network,
       clients: 'installs',
       label: 'tiller.registry',
-      // script or registry list changed → another container
-      fingerprint: sha256(`${await readFile(this.opts.script, 'utf8')}\n${registries}`).slice(
-        0,
-        16,
-      ),
+      // code or registry list changed → another container
+      fingerprint: sha256(`${text}\n${registries}`).slice(0, 16),
       create: [
         '--restart',
         'unless-stopped',
@@ -336,10 +338,10 @@ export class DockerRegistryProxy implements RegistryProxy {
         ...(this.opts.registries ? ['-e', 'TILLER_REGISTRIES'] : []),
         this.image,
         'node',
-        '/registry.ts',
+        run,
       ],
       env: { TILLER_REGISTRIES: registries },
-      script: { from: this.opts.script, to: '/registry.ts' },
+      code,
       port: PORT,
     }
   }

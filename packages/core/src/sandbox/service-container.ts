@@ -1,3 +1,5 @@
+import { readdir, readFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { UserError } from '../util/errors.js'
 import { createInternalNetwork, openInLiveProcess } from './network.js'
 
@@ -22,9 +24,26 @@ export interface ServiceContainer {
   create: string[]
   /** for the variables `create` passes by name */
   env: Record<string, string>
-  /** host path of the script it runs, and where it is in the container */
-  script: { from: string; to: string }
+  /** the directory of its script on the host, and where it is in the container */
+  code: { from: string; to: string }
   port: number
+}
+
+/** where the code of a service is in its container; made by the copy */
+const CODE = '/tiller'
+/**
+ * The code of a service: `script` (a host path) and the modules beside it, which it imports.
+ * `run` = the script in the container; `text` = all of it, for the fingerprint.
+ */
+export async function serviceCode(script: string) {
+  const from = dirname(script)
+  const files = (await readdir(from)).filter((f) => f.endsWith('.ts')).sort()
+  const texts = await Promise.all(files.map((f) => readFile(join(from, f), 'utf8')))
+  return {
+    code: { from, to: CODE },
+    run: `${CODE}/${basename(script)}`,
+    text: files.map((f, i) => `${f}\n${texts[i]}`).join('\n'),
+  }
 }
 
 /** The container as docker showed it. */
@@ -147,9 +166,9 @@ export class ServiceKeeper {
       throw e
     }
     try {
-      // The script is copied in, not mounted: a mount names a path of the docker host, and the
+      // The code is copied in, not mounted: a mount names a path of the docker host, and the
       // factory may itself run in a container whose files the host does not have.
-      await this.docker(['cp', c.script.from, `${id}:${c.script.to}`])
+      await this.docker(['cp', c.code.from, `${id}:${c.code.to}`])
       await this.docker(['network', 'connect', c.network, id])
       await this.docker(['start', id])
       return true
