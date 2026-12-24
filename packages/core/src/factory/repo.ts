@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { access, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { access, copyFile, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { UserError } from '../util/errors.js'
@@ -25,6 +25,11 @@ const exists = (p: string) =>
     () => true,
     () => false,
   )
+
+/** how long comparing what two commits ignore may take: patterns and files are the change's */
+const IGNORE_TIMEOUT_MS = 60_000
+/** the most changed `.gitignore` files that are compared one by one */
+const IGNORE_FILES_MAX = 20
 
 /** a git author and committer */
 export interface GitIdentity {
@@ -489,6 +494,97 @@ export class TaskRepo {
       await rm(tmp, { recursive: true, force: true })
     }
     return files
+  }
+
+  /**
+   * The text of the file `path` at `commit`; null = no file there. One of more than `max` bytes is
+   * refused, never taken for one that is not there, and a git call that fails throws.
+   */
+  async fileAt(
+    commit: string,
+    path: string,
+    max: number,
+  ): Promise<{ text: string } | { refused: string } | null> {
+    const listed = await this.git(['ls-tree', '-l', '-z', '--full-tree', commit, '--', path], {
+      GIT_LITERAL_PATHSPECS: '1',
+    })
+    const [, blob, size] = /^\d+ blob (\w+) +(\d+)\t/.exec(listed) ?? []
+    if (!blob) return null
+    if (Number(size) > max) return { refused: `larger than ${max} bytes` }
+    return { text: await this.git(['cat-file', 'blob', blob]) }
+  }
+
+  /**
+   * Does `commit` have a file that its `.gitignore` files name and those of `base` do not? A linter
+   * that goes by them no longer reads such a file. `changed` = the `.gitignore` files that differ.
+   * Compared for all of them together, as git reads them, and for each changed one alone: Prettier
+   * reads only the one it starts beside, without the exceptions of those below. Each
+   * of these with and without regard to case: Biome and git on Linux tell it apart, Prettier does
+   * not. True as well where git cannot tell what a linter sees: a changed one that is a link, which
+   * git does not follow and a linter does, or has its name in another case, many at once, and a
+   * comparison that fails or takes too long.
+   */
+  async hidesMore(base: string, commit: string, changed: string[]): Promise<boolean> {
+    if (changed.length > IGNORE_FILES_MAX) return true
+    // (U+FFFD: a path that is not UTF-8, which would not be found)
+    if (changed.some((f) => basename(f) !== '.gitignore' || f.includes('\uFFFD'))) return true
+    const tmp = await mkdtemp(join(dirname(this.holder), 'index-'))
+    const env = { ...treeEnv(), GIT_INDEX_FILE: join(tmp, 'index') }
+    const until = Date.now() + IGNORE_TIMEOUT_MS
+    // one limit for all the calls (0 would be none)
+    const run = (args: string[]) => this.run(args, env, Math.max(1, until - Date.now()))
+    const files = ':(top,glob)**/.gitignore'
+    /** the `.gitignore` files of `rev` in a directory of their own; null = a changed one is a link */
+    const filesOf = async (rev: string, dir: string) => {
+      await mkdir(dir)
+      await run(['read-tree', rev])
+      const listed = await run(['ls-files', '--stage', '-z', '--', files])
+      const link = (e: string) =>
+        e.startsWith('120000 ') && changed.includes(e.slice(e.indexOf('\t') + 1))
+      if (listed.split('\0').some(link)) return null
+      if (listed)
+        await run(['-C', dir, '--work-tree', dir, 'checkout', '--quiet', rev, '--', files])
+      return dir
+    }
+    /** the files of the index that the `.gitignore` files in `dir` name, and not the host's own list */
+    const hidden = async (dir: string, ignoreCase: boolean) => {
+      const out = await run([
+        ...['-c', `core.ignorecase=${ignoreCase}`, '-C', dir, '--work-tree', dir],
+        ...['ls-files', '--cached', '--ignored', '-z', '--exclude-per-directory=.gitignore'],
+      ])
+      return out.split('\0').filter(Boolean)
+    }
+    const more = async (before: string, now: string) => {
+      for (const ignoreCase of [true, false]) {
+        const names = await hidden(now, ignoreCase)
+        if (!names.length) continue
+        const known = new Set(await hidden(before, ignoreCase))
+        if (names.some((f) => !known.has(f))) return true
+      }
+      return false
+    }
+    try {
+      const before = await filesOf(base, join(tmp, 'base'))
+      const now = before && (await filesOf(commit, join(tmp, 'commit')))
+      if (!before || !now) return true
+      // the index is the commit's from here on
+      if (await more(before, now)) return true
+      for (const [i, f] of changed.entries()) {
+        const alone = async (from: string, name: string) => {
+          const dir = join(tmp, `${name}-${i}`)
+          await mkdir(dirname(join(dir, f)), { recursive: true })
+          if (await exists(join(from, f))) await copyFile(join(from, f), join(dir, f))
+          return dir
+        }
+        if (await more(await alone(before, 'base'), await alone(now, 'commit'))) return true
+      }
+      return false
+    } catch (e) {
+      this.opts.log?.(`could not compare the .gitignore files: ${(e as Error).message}`)
+      return true
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
   }
 
   /** Remove the git dir and the workspace. */

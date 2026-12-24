@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { access, lstat, readdir, readFile, readlink, realpath } from 'node:fs/promises'
 import { dirname, join, posix, sep } from 'node:path'
-import { parse } from 'yaml'
 import { type Ecosystem, installFile } from '../profile/install-files.js'
 import type { RepoProfile, Toolchain } from '../profile/profile.js'
 import { sha256, stableStringify } from '../util/hash.js'
 import { readInside } from '../util/read.js'
+import { parseYaml } from '../util/yaml.js'
 import type { InstallGrant } from './registry.js'
 import { RUN_PREFIX, runVolumesUsed } from './run-volumes.js'
 import type { Sandbox } from './sandbox.js'
@@ -449,7 +449,7 @@ class Inputs {
     if (kind?.settingsOnly) {
       let globs: string[] | null = null
       try {
-        globs = globsOf((parse(text) as { packages?: unknown } | null)?.packages ?? [])
+        globs = globsOf((parseYaml(text) as { packages?: unknown } | null)?.packages ?? [])
       } catch {}
       this.root(posix.dirname(path), globs)
     }

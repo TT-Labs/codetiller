@@ -10,14 +10,15 @@ import { type CheckRun, runCheck, runTests, type TestRun } from '../verify/tests
 import { goBuildNotes } from './gobuild.js'
 import type { TaskRepo } from './repo.js'
 import {
-  AGENT_CONTEXT_FILES,
   type Baseline,
   changedFor,
   cleanRuns,
   commandDir,
   fileOf,
+  GITIGNORE,
   IN_SOURCE,
   judge,
+  notReadByTheSuite,
   PARTS,
   PLACEHOLDER,
   RUNNER_KEYS,
@@ -66,18 +67,6 @@ export interface VerifyDeps {
   unstable?: { tests: { suite: string; id: string }[]; mode: UnstableMode }
 }
 
-/** files only a CI service or the factory reads: restoring them changes nothing in a local suite */
-const NOT_READ_BY_THE_SUITE =
-  /^(\.github\/|\.gitlab-ci\.yml$|\.circleci\/|\.factory\/)|(^|\/)Jenkinsfile$/
-
-/**
- * The same holds for an agent's context files, which are prose. Everything else an agent loads is
- * put back like any check file: a linter reads `.ignore`, and a runner's or compiler's config can
- * sit in `.claude/` or `.agents/` with a root config that extends it.
- */
-const notReadByTheSuite = (path: string) =>
-  NOT_READ_BY_THE_SUITE.test(path) || AGENT_CONTEXT_FILES.test(path)
-
 /** Is `target` inside `root` once links are followed? A path of the change may run through a symlink. */
 async function inside(root: string, target: string): Promise<boolean> {
   let dir = dirname(target)
@@ -90,8 +79,38 @@ async function inside(root: string, target: string): Promise<boolean> {
 
 const PACKAGE_JSON = /(^|\/)package\.json$/
 
-/** the most bytes of a package.json or workspace file whose checks are put back */
-const CHECK_FILE_MAX = 16 * 1024 * 1024
+/**
+ * The most bytes of a package.json or workspace file whose checks are put back. It is the
+ * change's file, parsed and written again in this process: far above any real one, no more.
+ */
+const CHECK_FILE_MAX = 1024 * 1024
+/** the deepest indentation kept: `JSON.stringify` repeats it for every level and element */
+const INDENT_MAX = 8
+/** the most indentation written into one file */
+const LAID_OUT_MAX = 8 * 1024 * 1024
+
+/**
+ * A package.json with the content `pkg`: `before` (the base's) byte for byte where that says the
+ * same, else laid out as `now` (indentation, line ends, last newline). A format check reads it.
+ */
+function asWritten(pkg: Record<string, unknown>, before: string | null, now: string): string {
+  if (before && JSON.stringify(JSON.parse(before)) === JSON.stringify(pkg)) return before
+  const indent = /^\s*\{\r?\n([ \t]+)/.exec(now)?.[1]?.slice(0, INDENT_MAX) ?? 2
+  // (the end by hand: a pattern for it takes quadratic time on a file full of empty lines)
+  const end = now.slice(now.trimEnd().length).includes('\n') ? '\n' : ''
+  // how much the indentation adds is known before it is written: values nested deep in a small
+  // file make hundreds of megabytes of it (nested too deep to walk throws, as `stringify` does)
+  let left = LAID_OUT_MAX
+  const width = typeof indent === 'number' ? indent : indent.length
+  const walk = (v: unknown, depth: number) => {
+    left -= width * depth
+    if (left < 0) throw new Error('package.json is too large once laid out')
+    if (v && typeof v === 'object') for (const x of Object.values(v)) walk(x, depth + 1)
+  }
+  walk(pkg, 0)
+  const text = JSON.stringify(pkg, null, indent) + end
+  return now.includes('\r\n') ? text.replaceAll('\n', '\r\n') : text
+}
 
 /**
  * In an exported tree, put the files that decide the checks back to what they were at `base`:
@@ -101,7 +120,6 @@ const CHECK_FILE_MAX = 16 * 1024 * 1024
  * pnpm-workspace.yaml its base settings only (its packages and catalogs do too).
  */
 async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensitive: string[]) {
-  const show = (path: string) => deps.repo.git(['show', `${base}:${path}`]).catch(() => null)
   /** `path` of the tree, never reached or written through a link the change planted */
   const targetOf = async (path: string) => {
     const target = join(tree, path)
@@ -109,6 +127,8 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
     return target
   }
   for (const entry of sensitive) {
+    // (as git's output is read here: such a file is not found under this name, so not put back)
+    if (entry.includes('\uFFFD')) throw new Error(`the name of ${entry} is not UTF-8`)
     // The entry as a file of its own: gone, then as git has it at the base, bytes and mode (a
     // hook script stays executable). A link at the base is not made again: the file is absent.
     await rm(await targetOf(entry), { recursive: true, force: true })
@@ -125,7 +145,9 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
     // the file is read and written in place: a link here would be followed out of the tree
     if ((await lstat(target).catch(() => null))?.isSymbolicLink())
       throw new Error(`${path} is a link`)
-    const before = await show(path)
+    const atBase = await deps.repo.fileAt(base, path, CHECK_FILE_MAX)
+    if (atBase && 'refused' in atBase) throw new Error(`${path} is ${atBase.refused} at the base`)
+    const before = atBase?.text ?? null
     const read = await readRegular(target, CHECK_FILE_MAX)
     // one that is there and is not read must not pass for one that is not there: its checks would
     // stay the change's
@@ -142,7 +164,7 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
         if (Object.hasOwn(old, key)) pkg[key] = old[key]
         else delete pkg[key]
       }
-      await writeFile(target, `${JSON.stringify(pkg, null, 2)}\n`)
+      await writeFile(target, asWritten(pkg, before, now))
       continue
     }
     // a workspace file: the settings as at the base, the packages and versions of the change
@@ -154,6 +176,8 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
 
 /**
  * Full suite on a clean export of `commit`, offline, in a fresh container (never the workspace).
+ * The profile's checks get an export of their own: the tests are the change's code and can write
+ * to their tree, also a looser linter configuration, or a source file without its error.
  * `restore`: with the files that decide the checks put back to their content at that base.
  * `isBase`: `commit` is the task's base commit, whose install the trees of the change may share.
  */
@@ -163,8 +187,10 @@ async function suite(
   restore?: { base: string; sensitive: string[] },
   isBase = false,
 ) {
-  const tree = await deps.repo.exportTree(commit)
-  try {
+  const trees: string[] = []
+  const fresh = async () => {
+    const tree = await deps.repo.exportTree(commit)
+    trees.push(tree)
     if (restore) await restoreChecks(deps, tree, restore.base, restore.sensitive)
     const nm = await ensureDeps(deps.sandbox, deps.profile, tree, deps.repoName, deps.log, {
       base: isBase && !restore,
@@ -173,6 +199,10 @@ async function suite(
         ? `${commit} checks of ${restore.base}: ${restore.sensitive.join('\n')}`
         : commit,
     })
+    return { tree, nm }
+  }
+  try {
+    const { tree, nm } = await fresh()
     // main toolchain suite, then the profile's extra suites (polyglot repos); any suite without a
     // report makes the whole result unknown
     const runs: { name: string; command: string; parser: Parser; t: TestRun }[] = [
@@ -193,11 +223,14 @@ async function suite(
     const disagree = runs
       .filter((r) => r.t.exec.exitCode !== 0 && r.t.cases?.every((c) => c.passed))
       .map((r) => `${r.name} (exit ${r.t.exec.exitCode})`)
-    // the profile's checks: what the repository's CI would otherwise be the first to say
+    // The profile's checks: what the repository's CI would otherwise be the first to say. With
+    // the check files put back too: a linter or a compiler reads its configuration from them.
     const checks: CheckRun[] = []
-    if (!restore)
+    if (deps.profile.checks.length) {
+      const own = await fresh()
       for (const c of deps.profile.checks)
-        checks.push(await runCheck(deps.sandbox, deps.profile, tree, c, { deps: nm }))
+        checks.push(await runCheck(deps.sandbox, deps.profile, own.tree, c, { deps: own.nm }))
+    }
     const log = [
       ...runs.map((r) => `=== suite ${r.name}\n${r.t.exec.stdout}\n${r.t.exec.stderr}`),
       ...checks.map((c) => `=== check ${c.name}: ${c.ok ? 'ok' : 'FAILED'}\n${c.output}`),
@@ -226,7 +259,13 @@ async function suite(
       checks,
     }
   } finally {
-    await rm(tree, { recursive: true, force: true })
+    // each of them, also when one cannot be removed (the container's user made a directory there)
+    const gone = await Promise.allSettled(
+      trees.map((tree) => rm(tree, { recursive: true, force: true })),
+    )
+    const kept = gone.find((r) => r.status === 'rejected')
+    // biome-ignore lint/correctness/noUnsafeFinally: as a failed removal of one tree always did
+    if (kept) throw kept.reason
   }
 }
 
@@ -468,21 +507,36 @@ const keysOf = (json: string | null, keys: string[]) => {
 async function sensitiveChanges(deps: VerifyDeps, base: string, commit: string) {
   // without rename detection: a check file renamed away is a check file removed
   const changed = await changedFiles(deps, base, commit, false)
-  const show = (rev: string, path: string) =>
-    deps.repo.git(['show', `${rev}:${path}`]).catch(() => null)
+  /** does `read` say something else of the file at the two commits? One too large to read does */
+  const differs = async (path: string, read: ((text: string | null) => string)[]) => {
+    const [before, after] = [
+      await deps.repo.fileAt(base, path, CHECK_FILE_MAX),
+      await deps.repo.fileAt(commit, path, CHECK_FILE_MAX),
+    ]
+    // a changed file git finds at neither: its name is not UTF-8, and was not kept as it is
+    if (!before && !after) return read.map(() => true)
+    if ((before && 'refused' in before) || (after && 'refused' in after))
+      return read.map(() => true)
+    return read.map((r) => r(before?.text ?? null) !== r(after?.text ?? null))
+  }
   const scripts: string[] = []
   const runner: string[] = []
   for (const f of changed.filter((p) => PACKAGE_JSON.test(p))) {
-    const [before, after] = [await show(base, f), await show(commit, f)]
-    if (keysOf(before, ['scripts']) !== keysOf(after, ['scripts'])) scripts.push(f)
-    // the configuration a runner or a linter reads from the manifest: `jest`, `mocha`, …
-    if (keysOf(before, RUNNER_KEYS) !== keysOf(after, RUNNER_KEYS)) runner.push(f)
+    // and the configuration a runner or a linter reads from the manifest: `jest`, `mocha`, …
+    const [scriptsDiffer, runnerDiffers] = await differs(f, [
+      (text) => keysOf(text, ['scripts']),
+      (text) => keysOf(text, RUNNER_KEYS),
+    ])
+    if (scriptsDiffer) scripts.push(f)
+    if (runnerDiffers) runner.push(f)
   }
   const settings: string[] = []
   for (const f of changed.filter(isSettingsOnly))
-    if (workspaceSettings(await show(base, f)) !== workspaceSettings(await show(commit, f)))
-      settings.push(f)
-  return sensitivePaths(changed, scripts, deps.profile.sensitive_paths, settings, runner)
+    if ((await differs(f, [workspaceSettings]))[0]) settings.push(f)
+  const ignores = changed.filter((f) => GITIGNORE.test(f))
+  const hides = ignores.length > 0 && (await deps.repo.hidesMore(base, commit, ignores))
+  const named = sensitivePaths(changed, scripts, deps.profile.sensitive_paths, settings, runner)
+  return hides ? [...new Set([...named, ...ignores])].sort() : named
 }
 
 /** removals a human accepted for this task: they no longer fail its verification */
@@ -550,7 +604,8 @@ export async function verifyCommit(
   const stale =
     !baseline ||
     Array.isArray(baseline) ||
-    (deps.profile.checks.length > 0 && baseline.failingChecks === undefined) ||
+    // (and from before they ran apart from the tests: one may have passed on what those left)
+    (deps.profile.checks.length > 0 && (!baseline.failingChecks || !baseline.checksApart)) ||
     // (and one of another base commit: the change's base moved)
     (baseline.at !== undefined && baseline.at !== base)
   if (!baseline || stale) {
@@ -570,6 +625,7 @@ export async function verifyCommit(
       passing: b.cases.filter((c) => c.passed).map((c) => c.id),
       ...(b.disagree.length ? { disagrees: true } : {}),
       failingChecks: b.checks.filter((c) => !c.ok).map((c) => c.name),
+      checksApart: true,
       suites: b.suites.map((s) => ({
         name: s.name,
         failing: s.cases.filter((c) => !c.passed).map((c) => c.id),
@@ -610,13 +666,15 @@ export async function verifyCommit(
     v = withUnstable(v, known, again.passed, unstable.mode)
     v.log = `${v.log}\n\n=== known-unstable failing tests once more\n${again.log}`
   }
-  // The suite just ran with the test configuration the change itself wrote, which can make any
-  // report. Where the change touched such files, the suite runs once more with them as they
+  // The suite and the checks just ran with the configuration the change itself wrote, which can
+  // make any report. Where the change touched such files, both run once more with them as they
   // were at the base commit; the change has to pass that too, unless a human accepted the files.
   const fine = new Set(
     (await readJson<string[]>(join(deps.repo.holder, ACCEPTED_CHECKS_FILE))) ?? [],
   )
-  const restore = sensitive.filter((f) => !fine.has(f) && !notReadByTheSuite(f))
+  const restore = sensitive.filter(
+    (f) => !fine.has(f) && !notReadByTheSuite(f, deps.profile.sensitive_paths),
+  )
   /** the tests of that run, when there was one */
   let restored: TestRecord[] = []
   if (restore.length && v.status !== 'error') {
@@ -632,7 +690,11 @@ export async function verifyCommit(
     const usable = again.disagree.length && !baseline.disagrees ? null : again.cases
     // A known-unstable test that fails here is a failure, never excused: the change wrote the
     // configuration of the other run, so it could steer which of the two a test passes in.
-    const asAtBase = judge(usable, baseline, { accepted, suites: again.suites })
+    const asAtBase = judge(usable, baseline, {
+      accepted,
+      checks: again.checks,
+      suites: again.suites,
+    })
     restored = asAtBase.tests
     v = withBaseChecks(v, asAtBase)
     v.log = `${v.log}\n\n=== with the checks as at the base commit\n${again.log}`

@@ -1,6 +1,7 @@
 import { basename, posix } from 'node:path'
-import { isScalar, parseAllDocuments, visit } from 'yaml'
+import { isScalar, visit } from 'yaml'
 import { globHas } from '../sandbox/deps.js'
+import { yamlDocuments } from '../util/yaml.js'
 import { compareVersions, isVersion } from './npm-versions.js'
 
 /** One entry of a lockfile under the package's name. */
@@ -86,10 +87,7 @@ export function splitAt(spec: string): [string, string] | null {
  * file that holds one may install what is not read here.
  */
 export function lockYaml(text: string): unknown[] {
-  const docs = parseAllDocuments(text)
-  if (!Array.isArray(docs)) throw new Error('not YAML')
-  return docs.map((doc) => {
-    if (doc.errors.length > 0) throw new Error(doc.errors[0]?.message ?? 'not YAML')
+  return yamlDocuments(text).map((doc) => {
     visit(doc, {
       Alias() {
         throw new Error('a YAML alias')

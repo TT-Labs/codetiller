@@ -286,13 +286,18 @@ it('where the suite ran again with the base checks, only a positive pass there c
   const v = judge([c('a > flaky', true)], base)
   const passed = judge([c('a > flaky', true)], base).tests
   const failed = judge([c('a > flaky', false)], base).tests
-  const ran = { ...v, baseChecks: { status: 'pass' as const, failed: [] } }
+  const ran = { ...v, baseChecks: { status: 'pass' as const, failed: [], checks: [] } }
   expect(cleanRuns(ran, base, listed, passed)).toEqual([{ suite: 'main', id: 'a > flaky' }])
   expect(cleanRuns(ran, base, listed, failed)).toEqual([])
   // not in that run's report, or no report at all: no clean run
   expect(cleanRuns(ran, base, listed, [])).toEqual([])
   expect(
-    cleanRuns({ ...v, baseChecks: { status: 'error', failed: [] } }, base, listed, passed),
+    cleanRuns(
+      { ...v, baseChecks: { status: 'error', failed: [], checks: [] } },
+      base,
+      listed,
+      passed,
+    ),
   ).toEqual([])
   // a run in another suite under the same id is not this test
   const web = judge([c('a > flaky', true)], base, {

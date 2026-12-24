@@ -33,7 +33,7 @@ codetiller is young. The path from a task to a verified draft pull request is te
 - The full suite, type check, lint and build on a clean export in a fresh, offline container, compared with the base commit. See [Verification](verification.md).
 - Tests known to be unstable on the default branch: found at onboarding and reported apart in verification.
 - Review before a person looks (opt-in): a second reader, a deep reader for paths that guard something, findings proven by a test the factory runs, and a [review loop](review-loop.md) capped by rounds and budget.
-- A change to what decides the checks is named in the verdict and the suite runs once more with it put back: test, lint and runner configuration, install settings, agent configuration. See [Verification](verification.md).
+- A change to what decides the checks is named in the verdict and the suite and the checks run once more with it put back: test, lint and runner configuration, install settings, agent configuration. See [Verification](verification.md).
 
 **Running it**
 

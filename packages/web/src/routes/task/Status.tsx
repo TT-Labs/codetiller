@@ -894,7 +894,7 @@ export function StatusBlock({ data }: { data: TaskDetail }) {
           <Button
             className="h-7 px-2"
             disabled={verify.isPending}
-            title="Your call, not the agent's: the changed test configuration is right. The branch is verified again with it alone and pushed when it passes."
+            title="Your call, not the agent's: the changed configuration of the tests and checks is right. The branch is verified again with it alone and pushed when it passes."
             onClick={() => {
               if (confirm('Accept these changed check files and verify the branch again?'))
                 verify.mutate({ acceptChecks: true })

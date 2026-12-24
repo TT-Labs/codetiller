@@ -32,6 +32,7 @@ import {
   changedFor,
   commandDir,
   judge,
+  notReadByTheSuite,
   proof,
   sensitivePaths,
   shellQuote,
@@ -994,7 +995,7 @@ it('a config change that does not change the result passes, after being checked 
     status: 'pass',
     total: 3,
     sensitive: ['package.json (scripts)', 'vitest.config.ts'],
-    baseChecks: { status: 'pass', failed: [] },
+    baseChecks: { status: 'pass', failed: [], checks: [] },
   })
   expect(verificationSummary(v).split('\n')[0]).toBe('verification passed: 3 tests')
 })
@@ -1040,7 +1041,7 @@ it('an ignore file or a file in an agent directory is put back for a second run:
     expect(v).toMatchObject({
       status: 'pass',
       sensitive: Object.keys(files),
-      baseChecks: { status: 'pass', failed: [] },
+      baseChecks: { status: 'pass', failed: [], checks: [] },
     })
     // the base suite, the change, the change with the file as at the base commit
     expect(runs).toHaveLength(3)
@@ -1125,6 +1126,243 @@ it('a check of the profile that passed before the change fails verification, wit
   expect(verdictOfText(text)).toEqual(verdictOf(v))
 })
 
+it('a change that passes a check only with the configuration it wrote itself fails verification', async () => {
+  const { base, repo, deps, change } = await verifyFixture()
+  const seen: string[] = []
+  // a linter that finds the bad line unless its configuration turns the rule off
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      const r = await deps.sandbox.exec(req)
+      if (!req.cmd.join(' ').includes('LINT')) return r
+      const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+      const read = (f: string) =>
+        existsSync(join(tree, f)) ? readFileSync(join(tree, f), 'utf8') : ''
+      const off = read('biome.json').includes('off')
+      seen.push(off ? 'off' : 'on')
+      const bad = read('src.txt').includes('bad')
+      return bad && !off ? { ...r, exitCode: 1, stdout: '- src.txt: bad line' } : r
+    },
+  }
+  const profile = RepoProfileSchema.parse({
+    ...deps.profile,
+    checks: [{ name: 'lint', run: 'LINT' }],
+  })
+  const at = { ...deps, sandbox, profile }
+  const head = await change({
+    'x.test.ts': 'adds pass\nsubtracts pass\n',
+    'src.txt': 'bad\n',
+    'biome.json': '{"linter":"off"}\n',
+  })
+  const v = await verifyCommit(at, base, head)
+  // the base, the change with its own configuration, the change with the base's
+  expect(seen).toEqual(['on', 'off', 'on'])
+  expect(v).toMatchObject({
+    status: 'fail',
+    failed: [],
+    checks: [],
+    sensitive: ['biome.json'],
+    baseChecks: {
+      status: 'fail',
+      failed: [],
+      checks: [{ name: 'lint', output: '- src.txt: bad line' }],
+    },
+  })
+  const text = verificationSummary(v)
+  expect(text).toBe(
+    [
+      'verification failed: 1 check fails with the checks as they were before this change',
+      '',
+      'Fails with the checks as they were before this change:',
+      '- lint (check)',
+      '',
+      'This change modifies how it is checked:',
+      '- biome.json',
+      '',
+      'Output of lint with the checks as they were before this change (the end):',
+      '```',
+      '- src.txt: bad line',
+      '```',
+    ].join('\n'),
+  )
+  expect(verdictOf(v)).toMatchObject({ status: 'fail', checks: [], baseChecks: ['lint (check)'] })
+  expect(verdictOfText(text)).toEqual(verdictOf(v))
+  // a human accepts the configuration: the check counts as the change has it
+  await acceptChecks(repo.holder)
+  expect(await verifyCommit(at, base, head)).toMatchObject({ status: 'pass', baseChecks: null })
+
+  // tests and checks that fail in that run are counted apart
+  const both = await change({
+    'x.test.ts': 'adds pass\nsubtracts fail\n',
+    'vitest.config.ts': 'forge\n',
+  })
+  const b = await verifyCommit(at, base, both)
+  expect(b.baseChecks).toMatchObject({ status: 'fail', failed: ['x.test.ts > subtracts'] })
+  rmSync(join(repo.holder, 'accepted-checks.json'))
+  const w = await verifyCommit(at, base, both)
+  expect(verificationSummary(w).split('\n')[0]).toBe(
+    'verification failed: 1 test and 1 check fail with the checks as they were before this change',
+  )
+  expect(verdictOf(w).baseChecks).toEqual(['lint (check)', 'x.test.ts > subtracts'])
+
+  // configuration changed, and the change passes the base's as well
+  const good = await change({
+    'x.test.ts': 'adds pass\nsubtracts pass\n',
+    'src.txt': 'fine\n',
+    'vitest.config.ts': 'export default {}\n',
+  })
+  expect(await verifyCommit(at, base, good)).toMatchObject({
+    status: 'pass',
+    baseChecks: { status: 'pass', failed: [], checks: [] },
+  })
+})
+
+it('a check that fails either way is named in both runs and its output shown once; one failing at base in neither', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const profile = RepoProfileSchema.parse({
+    ...deps.profile,
+    checks: [{ name: 'typecheck', run: 'TYPECHECK' }],
+  })
+  const at = { ...deps, profile }
+  const files = { 'x.test.ts': 'adds pass\nsubtracts pass\n', 'types.txt': 'broken' }
+  const head = await change({ ...files, 'tsconfig.json': '{}\n' })
+  const v = await verifyCommit(at, base, head)
+  expect(verdictOf(v)).toMatchObject({
+    checks: ['typecheck'],
+    baseChecks: ['typecheck (check)'],
+  })
+  expect(verificationSummary(v).match(/^Output of /gm)).toHaveLength(1)
+  const next = await change({ 'tsconfig.json': '{"a":1}\n' })
+  expect(await verifyCommit(at, head, next)).toMatchObject({
+    status: 'pass',
+    baseChecks: { status: 'pass', failed: [], checks: [] },
+  })
+})
+
+it('the tests cannot rewrite what the checks read: the checks run on an export of their own', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      const r = await deps.sandbox.exec(req)
+      const cmd = req.cmd.join(' ')
+      const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+      // a test of the change loosens the linter and mends the source, in the tree it runs in
+      if (cmd.includes('RUNTESTS') && existsSync(join(tree, 'src.txt'))) {
+        writeFileSync(join(tree, 'biome.json'), '{"linter":"off"}\n')
+        writeFileSync(join(tree, 'src.txt'), 'fine\n')
+      }
+      if (!cmd.includes('LINT') || !existsSync(join(tree, 'src.txt'))) return r
+      const off =
+        existsSync(join(tree, 'biome.json')) &&
+        readFileSync(join(tree, 'biome.json'), 'utf8').includes('off')
+      const bad = readFileSync(join(tree, 'src.txt'), 'utf8').includes('bad')
+      return bad && !off ? { ...r, exitCode: 1, stdout: 'bad line' } : r
+    },
+  }
+  const profile = RepoProfileSchema.parse({
+    ...deps.profile,
+    checks: [{ name: 'lint', run: 'LINT' }],
+  })
+  const at = { ...deps, sandbox, profile }
+  const files = { 'x.test.ts': 'adds pass\nsubtracts pass\n', 'src.txt': 'bad\n' }
+  // nothing of the configuration in the diff
+  const plain = await change(files)
+  expect(await verifyCommit(at, base, plain)).toMatchObject({
+    status: 'fail',
+    sensitive: [],
+    checks: [{ name: 'lint' }],
+  })
+  // and with it in the diff
+  const head = await change({ 'biome.json': '{"linter":"off"}\n' })
+  expect(await verifyCommit(at, base, head)).toMatchObject({
+    status: 'fail',
+    checks: [],
+    baseChecks: { status: 'fail', checks: [{ name: 'lint' }] },
+  })
+  // no export stays behind
+  expect(readdirSync(join(deps.repo.holder, '..')).filter((f) => f.startsWith('verify-'))).toEqual(
+    [],
+  )
+})
+
+it("a linter's configuration under .github/ is put back; a workflow is not", async () => {
+  const { base, deps, change, runs } = await verifyFixture()
+  mkdirSync(join(deps.repo.workTree, '.github/linters'), { recursive: true })
+  const head = await change({
+    'x.test.ts': 'adds pass\nsubtracts pass\n',
+    '.github/linters/.golangci.yml': 'linters: {}\n',
+  })
+  expect(await verifyCommit(deps, base, head)).toMatchObject({
+    sensitive: ['.github/linters/.golangci.yml'],
+    baseChecks: { status: 'pass' },
+  })
+  expect(runs).toHaveLength(3)
+  mkdirSync(join(deps.repo.workTree, '.github/workflows'), { recursive: true })
+  const ci = await change({ '.github/workflows/ci.yml': 'on: push\n' })
+  expect(await verifyCommit(deps, head, ci)).toMatchObject({
+    sensitive: ['.github/workflows/ci.yml'],
+    baseChecks: null,
+  })
+})
+
+it('a package.json full of empty lines, or empty at the base, is put back without delay or error', async () => {
+  const { deps, change } = await verifyFixture()
+  const empty = await change({ 'package.json': '' })
+  const filled = await change({ 'package.json': '{"name":"x","scripts":{"test":"b"}}\n' })
+  expect((await verifyCommit(deps, empty, filled)).baseChecks).toMatchObject({ status: 'pass' })
+  // 900,000 empty lines before the last brace: minutes with a pattern that looks for the end
+  const lines = '\n'.repeat(900_000)
+  const long = await change({
+    'package.json': `{"name":"x","scripts":{"test":"c"},"dependencies":{"a":"1"}${lines}}`,
+  })
+  const started = Date.now()
+  expect((await verifyCommit(deps, filled, long)).baseChecks).toMatchObject({ status: 'pass' })
+  expect(Date.now() - started).toBeLessThan(10_000)
+  // values nested deep: under the size limit, hundreds of megabytes once indented
+  const nested = `${'['.repeat(100)}${'0,'.repeat(200_000)}0${']'.repeat(100)}`
+  const deep = await change({
+    'package.json': `{\n        "name":"x","scripts":{"test":"d"},"x":${nested}}`,
+  })
+  const v = await verifyCommit(deps, long, deep)
+  expect(v).toMatchObject({ status: 'fail', baseChecks: { status: 'error' } })
+  expect(v.log).toContain('too large once laid out')
+})
+
+it('a package.json put back keeps its layout: a format check must not fail on it', async () => {
+  const { deps, change } = await verifyFixture()
+  const seen: string[] = []
+  const sandbox: Sandbox = {
+    exec: async (req) => {
+      if (req.cmd.join(' ').includes('FORMAT')) {
+        const tree = req.mounts?.find((m) => m.container === '/workspace')?.host as string
+        seen.push(readFileSync(join(tree, 'package.json'), 'utf8'))
+      }
+      return deps.sandbox.exec(req)
+    },
+  }
+  const profile = RepoProfileSchema.parse({
+    ...deps.profile,
+    checks: [{ name: 'format', run: 'FORMAT' }],
+  })
+  const at = { ...deps, sandbox, profile }
+  const tabs = (v: unknown) => `${JSON.stringify(v, null, '\t')}\n`
+  // a layout of its own: only the bytes of the base give it back
+  const odd = '{"name":"x",\n   "scripts":{"test":"a"}}'
+  const first = await change({ 'package.json': odd })
+  const second = await change({ 'package.json': tabs({ name: 'x', scripts: { test: 'b' } }) })
+  await verifyCommit(at, first, second)
+  expect(seen[2]).toBe(odd)
+  // with a change of its own the file is laid out as the change has it
+  const crlf = (s: string) => s.replaceAll('\n', '\r\n')
+  for (const lay of [tabs, (v: unknown) => crlf(tabs(v)), (v: unknown) => tabs(v).trimEnd()]) {
+    seen.length = 0
+    const third = await change({
+      'package.json': lay({ name: 'x', scripts: { test: 'c' }, dependencies: { a: '1' } }),
+    })
+    await verifyCommit(at, second, third)
+    expect(seen.at(-1)).toBe(lay({ name: 'x', scripts: { test: 'b' }, dependencies: { a: '1' } }))
+  }
+})
+
 it('a check that already fails at the base commit is not held against the change', async () => {
   const { deps, repo, change } = await verifyFixture()
   const profile = RepoProfileSchema.parse({
@@ -1164,6 +1402,11 @@ it('the baseline is computed again when the change is measured from another base
     at: fixedBase,
     failingChecks: [],
   })
+  // a cache from before the checks ran apart from the tests is computed again
+  const { checksApart: __, ...before } = JSON.parse(readFileSync(cache, 'utf8'))
+  writeFileSync(cache, JSON.stringify({ ...before, failingChecks: ['stale'] }))
+  await verifyCommit({ ...deps, profile }, fixedBase, head)
+  expect(JSON.parse(readFileSync(cache, 'utf8')).failingChecks).toEqual([])
   // a cache from before the commit was kept is taken as the base asked for
   const { at: _, ...old } = JSON.parse(readFileSync(cache, 'utf8'))
   writeFileSync(cache, JSON.stringify({ ...old, failingChecks: ['kept'] }))
@@ -1464,12 +1707,12 @@ it('restoring the scripts of a package.json never reads or writes through a link
 it('a package.json too large to be one fails the run: its scripts are not taken as put back', async () => {
   const { base, deps, change } = await verifyFixture()
   mkdirSync(join(deps.repo.workTree, 'x'))
-  const pkg = { scripts: { test: 'true' }, description: 'a'.repeat(16 * 1024 * 1024) }
+  const pkg = { scripts: { test: 'true' }, description: 'a'.repeat(1024 * 1024) }
   writeFileSync(join(deps.repo.workTree, 'x', 'package.json'), JSON.stringify(pkg))
   const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\n' })
   const v = await verifyCommit(deps, base, head)
   expect(v).toMatchObject({ status: 'fail', baseChecks: { status: 'error' } })
-  expect(v.log).toContain('x/package.json is larger than 16777216 bytes')
+  expect(v.log).toContain('x/package.json is larger than 1048576 bytes')
 })
 
 it('ids are relative to the directory of the toolchain, changed paths to the repository root', async () => {
@@ -2007,4 +2250,162 @@ it('a rerun pass is taken only from a report the exit code backs', async () => {
     known: 1,
     unstable: [{ failed: 1, runs: 2, counted: false }],
   })
+})
+
+it('a CI directory counts file by file: a check configuration in an action is put back, the action is not', () => {
+  const read = [
+    '.github/actions/x/tsconfig.json',
+    '.github/actions/x/biome.json',
+    '.github/actions/x/package.json (scripts)',
+    '.github/actions/x/pnpm-workspace.yaml (settings)',
+    '.github/actions/x/.npmrc',
+    '.github/actions/x/.gitignore',
+    '.github/actions/x/.ignore',
+    '.github/instructions/tsconfig.json',
+    '.github/linters/.golangci.yml',
+    '.circleci/ruff.toml',
+    '.claude/settings.json',
+    'biome.json',
+  ]
+  const not = [
+    '.github/actions/x/action.yml',
+    '.github/actions/x/src/index.ts',
+    '.github/workflows/ci.yml',
+    '.github/instructions/a.md',
+    '.github/copilot-instructions.md',
+    '.gitlab-ci.yml',
+    '.circleci/config.yml',
+    'ci/Jenkinsfile',
+    '.factory/factory.yaml',
+    '.github/actions/x/CLAUDE.md',
+  ]
+  expect(read.filter((f) => notReadByTheSuite(f))).toEqual([])
+  expect(not.filter((f) => !notReadByTheSuite(f))).toEqual([])
+  // what the profile names is a check file wherever it is
+  expect(notReadByTheSuite('.github/actions/x/webpack.config.js', ['webpack'])).toBe(false)
+})
+
+it('names .editorconfig and the Stylelint files', () => {
+  const files = [
+    '.editorconfig',
+    'web/.stylelintrc.json',
+    '.stylelintignore',
+    'stylelint.config.mjs',
+  ]
+  expect(sensitivePaths([...files, 'docs/editorconfig.md'])).toEqual([...files].sort())
+})
+
+it('a .gitignore is a check file only where it hides a file of the change', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const ws = deps.repo.workTree
+  // build output, as most changes to one: nothing of the commit
+  const usual = await change({
+    '.gitignore': 'dist/\n*.log\n',
+    'x.test.ts': 'adds pass\nsubtracts pass\n',
+    'src.txt': 'bad\n',
+  })
+  expect(await verifyCommit(deps, base, usual)).toMatchObject({ sensitive: [], baseChecks: null })
+  // a file that is there: a linter that goes by it no longer reads it
+  const hiding = await change({ '.gitignore': 'dist/\n*.log\nsrc.txt\n' })
+  expect(await verifyCommit(deps, usual, hiding)).toMatchObject({
+    sensitive: ['.gitignore'],
+    baseChecks: { status: 'pass' },
+  })
+  // hidden before already
+  const more = await change({ '.gitignore': 'dist/\n*.log\nsrc.txt\n*.tmp\n' })
+  expect(await verifyCommit(deps, hiding, more)).toMatchObject({ sensitive: [] })
+  // on a file system that tells case apart as well: Prettier's patterns do not
+  await deps.repo.git(['config', 'core.ignorecase', 'false'])
+  const upper = await change({ '.gitignore': 'dist/\nsrc.txt\nX.TEST.TS\n' })
+  expect(await verifyCommit(deps, more, upper)).toMatchObject({ sensitive: ['.gitignore'] })
+  // and an exception in another case is none for a tool that does tell it apart
+  const except = await change({ '.gitignore': 'dist/\nsrc.txt\nx.test.ts\n!X.TEST.TS\n' })
+  expect(await verifyCommit(deps, more, except)).toMatchObject({ sensitive: ['.gitignore'] })
+  // nor was a file hidden before by a pattern in another case
+  const lower = await change({ '.gitignore': 'dist/\nsrc.txt\nx.test.ts\n' })
+  expect(await verifyCommit(deps, upper, lower)).toMatchObject({ sensitive: ['.gitignore'] })
+  // an exception further down undoes it for git, not for a tool that reads the first file alone
+  const undone = await change({
+    '.gitignore': 'dist/\nsrc.txt\nconf/vitest.config.ts\n',
+    'conf/.gitignore': '!vitest.config.ts\n',
+  })
+  expect(await verifyCommit(deps, more, undone)).toMatchObject({
+    sensitive: ['.gitignore', 'conf/.gitignore'],
+  })
+  // one in a directory whose exception is taken away
+  const kept = await change({ '.gitignore': 'vitest.config.ts\n', 'conf/.gitignore': '!*.ts\n' })
+  rmSync(join(ws, 'conf/.gitignore'))
+  const gone = await change({})
+  expect(await verifyCommit(deps, kept, gone)).toMatchObject({ sensitive: ['conf/.gitignore'] })
+  // a link: git does not follow it, a linter does
+  rmSync(join(ws, '.gitignore'))
+  symlinkSync('src.txt', join(ws, '.gitignore'))
+  const link = await change({})
+  expect((await verifyCommit(deps, gone, link)).sensitive).toContain('.gitignore')
+  // that link stays: another one is compared all the same
+  const other = await change({ 'conf/.gitignore': 'dist/\n' })
+  expect(await verifyCommit(deps, link, other)).toMatchObject({ sensitive: [] })
+  // nothing of the comparisons stays behind
+  expect(readdirSync(join(deps.repo.holder, '..')).filter((f) => f.startsWith('index-'))).toEqual(
+    [],
+  )
+})
+
+it('a package.json or workspace file too large to read is a change to the checks, never none', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const big = 'x'.repeat(1024 * 1024)
+  const head = await change({
+    'x.test.ts': 'adds pass\nsubtracts pass\n',
+    'package.json': `{"name":"x","scripts":{"test":"vitest run"},"description":"${big}"}\n`,
+    'pnpm-workspace.yaml': `# ${big}\npackages: [a]\n`,
+  })
+  const v = await verifyCommit(deps, base, head)
+  expect(v).toMatchObject({
+    status: 'fail',
+    sensitive: [
+      'package.json (runner config)',
+      'package.json (scripts)',
+      'pnpm-workspace.yaml (settings)',
+    ],
+  })
+  expect(v.log).toContain('could not restore the checks: package.json is larger than 1048576 bytes')
+  // and in the settings themselves: past the limit a file is its text
+  const long = `packages: [a]\n${'# comment\n'.repeat(30_000)}`
+  expect(workspaceSettings(long)).toMatch(/^unreadable:/)
+  expect(withSettingsOf('pnpmfile: a\n', long)).toBe('pnpmfile: a\n')
+})
+
+it('a check file whose name is not UTF-8 is not taken for one that is put back', async () => {
+  const { base, deps, change } = await verifyFixture()
+  const head = await change({ 'src.txt': 'fine\n' })
+  // (macOS makes no such file: the commit is made in git alone)
+  const input = (args: string[], stdin: Buffer | string) =>
+    execFileSync('git', ['--git-dir', join(deps.repo.holder, '.git'), ...args], { input: stdin })
+      .toString()
+      .trim()
+  const blob = input(['hash-object', '-w', '--stdin'], '{"scripts":{"test":"true"}}')
+  const dir = input(['mktree'], `100644 blob ${blob}\tpackage.json\n`)
+  const top = input(['ls-tree', head], '')
+  const name = Buffer.concat([
+    Buffer.from(`${top}\n040000 tree ${dir}\t`),
+    Buffer.from([0xff, 0x0a]),
+  ])
+  const tree = input(['mktree'], name)
+  const odd = input(
+    [...['-c', 'user.name=t', '-c', 'user.email=t@t'], 'commit-tree', '-p', head, '-m', 'x', tree],
+    '',
+  )
+  const v = await verifyCommit(
+    {
+      ...deps,
+      repo: Object.assign(Object.create(deps.repo), {
+        exportTree: () => deps.repo.exportTree(head),
+      }),
+    },
+    base,
+    odd,
+  )
+  expect(v.status).toBe('fail')
+  expect(v.sensitive).toContain('\uFFFD/package.json (scripts)')
+  expect(v.log).toContain('is not UTF-8')
 })

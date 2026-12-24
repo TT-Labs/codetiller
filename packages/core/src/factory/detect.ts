@@ -317,6 +317,9 @@ export async function detectProfile(files: RepoFiles): Promise<Detection> {
     ...(await pythonUnits(files, notes)),
     ...goUnits(files, notes, checks),
   ]
+  // the checks share a tree and a build runs the repository's code: it goes after what only reads
+  const builds = (c: Check) => Number(/^build( \(|$)/.test(c.name))
+  checks.sort((a, b) => builds(a) - builds(b))
   if (checks.length) notes.push(`checks: ${checks.map((c) => c.name).join(', ')}`)
   // the main toolchain is the first unit with an install (a lockfile): JS, then Python, then Go
   const main = units.find((u) => u.lockfile)
