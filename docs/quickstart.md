@@ -70,11 +70,11 @@ kubectl -n tiller create secret generic tiller-secrets \
   --from-literal=TILLER_GATEWAY_ADMIN_TOKEN="$(openssl rand -hex 32)" \
   --from-literal=TILLER_REGISTRY_ADMIN_TOKEN="$(openssl rand -hex 32)"
 kubectl apply -k kubernetes
-kubectl -n tiller rollout status deploy/tiller
+kubectl -n tiller wait --for=condition=Available deploy --all --timeout=10m
 kubectl -n tiller exec deploy/tiller -- tiller doctor     # must end with `ready`
 ```
 
-The first `tiller doctor` waits until a node has pulled the sandbox image, ten minutes or more on a slow connection. Then print the link to the UI, forward its port and open the link:
+The first `tiller doctor` waits until a node has pulled the sandbox image, ten minutes or more on a slow connection. If it fails with `the cluster is still pulling`, run it again a few minutes later. Then print the link to the UI, forward its port and open the link:
 
 ```bash
 kubectl -n tiller logs deploy/tiller | grep 'tiller ui'   # the link with the API token
@@ -130,6 +130,8 @@ docker compose exec tiller tiller task enqueue T-1   # the ID that `task create`
 ```
 
 ### Kubernetes
+
+In a second terminal, while the port-forward runs:
 
 ```bash
 kubectl -n tiller exec deploy/tiller -- tiller repo add acme/shop
