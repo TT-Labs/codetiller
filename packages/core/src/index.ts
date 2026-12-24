@@ -187,7 +187,7 @@ export {
   proxyHeaderAudit,
   trustedPeer,
 } from './ops/proxy-auth.js'
-export { judgeRedteam, type RedteamResult, redteamSandbox } from './ops/redteam.js'
+export { judgeRedteam, type RedteamResult, redteamRegistry, redteamSandbox } from './ops/redteam.js'
 export { redteamHost } from './ops/redteam-host.js'
 export { RepoProfileSchema } from './profile/profile.js'
 export { containerGbSetting, gbQuantity, workspaceGbSetting } from './sandbox/disk.js'

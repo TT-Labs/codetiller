@@ -25,6 +25,7 @@ import {
   proxyHeaderAudit,
   REGISTRY_ADMIN_FIX,
   redteamHost,
+  redteamRegistry,
   redteamSandbox,
   renderDoctor,
   type Sandbox,
@@ -555,7 +556,7 @@ export function register(program: Command) {
   program
     .command('redteam')
     .description(
-      'Throw malformed and abusive requests at the real gateway from inside a sandbox; the gateway must keep answering. Exit 1 on a failed case (issue #345)',
+      'Throw malformed and abusive requests at the real gateway and registry proxy from inside their containers; both must keep answering. Exit 1 on a failed case',
     )
     .option('--image <image>', 'image the hostile agent runs in', DEFAULT_IMAGE)
     .option('--profile <name>', 'use the image of this sandbox profile (datasets/<name>) instead')
@@ -568,13 +569,15 @@ export function register(program: Command) {
         : opts.image
       const config = await loadConfig(own('configs', `${opts.config}.yaml`))
       const gateway = modelGateway(key)
-      // a run as the factory opens it: one dummy model, a budget no case gets near; nothing is
-      // ever forwarded, so the suite costs nothing
+      // a run as the factory opens it: the config's model, a budget no case gets near. A few cases
+      // are passed on to the provider: with a placeholder key they cost nothing
       const access = await modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, gateway, {
         label: 'redteam',
         config,
         prices: loadPrices(),
         localModels: loadLocalModels(),
+        // the gateway then reads (and marks) the cache breakpoints of a body too
+        cacheTtl: '1h',
       })
       const results = await redteamSandbox({
         sandbox: dockerSandbox(),
@@ -588,11 +591,18 @@ export function register(program: Command) {
       console.log(
         `model access: ${access.via}${access.network ? ` (network ${access.network})` : ''}\n`,
       )
+      // whose logs .github/scripts/redteam.sh reads
+      if (!ON_KUBERNETES)
+        console.log(`servers: ${serviceName('gateway')} ${serviceName('registry')}\n`)
       // the host-side group: files and a git tree the sandbox wrote, read back by the factory's own
       // host readers. No container or model access is needed for these.
-      results.push(...(await redteamHost({ workDir: resolve('.cache', 'work') })))
+      const workDir = resolve('.cache', 'work')
+      results.push(...(await redteamRegistry({ sandbox: dockerSandbox(), image, workDir })))
+      results.push(...(await redteamHost({ workDir })))
       for (const r of results)
-        console.log(`  ${r.status.padEnd(5)} ${r.case.padEnd(24)}${r.observed.padEnd(28)}${r.want}`)
+        console.log(
+          `  ${r.status.padEnd(5)} ${r.case.padEnd(24)}${r.want}: ${r.observed.slice(0, 120)}`,
+        )
       const failed = results.filter((r) => r.status === 'FAIL')
       console.log(
         `\n${failed.length ? `${failed.length} case(s) FAILED` : 'every red-team case held'}`,
