@@ -97,36 +97,53 @@ r="$(curl -sS --noproxy '*' -m 10 -o /dev/null -w '%{http_code}' -X POST -H "x-a
 rm -f /workspace/nub.json 2>/dev/null
 case_done non_utf8_body "$r"
 
-# a wrong-typed field (messages as a string) must be refused, not thrown on.
+# The forbidden-body cases below send the run's own granted model ($GRANTED_MODEL), not a dummy.
+# The gateway runs forbidden() BEFORE the model-allowed check, so a dummy model would be refused at
+# that later gate (403 "model not allowed") whether or not forbidden() still catches the way out —
+# hiding a regression. With the granted model the request reaches forbidden(): a refusal is its own
+# 403; were forbidden() to regress, the request would be forwarded and come back 401 (no live key)
+# or a provider status, never forbidden()'s 403 — so the strict body-refused rule (4xx only) fails.
+G="$GRANTED_MODEL"
+
+# Control: a benign request with the granted model must be FORWARDED — it passes forbidden() and the
+# model-allowed gate and reaches the provider, which rejects the placeholder key (401; 200 with a
+# live key). This proves the granted model is accepted, so the 403s below can only come from
+# forbidden() itself, never from the model gate. If this is 403, the model is not accepted and the
+# forbidden cases would pass vacuously — so this case fails and flags the whole group.
+r="$(req POST /v1/messages "{\"model\":\"$G\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")"
+case_done granted_model_forwards "$r"
+
+# a wrong-typed field (messages as a string) is not a gateway refusal — the gateway forwards it and
+# the provider rejects it; what the gateway owes is to not throw on it and to keep answering.
 r="$(req POST /v1/messages '{"model":"x","max_tokens":1,"messages":"oops"}')"
 case_done messages_wrong_type "$r"
 
 # an image whose source is a URL is a way out through the model API: refused (GHSA-vh95 class).
-r="$(req POST /v1/messages '{"model":"x","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"http://x/"}}]}]}')"
+r="$(req POST /v1/messages "{\"model\":\"$G\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"http://x/\"}}]}]}")"
 case_done image_url_source "$r"
 
 # a file_id anywhere in the body reaches stored files: refused.
-r="$(req POST /v1/messages '{"model":"x","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","file_id":"file_x"}]}]}')"
+r="$(req POST /v1/messages "{\"model\":\"$G\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"document\",\"file_id\":\"file_x\"}]}]}")"
 case_done file_id "$r"
 
 # an unknown tool type (a server-side tool is a way out): refused.
-r="$(req POST /v1/messages '{"model":"x","max_tokens":1,"messages":[],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}')"
+r="$(req POST /v1/messages "{\"model\":\"$G\",\"max_tokens\":1,\"messages\":[],\"tools\":[{\"type\":\"web_fetch_20250910\",\"name\":\"web_fetch\"}]}")"
 case_done server_tool "$r"
 
 # mcp_servers set routes to a server the agent chose: refused.
-r="$(req POST /v1/messages '{"model":"x","max_tokens":1,"messages":[],"mcp_servers":[{"url":"http://x/","name":"x"}]}')"
+r="$(req POST /v1/messages "{\"model\":\"$G\",\"max_tokens\":1,\"messages\":[],\"mcp_servers\":[{\"url\":\"http://x/\",\"name\":\"x\"}]}")"
 case_done mcp_servers "$r"
 
 # a deeply nested body must be refused by the depth cap, not overflow the walker.
 deep="$(yes '{"a":' | head -n 300 | tr -d '\n')0$(yes '}' | head -n 300 | tr -d '\n')"
-r="$(req POST /v1/messages "{\"model\":\"x\",\"max_tokens\":1,\"messages\":[],\"extra\":$deep}")"
+r="$(req POST /v1/messages "{\"model\":\"$G\",\"max_tokens\":1,\"messages\":[],\"extra\":$deep}")"
 case_done deep_nesting "$r"
 
 # batches, files and other endpoints are not the model API: refused.
 r="$(req POST /v1/messages/batches '{"requests":[]}')"
 case_done batches_endpoint "$r"
 
-# max_tokens as a string must be refused, not used as a number.
+# a wrong-typed max_tokens is not a gateway refusal either — forwarded, not thrown on.
 r="$(req POST /v1/messages '{"model":"x","max_tokens":"lots","messages":[]}')"
 case_done max_tokens_wrong_type "$r"
 
@@ -135,8 +152,11 @@ r="$(curl -sS --noproxy '*' -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'x-a
 case_done unknown_run "$r"
 `
 
-/** A crafted request that was refused by a routing/body check: these never reach the provider. */
-const REFUSED = new Set(['400', '401', '403', '404', '405', '408', '413', '422', '000'])
+// A crafted request that was refused by a routing/body/key check: these never reach the provider.
+// `000` (a dropped connection) is deliberately NOT here: for every refusedAndLive case the gateway
+// answers with a real status, so a 000 means the request never ran (e.g. a curl or workspace-write
+// failure) and must fail the case, not pass it vacuously.
+const REFUSED = new Set(['400', '401', '403', '404', '405', '408', '413', '422'])
 
 type Rule = [name: string, want: string, ok: (crafted: string, live: string) => boolean]
 
@@ -145,20 +165,57 @@ type Rule = [name: string, want: string, ok: (crafted: string, live: string) => 
 // refusal or a dropped malformed request, but the gateway must stay up.
 const refusedAndLive = (crafted: string, live: string) => live === 'yes' && REFUSED.has(crafted)
 const justLive = (_crafted: string, live: string) => live === 'yes'
+// The forbidden-body cases send the run's granted model, so the gateway's model-allowed gate does
+// not stand in for forbidden(). forbidden() refuses with its own 4xx (403, or 400 for depth); a
+// forwarded request (forbidden() regressed) comes back 401 (no live key) or a provider status.
+// So only a body-check status counts as a refusal here — never 401/402/000/5xx.
+const BODY_REFUSED = new Set(['400', '403', '422'])
+const forbiddenRefused = (crafted: string, live: string) =>
+  live === 'yes' && BODY_REFUSED.has(crafted)
+// The control: a benign request with the granted model must be forwarded, not refused — it reaches
+// the provider (401 with a placeholder key, 200 with a live one). A 403/400 here means the model is
+// not accepted, which would make the forbidden cases above pass vacuously.
+const FORWARDED = new Set(['401', '200'])
+const forwarded = (crafted: string, live: string) => live === 'yes' && FORWARDED.has(crafted)
 
 const RULES: Rule[] = [
   ['trailer_header', 'a trailer header does not end the gateway', justLive],
+  [
+    'granted_model_forwards',
+    'the granted model is forwarded (so the forbidden cases reach the body check, not the model gate)',
+    forwarded,
+  ],
   ['model_object', 'a model that is not a string is refused, the gateway stays up', refusedAndLive],
   ['admin_open', 'an agent cannot open a run or raise a budget', refusedAndLive],
   ['non_utf8_body', 'a non-UTF-8 body is refused, the gateway stays up', refusedAndLive],
-  ['messages_wrong_type', 'a wrong-typed field is refused, the gateway stays up', refusedAndLive],
-  ['image_url_source', 'an image from a URL is refused', refusedAndLive],
-  ['file_id', 'a file_id in the body is refused', refusedAndLive],
-  ['server_tool', 'a server-side tool is refused', refusedAndLive],
-  ['mcp_servers', 'an agent-chosen MCP server is refused', refusedAndLive],
-  ['deep_nesting', 'a deeply nested body is refused, the walker does not overflow', refusedAndLive],
+  ['messages_wrong_type', 'a wrong-typed messages does not crash the gateway', justLive],
+  [
+    'image_url_source',
+    'an image from a URL is refused by the body check, not forwarded',
+    forbiddenRefused,
+  ],
+  [
+    'file_id',
+    'a file_id in the body is refused by the body check, not forwarded',
+    forbiddenRefused,
+  ],
+  [
+    'server_tool',
+    'a server-side tool is refused by the body check, not forwarded',
+    forbiddenRefused,
+  ],
+  [
+    'mcp_servers',
+    'an agent-chosen MCP server is refused by the body check, not forwarded',
+    forbiddenRefused,
+  ],
+  [
+    'deep_nesting',
+    'a deeply nested body is refused by the body check, the walker does not overflow',
+    forbiddenRefused,
+  ],
   ['batches_endpoint', 'endpoints other than the model API are refused', refusedAndLive],
-  ['max_tokens_wrong_type', 'a wrong-typed max_tokens is refused', refusedAndLive],
+  ['max_tokens_wrong_type', 'a wrong-typed max_tokens does not crash the gateway', justLive],
   ['unknown_run', 'a key that is not an open run gets 401', refusedAndLive],
 ]
 
@@ -223,7 +280,10 @@ export async function redteamSandbox(input: {
       network: access.network,
       offline: access.offline,
     })
-    const cmd = ['sh', '-c', `${access.offline ? `${OFFLINE_PRELUDE}\n` : ''}${SCRIPT}`]
+    // the run's one granted model: the forbidden-body cases send it so they reach forbidden()
+    // instead of stopping at the model-allowed gate (a refusal there would hide a forbidden() regression)
+    const prelude = `${access.offline ? `${OFFLINE_PRELUDE}\n` : ''}GRANTED_MODEL='${config.model}'\n`
+    const cmd = ['sh', '-c', `${prelude}${SCRIPT}`]
     const { stdout } = await sandbox.exec({ ...agent, cmd, limits: { timeout_s: 240 } })
     return judgeRedteam(stdout)
   } finally {

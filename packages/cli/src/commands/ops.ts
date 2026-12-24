@@ -592,7 +592,7 @@ export function register(program: Command) {
       // host readers. No container or model access is needed for these.
       results.push(...(await redteamHost({ workDir: resolve('.cache', 'work') })))
       for (const r of results)
-        console.log(`  ${r.status.padEnd(5)} ${r.case.padEnd(22)}${r.observed.padEnd(28)}${r.want}`)
+        console.log(`  ${r.status.padEnd(5)} ${r.case.padEnd(24)}${r.observed.padEnd(28)}${r.want}`)
       const failed = results.filter((r) => r.status === 'FAIL')
       console.log(
         `\n${failed.length ? `${failed.length} case(s) FAILED` : 'every red-team case held'}`,
