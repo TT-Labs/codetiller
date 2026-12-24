@@ -42,11 +42,12 @@ pnpm lint          # Biome; `pnpm format` fixes what it can
 
 `pnpm test` needs neither Docker nor a model key: unit tests run without either, as in CI. Docker
 is needed to run the factory itself (`pnpm tiller …`, see
-[Run from a clone](docs/install-docker.md#run-from-a-clone)), and an agent run needs `ANTHROPIC_API_KEY`:
+[Quickstart: local computer](docs/quickstart.md#local-computer)), and an agent run needs `ANTHROPIC_API_KEY`:
 use a key of your own with a spend limit. Most issues can be done and tested without an agent run.
 
 The documentation is the Markdown in `docs/`; codetiller.ai renders it from there. Links between
-pages are `page.md#section`, callouts are `> [!NOTE]` / `> [!WARNING]`.
+pages are `page.md#section`, callouts are `> [!NOTE]` / `> [!WARNING]`, and
+`###` sections between `<!-- tabs -->` and `<!-- /tabs -->` are tabs on the website.
 
 ## Layout
 
