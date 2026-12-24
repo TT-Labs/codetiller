@@ -145,7 +145,7 @@ The merge decision fails closed: [Merge decision](configuration-security.md#merg
 
 Otherwise the pull request stays with a human, and the timeline says why (`auto-merge refused on PR #7 …`, `auto-merge waits …`). If GitHub could merge it right away, the factory marks it ready and leaves one comment that a human may merge it. [Auto-merge](configuration-security.md#auto-merge) has every message, and when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
 
-**To stop an auto-merge, comment on the pull request or push to it.** Any comment or review by a person, a `/tiller` comment included (except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark)), or a push by anyone but the factory, turns the factory's auto-merge off for good on that task. The timeline says `auto-merge stays off on PR #7 …`.
+**To stop an auto-merge, comment on the pull request or push to it.** Any comment or review by a person, a `/tiller` comment included (except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark)), or a push by anyone but the factory, turns the factory's auto-merge off for good on that task. The factory's own account does not count (the one it acts as now, or the one that opened the pull request): with a personal token, comment from another account, or switch auto-merge off on GitHub. The timeline says `auto-merge stays off on PR #7 …`.
 
 - A merged pull request sets its task to `COMPLETED`, whether it was merged into the default branch or into the repository's `base`.
 

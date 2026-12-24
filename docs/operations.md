@@ -67,7 +67,7 @@ With `TILLER_GITHUB_APP_ID` set, `doctor` asks GitHub about the [app](configurat
 | `FAIL repo <owner/name>` | The installation is suspended. | **Settings → GitHub Apps → Configure → Unsuspend** on the account it is installed on. |
 | `FAIL repo <owner/name>` | The app lacks `Contents: write` or `Pull requests: write`: no branch, no pull request. | Grant the permissions it names in the app's settings (the line links the page), then accept them on the installation. |
 | `warn repo <owner/name>` | The app lacks `Issues: read`, `Checks: read`, `Commit statuses: read` or `Actions: read`, and what the factory does without each. | As above. |
-
+| `warn dependabot <owner/name>` | The app lacks `Dependabot alerts: read` for a repository whose `security.sources` has `dependabot`. | As above. |
 | `warn code-scanning <owner/name>` | The app lacks `Code scanning alerts: read` for a repository whose `security.sources` has `code-scanning`. | As above. |
 | `warn auto-merge <owner/name>` | For a repository with `security.merge: auto`: the repository does not allow auto-merge or squash merges, its base branch requires no status check (or neither its protection nor its rulesets can be read), or the app lacks `Contents: write` or `Pull requests: write`. | Turn on **Settings → General → Allow auto-merge** and **Allow squash merging**; require a status check on the branch (branch protection or a ruleset); grant the permissions it names. |
 
@@ -302,7 +302,7 @@ An installation uses two disks, and `doctor` checks both:
 
 These are measurements, not quotas: a container can pass a limit by what it writes in 30 seconds (longer on a tree that takes long to walk) before it is stopped. Nothing bounds a dependency volume or a package cache on a Docker host. Give Docker's disk room, keep it apart from the system's, and watch `docker disk` in `doctor`.
 
-When Docker's disk is full, an agent stops with `No space left on device` and its run fails. The task's timeline shows the last lines of its error output. The whole output is in `agent.stderr.log` in the run's artifacts, up to 64 MB: of a longer one the first 48 MB and the last 16 MB are kept, with `[tiller: … bytes of output left out here]` between them.
+When Docker's disk is full, an agent stops with `No space left on device` and its run fails. The task's timeline shows the last lines of its error output. The whole output is in `agent.stderr.log` in the run's artifacts, up to 64 MB: of a longer one the first 48 MB and the last 16 MB are kept, with `[tiller: … bytes of output left out here]` between them. A run that fails with `agent error` and nothing after it wrote no error output.
 
 To free space on Docker's disk:
 
@@ -323,7 +323,7 @@ On the working directory's disk: before every [follow-up run](tasks.md#how-a-fol
 
 The database has a schema version. When a newer factory opens an older database it migrates it, and before changing anything it puts a copy next to it: `tiller.db.before-v<N>`, where N is the version being migrated to.
 
-The copy is the database as the older version left it. If you go back and upgrade again later, it is made again.
+The copy is the database as the older version left it. If you go back and upgrade again later, it is made again. An upgrade that failed and is tried again keeps the copy made at its first attempt.
 
 The copy needs as much free space as the database. If it cannot be made, nothing is changed and the factory does not start; free the space and start it again.
 
@@ -334,7 +334,7 @@ A database written by a newer factory is refused by an older one, with a message
 
 How to upgrade each installation: [Docker](install-docker.md#upgrade), [Kubernetes](install-kubernetes.md#upgrade).
 
-On a Docker host the factory replaces the model gateway itself when it starts and the gateway's script, the model key or a gateway setting has changed. While an open run of another process uses the old gateway, it stays, and new runs fail with an error that says so. One gap is left: with `TILLER_NETWORKS=shared`, or for a run started from another container or host, a run whose agent container has not started yet is not seen; the gateway is replaced and that run fails. On Kubernetes the gateway is a Deployment of its own and keeps running the old version until it is updated and restarted (`kubectl -n tiller rollout restart deploy/tiller-gateway`). An older gateway ignores settings it does not know: with [`factory.followup.cache_ttl: 1h`](configuration-factory.md#factoryfollowup) its runs keep the five-minute cache, and the factory logs that the gateway does not know the setting.
+On a Docker host the factory replaces the model gateway itself when it starts and the gateway's script, the model key or a gateway setting has changed. While an open run of another process uses the old gateway, it stays, and new runs fail with an error that says so until that run has ended (or you end it: `tiller gateway stop`). One gap is left: with `TILLER_NETWORKS=shared`, or for a run started from another container or host, a run whose agent container has not started yet is not seen; the gateway is replaced and that run fails. On Kubernetes the gateway is a Deployment of its own and keeps running the old version until it is updated and restarted (`kubectl -n tiller rollout restart deploy/tiller-gateway`). An older gateway ignores settings it does not know: with [`factory.followup.cache_ttl: 1h`](configuration-factory.md#factoryfollowup) its runs keep the five-minute cache, and the factory logs that the gateway does not know the setting.
 
 ### Upgrading to 0.4.0
 
@@ -351,7 +351,7 @@ In this order:
 What changes:
 
 - **Settings.** An [unknown key](configuration.md#tilleryaml) at the top of `tiller.yaml` or directly under `factory`, which older releases ignored, is an error that names it, and the factory does not start. The database is not touched before that. Correct the key and start again; it may be a setting that never had an effect until now.
-- **Verdicts.** A verification entry from before verdicts were stored gets its verdict from its text.A stored verdict that cannot be read counts as none, and [`merge: auto`](configuration-security.md#merge-decision) does not merge without one.
+- **Verdicts.** A verification entry from before verdicts were stored gets its verdict from its text. A stored verdict that cannot be read counts as none, and [`merge: auto`](configuration-security.md#merge-decision) does not merge without one.
 - **Preflight records.** Records from before the limits, the model or the origin of each limit were kept get the shape of today. For such a record the origin `tiller task show` names next to a limit is approximate; the numbers are the ones the task was judged by.
 - **Pull requests with no push recorded.** The factory records each head it pushes. A pull request from before it did so has none, and is now treated as not the factory's:
   - Auto-merge stays off. If the factory had turned it on, the next sync turns it off and says so on the timeline. This holds for the rest of that task, as after any [takeover by a human](configuration-security.md#auto-merge), also when a push is recorded later: a human merges. What to do before the upgrade depends on whether the factory has turned auto-merge on yet: where it has, let the pull request merge first, or merge it yourself; where it has not, record a push and it still can.
@@ -407,7 +407,7 @@ Run `tiller gateway stop` before you delete a working directory or move it to an
 
 ## A rejected model key
 
-When the model API refuses the factory's key (HTTP 401), every run fails at its first call. The timeline of the task then says `the model API refused the factory's key (401)` in place of `agent error`, for a write run and for a preflight.Without a gateway, or with one older than that count (on Kubernetes, one that was not restarted after the upgrade), the timeline says `agent error` as before. The gateway's log says it when the run closes: `run closed […]: $0.0000 in 0 requests, 0 refused, 3 answered 401: the model API refuses the key`. For a run on an OpenAI model both name `OPENAI_API_KEY`.
+When the model API refuses the factory's key (HTTP 401), every run fails at its first call. The timeline of the task then says `the model API refused the factory's key (401)` in place of `agent error`, for a write run and for a preflight. Without a gateway, or with one older than that count (on Kubernetes, one that was not restarted after the upgrade), the timeline says `agent error` as before. The gateway's log says it when the run closes: `run closed […]: $0.0000 in 0 requests, 0 refused, 3 answered 401: the model API refuses the key`. For a run on an OpenAI model both name `OPENAI_API_KEY`.
 
 A comment on a pull request may be public, so there the factory says only that its access to the model API is not working and that its operator sees why on the task's timeline.
 
@@ -415,7 +415,7 @@ Replace the key where it is kept (`.env`, on Kubernetes the Secret `tiller-secre
 
 ## Model API rate limits
 
-A subscription token or an API key has a rate limit at the model API. A write run, a [preflight assessment](tasks.md#preflight) or an [approach](tasks.md#approach) that ends on that limit (HTTP 429) is not a task failure. A 429 that says the account is out of credit (`insufficient_quota`) does not count: waiting does not pass it, and the run fails. Without a gateway, or with one of an older release, only Claude Code's own error message is recognized.
+A subscription token or an API key has a rate limit at the model API. A write run, a [preflight assessment](tasks.md#preflight) or an [approach](tasks.md#approach) that ends on that limit (HTTP 429) is not a task failure. The gateway counts a 429 as the rate limit only when it carries a `retry-after` header or the API's rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`); any other 429 fails the run. A 429 that says the account is out of credit (`insufficient_quota`) does not count: waiting does not pass it, and the run fails. Without a gateway, or with one of an older release, only Claude Code's own error message is recognized.
 
 What happens then:
 
