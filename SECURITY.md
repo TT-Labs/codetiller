@@ -38,11 +38,11 @@ A new finding gets its regression case in the same change as its fix: in the sui
 the host's reading of a task's tree can show it, in a unit test when only the factory's own logic can.
 A case that fails names the request that did it.
 
-| Cases                                                                                                                    | Where                                                               |
-| ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| Cases                                                                                                                                        | Where                                                                                            |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | Requests to the gateway and the registry proxy: what each refuses and why, broken framing, bodies over each limit, early closes, wrong types | `packages/core/src/ops/redteam-hostile.ts` sends them, `redteam.ts` says what the answer must be |
-| Files and a git tree a sandbox leaves for the host                                                                       | `packages/core/src/ops/redteam-host.ts`                             |
-| What a container can reach: another run, the host, the internet                                                          | [`tiller audit`](docs/trust-boundary.md), which the script runs too |
+| Files and a git tree a sandbox leaves for the host                                                                                           | `packages/core/src/ops/redteam-host.ts`                                                          |
+| What a container can reach: another run, the host, the internet                                                                              | [`tiller audit`](docs/trust-boundary.md), which the script runs too                              |
 
 What a run is charged (a stream closed early, a run at its budget) needs a provider that answers with
 usage and is covered by the unit tests of the gateway (`gateway-limits.test.ts`), not by the suite.
