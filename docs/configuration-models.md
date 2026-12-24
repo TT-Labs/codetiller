@@ -66,11 +66,11 @@ The preflight's report on the timeline says which model's limits applied, for ex
 1. `factory.model_limits.<model>`, for the model the run runs on.
 2. `limits` of the task's agent config, after `extends`.
 
-A read-only run (the preflight, the second reader, the deep reader) keeps its own fixed limits of 30 turns and 600 s, and takes only its budget from this order. A second reader with a `model` of its own ([`factory.review`](configuration-review.md#factoryreview)) takes the budget from that model's entry, not from the task model's; the deep reader likewise from `deep_model`'s.
+A read-only run (the preflight, the approach, the second reader, the deep reader) keeps its own fixed limits of 30 turns and 600 s, and takes only its budget from this order. A second reader with a `model` of its own ([`factory.review`](configuration-review.md#factoryreview)) takes the budget from that model's entry, not from the task model's; the deep reader likewise from `deep_model`'s.
 
-A run that stops at a limit names the setting it was read from: `factory.model_limits.claude-opus-5-5.max_turns` when the model's entry set it, `limits.max_turns` when the agent config did. The same goes for `timeout_s` and `budget_usd`.
+A run that stops at a limit names the setting it was read from: `factory.model_limits.claude-opus-5-5.max_turns` when the model's entry set it, `limits.max_turns` when the agent config did. The same goes for `timeout_s` and `budget_usd`. A run the factory started on its own may have a lower budget, named `what was left today of security.max_cost_usd_per_day`.
 
-The run limits are part of the config the run records, so they change the [config hash](#the-config-hash). `tiller task show` prints the limits of the preflight and of each run, with where each came from. The run's manifest has them under `agent.limits` and `agent.limits_from` (`model`, `config`, or `factory` for the fixed limits of a read-only run). Records and manifests written before `model_limits` existed have no sources and still read.
+The run limits are part of the config the run records, so they change the [config hash](#the-config-hash). `tiller task show` prints the limits of the preflight and of each run, with where each came from. The run's manifest has them under `agent.limits` and `agent.limits_from` (`model`, `config`, `factory` for the fixed limits of a read-only run, or `daily` for a budget cut to what is left of `security.max_cost_usd_per_day`). Records and manifests written before `model_limits` existed have no sources and still read.
 
 See [Recommended settings](#recommended-settings) for values to start from.
 
@@ -147,7 +147,7 @@ limits: { max_turns: 150, timeout_s: 1800, budget_usd: 5 }
 | `harness` | The agent: `claude-code`, `opencode` or `codex`. `claude-code` runs Anthropic models; `opencode` runs [local models](#the-opencode-harness) through the model gateway; `codex` is [not runnable yet](#shipped-configs). The harness decides which models of [`factory.models`](#factorymodels) a task may choose. |
 | `model` | The model, unless the task or the factory default of its harness says otherwise. |
 | `skills` | Factory skills as `name@N`, rendered after the factory's and the repository's. |
-| `prompt_template` | The prompt file. |
+| `prompt_template` | The prompt file of benchmark runs. A task does not use it: its prompts are the templates in `prompts/factory/`. |
 | `repo_map` | `true` or `false`: a [map of the repository](configuration-factory.md#factoryrepo_map) in the agent's context file. Absent: [`factory.repo_map`](configuration-factory.md#factoryrepo_map) for factory runs, off for benchmarks. An absent key leaves the config hash as it was. |
 | `limits.max_turns` | The most turns the agent may take in one run. A backstop against a loop, set high: a turn costs nothing by itself. OpenCode has no turn limit, so on `opencode` it is not enforced and `timeout_s` stops the run. |
 | `limits.timeout_s` | The longest a run may take, in seconds. |
@@ -213,10 +213,10 @@ factory:
 
 ### The config hash
 
-Every config has a content hash over the fully resolved config (after `extends`) and the text of its prompt template. The name is not part of it. Runs record the hash, so two runs are comparable when their hashes match, whatever the files were called at the time.
+Every run records a content hash over its fully resolved config (after `extends`, with the model and limits it ran with), the text of the prompt template and the text of its skills. For a task the template is `prompts/factory/implement.md`. The name is not part of it. Runs record the hash, so two runs are comparable when their hashes match, whatever the files were called at the time.
 
 ```bash
-tiller config add configs/shop-onboarding.yaml     # resolve it, print its hash
+tiller config add configs/shop-onboarding.yaml     # resolve it, print its hash (as a benchmark records it, for a config without skills)
 ```
 
 ### Which config a task uses

@@ -35,7 +35,7 @@ The script takes its settings from the environment:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TILLER_HOME` | `/var/lib/tiller` | The working directory on the host: a directory of its own, which the script gives to uid 1000 and closes to other users. An absolute path without `.` or `..` parts. Refused: `/`, a system directory (`/etc`, `/usr`, `/var`, `/var/lib`, `/srv`, `/opt`, `/tmp` and the like) and a home directory itself (`/root`, `/home/<user>`, your `$HOME`); a directory inside one is fine. On the Docker host the directory must be new, empty, or a working directory of tiller already (it has `tiller.yaml` or `tiller.db`, or the `.env` this script wrote or one that sets a `TILLER_` variable); a symbolic link, or a directory with anything else in it, is refused. |
+| `TILLER_HOME` | `/var/lib/tiller` | The working directory on the host: a directory of its own, which the script gives to uid 1000 and closes to other users. An absolute path without `.` or `..` parts. Refused: `/`, a system directory (`/etc`, `/usr`, `/var`, `/var/lib`, `/srv`, `/opt`, `/tmp` and the like) and a home directory itself (`/root`, `/home/<user>`, your `$HOME`). A directory inside one is fine, except inside `/etc`, `/dev`, `/proc`, `/sys` and `/var/lib/docker`. On the Docker host the directory must be new, empty, or a working directory of tiller already (it has `tiller.yaml` or `tiller.db`, or the `.env` this script wrote or one that sets a `TILLER_` variable); a symbolic link, or a directory with anything else in it, is refused. |
 | `TILLER_PORT` | `4317` | The port on the host. |
 | `TILLER_URL` | `http://127.0.0.1:<port>` | The address people open the UI at. |
 | `TILLER_BIND` | `127.0.0.1` | The address the port is published on. |
@@ -128,7 +128,7 @@ The port is published on `127.0.0.1` only. To let a team reach the UI:
 > [!WARNING]
 > **One token for everybody**
 >
-> Until sign-in through GitHub exists, the API token is the only access control, and everybody who has it can do everything: read transcripts and diffs, queue runs, change settings. Keep the UI on a private network or behind your proxy's own authentication.
+> By default the API token is the only access control, and everybody who has it can do everything: read transcripts and diffs, queue runs, change settings. Keep the UI on a private network, or let people [sign in through a proxy](operations.md#sign-in-through-a-proxy): actions are then recorded per person, but there are still no roles.
 
 ## The working directory
 
@@ -140,7 +140,7 @@ Everything of an installation lives in `TILLER_HOME`:
 | `tiller.db` | The database (SQLite). |
 | `artifacts/` | Transcripts, diffs and manifests of runs. |
 | `.cache/` | Repositories, task workspaces, the UI token. |
-| `tiller.yaml`, `configs/`, `prompts/` | Optional. A file here replaces the one that ships with the image. |
+| `tiller.yaml`, `configs/`, `prompts/`, `skills/` | Optional. A file here replaces the one that ships with the image. |
 
 The directory has the same path inside the factory's container and on the host. That is required: workspaces are mounted into sandbox containers by path, and it is the host's Docker daemon that resolves the path. It belongs to uid 1000, the user of the factory and of every sandbox container, so both can write what the other made.
 
@@ -226,7 +226,7 @@ This builds the factory image on the host, and `tiller setup` builds the sandbox
 
 ## Limits
 
-- Sign-in and roles do not exist; access is by the API token.
+- There are no roles. Access is by the API token, or by [sign-in through a proxy](operations.md#sign-in-through-a-proxy).
 - Backups are yours to do, apart from the copy made before a database migration.
-- Images are published for x86_64 and arm64. Verified on an arm64 Linux host with a regular Docker daemon; rootless Docker and SELinux-enforcing hosts have not been tried.
+- Images are published for x86_64 and arm64. Verified with a regular Docker daemon on x86_64 (every release, in CI) and on an arm64 Linux host; rootless Docker and SELinux-enforcing hosts have not been tried.
 - One factory per working directory. Nothing stops a second one from being started on the same directory, and it must not be.

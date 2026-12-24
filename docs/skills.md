@@ -85,5 +85,5 @@ The manifest of every run lists each skill it carried with its level, its refere
 ## Limits
 
 - No organization level, as noted above.
-- Every skill of a run is rendered in full into the context. There is no selection by task and no loading on demand, so keep skills short.
+- Every skill of a run is rendered in full into the context. There is no selection by task and no loading on demand. All skills of a run together may take about 3,000 tokens (12,000 characters); with more the run fails with `skills exceed context budget`.
 - A repository cannot switch off a factory skill, only replace it by name.

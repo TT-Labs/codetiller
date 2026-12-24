@@ -19,21 +19,21 @@ This split is the main idea of the factory. Questions, answers and review are pa
 - **The factory decides whether a change is verified.** The agent saying it is done is the start of verification, not the result.
 - **A human merges.** The factory opens draft pull requests and never merges one. The one opt-in exception: with [`security.merge: auto`](configuration-security.md#auto-merge), the factory may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges it once the branch protection is satisfied.
 
-Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration-security.md#automatic-queueing) for a repository, the factory queues the tasks it made from that repository's Dependabot and code scanning alerts, within daily limits. A task from an issue is never queued by the factory.
+Three exceptions to the first rule are opt-in. With [`review.fix: auto`](review-loop.md) the factory sends the readers' findings back to the agent before the pull request opens, within a cap on rounds and cost. With `factory.ci.fix: auto` it may send a failing CI result back to the agent, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration-security.md#automatic-queueing) for a repository, the factory queues the tasks it made from that repository's Dependabot and code scanning alerts, within daily limits. The first run of a task from an issue is never queued by the factory.
 
 ## States of a task
 
 | State | Meaning |
 | --- | --- |
 | `IMPORTED` | Created, nothing queued. A task that has not run yet also comes back here when the factory queued it by itself and [the day's cost limit](configuration-security.md#automatic-queueing) is spent before its agent starts; the factory queues it again on a later day. |
-| `QUEUED` | A human asked for a run (or the factory did, with `security.queue: auto`); the worker will pick it up. A part of a split, or a task whose files overlap with work in flight (not a failed task, nor a parked one, nor one in `REVIEW`, `WAITING_FOR_HUMAN` or `PR_OPEN` without activity for `factory.queue.overlap_stale_days`), waits here for its turn; a run or a preflight cut off by the model API's rate limit also comes back here to wait. |
-| `PREFLIGHT` | The read-only assessment before the first run is in progress. |
+| `QUEUED` | A human asked for a run (or the factory did, by one of the [opt-in exceptions](#who-decides-what)); the worker will pick it up. A part of a split, or a task whose files overlap with work in flight (not a failed task, nor a parked one, nor one in `REVIEW`, `WAITING_FOR_HUMAN` or `PR_OPEN` without activity for `factory.queue.overlap_stale_days`), waits here for its turn; a run or a preflight cut off by the model API's rate limit also comes back here to wait. |
+| `PREFLIGHT` | Read-only work before the first run is in progress: the assessment, or the writing of the [approach](configuration-factory.md#factoryapproach). |
 | `RUNNING` | Work on the branch is in progress: the agent is working, the factory is [updating the branch from the base branch](pull-requests.md#when-the-base-branch-moves), or it is [verifying the branch again](cli.md#pull-requests-verification-ci). In all three the task cannot be cancelled until the work ends, and a restart of the worker sets it to `FAILED`. |
-| `WAITING_FOR_HUMAN` | The preflight stopped the task, or the agent asked a question. |
+| `WAITING_FOR_HUMAN` | A person has to act: the preflight stopped the task, the agent asked a question, an approach waits for approval, a vulnerable package has no allowed version to go to, or the day's cost limit was spent before a further run of a task the factory queued. |
 | `REVIEW` | The agent is done but nothing was pushed: there is no GitHub token, or verification failed. A human looks at it locally. |
 | `PR_OPEN` | The verified commit is on the pull request. Review happens there. |
 | `COMPLETED` | The pull request was merged, or a human completed the task. |
-| `FAILED` | The last run ended in an error or a timeout. It can be queued again. |
+| `FAILED` | The last run or preflight ended in an error or a timeout, or the worker was restarted during it. It can be queued again. |
 | `CANCELLED` | The pull request was closed, or a human cancelled the task. |
 
 A run can be queued from `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, `PR_OPEN` and `FAILED`.
@@ -76,7 +76,7 @@ An **agent config** names the agent, the model, the skills, the prompt and the l
 
 ## Manifest
 
-Every run and every preflight writes a `manifest.json`: the repository commits, the factory's version (the one `tiller --version` prints) and commit, the config hash, the model, the limits and where each came from, the image id, the hash of the prompt, each skill with its source and content hash, the hash of the context file and of the [repository map](configuration-factory.md#factoryrepo_map) in it, the human messages the run carried, and the result. `tiller task manifest <runId> --check` tells you whether a run could still be rebuilt from the same inputs.
+Every run, preflight, approach and reading writes a `manifest.json`: the repository commits, the factory's version (the one `tiller --version` prints) and commit, the config hash, the model, the limits and where each came from, the image id, the hash of the prompt, each skill with its source and content hash, the hash of the context file and of the [repository map](configuration-factory.md#factoryrepo_map) in it, the human messages the run carried, and the result. `tiller task manifest <runId> --check` tells you whether a run could still be rebuilt from the same inputs.
 
 ## Worker
 

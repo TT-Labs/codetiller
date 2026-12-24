@@ -7,7 +7,7 @@ When an agent says it is done, the factory does not take its word. It checks the
 
 ## What verification does
 
-Before verification, when the change edited a manifest (`package.json`, `go.mod`, `pyproject.toml`), the factory writes the lockfile: it runs the repository's package manager through the registry proxy, starting from the lockfile of the base commit, and commits the lockfile to the task branch (what that means for a lockfile the agent edited is in [From Dependabot alerts](tasks.md#from-dependabot-alerts)). Verification then runs on that commit. A failed lockfile step counts as a failed verification, and nothing is pushed. For a task of npm, Go or pip Dependabot alerts the factory then checks the version the lockfile resolves the package to: a vulnerable one (for npm, also a deprecated one) fails verification the same way. See [The resolved-version check](#the-resolved-version-check) and [From Dependabot alerts](tasks.md#from-dependabot-alerts).
+Before verification, when the change edited a manifest (`package.json`, `go.mod`, `pyproject.toml`), the factory writes the lockfile: it runs the repository's package manager through the registry proxy, starting from the lockfile of the base commit, and commits the lockfile to the task branch (what that means for a lockfile the agent edited is in [From Dependabot alerts](tasks.md#from-dependabot-alerts)). Verification then runs on that commit. A failed lockfile step counts as a failed verification, and nothing is pushed. For a task of npm, Go or pip Dependabot alerts the factory then checks the version the lockfile resolves the package to: a vulnerable one (for npm, also a deprecated one the change brought in) fails verification the same way. See [The resolved-version check](#the-resolved-version-check) and [From Dependabot alerts](tasks.md#from-dependabot-alerts).
 
 1. **A clean export.** The factory exports the commit from its own git directory. Nothing the agent left in its workspace outside the commit comes along.
 2. **A fresh container, without network.** No model key, no route anywhere.
@@ -21,8 +21,8 @@ The result is `pass`, `fail` or `error`, with the reasons spelled out on the tas
 
 The **baseline** is the same suite run at the commit the change is measured from: where the verified head left the task's base branch, the merge-base of the task's base commit and the head. That is the task's base commit while the head contains it, which is the usual case. Verification, the [lockfile step](#what-verification-does), the readings, the [merge decision](configuration-security.md#merge-decision)'s file rules and `tiller task diff` all measure the change from this one commit, so a head from before an [update](pull-requests.md#when-the-base-branch-moves) is never seen as undoing what the base branch merged later. A head whose base cannot be told (it shares no history with the task's base commit) is not verified: the verdict is `verification error: the base of the change cannot be told: …`, and nothing is pushed. The baseline is computed once per task and cached, for the commit it ran at; a change measured from another commit runs it again. It answers the question "what was true before this change", and it changes what counts:
 
-- **Only tests that passed at the baseline count.** A test that already failed before the change is listed as known and not held against it.
-- **A test that passed at the baseline must still run and pass.** This is the rule the next section is about.
+- **Only tests that passed at the baseline count.** A test that already failed before the change is counted in the verdict (`1 already failing at base`) and not held against it.
+- **A test that passed at the baseline must still run and pass.** See [Removed tests fail verification](#removed-tests-fail-verification).
 
 When a task is [updated](pull-requests.md#when-the-base-branch-moves) to a newer base branch, the baseline is taken again at the new base.
 
@@ -107,7 +107,7 @@ At the limit the test is taken off the repository's list, and the task's log say
 
 The dashboard's **Settings** page lists each repository's unstable tests under the repository, with what the runs saw and the clean runs since a test was last seen differ.
 
-The agent is told too. The instructions of a task's first run end with a section **Known unstable tests** that names the repository's unstable tests (the first 50), so the agent does not chase a failure of one.
+The agent is told too. The task text of a first run, and of a follow-up run in a fresh session, ends with a section **Known unstable tests** that names the repository's unstable tests (the first 50), so the agent does not chase a failure of one.
 
 A known-unstable test is no evidence, whatever it did: it cannot back a criterion of the task, and it is not [proof](#the-proof-of-a-security-fix) of a security fix, also when it failed without the change and passed with it. An added test whose id is listed as unstable is named under "Added tests that also pass without this change (no evidence for it)" with `(known unstable)` after it.
 
@@ -116,7 +116,7 @@ A known-unstable test is no evidence, whatever it did: it cannot back a criterio
 The simplest way to make a failing test pass is to delete it. So a test that passed at the baseline and no longer runs — deleted, skipped, or in a suite that stopped collecting — **fails verification like a failing test**. The verdict names the tests:
 
 ```text
-verification failed
+verification failed: 2 tests no longer run
 
 No longer run (passed before this change):
 - src/cart.test.ts > applies a percentage discount
@@ -151,7 +151,7 @@ The factory keeps a list of such files and reports every changed one in the verd
 - what a coding agent loads, in any directory and any case of letters: `.claude`, `.claude-plugin`, `.codex`, `.opencode`, `.agents`, `.cursor`, `.gemini`, `.continue`, `.clinerules`, `.cursorrules` and `.windsurfrules` (a directory, a file or a link of that name), `.mcp.json`, `opencode.json`, `.aider.conf.yml`, `.github/copilot-instructions.md` and `.github/instructions/`, the context files `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md` and `GEMINI.md`, and `.ignore` and `.rgignore`, which hide files from an agent's search and from linters. A file that a context file pulls in by reference (`@path` in a `CLAUDE.md`) can be any file and is not on the list,
 - and the profile's own `sensitive_paths`.
 
-The list holds what a test, lint or type-check command reads by itself. A bundler's configuration (`rollup`, `webpack`, `tsup`) is not on it: a repository whose tests build first names it in `sensitive_paths`. Of a `package.json` only the `scripts` are compared: a runner configured by a key of `package.json` (`jest`, `mocha`, `eslintConfig`, `babel`) is not told apart from the change's dependencies, so such a repository keeps that configuration in the runner's own file.
+The list holds what a test, lint or type-check command reads by itself. A bundler's configuration (`rollup`, `webpack`, `tsup`) is not on it: a repository whose tests build first names it in `sensitive_paths`. 
 
 ```text
 This change modifies how it is checked:
@@ -173,7 +173,7 @@ tiller task verify T-1 --accept-checks
 
 ## A report is not the exit code
 
-Tests run the agent's code, and that code can reach the file the test report is written to. It cannot set the exit code of the test runner. So a report that shows no failing test while the test command itself failed is an **error**, not a pass.
+Tests run the agent's code, and that code can reach the file the test report is written to. It cannot set the exit code of the test runner. So a report that shows no failing test while the test command itself failed is an **error**, not a pass, unless the command already did the same at the baseline (a coverage threshold that is not met, say).
 
 The report is read only when it is a regular file of at most 64 MB, enough for more than 100,000 tests. A link, a pipe, a directory or a larger file in its place counts as no report, never as a part of one, and the suite's log ends with the reason (`[tiller: the test report was not read: it is larger than 67108864 bytes]`).
 
@@ -194,7 +194,7 @@ A task made of Dependabot alerts comes with a claim: after this change, the advi
 | --- | --- | --- |
 | npm | `pnpm-lock.yaml`, `npm-shrinkwrap.json` and `package-lock.json` (v2/v3), `yarn.lock`, `bun.lock`; an exact version in `package.json` | semver; also checked against the registry's deprecated versions |
 | Go | the `go.mod` beside each `go.mod` or `go.sum` an alert names, as `go mod tidy` left it | Go semver (`v` prefix, `+incompatible`) |
-| pip | `requirements*.txt` (`==` pins), `poetry.lock`, `uv.lock`; without a lockfile, `==` pins in `pyproject.toml`'s `[project]` dependencies | PEP 440 order |
+| pip | `requirements*.txt` (`==` pins), `poetry.lock`, `uv.lock`; without a lockfile, `==` pins in `pyproject.toml`: the `[project]` dependencies, optional dependencies and `[dependency-groups]` | PEP 440 order |
 
 The check fails closed: what cannot be read does not pass. A lockfile that does not parse (`uv.lock` and `poetry.lock` are read by a TOML parser), a JSON lockfile that gives a key twice, a `package-lock.json` of version 3 that still has the legacy `dependencies` tree or one of version 2 whose legacy tree locks the package at other versions than `packages` does (npm 6 installs from that tree, npm 7 and later from `packages`), a `pnpm-lock.yaml` or Yarn Berry `yarn.lock` with a YAML anchor, alias, merge key (`<<`) or tag, a Yarn Berry entry whose `version` is not the version of its `resolution` (yarn installs the resolution), a Go pseudo-version (`v0.0.0-20231011155231-abcdef123456`, a commit and not a release), a `replace` by a directory or another module, a requirement that is not pinned with `==` to one version, a requirements file or `pyproject.toml` that no longer names the package (it lists what the project asks for, not everything installed; only a lockfile without the package counts as removed), a package from git, a directory, a tarball or a URL rather than the registry or index (`cannot read pnpm-lock.yaml: its entry lodash@https://codeload.github.com/… of lodash is not a version from the registry`; not the repository's own workspace package of that name, nor another package's git source), and an alert whose range is not known each fail verification, naming the file and why. An alert of a covered ecosystem on a file the check does not read (`Pipfile.lock`, `setup.py`, `vendor/modules.txt`) fails verification too: `cannot read Pipfile.lock: the factory does not read Pipfile.lock for pip alerts (it reads …)`. Only alerts of an ecosystem the check does not cover at all (Maven, Cargo, …) are `skipped`: the verification note says so, and nothing is proven.
 

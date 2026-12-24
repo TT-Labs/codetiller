@@ -40,7 +40,7 @@ Tiller-Run: 1
 Refs: #74
 ```
 
-Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its first character (`@`, `#`, `<`, `!`, `&`, or the `/` before the number in a URL), in prose and in code alike, so the text reads as written.
+Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its `@`, `#`, `GH-`, `<`, `!` or `&`, or after the `/` before the number in a URL, in prose and in code alike, so the text reads as written.
 
 > [!WARNING]
 > Posted text carries an invisible character at these places, also inside code blocks. Take a command, a package name or a link from the code or the diff, not by copying it from a comment: `npm i @scope/pkg` copied from one does not run, and the URL of an issue or pull request does not open.
@@ -53,7 +53,7 @@ A break is made only where GitHub's syntax can begin one of these, so most text 
 - `&` where an entity is complete (`&#64;`, `&amp;`): `?a=1&b=2` in a URL and `&mut x` stay.
 - The language of a code fence GitHub draws instead of showing (`mermaid`, `geojson`, `topojson`, `stl`), because a diagram can fetch an image or a style sheet: the block shows as text. Mathematics (`$…$`) is left as it is.
 
-A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space at the same places, for mentions and references only: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. A `#` before a word gets the space too (`PROJ-9 #close` becomes `PROJ-9 # close`: the commands other trackers read in commit messages), except a colour (`#fff`); `C#` stays. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
+A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space after every `@` before a word (also inside one: `pkg@1.2.3` becomes `pkg@ 1.2.3`), after every `#` before a digit, in `GH-12`, in thread URLs and in HTML entities: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. A `#` before a word gets the space too (`PROJ-9 #close` becomes `PROJ-9 # close`: the commands other trackers read in commit messages), except a colour that starts with a letter (`#fff`); `C#` stays. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
 
 ### When a pull request is already open for the branch
 
@@ -69,7 +69,7 @@ The task's state tells you where the verified work is:
 | State | Meaning |
 | --- | --- |
 | `PR_OPEN` | The verified head is on the pull request. |
-| `REVIEW` | The agent is done but nothing was pushed: no token, or verification failed. |
+| `REVIEW` | The agent is done but nothing was pushed. The timeline says why: no token, verification failed, no changes, the task started from another branch, or GitHub refused the push. |
 
 ## Sending work back with a comment
 
@@ -99,7 +99,7 @@ Some words after `/tiller` are commands to the factory and never reach the agent
 | `/tiller park` | [Parks the task](#a-pull-request-that-waits-on-purpose): overlapping tasks no longer wait for it. |
 | `/tiller unpark` | Takes it up again, with the base branch brought in. |
 
-`update` and `ci` are commands when they are the whole comment, a signature after `—` aside. With more words they are a message for the agent.
+`update` and `ci` (also `fix ci`) are commands when they are the whole comment, a final `.` or `!` and a signature after `—` aside. With more words they are a message for the agent.
 
 ### How to write `/tiller park` and `/tiller unpark`
 
@@ -187,7 +187,7 @@ tiller task ci T-1          # what CI says
 tiller task ci T-1 --fix    # send the failing checks and the end of their logs to the agent
 ```
 
-A failure can go back to the agent in three ways: `tiller task ci <id> --fix`, the button on the task, or `/tiller ci` on the pull request. The agent gets the names of the failing checks and the end of the failing jobs' logs. A `/tiller ci` that cannot be carried out (CI has not failed, or the pull request is at a commit the factory did not push) is answered on the pull request with the reason (`CI not sent to the agent: …`), and the timeline notes it.
+A failure can go back to the agent in three ways: `tiller task ci <id> --fix`, the button on the task, or `/tiller ci` on the pull request. The agent gets the names of the first 5 failing checks and the end of their logs. A `/tiller ci` that cannot be carried out (CI has not failed, or the pull request is at a commit the factory did not push) is answered on the pull request with the reason (`CI not sent to the agent: …`), and the timeline notes it.
 
 What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 
@@ -199,7 +199,7 @@ What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 
 A failure is never sent twice for the same commit. With `auto`, a failure at a commit the factory did not push is not sent; the timeline says so once per commit (`CI failure at 1a2b3c4 not sent to the agent: …`).
 
-The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` for the job logs. Without them the CI of that repository is not followed, the log names it, and the rest of the sync goes on, the CI of other repositories included. The factory asks again every hour, so a permission you grant later needs no restart. `tiller doctor` tells you per repository whether CI is readable.
+The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` for the job logs. With only one of the first two, the factory follows what it can read, and a partial `passed` never lets a pull request merge without a human. With neither, the CI of that repository is not followed, the log names it, and the rest of the sync goes on. Without `Actions: read` the agent gets no logs. The factory asks again every hour, so a permission you grant later needs no restart. `tiller doctor` tells you per repository whether CI is readable.
 
 ## Limits
 

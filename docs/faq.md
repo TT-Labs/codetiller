@@ -46,7 +46,7 @@ Comment on the task's pull request with a line that starts with `/tiller`, follo
 
 ## What does a run cost?
 
-What the model API charges for it, capped by the budget of the run (`budget_usd` in the agent config, 5 USD by default). `factory.model_limits.<model>.budget_usd` in `tiller.yaml` overrides it for runs on that model. The gateway counts the spend from the API's answers and stops the run at the budget. A run on a [local model](configuration-models.md#factorylocal_models) costs nothing per token. codetiller itself is free. See [Configuration](configuration-models.md#agent-configs) and [Recommended settings](configuration-models.md#recommended-settings).
+What the model API charges for it, capped by the budget of the run (`budget_usd` in the agent config, 5 USD by default). `factory.model_limits.<model>.budget_usd` in `tiller.yaml` overrides it for runs on that model. The gateway counts the spend from the API's answers and stops the run at the budget. A run on a [local model](configuration-models.md#factorylocal_models) costs nothing per token. codetiller itself is free. See [Agent configs](configuration-models.md#agent-configs) and [Recommended settings](configuration-models.md#recommended-settings).
 
 ## What happens when a task is too large or unclear?
 
@@ -58,7 +58,7 @@ Yes, side by side: `tiller task attempts T-1 --models claude-opus-5-5,claude-son
 
 ## What does it need from GitHub?
 
-A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, read access to checks if the factory should follow the repository's CI, and `Dependabot alerts` or `Code scanning alerts` read, needed only for a repository that takes work from those alerts. Or a [GitHub App](configuration-server.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
+A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, read access to checks if the factory should follow the repository's CI, and `Dependabot alerts` or `Code scanning alerts` read, needed only for a repository that takes work from those alerts. Or a [GitHub App](configuration-server.md#github-app) so the factory acts under its own identity. `Issues` write is needed as well if an [MCP client](mcp.md) creates tasks as issues. `tiller doctor` says what is missing, per repository.
 
 ## How do I improve how the agent works?
 

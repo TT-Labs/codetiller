@@ -283,7 +283,7 @@ Options of `tiller analyze`:
 | --- | --- |
 | `tiller benchmark --dataset <name> --config <name>` | Runs a config over a dataset, in parallel, with a hard budget cap. |
 | `tiller run --task <id> --config <name> --dataset <name>` | One task, one config: agent in the sandbox, verification, stored. `--dataset <name>` names the dataset; `--keep-workspace` keeps the workspace. |
-| `tiller compare <a> <b>` | Paired per-task comparison of two benchmarks. `--split train\|holdout\|all`. |
+| `tiller compare <a> <b>` | Paired per-task comparison of two benchmarks. `--split train\|holdout\|all` (default `all`). |
 | `tiller gate <baseline> <candidate>` | The eval gate for a skill or config change: evidence as markdown. Exit 2 when the rule says keep. |
 | `tiller noise --dataset <name>` | Rerun noise of a dataset from stored benchmarks: what delta a comparison can detect, at what cost. |
 | `tiller improve --benchmark <name> --dataset <name> --skill <name>` | Failed train runs → labelled clusters → a proposed learned skill, for review. |
@@ -338,7 +338,7 @@ See [Evals](evals.md).
 
 | Command | What it does |
 | --- | --- |
-| `tiller dataset mine <dir> --repo <owner/name>` | Proposes task drafts from merged pull requests that close an issue and change tests. `--since <date>`, `--limit <n>` (default 300 pull requests scanned). |
+| `tiller dataset mine <dir> --repo <owner/name>` | Proposes task drafts from merged pull requests that close an issue and change tests. `--since <date>` (merged on or after; default `2026-07-01`), `--limit <n>` (default 300 pull requests scanned). |
 | `tiller dataset infer <dir>` | Drafts → tasks: runs the hidden tests at base and fix, derives the tests that must go from failing to passing, keeps the valid ones. `--repeats <n>` (default 2), `--only <id>`. |
 | `tiller dataset validate <dir>` | The oracle check per task: hidden tests fail at base, pass at fix. `--task <id>`, `--repeats <n>` (default 2). |
 | `tiller dataset split <dir>` | A seeded train and holdout split, written to `split.yaml`. `--holdout <ratio>` (default 0.4), `--seed <n>` (default 1). |
@@ -349,5 +349,5 @@ See [Evals](evals.md).
 | Code | Meaning |
 | --- | --- |
 | `0` | Done. |
-| `1` | An error, or a failed check: `doctor`, `audit`, `task manifest --check`, a sync or import with errors. |
+| `1` | An error, or a failed check: `doctor`, `setup`, `audit`, `redteam`, `dataset validate`, `task manifest --check`, a sync or import with errors. |
 | `2` | A negative answer that is not an error: `repo add` when the profile does not run, `gate` when the verdict is to keep the baseline. |

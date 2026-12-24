@@ -39,5 +39,5 @@ codetiller produces the commit and then verifies it against the state before the
 - You want an assistant while you write code. Use an interactive agent.
 - You cannot run a Linux machine with Docker or a Kubernetes cluster.
 - Your tests need services such as a database, a private package registry, or a JVM toolchain. These are not covered yet.
-- You need sign-in and roles today. Access is by one API token.
+- You need roles today. People sign in through an authenticating proxy or share one API token, and everyone may do everything.
 - Your code host is not GitHub.

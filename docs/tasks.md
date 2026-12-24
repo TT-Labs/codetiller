@@ -19,13 +19,13 @@ The task is created in state `IMPORTED` and gets an id such as `T-1`. Nothing ru
 
 | Option | Meaning |
 | --- | --- |
-| `--repo <owner/name>` | The repository. It must be onboarded, or have a `.factory/factory.yaml`. |
+| `--repo <owner/name>` | The repository. It must be onboarded, have a `sandbox:` in its `.factory/factory.yaml`, or be given a profile with `--dataset`. |
 | `--title`, `--body`, `--body-file <file>` | What to do. Write it as you would for an engineer who has not seen the code. |
 | `--config <name>` | The agent config. Default `default`. |
 | `--ref <ref>` | The branch to start from. Default: the repository's [`base`](configuration-factory.md#base) in `tiller.yaml`, else its default branch. The pull request still targets the base branch. |
 | `--model <id>` | Run on this model instead of the default. One of `factory.models` for the harness of `--config`. |
 | `--enqueue` | Queue the first run right away. |
-| `--dataset <name>` | Use a sandbox profile from `datasets/<name>/profile.yaml` of the working directory instead of the repository's own. |
+| `--dataset <name>` | Use the sandbox profile in `datasets/<name>/profile.yaml` of the working directory when the repository has none: its own `.factory/factory.yaml`, then the one from onboarding, come first. |
 
 ### From GitHub issues
 
@@ -33,7 +33,7 @@ Open issues that carry the repository's label (`tiller` by default, set at [onbo
 
 Import never queues a run. An imported task waits in `IMPORTED` until a human queues it. Its pull request will say `Closes #N` for the issue it came from.
 
-Intake needs a GitHub credential (the app or `TILLER_GITHUB_TOKEN`) with `Issues: read`.
+Intake needs a GitHub credential (the app or `TILLER_GITHUB_TOKEN`) with `Issues: read`. An [MCP client](mcp.md) that opens an issue for each task needs `Issues: read and write`.
 
 ### From Dependabot alerts
 
@@ -103,7 +103,7 @@ The command comes from the profile's [`lock`](repositories.md#the-profile). A `.
 
 uv's index URL is kept in the form the lockfile had (`https://pypi.org/simple`), so a lock changes only the packages that changed.
 
-The step runs on every delivery whose change touches a manifest, so a lockfile that is already in step costs one container and no commit.
+The first delivery that touches a manifest runs the step even when the lockfile is already in step: that costs one container and no commit.
 
 A manifest the change deletes or moves away is no module of the head: a deleted Go module is not tidied (the module it moved to is), and a lockfile whose own manifest next to it is gone is not updated. A deleted workspace member's `package.json` still updates the lockfile of its workspace.
 
@@ -157,7 +157,7 @@ tiller task enqueue T-1
 tiller task enqueue T-1 "Use the validation helper in src/validate.ts"
 ```
 
-Queuing is the human decision to spend a run on a task. The one exception: a repository with [`security.queue: auto`](configuration-security.md#automatic-queueing) lets the factory queue its tasks from alerts, within daily limits. The optional message goes to the agent: an answer to its question, feedback on its work, a direction. The worker picks up queued runs; `tiller ui` and `tiller daemon` host it, and `tiller task run` executes the queue in the foreground until it is empty.
+Queuing is the human decision to spend a run on a task. For a task's first run there is one exception: a repository with [`security.queue: auto`](configuration-security.md#automatic-queueing) lets the factory queue its tasks from alerts, within daily limits. The optional message goes to the agent: an answer to its question, feedback on its work, a direction. The worker picks up queued runs; `tiller ui` and `tiller daemon` host it, and `tiller task run` executes the queue in the foreground until it is empty.
 
 A run can be queued when the task is `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, `PR_OPEN` or `FAILED`.
 
@@ -383,7 +383,7 @@ The timeline shows each step as an **Approach** entry: who asked for it, the age
 > [!NOTE]
 > Approving or correcting an approach, and asking for one, is a person's decision. It is refused for [MCP](mcp.md#what-stays-with-a-person) clients.
 
-Acceptance criteria (#28) are a separate, related step: the approach says how the agent will do the task, acceptance criteria say what the finished change must do.
+
 
 ## What a run does
 

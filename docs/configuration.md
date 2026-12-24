@@ -15,7 +15,7 @@ A file in the working directory replaces the one of the same name that ships wit
 
 ## tiller.yaml
 
-Every key is optional. A complete example with the defaults:
+Every key is optional. An example with the defaults. `model_limits`, `models`, `projects` and `repos` are filled in to show their form; their default is empty:
 
 ```yaml
 factory:
@@ -76,7 +76,7 @@ factory:
   # Recommended: continue: fresh, cache_ttl: 5m.
   followup: { continue: resume, cache_ttl: 5m }
 
-  # models a human may choose in the UI or with `tiller task model`, per harness
+  # models a human may choose in the UI or with `tiller task model`, per harness. Default: none.
   models:
     claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
 
@@ -113,7 +113,7 @@ prices: {}
 #   mcp: { enabled: false, tools: [read], write_calls_per_day: 50, create_task: issue }
 ```
 
-A key that is no setting, at the top level or directly under `factory`, is an error that names it and, when one is close, the key it was probably meant to be: `tiller.yaml: unknown key factory.reviw (did you mean factory.review?)`. So is YAML that does not parse. Every command that reads the file stops there, `tiller ui`, `tiller daemon` and `tiller doctor` included, with exit code 1 and nothing started. Check a file you edited with `tiller doctor` before you restart the factory.
+A key that is no setting, at the top level or directly under `factory`, is an error that names it and, when one is close, the key it was probably meant to be: `tiller.yaml: unknown key factory.reviw (did you mean factory.review?)`. So is YAML that does not parse. Every command that reads the file stops there, `tiller ui`, `tiller daemon` and `tiller doctor` included, with exit code 1 and nothing started. Check a file you edited with `tiller doctor` before you restart the factory. It does not check the values of `prices` and `factory.run_volume_days`, nor on Docker those of `factory.workspace_gb` and `factory.container_gb`: a broken one stops `tiller ui` and `tiller daemon` at their start.
 
 Top-level keys that start with `x-` are yours, for example to hold a value that YAML anchors point to. The file is read before the database is opened, so a refused file leaves the database as it was.
 

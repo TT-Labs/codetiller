@@ -30,7 +30,7 @@ What the factory does with a request:
 
 The token keeps working next to the proxy, for the API and automation.
 
-What a signed-in person does is recorded under their name: tasks they create, messages, queued runs, accepted removed tests and changed check files, model choices, splits, attempts, and completed or cancelled tasks. Changes to settings are recorded too. The task's timeline shows the name, and `tiller task show` prints it in parentheses. Where the token was used, or a command ran on the CLI, the entry says `human` without a name.
+What a signed-in person does is recorded under their name: tasks they create, messages, queued runs, accepted removed tests and changed check files, model choices, splits, attempts, and completed or cancelled tasks. Changes to settings are recorded too. The task's timeline shows the name, and `tiller task show` prints it in parentheses. Where the token was used, or a command ran on the CLI, there is no name: the dashboard shows `you` on a message and nothing on other entries, `tiller task show` prints `human`.
 
 Everyone the proxy lets in may do everything the token allows. The factory has no roles yet.
 
@@ -115,7 +115,7 @@ Permissions the factory needs on GitHub, for the app or for a fine-grained perso
 | --- | --- |
 | `Contents: read and write` | Cloning, pushing task branches. |
 | `Pull requests: read and write` | Opening draft pull requests, reading and answering comments. |
-| `Issues: read` | Importing labelled issues. |
+| `Issues: read`, or `read and write` | Importing labelled issues. Write: opening an issue for an MCP client ([`create_task: issue`](#servermcp)). `tiller doctor` checks read only. |
 | `Dependabot alerts: read` | Importing [Dependabot alerts](tasks.md#from-dependabot-alerts), for a repository with `dependabot` in [`security.sources`](configuration-security.md#security). `tiller doctor` checks it for such a repository. |
 | `Code scanning alerts: read` | Importing [code scanning alerts](tasks.md#from-code-scanning-alerts), for a repository with `code-scanning` in [`security.sources`](configuration-security.md#security). `tiller doctor` checks it for such a repository. |
 | `Checks: read`, `Commit statuses: read` | Following the repository's CI. |

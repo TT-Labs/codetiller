@@ -11,7 +11,7 @@ Commands on this page are written as `tiller …`. See [how commands are invoked
 tiller doctor
 ```
 
-`doctor` measures what an installation needs before its first task. It makes no billed model call and changes nothing outside a scratch directory. It exits with code 1 when a check fails.
+`doctor` measures what an installation needs before its first task. It makes no billed model call. It opens the database, and so creates it or [upgrades it](#upgrades-and-the-database) when it is from an older version: stop a factory of an older version first. Nothing else outside a scratch directory is changed. It exits with code 1 when a check fails.
 
 | Check | What is measured |
 | --- | --- |
@@ -29,10 +29,11 @@ tiller doctor
 | `local models` | With [`factory.local_models`](configuration-models.md#factorylocal_models) set: the server answers `GET <url>/models` from a container on Docker's default bridge, the network the gateway reaches it from (with `host.docker.internal` as the Docker host), and how many models it serves. A failure when it does not answer or the answer is not an OpenAI-compatible model list; a warning for a model in `factory.local_models.models` it does not serve, and on Kubernetes, which has no local route. |
 | `forge` | Who the factory is on GitHub: a [GitHub App](configuration-server.md#github-app) or a personal token. For the app: its key is readable and GitHub accepts it ([below](#the-github-app)). For the token: GitHub says whose it is. A failure when GitHub refuses the token (401: invalid, expired or revoked) or does not answer; the repositories are then not checked. A warning without either: no private repositories, no pushes, no pull requests, no issue intake. |
 | `factory.repos <owner/name>` | A warning for each [`factory.repos`](configuration-factory.md#factoryrepos) entry whose repository the factory does not know: neither onboarded nor in `factory.projects`. Its settings apply once it is. |
-| `repo <owner/name>` | For each onboarded repository: the credential reaches it, it may push, and its CI is readable. For an app: it is installed there, the installation is not suspended, and it has accepted the permissions a task uses ([below](#the-github-app)). |
+| `repo <owner/name>` | For each onboarded repository and each one in `factory.projects`: the credential reaches it, it may push, and its CI is readable. For an app: it is installed there, the installation is not suspended, and it has accepted the permissions a task uses ([below](#the-github-app)). |
 | `dependabot <owner/name>` | For each repository with `dependabot` in [`security.sources`](configuration-security.md#security): its Dependabot alerts are readable. For an app: it was granted `Dependabot alerts: read`. For a personal token: reading the alerts works. A warning when not: no task comes from them. |
 | `auto-merge <owner/name>` | For each repository with [`security.merge: auto`](configuration-security.md#auto-merge): the repository allows auto-merge and squash merges, the base branch (`base`, else the default branch) requires at least one status check through branch protection or a ruleset, and the credential may mark a pull request ready and turn on auto-merge. For an app, that means the app was granted `Contents: write` and `Pull requests: write`; for a personal token, that its role allows a push. A warning names each requirement that is missing: its pull requests then stay with a human. |
 | `code-scanning <owner/name>` | The same for each repository with `code-scanning` in `security.sources`: its code scanning alerts are readable (`Code scanning alerts: read`). A 404 for a personal token usually means code scanning is not set up there. |
+| `base <owner/name>` | For each repository with [`factory.repos.<owner/name>.base`](configuration-factory.md#base): the branch exists. A failure when it does not or cannot be read: no task of the repository can be created. Create the branch, or correct or remove `base`. |
 
 Each line is `ok`, `warn` or `FAIL`. A warning means the factory works with less; a failure means tasks cannot run. Lines that are not `ok` carry what to do about it:
 
@@ -122,7 +123,7 @@ The factory's API needs a token for every call, reads included: transcripts and 
 To get the link again, read the factory's log:
 
 ```bash
-docker compose -f deploy/compose.yaml logs tiller | grep 'tiller ui'     # Docker
+docker compose logs tiller | grep 'tiller ui'     # Docker, in the directory of compose.yaml
 kubectl -n tiller logs deploy/tiller | grep 'tiller ui'                  # Kubernetes
 ```
 
@@ -412,7 +413,7 @@ Run `tiller gateway stop` before you delete a working directory or move it to an
 
 ## A rejected model key
 
-When the model API refuses the factory's key (HTTP 401), every run fails at its first call. The timeline of the task then says `the model API refused the factory's key (401)` in place of `agent error`, for a write run and for a preflight. The factory knows it from the model gateway's count of the 401 answers: did the run's last model call end on one? Without a gateway, or with one older than that count (on Kubernetes, one that was not restarted after the upgrade), the timeline says `agent error` as before. The gateway's log says it when the run closes: `run closed […]: $0.0000 in 0 requests, 0 refused, 3 answered 401: the model API refuses the key`.
+When the model API refuses the factory's key (HTTP 401), every run fails at its first call. The timeline of the task then says `the model API refused the factory's key (401)` in place of `agent error`, for a write run and for a preflight. The factory knows it from the model gateway's count of the 401 answers: did the run's last model call end on one? Without a gateway, or with one older than that count (on Kubernetes, one that was not restarted after the upgrade), the timeline says `agent error` as before. The gateway's log says it when the run closes: `run closed […]: $0.0000 in 0 requests, 0 refused, 3 answered 401: the model API refuses the key`. For a run on an OpenAI model both name `OPENAI_API_KEY`.
 
 A comment on a pull request may be public, so there the factory says only that its access to the model API is not working and that its operator sees why on the task's timeline.
 
@@ -420,18 +421,18 @@ Replace the key where it is kept (`.env`, on Kubernetes the Secret `tiller-secre
 
 ## Model API rate limits
 
-A subscription token or an API key has a rate limit at the model API. A write run or a [preflight assessment](tasks.md#preflight) that ends on that limit (HTTP 429) is not a task failure. The factory recognizes it by the model gateway's count of the 429 answers the run received: did the run's last model call end on one? The gateway counts a 429 as the rate limit only when it carries a `retry-after` header or the API's rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`). A 429 that says the account is out of credit (`insufficient_quota`) is not counted: waiting does not pass it, and the run fails as before. Without a gateway, or with one older than that count, the factory reads Claude Code's own error message: a result marked as an error whose text begins with `API Error` and names the 429 or the rate limit, or with `usage limit reached`. The final text of other agents (OpenCode, Codex) is the agent's own writing and is never read for this.
+A subscription token or an API key has a rate limit at the model API. A write run, a [preflight assessment](tasks.md#preflight) or an [approach](tasks.md#approach) that ends on that limit (HTTP 429) is not a task failure. The factory recognizes it by the model gateway's count of the 429 answers the run received: did the run's last model call end on one? The gateway counts a 429 as the rate limit only when it carries a `retry-after` header or the API's rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`). A 429 that says the account is out of credit (`insufficient_quota`) is not counted: waiting does not pass it, and the run fails as before. Without a gateway, or with one older than that count, the factory reads Claude Code's own error message: a result marked as an error whose text begins with `API Error` and names the 429 or the rate limit, or with `usage limit reached`. The final text of other agents (OpenCode, Codex) is the agent's own writing and is never read for this.
 
 What happens then:
 
 - The run is recorded with its cost, which counts like the cost of any other run.
 - The task goes back to `QUEUED` with the timeline entry `model API rate limit on <model>; retrying at <time> (retry <n> of 5)`.
 - The worker starts no run on that model, for any task, before that time. Tasks on other models run as usual. The wait is 5 minutes, doubled for each further run of the task cut off in a row (10, 20, 40 minutes), up to 1 hour. If the last 429 of the run carried a `retry-after` header, the wait is at least that long (an answer that succeeds after a 429 clears it). A subscription's usage limit says when it resets, and the wait lasts until then.
-- The retry resumes the agent's session with the messages the cut-off run carried. A cut-off update from the base branch is retried as that same update. The cut-off run delivers nothing and comments on no pull request.
+- The retry resumes the agent's session with the messages the cut-off run carried. A cut-off update from the base branch is retried as that same update. The cut-off run delivers nothing. It comments on an open pull request only when no retry is left.
 - If the task left the run meanwhile (a restarted factory failed it), nothing retries it, and the entry says so: `model API rate limit on <model>; held until <time>; enqueue again to retry`. The messages stay pending for the run you queue.
 - If the task's sixth run in a row is cut off (after 5 retries), the task is `FAILED` (`model API rate limit on <model>; held until <time>; 6 runs in a row cut off; enqueue again to retry`). Queuing it again starts the count over.
 
-A held task whose model is changed (`tiller task model`, the task page, `enqueue --model`) starts at once on its new model; the old model stays held. `/tiller update` and `/tiller ci` on the pull request of a queued task are left unanswered until the task leaves the queue, then carried out. The waits are read back from the timeline, so a restarted worker keeps them. `tiller task run` waits for a held task rather than exiting with it still queued.
+A held task whose model is changed (`tiller task model`, the task page) starts at once on its new model; the old model stays held. `/tiller update` and `/tiller ci` on the pull request of a queued task are left unanswered until the task leaves the queue, then carried out. The waits are read back from the timeline, so a restarted worker keeps them. `tiller task run` waits for a held task rather than exiting with it still queued.
 
 The read-only preflight assessment is treated the same way. A cut-off assessment is recorded with its cost and the preflight verdict `rate_limited`, and the task goes back to `QUEUED` with the same timeline entry, back-off and count of retries. When the back-off ends, the assessment runs again, and its cost includes what the cut-off assessments spent. It gets no verdict and does not stop at `WAITING_FOR_HUMAN`. After 5 retries in a row the task is `FAILED`, as above. An assessment does not start on a held model either.
 
@@ -450,7 +451,7 @@ Everything of an installation is in its working directory (on Kubernetes: the `t
 | `tiller.db` | Tasks, runs, benchmarks and settings are gone. |
 | `artifacts/` | Transcripts, diffs and manifests of past runs are gone. |
 | `.env` and the GitHub App's key file (Docker), or the Secrets `tiller-secrets` and `tiller-github-app` (Kubernetes) | Credentials must be entered again; a lost app key can be replaced by generating a new one in the app's settings. |
-| `tiller.yaml`, `configs/`, `prompts/` | Your changes to the defaults are gone. |
+| `tiller.yaml`, `configs/`, `prompts/`, `skills/` | Your changes to the defaults are gone. |
 | `.cache/` | Rebuilt on demand, except task workspaces: a task in progress loses uncommitted work of its agent. Work the factory committed is on the task branch, and after a verified run on GitHub. |
 
 ## Sandbox images and missing tools

@@ -25,7 +25,7 @@ acme/shop at 4be7c1d2
   · checks: typecheck (apps/web), go vet (apps/api)
 
 baseline check
-  default          103 tests, 0 failing at the base  (41 s, again 39 s)
+  main             103 tests, 0 failing at the base  (41 s, again 39 s)
     unstable: src/cart.test.ts > applies the discount  (pass then fail)
   apps-api         32 tests, 0 failing at the base  (9 s, again 9 s)
   check typecheck (apps/web)   passes  (12 s)
@@ -57,10 +57,10 @@ What is not compared:
 `tiller repo list` shows them per repository:
 
 ```text
-acme/shop                        onboarding profile         label tiller  ok at 4be7c1d2: default: 103 tests, 0 failing; apps-api: 32 tests, 0 failing
+acme/shop                        onboarding profile         label tiller  ok at 4be7c1d2: main: 103 tests, 0 failing; apps-api: 32 tests, 0 failing
                                  security: off
                                  unstable tests: 1
-                                   default · src/cart.test.ts > applies the discount  (pass then fail, seen 2026-12-19)
+                                   main · src/cart.test.ts > applies the discount  (pass then fail, seen 2026-12-19)
 ```
 
 > [!NOTE]
@@ -74,11 +74,11 @@ Verification runs a failing one once more and reports it apart; the run's instru
 | --- | --- | --- |
 | JavaScript, TypeScript | npm (`package-lock.json`, or `npm-shrinkwrap.json`, which wins), pnpm, yarn, bun | vitest, jest, `node --test` |
 | Go | Go modules | `go test` |
-| Python | uv (`uv.lock`), pip (`requirements.txt`), a `pyproject.toml` alone | pytest |
+| Python | uv (`uv.lock`), pip (`requirements.txt`), a `pyproject.toml` or `setup.py` alone; only where there are `test_*.py` or `*_test.py` files | pytest |
 
-Several of them in one repository work: a web app next to a Go service becomes one profile with two suites. Checking scripts are picked up by name — the package scripts `typecheck`, `type-check`, `tsc`, `lint` and `build`, and `go vet` for Go modules. A `build` script is run as a check, so a change that breaks the build (a bundle, a package that does not compile with its own tsconfig) fails verification. Like every check it also runs at the base commit, so a build lengthens verification; and checks run offline, so a build that needs the network fails at the base as well and checks nothing.
+Several of them in one repository work: a web app next to a Go service becomes one profile with two suites. Checking scripts are picked up by name: `typecheck`, `type-check`, `tsc`, `lint` and `build` of the root `package.json`, or of each package when the root has none of them, and `go vet` for Go modules. A `build` script is run as a check, so a change that breaks the build (a bundle, a package that does not compile with its own tsconfig) fails verification. Like every check it also runs at the base commit, so a build lengthens verification; and checks run offline, so a build that needs the network fails at the base as well and checks nothing.
 
-Detection says what it could not work out instead of guessing. A JavaScript package without a lockfile, or one whose test runner is not recognised, is named in the notes, and you complete the file by hand.
+Detection says what it could not work out instead of guessing. A root `package.json` without a lockfile, or a test runner that is not recognised, is named in the notes, and you complete the file by hand. JavaScript is recognised only with a `package.json` at the root of the repository (one only in a subdirectory is skipped without a note); Go modules and Python projects up to three directories deep.
 
 ## Commit the profile
 
@@ -121,7 +121,7 @@ preflight:
 | `toolchains` | Ways to install and test. The first one whose `lockfile` exists at the checked-out commit is used. |
 | `toolchains[].lockfile` | Its content keys the dependency volumes, together with the tree's [install inputs](trust-boundary.md#which-install-a-tree-gets) (package scripts and settings, package manager configuration and hooks): a change to any of them is a new install. |
 | `toolchains[].setup` | The install command. It runs in its own container, with access to the package registries through the proxy and to nothing else. Keep it to the package manager's install (`pnpm install --frozen-lockfile`, `go mod download`, `uv sync`, joined with `&&` and `cd`). A setup that does more (`make deps`, a script, `pnpm build`), or that installs the repository as a copy (`pip install .`, `uv sync --no-editable`), puts something made from the sources into the volume: every commit then gets an install of its own ([Which install a tree gets](trust-boundary.md#which-install-a-tree-gets)). Prefer an editable install (`-e .`). |
-| `toolchains[].lock` | The command that updates the lockfile from the manifests. After a change to a manifest the factory runs it through the registry proxy and commits the lockfile; see [From Dependabot alerts](tasks.md#from-dependabot-alerts). The factory's own command for that lockfile starts from the lockfile of the base commit; any other command given here runs on the change as it is, the agent's lockfile included, and the second reader is told so. Absent: derived from the lockfile's name; for Go, `go mod tidy` in each module whose `go.mod` changed and is still there at the head (a `lock` given for Go runs once, and each changed module's `go.mod` and `go.sum` are taken back). A suite with a `lockfile` takes one too. |
+| `toolchains[].lock` | The command that updates the lockfile from the manifests. After a change to a manifest the factory runs it through the registry proxy and commits the lockfile; see [From Dependabot alerts](tasks.md#from-dependabot-alerts). The factory's own command for that lockfile starts from the lockfile of the base commit; any other command given here runs on the change as it is, the agent's lockfile included, and the second reader is told so. Absent: derived from the lockfile's name, except for `poetry.lock` and `bun.lockb`, where a changed manifest fails the lockfile step until you name a command here; for Go, `go mod tidy` in each module whose `go.mod` changed and is still there at the head (a `lock` given for Go runs once, and each changed module's `go.mod` and `go.sum` are taken back). A suite with a `lockfile` takes one too. |
 | `toolchains[].deps` | Where installed dependencies live: paths in the workspace (`node_modules`, `.venv`) or absolute ones (Go's module cache). Each is a volume filled once by `setup` and mounted read-only into agent and test containers. Default `node_modules`. |
 | `toolchains[].test` | The test command. `{{out}}` is the path the report must be written to; `{{files}}` is replaced by test files when only some are run. |
 | `toolchains[].cache` | A volume for the package manager's cache, one per repository, so a reinstall downloads little. Only installs on the repository's own commits (a task's base commit, onboarding) read and write it. An install for a change's tree runs without it and downloads through the registry proxy. |

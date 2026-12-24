@@ -53,7 +53,7 @@ tiller dataset validate datasets/shop
 tiller dataset split datasets/shop --holdout 0.4 --seed 1
 ```
 
-- `mine` proposes task drafts from merged pull requests that close an issue and change tests.
+- `mine` proposes task drafts from merged pull requests that close an issue and change tests. Write `profile.yaml` first: it reads it. It uses the `gh` command line tool, sees only JavaScript and TypeScript tests (`*.test.ts`, `*.spec.js` and the like), and skips pull requests merged with a merge commit or with more than 10 files changed beside the tests.
 - `infer` turns drafts into tasks: it runs the hidden tests at the base and at the fix, derives which tests go from failing to passing, and keeps the tasks where that is stable.
 - `validate` is the oracle check per task: the hidden tests fail at the base and pass at the fix. A test listed by name in `pass_to_pass` must be in the report at both.
 - `split` writes a seeded split into train and holdout.
@@ -85,7 +85,7 @@ tiller benchmark --dataset shop --config default --repeats 3
 | `--name <name>` | | A name to refer to the benchmark by. |
 | `--only <ids>` | | Comma-separated task ids. |
 
-Each run: a fresh workspace at the base commit, the agent in its sandbox, then the hidden tests are put in and the suite runs in a fresh container. The agent never sees the hidden tests. `tiller run --task <id> --config <name> --dataset <name>` does one task once.
+Each run: a fresh workspace at the base commit, the agent in its sandbox, then the hidden test files are put in and run in a fresh container (the whole suite only when the test command has no `{{files}}`). The agent never sees the hidden tests. `tiller run --task <id> --config <name> --dataset <name>` does one task once.
 
 A run whose tests could not be run (the container did not start, or left no report) counts as an `error`, not as a `fail` of the agent. A change that does not apply is a `fail`, and so is one after which a test the task lists by name (`fail_to_pass`, or a `pass_to_pass` list) is missing from the report.
 
@@ -149,7 +149,7 @@ The candidate is promoted when one of these holds:
 - **The success gain is real**, by the two conditions above.
 - **There is no detectable loss of success, and it is cheaper or faster:** cost per success or duration per run drops by 15 % or more, and that drop holds.
 
-"No detectable loss" means the success delta is not below zero by more than rerun noise — and that noise itself is within ±10 percentage points. A comparison too noisy to see a large loss cannot vouch that there is none. The verdict states how large a loss the data could still hide.
+"No detectable loss" means the success delta is zero or above, or below zero by no more than rerun noise, with that noise itself within ±10 percentage points. A comparison too noisy to see a large loss cannot vouch that there is none. The verdict states how large a loss the data could still hide.
 
 ### A fixed reference
 
@@ -181,7 +181,7 @@ Change the default to `fresh` only when it delivers no fewer fixes, no `*` on a 
 > [!NOTE]
 > **A replay costs money**
 >
-> Each round runs two write runs and up to two readings. The command says the expected cost first (twice what the rounds cost when recorded) and asks; without a terminal it needs `--yes`. No round starts once `--max-usd` is spent. The spend is the factory's own, shown by `tiller analyze` on its `followups` line, and in no task's cost. Nothing is recorded on the tasks.
+> Each round runs two write runs and up to two readings. The command says the expected cost first (twice what the rounds cost when recorded; the readings come on top) and asks; without a terminal it needs `--yes`. No round starts once `--max-usd` is spent. The spend is the factory's own, shown by `tiller analyze` on its `followups` line, and in no task's cost. Nothing is recorded on the tasks.
 
 ### `cache_ttl`: five minutes or an hour
 
@@ -204,5 +204,5 @@ The dashboard shows benchmarks per dataset, the paired comparison with train, ho
 ## Limits
 
 - The benchmark commands were built and used on Docker. They were not run on Kubernetes.
-- Datasets are built from GitHub repositories whose pull requests close issues and change tests. A repository without that history gives few tasks.
+- Datasets are built from GitHub repositories whose pull requests close issues and change tests. A repository without that history gives few tasks, and `mine` finds none in a Go or Python repository: write its task files by hand.
 - Benchmarks on public repositories measure the agent on those repositories. Whether a result carries to yours is a question only a dataset from your own history answers.

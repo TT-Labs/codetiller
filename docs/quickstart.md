@@ -66,7 +66,7 @@ ok   git            git version 2.51.0
 ok   sandbox image  codetiller/base:dev (3f9a1c2b7d10)
 ok   workspaces     /home/you/codetiller: the same files for tiller and a container, written by both
 ok   docker disk    48.2 GB free in /var/lib/docker (docker's images, containers and volumes)
-ok   database       schema version 4
+ok   database       schema version 22
 ok   disk           212.4 GB free in /home/you/codetiller
 ok   concurrency    at most 2 tasks at once (factory.max_concurrent)
 ok   model key      ANTHROPIC_API_KEY is set; the model API accepts it
@@ -83,7 +83,7 @@ A check that fails says what to do about it. On macOS the usual one is `workspac
 pnpm tiller repo add acme/shop
 ```
 
-Onboarding looks at the repository, proposes how to install its dependencies and run its tests, and then proves the proposal by running it: one install and every test suite once, at the default branch. It prints a `.factory/factory.yaml` for you to commit to the repository. Until that file is merged the factory uses its own copy, so you can go on right away. Details: [Add a repository](repositories.md).
+Onboarding looks at the repository, proposes how to install its dependencies and run its tests, and then proves the proposal by running it: one install and every test suite twice (a test whose outcome differs is recorded as unstable; `--single-baseline` runs each once), at the default branch. It prints a `.factory/factory.yaml` for you to commit to the repository. Until that file is merged the factory uses its own copy, so you can go on right away. Details: [Add a repository](repositories.md).
 
 The command exits with code 2 when the proposed profile does not run.
 

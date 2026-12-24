@@ -61,7 +61,7 @@ codetiller is young. The path from a task to a verified draft pull request is te
 - Services for tests (databases), private registries, JVM.
 - Skills shared across an organization.
 
-Most pages of these docs end with a Limits section for their own area. The open work is in the [issues on GitHub](https://github.com/TT-Labs/codetiller/issues).
+Many pages of these docs end with a Limits section for their own area. The open work is in the [issues on GitHub](https://github.com/TT-Labs/codetiller/issues).
 
 ## What it sends out
 

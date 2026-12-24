@@ -36,7 +36,7 @@ Two images are published with every release, for x86_64 and arm64:
 
 If the cluster cannot pull from `ghcr.io`, copy both images to your registry (or build them from the repository at the release's tag: `images/factory/Dockerfile` from the repository root, `images/base`). Then set `newName` in `kustomization.yaml` to your factory image, and the environment variable `TILLER_BASE_IMAGE` in `kubernetes/tiller.yaml` to your sandbox image.
 
-In `tiller.yaml`, the `--url` argument is the address people will open the UI at. Leave `http://127.0.0.1:4317` if you will use a port-forward; set your ingress address otherwise. The server answers only to the address it was told.
+In `tiller.yaml`, the `--url` argument is the address people will open the UI at. Leave `http://127.0.0.1:4317` if you will use a port-forward; set your ingress address otherwise. The server answers only to that address and to `127.0.0.1` and `localhost` on port 4317.
 
 ## 3. Create the namespace and the secrets
 
@@ -217,7 +217,7 @@ A starting factory removes the pods a killed one left and waits up to 10 seconds
 
 Download the archive of the new release as in [step 1](#1-get-the-manifests) (it overwrites the files in `kubernetes`, so keep your edits elsewhere first), carry over what you changed in your copy (`--url`, `newName`, `TILLER_BASE_IMAGE`, if you set them; for a copied sandbox image use the new release's tag), and apply again. Repositories onboarded without an image of their own move to the new sandbox image. The database is migrated when the new factory opens it: see [Operations](operations.md#upgrades-and-the-database).
 
-The gateway and the registry proxy are Deployments of the factory image; restart them with `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`. The factory and the registry proxy must be of the same release, with `registry.yaml` and `network.yaml` of that release applied: the factory grants each Go install its modules at the proxy, and a proxy that takes no grant (no `TILLER_REGISTRY_ADMIN_TOKEN` in `tiller-secrets`, or a policy that keeps the factory out) fails those installs with `registry proxy did not take the grant of Go modules`.
+The gateway and the registry proxy run the factory image, so applying a new release replaces their pods too. Where the image reference did not change (a tag of your own that you reuse), restart them: `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`. The factory and the registry proxy must be of the same release, with `registry.yaml` and `network.yaml` of that release applied: the factory grants each Go install its modules at the proxy, and a proxy that takes no grant (no `TILLER_REGISTRY_ADMIN_TOKEN` in `tiller-secrets`, or a policy that keeps the factory out) fails those installs with `registry proxy did not take the grant of Go modules`.
 
 Then run `tiller doctor` and `tiller audit` again.
 
