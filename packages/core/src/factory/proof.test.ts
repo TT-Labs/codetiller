@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
@@ -357,6 +365,44 @@ it("dependencies are installed on the pristine export, before the reader's files
   expect(req.volumes?.every((v) => v.readonly)).toBe(true)
 })
 
+it('an adopted test an install made huge is not read, and other findings still get their result', async () => {
+  const { deps, ws, repo } = await fixture()
+  const content = 'expired fail expected 401'
+  mkdirSync(join(ws, 'src'), { recursive: true })
+  writeFileSync(join(ws, FILE), content)
+  const head = (await repo.commitAll('adopted')) as string
+  const { sandbox } = deps
+  const growing: Sandbox = {
+    exec: async (req) => {
+      const tree = req.mounts?.find((m) => m.container === '/workspace')?.host
+      if (tree && !req.cmd.join(' ').includes('RUNTESTS') && existsSync(join(tree, FILE)))
+        truncateSync(join(tree, FILE), 1024 ** 3)
+      return sandbox.exec(req)
+    },
+  }
+  const other = 'src/other.test.ts'
+  const { results } = await proveFindings(
+    { ...deps, sandbox: growing, repoName: 'o/grow' },
+    head,
+    [
+      { path: FILE, content },
+      { path: other, content },
+    ],
+    [
+      claim('expired', 'expected 401'),
+      finding({ id: 2, test: other, test_name: 'proof > expired', assertion: 'expected 401' }),
+    ],
+    { present: new Set([FILE]) },
+  )
+  expect(results.map((r) => [r.state, r.detail])).toEqual([
+    [
+      'claimed',
+      'may not be added: after the install the file at the head is larger than 1048576 bytes',
+    ],
+    ['proven', 'expected 401'],
+  ])
+})
+
 it('blank, short and match-everything assertions prove nothing', () => {
   for (const a of [' ', '   ', 'expected', '/.*/', '/(?:)/', '/[\\s\\S]*/', '/.+/', '/x?/', '/(/'])
     expect(assertionProblem(a), a).toBeDefined()
@@ -623,4 +669,27 @@ it("a re-run after a fix: a pass counts only when the runner's exit code agrees 
   })
   // the reader's first run (on the branch) is judged as before
   expect(judgeProof(claim, passed(1))).toMatchObject({ outcome: 'passed' })
+})
+
+it('an install that puts a link where the test goes gets nothing written through it', async () => {
+  const { deps, head, requests } = await fixture()
+  const out = tempDir('tiller-proof-out-')
+  const { sandbox } = deps
+  const swapping: Sandbox = {
+    exec: async (req) => {
+      const tree = req.mounts?.find((m) => m.container === '/workspace')?.host
+      if (tree && !req.cmd.join(' ').includes('RUNTESTS') && !existsSync(join(tree, 'src')))
+        symlinkSync(out, join(tree, 'src'))
+      return sandbox.exec(req)
+    },
+  }
+  const { results } = await proveFindings(
+    { ...deps, sandbox: swapping, repoName: 'o/swap' },
+    head,
+    [{ path: FILE, content: 'expired fail expected 401' }],
+    [claim('expired', 'expected 401')],
+  )
+  expect(readdirSync(out)).toEqual([])
+  expect(results[0]?.detail).toBe('may not be added: after the install it runs through src, a link')
+  expect(requests).toHaveLength(0)
 })

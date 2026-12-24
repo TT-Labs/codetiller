@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { RepoProfileSchema } from '../profile/profile.js'
 import { pipeAt } from '../util/pipe.testing.js'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { ensureDeps, RUN_PREFIX, repoSlug, setupCopiesSources, setupEcosystems } from './deps.js'
 import { DockerSandbox, type ExecRequest, type Sandbox } from './sandbox.js'
 
@@ -1063,4 +1064,23 @@ it('a name that leads out of the tree through a link is not followed: nothing of
     return first(await ensureDeps(host().sandbox, profile, ws, 'o/r', noLog, BASE))
   }
   expect(await inTree('A')).not.toBe(await inTree('B'))
+})
+
+it('a lockfile behind a link out of the tree says nothing of what is there', async () => {
+  const outside = tempDir('tiller-lock-out-')
+  const ws = tempDir('tiller-lock-ws-')
+  symlinkSync(outside, join(ws, 'web'))
+  const profile = RepoProfileSchema.parse({
+    image: 'i',
+    toolchains: [
+      { lockfile: 'web/lock', setup: 'x', test: 't', cache: { volume: 'v', path: '/c' } },
+    ],
+    parser: 'vitest-json',
+  })
+  const volume = async (text: string) => {
+    writeFileSync(join(outside, 'lock'), text)
+    const { volumes } = await ensureDeps(host().sandbox, profile, ws, 'o/r', () => {})
+    return volumes[0]?.name
+  }
+  expect(await volume('A')).toBe(await volume('B'))
 })

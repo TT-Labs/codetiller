@@ -1461,6 +1461,17 @@ it('restoring the scripts of a package.json never reads or writes through a link
   expect(v.log).toContain('x/package.json is a link')
 })
 
+it('a package.json too large to be one fails the run: its scripts are not taken as put back', async () => {
+  const { base, deps, change } = await verifyFixture()
+  mkdirSync(join(deps.repo.workTree, 'x'))
+  const pkg = { scripts: { test: 'true' }, description: 'a'.repeat(16 * 1024 * 1024) }
+  writeFileSync(join(deps.repo.workTree, 'x', 'package.json'), JSON.stringify(pkg))
+  const head = await change({ 'x.test.ts': 'adds pass\nsubtracts pass\n' })
+  const v = await verifyCommit(deps, base, head)
+  expect(v).toMatchObject({ status: 'fail', baseChecks: { status: 'error' } })
+  expect(v.log).toContain('x/package.json is larger than 16777216 bytes')
+})
+
 it('ids are relative to the directory of the toolchain, changed paths to the repository root', async () => {
   // pytest classnames and go packages of `cd py && pytest` / `cd go && go test ./...`
   expect(

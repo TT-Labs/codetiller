@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { parse as parseToml } from 'smol-toml'
 import { installFile } from '../profile/install-files.js'
@@ -8,6 +8,7 @@ import type { InstallAccess } from '../sandbox/registry.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { stableStringify } from '../util/hash.js'
 import { linkFree } from '../util/links.js'
+import { type Read, readRegular } from '../util/read.js'
 import { isAncestor } from './git-read.js'
 import { detailOf, type WorkEvent } from './model.js'
 import type { TaskRepo } from './repo.js'
@@ -134,12 +135,13 @@ function concerns(install: Pick<Install, 'lockfile' | 'lock'>, path: string): bo
   return dir === '' || path.startsWith(`${dir}/`)
 }
 
-/** A regular file at `path` under `root`, never through a link; null = none there. */
-async function readRegular(root: string, path: string): Promise<Buffer | null> {
-  if (!(await linkFree(root, path))) return null
-  const st = await lstat(join(root, path)).catch(() => null)
-  if (!st?.isFile()) return null
-  return readFile(join(root, path))
+/** the most bytes of a lockfile that are read: as much as git gives up of one */
+const LOCKFILE_MAX = 64 * 1024 * 1024
+
+/** What a step left at `path` under `root`; `missing` = no regular file of its own there. */
+async function readOut(root: string, path: string): Promise<Read> {
+  const st = (await linkFree(root, path)) ? await lstat(join(root, path)).catch(() => null) : null
+  return st?.isFile() ? readRegular(join(root, path), LOCKFILE_MAX) : { refused: 'missing' }
 }
 
 /**
@@ -716,13 +718,20 @@ async function runSteps(
       }
     }
     for (const out of s.outputs) {
-      const raw = await readRegular(tree, out)
-      if (raw === null) {
+      const read = await readOut(tree, out)
+      if ('refused' in read && read.refused !== 'missing')
+        return { status: 'fail', note: `lockfile step refused: ${out} is ${read.refused}` }
+      if ('refused' in read) {
         // left as it is, the change's own lockfile would pass for the package manager's
         if (from.get(out) === null)
           return {
             status: 'fail',
             note: `lockfile step failed: the change adds ${out}, and \`${s.command}\` does not write it. Remove it.`,
+          }
+        if (edited.includes(out))
+          return {
+            status: 'fail',
+            note: `lockfile step failed: the change edits ${out}, and \`${s.command}\` leaves none. Put it back as the base commit has it.`,
           }
         continue
       }
@@ -732,7 +741,7 @@ async function runSteps(
       )
       let text: Buffer
       try {
-        text = unproxy(raw, access)
+        text = unproxy(read.bytes, access)
       } catch (e) {
         return { status: 'fail', note: `lockfile step failed: ${out}: ${(e as Error).message}` }
       }

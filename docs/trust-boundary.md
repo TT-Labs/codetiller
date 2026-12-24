@@ -269,6 +269,29 @@ What stays with the change: its own tree is installed by its own code. A hook th
 
 Tests run the agent's code. The verification container has no network at all and no model key. See [Verification](verification.md).
 
+## Files a sandbox wrote
+
+Code in a sandbox decides what is at every path it can write: a link to a file of the host, a pipe nobody writes to, a file of any size. The factory reads some of these files itself. It does so after the container has ended, on Docker and on Kubernetes with the same code: a path is not followed through a link out of the tree, a pipe is not waited on, and what is read into memory has a limit.
+
+| What the factory reads | Written by | How |
+| --- | --- | --- |
+| The test report (`report.json`) | verification, a proof run | regular file only, no link, 64 MB |
+| The work tree, as a commit | the agent | git with a directory of its own beside the tree, no hooks, no configuration of the tree; pipes and devices removed first |
+| Manifests and lockfiles, to choose the install and for its key | the agent, through its commit | regular files inside the tree. Read whole up to 256 KB, a list of requirements up to 64 MB; of a larger one the hash, and past 64 MB its size and time of change |
+| `go.mod`, to name the tests of a run | verification | regular file inside the tree, 16 MB |
+| The lockfile a lockfile step made | the package manager | regular file, no link on the way, 64 MB |
+| `package.json` and workspace files whose checks are put back | the agent, through its commit | no link at the file, none on the way out of the tree, 16 MB, before anything runs in that export |
+| The agent's context file (`CLAUDE.md`, `AGENTS.md`), to put it back | the agent | regular file, links only inside the tree, 16 MB |
+| Sources, for whether anything imports a dependency | the agent | no links, 2 MB a file |
+| Tests a reader wrote | the reader | no links, 64 KB each, 20 files |
+| Such a test the head has already, to compare it | the agent, and the install of a proof run | no links, regular file, 1 MB |
+| The agent's saved session, when a follow-up is replayed | the agent | regular files, no links, 256 MB |
+| A pod's output, on Kubernetes only | every pod | regular file only, no link, 64 MB; also while the pod runs |
+
+Where the factory writes into such a tree (the reader's tests, a lockfile), it checks the way there for links after the last container that could change it has ended.
+
+**Why these are not read inside a container.** The report could be printed by a second container that has it mounted read-only. On Kubernetes that would change nothing: a pod's output reaches the factory as a file on its volume, which the factory opens in the same way. On Docker it would cost one more container for each suite. The report would be no more trustworthy either, since the tests run as the same user that writes it: the factory compares it with the runner's exit code. The other entries need the whole tree, or a file in its place in it.
+
 ## What a reader loads from the tree it reads
 
 The second reader and the deep reader run a coding agent in an export of the commit under review: a tree the write agent made. A coding agent normally configures itself from the directory it starts in, so that tree could steer its own reading: a hook that hides a file from the reader or adds text to every prompt, an MCP server, a skill.

@@ -1,10 +1,11 @@
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, join, posix, relative } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import type { RepoProfile, Suite } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
+import { readRegular } from '../util/read.js'
 import { runTests, type TestRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
 import type { TaskRepo } from './repo.js'
@@ -163,6 +164,9 @@ async function headRefusal(deps: ProofDeps, head: string, path: string, present 
   return undefined
 }
 
+/** the most bytes of a test the head has already that are compared with the reader's */
+const ADOPTED_MAX = 1024 * 1024
+
 /**
  * Why `path` may not be written into the exported tree: a component that is a link (by `lstat`,
  * one by one), anything already at the path, or a path that resolves elsewhere than it reads or
@@ -183,8 +187,10 @@ async function treeRefusal(profile: RepoProfile, tree: string, path: string, exp
     if (i === parts.length - 1) {
       if (expected === undefined) return 'something is at that path in the head already'
       if (!st.isFile()) return 'the file at the head is not a regular file'
-      const there = await readFile(dir, 'utf8')
-      if (there.trimEnd() !== expected.trimEnd())
+      // a reader's test is small; an install may have put anything in its place
+      const there = await readRegular(dir, ADOPTED_MAX)
+      if ('refused' in there) return `the file at the head is ${there.refused}`
+      if (there.bytes.toString('utf8').trimEnd() !== expected.trimEnd())
         return 'the file at the head is not the test as the reader wrote it'
       break
     }
@@ -607,14 +613,23 @@ export async function proveFindings(
             tree: head,
           })
         : undefined
+      // The install ran code of the head with the tree writable: what was no link may be one now,
+      // and the test the reader wrote another. Its container is gone: nothing changes after this.
+      const add: string[] = []
       for (const path of put) {
+        const there = opts.present?.has(path) ? (byPath.get(path) as ProofFile).content : undefined
+        const why = await treeRefusal(deps.profile, tree, path, there)
+        if (why) refused.set(path, `may not be added: after the install ${why}`)
+        else add.push(path)
+      }
+      for (const path of add) {
         if (opts.present?.has(path)) continue
         await mkdir(join(tree, posix.dirname(path)), { recursive: true })
         // `wx`: a new file only, never through whatever might have appeared at the path
         await writeFile(join(tree, path), (byPath.get(path) as ProofFile).content, { flag: 'wx' })
       }
       const groups = new Map<string, { suite?: Suite; files: string[] }>()
-      for (const path of put) {
+      for (const path of add) {
         const suite = suiteOf(deps.profile, path)
         const key = suite?.name ?? 'main'
         const g = groups.get(key) ?? { ...(suite ? { suite } : {}), files: [] }

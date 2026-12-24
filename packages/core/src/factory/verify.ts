@@ -5,7 +5,7 @@ import type { Parser, RepoProfile } from '../profile/profile.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { stableStringify } from '../util/hash.js'
-import { readInside } from '../util/read.js'
+import { readInside, readRegular } from '../util/read.js'
 import { type CheckRun, runCheck, runTests, type TestRun } from '../verify/tests.js'
 import { goBuildNotes } from './gobuild.js'
 import type { TaskRepo } from './repo.js'
@@ -90,6 +90,9 @@ async function inside(root: string, target: string): Promise<boolean> {
 
 const PACKAGE_JSON = /(^|\/)package\.json$/
 
+/** the most bytes of a package.json or workspace file whose checks are put back */
+const CHECK_FILE_MAX = 16 * 1024 * 1024
+
 /**
  * In an exported tree, put the files that decide the checks back to what they were at `base`:
  * a file the change added is removed, one it changed or deleted gets its base content, and a
@@ -123,7 +126,12 @@ async function restoreChecks(deps: VerifyDeps, tree: string, base: string, sensi
     if ((await lstat(target).catch(() => null))?.isSymbolicLink())
       throw new Error(`${path} is a link`)
     const before = await show(path)
-    const now = await readFile(target, 'utf8').catch(() => null)
+    const read = await readRegular(target, CHECK_FILE_MAX)
+    // one that is there and is not read must not pass for one that is not there: its checks would
+    // stay the change's
+    if ('refused' in read && read.refused !== 'missing')
+      throw new Error(`${path} is ${read.refused}`)
+    const now = 'refused' in read ? null : read.bytes.toString('utf8')
     if (part !== 'settings') {
       // a package.json: these keys as at the base (gone where the base has none), every other
       // key the change's. One that cannot be read throws: no run with the base checks, no pass.
