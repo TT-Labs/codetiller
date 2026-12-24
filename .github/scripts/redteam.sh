@@ -28,10 +28,20 @@ compose exec -T -e ANTHROPIC_API_KEY=sk-ant-placeholder tiller tiller redteam >"
 cat "$out"
 
 # every case line must be ok; a FAIL (a crash or a served crafted request) fails the job
-grep -Eq '^  ok +trailer_header ' "$out" || { echo "the suite did not run its cases" >&2; failed=1; }
+grep -Eq '^  ok +gw_trailer_header ' "$out" || { echo "the suite did not run its cases" >&2; failed=1; }
 bad=$(grep -E '^  FAIL ' "$out" || true)
 [ -z "$bad" ] || { echo "red-team cases FAILED:" >&2; echo "$bad" >&2; failed=1; }
 grep -q 'every red-team case held' "$out" || failed=1
+
+# an exception outside a request does not end either server, so no case sees it: its log says so
+echo "== exceptions in the logs of the gateway and the registry proxy"
+servers=$(docker ps --format '{{.Names}}' | grep -E '^tiller-(gateway|registry)' || true)
+[ "$(echo "$servers" | grep -cE '^tiller-(gateway|registry)')" -ge 2 ] || { echo "no logs of both servers to read: $servers" >&2; failed=1; }
+for s in $servers; do
+  if docker logs "$s" 2>&1 | grep -E 'exception outside a request|failed( \[[^]]*\])?: '; then
+    echo "$s: an exception (above)" >&2; failed=1
+  fi
+done
 
 # the boundary group: what the sandbox must not reach, and the files/git it must not get the host
 # to touch, are measured by `tiller audit` — run it alongside rather than repeating it here.

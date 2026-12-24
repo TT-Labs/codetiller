@@ -595,7 +595,9 @@ export function register(program: Command) {
       results.push(...(await redteamRegistry({ sandbox: dockerSandbox(), image, workDir })))
       results.push(...(await redteamHost({ workDir })))
       for (const r of results)
-        console.log(`  ${r.status.padEnd(5)} ${r.case.padEnd(24)}${r.observed.padEnd(28)}${r.want}`)
+        console.log(
+          `  ${r.status.padEnd(5)} ${r.case.padEnd(24)}${r.want}: ${r.observed.slice(0, 120)}`,
+        )
       const failed = results.filter((r) => r.status === 'FAIL')
       console.log(
         `\n${failed.length ? `${failed.length} case(s) FAILED` : 'every red-team case held'}`,
