@@ -253,7 +253,7 @@
       "label": "Agent container",
       "sublabel": "Claude Code · OpenCode · no credentials",
       "emphasis": true,
-      "explanation": "Claude Code on Anthropic models, or OpenCode on a local model. Workspace mounted read-write for a run, read-only for preflight and the second reader (review). Its only network is the gateway's internal network; its API key is a run token worth nothing elsewhere. The readers run in the same kind of container, read-only; a proving reader gets a writable throwaway export instead, never the task's workspace.",
+      "explanation": "Claude Code on Anthropic models, or OpenCode on a local model. Workspace mounted read-write for a run, read-only for preflight and the second reader (review). Its only network is one with nothing but the gateway on it; its API key is a run token worth nothing elsewhere. The readers run in the same kind of container, read-only; a proving reader gets a writable throwaway export instead, never the task's workspace.",
       "sources": [
         {
           "path": "packages/core/src/agents/claude-code.ts",
@@ -397,7 +397,7 @@
         {
           "path": "docs/trust-boundary.md",
           "line": 23,
-          "end_line": 33
+          "end_line": 34
         }
       ],
       "pos": [

@@ -181,7 +181,7 @@
       "label": "Enqueue",
       "sublabel": "UI · CLI",
       "tag": "human gate",
-      "explanation": "A human queues the run: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act. The one opt-in exception: with security.queue: auto the factory queues alert tasks itself, within the repository's daily limits; never an issue, never after a failure. Before its first run, a task whose estimated files overlap a running task or an open factory PR waits behind it and then starts from the current head; a person may send it out of order. A task in REVIEW or WAITING_FOR_HUMAN with no activity for factory.queue.overlap_stale_days (3) stops holding others; factory.queue.overlap: off turns the hold off.",
+      "explanation": "A human queues the run: the UI button or `tiller task enqueue`. A /tiller comment on the PR counts as the same act. The one opt-in exception: with security.queue: auto the factory queues alert tasks itself, within the repository's daily limits; never an issue, never after a failure. Before its first run, a task whose estimated files overlap a running task or an open factory PR waits behind it and then starts from the current head; a person may send it out of order. A task in REVIEW, WAITING_FOR_HUMAN or PR_OPEN with no activity for factory.queue.overlap_stale_days (3) stops holding others; factory.queue.overlap: off turns the hold off.",
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",

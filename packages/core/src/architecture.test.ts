@@ -56,10 +56,11 @@ describe('the architecture diagrams', () => {
     expect([...new Set(paths)].filter((p) => !isFile(p))).toEqual([])
   })
   // the site links each source at the pinned commit; a shallow clone may not have it
-  it.each(diagrams)('%s links to files and lines its pinned commit has', (name) => {
+  it.each(diagrams)('%s links to files and lines its pinned commit has', (name, ctx) => {
     const diagram = JSON.parse(readFileSync(join(DIAGRAMS, name, 'candidate.json'), 'utf8'))
     const { revision } = diagram.meta.repository
-    if (at(revision, 'package.json') === null) return
+    if (at(revision, 'package.json') === null)
+      return ctx.skip('the pinned commit is not in this clone')
     const broken = cited(diagram).filter((s) => {
       const text = at(revision, s.path)
       const from = s.line ?? 1

@@ -38,7 +38,7 @@ It does not claim that; it verifies what can be measured. The full test suite an
 
 ## Does it merge pull requests?
 
-No. It opens draft pull requests, and queuing a run and merging are human actions. Two exceptions are opt-in per repository, for tasks made from security alerts: with `security.queue: auto` the factory queues them within daily limits, and with `security.merge: auto` it may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges once the branch protection is satisfied; the factory never calls merge itself. See [Automatic queueing](configuration.md#automatic-queueing) and [Auto-merge](configuration.md#auto-merge).
+No. It opens draft pull requests, and queuing a run and merging are human actions. Two exceptions are opt-in per repository, for tasks made from security alerts: with `security.queue: auto` the factory queues them within daily limits, and with `security.merge: auto` it may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges once the branch protection is satisfied; the factory never calls merge itself. Follow-up runs on a task you queued can be switched on too, within limits: for failed CI ([`ci.fix: auto`](configuration.md#factoryci)) and for review findings (`review.fix: auto`). See [Automatic queueing](configuration.md#automatic-queueing) and [Auto-merge](configuration.md#auto-merge).
 
 ## How do I give the agent feedback?
 

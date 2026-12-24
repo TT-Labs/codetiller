@@ -54,7 +54,7 @@
       "type": "waiting",
       "label": "QUEUED",
       "sublabel": "waits for worker",
-      "explanation": "The worker picks queued tasks up to its concurrency limit. A split part stays queued until the part before it is merged or cancelled. A task whose model is held back by the model API's rate limit stays queued until the back-off ends. Before its first run, a task whose estimated files overlap a running task or an open factory PR also waits here, unless a person sends it out of order, factory.queue.overlap is off, or the holder has been idle for factory.queue.overlap_stale_days. A preflight cut off by the rate limit also comes back here.",
+      "explanation": "The worker picks queued tasks up to its concurrency limit. A split part stays queued until the part before it is merged; a cancelled part that was not replaced holds it until a person sends it out of order. A task whose model is held back by the model API's rate limit stays queued until the back-off ends. Before its first run, a task whose estimated files overlap a running task or an open factory PR also waits here, unless a person sends it out of order, factory.queue.overlap is off, or the holder has been idle for factory.queue.overlap_stale_days. A preflight cut off by the rate limit also comes back here.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
@@ -224,7 +224,7 @@
       "type": "failure",
       "label": "FAILED",
       "sublabel": "error · timeout · budget",
-      "explanation": "The run errored, timed out or spent its budget, or the factory restarted mid-run. A rate limit does not fail a run: the task goes back to QUEUED. A human may enqueue it again.",
+      "explanation": "The run errored, timed out or spent its budget, or the factory restarted mid-run. A rate limit puts the task back in QUEUED, up to five times in a row; then it fails. A human may enqueue it again.",
       "sources": [
         {
           "path": "packages/core/src/factory/runs.ts",
@@ -258,8 +258,8 @@
         {
           "path": "packages/core/src/factory/model.ts",
           "line": 32,
-          "end_line": 39,
-          "label": "CLOSABLE"
+          "end_line": 45,
+          "label": "CANCELLABLE"
         },
         {
           "path": "packages/core/src/factory/transitions.ts",
