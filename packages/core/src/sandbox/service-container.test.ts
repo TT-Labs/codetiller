@@ -1,8 +1,12 @@
+import { writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, expect, it } from 'vitest'
+import { tempDir } from '../util/temp-dir.testing.js'
 import { DockerGateway, type RunGrant } from './gateway.js'
 import { forgetOwnNetworks } from './network.js'
 import { DockerRegistryProxy } from './registry.js'
+import { serviceCode } from './service-container.js'
 
 // The containers beside the sandboxes, over their life: against a docker daemon in memory.
 const script = (name: string) =>
@@ -358,4 +362,20 @@ it('a stopped container somebody starts just before it is removed is used, not a
   }
   await factory.ensure()
   expect(d.get(name)).toMatchObject({ id, status: 'running' })
+})
+
+it('a service is made from its script and every module beside it', async () => {
+  const dir = tempDir('tiller-code-')
+  const script = join(dir, 'gateway.ts')
+  await writeFile(script, "import './part.ts'")
+  await writeFile(join(dir, 'part.ts'), 'one')
+  await writeFile(join(dir, 'notes.md'), 'not code')
+  const made = await serviceCode(script)
+  expect(made).toMatchObject({ code: { from: dir, to: '/tiller' }, run: '/tiller/gateway.ts' })
+  // the fingerprint is of all of it: a module that changed makes another container
+  await writeFile(join(dir, 'part.ts'), 'two')
+  expect((await serviceCode(script)).text).not.toBe(made.text)
+  await writeFile(join(dir, 'part.ts'), 'one')
+  await writeFile(join(dir, 'notes.md'), 'changed')
+  expect((await serviceCode(script)).text).toBe(made.text)
 })
