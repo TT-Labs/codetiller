@@ -86,14 +86,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(
       `gateway: TILLER_ADMIN_TOKEN is shorter than ${ADMIN_TOKEN_MIN} characters and is not used: runs can be opened from inside this container only`,
     )
-  const server = createGateway({
-    upstream,
-    key,
-    local,
-    openai,
-    maxBody: mb === undefined ? MAX_BODY : Math.floor(Number(mb) * MB),
-    admin: withAdminToken(adminToken),
-  })
+  const start = () => {
+    try {
+      return createGateway({
+        upstream,
+        key,
+        local,
+        openai,
+        maxBody: mb === undefined ? MAX_BODY : Math.floor(Number(mb) * MB),
+        admin: withAdminToken(adminToken),
+        stateDir: process.env.TILLER_STATE_DIR || undefined,
+      })
+    } catch (e) {
+      console.error(`gateway: TILLER_STATE_DIR cannot be used: ${thrown(e)}`)
+      process.exit(1)
+    }
+  }
+  const server = start()
   server.listen(port, '0.0.0.0', () => {
     keepServing('gateway', thrown)
     console.log(

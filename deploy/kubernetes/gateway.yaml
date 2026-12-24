@@ -6,7 +6,7 @@ metadata:
   labels: &labels
     app.kubernetes.io/name: tiller-gateway
 spec:
-  # one gateway: the runs it has open (budgets, spend) are in its memory
+  # one gateway: the runs it has open (budgets, spend) are its own
   replicas: 1
   selector:
     matchLabels: *labels
@@ -41,6 +41,9 @@ spec:
             - name: TILLER_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef: { name: tiller-secrets, key: TILLER_GATEWAY_ADMIN_TOKEN }
+            # what its runs spent and hold back, for itself after a restart of the container
+            - name: TILLER_STATE_DIR
+              value: /state/runs
           ports:
             - name: http
               containerPort: 8080
@@ -53,6 +56,11 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: state, mountPath: /state }
+      volumes:
+        - name: state
+          emptyDir: { sizeLimit: 256Mi }
 ---
 apiVersion: v1
 kind: Service

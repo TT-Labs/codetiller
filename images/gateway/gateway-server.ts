@@ -18,8 +18,8 @@ import {
   providerOf,
 } from './gateway-providers.ts'
 import { Replies } from './gateway-replies.ts'
-import { adminCall, type Run, Runs } from './gateway-runs.ts'
-import { said } from './gateway-text.ts'
+import { adminCall, type Run, Runs, runFrom } from './gateway-runs.ts'
+import { said, thrown } from './gateway-text.ts'
 import type { Api } from './gateway-usage.ts'
 
 interface GatewayOptions {
@@ -37,6 +37,8 @@ interface GatewayOptions {
   maxAnswer?: number
   closeGraceMs?: number
   closedKeptMs?: number
+  /** the directory where the runs are written down, for the gateway after a restart */
+  stateDir?: string
 }
 
 /** a request being served: what an exception does to it */
@@ -91,6 +93,9 @@ class Gateway {
   private readonly limits: typeof LIMITS
   private readonly replies: Replies
   private readonly runs: Runs
+  /** a run of a grant, by what this gateway serves */
+  private readonly runOf = (grant: unknown, at: number) =>
+    runFrom(grant, at, { local: !!this.upstreams.local, openai: !!this.upstreams.openai })
   private readonly room: BodyRoom
 
   constructor(options: GatewayOptions) {
@@ -108,7 +113,7 @@ class Gateway {
       closedKeptMs: options.closedKeptMs ?? LIMITS.closedKeptMs,
     }
     this.replies = new Replies(safely(options.log ?? console.log))
-    this.runs = new Runs(this.limits, this.replies.log)
+    this.runs = new Runs(this.limits, this.replies.log, this.runOf, options.stateDir)
     this.room = new BodyRoom(this.limits.maxBody)
   }
 
@@ -167,10 +172,8 @@ class Gateway {
       res.writeHead(200, { 'content-type': 'application/json' })
       return void res.end(JSON.stringify({ ok: true }))
     }
-    if (url.startsWith('/admin/') && this.admin(req)) {
-      const served = { local: !!this.upstreams.local, openai: !!this.upstreams.openai }
-      return adminCall(this.runs, served, this.replies.log, req, res)
-    }
+    if (url.startsWith('/admin/') && this.admin(req))
+      return adminCall(this.runs, this.runOf, this.replies.log, req, res)
     const to = this.route(req, res)
     if (!to) return void req.resume()
     const { run, provider, endpoint, upstream } = to
@@ -347,7 +350,14 @@ class Gateway {
     // beside it may not: they wait until what is in flight has been counted.
     if (run.active > 0 && run.spent_usd + run.reserved_usd + quote.reserve > run.budget_usd)
       return refuse(429, 'close to the budget: one request at a time', again(2))
-    return new Charge(run, quote, this.limits.cutNoticedMs, (line) => this.replies.note(run, line))
+    const { runs, replies, limits } = this
+    try {
+      return new Charge(runs, run, quote, limits.cutNoticedMs, (line) => replies.note(run, line))
+    } catch (e) {
+      // what is not written down would be free after a restart
+      replies.note(run, `failed to write down a reservation: ${thrown(e)}`)
+      return refuse(503, 'the gateway cannot write down what the call may cost', again(5))
+    }
   }
 }
 

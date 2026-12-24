@@ -255,6 +255,8 @@ Nothing to change in the manifests. Read [Upgrading to 0.4.0](operations.md#upgr
 
 The model gateway and the registry proxy run `gateway.ts` and `registry.ts` in place of the `.mjs` files. Nothing to do when you apply the manifests of the release. A patch or a copy of yours that sets their `command` (for `TILLER_MAX_BODY_MB`, for example) has to name the new files: with the old ones the pods do not start.
 
+The gateway's manifest has a new `emptyDir` volume and `TILLER_STATE_DIR`, where it writes down what its runs spend. With a manifest that lacks them the gateway works as before and forgets its runs when its container restarts.
+
 ### Images of the old release
 
 Nothing removes the images of the old release from the nodes: the kubelet does that. Its image garbage collection deletes unused images, least recently used first, once a node's image filesystem is more than `imageGCHighThresholdPercent` full (85 % by default). It stops when usage is below `imageGCLowThresholdPercent` (80 %). The old images are about 3 GB per release. On nodes with small disks, lower these thresholds in the kubelet configuration, or let the node pressure eviction of your provider handle it. A sandbox pod that runs out of space while the kubelet catches up fails with `No space left on device`. The task's timeline shows that line: see [Operations](operations.md#disk). `tiller doctor` does not check node disks; `kubectl describe node` shows `DiskPressure`.

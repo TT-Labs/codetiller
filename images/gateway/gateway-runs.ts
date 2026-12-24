@@ -12,14 +12,19 @@ import {
   REFUSALS_LOGGED,
 } from './common.ts'
 import { readBody } from './gateway-body.ts'
-import { CLOSED_MAX } from './gateway-limits.ts'
+import { Journal } from './gateway-journal.ts'
+import { CLOSED_MAX, WRITE_AGAIN_MS } from './gateway-limits.ts'
 import { modelPrice, num } from './gateway-prices.ts'
 import { LOCAL_NOT_CONFIGURED, OPENAI_NOT_CONFIGURED } from './gateway-providers.ts'
+import { countOf, type JournalRecord, restored } from './gateway-restore.ts'
 import { thrown } from './gateway-text.ts'
 
 /** an open run: what it may do, and what it did so far */
 export interface Run extends Required<Omit<RunGrant, 'ttl_s'>> {
   token: string
+  /** when it was opened, and with what: written down, to be opened with again after a restart */
+  opened: number
+  grant: unknown
   expires: number
   spent_usd: number
   reserved_usd: number
@@ -29,6 +34,8 @@ export interface Run extends Required<Omit<RunGrant, 'ttl_s'>> {
   in_flight: number
   /** its model calls that are not counted yet: each a function that ends and counts it */
   open: Set<() => void>
+  /** what is held back for each of them, as it is written down */
+  held_back: Map<number, { model: string; usd: number }>
   /** bytes of its requests' bodies held in memory */
   held: number
   logged: Logged
@@ -85,6 +92,8 @@ export function runFrom(
   const parallel = body.max_parallel
   return {
     token,
+    opened: now,
+    grant: body,
     label: String(body.label ?? '').slice(0, 80),
     budget_usd: budget,
     models,
@@ -103,6 +112,7 @@ export function runFrom(
     in_flight: 0,
     // its model calls that are not counted yet: each a function that ends and counts it
     open: new Set(),
+    held_back: new Map(),
     held: 0,
     logged: perMinute(REFUSALS_LOGGED),
     requests: 0,
@@ -157,15 +167,128 @@ export class Runs {
    * token → the report of a run that was closed or ran out, and until when it is kept: a factory
    * whose first try to close a run got no answer asks again and gets the same count.
    */
-  private readonly closed = new Map<string, { report: GatewayUsage; until: number }>()
+  private readonly closed = new Map<string, { report: unknown; until: number }>()
   /** token → the report a run that is being closed will have, while its last calls are counted */
   private readonly closing = new Map<string, Promise<GatewayUsage>>()
+  /** the runs that are being closed */
+  private readonly ending = new Set<Run>()
   private readonly limits: ClosingLimits
   private readonly log: Log
 
-  constructor(limits: ClosingLimits, log: Log) {
+  /** where it is written down; absent = in memory only: a restart forgets every run */
+  private readonly journal: Journal | undefined
+  private holds = 0
+  /** set while something waits to be written down again */
+  private again: NodeJS.Timeout | undefined
+
+  /** `runOf` makes a run of a grant; `dir` is where the runs are written down. */
+  constructor(
+    limits: ClosingLimits,
+    log: Log,
+    runOf: (grant: unknown, at: number) => Run,
+    dir?: string,
+  ) {
     this.limits = limits
     this.log = log
+    if (dir === undefined) return
+    this.journal = new Journal(dir, () => this.records())
+    this.restore(this.journal, runOf)
+    // before anything is served: a directory that cannot be written ends the start
+    this.journal.rewrite()
+  }
+
+  /**
+   * Take up the runs of the process before this one, with every reservation it left charged in
+   * full. Records that do not read are no records: a run that is not known is served nothing, and
+   * the factory charges it its whole budget.
+   */
+  private restore(journal: Journal, runOf: (grant: unknown, at: number) => Run) {
+    try {
+      const { open, closed } = restored(journal.read(), (grant, at) => {
+        try {
+          return runOf(grant, at)
+        } catch (e) {
+          // e.g. on the local model server, which is no longer configured
+          return void this.log(`run not taken up again: ${thrown(e)}`)
+        }
+      })
+      for (const { token, ...kept } of closed) this.closed.set(token, kept)
+      for (const { run, charged_usd } of open) {
+        this.open.set(run.token, run)
+        this.log(
+          `run taken up again [${run.label}]: $${run.spent_usd.toFixed(4)} of $${run.budget_usd} spent${charged_usd ? `, $${charged_usd.toFixed(4)} of it for calls the restart cut off` : ''}`,
+        )
+      }
+      // All of them known as ending before the first is closed: that writes the file anew, and one
+      // that is written there as open would be served by the process after a second crash.
+      const over = open.filter(({ run, closing }) => closing || run.expires < Date.now())
+      for (const { run } of over) this.ending.add(run)
+      for (const { run } of over) this.close(run)
+    } catch (e) {
+      this.open.clear()
+      this.closed.clear()
+      this.log(`failed to read the runs from before the restart, none is taken up: ${thrown(e)}`)
+    }
+  }
+
+  /** what is still of use, as the records that lead to it */
+  private *records(): Iterable<JournalRecord> {
+    for (const [t, { report, until }] of this.closed)
+      if (until > Date.now()) yield { did: 'closed', t, report, until }
+    for (const run of new Set([...this.open.values(), ...this.ending])) {
+      const t = run.token
+      yield { did: 'open', t, at: run.opened, grant: run.grant }
+      yield { did: 'count', t, count: countOf(run) }
+      for (const [id, held] of run.held_back) yield { did: 'hold', t, id, ...held }
+      if (this.ending.has(run)) yield { did: 'closing', t }
+    }
+  }
+
+  /**
+   * Write down what happened already. When it cannot be, everything is written anew from memory as
+   * soon as it can: the next process would serve a run whose end it does not know.
+   */
+  private note(record: JournalRecord) {
+    try {
+      this.journal?.append(record)
+    } catch (e) {
+      this.log(`failed to write down the count of a run: ${thrown(e)}`)
+      this.writeAgain()
+    }
+  }
+
+  private writeAgain() {
+    this.again ??= setTimeout(() => {
+      this.again = undefined
+      try {
+        this.journal?.rewrite()
+      } catch {
+        this.writeAgain()
+      }
+    }, WRITE_AGAIN_MS).unref()
+  }
+
+  /** Open a run. Throws when it cannot be written down. */
+  add(run: Run) {
+    this.journal?.append({ did: 'open', t: run.token, at: run.opened, grant: run.grant })
+    this.open.set(run.token, run)
+  }
+
+  /**
+   * Hold back what a model call can cost, before it goes upstream. Throws when it cannot be
+   * written down: the call must not be made then.
+   */
+  hold(run: Run, model: string, usd: number): number {
+    const id = ++this.holds
+    this.journal?.append({ did: 'hold', t: run.token, id, model, usd })
+    run.held_back.set(id, { model, usd })
+    return id
+  }
+
+  /** the call `id` is counted: nothing is held back for it any more */
+  counted(run: Run, id: number) {
+    run.held_back.delete(id)
+    this.note({ did: 'count', t: run.token, id, count: countOf(run) })
   }
 
   /** the open run whose key a request carries */
@@ -180,7 +303,7 @@ export class Runs {
   }
 
   /** the report of a run that is being closed, or was closed a moment ago */
-  reportOf(token: string): Promise<GatewayUsage> | GatewayUsage | undefined {
+  reportOf(token: string): unknown {
     const kept = this.closed.get(token)
     return this.closing.get(token) ?? (kept && kept.until > Date.now() ? kept.report : undefined)
   }
@@ -194,6 +317,8 @@ export class Runs {
     this.open.delete(run.token)
     const made = this.closing.get(run.token)
     if (made) return made
+    this.ending.add(run)
+    this.note({ did: 'closing', t: run.token })
     const started = Date.now()
     let begin = () => {}
     const final = new Promise<GatewayUsage>((resolve, reject) => {
@@ -204,6 +329,7 @@ export class Runs {
           resolve(this.end(run))
         } catch (e) {
           this.closing.delete(run.token)
+          this.ending.delete(run)
           this.log(`failed to close [${run.label}]: ${thrown(e)}`)
           reject(e)
         }
@@ -225,8 +351,11 @@ export class Runs {
       this.closed.delete(token)
     }
     const report = structuredClone(reportFor(run))
-    this.closed.set(run.token, { report, until: now + this.limits.closedKeptMs })
+    const until = now + this.limits.closedKeptMs
+    this.closed.set(run.token, { report, until })
     this.closing.delete(run.token)
+    this.ending.delete(run)
+    this.note({ did: 'closed', t: run.token, report, until })
     return report
   }
 }
@@ -234,7 +363,7 @@ export class Runs {
 /** the calls under /admin/: open a run, list them, read one, close one */
 export async function adminCall(
   runs: Runs,
-  served: Record<'local' | 'openai', boolean>,
+  runOf: (grant: unknown, at: number) => Run,
   log: Log,
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -247,8 +376,8 @@ export async function adminCall(
   if (req.method === 'POST' && url === '/admin/runs') {
     try {
       const body = await readBody(req, { limit: MB })
-      const run = runFrom(JSON.parse(body.toString('utf8')), Date.now(), served)
-      runs.open.set(run.token, run)
+      const run = runOf(JSON.parse(body.toString('utf8')), Date.now())
+      runs.add(run)
       log(
         `run opened [${run.label}]: $${run.budget_usd} on ${run.models.join(', ')}${run.local ? ' (local)' : run.openai ? ' (openai)' : ''}${run.cache_ttl === '1h' ? ' (1h cache)' : ''}`,
       )

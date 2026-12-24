@@ -253,3 +253,14 @@ it('the admission policy admits the pod the factory builds, and is applied apart
     pod.spec.containers.every((c) => !c.envFrom && (c.env ?? []).every((e) => !e.valueFrom)),
   ).toBe(true)
 })
+
+it('the gateway writes its runs down where they outlive a restart of its container', async () => {
+  const deployment = (await manifest('gateway.yaml')).find((d) => d.kind === 'Deployment')
+  const pod = deployment?.spec as { template: { spec: Record<string, unknown> } }
+  const { spec } = pod.template
+  const [container] = spec.containers as { volumeMounts: { name: string; mountPath: string }[] }[]
+  const dir = (await envOf('gateway.yaml')).find((e) => e.name === 'TILLER_STATE_DIR')?.value
+  const mount = container?.volumeMounts.find((m) => dir?.startsWith(`${m.mountPath}/`))
+  const volumes = spec.volumes as { name: string; emptyDir?: object }[]
+  expect(volumes.find((v) => v.name === mount?.name)?.emptyDir).toBeDefined()
+})
