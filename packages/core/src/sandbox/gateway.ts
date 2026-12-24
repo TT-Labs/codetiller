@@ -232,6 +232,9 @@ export const agentEnv = (base: string): Record<string, string> => ({
   DISABLE_AUTOUPDATER: '1',
 })
 
+/** where the gateway writes down what its runs spent and hold back, for itself after a restart */
+const STATE_DIR = '/tmp/tiller-gateway'
+
 /** the network agents are on; in Kubernetes the label a NetworkPolicy selects them by */
 export const AGENTS_NETWORK = 'tiller-agents'
 
@@ -428,6 +431,9 @@ export class DockerGateway implements ModelGateway {
           ? ['-e', 'TILLER_LOCAL_UPSTREAM', '--add-host', 'host.docker.internal:host-gateway']
           : []),
         ...(maxBody ? ['-e', MAX_BODY_ENV] : []),
+        // in the container's own files: they are there after a restart, not in a new container
+        '-e',
+        `TILLER_STATE_DIR=${STATE_DIR}`,
         this.image,
         'node',
         // out of heap it refuses nothing, it dies: the heap is held below the container's memory

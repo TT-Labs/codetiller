@@ -3,7 +3,8 @@ import type { ModelPrice } from '../../packages/core/src/sandbox/prices.ts'
 import { OUTPUT_TOKENS_PER_S } from './gateway-limits.ts'
 import { cost, num, type Usage } from './gateway-prices.ts'
 import type { Provider } from './gateway-providers.ts'
-import type { Run } from './gateway-runs.ts'
+import { countModel } from './gateway-restore.ts'
+import type { Run, Runs } from './gateway-runs.ts'
 import type { UsageTap } from './gateway-usage.ts'
 
 /**
@@ -41,6 +42,8 @@ export interface Came {
 export class Charge {
   readonly quote: Quote
   private readonly run: Run
+  private readonly runs: Runs
+  private readonly held: number
   private readonly cutNoticedMs: number
   private readonly note: (line: string) => void
   private counted = false
@@ -48,7 +51,16 @@ export class Charge {
   /** when the request went upstream */
   began = Date.now()
 
-  constructor(run: Run, quote: Quote, cutNoticedMs: number, note: (line: string) => void) {
+  /** Throws when what is held back cannot be written down: the call must not be made then. */
+  constructor(
+    runs: Runs,
+    run: Run,
+    quote: Quote,
+    cutNoticedMs: number,
+    note: (line: string) => void,
+  ) {
+    this.held = runs.hold(run, quote.model, quote.reserve)
+    this.runs = runs
     this.run = run
     this.quote = quote
     this.cutNoticedMs = cutNoticedMs
@@ -80,7 +92,12 @@ export class Charge {
     run.open.delete(this.end)
     run.active--
     run.reserved_usd = Math.max(0, run.reserved_usd - quote.reserve)
-    if (!usage && !(atLeast > 0)) return
+    if (usage || atLeast > 0) this.add(usd, usage, cut)
+    this.runs.counted(run, this.held)
+  }
+
+  private add(usd: number, usage: Usage | undefined, cut: boolean) {
+    const { run, quote } = this
     run.spent_usd += usd
     run.requests++
     if (cut)
@@ -89,12 +106,7 @@ export class Charge {
     run.tokens.output += num(usage?.output_tokens)
     run.tokens.cache_read += num(usage?.cache_read_input_tokens)
     run.tokens.cache_write += num(usage?.cache_creation_input_tokens)
-    run.by_model[quote.model] ??= { requests: 0, usd: 0 }
-    const of = run.by_model[quote.model]
-    if (of) {
-      of.requests++
-      of.usd = Math.round((of.usd + usd) * 1e6) / 1e6
-    }
+    countModel(run.by_model, quote.model, usd)
     if (run.spent_usd >= run.budget_usd) run.budget_hit = true
   }
 

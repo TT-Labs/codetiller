@@ -379,3 +379,10 @@ it('a service is made from its script and every module beside it', async () => {
   await writeFile(join(dir, 'notes.md'), 'changed')
   expect((await serviceCode(script)).text).toBe(made.text)
 })
+
+it('the gateway is told where to write its runs down, for itself after a restart', async () => {
+  const d = daemon()
+  await gateway(d, 'tiller-gateway-a').ensure()
+  const create = d.calls.find((c) => c[0] === 'create')
+  expect(create).toContain('TILLER_STATE_DIR=/tmp/tiller-gateway')
+})

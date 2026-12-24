@@ -56,6 +56,9 @@ const CLOSE_GRACE_MS = 3_000
 const CLOSED_KEPT_MS = 10 * 60_000
 export const CLOSED_MAX = 10_000
 
+// how soon what could not be written down (a full disk) is tried again
+export const WRITE_AGAIN_MS = 1_000
+
 // requests of one run in flight, billed or not, as a multiple of the model calls it may have at
 // once (`max_parallel`): checked before a body is read
 export const IN_FLIGHT_FACTOR = 2

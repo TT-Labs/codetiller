@@ -18,7 +18,7 @@ export const keyRefused = (
  * `key_refused` when it ended on the model API refusing the factory's key.
  *
  * `ceiling_usd`: the run went through the gateway (ModelAccess.ceiling_usd). When the gateway's
- * count is then missing (its reply did not read, it restarted and forgot the run) the run is
+ * count is then missing (its reply did not read, it was replaced by a new one that does not know the run) the run is
  * charged that ceiling, its whole budget. Not the agent's own figure: the agent writes it, and
  * a run that could lose its count would then choose its cost. Not "unknown": every sum over
  * runs (a task's cost, the review loop's budget) would take it for 0. The budget is the most the

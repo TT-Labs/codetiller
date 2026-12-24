@@ -43,6 +43,7 @@ A case that fails names the request that did it.
 | Requests to the gateway and the registry proxy: what each refuses and why, broken framing, bodies over each limit, early closes, wrong types | `packages/core/src/ops/redteam-hostile.ts` sends them, `redteam.ts` says what the answer must be |
 | Files and a git tree a sandbox leaves for the host                                                                                           | `packages/core/src/ops/redteam-host.ts`                                                          |
 | What a container can reach: another run, the host, the internet                                                                              | [`tiller audit`](docs/trust-boundary.md), which the script runs too                              |
+| What a run is charged: a stream closed early, a run at its budget, a gateway that restarts                                                   | `.github/scripts/redteam-spend.mjs`                                                              |
 
-What a run is charged (a stream closed early, a run at its budget) needs a provider that answers with
-usage and is covered by the unit tests of the gateway (`gateway-limits.test.ts`), not by the suite.
+The spend cases have a gateway and a stand-in provider of their own, so nothing is paid. The script
+needs `node` on the host for them.

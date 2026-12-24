@@ -404,7 +404,7 @@ Stopping the factory (`docker compose stop`, deleting the pod, ctrl-c) ends the 
 
 After a crash, where the factory had no chance to clean up, the next start removes whatever it left running. Sandboxes carry a label with the factory that owns them, which is how they are found. On a Docker host the same goes for the networks of its runs and installs ([Networks](install-docker.md#networks)).
 
-A restarted model gateway forgets the runs it had open and refuses their further calls. Those runs end as failed.
+A model gateway whose container restarts takes its open runs up again and charges each the calls the restart cut off ([what that costs](trust-boundary.md#a-restart-of-the-gateway)). A gateway in a new container or pod knows no earlier run: it refuses their further calls, and those runs end as failed and are charged their whole budget.
 
 On a Docker host the two containers are `tiller-gateway-<id>` and `tiller-registry-<id>`, where `<id>` is made from the path of the working directory. So two installations on one host each have their own. `tiller gateway stop` removes those of the working directory it runs in. The factory looks for them before every run and every install and starts fresh ones when they are gone or stopped, whoever removed them; it needs no restart. Runs that were open at that moment fail.
 

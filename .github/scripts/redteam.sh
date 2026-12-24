@@ -59,6 +59,11 @@ done
 bad=$(grep -E '^  FAIL ' "$out" | grep -Ev '^  FAIL +model_api ' || true)
 [ -z "$bad" ] || { echo "boundary probes FAILED (other than model_api):" >&2; echo "$bad" >&2; failed=1; }
 
+# what a run is charged, and what a restart of the gateway costs it: against a stand-in provider
+echo "== spend"
+image=$(compose config --images tiller)
+node "$repo/.github/scripts/redteam-spend.mjs" "$image" || failed=1
+
 if [ "$failed" = 1 ]; then
   echo "== gateway logs" >&2
   compose logs --tail 100 tiller >&2 || true
