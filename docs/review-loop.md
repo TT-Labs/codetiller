@@ -136,5 +136,5 @@ review: { fix: off }
 ```bash
 tiller task review T-1                          # run it on its own; nothing is recorded on the task
 tiller task review T-1 --base <sha> --head <sha>
-tiller task review T-1 --deep                   # the deep reader on its own (below)
+tiller task review T-1 --deep                   # the [deep reader](second-reader.md#a-deeper-reading-of-guarded-paths) on its own
 ```
