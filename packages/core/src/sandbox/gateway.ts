@@ -49,7 +49,7 @@ const MAX_BODY_ENV = 'TILLER_MAX_BODY_MB'
 /**
  * The gateway's heap and its container's memory, in MB, for a largest request body of `body_mb`
  * (default 16, TILLER_MAX_BODY_MB): 8 MB of heap for each MB of body (the gateway does not start
- * with less: images/gateway/gateway.mjs, HEAP_PER_BODY_MB), and room beside the heap for the
+ * with less: images/gateway/gateway.ts, HEAP_PER_BODY_MB), and room beside the heap for the
  * bodies it holds outside it. A setting that does not read is the gateway's to refuse.
  */
 export function gatewayMemory(body_mb = Number(process.env[MAX_BODY_ENV] ?? 16)) {
@@ -206,7 +206,7 @@ export function grantFor(
 export interface DockerGatewayOptions {
   /** the real model API key: goes to the gateway container only */
   key: string
-  /** host path of `images/gateway/gateway.mjs` */
+  /** host path of `images/gateway/gateway.ts` */
   script: string
   /** any image with node; the gateway has no dependencies. Default: the sandbox image of this factory, which `tiller setup` put on the host */
   image?: string
@@ -499,10 +499,10 @@ export class DockerGateway implements ModelGateway {
         'node',
         // out of heap it refuses nothing, it dies: the heap is held below the container's memory
         `--max-old-space-size=${heap_mb}`,
-        '/gateway.mjs',
+        '/gateway.ts',
       ],
       env: { ANTHROPIC_API_KEY: key, ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}) },
-      script: { from: script, to: '/gateway.mjs' },
+      script: { from: script, to: '/gateway.ts' },
       port: PORT,
     }
   }

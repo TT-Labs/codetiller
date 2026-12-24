@@ -23,7 +23,7 @@ interface GatewayModule {
   retryAfterSeconds(value: unknown, now?: number): number | undefined
   isRateLimit(headers: Record<string, unknown>, body: string): boolean
 }
-const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url).href
+const script = new URL('../../../../images/gateway/gateway.ts', import.meta.url).href
 let gw: GatewayModule
 let upstream: http.Server
 let gateway: http.Server

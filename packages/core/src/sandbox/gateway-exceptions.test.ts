@@ -11,8 +11,8 @@ import { PRICES } from './prices.js'
 // every run's key and count in memory, the registry proxy every install's grant. In this process
 // their servers run without the scripts' own last line, so what a guard misses is seen here; the
 // scripts as they ship are started as processes of their own.
-const gatewayScript = new URL('../../../../images/gateway/gateway.mjs', import.meta.url)
-const registryScript = new URL('../../../../images/gateway/registry.mjs', import.meta.url)
+const gatewayScript = new URL('../../../../images/gateway/gateway.ts', import.meta.url)
+const registryScript = new URL('../../../../images/gateway/registry.ts', import.meta.url)
 interface GatewayModule {
   createGateway(o: {
     upstream: string

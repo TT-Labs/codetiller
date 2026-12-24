@@ -6,7 +6,7 @@ import { DockerRegistryProxy } from './registry.js'
 
 // The containers beside the sandboxes, over their life: against a docker daemon in memory.
 const script = (name: string) =>
-  new URL(`../../../../images/gateway/${name}.mjs`, import.meta.url).pathname
+  new URL(`../../../../images/gateway/${name}.ts`, import.meta.url).pathname
 
 interface Container {
   id: string

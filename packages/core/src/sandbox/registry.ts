@@ -38,7 +38,7 @@ export interface InstallGrant {
   go?: string[]
 }
 
-/** What the proxy serves by default, by name: `images/gateway/registry.mjs` has the same list. */
+/** What the proxy serves by default, by name: `images/gateway/registry.ts` has the same list. */
 export const DEFAULT_REGISTRIES: Record<string, string> = {
   npm: 'https://registry.npmjs.org',
   go: 'https://proxy.golang.org',
@@ -56,7 +56,7 @@ export interface RegistryProxy {
 }
 
 export interface DockerRegistryProxyOptions {
-  /** host path of `images/gateway/registry.mjs` */
+  /** host path of `images/gateway/registry.ts` */
   script: string
   /** name → upstream URL, served at `/<name>/`; default: npm, the Go module proxy and PyPI */
   registries?: Record<string, string>
@@ -336,10 +336,10 @@ export class DockerRegistryProxy implements RegistryProxy {
         ...(this.opts.registries ? ['-e', 'TILLER_REGISTRIES'] : []),
         this.image,
         'node',
-        '/registry.mjs',
+        '/registry.ts',
       ],
       env: { TILLER_REGISTRIES: registries },
-      script: { from: this.opts.script, to: '/registry.mjs' },
+      script: { from: this.opts.script, to: '/registry.ts' },
       port: PORT,
     }
   }

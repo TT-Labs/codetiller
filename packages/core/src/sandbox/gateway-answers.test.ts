@@ -21,7 +21,7 @@ interface GatewayModule {
   answerHeaders(headers: Record<string, unknown>): Record<string, unknown>
   bodyDecoder(encoding: unknown): unknown
 }
-const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url)
+const script = new URL('../../../../images/gateway/gateway.ts', import.meta.url)
 const SONNET = PRICES['claude-sonnet-5-5'] as ModelPrice
 const LOCAL = 'qwen3-coder:30b'
 const SECRET = 's'.repeat(48)
