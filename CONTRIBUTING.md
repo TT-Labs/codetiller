@@ -81,7 +81,7 @@ docs/             the documentation
   description so the issue closes on merge.
 - One change per pull request, with tests for the behaviour it changes.
 - `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` pass (CI runs the same).
-- A changed command, flag, limit or configuration key changes its page in `docs/` in the same pull request.
+
 - Commit messages: a short summary line in the imperative or as `area: what changed`, then why, if it
   is not obvious. History is squashed on merge, so do not worry about tidy intermediate commits.
 - A draft pull request is fine for early feedback; mark it ready when the checklist holds.
@@ -115,10 +115,9 @@ The workflow releases only what was checked, in this order:
 5. Only then the moving tags follow and the GitHub release is created: `latest` (and the
    release's "latest" mark) when the version is the highest `vX.Y.Z` tag in the repository, `X.Y`
    when it is the highest patch of its line. A patch of an older line moves neither past a newer
-   one. A higher tag counts only when its `X.Y.Z` image is published: one whose release did not
-   get that far, or that is not on `main`, is skipped with a warning in the run. One release at a
-   time does this step; when three wait at once, the one that was waiting is cancelled and
-   **Re-run failed jobs** starts it again.
+   one. A higher tag
+   without a published image is skipped with a warning in the run. If a release waiting for this
+   step is cancelled by another one, **Re-run failed jobs** starts it again.
 
 The tag must still name the commit the run started from when it is checked and when it is
 published: a tag moved in between is not released.

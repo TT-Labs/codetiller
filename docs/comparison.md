@@ -18,9 +18,9 @@ codetiller does not replace a coding agent, and it does not replace CI. It is th
 
 ## Compared with a coding agent in your terminal
 
-An interactive agent is the right tool when you are in the loop: you watch, steer and decide when to stop. It works with your credentials on your network, and nothing checks its claim that it is finished.
+An interactive agent is the right tool when you are in the loop: you watch, steer and decide when to stop.
 
-codetiller is for work you hand off. The agent runs in a container with no credentials and no route to the internet, a task survives several runs and review rounds, and "done" is decided by the repository's tests in a fresh container. Use the terminal for work you want to steer and codetiller for the queue of well-described issues.
+codetiller is for work you hand off. A task survives several runs and review rounds. Use the terminal for work you want to steer and codetiller for the queue of well-described issues.
 
 ## Compared with hosted coding agents
 
@@ -39,5 +39,5 @@ codetiller produces the commit and then verifies it against the state before the
 - You want an assistant while you write code. Use an interactive agent.
 - You cannot run a Linux machine with Docker or a Kubernetes cluster.
 - Your tests need services such as a database, a private package registry, or a JVM toolchain. These are not covered yet.
-- You need sign-in and roles today. Access is by one API token.
+- You need roles today. People sign in through an authenticating proxy or share one API token, and everyone may do everything.
 - Your code host is not GitHub.

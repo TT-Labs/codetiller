@@ -15,7 +15,7 @@ A file in the working directory replaces the one of the same name that ships wit
 
 ## tiller.yaml
 
-Every key is optional. A complete example with the defaults:
+Every key is optional. An example with the defaults. `model_limits`, `models`, `projects` and `repos` are filled in to show their form; their default is empty:
 
 ```yaml
 factory:
@@ -48,15 +48,8 @@ factory:
   # file of every write run. An agent config's own `repo_map` wins.
   repo_map: false
 
-  # second reader of every verified change. Off unless enabled here. deep: paths that get one
-  # more, adversarial reading (none by default; usually set per repository).
-  # deep_prove / prove: may a reader back a finding with a test it wrote (factory only).
-  # prove_after_fix: a proven finding's test goes to the agent and runs again on its fix (factory only).
-  # prove_every_head: every proven finding, sent or not, stays open until its test passes (factory only).
-  # reopen_on_failed_rerun: a finding fixed in a round is open again when its proven test fails again (factory only).
-  # deep_send: a person may send the deep reader's findings to the agent by hand.
-  # classify: scenario (a finding with a failing case is a concern) or weight (as before).
-  review: { enabled: false, fix: off, level: concerns, max_rounds: 2, counts: evidence, budget_usd: 3, round_cost_usd: 1, after_pr_budget_usd: 2, after_pr_unknown_cost_usd: 0, after_pr_cap_per_reading: false, skip_base_update_readings: false, round_reading: true, classify: scenario, deep: [], deep_max_diff_chars: 80000, deep_prove: true, prove: false, prove_timeout_s: 300, prove_after_fix: true, prove_every_head: true, reopen_on_failed_rerun: true, deep_send: true }
+  # second reader of every verified change; every key: configuration-review.md
+  review: { enabled: false }
 
   # attempts one task may have side by side (`tiller task attempts`); 1 = off
   attempts: { max: 1 }
@@ -76,7 +69,7 @@ factory:
   # Recommended: continue: fresh, cache_ttl: 5m.
   followup: { continue: resume, cache_ttl: 5m }
 
-  # models a human may choose in the UI or with `tiller task model`, per harness
+  # models a human may choose in the UI or with `tiller task model`, per harness. Default: none.
   models:
     claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
 
@@ -113,11 +106,11 @@ prices: {}
 #   mcp: { enabled: false, tools: [read], write_calls_per_day: 50, create_task: issue }
 ```
 
-A key that is no setting, at the top level or directly under `factory`, is an error that names it and, when one is close, the key it was probably meant to be: `tiller.yaml: unknown key factory.reviw (did you mean factory.review?)`. So is YAML that does not parse. Every command that reads the file stops there, `tiller ui`, `tiller daemon` and `tiller doctor` included, with exit code 1 and nothing started. Check a file you edited with `tiller doctor` before you restart the factory.
+A key that is no setting, at the top level or directly under `factory`, is an error that names it and, when one is close, the key it was probably meant to be: `tiller.yaml: unknown key factory.reviw (did you mean factory.review?)`. So is YAML that does not parse. Every command that reads the file stops there, `tiller ui`, `tiller daemon` and `tiller doctor` included, with exit code 1 and nothing started. Check a file you edited with `tiller doctor` before you restart the factory. It does not check the values of `prices` and `factory.run_volume_days`, nor on Docker those of `factory.workspace_gb` and `factory.container_gb`: a broken one stops `tiller ui` and `tiller daemon` at their start.
 
 Top-level keys that start with `x-` are yours, for example to hold a value that YAML anchors point to. The file is read before the database is opened, so a refused file leaves the database as it was.
 
-Four keys of the first example file are ignored too: `paths`, `env`, `concurrency` and `defaults`. Nothing ever read them, so the factory only warns, and you can remove them. For `concurrency`, set `factory.max_concurrent`.
+The top-level keys `paths`, `env`, `concurrency` and `defaults` are ignored with a warning: remove them. For `concurrency`, set `factory.max_concurrent`.
 
 ## Where each setting is described
 
@@ -134,4 +127,4 @@ Four keys of the first example file are ignored too: `paths`, `env`, `concurrenc
 - Settings are files and environment variables. The UI's settings page covers the default model of each harness; the rest is edited on disk and read at start.
 - One hosted model provider: the Anthropic API. Local models run on the `opencode` harness through the gateway's local route only, from a [local model server](configuration-models.md#factorylocal_models) with an OpenAI-compatible API (Docker hosts only, and still with an `ANTHROPIC_API_KEY`).
 - The `opencode` harness has no turn limit: `limits.max_turns` is not enforced there.
-- The `codex` harness has a shipped config and a list in `factory.models` and is not runnable yet: no adapter, no runs on the gateway's OpenAI route, no Codex prices.
+- The `codex` harness is [not runnable yet](configuration-models.md#shipped-configs).

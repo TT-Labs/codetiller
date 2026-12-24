@@ -36,7 +36,7 @@ Two images are published with every release, for x86_64 and arm64:
 
 If the cluster cannot pull from `ghcr.io`, copy both images to your registry (or build them from the repository at the release's tag: `images/factory/Dockerfile` from the repository root, `images/base`). Then set `newName` in `kustomization.yaml` to your factory image, and the environment variable `TILLER_BASE_IMAGE` in `kubernetes/tiller.yaml` to your sandbox image.
 
-In `tiller.yaml`, the `--url` argument is the address people will open the UI at. Leave `http://127.0.0.1:4317` if you will use a port-forward; set your ingress address otherwise. The server answers only to the address it was told.
+In `tiller.yaml`, the `--url` argument is the address people will open the UI at. Leave `http://127.0.0.1:4317` if you will use a port-forward; set your ingress address otherwise. The server answers only to that address and to `127.0.0.1` and `localhost` on port 4317.
 
 ## 3. Create the namespace and the secrets
 
@@ -48,7 +48,7 @@ kubectl -n tiller create secret generic tiller-secrets \
   --from-literal=TILLER_REGISTRY_ADMIN_TOKEN="$(openssl rand -hex 32)"
 ```
 
-`TILLER_GATEWAY_ADMIN_TOKEN` is a secret the factory shares with the model gateway: with it the factory opens and closes runs. `TILLER_REGISTRY_ADMIN_TOKEN` is a second one, which the factory shares with the registry proxy: with it the factory tells the proxy which Go modules an install may read. They are two secrets on purpose. The registry proxy never gets the gateway's. Each must be at least 32 characters; the command above generates them.
+The factory proves itself to the model gateway with the first secret and to the registry proxy with the second. Each must be at least 32 characters, and they must differ: [why](#the-model-key).
 
 Then the factory's GitHub credential: a GitHub App, or a personal token.
 
@@ -84,9 +84,11 @@ kubectl -n tiller exec deploy/tiller -- tiller doctor
 kubectl -n tiller exec deploy/tiller -- tiller audit
 ```
 
-**The first `tiller doctor` waits for the sandbox image.** The first sandbox pod on a node pulls it, about 3.75 GB unpacked: some minutes on a fast connection, ten or more on a slow one. `doctor` waits up to 12 minutes for that and says so every minute. If the pull takes longer it fails on `sandbox image` with `the cluster is still pulling …`: nothing is wrong yet, run it again a few minutes later. `kubectl -n tiller get events` shows what the node is doing. (`doctor` cannot show that itself: the factory's service account may not read events.) An image that cannot be pulled at all is reported with the cluster's own reason, such as `ErrImagePull`.
+**The first `tiller doctor` waits for the sandbox image.** The first sandbox pod on a node pulls it, about 3.75 GB unpacked: some minutes on a fast connection, ten or more on a slow one. `doctor` waits up to 12 minutes for that and says so every minute. If the pull takes longer it fails on `sandbox image` with `the cluster is still pulling …`: run it again a few minutes later. `kubectl -n tiller get events` shows what the node is doing. An image that cannot be pulled at all is reported with the cluster's own reason, such as `ErrImagePull`.
 
-`tiller doctor` must end with `ready`. It starts real sandbox pods, so it also proves that the image can be pulled, that the volume is shared, and that the network policies are in force. It asks the model API, through the gateway, whether it accepts the model key. With a personal token it asks GitHub whose it is, and fails on `forge` when GitHub refuses it. With a GitHub App it checks that the pod reads the key, that GitHub accepts it, and that the app is installed with the permissions it needs on every repository; each failure says what to do: [Doctor: the GitHub App](operations.md#the-github-app). After you change a Secret, restart what reads it, because a pod reads a Secret when it starts: the factory (`kubectl -n tiller rollout restart deploy/tiller`), and for the model key the gateway (`deploy/tiller-gateway`). `tiller audit` then probes the trust boundary from inside the pods.
+- `tiller doctor` must end with `ready`. It starts real sandbox pods, so it also proves that the volume is shared and that the network policies are in force. It checks the model key and the GitHub credential; each failure says what to do ([Doctor](operations.md#doctor)).
+- After you change a Secret, restart what reads it: the factory (`kubectl -n tiller rollout restart deploy/tiller`), and for the model key the gateway (`deploy/tiller-gateway`).
+- `tiller audit` probes the trust boundary from inside the pods.
 
 ## 5. Onboard a repository and open the UI
 
@@ -132,7 +134,7 @@ The right to create pods in a namespace is also the right to mount what that nam
 kubectl apply -f kubernetes/admission.yaml
 ```
 
-It needs Kubernetes 1.30 or later (`ValidatingAdmissionPolicy`). It judges the pod as it is after the cluster's mutating webhooks changed it, so do not apply it where a webhook adds to pods of this namespace: sidecar injection (a service mesh) adds a container, volumes and often an init container, and every sandbox pod would then be refused (`tiller doctor` fails on `sandbox image` with the policy's message). Exclude the namespace from injection, which sandbox pods need anyway: they have no network for a sidecar to use. With it, the only pod the factory's service account can create is a sandbox pod as the factory builds one: labelled `app.kubernetes.io/name: tiller-sandbox` (so the network policies apply to it), without a service account token, with no volume but the claim and scratch space, and with no environment variable taken from a Secret or a ConfigMap. The policy names the namespace `tiller` and the service account `tiller`; change both in the file if you changed them. Check it after applying. `tiller doctor` must still start its sandbox pod. And this request, a sandbox pod in every respect except that it mounts `tiller-secrets`, made as the factory's service account, must be refused by the policy (`--dry-run=server` creates nothing either way):
+It needs Kubernetes 1.30 or later (`ValidatingAdmissionPolicy`). Do not apply it where a webhook adds to pods of this namespace, such as the sidecar injection of a service mesh: every sandbox pod would be refused (`tiller doctor` fails on `sandbox image` with the policy's message). Exclude the namespace from injection first. With it, the only pod the factory's service account can create is a sandbox pod as the factory builds one: labelled `app.kubernetes.io/name: tiller-sandbox` (so the network policies apply to it), without a service account token, with no volume but the claim and scratch space, and with no environment variable taken from a Secret or a ConfigMap. The policy names the namespace `tiller` and the service account `tiller`; change both in the file if you changed them. Check it after applying. `tiller doctor` must still start its sandbox pod. And this request, a sandbox pod in every respect except that it mounts `tiller-secrets`, made as the factory's service account, must be refused by the policy (`--dry-run=server` creates nothing either way):
 
 ```bash
 kubectl -n tiller run probe --image=busybox --restart=Never --dry-run=server \
@@ -152,9 +154,9 @@ Without the policy the Secrets of the namespace are within reach of that token: 
 
 ### The model key
 
-The model key is the gateway's alone. The factory's pod does not have it. The factory opens and closes runs on the gateway over the network with the secret the two share (`TILLER_GATEWAY_ADMIN_TOKEN`); an agent pod has the gateway's address and no secret. The gateway takes run administration only with that secret, from whatever address the call comes: a call from the pod's own loopback without it is refused too.
+The model key is the gateway's alone. The factory's pod does not have it. The gateway opens and closes runs only for a caller with `TILLER_GATEWAY_ADMIN_TOKEN`, wherever the call comes from. An agent pod has the gateway's address and no such secret.
 
-A second secret (`TILLER_REGISTRY_ADMIN_TOKEN`) is how the factory tells the registry proxy which [Go modules](trust-boundary.md#go-modules-are-served-by-list) an install may read; an install pod has the proxy's address and no secret. The registry proxy's pod is not given the gateway's secret: it reads what the public registries answer and is reachable by install code, and somebody who took it over must not be able to open runs. `tiller doctor` (`registry secret`) and `tiller audit` (`registry_secret`) report a registry secret that is missing or is the gateway's.
+A second secret (`TILLER_REGISTRY_ADMIN_TOKEN`) is how the factory tells the registry proxy which [Go modules](trust-boundary.md#go-modules-are-served-by-list) an install may read; an install pod has the proxy's address and no secret. The registry proxy never gets the gateway's secret: install code can reach it, and whoever took it over must not be able to open runs. `tiller doctor` (`registry secret`) and `tiller audit` (`registry_secret`) report a registry secret that is missing or is the gateway's.
 
 ### Network isolation
 
@@ -172,7 +174,7 @@ Isolation is done by the cluster's NetworkPolicy. A first policy (`default-deny`
 
 A sandbox pod lets nothing in, so the pod of one run cannot reach a port the pod of another run opens.
 
-The factory lets no pod in. `kubectl port-forward` still works, because it does not arrive as a connection from a pod, and so do the kubelet's probes: they come from the node, and the policies rely on the network plugin not applying a pod's policy to traffic from its own node. Calico, Cilium, the AWS VPC CNI and k3s do not by default. On a plugin that does, the three Deployments never become ready: admit the node's address to their ports. An ingress controller does need to be let in: add a policy that admits its pods to port 4317, as in [Other proxies, and Kubernetes](operations.md#other-proxies-and-kubernetes). So does anything else that connects to the `tiller` Service from outside the pod, such as a `LoadBalancer` or `NodePort` in front of it: admit its source addresses with an `ipBlock`. Policies add up, so yours and the shipped ones apply together.
+The factory lets no pod in. `kubectl port-forward` and the kubelet's probes still work with Calico, Cilium, the AWS VPC CNI and k3s. On a plugin that applies a pod's policy to traffic from its own node, the three Deployments never become ready: admit the node's address to their ports. An ingress controller does need to be let in: add a policy that admits its pods to port 4317, as in [Other proxies, and Kubernetes](operations.md#other-proxies-and-kubernetes). So does anything else that connects to the `tiller` Service from outside the pod, such as a `LoadBalancer` or `NodePort` in front of it: admit its source addresses with an `ipBlock`. Policies add up, so yours and the shipped ones apply together.
 
 The gateway and the registry proxy find the model API and the registries by DNS, and their policies let them ask one place: pods labelled `k8s-app: kube-dns` in `kube-system`, on port 53. That is CoreDNS or kube-dns as most clusters run it. Two set-ups do not match, and there the gateway cannot resolve the model API (its log says `upstream error: EAI_AGAIN` or `ENOTFOUND`, and every run fails):
 
@@ -181,7 +183,7 @@ The gateway and the registry proxy find the model API and the registries by DNS,
 
 Keep such additions in a policy of your own, so that the next release's `network.yaml` does not remove them.
 
-**The factory's way out** is the policy `factory-egress`, which ships in two files. `factory-egress-open.yaml` lets it connect to anything, and is what `kubectl apply -k` applies. The factory cannot work without the cluster's API server, and that address differs from cluster to cluster: it is a node or provider address, usually in a private range, so a policy that guessed it wrong would stop every task. `factory-egress.yaml` is the closed one: the gateway and the registry proxy (ports 8080 and 8081), DNS, port 443 outside the private ranges (GitHub), and your API server. To use it:
+**The factory's way out** is the policy `factory-egress`, which ships in two files. `factory-egress-open.yaml` lets it connect to anything, and is what `kubectl apply -k` applies. The factory cannot work without the cluster's API server, whose address differs from cluster to cluster. `factory-egress.yaml` is the closed one: the gateway and the registry proxy (ports 8080 and 8081), DNS, port 443 outside the private ranges (GitHub), and your API server. To use it:
 
 1. Ask the cluster for the API server's address and port as a pod reaches it: `kubectl get endpoints kubernetes -o jsonpath='{range .subsets[*]}{.addresses[*].ip}{" "}{.ports[*].port}{"\n"}{end}'`.
 2. In `factory-egress.yaml`, replace `API_SERVER_ADDRESS` with it (one `ipBlock` for each address) and `6443` with the port if it differs. The file says what to change on Cilium, which does not match the API server with `ipBlock`, and for a GitHub Enterprise or a proxy on a private address.
@@ -191,10 +193,6 @@ Keep such additions in a policy of your own, so that the next release's `network
 With the placeholder still in it the cluster refuses the file and the policy that was there stays. Neither `tiller doctor` nor `tiller audit` can tell you which of the two is in force: the factory's service account may read pods and nothing else, and it is not given more for this. `kubectl -n tiller get networkpolicy factory-egress -o yaml` shows it.
 
 The factory does not take this on trust. Measured on k3s, a new pod has the open network for a second or two before its policy is in place. So every sandbox pod first checks that it cannot connect to the cluster's API, twice in a row, and that its one allowed route works. Only then does it run its command. A pod that can still reach the API after 20 seconds runs nothing and says why. A cluster that does not enforce policies at all is caught the same way.
-
-### Output
-
-What a pod prints is written to files on the claim and read by the factory, never followed through a symlink. It is not taken from the cluster's logs. That gives the factory the exact bytes, with stdout and stderr apart.
 
 ## Storage
 
@@ -207,9 +205,9 @@ What a pod may write:
 
 ### When a pod is stopped
 
-A pod that is stopped early (its time ran out, it wrote too much) may write until its last process has ended. The factory deletes it and waits, up to 60 seconds, until the cluster says that its container has ended or that the pod is gone. Only then does it read or change the workspace. A pod that does not end in that time fails the run with `the pod … did not stop within 60 s`; `kubectl -n tiller describe pod <name>` says what holds it.
+The factory waits up to 60 seconds for a pod it stopped early to end before it touches the workspace. A pod that does not end in that time fails the run with `the pod … did not stop within 60 s`; `kubectl -n tiller describe pod <name>` says what holds it.
 
-Before each use of a task's workspace (a run, an update of the branch, a verification) the factory asks the cluster whether a sandbox pod that mounts it writable still has a container that has not ended. While there is one, the task is refused with `the pod … may still write into the task's workspace`; try again when the pod is gone. Other tasks are not affected. Onboarding does the same with its own checkout: it ends with that line, records nothing, and can be run again.
+While a sandbox pod may still write into a task's workspace, the task is refused with `the pod … may still write into the task's workspace`; try again when the pod is gone. Other tasks are not affected. Onboarding does the same with its own checkout: it ends with that line, records nothing, and can be run again.
 
 A starting factory removes the pods a killed one left and waits up to 10 seconds for them. It starts all the same when one does not stop, and its log names the pod. After the loss of a node a pod can stay `Terminating` until the node is back or is removed from the cluster. Once you are sure that the node is down, `kubectl -n tiller delete pod <name> --force --grace-period=0` makes the cluster forget the pod.
 
@@ -217,7 +215,7 @@ A starting factory removes the pods a killed one left and waits up to 10 seconds
 
 Download the archive of the new release as in [step 1](#1-get-the-manifests) (it overwrites the files in `kubernetes`, so keep your edits elsewhere first), carry over what you changed in your copy (`--url`, `newName`, `TILLER_BASE_IMAGE`, if you set them; for a copied sandbox image use the new release's tag), and apply again. Repositories onboarded without an image of their own move to the new sandbox image. The database is migrated when the new factory opens it: see [Operations](operations.md#upgrades-and-the-database).
 
-The gateway and the registry proxy are Deployments of the factory image; restart them with `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`. The factory and the registry proxy must be of the same release, with `registry.yaml` and `network.yaml` of that release applied: the factory grants each Go install its modules at the proxy, and a proxy that takes no grant (no `TILLER_REGISTRY_ADMIN_TOKEN` in `tiller-secrets`, or a policy that keeps the factory out) fails those installs with `registry proxy did not take the grant of Go modules`.
+The gateway and the registry proxy run the factory image, so applying a new release replaces their pods too. Where the image reference did not change (a tag of your own that you reuse), restart them: `kubectl -n tiller rollout restart deploy/tiller-gateway deploy/tiller-registry`. The factory and the registry proxy must be of the same release, with `registry.yaml` and `network.yaml` of that release applied: the factory grants each Go install its modules at the proxy, and a proxy that takes no grant (no `TILLER_REGISTRY_ADMIN_TOKEN` in `tiller-secrets`, or a policy that keeps the factory out) fails those installs with `registry proxy did not take the grant of Go modules`.
 
 Then run `tiller doctor` and `tiller audit` again.
 
@@ -259,7 +257,7 @@ The gateway's manifest has a new `emptyDir` volume and `TILLER_STATE_DIR`, where
 
 ### Images of the old release
 
-Nothing removes the images of the old release from the nodes: the kubelet does that. Its image garbage collection deletes unused images, least recently used first, once a node's image filesystem is more than `imageGCHighThresholdPercent` full (85 % by default). It stops when usage is below `imageGCLowThresholdPercent` (80 %). The old images are about 3 GB per release. On nodes with small disks, lower these thresholds in the kubelet configuration, or let the node pressure eviction of your provider handle it. A sandbox pod that runs out of space while the kubelet catches up fails with `No space left on device`. The task's timeline shows that line: see [Operations](operations.md#disk). `tiller doctor` does not check node disks; `kubectl describe node` shows `DiskPressure`.
+Nothing removes the images of the old release from the nodes: the kubelet does that. Its image garbage collection starts at 85 % disk use by default (`imageGCHighThresholdPercent`). The old images are about 3 GB per release: on nodes with small disks, lower that threshold. A sandbox pod that runs out of space while the kubelet catches up fails with `No space left on device`. The task's timeline shows that line: see [Operations](operations.md#disk). `tiller doctor` does not check node disks; `kubectl describe node` shows `DiskPressure`.
 
 ## Limits
 

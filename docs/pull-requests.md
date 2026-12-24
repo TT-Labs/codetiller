@@ -40,7 +40,7 @@ Tiller-Run: 1
 Refs: #74
 ```
 
-Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its first character (`@`, `#`, `<`, `!`, `&`, or the `/` before the number in a URL), in prose and in code alike, so the text reads as written.
+Text written by the agent is neutralized before it is posted: images, raw HTML, HTML entities, mentions and references to issues, pull requests and commits (`#12`, `GH-12`, `owner/repo#12`, their URLs) are broken, because each of them could carry data out, notify people or close an issue on merge. Each is broken by a zero-width space after its `@`, `#`, `GH-`, `<`, `!` or `&`, or after the `/` before the number in a URL, in prose and in code alike, so the text reads as written.
 
 > [!WARNING]
 > Posted text carries an invisible character at these places, also inside code blocks. Take a command, a package name or a link from the code or the diff, not by copying it from a comment: `npm i @scope/pkg` copied from one does not run, and the URL of an issue or pull request does not open.
@@ -53,7 +53,7 @@ A break is made only where GitHub's syntax can begin one of these, so most text 
 - `&` where an entity is complete (`&#64;`, `&amp;`): `?a=1&b=2` in a URL and `&mut x` stay.
 - The language of a code fence GitHub draws instead of showing (`mermaid`, `geojson`, `topojson`, `stl`), because a diagram can fetch an image or a style sheet: the block shows as text. Mathematics (`$…$`) is left as it is.
 
-A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space at the same places, for mentions and references only: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. A `#` before a word gets the space too (`PROJ-9 #close` becomes `PROJ-9 # close`: the commands other trackers read in commit messages), except a colour (`#fff`); `C#` stays. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
+A pull request's title and a commit's subject are searched and copied, so nothing invisible goes into them. There the task's title and the agent's subject get a plain space after every `@` before a word (also inside one: `pkg@1.2.3` becomes `pkg@ 1.2.3`), after every `#` before a digit, in `GH-12`, in thread URLs and in HTML entities: `Bump @types/node, fixes #12` becomes `Bump @ types/node, fixes # 12`, and `git log --grep types/node` finds it. A scoped package name is not left whole, because `@scope/name` is also how a team is mentioned. A `#` before a word gets the space too (`PROJ-9 #close` becomes `PROJ-9 # close`: the commands other trackers read in commit messages), except a colour that starts with a letter (`#fff`); `C#` stays. Every other character stays as written (`<`, `!` and a plain `&` too: a title is shown as text), except invisible and formatting characters the text came with (a zero-width space, a bidi override), which are dropped. The issue key and the `Refs:` trailer the factory adds itself stay links.
 
 ### When a pull request is already open for the branch
 
@@ -69,7 +69,7 @@ The task's state tells you where the verified work is:
 | State | Meaning |
 | --- | --- |
 | `PR_OPEN` | The verified head is on the pull request. |
-| `REVIEW` | The agent is done but nothing was pushed: no token, or verification failed. |
+| `REVIEW` | The agent is done but nothing was pushed. The timeline says why: verification failed, no changes, the task started from another branch, or GitHub refused the push. Without a GitHub credential nothing is pushed either, and the timeline does not say so. |
 
 ## Sending work back with a comment
 
@@ -99,7 +99,7 @@ Some words after `/tiller` are commands to the factory and never reach the agent
 | `/tiller park` | [Parks the task](#a-pull-request-that-waits-on-purpose): overlapping tasks no longer wait for it. |
 | `/tiller unpark` | Takes it up again, with the base branch brought in. |
 
-`update` and `ci` are commands when they are the whole comment, a signature after `—` aside. With more words they are a message for the agent.
+`update` and `ci` (also `fix ci`) are commands when they are the whole comment, a final `.` or `!` and a signature after `—` aside. With more words they are a message for the agent.
 
 ### How to write `/tiller park` and `/tiller unpark`
 
@@ -141,19 +141,19 @@ Merging stays with you. The factory never merges. The one exception is opt-in pe
 - the branch the pull request merges into requires at least one status check, through classic branch protection or a ruleset, and
 - each of those required checks has passed on the pull request's head.
 
-The merge decision fails closed. One case to know: a head that touches a path of [`review.deep`](configuration-review.md#factoryreview) while the readers are switched off (`review.enabled: false`) never gets a deep reading, so it stays with a human. The timeline says so: `- review: the head touches a path of review.deep, but the second reader is off (review.enabled: false), so the deep reader never reads it`. Switch the readers on for the repository, or take `deep` out, if such pull requests should merge without a human. A path the operator lists in `tiller.yaml` can only be taken out there: a repository's `.factory/factory.yaml` adds to the operator's `deep` paths and cannot drop one. Another: a finding a reader [proved with a test](review-loop.md#a-proven-finding-in-the-round) on the pull request's head holds the merge back at that head, also with `review.prove_after_fix: false`.
+The merge decision fails closed: [Merge decision](configuration-security.md#merge-decision) lists every rule. One case to know: a head that touches a path of [`review.deep`](configuration-review.md#factoryreview) never merges without a human while the readers are off (`review.enabled: false`). Switch the readers on, or take the path out of `deep` where it is set; a repository cannot drop a path the operator lists in `tiller.yaml`.
 
-Otherwise the pull request stays a draft for a human, and the timeline says why (`auto-merge refused on PR #7 at 1a2b3c4: the repository does not allow auto-merge …`). While a required check has not reported yet, the timeline says `auto-merge waits …`. If GitHub could merge the pull request right away, it takes no auto-merge. The factory then marks the pull request ready and leaves one comment that a human may merge it; it does not merge it either. When the factory turns auto-merge on, the timeline names the setting that allowed it: `auto-merge enabled on PR #7 at 1a2b3c4 (squash): tiller.yaml factory.repos.acme/shop.security.merge is auto, merge_only allows patch`. See [Auto-merge](configuration-security.md#auto-merge) for when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
+Otherwise the pull request stays with a human, and the timeline says why (`auto-merge refused on PR #7 …`, `auto-merge waits …`). If GitHub could merge it right away, the factory marks it ready and leaves one comment that a human may merge it. [Auto-merge](configuration-security.md#auto-merge) has every message, and when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
 
-A human on the pull request switches auto-merge off for that task. Any comment or review by an account that is not a bot (and not the factory's own: the account it acts as now, or the one it opened the pull request with), or a push by anyone other than the factory, makes the factory turn its auto-merge off on GitHub and record it on the timeline (`auto-merge stays off on PR #7 at 1a2b3c4: alice commented on the pull request (comment 42); …`). It does this once, and it never turns auto-merge on again for that task, on any later commit. A `/tiller` comment counts too, except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark). So to stop an auto-merge, comment on the pull request or push to it.
+**To stop an auto-merge, comment on the pull request or push to it.** Any comment or review by a person, a `/tiller` comment included (except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark)), or a push by anyone but the factory, turns the factory's auto-merge off for good on that task. The factory's own account does not count (the one it acts as now, or the one that opened the pull request): with a personal token, comment from another account, or switch auto-merge off on GitHub. The timeline says `auto-merge stays off on PR #7 …`.
 
 - A merged pull request sets its task to `COMPLETED`, whether it was merged into the default branch or into the repository's `base`.
-- A pull request merged into `base` does not close its issue: GitHub ignores `Closes #N` outside the default branch. The issue closes when `base` reaches the default branch.
+
 - A closed pull request sets its task to `CANCELLED`.
 
 ## When the base branch moves
 
-While a pull request is open, the branch it targets moves on: the base branch, which is the repository's default branch unless [`base`](configuration-factory.md#base) names another. The sync marks the task as `behind` (the base branch has new commits) or `conflict` (they collide with the task's changes).
+While a pull request is open, its base branch moves on. The sync marks the task as `behind` (the base branch has new commits) or `conflict` (they collide with the task's changes).
 
 A human asks for the update — the button on the task, `tiller task update T-1`, or `/tiller update` on the pull request. The factory then merges the base branch into the task branch with its own git:
 
@@ -187,7 +187,7 @@ tiller task ci T-1          # what CI says
 tiller task ci T-1 --fix    # send the failing checks and the end of their logs to the agent
 ```
 
-A failure can go back to the agent in three ways: `tiller task ci <id> --fix`, the button on the task, or `/tiller ci` on the pull request. The agent gets the names of the failing checks and the end of the failing jobs' logs. A `/tiller ci` that cannot be carried out (CI has not failed, or the pull request is at a commit the factory did not push) is answered on the pull request with the reason (`CI not sent to the agent: …`), and the timeline notes it.
+A failure can go back to the agent in three ways: `tiller task ci <id> --fix`, the button on the task, or `/tiller ci` on the pull request. The agent gets the names of the first 5 failing checks and the end of their logs. A `/tiller ci` that cannot be carried out (CI has not failed, or the pull request is at a commit the factory did not push) is answered on the pull request with the reason (`CI not sent to the agent: …`), and the timeline notes it.
 
 What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 
@@ -199,14 +199,13 @@ What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 
 A failure is never sent twice for the same commit. With `auto`, a failure at a commit the factory did not push is not sent; the timeline says so once per commit (`CI failure at 1a2b3c4 not sent to the agent: …`).
 
-The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` for the job logs. Without them the CI of that repository is not followed, the log names it, and the rest of the sync goes on, the CI of other repositories included. The factory asks again every hour, so a permission you grant later needs no restart. `tiller doctor` tells you per repository whether CI is readable.
+The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` for the job logs. With only one of the first two, the factory follows what it can read, and a partial `passed` never lets a pull request merge without a human. With neither, the CI of that repository is not followed, the log names it, and the rest of the sync goes on. Without `Actions: read` the agent gets no logs. The factory asks again every hour, so a permission you grant later needs no restart. `tiller doctor` tells you per repository whether CI is readable.
 
 ## Limits
 
 - GitHub only.
-- With a personal access token, pull requests and comments appear under that token's account. With a [GitHub App](configuration-server.md#github-app) they appear as the app's bot. Commits on the task branch are by the app's bot with a GitHub App (`<app>[bot]`, at the address GitHub ties to the bot's account, so a contributor licence check or a branch rule sees the bot), and by `tiller <tiller@localhost>` with a personal token.
+- With a personal access token, pull requests and comments appear under that token's account. With a [GitHub App](configuration-server.md#github-app) they appear as the app's bot. Commits on the task branch are by `<app>[bot]` with a GitHub App (the address GitHub ties to the bot, so licence checks and branch rules see it), and by `tiller <tiller@localhost>` with a personal token.
 - The GitHub App is created by hand.
 - A change under `.github/workflows/` is not pushed: the factory's credential has no `Workflows` permission, on purpose. The task stops at `REVIEW` with GitHub's reason and what to do next. See [Secrets](configuration-server.md#secrets) for the permissions.
-- Pull requests are opened as drafts; marking one ready for review is up to you.
+
 - A pull request with more than 1000 comments (conversation or inline) is not read further: the sync reports an error for it, and its `/tiller` comments are not taken. Other pull requests are synced as usual.
-- Review comments reach the agent only through `/tiller`. A regular review without the command is for humans.

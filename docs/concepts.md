@@ -7,7 +7,7 @@ The [architecture diagrams](https://codetiller.ai/architecture) show the parts n
 
 ## Task and run
 
-A **task** is a piece of work: a title, a description, a repository. It comes from a GitHub issue, from Dependabot alerts (`security.sources: [dependabot]`), grouped per package (see [From Dependabot alerts](tasks.md#from-dependabot-alerts)), from code scanning alerts (`security.sources: [code-scanning]`, see [From code scanning alerts](tasks.md#from-code-scanning-alerts)), or from `tiller task create`, and it is identified as `T-1`, `T-2`, and so on.
+A **task** is a piece of work: a title, a description, a repository. It comes from a GitHub issue, from [Dependabot alerts](tasks.md#from-dependabot-alerts) grouped per package, from [code scanning alerts](tasks.md#from-code-scanning-alerts), or from `tiller task create`, and is identified as `T-1`, `T-2`, and so on.
 
 A **run** is one execution of the agent on a task. A task usually has several: the first attempt, then one for each answer or review comment a human sends back. A task survives its runs. It keeps its workspace, its branch, its pull request and the agent's session, so a follow-up run continues where the last one stopped instead of starting over.
 
@@ -19,21 +19,21 @@ This split is the main idea of the factory. Questions, answers and review are pa
 - **The factory decides whether a change is verified.** The agent saying it is done is the start of verification, not the result.
 - **A human merges.** The factory opens draft pull requests and never merges one. The one opt-in exception: with [`security.merge: auto`](configuration-security.md#auto-merge), the factory may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges it once the branch protection is satisfied.
 
-Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration-security.md#automatic-queueing) for a repository, the factory queues the tasks it made from that repository's Dependabot and code scanning alerts, within daily limits. A task from an issue is never queued by the factory.
+Three exceptions to the first rule are opt-in. With [`review.fix: auto`](review-loop.md) the factory sends the readers' findings back to the agent before the pull request opens, within a cap on rounds and cost. With `factory.ci.fix: auto` it may send a failing CI result back to the agent, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration-security.md#automatic-queueing) for a repository, the factory queues the tasks it made from that repository's Dependabot and code scanning alerts, within daily limits. The first run of a task from an issue is never queued by the factory.
 
 ## States of a task
 
 | State | Meaning |
 | --- | --- |
-| `IMPORTED` | Created, nothing queued. A task that has not run yet also comes back here when the factory queued it by itself and [the day's cost limit](configuration-security.md#automatic-queueing) is spent before its agent starts; the factory queues it again on a later day. |
-| `QUEUED` | A human asked for a run (or the factory did, with `security.queue: auto`); the worker will pick it up. A part of a split, or a task whose files overlap with work in flight (not a failed task, nor a parked one, nor one in `REVIEW`, `WAITING_FOR_HUMAN` or `PR_OPEN` without activity for `factory.queue.overlap_stale_days`), waits here for its turn; a run or a preflight cut off by the model API's rate limit also comes back here to wait. |
-| `PREFLIGHT` | The read-only assessment before the first run is in progress. |
+| `IMPORTED` | Created, nothing queued. A task the factory queued by itself also comes back here when [the day's cost limit](configuration-security.md#automatic-queueing) is spent before its first run, and is queued again on a later day. |
+| `QUEUED` | A human asked for a run (or the factory did, by one of the [opt-in exceptions](#who-decides-what)); the worker will pick it up. A part of a split, or a task whose files [overlap with work in flight](configuration-factory.md#factoryqueue), waits here for its turn; a run or a preflight cut off by the model API's rate limit also comes back here to wait. |
+| `PREFLIGHT` | Read-only work before the first run is in progress: the assessment, or the writing of the [approach](configuration-factory.md#factoryapproach). |
 | `RUNNING` | Work on the branch is in progress: the agent is working, the factory is [updating the branch from the base branch](pull-requests.md#when-the-base-branch-moves), or it is [verifying the branch again](cli.md#pull-requests-verification-ci). In all three the task cannot be cancelled until the work ends, and a restart of the worker sets it to `FAILED`. |
-| `WAITING_FOR_HUMAN` | The preflight stopped the task, or the agent asked a question. |
+| `WAITING_FOR_HUMAN` | A person has to act: the preflight stopped the task, the agent asked a question, an approach waits for approval, a vulnerable package has no allowed version to go to, or the day's cost limit was spent before a further run of a task the factory queued. |
 | `REVIEW` | The agent is done but nothing was pushed: there is no GitHub token, or verification failed. A human looks at it locally. |
 | `PR_OPEN` | The verified commit is on the pull request. Review happens there. |
 | `COMPLETED` | The pull request was merged, or a human completed the task. |
-| `FAILED` | The last run ended in an error or a timeout. It can be queued again. |
+| `FAILED` | The last run or preflight ended in an error or a timeout, or the worker was restarted during it. It can be queued again. |
 | `CANCELLED` | The pull request was closed, or a human cancelled the task. |
 
 A run can be queued from `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, `PR_OPEN` and `FAILED`.
@@ -56,7 +56,7 @@ Each task has a persistent **workspace**: a checkout of the repository on the ta
 
 The agent's container can reach exactly one thing: the **model gateway**. The gateway forwards calls to the model API, adds the API key itself, allows only the model the run was started with and stops the run when its budget is spent.
 
-A dependency install runs code the repository chose, so it gets a different single exit: the **registry proxy**, which lets it read from the configured package registries and nothing else. Go modules are read by list: only an install of a repository whose profile has a Go toolchain, and only the modules the task's base commit already names. What an install can still tell a registry is listed under [Dependency installs](trust-boundary.md#dependency-installs).
+A dependency install runs code the repository chose, so it gets a different single exit: the **registry proxy**, which lets it read from the configured package registries and nothing else. Go modules are [read by list](trust-boundary.md#go-modules-are-served-by-list). What an install can still tell a registry: [Dependency installs](trust-boundary.md#dependency-installs).
 
 The agent therefore never resolves a dependency itself. To change one, it edits the manifest (`package.json`, `go.mod`, `pyproject.toml`); the factory then runs the repository's package manager in an install container behind the registry proxy, commits the lockfile it wrote to the task branch, and verifies that commit. See [From Dependabot alerts](tasks.md#from-dependabot-alerts).
 
@@ -64,7 +64,7 @@ Both are described in [Trust boundary](trust-boundary.md).
 
 ## Verification and baseline
 
-After the agent says it is done, the factory **verifies** the commit: it exports a clean copy, takes its dependencies from the install container (installed through the registry proxy for the commit's lockfile, which the factory updated if the change touched a manifest), and runs the full test suite and the profile's checks in a fresh container without network.
+After the agent says it is done, the factory **verifies** the commit: it exports a clean copy, takes its dependencies from the install container, and runs the full test suite and the profile's checks in a fresh container without network.
 
 The **baseline** is the same suite run at the commit the task started from. Only tests that passed at the baseline count, so a test that was already broken is not held against the change — and a test that passed at the baseline and no longer runs is a failure. See [Verification](verification.md).
 
@@ -76,7 +76,7 @@ An **agent config** names the agent, the model, the skills, the prompt and the l
 
 ## Manifest
 
-Every run and every preflight writes a `manifest.json`: the repository commits, the factory's version (the one `tiller --version` prints) and commit, the config hash, the model, the limits and where each came from, the image id, the hash of the prompt, each skill with its source and content hash, the hash of the context file and of the [repository map](configuration-factory.md#factoryrepo_map) in it, the human messages the run carried, and the result. `tiller task manifest <runId> --check` tells you whether a run could still be rebuilt from the same inputs.
+Every run, preflight, approach and reading writes a `manifest.json`: the commits, the factory's version, the config hash, the model, the limits, the image id, hashes of the prompt, skills and context file, the human messages the run carried, and the result. `tiller task manifest <runId> --check` tells you whether a run could still be rebuilt from the same inputs.
 
 ## Worker
 
