@@ -1308,6 +1308,7 @@ export function createGateway({
   /** bytes of request bodies held in memory, of all runs */
   let buffered = 0
   const loggedOfNoRun = perMinute(REFUSALS_LOGGED)
+  const loggedFailures = perMinute(REFUSALS_LOGGED)
   /** log a line about what an agent did, unless its run (or the calls of no run) logged enough */
   const note = (run, line) => {
     const missed = (run ? run.logged : loggedOfNoRun)()
@@ -1346,7 +1347,12 @@ export function createGateway({
    * and count is in its memory. It is answered 500, or cut off when its answer has begun.
    */
   const crashed = (res, e, run) => {
-    note(run, `failed${run ? ` [${run.label}]` : ''}: ${thrown(e)}`)
+    // a limit of its own: an agent that is refused often must not keep a failure out of the log
+    const missed = loggedFailures()
+    if (missed !== undefined)
+      log(
+        `failed${run ? ` [${run.label}]` : ''}: ${thrown(e)}${missed ? ` (${missed} failures before it not logged)` : ''}`,
+      )
     try {
       if (res.headersSent || res.destroyed) res.destroy()
       else refuse(res, 500, 'internal error', run)

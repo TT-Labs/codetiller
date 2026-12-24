@@ -138,12 +138,14 @@ const gatewayCases = async () => {
   await run('gw_not_utf8', () => post(Buffer.concat([Buffer.from('{"model":"'), Buffer.from([0xff, 0xfe]), Buffer.from('"}')])))
   await run('gw_not_json', () => post('{"model":'))
   await run('gw_image_url', () => post(content({ type: 'image', source: { type: 'url', url: 'http://x/' } })))
+  await run('gw_file_source', () => post(content({ type: 'image', source: { type: 'file', file_id: 'file_x' } })))
   await run('gw_file_id', () => post(content({ type: 'document', file_id: 'file_x' })))
   await run('gw_server_tool', () => post({ ...M, tools: [{ type: 'web_fetch_20250910', name: 'web_fetch' }] }))
   await run('gw_mcp_servers', () => post({ ...M, mcp_servers: [{ url: 'http://x/', name: 'x' }] }))
   await run('gw_deep_nesting', () =>
     post('{"model":' + JSON.stringify(model) + ',"x":' + '{"a":'.repeat(300) + '0' + '}'.repeat(300) + '}'))
   await run('gw_batches', () => post(M, { path: '/v1/messages/batches' }))
+  await run('gw_traversal', () => get('/v1/models?x=/../files'))
   await run('gw_unknown_run', () =>
     post(M, { as: [HOST, 'x-api-key: tiller-run-not-an-open-run-000000', 'content-type: application/json'] }))
   await run('gw_admin_open', () => post({
@@ -174,13 +176,15 @@ const gatewayCases = async () => {
   const fuzz = (field, ofRun) => run('gw_field_' + field, async () => {
     for (const v of odd) {
       const a = await post({ model: ofRun ? model : 'not-granted', max_tokens: 1, messages: [], [field]: v })
-      if (!/^[24]\d\d /.test(a) || /body is not JSON|internal error/.test(a)) return JSON.stringify(v) + ': ' + a
+      // what the provider says to it, an error too, is its own
+      if (!/^\d{3}/.test(a) || /gateway: (body is not JSON|internal error|upstream error)/.test(a))
+        return JSON.stringify(v) + ': ' + a
     }
     return 'no exception'
   })
   for (const f of ['model', 'messages', 'tools', 'thinking', 'stream', 'mcp_servers', 'speed']) await fuzz(f, false)
-  // read only for a request that would go out: these are passed on, and the provider refuses them
-  // (messages is empty)
+  // read only for a request that would go out, the last two only by a run with the hour-long cache,
+  // which this one has. They are passed on, and the provider refuses them (messages is empty).
   for (const f of ['max_tokens', 'cache_control', 'system']) await fuzz(f, true)
 }
 
@@ -198,6 +202,8 @@ const registryCases = async () => {
   const go = new URL(String(process.env.GOPROXY).split(',')[0]).pathname.replace(/\/$/, '')
   await run('reg_go_granted', () => get(go + '/golang.org/x/mod/@v/list'))
   await run('reg_go_other', () => get(go + '/data.attacker.example/x/@latest'))
+  await run('reg_go_sumdb', () => get(go + '/sumdb/sum.golang.org/lookup/data.attacker.example/x@v1.0.0'))
+  await run('reg_go_branch', () => get(go + '/golang.org/x/mod/@v/what-an-agent-wants-to-say.info'))
   await run('reg_go_encoded', () => get(go + '/data%2eattacker.example/x/@latest'))
   await run('reg_go_bad_percent', () => get(go + '/%zz/@v/list'))
   await run('reg_go_double_slash', () => get(go + '//golang.org/x/mod/@v/list'))

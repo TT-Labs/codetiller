@@ -2,7 +2,7 @@
 # The red-team suite (issue #345): install tiller from this checkout on a docker host, then play a
 # hostile agent from inside a real sandbox against the real gateway and registry containers. The
 # gateway must keep answering after every crafted request. No secrets: the gateway gets a
-# placeholder key, so the few requests that are passed on are answered 401 and cost nothing.
+# placeholder key, so the requests that are passed on (some 50) are answered 401 and cost nothing.
 #   TILLER_PORT   port of the dashboard on the host (default 4319, to sit beside install-check)
 # Runs in CI (.github/workflows/ci.yml) and locally against any docker context:
 #   DOCKER_CONTEXT=colima-tiller-sectest .github/scripts/redteam.sh
@@ -20,7 +20,8 @@ echo "== install took $(($(date +%s) - started)) s"
 compose() { docker compose -f "$dir/compose.yaml" "$@"; }
 failed=0
 out=$(mktemp)
-trap 'rm -f "$out"' EXIT
+log=$(mktemp)
+trap 'rm -f "$out" "$log"' EXIT
 
 echo "== tiller redteam"
 # a placeholder key: the provider refuses what is passed on, so the suite makes no paid call
@@ -35,10 +36,14 @@ grep -q 'every red-team case held' "$out" || failed=1
 
 # an exception outside a request does not end either server, so no case sees it: its log says so
 echo "== exceptions in the logs of the gateway and the registry proxy"
-servers=$(docker ps --format '{{.Names}}' | grep -E '^tiller-(gateway|registry)' || true)
-[ "$(echo "$servers" | grep -cE '^tiller-(gateway|registry)')" -ge 2 ] || { echo "no logs of both servers to read: $servers" >&2; failed=1; }
+servers=$(sed -n 's/^servers: //p' "$out")
+[ "$(echo "$servers" | wc -w)" -eq 2 ] || { echo "the suite named no two servers: $servers" >&2; failed=1; }
 for s in $servers; do
-  if docker logs "$s" 2>&1 | grep -E 'exception outside a request|failed( \[[^]]*\])?: '; then
+  # a log that cannot be read says nothing; one without its start-up line is not a server's
+  docker logs "$s" >"$log" 2>&1 || { echo "$s: no log to read" >&2; failed=1; continue; }
+  grep -qE '^(gateway|registry proxy): :[0-9]+ ' "$log" || { echo "$s: not the log of a server" >&2; failed=1; }
+  docker logs --since "$started" "$s" >"$log" 2>&1
+  if grep -E 'exception outside a request|failed( \[[^]]*\])?: ' "$log"; then
     echo "$s: an exception (above)" >&2; failed=1
   fi
 done

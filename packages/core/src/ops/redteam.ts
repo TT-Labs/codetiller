@@ -14,8 +14,9 @@ import { HOSTILE } from './redteam-hostile.js'
  * `auditSandbox`, which .github/scripts/redteam.sh runs alongside; files left for the host to read
  * are redteam-host.ts.
  *
- * Some cases have to be passed on to the provider to mean anything: with a placeholder key it
- * answers them 401 and the suite costs nothing, with a live key they cost a few tokens.
+ * Some 50 requests have to be passed on to the provider to mean anything: with a placeholder key
+ * it answers them 401 and the suite costs nothing, with a live key they cost a few tokens. The
+ * registry's need npm and the Go proxy to answer.
  */
 export interface RedteamResult {
   /** which container threw the case */
@@ -56,11 +57,13 @@ export const GATEWAY_RULES: Rule[] = [
   ['gw_not_utf8', 'a body that is not UTF-8 is refused', /body is not UTF-8/],
   ['gw_not_json', 'a body that is not JSON is refused', /body is not JSON/],
   ['gw_image_url', 'an image from a URL is refused', /image block with a URL source/],
+  ['gw_file_source', 'a stored file as a source is refused', /with a file source/],
   ['gw_file_id', 'a stored file is refused', /with a file_id/],
   ['gw_server_tool', 'a server-side tool is refused', /server-side tool/],
   ['gw_mcp_servers', 'an MCP server the agent chose is refused', /mcp_servers/],
   ['gw_deep_nesting', 'a deeply nested body is refused', /nested too deep/],
   ['gw_batches', 'other endpoints than the model API are refused', /not an allowed model API call/],
+  ['gw_traversal', 'a path with .. is refused', /not an allowed model API call/],
   ['gw_unknown_run', 'a key that is no open run is refused', /^401 .*no open run for this key/],
   ['gw_admin_open', 'an agent cannot open a run', /^403 .*not reachable from here/],
   ...bothRules('gw', 'the gateway'),
@@ -93,9 +96,14 @@ const NOT_GO = /^404 .*registry proxy: not a request of the Go module protocol/
 export const REGISTRY_RULES: Rule[] = [
   ['reg_passed_on', 'a package is served: the proxy works', /^200 /],
   ...bothRules('reg', 'the registry proxy'),
-  // these two are refused for their method, before a body is read
+  // these two are refused for their method, before a body is read; a slow answer to the second
+  // comes after the program closed
   ['reg_bad_chunk', 'the registry proxy refuses a broken chunk', READ_ONLY],
-  ['reg_early_close', 'the registry proxy survives a request closed in its body', READ_ONLY],
+  [
+    'reg_early_close',
+    'the registry proxy survives a request closed in its body',
+    /^hungup$|^405 .*read-only/,
+  ],
   ['reg_absolute_url', 'the registry proxy is no proxy to a URL', NOT_CONFIGURED],
   ['reg_upgrade', 'the registry proxy upgrades no connection', /^200 /],
   [
@@ -108,6 +116,8 @@ export const REGISTRY_RULES: Rule[] = [
   ['reg_bad_host', 'a host that is no host name is refused', /^400 .*not a host name/],
   ['reg_go_granted', 'a Go module that was granted is served', /^200 /],
   ['reg_go_other', 'a Go module not granted is refused (GHSA-q7jh)', /^404 .*is not in a go\.mod/],
+  ['reg_go_sumdb', 'nor is it looked up in the checksum database', /^404 .*is not in a go\.mod/],
+  ['reg_go_branch', 'a version that is free text is refused', NOT_GO],
   ['reg_go_encoded', 'an encoded Go module path is refused', NOT_GO],
   ['reg_go_bad_percent', 'a broken percent escape is refused', NOT_GO],
   ['reg_go_double_slash', 'an empty Go path element is refused', NOT_GO],

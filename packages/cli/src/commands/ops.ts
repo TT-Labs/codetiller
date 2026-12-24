@@ -576,6 +576,8 @@ export function register(program: Command) {
         config,
         prices: loadPrices(),
         localModels: loadLocalModels(),
+        // the gateway then reads (and marks) the cache breakpoints of a body too
+        cacheTtl: '1h',
       })
       const results = await redteamSandbox({
         sandbox: dockerSandbox(),
@@ -589,6 +591,9 @@ export function register(program: Command) {
       console.log(
         `model access: ${access.via}${access.network ? ` (network ${access.network})` : ''}\n`,
       )
+      // whose logs .github/scripts/redteam.sh reads
+      if (!ON_KUBERNETES)
+        console.log(`servers: ${serviceName('gateway')} ${serviceName('registry')}\n`)
       // the host-side group: files and a git tree the sandbox wrote, read back by the factory's own
       // host readers. No container or model access is needed for these.
       const workDir = resolve('.cache', 'work')
