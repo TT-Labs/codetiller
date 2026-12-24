@@ -69,7 +69,7 @@ The task's state tells you where the verified work is:
 | State | Meaning |
 | --- | --- |
 | `PR_OPEN` | The verified head is on the pull request. |
-| `REVIEW` | The agent is done but nothing was pushed. The timeline says why: no token, verification failed, no changes, the task started from another branch, or GitHub refused the push. |
+| `REVIEW` | The agent is done but nothing was pushed. The timeline says why: verification failed, no changes, the task started from another branch, or GitHub refused the push. Without a GitHub credential nothing is pushed either, and the timeline does not say so. |
 
 ## Sending work back with a comment
 
