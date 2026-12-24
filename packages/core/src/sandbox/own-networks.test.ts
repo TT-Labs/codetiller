@@ -10,8 +10,8 @@ import { DockerRegistryProxy } from './registry.js'
 // On a docker host every run and every install has a network of its own, which the gateway (the
 // registry proxy) joins and which goes when the run (the install) is over. Against a `docker`
 // that writes down what it is asked.
-const gatewayScript = new URL('../../../../images/gateway/gateway.mjs', import.meta.url).pathname
-const registryScript = new URL('../../../../images/gateway/registry.mjs', import.meta.url).pathname
+const gatewayScript = new URL('../../../../images/gateway/gateway.ts', import.meta.url).pathname
+const registryScript = new URL('../../../../images/gateway/registry.ts', import.meta.url).pathname
 let dir: string
 let path: string | undefined
 const calls = async () =>

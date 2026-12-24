@@ -16,7 +16,7 @@ interface GatewayModule {
   responsesUsage(u: unknown): Record<string, number> | undefined
   MAX_DEPTH: number
 }
-const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url).href
+const script = new URL('../../../../images/gateway/gateway.ts', import.meta.url).href
 let gw: GatewayModule
 const servers: http.Server[] = []
 /** what reached each stand-in */

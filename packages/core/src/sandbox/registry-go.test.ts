@@ -22,7 +22,7 @@ interface ProxyModule {
   isGoVersion(version: unknown): boolean
   withAdminToken(token: unknown): (req: http.IncomingMessage) => boolean
 }
-const script = new URL('../../../../images/gateway/registry.mjs', import.meta.url).href
+const script = new URL('../../../../images/gateway/registry.ts', import.meta.url).href
 let mod: ProxyModule
 let upstream: http.Server
 let proxy: http.Server

@@ -335,7 +335,7 @@ export function modelGateway(key: string, owner?: string): ModelGateway | undefi
   return new DockerGateway({
     key,
     name: serviceName('gateway'),
-    script: resolve(ROOT, 'images', 'gateway', 'gateway.mjs'),
+    script: resolve(ROOT, 'images', 'gateway', 'gateway.ts'),
     // the local model server, when tiller.yaml names one: served at /local/v1
     localUpstream: loadLocalModels()?.url,
     owner,
@@ -545,7 +545,7 @@ export const registryProxy = (owner?: string) => {
   if (NETWORKS !== 'shared') removeOwnNetworksAtExit()
   return new DockerRegistryProxy({
     name: serviceName('registry'),
-    script: resolve(ROOT, 'images', 'gateway', 'registry.mjs'),
+    script: resolve(ROOT, 'images', 'gateway', 'registry.ts'),
     owner,
     networks: NETWORKS,
   })

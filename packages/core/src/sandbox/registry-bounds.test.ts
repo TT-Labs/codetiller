@@ -13,7 +13,7 @@ interface ProxyModule {
   }): http.Server
   adminFrom(env: Record<string, string | undefined>): (req: http.IncomingMessage) => boolean
 }
-const script = new URL('../../../../images/gateway/registry.mjs', import.meta.url).href
+const script = new URL('../../../../images/gateway/registry.ts', import.meta.url).href
 // a slow machine takes its time: no test here is decided by how long it runs
 vi.setConfig({ testTimeout: 60_000 })
 const KB = 1024

@@ -343,12 +343,12 @@
       "explanation": "Forwards the Anthropic API (messages, count_tokens, models) and, with factory.local_models, a local model server under /local/v1 (keyless). Adds the API key, allows the run's one model, refuses server-side tools and anything the model API would fetch by URL or file id, and refuses calls once budget_usd is spent. Runs are opened and closed by the factory only. (An OpenAI Responses route exists for Codex; no run uses it yet.)",
       "sources": [
         {
-          "path": "images/gateway/gateway.mjs",
+          "path": "images/gateway/gateway.ts",
           "line": 1,
           "end_line": 23
         },
         {
-          "path": "images/gateway/gateway.mjs",
+          "path": "images/gateway/gateway.ts",
           "line": 25,
           "end_line": 43,
           "label": "local model route"
@@ -372,7 +372,7 @@
       "sublabel": "GET/HEAD · no creds",
       "sources": [
         {
-          "path": "images/gateway/registry.mjs",
+          "path": "images/gateway/registry.ts",
           "line": 1,
           "end_line": 8
         },

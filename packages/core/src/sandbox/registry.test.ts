@@ -10,7 +10,7 @@ interface ProxyModule {
     log?: (m: string) => void
   }): http.Server
 }
-const script = new URL('../../../../images/gateway/registry.mjs', import.meta.url).href
+const script = new URL('../../../../images/gateway/registry.ts', import.meta.url).href
 let upstream: http.Server
 let proxy: http.Server
 let base: string

@@ -46,7 +46,7 @@ interface GatewayModule {
   MAX_BODY: number
   MAX_VALUES: number
 }
-const script = new URL('../../../../images/gateway/gateway.mjs', import.meta.url)
+const script = new URL('../../../../images/gateway/gateway.ts', import.meta.url)
 // a slow machine takes its time; a test here waits for what it set up, however long that takes
 vi.setConfig({ testTimeout: 120_000 })
 const MB = 1024 * 1024
