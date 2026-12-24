@@ -63,3 +63,18 @@ jobs:
           done
           docker logs tiller
           exit 1
+
+  # the red-team suite (issue #345): a hostile agent in a real sandbox against the real gateway and
+  # registry containers, built from this checkout. The gateway must keep answering after every
+  # crafted request. No secrets: the gateway gets a placeholder key and forwards nothing.
+  redteam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: node .github/scripts/check-pr-target.mjs
+      - run: .github/scripts/redteam.sh

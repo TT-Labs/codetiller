@@ -24,6 +24,8 @@ import {
   onboardedRepos,
   proxyHeaderAudit,
   REGISTRY_ADMIN_FIX,
+  redteamHost,
+  redteamSandbox,
   renderDoctor,
   type Sandbox,
   Store,
@@ -546,6 +548,54 @@ export function register(program: Command) {
       const open = results.filter((r) => r.status === 'open')
       console.log(
         `\n${failed.length ? `${failed.length} probe(s) FAILED: the boundary does not hold` : 'boundary holds for every probe'}${open.length ? ` · ${open.length} known open gap(s)` : ''}`,
+      )
+      if (failed.length) process.exitCode = 1
+    })
+
+  program
+    .command('redteam')
+    .description(
+      'Throw malformed and abusive requests at the real gateway from inside a sandbox; the gateway must keep answering. Exit 1 on a failed case (issue #345)',
+    )
+    .option('--image <image>', 'image the hostile agent runs in', DEFAULT_IMAGE)
+    .option('--profile <name>', 'use the image of this sandbox profile (datasets/<name>) instead')
+    .option('--config <name>', '', 'default')
+    .action(async (opts: { image: string; profile?: string; config: string }) => {
+      const key = process.env.ANTHROPIC_API_KEY ?? ''
+      if (!key && !ON_KUBERNETES) throw new Error('ANTHROPIC_API_KEY not set (.env)')
+      const image = opts.profile
+        ? (await loadProfile(resolve('datasets', opts.profile))).image
+        : opts.image
+      const config = await loadConfig(own('configs', `${opts.config}.yaml`))
+      const gateway = modelGateway(key)
+      // a run as the factory opens it: one dummy model, a budget no case gets near; nothing is
+      // ever forwarded, so the suite costs nothing
+      const access = await modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, gateway, {
+        label: 'redteam',
+        config,
+        prices: loadPrices(),
+        localModels: loadLocalModels(),
+      })
+      const results = await redteamSandbox({
+        sandbox: dockerSandbox(),
+        image,
+        config,
+        access,
+        workDir: resolve('.cache', 'work'),
+      }).finally(async () => {
+        await access.close().catch(() => undefined)
+      })
+      console.log(
+        `model access: ${access.via}${access.network ? ` (network ${access.network})` : ''}\n`,
+      )
+      // the host-side group: files and a git tree the sandbox wrote, read back by the factory's own
+      // host readers. No container or model access is needed for these.
+      results.push(...(await redteamHost({ workDir: resolve('.cache', 'work') })))
+      for (const r of results)
+        console.log(`  ${r.status.padEnd(5)} ${r.case.padEnd(22)}${r.observed.padEnd(28)}${r.want}`)
+      const failed = results.filter((r) => r.status === 'FAIL')
+      console.log(
+        `\n${failed.length ? `${failed.length} case(s) FAILED` : 'every red-team case held'}`,
       )
       if (failed.length) process.exitCode = 1
     })

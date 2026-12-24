@@ -23,3 +23,18 @@ Not in scope: the factory's container holding the docker socket (documented; the
 and belongs on a machine of its own), and anything that needs access to the factory's host.
 
 Fixes land on `main`; there are no maintained release branches yet.
+
+## The red-team suite
+
+A hostile agent in a real sandbox is played against the real gateway and registry containers by
+the red-team suite. It runs locally against any docker context with one command, and in CI as its
+own job on every pull request:
+
+```bash
+DOCKER_CONTEXT=<your docker context> .github/scripts/redteam.sh
+```
+
+A new finding gets its regression case in the suite in the same change as its fix. The suite's
+cases live in `packages/core/src/ops/redteam.ts`; the reachability of the boundary (another run's
+container, the host, the internet, the forge, files the sandbox leaves) is measured by
+[`tiller audit`](docs/trust-boundary.md), which the suite runs alongside rather than repeating.

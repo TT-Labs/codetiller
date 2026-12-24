@@ -40,6 +40,9 @@ Commands:
                                          \`tiller doctor\`
   audit [options]                        Probe the trust boundary inside the containers the factory
                                          starts (no model call); exit 1 on a failed probe
+  redteam [options]                      Throw malformed and abusive requests at the real gateway
+                                         from inside a sandbox; the gateway must keep answering.
+                                         Exit 1 on a failed case (issue #345)
   daemon                                 tillerd without the UI: import labelled issues, execute
                                          runs humans queued
   mcp [options]                          MCP server on stdio for another agent: its tools call the
@@ -298,6 +301,18 @@ Options:
   --profile <name>  probe the image of this sandbox profile (datasets/<name>) instead
   --config <name>   (default: "default")
   --port <port>     where the factory UI/API listens (default: "4317")
+  -h, --help        display help for command
+
+$ tiller redteam --help
+Usage: tiller redteam [options]
+
+Throw malformed and abusive requests at the real gateway from inside a sandbox; the gateway must
+keep answering. Exit 1 on a failed case (issue #345)
+
+Options:
+  --image <image>   image the hostile agent runs in (default: "codetiller/base:dev")
+  --profile <name>  use the image of this sandbox profile (datasets/<name>) instead
+  --config <name>   (default: "default")
   -h, --help        display help for command
 
 $ tiller daemon --help
