@@ -9,7 +9,7 @@
     "repository": {
       "url": "https://github.com/TT-Labs/codetiller",
       "provider": "github",
-      "revision": "127ab5e51cefcf3a990953836d8cfdf9af4b145f"
+      "revision": "67bc973e8767c0484b7489aa469bfed0368f2ad1"
     }
   },
   "layout": {
@@ -56,8 +56,8 @@
         },
         {
           "path": "packages/core/src/factory/auto-merge.ts",
-          "line": 47,
-          "end_line": 48,
+          "line": 48,
+          "end_line": 49,
           "label": "auto-merge"
         }
       ],
@@ -147,8 +147,8 @@
       "sources": [
         {
           "path": "packages/core/src/factory/factory.ts",
-          "line": 1094,
-          "end_line": 1132,
+          "line": 1066,
+          "end_line": 1104,
           "label": "kick: up to max"
         },
         {
@@ -159,8 +159,8 @@
         },
         {
           "path": "packages/core/src/factory/delivery.ts",
-          "line": 119,
-          "end_line": 142,
+          "line": 124,
+          "end_line": 147,
           "label": "lockfiles, then verify"
         }
       ],
@@ -178,20 +178,20 @@
       "sources": [
         {
           "path": "packages/core/src/workspace/git.ts",
-          "line": 81,
-          "end_line": 94,
+          "line": 160,
+          "end_line": 185,
           "label": "clone cache"
         },
         {
           "path": "packages/core/src/factory/paths.ts",
-          "line": 56,
-          "end_line": 66,
+          "line": 55,
+          "end_line": 71,
           "label": "task workspace"
         },
         {
           "path": "packages/core/src/factory/repo.ts",
-          "line": 37,
-          "end_line": 55,
+          "line": 51,
+          "end_line": 80,
           "label": "git dir never mounted"
         }
       ],
@@ -237,8 +237,8 @@
         },
         {
           "path": "packages/cli/src/env.ts",
-          "line": 545,
-          "end_line": 568,
+          "line": 661,
+          "end_line": 684,
           "label": "App, else token"
         }
       ],
@@ -257,8 +257,8 @@
       "sources": [
         {
           "path": "packages/core/src/agents/claude-code.ts",
-          "line": 102,
-          "end_line": 118,
+          "line": 136,
+          "end_line": 152,
           "label": "mounts, network"
         },
         {
@@ -269,8 +269,8 @@
         },
         {
           "path": "packages/core/src/sandbox/sandbox.ts",
-          "line": 268,
-          "end_line": 289,
+          "line": 278,
+          "end_line": 299,
           "label": "non-root, no caps"
         }
       ],
@@ -288,20 +288,20 @@
       "sources": [
         {
           "path": "packages/core/src/sandbox/deps.ts",
-          "line": 752,
-          "end_line": 845,
+          "line": 757,
+          "end_line": 850,
           "label": "dependency install"
         },
         {
           "path": "packages/core/src/factory/lockfile.ts",
-          "line": 11,
-          "end_line": 20,
+          "line": 18,
+          "end_line": 34,
           "label": "lockfile step"
         },
         {
           "path": "packages/core/src/factory/lockfile.ts",
-          "line": 315,
-          "end_line": 332,
+          "line": 635,
+          "end_line": 653,
           "label": "registry proxy only"
         }
       ],
@@ -318,14 +318,14 @@
       "sources": [
         {
           "path": "packages/core/src/factory/verify.ts",
-          "line": 141,
-          "end_line": 152,
+          "line": 147,
+          "end_line": 158,
           "label": "clean export"
         },
         {
           "path": "packages/core/src/verify/tests.ts",
-          "line": 64,
-          "end_line": 90,
+          "line": 74,
+          "end_line": 100,
           "label": "network none"
         }
       ],
@@ -340,7 +340,7 @@
       "type": "security",
       "label": "Model gateway",
       "sublabel": "model key · budget",
-      "explanation": "Forwards the Anthropic API (messages, count_tokens, models) and, with factory.local_models, a local model server under /local/v1 (keyless). Adds the API key, allows the run's one model, refuses server-side tools and anything the model API would fetch by URL or file id, and refuses calls once budget_usd is spent. Runs are opened and closed by the factory only. (An OpenAI Responses route exists for Codex; no run uses it yet.)",
+      "explanation": "Forwards the Anthropic API (messages, count_tokens, models) and, with factory.local_models, a local model server under /local/v1 (keyless). Adds the API key, allows the run's one model, refuses server-side tools and anything the model API would fetch by URL or file id, and refuses calls once budget_usd is spent. It writes down what each run spent and holds back, so a restart of its container loses neither. Runs are opened and closed by the factory only. (An OpenAI Responses route exists for Codex; no run uses it yet.)",
       "sources": [
         {
           "path": "images/gateway/gateway.ts",
@@ -355,8 +355,8 @@
         },
         {
           "path": "packages/core/src/sandbox/gateway.ts",
-          "line": 342,
-          "end_line": 349,
+          "line": 294,
+          "end_line": 302,
           "label": "docker: 2 networks"
         }
       ],
@@ -378,8 +378,8 @@
         },
         {
           "path": "packages/core/src/sandbox/registry.ts",
-          "line": 80,
-          "end_line": 119,
+          "line": 88,
+          "end_line": 127,
           "label": "npm, Go, PyPI env"
         }
       ],
@@ -413,8 +413,8 @@
       "sources": [
         {
           "path": "docs/trust-boundary.md",
-          "line": 177,
-          "end_line": 185
+          "line": 191,
+          "end_line": 199
         }
       ],
       "pos": [
@@ -431,8 +431,8 @@
       "sources": [
         {
           "path": "docs/trust-boundary.md",
-          "line": 52,
-          "end_line": 72
+          "line": 56,
+          "end_line": 76
         }
       ],
       "pos": [
