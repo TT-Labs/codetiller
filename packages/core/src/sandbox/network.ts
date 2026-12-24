@@ -53,7 +53,7 @@ export async function createInternalNetwork(
   // said once the network without the option exists: it stays until removed
   if (refused !== undefined)
     log(
-      `docker ${version.trim()} refused an isolated network ${name} (${refused}): created it without ${ISOLATED_GATEWAY}, the docker host has an address on it; it stays until removed (docs: configuration.md)`,
+      `docker ${version.trim()} refused an isolated network ${name} (${refused}): created it without ${ISOLATED_GATEWAY}, the docker host has an address on it; it stays until removed (docs: configuration-models.md)`,
     )
   return false
 }

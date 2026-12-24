@@ -35,13 +35,13 @@ factory:
   # until a person approves it (`tiller task approach <id> --approve`) or replaces it (`--correct`).
   # A task wants one when queued asking for it, or when its preflight estimate touches its
   # repository's `approach.paths` (in `repos` below); with paths listed and no estimate, always.
-  # Default: false. Recommended: true (docs/configuration.md#factoryapproach).
+  # Default: false. Recommended: true (docs/configuration-factory.md#factoryapproach).
   # approach: { enabled: true }
   # limits per model, for whichever model a run actually runs on (the task's own choice, the
   # default, or its config's). Task size (max_files, max_concepts) goes between the project entry
   # and `preflight` above: repository > project > model > preflight. Run limits (max_turns,
   # timeout_s, budget_usd) go over the agent config's. A model without an entry keeps those.
-  # Default: none. These are the recommended starting points (docs/configuration.md#recommended-settings),
+  # Default: none. These are the recommended starting points (docs/configuration-models.md#recommended-settings),
   # not defaults: tune them with `tiller task metrics`.
   model_limits:
     claude-haiku-5-5: { max_files: 5, max_concepts: 2, max_turns: 60, timeout_s: 900, budget_usd: 2 }
@@ -56,7 +56,7 @@ factory:
   # base commit and the repository's profile, kept in .cache/repo-maps/ per repository and
   # layout. An agent config's own `repo_map` wins (the shipped `repo-map` config turns it on).
   # Default and recommended: false, until `tiller compare` on your dataset shows it pays
-  # (docs/configuration.md#factoryrepo_map).
+  # (docs/configuration-factory.md#factoryrepo_map).
   repo_map: false
   # second reader: after a change passes verification a read-only agent reads it against the task
   # and reports what tests cannot say (code that works on the checks, things a maintainer would
@@ -101,7 +101,7 @@ factory:
   # second reader's.
   # A repository's .factory/factory.yaml may narrow review spend, never widen it; the bound per
   # repository is `review` on its entry under `repos`. Recommended and their cost:
-  # docs/configuration.md#factoryreview.
+  # docs/configuration-review.md#factoryreview.
   review: { enabled: false }
   # the repository's own CI on a task's pull request. fix: ask = a failure is shown and a human
   # sends it to the agent (button, `tiller task ci --fix`, `/tiller ci` on the PR); auto = the
@@ -121,7 +121,7 @@ factory:
   # since; fresh = a new session reads the task, the branch's diff so far (capped) and what was
   # said since. Either way the agent state is copied to .cache/work/task-<id>.state.before-<run>
   # first. Recommended: fresh (cheaper per round in our replay, same delivered; replay your own
-  # rounds with `tiller task followups --replay` first; docs/configuration.md#factoryfollowup).
+  # rounds with `tiller task followups --replay` first; docs/configuration-factory.md#factoryfollowup).
   # cache_ttl: how long the model API keeps a task run's prompt cache. 5m (default) = requests go
   # as the agent sent them; 1h = the model gateway marks every cache breakpoint of a write run
   # (not the preflight or readings) as an hour-long one. A cache write then costs 2x input in
@@ -140,7 +140,7 @@ factory:
   # A local model server with an OpenAI-compatible API (Ollama, llama.cpp), served to agents by
   # the model gateway at /local/v1 without a key. A model in `models` is local: it needs no price,
   # costs 0, and its runs may use that route only (on opencode, not on claude-code). Docker only.
-  # Keep the server out of the agents' reach: never listen on 0.0.0.0 (docs/configuration.md).
+  # Keep the server out of the agents' reach: never listen on 0.0.0.0 (docs/configuration-models.md).
   # Default: off.
   #   local_models:
   #     url: http://host.docker.internal:11434/v1

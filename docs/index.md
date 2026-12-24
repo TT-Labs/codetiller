@@ -16,7 +16,7 @@ issue → preflight → queue → sandbox + workspace → agent
 - **Assesses a task before any code is written.** A read-only agent estimates the size of the work and lists blocking questions. Work that is too large or unclear stops and asks a human.
 - **Runs the agent in a container with no credentials and no route to the internet.** Its only way out is a gateway that forwards calls to the model API and enforces the model and the budget of the run.
 - **Verifies the result itself.** The full test suite and the repository's checks run on a clean copy of the commit, in a fresh container without network. A test that passed before the change and no longer runs fails verification.
-- **Reads the change before a person does** (opt-in). A second reader reviews the verified change; paths that guard something get an adversarial deep reading, which may prove a finding with a test. Findings with a failing case go back to the agent before the pull request opens. See [Verification](verification.md#the-review-loop-before-the-pull-request).
+- **Reads the change before a person does** (opt-in). A second reader reviews the verified change; paths that guard something get an adversarial deep reading, which may prove a finding with a test. Findings with a failing case go back to the agent before the pull request opens. See [Review loop](review-loop.md).
 - **Opens a draft pull request** for a verified change and continues the same agent session when a reviewer answers with a `/tiller` comment.
 - **Records what every run was made of**: commits, model, prompt, skills, image, cost. Runs are data you can compare.
 - **Can be driven by another agent.** `tiller mcp` is an MCP server: an agent you already work with (Claude Code, Claude Desktop, a supervisor) creates tasks as tracker issues, queues them and reads results through the factory's API, under its own daily limit and with write tools off by default. A shipped skill gives that agent the factory's context. See [Drive it from another agent](mcp.md).
@@ -26,7 +26,7 @@ issue → preflight → queue → sandbox + workspace → agent
 
 A human queues a run, or an agent over [MCP](mcp.md) when you allow it writes. A human merges: no MCP tool merges, accepts removed tests or chooses a model. Importing an issue never starts work, and a comment on a pull request reaches the agent only when it comes from someone who may push to the repository.
 
-Two exceptions are opt-in per repository, for tasks made from security alerts only. With [`security.queue: auto`](configuration.md#automatic-queueing) the factory queues them itself, within daily limits. With [`security.merge: auto`](configuration.md#auto-merge) it may turn on GitHub's auto-merge for a dependency bump that passes every rule; GitHub then merges it once the branch protection is satisfied. The factory never calls merge itself, and a human on the pull request switches auto-merge off.
+Two exceptions are opt-in per repository, for tasks made from security alerts only. With [`security.queue: auto`](configuration-security.md#automatic-queueing) the factory queues them itself, within daily limits. With [`security.merge: auto`](configuration-security.md#auto-merge) it may turn on GitHub's auto-merge for a dependency bump that passes every rule; GitHub then merges it once the branch protection is satisfied. The factory never calls merge itself, and a human on the pull request switches auto-merge off.
 
 ## What you need
 

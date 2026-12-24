@@ -13,7 +13,7 @@ If you know the Docker installation, the [mapping table](#what-runs-in-the-names
 - A cluster that can pull from `ghcr.io`, or a registry of your own that holds a copy of the two images.
 - A storage class that can provide a `ReadWriteOnce` volume. The manifests ask for 50 Gi.
 - `kubectl` with rights to create a namespace, a Role and NetworkPolicies.
-- An Anthropic API key, and a [GitHub App](configuration.md#github-app) with its private key or a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
+- An Anthropic API key, and a [GitHub App](configuration-server.md#github-app) with its private key or a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
 
 ## 1. Get the manifests
 
@@ -54,7 +54,7 @@ Then the factory's GitHub credential: a GitHub App, or a personal token.
 
 ### With a GitHub App (recommended)
 
-[Create the app](configuration.md#github-app) on GitHub and install it on the repositories. Put its App ID and private key into the Secret `tiller-github-app`:
+[Create the app](configuration-server.md#github-app) on GitHub and install it on the repositories. Put its App ID and private key into the Secret `tiller-github-app`:
 
 ```bash
 kubectl -n tiller create secret generic tiller-github-app \
@@ -202,8 +202,8 @@ Sandbox pods mount parts of the factory's claim. They are therefore scheduled on
 
 What a pod may write:
 
-- **To the claim** (its workspace, and what it prints): the factory measures it while the pod runs and stops the pod past [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB by default. The claim's size (`storage.yaml`, 50 GiB) is the bound for everything on it together, the dependency volumes and package caches included; where the storage class enforces the size, a full claim fails writes with `No space left on device`, for the factory's database too.
-- **To the node's disk** (the container's own filesystem, `/tmp`): every sandbox pod has an `ephemeral-storage` limit of 10 GiB and a request of 256 MiB. A pod that writes more is evicted by the kubelet, and its run fails with the kubelet's message. Change the limit with [`factory.container_gb`](configuration.md#factorycontainer_gb) in `tiller.yaml`, or with `TILLER_EPHEMERAL_STORAGE` on the factory's container, which wins.
+- **To the claim** (its workspace, and what it prints): the factory measures it while the pod runs and stops the pod past [`factory.workspace_gb`](configuration-factory.md#factoryworkspace_gb), 10 GB by default. The claim's size (`storage.yaml`, 50 GiB) is the bound for everything on it together, the dependency volumes and package caches included; where the storage class enforces the size, a full claim fails writes with `No space left on device`, for the factory's database too.
+- **To the node's disk** (the container's own filesystem, `/tmp`): every sandbox pod has an `ephemeral-storage` limit of 10 GiB and a request of 256 MiB. A pod that writes more is evicted by the kubelet, and its run fails with the kubelet's message. Change the limit with [`factory.container_gb`](configuration-factory.md#factorycontainer_gb) in `tiller.yaml`, or with `TILLER_EPHEMERAL_STORAGE` on the factory's container, which wins.
 
 ### When a pod is stopped
 

@@ -5,13 +5,13 @@ description: What the factory pushes, how review comments reach the agent, and w
 
 A verified change becomes a draft pull request. From then on, review happens on GitHub, the way your team already reviews. This page describes what the factory does around that pull request.
 
-All of it needs a GitHub credential: a [GitHub App](configuration.md#github-app) or `TILLER_GITHUB_TOKEN`. It stays with the factory and is never given to an agent's container. Without a credential nothing is pushed: finished tasks stop at `REVIEW`.
+All of it needs a GitHub credential: a [GitHub App](configuration-server.md#github-app) or `TILLER_GITHUB_TOKEN`. It stays with the factory and is never given to an agent's container. Without a credential nothing is pushed: finished tasks stop at `REVIEW`.
 
 ## The draft pull request
 
-After a run passes [verification](verification.md), the factory pushes the task branch (`tiller/<id>-<title>`, or what [`factory.git`](configuration.md#factorygit) says) and opens a draft pull request. Later runs of the same task push to the same pull request.
+After a run passes [verification](verification.md), the factory pushes the task branch (`tiller/<id>-<title>`, or what [`factory.git`](configuration-factory.md#factorygit) says) and opens a draft pull request. Later runs of the same task push to the same pull request.
 
-The pull request targets the repository's **base branch**: [`factory.repos.<owner/name>.base`](configuration.md#base) in `tiller.yaml` when it is set, else the repository's default branch. The task remembers the branch its pull request targets; a later change of `base` does not move an open pull request.
+The pull request targets the repository's **base branch**: [`factory.repos.<owner/name>.base`](configuration-factory.md#base) in `tiller.yaml` when it is set, else the repository's default branch. The task remembers the branch its pull request targets; a later change of `base` does not move an open pull request.
 
 A task that started somewhere other than the base branch (it was created before `base` was set, or with `--ref <other>`) would bring every commit of that branch into a pull request against `base`. The factory checks where a task stands twice:
 
@@ -24,13 +24,13 @@ The pull request carries:
 
 - the agent's summary of what it did,
 - the verification verdict: how many tests ran, what failed or was removed, which changed files decide how the change is checked,
-- the findings of the [second reader](verification.md#second-reader), when it is enabled,
+- the findings of the [second reader](second-reader.md), when it is enabled,
 - `Closes #N` when the task came from an issue.
 
 > [!NOTE]
-> GitHub only acts on `Closes #N` for pull requests into the repository's default branch. With [`base`](configuration.md#base) set, merging the pull request completes the task, but the issue stays open. It closes when the base branch is merged into the default branch, or when someone closes it by hand.
+> GitHub only acts on `Closes #N` for pull requests into the repository's default branch. With [`base`](configuration-factory.md#base) set, merging the pull request completes the task, but the issue stays open. It closes when the base branch is merged into the default branch, or when someone closes it by hand.
 
-Each run is one commit on the branch. Its subject is the one the agent proposes for its change, or the task's title when it proposes none, put into the [`commit` mask](configuration.md#factorygit); trailers tie it to the task, the run and the issue:
+Each run is one commit on the branch. Its subject is the one the agent proposes for its change, or the task's title when it proposes none, put into the [`commit` mask](configuration-factory.md#factorygit); trailers tie it to the task, the run and the issue:
 
 ```text
 Propose a package's build script as a check
@@ -60,7 +60,7 @@ A pull request's title and a commit's subject are searched and copied, so nothin
 GitHub takes one open pull request per branch and base. When opening one fails, the factory looks for the one that is open for the task's branch into the branch the task targets, and **adopts** it. This happens when the factory stopped, or GitHub's answer was lost, before the pull request was recorded, and when a person opened one by hand. The timeline says `adopted PR #7: <link> (already open for the branch, opened by alice; …)`. From then on it is the task's pull request like any other: merging it completes the task, and closing it cancels the task.
 
 - Its title, description and draft state stay as they are. What the factory would have written in the description is posted as a comment, unless it is there already. A `Closes #N` is not part of the comment: add it to the description yourself if merging should close the issue.
-- A pull request a person opened gets no [auto-merge](configuration.md#auto-merge) from the factory: a human merges it. It counts as the factory's own only when the factory's account opened it and its description has the factory's line `Opened by codetiller for T-1; …`.
+- A pull request a person opened gets no [auto-merge](configuration-security.md#auto-merge) from the factory: a human merges it. It counts as the factory's own only when the factory's account opened it and its description has the factory's line `Opened by codetiller for T-1; …`.
 - Not adopted: a pull request from a fork, and one at a commit the factory did not push. For the latter the timeline says so, and the task stops at `REVIEW`; `tiller task verify <id>` tries again.
 - A pull request from the branch into another base is left alone. The factory opens its own.
 
@@ -117,7 +117,7 @@ A comment is the command when both hold:
 Any other comment whose first word after `/tiller` is `park` or `unpark` is not the command: `/tiller park — Jan`, `/tiller park -- Jan`, `/tiller park.`, or the command with a sentence below it. The same goes for `/tiller park the old endpoint`: it is no message for the agent either. Such a comment:
 
 - parks and unparks nothing, and queues no agent run,
-- counts as a comment by a person, so it [ends the factory's auto-merge](configuration.md#auto-merge) for the task,
+- counts as a comment by a person, so it [ends the factory's auto-merge](configuration-security.md#auto-merge) for the task,
 - gets a reply on the pull request that says how to write the command. Write a new comment then; an edited one is not read again.
 
 To send the agent a message about parking something, begin it with another word: `/tiller the old endpoint: park it`. A word that only starts the same is another word: `/tiller parking lots are missing`, `/tiller park.ts throws`, `/tiller park-button …` and `/tiller park() …` go to the agent.
@@ -135,15 +135,15 @@ Only a comment from someone who **may push to the repository** queues a run: its
 
 ## Merging and closing
 
-Merging stays with you. The factory never merges. The one exception is opt-in per repository: with [`security.merge: auto`](configuration.md#auto-merge), the factory marks a Dependabot task's pull request ready for review and turns on GitHub's auto-merge (squash) when the [merge decision](configuration.md#merge-decision) allows it. GitHub then merges it once the base branch's protection is satisfied, so its required checks stay the last gate. The factory turns auto-merge on only when:
+Merging stays with you. The factory never merges. The one exception is opt-in per repository: with [`security.merge: auto`](configuration-security.md#auto-merge), the factory marks a Dependabot task's pull request ready for review and turns on GitHub's auto-merge (squash) when the [merge decision](configuration-security.md#merge-decision) allows it. GitHub then merges it once the base branch's protection is satisfied, so its required checks stay the last gate. The factory turns auto-merge on only when:
 
 - the repository allows auto-merge and squash merges (**Settings → General**),
 - the branch the pull request merges into requires at least one status check, through classic branch protection or a ruleset, and
 - each of those required checks has passed on the pull request's head.
 
-The merge decision fails closed. One case to know: a head that touches a path of [`review.deep`](configuration.md#factoryreview) while the readers are switched off (`review.enabled: false`) never gets a deep reading, so it stays with a human. The timeline says so: `- review: the head touches a path of review.deep, but the second reader is off (review.enabled: false), so the deep reader never reads it`. Switch the readers on for the repository, or take `deep` out, if such pull requests should merge without a human. A path the operator lists in `tiller.yaml` can only be taken out there: a repository's `.factory/factory.yaml` adds to the operator's `deep` paths and cannot drop one. Another: a finding a reader [proved with a test](verification.md#a-proven-finding-in-the-round) on the pull request's head holds the merge back at that head, also with `review.prove_after_fix: false`.
+The merge decision fails closed. One case to know: a head that touches a path of [`review.deep`](configuration-review.md#factoryreview) while the readers are switched off (`review.enabled: false`) never gets a deep reading, so it stays with a human. The timeline says so: `- review: the head touches a path of review.deep, but the second reader is off (review.enabled: false), so the deep reader never reads it`. Switch the readers on for the repository, or take `deep` out, if such pull requests should merge without a human. A path the operator lists in `tiller.yaml` can only be taken out there: a repository's `.factory/factory.yaml` adds to the operator's `deep` paths and cannot drop one. Another: a finding a reader [proved with a test](review-loop.md#a-proven-finding-in-the-round) on the pull request's head holds the merge back at that head, also with `review.prove_after_fix: false`.
 
-Otherwise the pull request stays a draft for a human, and the timeline says why (`auto-merge refused on PR #7 at 1a2b3c4: the repository does not allow auto-merge …`). While a required check has not reported yet, the timeline says `auto-merge waits …`. If GitHub could merge the pull request right away, it takes no auto-merge. The factory then marks the pull request ready and leaves one comment that a human may merge it; it does not merge it either. When the factory turns auto-merge on, the timeline names the setting that allowed it: `auto-merge enabled on PR #7 at 1a2b3c4 (squash): tiller.yaml factory.repos.acme/shop.security.merge is auto, merge_only allows patch`. See [Auto-merge](configuration.md#auto-merge) for when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
+Otherwise the pull request stays a draft for a human, and the timeline says why (`auto-merge refused on PR #7 at 1a2b3c4: the repository does not allow auto-merge …`). While a required check has not reported yet, the timeline says `auto-merge waits …`. If GitHub could merge the pull request right away, it takes no auto-merge. The factory then marks the pull request ready and leaves one comment that a human may merge it; it does not merge it either. When the factory turns auto-merge on, the timeline names the setting that allowed it: `auto-merge enabled on PR #7 at 1a2b3c4 (squash): tiller.yaml factory.repos.acme/shop.security.merge is auto, merge_only allows patch`. See [Auto-merge](configuration-security.md#auto-merge) for when it is turned off again. If someone turns it off on GitHub, the factory never turns it on again for that pull request.
 
 A human on the pull request switches auto-merge off for that task. Any comment or review by an account that is not a bot (and not the factory's own: the account it acts as now, or the one it opened the pull request with), or a push by anyone other than the factory, makes the factory turn its auto-merge off on GitHub and record it on the timeline (`auto-merge stays off on PR #7 at 1a2b3c4: alice commented on the pull request (comment 42); …`). It does this once, and it never turns auto-merge on again for that task, on any later commit. A `/tiller` comment counts too, except [exactly `/tiller park` or `/tiller unpark`](#how-to-write-tiller-park-and-tiller-unpark). So to stop an auto-merge, comment on the pull request or push to it.
 
@@ -153,11 +153,11 @@ A human on the pull request switches auto-merge off for that task. Any comment o
 
 ## When the base branch moves
 
-While a pull request is open, the branch it targets moves on: the base branch, which is the repository's default branch unless [`base`](configuration.md#base) names another. The sync marks the task as `behind` (the base branch has new commits) or `conflict` (they collide with the task's changes).
+While a pull request is open, the branch it targets moves on: the base branch, which is the repository's default branch unless [`base`](configuration-factory.md#base) names another. The sync marks the task as `behind` (the base branch has new commits) or `conflict` (they collide with the task's changes).
 
 A human asks for the update — the button on the task, `tiller task update T-1`, or `/tiller update` on the pull request. The factory then merges the base branch into the task branch with its own git:
 
-- **No collision:** the merged result is verified and pushed, with no agent run. The pull request gets a comment that says so, with the verification and the second reader's word on the new head. The [second reader](verification.md#second-reader) reads it like any other head, which is the update's only model cost. It does not read it with [`review.skip_base_update_readings`](configuration.md#factoryreview) on, or once the task's readings since the pull request opened have reached [`review.after_pr_budget_usd`](configuration.md#factoryreview) (default $2). The comment's second reader section then names the setting, for example `second reader skipped: review.after_pr_budget_usd ($2.00) is spent for this task ($2.04 of readings since the pull request opened)`. An unread head holds the [merge decision](configuration.md#merge-decision), which names the same setting; see [Readings after the pull request opens](verification.md#readings-after-the-pull-request-opens).
+- **No collision:** the merged result is verified and pushed, with no agent run. The pull request gets a comment that says so, with the verification and the second reader's word on the new head. The [second reader](second-reader.md) reads it like any other head, which is the update's only model cost. It does not read it with [`review.skip_base_update_readings`](configuration-review.md#factoryreview) on, or once the task's readings since the pull request opened have reached [`review.after_pr_budget_usd`](configuration-review.md#factoryreview) (default $2). The comment's second reader section then names the setting, for example `second reader skipped: review.after_pr_budget_usd ($2.00) is spent for this task ($2.04 of readings since the pull request opened)`. An unread head holds the [merge decision](configuration-security.md#merge-decision), which names the same setting; see [Readings after the pull request opens](second-reader.md#readings-after-the-pull-request-opens).
 - **Conflicts, or tests that fail after a clean merge:** the agent resolves it in its next run, which is verified like any other.
 
 From then on the task is measured against the new base.
@@ -174,7 +174,7 @@ You may still merge a parked pull request on GitHub: the task is completed as us
 
 `/tiller unpark` takes the task up again and brings the base branch in, as `/tiller update` does. The factory marks both comments with 👀 and replies only when there is something to say: the comment [is not quite the command](#how-to-write-tiller-park-and-tiller-unpark), the command could not be carried out, or the task could not be updated now and you do it later. Both work on a queued task too. While a run is under way, comments wait until it is over. See [Park a task](tasks.md#park-a-task).
 
-A pull request nobody touches lets go by itself after [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) (default 3). A person's comment or review keeps it active; a CI rerun or a bot's comment does not.
+A pull request nobody touches lets go by itself after [`factory.queue.overlap_stale_days`](configuration-factory.md#factoryqueue) (default 3). A person's comment or review keeps it active; a CI rerun or a bot's comment does not.
 
 ## The repository's CI
 
@@ -195,7 +195,7 @@ What the factory does on its own is a setting, `factory.ci` in `tiller.yaml`:
 | --- | --- |
 | `ask` (default) | A failure is shown. A human sends it to the agent. |
 | `auto` | The factory sends it itself, at most `max_attempts` times per task (default 2). |
-| `off` | CI is not read. With [`security.merge: auto`](configuration.md#auto-merge) it is still read for the merge decision of a security task, but no failure goes to the agent. |
+| `off` | CI is not read. With [`security.merge: auto`](configuration-security.md#auto-merge) it is still read for the merge decision of a security task, but no failure goes to the agent. |
 
 A failure is never sent twice for the same commit. With `auto`, a failure at a commit the factory did not push is not sent; the timeline says so once per commit (`CI failure at 1a2b3c4 not sent to the agent: …`).
 
@@ -204,9 +204,9 @@ The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` 
 ## Limits
 
 - GitHub only.
-- With a personal access token, pull requests and comments appear under that token's account. With a [GitHub App](configuration.md#github-app) they appear as the app's bot. Commits on the task branch are by the app's bot with a GitHub App (`<app>[bot]`, at the address GitHub ties to the bot's account, so a contributor licence check or a branch rule sees the bot), and by `tiller <tiller@localhost>` with a personal token.
+- With a personal access token, pull requests and comments appear under that token's account. With a [GitHub App](configuration-server.md#github-app) they appear as the app's bot. Commits on the task branch are by the app's bot with a GitHub App (`<app>[bot]`, at the address GitHub ties to the bot's account, so a contributor licence check or a branch rule sees the bot), and by `tiller <tiller@localhost>` with a personal token.
 - The GitHub App is created by hand.
-- A change under `.github/workflows/` is not pushed: the factory's credential has no `Workflows` permission, on purpose. The task stops at `REVIEW` with GitHub's reason and what to do next. See [Secrets](configuration.md#secrets) for the permissions.
+- A change under `.github/workflows/` is not pushed: the factory's credential has no `Workflows` permission, on purpose. The task stops at `REVIEW` with GitHub's reason and what to do next. See [Secrets](configuration-server.md#secrets) for the permissions.
 - Pull requests are opened as drafts; marking one ready for review is up to you.
 - A pull request with more than 1000 comments (conversation or inline) is not read further: the sync reports an error for it, and its `/tiller` comments are not taken. Other pull requests are synced as usual.
 - Review comments reach the agent only through `/tiller`. A regular review without the command is for humans.

@@ -17,15 +17,15 @@ This split is the main idea of the factory. Questions, answers and review are pa
 
 - **A human queues every run.** Importing an issue creates a task and stops. `tiller task enqueue`, the button in the UI, or a `/tiller` comment on the task's pull request is the human saying "work on this now".
 - **The factory decides whether a change is verified.** The agent saying it is done is the start of verification, not the result.
-- **A human merges.** The factory opens draft pull requests and never merges one. The one opt-in exception: with [`security.merge: auto`](configuration.md#auto-merge), the factory may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges it once the branch protection is satisfied.
+- **A human merges.** The factory opens draft pull requests and never merges one. The one opt-in exception: with [`security.merge: auto`](configuration-security.md#auto-merge), the factory may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges it once the branch protection is satisfied.
 
-Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration.md#automatic-queueing) for a repository, the factory queues the tasks it made from that repository's Dependabot and code scanning alerts, within daily limits. A task from an issue is never queued by the factory.
+Two exceptions to the first rule are opt-in: with `factory.ci.fix: auto` the factory may send a failing CI result back to the agent by itself, a limited number of times. See [Pull requests](pull-requests.md#the-repositorys-ci). With [`security.queue: auto`](configuration-security.md#automatic-queueing) for a repository, the factory queues the tasks it made from that repository's Dependabot and code scanning alerts, within daily limits. A task from an issue is never queued by the factory.
 
 ## States of a task
 
 | State | Meaning |
 | --- | --- |
-| `IMPORTED` | Created, nothing queued. A task that has not run yet also comes back here when the factory queued it by itself and [the day's cost limit](configuration.md#automatic-queueing) is spent before its agent starts; the factory queues it again on a later day. |
+| `IMPORTED` | Created, nothing queued. A task that has not run yet also comes back here when the factory queued it by itself and [the day's cost limit](configuration-security.md#automatic-queueing) is spent before its agent starts; the factory queues it again on a later day. |
 | `QUEUED` | A human asked for a run (or the factory did, with `security.queue: auto`); the worker will pick it up. A part of a split, or a task whose files overlap with work in flight (not a failed task, nor a parked one, nor one in `REVIEW`, `WAITING_FOR_HUMAN` or `PR_OPEN` without activity for `factory.queue.overlap_stale_days`), waits here for its turn; a run or a preflight cut off by the model API's rate limit also comes back here to wait. |
 | `PREFLIGHT` | The read-only assessment before the first run is in progress. |
 | `RUNNING` | Work on the branch is in progress: the agent is working, the factory is [updating the branch from the base branch](pull-requests.md#when-the-base-branch-moves), or it is [verifying the branch again](cli.md#pull-requests-verification-ci). In all three the task cannot be cancelled until the work ends, and a restart of the worker sets it to `FAILED`. |
@@ -50,7 +50,7 @@ What a sandbox needs to know about a repository is its **profile**: which image 
 
 ## Workspace
 
-Each task has a persistent **workspace**: a checkout of the repository on the task's branch, `tiller/<id>-<title>` by default (`tiller/t-10-onboarding-propose-a-build-check`; see [`factory.git`](configuration.md#factorygit)), mounted into the agent's container. The factory commits after each run from a git directory the agent cannot reach, and never runs git inside a directory the agent could write to. The agent's own session state is kept next to the workspace, which is how a follow-up run resumes the conversation.
+Each task has a persistent **workspace**: a checkout of the repository on the task's branch, `tiller/<id>-<title>` by default (`tiller/t-10-onboarding-propose-a-build-check`; see [`factory.git`](configuration-factory.md#factorygit)), mounted into the agent's container. The factory commits after each run from a git directory the agent cannot reach, and never runs git inside a directory the agent could write to. The agent's own session state is kept next to the workspace, which is how a follow-up run resumes the conversation.
 
 ## Gateway and registry proxy
 
@@ -72,11 +72,11 @@ The **baseline** is the same suite run at the commit the task started from. Only
 
 A **skill** is a markdown document with instructions that is put into the agent's context: how this repository is built, what conventions it has. Skills come from the factory, from the repository and from the agent config. See [Skills](skills.md).
 
-An **agent config** names the agent, the model, the skills, the prompt and the limits of a run (turns, time, budget). A task runs with one config; `default` ships as the default. See [Configuration](configuration.md#agent-configs).
+An **agent config** names the agent, the model, the skills, the prompt and the limits of a run (turns, time, budget). A task runs with one config; `default` ships as the default. See [Configuration](configuration-models.md#agent-configs).
 
 ## Manifest
 
-Every run and every preflight writes a `manifest.json`: the repository commits, the factory's version (the one `tiller --version` prints) and commit, the config hash, the model, the limits and where each came from, the image id, the hash of the prompt, each skill with its source and content hash, the hash of the context file and of the [repository map](configuration.md#factoryrepo_map) in it, the human messages the run carried, and the result. `tiller task manifest <runId> --check` tells you whether a run could still be rebuilt from the same inputs.
+Every run and every preflight writes a `manifest.json`: the repository commits, the factory's version (the one `tiller --version` prints) and commit, the config hash, the model, the limits and where each came from, the image id, the hash of the prompt, each skill with its source and content hash, the hash of the context file and of the [repository map](configuration-factory.md#factoryrepo_map) in it, the human messages the run carried, and the result. `tiller task manifest <runId> --check` tells you whether a run could still be rebuilt from the same inputs.
 
 ## Worker
 

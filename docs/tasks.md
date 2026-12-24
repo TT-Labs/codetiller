@@ -22,7 +22,7 @@ The task is created in state `IMPORTED` and gets an id such as `T-1`. Nothing ru
 | `--repo <owner/name>` | The repository. It must be onboarded, or have a `.factory/factory.yaml`. |
 | `--title`, `--body`, `--body-file <file>` | What to do. Write it as you would for an engineer who has not seen the code. |
 | `--config <name>` | The agent config. Default `default`. |
-| `--ref <ref>` | The branch to start from. Default: the repository's [`base`](configuration.md#base) in `tiller.yaml`, else its default branch. The pull request still targets the base branch. |
+| `--ref <ref>` | The branch to start from. Default: the repository's [`base`](configuration-factory.md#base) in `tiller.yaml`, else its default branch. The pull request still targets the base branch. |
 | `--model <id>` | Run on this model instead of the default. One of `factory.models` for the harness of `--config`. |
 | `--enqueue` | Queue the first run right away. |
 | `--dataset <name>` | Use a sandbox profile from `datasets/<name>/profile.yaml` of the working directory instead of the repository's own. |
@@ -37,7 +37,7 @@ Intake needs a GitHub credential (the app or `TILLER_GITHUB_TOKEN`) with `Issues
 
 ### From Dependabot alerts
 
-For a repository with `dependabot` in [`security.sources`](configuration.md#security), the open Dependabot alerts are imported next to the labelled issues, by the same poll and by `tiller task import`. The issue label plays no part: a repository onboarded with `--label none` gets its alerts all the same.
+For a repository with `dependabot` in [`security.sources`](configuration-security.md#security), the open Dependabot alerts are imported next to the labelled issues, by the same poll and by `tiller task import`. The issue label plays no part: a repository onboarded with `--label none` gets its alerts all the same.
 
 - Alerts are grouped by package and ecosystem, per repository: all alerts for `lodash` (npm) make one task, `Update vulnerable lodash (npm)`, whichever file each alert names. Dependabot raises an advisory once for each file that names the package: the manifest and the lockfile that covers it (`apps/web/package.json` and the workspace's `pnpm-lock.yaml`, `package-lock.json` or `yarn.lock`; `go.mod` and `go.sum`; `pyproject.toml` and `poetry.lock` or `uv.lock`). Those alerts land in the same task, and its text lists every manifest and lockfile path. There is one open task per package at a time, so no two pull requests edit the same lockfile.
 - Tasks imported before this grouping, one per package and manifest, keep working: a new alert for the package joins one of them while it is `IMPORTED`, and each is cancelled on its own alerts.
@@ -107,12 +107,12 @@ The step runs on every delivery whose change touches a manifest, so a lockfile t
 
 A manifest the change deletes or moves away is no module of the head: a deleted Go module is not tidied (the module it moved to is), and a lockfile whose own manifest next to it is gone is not updated. A deleted workspace member's `package.json` still updates the lockfile of its workspace.
 
-Import does not queue these tasks unless the repository has `security.queue: auto`. Then the factory queues each new task within the repository's daily limits, runs the preflight first as for any task, and the timeline names the setting. A task made from alerts whose earlier task failed or was cancelled always waits for a human. See [Automatic queueing](configuration.md#automatic-queueing). The credential needs `Dependabot alerts: read`; [`tiller doctor`](operations.md#doctor) checks it for each such repository.
+Import does not queue these tasks unless the repository has `security.queue: auto`. Then the factory queues each new task within the repository's daily limits, runs the preflight first as for any task, and the timeline names the setting. A task made from alerts whose earlier task failed or was cancelled always waits for a human. See [Automatic queueing](configuration-security.md#automatic-queueing). The credential needs `Dependabot alerts: read`; [`tiller doctor`](operations.md#doctor) checks it for each such repository.
 
 To switch it on for a repository:
 
 1. On GitHub, Dependabot alerts are on for the repository: **Settings → Advanced Security** (on older plans **Code security**) → **Dependabot alerts → Enable**.
-2. The credential can read them. For the [GitHub App](configuration.md#github-app): in the app's settings, **Permissions & events → Repository permissions → Dependabot alerts: Read-only**, and save. An app that is already installed does not get the permission until its installation accepts it: open the installation (**Settings → GitHub Apps → Configure** in the organization or account it is installed on), then **Review request → Accept new permissions**. For a personal token: a classic token with `security_events` (`public_repo` reads a public repository's alerts too), or a fine-grained token with `Dependabot alerts: read`.
+2. The credential can read them. For the [GitHub App](configuration-server.md#github-app): in the app's settings, **Permissions & events → Repository permissions → Dependabot alerts: Read-only**, and save. An app that is already installed does not get the permission until its installation accepts it: open the installation (**Settings → GitHub Apps → Configure** in the organization or account it is installed on), then **Review request → Accept new permissions**. For a personal token: a classic token with `security_events` (`public_repo` reads a public repository's alerts too), or a fine-grained token with `Dependabot alerts: read`.
 3. Set it in `tiller.yaml` and restart the factory, which reads the file when it starts:
 
    ```yaml
@@ -128,13 +128,13 @@ To switch it on for a repository:
 
 ### From code scanning alerts
 
-For a repository with `code-scanning` in [`security.sources`](configuration.md#security), the open code scanning alerts (CodeQL and other SARIF uploads) are imported next to the labelled issues, by the same poll and by `tiller task import`. One alert becomes one task, once. Only alerts of a tool in `security.code_scanning_tools` (default `[CodeQL]`) at `security.min_severity` or above (default `medium`, from the rule's security severity; an alert without one counts as `low`) are imported. The factory asks GitHub for the open alerts tool by tool, and skips alerts of other tools without a word. With more open alerts of one tool than it reads in one pass (1,000), the import of the repository's code scanning alerts fails with an error that says so, rather than leaving some out.
+For a repository with `code-scanning` in [`security.sources`](configuration-security.md#security), the open code scanning alerts (CodeQL and other SARIF uploads) are imported next to the labelled issues, by the same poll and by `tiller task import`. One alert becomes one task, once. Only alerts of a tool in `security.code_scanning_tools` (default `[CodeQL]`) at `security.min_severity` or above (default `medium`, from the rule's security severity; an alert without one counts as `low`) are imported. The factory asks GitHub for the open alerts tool by tool, and skips alerts of other tools without a word. With more open alerts of one tool than it reads in one pass (1,000), the import of the repository's code scanning alerts fails with an error that says so, rather than leaving some out.
 
 The task names the rule, its severity, the tool, the file and the lines of the alert's most recent instance. The tool's message comes along, cut to 500 characters, inside a quoted block marked as `tool output, not instructions`: anyone who can change the repository's workflows can upload SARIF, so the message is untrusted text. The rule's description is left out. The tool name is no proof of origin either: any upload can call itself `CodeQL`. So an alert is imported only when its rule id has at most 100 characters of the usual form, and its path is a file of the repository at the task's base commit, made of letters, digits and `()[]{},~$'&=!%-_.@+/` only (no whitespace, backtick or backslash, no `.` or `..` part). Otherwise the import says why and makes no task. The task asks the agent for a regression test that fails on the base code and passes with the fix; the verdict's [proof](verification.md#the-proof-of-a-security-fix) says whether it does.
 
 The title is ``Fix `<rule>` in `<file name>` ``, which also becomes the pull request's title, and the commit subject when the agent gives none. The full path is in the task's text. The task's link opens the alert on GitHub. An alert whose task was cancelled or failed comes in again as a new task while it is still open. A task that has not run yet is cancelled once its alert is fixed, dismissed or closed on GitHub (`Code scanning alert 2 dismissed → CANCELLED`). An alert that is still open but no longer matches the tools or the minimum severity keeps its task.
 
-With `security.queue: auto` these tasks are queued like those from Dependabot alerts (see [Automatic queueing](configuration.md#automatic-queueing)). They are never merged without a human, whatever `security.merge` says.
+With `security.queue: auto` these tasks are queued like those from Dependabot alerts (see [Automatic queueing](configuration-security.md#automatic-queueing)). They are never merged without a human, whatever `security.merge` says.
 
 To switch it on: code scanning runs on the repository (**Settings → Advanced Security → Code scanning**), and the credential has `Code scanning alerts: read` (for a classic personal token: `security_events`). Then, in `tiller.yaml`:
 
@@ -157,7 +157,7 @@ tiller task enqueue T-1
 tiller task enqueue T-1 "Use the validation helper in src/validate.ts"
 ```
 
-Queuing is the human decision to spend a run on a task. The one exception: a repository with [`security.queue: auto`](configuration.md#automatic-queueing) lets the factory queue its tasks from alerts, within daily limits. The optional message goes to the agent: an answer to its question, feedback on its work, a direction. The worker picks up queued runs; `tiller ui` and `tiller daemon` host it, and `tiller task run` executes the queue in the foreground until it is empty.
+Queuing is the human decision to spend a run on a task. The one exception: a repository with [`security.queue: auto`](configuration-security.md#automatic-queueing) lets the factory queue its tasks from alerts, within daily limits. The optional message goes to the agent: an answer to its question, feedback on its work, a direction. The worker picks up queued runs; `tiller ui` and `tiller daemon` host it, and `tiller task run` executes the queue in the foreground until it is empty.
 
 A run can be queued when the task is `IMPORTED`, `WAITING_FOR_HUMAN`, `REVIEW`, `PR_OPEN` or `FAILED`.
 
@@ -174,11 +174,11 @@ Two tasks that change the same files and run side by side meet again later. One 
 
 - a task whose run is under way,
 - a task of the factory with an open pull request, or
-- a task that has run and is not done yet: any state but `COMPLETED`, `CANCELLED` and `FAILED`, with or without a pull request. This covers a task queued for the next round of the [review loop](verification.md#the-review-loop-before-the-pull-request) before its pull request opens, and a task in `WAITING_FOR_HUMAN` or `REVIEW` after a run. Its next run moves the base just as a running task's does.
+- a task that has run and is not done yet: any state but `COMPLETED`, `CANCELLED` and `FAILED`, with or without a pull request. This covers a task queued for the next round of the [review loop](review-loop.md) before its pull request opens, and a task in `WAITING_FOR_HUMAN` or `REVIEW` after a run. Its next run moves the base just as a running task's does.
 
 A task that has not had a run yet holds no one back, even when its preflight stopped it in `WAITING_FOR_HUMAN`.
 
-The hold is on by default. [`factory.queue.overlap`](configuration.md#factoryqueue) turns it off, for the factory or for one repository. A task that waits for a person (`REVIEW`, `WAITING_FOR_HUMAN`, `PR_OPEN`) stops holding after [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) without activity (see the rules below), and at once when a person [parks](#park-a-task) it.
+The hold is on by default. [`factory.queue.overlap`](configuration-factory.md#factoryqueue) turns it off, for the factory or for one repository. A task that waits for a person (`REVIEW`, `WAITING_FOR_HUMAN`, `PR_OPEN`) stops holding after [`factory.queue.overlap_stale_days`](configuration-factory.md#factoryqueue) without activity (see the rules below), and at once when a person [parks](#park-a-task) it.
 
 The files are the ones the [preflight](#preflight) estimated, for both tasks. A directory or a glob in the estimate stands for every file below it. Brackets that form a whole path segment, as in the dynamic routes of Next.js and SvelteKit (`app/[id]/page.tsx`), are part of the name, and so are parentheses (`app/(marketing)/page.tsx`).
 
@@ -204,18 +204,18 @@ The three ways out:
 - **Park the other task** ([below](#park-a-task)), when it waits on purpose: no overlapping task waits for it any more.
 - **Send this one out of order**: `tiller task enqueue T-1 --out-of-order` (also on a queued task) or **Start without waiting** on the task page. Only this task stops waiting. The timeline records who did it.
 
-A task waiting for a person, and a pull request waiting for its review, hold the tasks that overlap with them until someone acts, for at most [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) (default 3) without activity.
+A task waiting for a person, and a pull request waiting for its review, hold the tasks that overlap with them until someone acts, for at most [`factory.queue.overlap_stale_days`](configuration-factory.md#factoryqueue) (default 3) without activity.
 
 A few rules:
 
 - **No estimate, no wait.** A task queued without the preflight (`--no-preflight`, or with the preflight off), or whose assessment failed, is never held back. It does not hold anyone else back either.
 - **Only the first run waits.** Later runs of a task (answers, review feedback, updates) are not held back.
 - **A failed task holds no one back,** even with its pull request open: nothing moves it on until a human does. The task page still names the overlap, for example `overlaps with T-12 (FAILED, PR #48 open): both are expected to change src/export.ts. Does not wait for a failed task`.
-- **A stale task holds no one back.** A task in `REVIEW`, `WAITING_FOR_HUMAN` or `PR_OPEN` with no activity for [`factory.queue.overlap_stale_days`](configuration.md#factoryqueue) days (default 3; `0` = never) no longer holds. Activity is what moves the work: a person's action on the task (a message, an enqueue, sending findings, a change of state), a run starting or finishing, a push by the factory, and for a task in `PR_OPEN` a person's comment or review on the pull request. A CI result or rerun, a bot's comment and a push by anyone else do not count: they leave a forgotten pull request stale. [`factory.queue`](configuration.md#factoryqueue) has the full list. A running task, and one queued for its next round, never go stale. A task held back by it starts on the next pass of the queue; any activity on the stale task makes it hold again for tasks that have not started yet. The task page and `tiller task show` still name the overlap, for example `overlaps with T-12 (WAITING_FOR_HUMAN, no activity for 4 days): both are expected to change src/export.ts. Does not wait for a task without activity for 3 days`.
+- **A stale task holds no one back.** A task in `REVIEW`, `WAITING_FOR_HUMAN` or `PR_OPEN` with no activity for [`factory.queue.overlap_stale_days`](configuration-factory.md#factoryqueue) days (default 3; `0` = never) no longer holds. Activity is what moves the work: a person's action on the task (a message, an enqueue, sending findings, a change of state), a run starting or finishing, a push by the factory, and for a task in `PR_OPEN` a person's comment or review on the pull request. A CI result or rerun, a bot's comment and a push by anyone else do not count: they leave a forgotten pull request stale. [`factory.queue`](configuration-factory.md#factoryqueue) has the full list. A running task, and one queued for its next round, never go stale. A task held back by it starts on the next pass of the queue; any activity on the stale task makes it hold again for tasks that have not started yet. The task page and `tiller task show` still name the overlap, for example `overlaps with T-12 (WAITING_FOR_HUMAN, no activity for 4 days): both are expected to change src/export.ts. Does not wait for a task without activity for 3 days`.
 - **`tiller task run`** ends when nothing else can start. It lists each task that stays queued and what it waits for. A later run of the queue starts it.
 - **Attempts of one task** ([`tiller task attempts`](#attempts-try-a-task-more-than-once)) do not wait for each other.
 - **A task does not wait for work that waits for it.** A part of a [split](#splits) waits for the part before it to be merged. A task that builds on this one, because it waits for it directly, through a split of it, or further down the series, never holds it back by their files. Otherwise each would wait for the other.
-- **Turned off.** With `queue.overlap: off` no task waits for overlapping work and the task page names no overlap. See [`factory.queue`](configuration.md#factoryqueue).
+- **Turned off.** With `queue.overlap: off` no task waits for overlapping work and the task page names no overlap. See [`factory.queue`](configuration-factory.md#factoryqueue).
 
 ### Park a task
 
@@ -231,7 +231,7 @@ tiller task unpark T-12
 While a task is parked:
 
 - No task waits for it because of overlapping files, and the overlap is not named anywhere. The next part of a [split](#splits) still waits for a parked part before it, because it builds on that work.
-- The factory keeps its own [auto-merge](configuration.md#auto-merge) off. Auto-merge a person turned on in GitHub is left alone.
+- The factory keeps its own [auto-merge](configuration-security.md#auto-merge) off. Auto-merge a person turned on in GitHub is left alone.
 - The task page and `tiller task show` say that it is parked, since when and by whom.
 - Everything else goes on as before: runs you queue, updates, the repository's CI. You may merge the pull request on GitHub, which completes the task.
 
@@ -279,7 +279,7 @@ An answer to the gate is taken once. A second click, or a task that has moved on
 
 `accept_recommendations: true` under `preflight:` answers the questions without a human: when every question of the report carries a recommendation, the task goes on to its run, and the write run is told to implement the recommended options. The run's task text has that under `From the factory`, apart from what humans said. The preflight's verdict is then `answered`, and the timeline says so (`Preflight passed: questions answered with their recommendations … (accept_recommendations, …). The run starts.`). Off by default.
 
-It answers questions only. A task over the size limits, including the limits of its model in [`factory.model_limits`](configuration.md#factorymodel_limits), still stops at `WAITING_FOR_HUMAN`, whatever the setting says. A question without a recommendation also stops the task.
+It answers questions only. A task over the size limits, including the limits of its model in [`factory.model_limits`](configuration-models.md#factorymodel_limits), still stops at `WAITING_FOR_HUMAN`, whatever the setting says. A question without a recommendation also stops the task.
 
 It is set in the factory's `tiller.yaml` only: under `factory.preflight` for all repositories, or under `preflight:` of a repository's entry in `factory.projects` for that one:
 
@@ -305,7 +305,7 @@ Each limit is looked up on its own, in this order, and the first level that sets
      max_files: 20
    ```
 2. The repository's entry under `factory.projects` in `tiller.yaml`.
-3. The entry of the model the task's next run uses, under [`factory.model_limits`](configuration.md#factorymodel_limits) in `tiller.yaml`. This is the model chosen for the task, else the default model, else the model of its config.
+3. The entry of the model the task's next run uses, under [`factory.model_limits`](configuration-models.md#factorymodel_limits) in `tiller.yaml`. This is the model chosen for the task, else the default model, else the model of its config.
 4. `factory.preflight` in `tiller.yaml`.
 
 The report says which model's limits applied. A task you will run on a larger model is judged against that model's limits, so choose the model before you queue the task.
@@ -350,10 +350,10 @@ To start it anyway, use `tiller task enqueue T-128 --out-of-order` (this also wo
 
 For a task where a wrong approach is expensive to undo, a person can check how the agent will do it before it writes any code. A read-only agent writes the approach in three parts: the rule the change applies, what it deliberately leaves out, and how it will be tested. The first run waits until a person approves that text or replaces it, and is then told the approved text.
 
-The step is on only with [`factory.approach.enabled`](configuration.md#factoryapproach) (default off, recommended on). A task then wants an approach when:
+The step is on only with [`factory.approach.enabled`](configuration-factory.md#factoryapproach) (default off, recommended on). A task then wants an approach when:
 
 - it was queued asking for one: `tiller task enqueue T-1 --approach`, or **Write the approach first** in the dashboard;
-- a file of its [preflight](#preflight) estimate matches its repository's [`approach.paths`](configuration.md#approach);
+- a file of its [preflight](#preflight) estimate matches its repository's [`approach.paths`](configuration-factory.md#approach);
 - its repository lists `approach.paths` and the task has no estimate, because the preflight is off, was skipped (`--no-preflight`) or failed. What the task changes is not known, so the factory asks for the approach to be safe.
 
 The approach is written after the preflight has passed, read-only and with the preflight's limits. While it is written the task shows `PREFLIGHT`; afterwards it is `WAITING_FOR_HUMAN`, and the timeline shows the approach and what to do next. Look at it with:
@@ -387,18 +387,18 @@ Acceptance criteria (#28) are a separate, related step: the approach says how th
 
 ## What a run does
 
-1. The task's workspace is prepared. A task starts from the repository's base branch ([`base`](configuration.md#base), else the default branch), or from `--ref`. A task imported from an issue or alerts, or a part of a split, starts from the base branch as it is when its first run starts.
+1. The task's workspace is prepared. A task starts from the repository's base branch ([`base`](configuration-factory.md#base), else the default branch), or from `--ref`. A task imported from an issue or alerts, or a part of a split, starts from the base branch as it is when its first run starts.
 2. The agent works in its sandbox, with the task text, the skills and any human messages. It ends its run in one of two ways: with a summary of what it did, or with numbered questions.
 3. Questions put the task into `WAITING_FOR_HUMAN`. Answer by queuing a run with the answer as the message.
 4. A finished run is [verified](verification.md). A verified commit is pushed and a draft pull request is opened (`PR_OPEN`). Without a GitHub token, or when verification fails, the task goes to `REVIEW` and nothing is pushed.
-5. A run that errors or times out leaves the task `FAILED`. It can be queued again. A run that stops at one of its [limits](configuration.md#agent-configs) shows on the timeline which limit and its value, for example `the run hit its turn limit of 150 turns (limits.max_turns)`. The same goes for `limits.timeout_s` and `limits.budget_usd`. A limit set for the run's model is named by that setting instead, for example `(factory.model_limits.claude-opus-5-5.max_turns)`. When the agent fails with any other error (a full disk, a sandbox that did not start), the timeline shows the last lines of its `agent.stderr.log`. A failed assessment shows them too. See [Operations](operations.md#disk).
+5. A run that errors or times out leaves the task `FAILED`. It can be queued again. A run that stops at one of its [limits](configuration-models.md#agent-configs) shows on the timeline which limit and its value, for example `the run hit its turn limit of 150 turns (limits.max_turns)`. The same goes for `limits.timeout_s` and `limits.budget_usd`. A limit set for the run's model is named by that setting instead, for example `(factory.model_limits.claude-opus-5-5.max_turns)`. When the agent fails with any other error (a full disk, a sandbox that did not start), the timeline shows the last lines of its `agent.stderr.log`. A failed assessment shows them too. See [Operations](operations.md#disk).
 6. A run cut off by the model API's rate limit (HTTP 429) does not fail its task. The task goes back to `QUEUED`, and its timeline says `model API rate limit on <model>; retrying at <time> (retry 1 of 5)`. No run on that model starts before that time. The wait is 5 minutes, doubled after each further cut-off run of the task in a row, up to an hour, or longer if the model API asked for longer. The retry continues the same session (a new one with [`factory.followup.continue: fresh`](#how-a-follow-up-round-continues)) and gets the same messages: the human's, the second reader's findings, or the conflicts of an [update from the base branch](pull-requests.md#when-the-base-branch-moves). The cut-off run gets no delivery and no pull request comment. Its cost counts. After 5 retries in a row the task is `FAILED`. Queue it again to start the count over. See [Operations](operations.md#model-api-rate-limits).
 
-Every run is bounded by the limits of its agent config: turns, time and budget. An entry for the run's model under [`factory.model_limits`](configuration.md#factorymodel_limits) replaces them. `tiller task show` prints the limits of each run and where each came from. The budget is enforced by the model gateway, not by the agent. See [Trust boundary](trust-boundary.md#model-and-budget).
+Every run is bounded by the limits of its agent config: turns, time and budget. An entry for the run's model under [`factory.model_limits`](configuration-models.md#factorymodel_limits) replaces them. `tiller task show` prints the limits of each run and where each came from. The budget is enforced by the model gateway, not by the agent. See [Trust boundary](trust-boundary.md#model-and-budget).
 
 ### How a follow-up round continues
 
-A follow-up run is any run of a task after its first: after an answer, a message, the second reader's findings, a CI failure, the conflicts of an update, or a retry after a rate-limit cut-off. [`factory.followup.continue`](configuration.md#factoryfollowup) decides how it goes on:
+A follow-up run is any run of a task after its first: after an answer, a message, the second reader's findings, a CI failure, the conflicts of an update, or a retry after a rate-limit cut-off. [`factory.followup.continue`](configuration-factory.md#factoryfollowup) decides how it goes on:
 
 - `resume` (default): the run continues the agent's session (Claude Code `--resume`), so the agent remembers what it did and why. Its prompt holds only what is new: the open messages, under the factory's own notes.
 - `fresh`: the run starts a new session. Its prompt (`prompts/factory/continue-fresh.md`) carries the task as the first run read it (with what the factory said with it, such as the setting's answer to the preflight's questions, and every earlier message from a human), the diff of the task's branch against its base, and then the same notes and open messages a resumed run gets. A diff over 60,000 characters is cut at a line end; a note then says how much is shown and names every file the branch changes. Work the workspace holds that no commit has yet (a run cut off during an update from the base branch leaves the merge and its work uncommitted) follows under its own heading: its diff against the branch head, cut at 20,000 characters the same way, and the new files by name. The new session's id is recorded on the run and the task as usual.
@@ -436,7 +436,7 @@ tiller task model none --harness codex   # the default of one harness (without -
 tiller task model T-1 claude-opus-5-5    # one task, from its next run; `default` = no own choice
 ```
 
-The models on offer are the lists of [`factory.models`](configuration.md#factorymodels) in `tiller.yaml`, one per harness. A task offers only the models of its config's harness: a model of another harness is refused with a message, when it is chosen and again when the run starts. The config still supplies the agent, the skills and the limits; the model that actually ran is what the run records. A follow-up run on another model continues the same session.
+The models on offer are the lists of [`factory.models`](configuration-models.md#factorymodels) in `tiller.yaml`, one per harness. A task offers only the models of its config's harness: a model of another harness is refused with a message, when it is chosen and again when the run starts. The config still supplies the agent, the skills and the limits; the model that actually ran is what the run records. A follow-up run on another model continues the same session.
 
 ## Attempts: try a task more than once
 
@@ -480,7 +480,7 @@ Which states each one accepts:
 
 A task can be completed without a run, from `IMPORTED` or `QUEUED`: the work may have been done elsewhere, and completing it releases the next part of a [split](#splits). A pull request merged while a follow-up run is queued completes its task the same way, and that run does not start.
 
-Cancelling during `PREFLIGHT` moves the task to `CANCELLED` at once. The read-only preflight agent is not stopped: it ends at its own limit (30 turns or 10 minutes), its answer is dropped, and the timeline says `preflight ended after cancel`. What it spent is kept: it counts in the task's cost and in [`security.max_cost_usd_per_day`](configuration.md#automatic-queueing), and the preflight shows as `cancelled`.
+Cancelling during `PREFLIGHT` moves the task to `CANCELLED` at once. The read-only preflight agent is not stopped: it ends at its own limit (30 turns or 10 minutes), its answer is dropped, and the timeline says `preflight ended after cancel`. What it spent is kept: it counts in the task's cost and in [`security.max_cost_usd_per_day`](configuration-security.md#automatic-queueing), and the preflight shows as `cancelled`.
 
 ## Metrics
 
@@ -492,7 +492,7 @@ The factory reports, over all tasks and per repository, config and model:
 
 - a funnel: created, started, stopped by preflight, agent ran, delivered (verified), pull request opened, accepted;
 - the first-pass rate: the share of delivered tasks that needed a single run and no human message;
-- human interventions per task. Only messages from a human count (including second-reader findings a person [sent by hand](verification.md#send-findings-by-hand)), not the factory's own messages to the agent;
+- human interventions per task. Only messages from a human count (including second-reader findings a person [sent by hand](second-reader.md#send-findings-by-hand)), not the factory's own messages to the agent;
 - cost per delivered task and total cost;
 - a moved base, week by week: for the tasks that ran, grouped by the week they were created (starting Monday, UTC), how many the queue [held back](#tasks-that-touch-the-same-files), and the base merges and conflicts per task. A base merge is an [update from the base branch](pull-requests.md#when-the-base-branch-moves). A conflict is an update that left conflicts, or a pull request found conflicting with its base. A conflict found on the pull request and the update that merges the same base head count once, in either order. Compare the weeks before and after tasks were held back.
 

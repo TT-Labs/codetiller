@@ -56,7 +56,7 @@ spec:
               valueFrom:
                 secretKeyRef:
                   { name: tiller-secrets, key: TILLER_REGISTRY_ADMIN_TOKEN, optional: true }
-            # the factory's GitHub App (docs/configuration.md#github-app): its ID and private key
+            # the factory's GitHub App (docs/configuration-server.md#github-app): its ID and private key
             # from the Secret tiller-github-app; without that Secret, TILLER_GITHUB_TOKEN
             - name: TILLER_GITHUB_APP_ID
               valueFrom:

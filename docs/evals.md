@@ -108,7 +108,7 @@ tiller compare default shop-onboarding --split holdout
 
 The arguments are benchmark names (the latest with that name) or ids. The comparison is paired per task: the same task under both configs.
 
-For example, whether the [repository map](configuration.md#factoryrepo_map) pays: run the same dataset under `default` and under the shipped `repo-map` config, which differs only by `repo_map: true`, and compare turns, cost and solved tasks:
+For example, whether the [repository map](configuration-factory.md#factoryrepo_map) pays: run the same dataset under `default` and under the shipped `repo-map` config, which differs only by `repo_map: true`, and compare turns, cost and solved tasks:
 
 ```bash
 tiller benchmark --dataset shop --config default --repeats 3 --name shop-plain
@@ -163,7 +163,7 @@ The rule the factory follows for itself: **skills change only through a pull req
 
 ## Measure a follow-up setting
 
-A benchmark runs tasks from their start. How a task goes on after a person answers is set by [`factory.followup`](configuration.md#factoryfollowup), and no dataset task has a follow-up. Those settings are measured on the factory's own recorded follow-up rounds instead, before a default changes.
+A benchmark runs tasks from their start. How a task goes on after a person answers is set by [`factory.followup`](configuration-factory.md#factoryfollowup), and no dataset task has a follow-up. Those settings are measured on the factory's own recorded follow-up rounds instead, before a default changes.
 
 ### `continue`: resume or fresh
 

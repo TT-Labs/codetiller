@@ -71,7 +71,7 @@ ANTHROPIC_API_KEY=...
 
 ### With a GitHub App (recommended)
 
-The factory acts as its own bot, sees only the repositories the app is installed on, and holds no long-lived token. [Create the app](configuration.md#github-app) on GitHub, then put its key into the working directory and its ID into `.env`:
+The factory acts as its own bot, sees only the repositories the app is installed on, and holds no long-lived token. [Create the app](configuration-server.md#github-app) on GitHub, then put its key into the working directory and its ID into `.env`:
 
 ```bash
 install -m 600 -o 1000 -g 1000 app.private-key.pem /var/lib/tiller/github-app.pem
@@ -86,7 +86,7 @@ Leave `TILLER_GITHUB_TOKEN` empty: with the app set, it is not used.
 
 ### With a personal token
 
-A fine-grained token limited to the repositories the factory works on, with the [permissions](configuration.md#secrets) the factory needs. Pull requests and comments then appear under your account.
+A fine-grained token limited to the repositories the factory works on, with the [permissions](configuration-server.md#secrets) the factory needs. Pull requests and comments then appear under your account.
 
 ```bash
 TILLER_GITHUB_TOKEN=...
@@ -158,7 +158,7 @@ The factory creates these Docker networks, all `--internal` (no route out):
 
 A network per run is what keeps the containers of different runs apart: see [No credential, one way out](trust-boundary.md#no-credential-one-way-out).
 
-**How many fit.** Every Docker network takes an address range from the daemon's pools. With Docker's default pools a host has 31 ranges, the default bridge included, for everything that runs on it: other Compose projects count too. The factory needs two, plus one for each agent container and each install that runs at that moment. [`factory.max_concurrent`](configuration.md#factorymax_concurrent) bounds the tasks that run at once, and a task has one agent or one install running for most of its life, so that setting is roughly the number in use.
+**How many fit.** Every Docker network takes an address range from the daemon's pools. With Docker's default pools a host has 31 ranges, the default bridge included, for everything that runs on it: other Compose projects count too. The factory needs two, plus one for each agent container and each install that runs at that moment. [`factory.max_concurrent`](configuration-factory.md#factorymax_concurrent) bounds the tasks that run at once, and a task has one agent or one install running for most of its life, so that setting is roughly the number in use.
 
 **Beyond it.** When the daemon has no range left, `docker network create` fails. The factory then removes its own left-over networks (below) and tries once more; if there is still no range, the run or the install that asked for the network fails with `docker has no address range left for another network`. Nothing runs on a shared network instead. Ways out, best first:
 

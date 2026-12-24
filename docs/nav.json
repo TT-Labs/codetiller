@@ -24,15 +24,27 @@
       "tasks",
       "pull-requests",
       "skills",
-      "mcp",
-      "configuration"
+      "mcp"
+    ]
+  },
+  {
+    "title": "Configuration",
+    "pages": [
+      "configuration",
+      "configuration-factory",
+      "configuration-review",
+      "configuration-security",
+      "configuration-models",
+      "configuration-server"
     ]
   },
   {
     "title": "Trust",
     "pages": [
       "trust-boundary",
-      "verification"
+      "verification",
+      "second-reader",
+      "review-loop"
     ]
   },
   {
