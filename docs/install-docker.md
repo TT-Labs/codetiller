@@ -219,6 +219,8 @@ TILLER_BUILD=1 deploy/install.sh
 
 This builds the factory image on the host, and `tiller setup` builds the sandbox image `codetiller/base:dev` from `images/base`. The compose commands then need `-f deploy/compose.yaml`.
 
+To run the factory as a process on your own computer instead, see the [quickstart](quickstart.md#local-computer).
+
 ## Limits
 
 - There are no roles. Access is by the API token, or by [sign-in through a proxy](operations.md#sign-in-through-a-proxy).

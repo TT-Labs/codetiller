@@ -32,7 +32,7 @@ Two exceptions are opt-in per repository, for tasks made from security alerts on
 
 | | |
 | --- | --- |
-| Where it runs | One Linux machine with Docker, or a Kubernetes cluster. A laptop with Docker for trying it. |
+| Where it runs | One Linux machine with Docker, or a Kubernetes cluster. A laptop with Docker for trying it, [from a clone](quickstart.md#local-computer). |
 | Agent | Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token). OpenCode, on a model you run yourself (Ollama, llama.cpp) through the model gateway, on Docker only. |
 | Code host | GitHub. |
 | Repositories | JavaScript and TypeScript (npm, pnpm, yarn, bun; vitest, jest, `node --test`), Go modules, Python (uv, pip; pytest). Several of them in one repository work. |
@@ -44,7 +44,7 @@ codetiller is early. The path from a task to a verified draft pull request works
 
 ## Where to start
 
-- [Quickstart](quickstart.md): run the factory from a clone on your machine and take one task to a pull request.
+- [Quickstart](quickstart.md): install the factory on a server, in a cluster or on your own computer, and take one task to a pull request.
 - [Concepts](concepts.md): tasks, runs, states and who decides what.
 - [Architecture](https://codetiller.ai/architecture): diagrams of the parts of the factory, the pipeline a task goes through and its states.
 - [Install on a Linux server](install-docker.md) or [on Kubernetes](install-kubernetes.md) for a team.

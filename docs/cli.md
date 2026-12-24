@@ -11,9 +11,9 @@ The docs write `tiller …`. What you type depends on the installation:
 
 | Installation | Command |
 | --- | --- |
-| From a clone | `pnpm tiller …` |
 | Docker on a server | `docker compose exec tiller tiller …`, in the directory of `compose.yaml`. A [build from source](install-docker.md#build-from-source) adds `-f deploy/compose.yaml`. |
 | Kubernetes | `kubectl -n tiller exec deploy/tiller -- tiller …` |
+| Local computer, from a clone | `pnpm tiller …` |
 
 Commands act on the working directory they run in: its `tiller.db`, `artifacts/`, `.cache/`, `.env` and `tiller.yaml`. In a container installation that is already set.
 
