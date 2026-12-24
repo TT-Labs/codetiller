@@ -209,4 +209,3 @@ The token needs `Checks: read` and `Commit statuses: read`, and `Actions: read` 
 - A change under `.github/workflows/` is not pushed: the factory's credential has no `Workflows` permission, on purpose. The task stops at `REVIEW` with GitHub's reason and what to do next. See [Secrets](configuration-server.md#secrets) for the permissions.
 
 - A pull request with more than 1000 comments (conversation or inline) is not read further: the sync reports an error for it, and its `/tiller` comments are not taken. Other pull requests are synced as usual.
-
