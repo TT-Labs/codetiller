@@ -1,4 +1,4 @@
-import { type Proof, unproven, unstableName, type Verification } from './verdict.js'
+import { baseCheckNames, type Proof, unproven, unstableName, type Verification } from './verdict.js'
 
 // headings of the lists under the verdict line (a human and the agent read them; what the
 // factory itself needs is in the entry's `verdict`)
@@ -64,6 +64,13 @@ export function verificationSummary(v: Verification, source = ''): string {
     (v.unstable ?? []).filter((u) => u.counted).map((u) => [u.id, unstableName(u)]),
   )
   const flaky = v.failed.filter((id) => counted.has(id)).length
+  const failing = ({ failed, checks }: NonNullable<Verification['baseChecks']>) => {
+    const parts = [
+      ...(failed.length || !checks.length ? [count(failed.length, 'test', 'tests')] : []),
+      ...(checks.length ? [count(checks.length, 'check', 'checks')] : []),
+    ]
+    return `${parts.join(' and ')} ${failed.length + checks.length === 1 ? 'fails' : 'fail'}`
+  }
   const what = [
     ...(v.failed.length
       ? [
@@ -76,7 +83,7 @@ export function verificationSummary(v: Verification, source = ''): string {
       ? [
           base.status === 'error'
             ? 'no test report with the checks as they were before this change'
-            : `${count(base.failed.length, 'test fails', 'tests fail')} with the checks as they were before this change`,
+            : `${failing(base)} with the checks as they were before this change`,
         ]
       : []),
   ].join(', ')
@@ -84,10 +91,22 @@ export function verificationSummary(v: Verification, source = ''): string {
     `verification failed: ${what}${known}`,
     ...list(v.failed.map((id) => counted.get(id) ?? id)),
     ...(v.removed.length ? ['', REMOVED, ...list(v.removed)] : []),
-    ...(base?.failed.length ? ['', BASE_CHECKS, ...list(base.failed)] : []),
+    ...(base && baseCheckNames(base).length
+      ? ['', BASE_CHECKS, ...list(baseCheckNames(base))]
+      : []),
     ...(v.checks.length ? ['', CHECKS, ...list(v.checks.map((c) => c.name))] : []),
     ...flags,
     // what each failed check printed, for whoever fixes it; after the lists, which end here
     ...v.checks.flatMap((c) => ['', `${OUTPUT}${c.name} (the end):`, '```', c.output, '```']),
+    // (not twice when a check that fails either way printed the same)
+    ...(base?.checks ?? [])
+      .filter((c) => !v.checks.some((o) => o.name === c.name && o.output === c.output))
+      .flatMap((c) => [
+        '',
+        `${OUTPUT}${c.name} with the checks as they were before this change (the end):`,
+        '```',
+        c.output,
+        '```',
+      ]),
   ].join('\n')
 }

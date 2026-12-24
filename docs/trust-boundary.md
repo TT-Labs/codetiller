@@ -278,13 +278,17 @@ Code in a sandbox decides what is at every path it can write: a link to a file o
 | Manifests and lockfiles, to choose the install and for its key | the agent, through its commit | regular files inside the tree. Read whole up to 256 KB, a list of requirements up to 64 MB; of a larger one the hash, and past 64 MB its size and time of change |
 | `go.mod`, to name the tests of a run | verification | regular file inside the tree, 16 MB |
 | The lockfile a lockfile step made | the package manager | regular file, no link on the way, 64 MB |
-| `package.json` and workspace files whose checks are put back | the agent, through its commit | no link at the file, none on the way out of the tree, 16 MB, before anything runs in that export |
+| `package.json` and workspace files, to see whether the change touches the checks | the agent, through its commit | from git, 1 MB; of a workspace file 256 KB are parsed. A larger one counts as a change to the checks |
+| `package.json` and workspace files whose checks are put back | the agent, through its commit | no link at the file, none on the way out of the tree, 1 MB, before anything runs in that export |
+| `.gitignore` files, to see whether they hide more than before | the agent, through its commit | by git, in a temporary directory with nothing else in it; a link is not followed; one minute in all |
 | The agent's context file (`CLAUDE.md`, `AGENTS.md`), to put it back | the agent | regular file, links only inside the tree, 16 MB |
 | Sources, for whether anything imports a dependency | the agent | no links, 2 MB a file |
 | Tests a reader wrote | the reader | no links, 64 KB each, 20 files |
 | Such a test the head has already, to compare it | the agent, and the install of a proof run | no links, regular file, 1 MB |
 | The agent's saved session, when a follow-up is replayed | the agent | regular files, no links, 256 MB |
 | A pod's output, on Kubernetes only | every pod | regular file only, no link, 64 MB; also while the pod runs |
+
+YAML of a change (`pnpm-workspace.yaml`, `pnpm-lock.yaml`, Yarn's `yarn.lock`) is read in a time that grows with its size only, so that a file made for it cannot hold the factory up. One with a key given twice, a map or a list as a key, more than 100 levels or more than 1,000 aliases counts as unreadable; a lockfile with any alias does.
 
 Where the factory writes into such a tree (the reader's tests, a lockfile), it checks the way there for links after the last container that could change it has ended.
 

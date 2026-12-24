@@ -5,8 +5,9 @@
  * one is a change to how the change is checked, `factory/verdict.ts`).
  */
 
-import { parse, stringify } from 'yaml'
+import { stringify } from 'yaml'
 import { stableStringify } from '../util/hash.js'
+import { parseYaml } from '../util/yaml.js'
 
 export type Ecosystem = 'js' | 'py' | 'go'
 
@@ -168,10 +169,17 @@ export const isSettingsOnly = (path: string): boolean => !!installFile(path)?.se
 type Map = Record<string, unknown>
 const isMap = (v: unknown): v is Map => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+/**
+ * The longest workspace file that is read, in characters: it is the change's and parsed in this
+ * process. Far above a real one; a longer one is a file that cannot be read.
+ */
+export const WORKSPACE_MAX = 256 * 1024
+
 /** A workspace file as a map of its top-level keys; null when it is not one (or has a key twice). */
 function workspaceMap(text: string): Map | null {
+  if (text.length > WORKSPACE_MAX) return null
   try {
-    const doc = parse(text) as unknown
+    const doc = parseYaml(text)
     if (doc === null || doc === undefined) return {}
     return isMap(doc) ? doc : null
   } catch {

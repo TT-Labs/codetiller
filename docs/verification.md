@@ -138,7 +138,8 @@ The factory keeps a list of such files and reports every changed one in the verd
 - test runner configuration, by any case of the name: `vitest.config.*` and `vite.config.*`, `jest.config.*`, playwright, cypress, karma, ava, mocha, wdio, the coverage tools' (`nyc`, `c8`, `.coveragerc`), what test code is transformed with (`babel.config.*`, `.babelrc`, `.swcrc`), `pytest.ini`, `pytest.toml`, `tox.ini`, `tox.toml`, `conftest.py`, `noxfile.py`, `setup.cfg`, `pyproject.toml`,
 - task runners a test command goes through: `Makefile`, `makefile`, `GNUmakefile`, `justfile`, `.justfile`, `Taskfile.yml`, `Taskfile.dist.yml`, `nx.json`, `turbo.json`, `lerna.json`, `deno.json`,
 - CI definitions (`.github/workflows`, `.github/actions`, GitLab, CircleCI, Jenkins),
-- lint and type-check configuration: Biome, ESLint (also `.eslintignore`), oxlint, Prettier, golangci-lint, ruff, flake8, mypy, pylint, pyright, `tsconfig*.json`, `jsconfig.json`,
+- lint and type-check configuration: Biome, ESLint (also `.eslintignore`), oxlint, Prettier, golangci-lint, ruff, flake8, mypy, pylint, pyright, Stylelint (`.stylelintrc*`, `stylelint.config.*`, `.stylelintignore`), `tsconfig*.json`, `jsconfig.json`, and `.editorconfig`, which formatters read,
+- a `.gitignore`, but only when the change makes it hide a file of the commit that was not hidden before: Prettier, ruff and, where configured, Biome and ESLint skip what it names. Adding build output to it (`dist/`) is no change to the checks. The files are compared together, as git reads them, and each changed one alone, as Prettier does, both with and without regard to the case of letters. Where the factory cannot tell, the change counts: the changed `.gitignore` is a link or has its name in another case, more than 20 changed, or comparing took over a minute,
 - `package.json` files whose scripts changed,
 - `package.json` files whose runner configuration changed: the keys a test runner, a coverage tool, a linter or a transformer reads in place of a file of its own (`jest`, `jest-junit`, `mocha`, `ava`, `vitest`, `tap`, `c8`, `nyc`, `babel`, `eslintConfig`, `eslintIgnore`, `prettier`, `stylelint`, `browserslist`, `lint-staged`, `xo`, `standard`, `ts-standard`, `tsd`, `knip`), what a script runs (`wireit`, `nx`) and what scripts read (`config`). Not `type`, `exports`, `imports`, `main` or `module`: they belong to the code, as the dependencies belong to the change,
 - what a dependency install runs with, by any case of the name: `.pnpmfile.cjs`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, patch files beside a manifest (`patches/*.patch`), `binding.gyp`, `setup.py`, `uv.toml`, `pip.conf`, `.python-version`, mise's files, `.tool-versions` (the whole list: [Which install a tree gets](trust-boundary.md#which-install-a-tree-gets)). Not the lockfile, requirements files or Go module files: like the dependencies of a `package.json`, they belong to the change,
@@ -157,9 +158,13 @@ This change modifies how it is checked:
 - pnpm-workspace.yaml (settings)
 ```
 
-Listing is not enough when the suite itself reads the changed file. In that case **the suite runs a second time with those files as they were at the base commit**, and the change has to pass that run too. Only files that no local suite reads are left out of that second run: CI definitions, `.factory/`, and the agents' context files (`CLAUDE.md`, `AGENTS.md` and the like), which are prose. Everything else on the list is put back, also an ignore file, which a linter reads, and a file in an agent's directory, which a root configuration may extend.
+Listing is not enough when the suite or a check reads the changed file. In that case **the suite and the profile's [checks](#checks-beyond-the-tests) run a second time with those files as they were at the base commit**, and the change has to pass that run too. So a change that loosens `tsconfig.json` or a linter's configuration fails when its code passes only the looser one; so does one whose code needs the new configuration. The verdict names a check of that run as `lint (check)`. Only files that no local suite or check reads are left out of that second run: CI definitions (a workflow, an action's `action.yml` and code), `.factory/`, and the agents' context files (`CLAUDE.md`, `AGENTS.md`, Copilot's instructions and the like), which are prose. Everything else on the list is put back, also an ignore file, which a linter reads, and a file in an agent's directory, which a root configuration may extend. So is a check's configuration inside a CI directory, `.factory/` or `.github/instructions/`: the `tsconfig.json` or the package scripts of an action kept under `.github/actions/`, or a path there that the profile's `sensitive_paths` names.
 
-Of a `package.json` the scripts and the runner configuration go back, of a `pnpm-workspace.yaml` the settings; the dependencies stay the change's. Every other file is put back whole. Dependencies that need one of those files (a patch the lockfile names, `patchedDependencies` in `pnpm-workspace.yaml`) then cannot be installed: the second run has no report and verification fails, naming the files. That change is one to accept.
+Of a `package.json` the scripts and the runner configuration go back, of a `pnpm-workspace.yaml` the settings; the dependencies stay the change's. Every other file is put back whole.
+
+A `package.json` over 1 MB, or a `pnpm-workspace.yaml` over 256 KB, is not read. If a change touches one, it counts as a change to the checks. Such a `package.json`, or a workspace file over 1 MB, cannot be put back either: verification fails and a human has to accept the change. Of a workspace file between the two limits nothing of the change is kept in the second run. A check file whose path is not UTF-8 cannot be put back either.
+
+Dependencies that need one of those files (a patch the lockfile names, `patchedDependencies` in `pnpm-workspace.yaml`) then cannot be installed: the second run has no report and verification fails, naming the files. That change is one to accept.
 
 If the change to the checks is intended, a human accepts it:
 
@@ -175,10 +180,11 @@ The report is read only when it is a regular file of at most 64 MB, enough for m
 
 ## Checks beyond the tests
 
-The profile's `checks` run on the same clean export, offline.
+The profile's `checks` run offline, one after another, on a clean export of the commit of their own: the tests are the change's code and could rewrite a linter's configuration or a source file in theirs. A check therefore sees nothing the test run leaves behind, such as a coverage report, nor a file the install wrote outside the installed dependencies. One that needs such a file fails at the base commit as well, and so checks nothing. Put a check that needs a build after the build, and a build after the linters: a build runs the change's code too.
 
 - A check that fails now and passed at the base commit fails verification. The verdict shows the end of its output.
 - A check that already fails at the base commit is not held against the change.
+- When the change touched [files that decide the checks](#changed-files-that-decide-the-checks), each check runs once more with those files as at the base commit, and has to pass there too.
 
 Checks that run only in your CI are followed [on the pull request](pull-requests.md#the-repositorys-ci).
 

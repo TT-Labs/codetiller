@@ -82,11 +82,17 @@ export interface Verification {
   /** changed files that decide how the change is checked: test config, CI, package scripts, .factory/ */
   sensitive: string[]
   /**
-   * The suite once more with those files as they were at the base commit, when the change
-   * touched any that the suite reads: what fails (or no longer runs) then. A change must pass
-   * with the checks it did not write. null = not run (nothing to restore, or a human accepted them).
+   * The suite and the profile's checks once more with those files as they were at the base
+   * commit, when the change touched any that they read: the tests that fail (or no longer run)
+   * then, and the checks that fail and passed at base. A change must pass with the checks it did
+   * not write. An `error` names nothing: that run gave no report. null = not run (nothing to
+   * restore, or a human accepted them).
    */
-  baseChecks: { status: Verification['status']; failed: string[] } | null
+  baseChecks: {
+    status: Verification['status']
+    failed: string[]
+    checks: Verification['checks']
+  } | null
   /**
    * The profile's checks (type check, lint, build) that fail now and passed at the base commit,
    * with the end of their output. They fail verification like a failing test.
@@ -139,6 +145,8 @@ export interface Baseline {
   disagrees?: boolean
   /** checks of the profile that already fail at base: not held against the change */
   failingChecks?: string[]
+  /** they ran on an export of their own; absent = a cache from before, computed again */
+  checksApart?: true
   /**
    * The same, per suite: what a known-unstable test (keyed by suite and id) did at base. Absent
    * in a cache from before it was kept: no clean runs are counted from it.
@@ -380,16 +388,27 @@ export function judge(
 }
 
 /**
- * The verdict once the suite also ran with the base commit's checks: a change that passes only
- * with the test configuration it wrote itself has not passed.
+ * The verdict once the suite and the checks also ran with the base commit's check files: a change
+ * that passes only with the configuration it wrote itself has not passed.
  */
 export function withBaseChecks(v: Verification, base: Verification): Verification {
   return {
     ...v,
     status: v.status === 'pass' && base.status !== 'pass' ? 'fail' : v.status,
-    baseChecks: { status: base.status, failed: [...base.failed, ...base.removed] },
+    baseChecks: {
+      status: base.status,
+      failed: [...base.failed, ...base.removed],
+      // without a report (an install that failed, say) the checks fail for the same reason
+      checks: base.status === 'error' ? [] : base.checks,
+    },
   }
 }
+
+/** what fails with the base commit's checks, as the verdict and its text name it: checks first */
+export const baseCheckNames = (b: NonNullable<Verification['baseChecks']>) => [
+  ...b.checks.map((c) => `${c.name} (check)`),
+  ...b.failed,
+]
 
 /** how a known-unstable test is keyed: by suite and id, as `repo_unstable_tests` keeps it */
 export const unstableKey = (suite: string, id: string) => `${suite}\0${id}`
@@ -527,6 +546,8 @@ export function cleanRuns(
 export const AGENT_CONTEXT_FILES =
   /(^|\/)(CLAUDE|CLAUDE\.local|AGENTS|AGENTS\.override|GEMINI)\.md$/i
 
+const IGNORE_FILES = /(^|\/)\.(rg)?ignore$/i
+
 /**
  * What a coding agent loads from the tree it starts in, at any depth. Case does not matter: a
  * checkout on macOS or Windows opens `.Claude/` as `.claude/`. A name also matches as a plain
@@ -540,7 +561,15 @@ export const AGENT_PATHS = [
   AGENT_CONTEXT_FILES,
   // what hides files from an agent's search tools (ripgrep reads both without a git directory);
   // linters read them too (Biome's and ruff's ignore-file support)
-  /(^|\/)\.(rg)?ignore$/i,
+  IGNORE_FILES,
+]
+
+/** What a CI service reads. A workspace package or a linter's config may be kept there as well. */
+const CI_PATHS = [
+  /^\.github\/(workflows|actions)\//i,
+  /^\.gitlab-ci\.yml$/i,
+  /^\.circleci\//i,
+  /(^|\/)Jenkinsfile$/i,
 ]
 
 /**
@@ -550,7 +579,7 @@ export const AGENT_PATHS = [
  * only a build step reads is not here (a repository whose tests build first names it in the
  * profile's `sensitive_paths`).
  */
-const SENSITIVE_PATHS = [
+const COMMAND_PATHS = [
   // test runners and what configures them; vitest reads vite.config when it has no own
   /(^|\/)(vitest|vite|jest|playwright|cypress|karma|ava|mocha|wdio|nyc|c8)\.(config|conf|workspace)\.([cm]?[jt]sx?|json)$/i,
   /(^|\/)\.(mocharc|nycrc|c8rc)(\.[\w.]+)?$/i,
@@ -560,16 +589,19 @@ const SENSITIVE_PATHS = [
   // task runners a test command goes through
   /(^|\/)(GNUmakefile|makefile|\.?justfile|taskfile(\.dist)?\.ya?ml)$/i,
   /(^|\/)(nx|turbo|lerna|deno)\.jsonc?$/i,
-  // CI
-  /^\.github\/(workflows|actions)\//i,
-  /^\.gitlab-ci\.yml$/i,
-  /^\.circleci\//i,
-  /(^|\/)Jenkinsfile$/i,
   // lint and type checks
   /(^|\/)(biome\.jsonc?|\.eslintrc(\.[\w.]+)?|eslint\.config\.[cm]?[jt]s|\.eslintignore|\.oxlintrc\.json)$/i,
   /(^|\/)(\.prettierrc(\.[\w.]+)?|prettier\.config\.[cm]?[jt]s|\.prettierignore)$/i,
   /(^|\/)(\.golangci\.(ya?ml|toml|json)|\.?ruff\.toml|\.flake8|\.?mypy\.ini|\.?pylintrc|pyrightconfig\.json)$/i,
   /(^|\/)[tj]sconfig(\.[\w.-]+)?\.json$/i,
+  /(^|\/)(\.stylelintrc(\.[\w.]+)?|stylelint\.config\.[cm]?[jt]s|\.stylelintignore)$/i,
+  // a formatter's line width and indentation (Prettier, Biome, shfmt)
+  /(^|\/)\.editorconfig$/i,
+]
+
+const SENSITIVE_PATHS = [
+  ...COMMAND_PATHS,
+  ...CI_PATHS,
   // the factory's own instructions and limits for this repository
   /^\.factory\//i,
   // what configures the coding agents that write and read the change
@@ -588,6 +620,13 @@ export const RUNNER_KEYS = [
   ...['eslintConfig', 'eslintIgnore', 'prettier', 'stylelint', 'browserslist', 'lint-staged'],
   ...['xo', 'standard', 'ts-standard', 'tsd', 'knip', 'wireit', 'nx', 'config'],
 ]
+
+/**
+ * A `.gitignore`: Prettier, ruff, Biome and ESLint can leave out what it names. Most changes to one
+ * name build output, so it is no check file by its name alone, only where it hides a file of the
+ * change that was not hidden before (`verify.ts`).
+ */
+export const GITIGNORE = /(^|\/)\.gitignore$/i
 
 /** the parts of a file that are checks where the rest of it is the change's, by the suffix that names them */
 export const PARTS = { scripts: ' (scripts)', settings: ' (settings)', runner: ' (runner config)' }
@@ -624,6 +663,28 @@ export function sensitivePaths(
   ].sort()
 }
 
+/**
+ * Is `entry` (a name of {@link sensitivePaths}) a file only a CI service, a coding agent or the
+ * factory reads? Putting it back changes nothing in a local suite or check. An agent's context
+ * files are prose; everything else an agent loads is put back like any check file: a linter reads
+ * `.ignore`, and a runner's or compiler's config can sit in `.claude/` or `.agents/` with a root
+ * config that extends it. For the same reason such a directory counts file by file: the
+ * `tsconfig.json` of an action kept as a package of the repository is a check file, its
+ * `action.yml` and its code are not. `extra` = patterns of the repo's profile.
+ */
+export function notReadByTheSuite(entry: string, extra: string[] = []): boolean {
+  if (AGENT_CONTEXT_FILES.test(entry)) return true
+  const others = /^(\.factory\/|\.github\/(instructions\/|copilot-instructions\.md$))/
+  if (!others.test(entry) && !CI_PATHS.some((p) => p.test(entry))) return false
+  return !(
+    [...COMMAND_PATHS, GITIGNORE, IGNORE_FILES, ...extra.map((p) => new RegExp(p))].some((p) =>
+      p.test(entry),
+    ) ||
+    installCheckFile(entry) ||
+    Object.values(PARTS).some((suffix) => entry.endsWith(suffix))
+  )
+}
+
 /** how many names of one list a stored verdict keeps: enough to act on, bounded for the row */
 const MAX_NAMED = 200
 const names = z.array(z.string()).default([])
@@ -645,7 +706,7 @@ export const VerdictSchema = z.object({
   sensitive: names,
   /** added tests that also pass without the change */
   unproven: names,
-  /** what fails with the checks as they were before the change */
+  /** what fails with the checks as they were before the change: tests, and checks as `lint (check)` */
   baseChecks: names,
   /** the run with those checks gave no report, so `baseChecks` names nothing; absent = it did, or none was made */
   baseChecksUnread: z.literal(true).optional(),
@@ -743,7 +804,7 @@ export function verdictOf(v: Verification): Verdict {
     gone: v.gone,
     sensitive: v.sensitive,
     unproven: unproven(v),
-    baseChecks: base?.failed ?? [],
+    baseChecks: base ? baseCheckNames(base) : [],
     checks: v.checks.map((c) => c.name),
   }
   const more: Record<string, number> = {}
