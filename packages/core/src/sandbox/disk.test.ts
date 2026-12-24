@@ -229,10 +229,12 @@ exit 0
 it('kubernetes: a pod whose workspace grows past the limit is removed, and the result says why', async () => {
   const home = tmp()
   const calls: string[] = []
-  // a pod that never ends by itself
+  // a pod that never ends by itself, only when it is removed
   const api: KubeApi = {
     async call(method, path) {
+      const removed = calls.some((c) => c.startsWith('DELETE'))
       calls.push(`${method} ${path.split('/').slice(5).join('/').split('?')[0]}`)
+      if (removed) return { status: 404, body: {} }
       return method === 'GET'
         ? { status: 200, body: { status: { phase: 'Running' } } }
         : { status: 201, body: {} }
@@ -258,7 +260,7 @@ it('kubernetes: a pod whose workspace grows past the limit is removed, and the r
   const why = `its workspace holds more than ${1 / 1024} GB, the most it may (factory.workspace_gb in tiller.yaml).${FIRST}`
   expect(res).toMatchObject({ exitCode: 137, timedOut: false, stopped: why })
   expect(res.stderr).toBe(`tiller: the container was stopped: ${why}`)
-  expect(calls.at(-1)).toMatch(/^DELETE pods\/tiller-/)
+  expect(calls.at(-2)).toMatch(/^DELETE pods\/tiller-/)
 })
 
 it('kubernetes: a pod may write so much outside its mounts, and is scheduled for less', async () => {

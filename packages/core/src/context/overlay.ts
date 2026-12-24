@@ -1,16 +1,10 @@
-import {
-  lstat,
-  open,
-  readFile,
-  readlink,
-  realpath,
-  rename,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { lstat, open, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { readInside, readRegular } from '../util/read.js'
 import { renderContext, type Skill } from './context.js'
+
+/** the largest context file that is read: far more than a model takes */
+const CONTEXT_MAX = 16 * 1024 * 1024
 
 export interface ContextOverlay {
   /** what the agent sees in its context file ('' = no skills and no map, nothing written) */
@@ -25,6 +19,10 @@ export interface OverlayRepo {
   readonly holder: string
   readonly workTree: string
   git(args: string[]): Promise<string>
+  /** what may still write into the work tree; undefined = nothing */
+  writer(): Promise<string | undefined>
+  /** throws while something may */
+  free(): Promise<void>
 }
 
 /** The repository's own context file as it was before an overlay; both null = there was none. */
@@ -44,8 +42,8 @@ const atHead = (repo: OverlayRepo, file: string) =>
   repo.git(['ls-tree', 'HEAD', '--', `:(top,literal)${file}`])
 
 /** on disk when it returns: what follows relies on it even when the host goes down */
-async function writeSynced(path: string, data: string | Buffer) {
-  const file = await open(path, 'w')
+async function writeSynced(path: string, data: string | Buffer, flags: 'w' | 'wx' = 'w') {
+  const file = await open(path, flags)
   try {
     await file.writeFile(data)
     await file.sync()
@@ -68,7 +66,8 @@ async function putBack(path: string, own: Buffer | null, link: string | null) {
   // whatever the agent left at this path (file, link, directory) goes; never write through it
   await rm(path, { force: true, recursive: true })
   if (link !== null) await symlink(link, path)
-  else if (own !== null) await writeSynced(path, own)
+  // made anew or not at all: a link that is there again by now is not followed
+  else if (own !== null) await writeSynced(path, own, 'wx')
 }
 
 /**
@@ -78,6 +77,8 @@ async function putBack(path: string, own: Buffer | null, link: string | null) {
  * killed half way, the next call does it again.
  */
 export async function restoreContext(repo: OverlayRepo): Promise<void> {
+  // here, whether or not there is one to take back: whoever takes the workspace calls this first
+  await repo.free()
   const saved = savedIn(repo)
   const text = await readFile(saved, 'utf8').catch((e: NodeJS.ErrnoException) => {
     if (e.code === 'ENOENT') return null
@@ -116,16 +117,22 @@ export async function overlayContext(
   if (repo) await restoreContext(repo)
   if (!skills.length && !repoMap) return { rendered: '', restore: async () => {} }
   const path = join(ws, contextFile)
-  const stat = await lstat(path).catch(() => null)
+  let stat = await lstat(path).catch(() => null)
   let own: Buffer | null = null
   let link: string | null = null
   if (stat?.isSymbolicLink()) {
     link = await readlink(path)
-    const root = await realpath(ws)
-    const target = await realpath(path).catch(() => null)
-    if (target?.startsWith(root + sep)) own = await readFile(target).catch(() => null)
+    const target = await readInside(ws, contextFile, CONTEXT_MAX)
+    if ('bytes' in target) own = target.bytes
   } else if (stat?.isFile()) {
-    own = await readFile(path)
+    const file = await readRegular(path, CONTEXT_MAX)
+    // refused, not passed over: the overlay is written over it, and its content would be lost
+    if ('refused' in file) throw new Error(`cannot read ${contextFile}: ${file.refused}`)
+    own = file.bytes
+  } else if (stat && !stat.isDirectory()) {
+    // a pipe an earlier run left: writing to it would wait for a reader for ever
+    await rm(path)
+    stat = null
   }
   const rendered = renderContext(own?.toString('utf8'), skills, repoMap)
   // (a directory at this path is not an original: the write below fails on it)
@@ -148,6 +155,9 @@ export async function overlayContext(
   return {
     rendered,
     restore: async () => {
+      // left as it is beside a container that did not stop: the next to take the workspace
+      // restores it from the saved copy
+      if (await repo?.writer()) return
       await putBack(path, own, link)
       if (repo) await rm(savedIn(repo), { force: true })
     },

@@ -118,12 +118,16 @@ function factoryAt(root: string) {
     n: 0,
     seen: [] as Seen[],
     readings: 0,
+    /** the first replayed agent container does not stop: the workspace it can write */
+    sticks: false,
+    held: undefined as string | undefined,
     /** what the last agent container was: the gateway counts its run by it */
     last: '' as 'reader' | 'resumed' | 'write',
   }
   const mount = (req: Parameters<Sandbox['exec']>[0], at: string) =>
     req.mounts?.find((m) => m.container === at)
   const sandbox: Sandbox = {
+    writer: async (dir) => (`${phase.held}/`.startsWith(`${dir}/`) ? 'the pod p-1' : undefined),
     exec: async (req) => {
       const ok = { exitCode: 0, timedOut: false, stdout: '', stderr: '', duration_s: 1 }
       const promptFile = mount(req, '/tiller/prompt.md')?.host
@@ -173,6 +177,10 @@ function factoryAt(root: string) {
             : null,
         })
         appendFileSync(join(ws, 'b.txt'), `replayed ${phase.seen.length}\n`)
+        if (phase.sticks && !phase.held) {
+          phase.held = ws
+          throw new Error('the pod p-1 did not stop within 60 s')
+        }
         return answer(DONE, 0.3, 6)
       }
       // every suite passes: a report in the output mount
@@ -395,6 +403,19 @@ it('followups --replay: without the copy taken before the round the task state i
     `${item.id} ${second?.id} (run 2, 1 message): skipped: the session cannot be cut back: the agent state has no file of session sess-1`,
   )
   expect(u.out.join('\n')).toContain('0 rounds replayed in pairs, $0.00 in all; 1 skipped')
+})
+
+it('followups --replay: a workspace a container may still write is left as it is; the other arm runs', async () => {
+  const { root, factory, phase } = recordedRounds()
+  phase.sticks = true
+  const t = io()
+  await followupsCommand(factory, undefined, { replay: true, since: '2000-01-01', yes: true }, t.io)
+  const batch = JSON.parse(readFileSync(batchFile(t.artifacts), 'utf8'))
+  expect(batch.rounds[0].arms.resume.text).toMatch(/^failed: the pod p-1 /)
+  expect(batch.rounds[0].arms.fresh).toMatchObject({ verification: 'pass' })
+  const held = phase.held as string
+  expect(held.startsWith(join(root, 'cache', 'work', 'replay-'))).toBe(true)
+  expect(readFileSync(join(held, 'b.txt'), 'utf8')).toContain('replayed 1')
 })
 
 it('followups without --replay lists the rounds and the cache timing, runs nothing', async () => {

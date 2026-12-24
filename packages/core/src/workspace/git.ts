@@ -1,14 +1,83 @@
 import { execFile } from 'node:child_process'
-import { access, mkdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { constants } from 'node:fs'
+import { access, cp, mkdir, rm } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { UserError } from '../util/errors.js'
+import { removeSpecial, specialFiles } from '../util/special.js'
 
 const exec = promisify(execFile)
 
-export async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await exec('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 })
+/**
+ * How long a local git call may take. Adding a workspace at its size limit takes minutes; what
+ * takes longer waits on something that does not end, and would hold a worker's slot for ever.
+ */
+export const GIT_TIMEOUT_MS = 10 * 60_000
+
+/**
+ * A git call that ran out of its `timeout`, as one line that says so. SIGTERM, not SIGKILL: git
+ * then takes its lock files with it, and the next call can go on.
+ */
+export function timedOut(e: unknown, command: string, timeout: number): unknown {
+  const { killed, code } = e as { killed?: boolean; code?: unknown }
+  if (!killed || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return e
+  return new Error(
+    `git ${command} was stopped after ${timeout / 1000} s: something in the workspace keeps it waiting`,
+  )
+}
+
+/** the git command in `args`, not the options before it (`-c user.name=…`, `--git-dir …`) */
+export const commandOf = (args: string[]) =>
+  args.find((a, i) => !a.startsWith('-') && !args[i - 1]?.startsWith('-')) ?? ''
+
+export const git = (cwd: string, ...args: string[]) => run(cwd, args, process.env)
+
+async function run(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+  const timeout = GIT_TIMEOUT_MS
+  const maxBuffer = 64 * 1024 * 1024
+  const { stdout } = await exec('git', args, { cwd, env, maxBuffer, timeout }).catch((e) => {
+    throw timedOut(e, commandOf(args), timeout)
+  })
   return stdout
+}
+
+/** for git on a tree a container wrote: no hooks, no program that tells what changed */
+export const NO_PROGRAMS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
+
+/**
+ * Environment for git on a workspace's files: without the configuration of the host's user and
+ * system. A filter, a merge driver or a diff driver defined there is a program, and the
+ * `.gitattributes` in the workspace choose the files it runs on, and when. Not for a call to the
+ * forge or between local repositories, which may need it (credential helper, proxy,
+ * `safe.directory`) and reads no such file.
+ */
+export const treeEnv = (): NodeJS.ProcessEnv => ({
+  ...process.env,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  // the same configuration, or such a program, by way of the environment
+  GIT_CONFIG_COUNT: undefined,
+  GIT_CONFIG_PARAMETERS: undefined,
+  GIT_EXTERNAL_DIFF: undefined,
+  // what a new repository is made from may hold a config as well
+  GIT_TEMPLATE_DIR: undefined,
+})
+
+/**
+ * A clone of a repo cache whose files are checked out later. No template: the host's
+ * (`init.templateDir`) may hold a config, which would be the clone's own.
+ */
+export const LOCAL_CLONE = ['clone', '--quiet', '--local', '--no-checkout', '--template=']
+
+/** What may still write into a directory, in words (`Sandbox.writer`); undefined = nothing. */
+export type Writer = (dir: string) => Promise<string | undefined>
+
+/** Refuse to go on while `who`, a container that did not stop, may still write into `what`. */
+export function refuseWriter(who: string | undefined, what: string) {
+  if (who)
+    throw new UserError(
+      `${who} may still write into ${what}: nothing is done in it until that has ended. Try again then`,
+    )
 }
 
 const FORGE = 'https://github.com/'
@@ -91,6 +160,10 @@ async function fetchInto(dir: string, args: string[], env: NodeJS.ProcessEnv) {
 /**
  * Clone cache per repo + one self-contained local clone per workspace
  * (not a worktree: its .git must resolve inside the container).
+ *
+ * The clone git works from on the host is beside the workspace (`<ws>.repo`), never mounted into a
+ * container. The `.git` in the workspace is a copy of it for the repository's own tests: a
+ * container can write its config, which names programs to run, so host git never reads it.
  */
 export class GitWorkspaces {
   /**
@@ -99,12 +172,15 @@ export class GitWorkspaces {
    * repositories and for a developer's laptop, and nothing a server install can rely on.
    * `credential`: what that credential is called and what the operator does when the forge
    * refuses it, for the message that says so.
+   * `writer`: of the sandbox whose containers get the workspaces. Without it they are taken to
+   * have ended when their `exec` has (docker).
    */
   constructor(
     readonly cacheDir: string,
     private readonly remote: {
       auth?: (repo: string) => Promise<string>
       credential?: { name: string; fix: string }
+      writer?: Writer
     } = {},
   ) {}
 
@@ -162,15 +238,51 @@ export class GitWorkspaces {
     )
   }
 
+  /**
+   * Throws while a container may still write into `ws`. Asked before each call that touches a
+   * tree a container may have had, one of an earlier process and of the same name included.
+   */
+  async free(ws: string) {
+    refuseWriter(await this.remote.writer?.(ws), `the workspace ${basename(ws)}`)
+  }
+
   /** Fresh workspace checked out (detached) at `commit`. */
   async create(repo: string, commit: string, name: string): Promise<string> {
     const src = this.repoCache(repo)
     const ws = join(this.cacheDir, 'work', name)
+    await this.free(ws)
     await rm(ws, { recursive: true, force: true })
     await mkdir(join(this.cacheDir, 'work'), { recursive: true })
-    await exec('git', ['clone', '--quiet', '--local', '--no-checkout', src, ws])
-    await git(ws, 'checkout', '--quiet', '--detach', commit)
+    await rm(this.holder(ws), { recursive: true, force: true })
+    await exec('git', [...LOCAL_CLONE, src, this.holder(ws)])
+    await mkdir(ws)
+    await this.onTree(ws, ['checkout', '--quiet', '--detach', commit])
     return ws
+  }
+
+  private holder(ws: string) {
+    return `${ws}.repo`
+  }
+
+  /**
+   * git on the tree of `ws`, from the git dir beside it. What it would wait on in the tree goes
+   * first: only for calls that put the tracked files back themselves. The tree's own `.git` is
+   * then made anew, as git would have left it.
+   */
+  private async onTree(ws: string, ...calls: string[][]) {
+    await this.free(ws)
+    await removeSpecial(ws, await specialFiles(ws))
+    const gitDir = join(this.holder(ws), '.git')
+    for (const args of calls)
+      await run(ws, ['--git-dir', gitDir, '--work-tree', ws, ...NO_PROGRAMS, ...args], treeEnv())
+    await rm(join(ws, '.git'), { recursive: true, force: true })
+    // a copy, not links: a file of the clone may share its inode with the repo cache, and what a
+    // container writes into one name of a file is in all of them
+    await cp(gitDir, join(ws, '.git'), {
+      recursive: true,
+      verbatimSymlinks: true,
+      mode: constants.COPYFILE_FICLONE,
+    })
   }
 
   /**
@@ -181,8 +293,9 @@ export class GitWorkspaces {
   async createIsolated(repo: string, commit: string, name: string): Promise<string> {
     const ws = await this.create(repo, commit, name)
     await rm(join(ws, '.git'), { recursive: true, force: true })
+    await rm(this.holder(ws), { recursive: true, force: true })
     const env = {
-      ...process.env,
+      ...treeEnv(),
       GIT_AUTHOR_NAME: 'tiller',
       GIT_AUTHOR_EMAIL: 'tiller@localhost',
       GIT_COMMITTER_NAME: 'tiller',
@@ -202,21 +315,32 @@ export class GitWorkspaces {
 
   /** Overwrite `files` in the workspace with their content at `commit` (hidden test injection). */
   async checkoutFiles(ws: string, commit: string, files: string[]) {
-    await git(ws, 'checkout', commit, '--', ...files)
+    await this.onTree(ws, ['checkout', '--quiet', commit, '--', ...files])
   }
 
   /** Switch the whole tree to `commit`, keeping untracked files (node_modules). */
   async switchTo(ws: string, commit: string) {
-    await git(ws, 'checkout', '--quiet', '--force', '--detach', commit)
+    await this.onTree(ws, ['checkout', '--quiet', '--force', '--detach', commit])
   }
 
-  dispose(ws: string) {
-    return rm(ws, { recursive: true, force: true })
+  /** The tree as it was checked out: tracked files put back, others removed but those of `keep`. */
+  async reset(ws: string, keep: string[]) {
+    await this.onTree(
+      ws,
+      ['checkout', '--quiet', '--', '.'],
+      ['clean', '-fdxq', ...keep.flatMap((p) => ['-e', p])],
+    )
   }
-}
 
-export async function applyPatch(ws: string, patchFile: string) {
-  await git(ws, 'apply', '--whitespace=nowarn', patchFile)
+  async applyPatch(ws: string, patchFile: string) {
+    await this.onTree(ws, ['apply', '--whitespace=nowarn', patchFile])
+  }
+
+  async dispose(ws: string) {
+    await this.free(ws)
+    await rm(ws, { recursive: true, force: true })
+    await rm(this.holder(ws), { recursive: true, force: true })
+  }
 }
 
 /** Paths a patch touches (new path of renames). */

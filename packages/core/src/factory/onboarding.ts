@@ -4,7 +4,7 @@ import { ensureDeps } from '../sandbox/deps.js'
 import { UserError } from '../util/errors.js'
 import { CONTAINER_ROOT, runCheck, runTests, type TestRun } from '../verify/tests.js'
 import type { TestCase } from '../verify/vitest.js'
-import { git } from '../workspace/git.js'
+import { type GitWorkspaces, git } from '../workspace/git.js'
 import { withGoModules } from '../workspace/go-modules.js'
 import type { FactoryBase } from './base.js'
 import { detectProfile } from './detect.js'
@@ -111,7 +111,7 @@ export async function onboardRepo(
         if (complete && !opts.single) {
           log(`running suite ${name} again`)
           started = Date.now()
-          const second = await rerun(ws, keep, () =>
+          const second = await rerun(workspaces, ws, keep, () =>
             runTests(sandbox, profile, ws, [], { deps: nm, suite }),
           )
           again = second.cases
@@ -187,19 +187,21 @@ export async function onboardRepo(
  * otherwise.
  */
 async function rerun(
+  workspaces: GitWorkspaces,
   ws: string,
   keep: string[],
   run: () => Promise<TestRun>,
 ): Promise<{ cases: TestCase[] | null; tests: number | null; why?: string }> {
   try {
-    await git(ws, 'checkout', '--quiet', '--', '.')
-    await git(ws, 'clean', '-fdxq', ...keep.flatMap((p) => ['-e', p]))
+    await workspaces.reset(ws, keep)
     const r = await run()
     if (!r.cases) return { cases: null, tests: null, why: `wrote no report:\n${tail(r.exec)}` }
     if (r.exec.timedOut)
       return { cases: null, tests: r.cases.length, why: `timed out:\n${tail(r.exec)}` }
     return { cases: r.cases, tests: r.cases.length }
   } catch (e) {
+    // its container did not stop: that ends the onboarding, the next suite would run beside it
+    await workspaces.free(ws)
     return { cases: null, tests: null, why: `failed: ${(e as Error).message.slice(-1200)}` }
   }
 }

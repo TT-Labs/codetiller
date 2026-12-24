@@ -35,11 +35,15 @@ The gateway forwards three things to the Anthropic API — creating messages, co
 
 What the gateway forwards is the request as it checked it, written out again, not the bytes it received: a field given twice cannot show the gateway one value and the model API another.
 
+Of the request's headers the Anthropic API gets a fixed list: `content-type`, `accept`, `user-agent`, `anthropic-version`, `anthropic-beta`, `anthropic-dangerous-direct-browser-access`, `x-app`, `x-client-request-id`, and the two families in which Anthropic's SDK and Claude Code describe themselves (`x-stainless-*`, `x-claude-code-*`). Every other header stays at the gateway, among them the agent's own credential, cookies, and headers that name an organization or a workspace.
+
+A request the gateway fails on is answered `500`, or cut off if its answer had begun. Other requests and runs go on, and a call that may have reached the model API is charged to its run.
+
 ### What comes back
 
 Of an answer's headers the agent gets a fixed list, on every route: `content-type`, `cache-control`, `request-id`, `x-request-id`, `retry-after`, `retry-after-ms`, `x-should-retry`, and the rate-limit headers (`anthropic-ratelimit-*`, `x-ratelimit-*`). Those are what a client reads the body with and waits by. Everything else stays at the gateway: cookies, the headers that name the account behind the key (`anthropic-organization-id`, `openai-organization`, `openai-project`), and the ones that name servers on the way (`server`, `via`).
 
-The body reaches the agent as plain bytes. The gateway asks the upstream for an unencoded answer; one that comes as `gzip`, `deflate`, `br` or `zstd` anyway is decoded at the gateway, which counts the usage from the plain body and sends no `content-encoding`. An answer in any other encoding is not passed on: the agent gets `502`, and a billed call that was answered is charged its whole reservation, because its usage cannot be read.
+The body reaches the agent as plain bytes. The gateway asks the upstream for an unencoded answer; one that comes as `gzip`, `deflate`, `br` or `zstd` anyway is decoded at the gateway, which counts the usage from the plain body and sends no `content-encoding`. The usage is read while the answer passes: the gateway holds no more than a few KB of it, however large it is. An answer in any other encoding is not passed on: the agent gets `502`, and a billed call that was answered is charged its whole reservation, because its usage cannot be read.
 
 `GET /healthz` answers `{"ok":true}` to anyone who reaches the port, an agent included, and says nothing else: not where the gateway's upstreams are, not how many runs it serves.
 
@@ -182,7 +186,7 @@ The proxy allows `GET` and `HEAD` to the configured registries — the npm regis
 
 - no credentials are passed on,
 - no writes: publishing a package would be a way out,
-- no other host. Tarball addresses in package metadata are pointed back at the proxy. To do that the proxy holds a metadata answer whole, up to 64 MB for one answer and for all requests together, and unpacks none to more than that; a larger one is passed on as it came, without the addresses changed, so an install cannot make the proxy hold more than its memory by what it asks for.
+- no other host. Tarball addresses in package metadata are pointed back at the proxy. To do that the proxy holds a metadata answer whole, up to 64 MB for one answer and for all requests together, and unpacks none to more than that; a larger one is passed on as it came, without the addresses changed, so an install cannot make the proxy hold more than its memory by what it asks for. What is held counts until it has been sent, and an install that takes nothing of it for 30 seconds is disconnected.
 
 ### Go modules are served by list
 
@@ -298,6 +302,11 @@ The run manifest records such a reading as `run.kind: proving-review`, with `san
 ## Git and GitHub
 
 - **The host never runs git inside a directory the agent wrote.** A repository's git configuration and hooks can execute commands; the factory commits the agent's work from a git directory the agent cannot reach.
+- **The same holds for a checkout the factory runs tests in** (onboarding, benchmark tasks): host git works from a clone beside it that no container sees. The `.git` in the checkout is a copy for the repository's own tests, made anew each time the factory changes the tree.
+- **Git does not enter a repository inside a workspace.** A repository an agent makes in its workspace is recorded as a commit reference, as git does, and so is its removal. Once it is recorded, later changes inside it, new commits included, are not: to look for them git would run in it, by a configuration the agent wrote.
+- **The host's own git configuration does not apply to a workspace.** The attributes in a workspace choose which filters, merge drivers and diff drivers git runs, and the host user's or the system's configuration may define some. So git reads neither file when it works on a workspace's files, and new repositories are not made from the host's template; `core.autocrlf` and the like do not apply either. They do apply to calls to GitHub and between local clones (credential helpers, proxies, `safe.directory`). Setting this aside needs git 2.32 or later on the host.
+- **Files kept in Git LFS are pointer files in a workspace**, also where the host has `git-lfs`: it is such a filter. The sandbox image has none, so this is what an agent and a test run see everywhere.
+- **What git would wait on is taken out first.** Git waits for ever on a named pipe called `.gitignore` or `.gitattributes`. Before git reads a workspace, the factory removes the pipes, sockets and devices in it (git stores none of them) and says so in its log; a repository file with one in its place is put back as it was last staged. When one cannot be removed, or stands in place of a file with an open merge conflict, the task fails and its timeline names the path. It also fails when a directory's path is longer than the host takes (4,096 bytes on Linux), because what is in it cannot be checked. A local git call that still runs after 10 minutes is stopped, and the task fails with that reason.
 - **The GitHub token stays with the factory.** Git talks to GitHub with a header that is sent to `github.com` only.
 - **Instructions come from git, not from the workspace.** Repository skills and `.factory/factory.yaml` are read at the commit the task started from. An agent cannot edit the sandbox it runs in or the instructions it was given.
 - **Only maintainers reach the agent.** A `/tiller` comment queues a run only when its author may push to the repository: the owner, or a permission of write, maintain or admin, asked of GitHub for each author.

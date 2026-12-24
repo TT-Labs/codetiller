@@ -134,6 +134,11 @@ export interface Sandbox {
    * root container hands them over (docker); a backend that creates them itself does it here.
    */
   ownVolumes?(volumes: { name: string }[]): Promise<void>
+  /**
+   * What may still write into the directory `dir` of the host, in words (`the pod x`); undefined =
+   * nothing. Absent = a container has ended when its `exec` has (docker).
+   */
+  writer?(dir: string): Promise<string | undefined>
 }
 
 /** A sandbox whose containers a worker can end when it stops, and clean up after a crash. */

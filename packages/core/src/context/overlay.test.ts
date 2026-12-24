@@ -8,14 +8,28 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { TaskRepo } from '../factory/repo.js'
+import { pipeAt } from '../util/pipe.testing.js'
 import { overlayContext, restoreContext } from './overlay.js'
+
+/** called after each removal the overlay makes, as a process that runs beside it */
+const beside = vi.hoisted(() => ({ removed: (_path: string) => {} }))
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  const rm: typeof fs.rm = async (path, options) => {
+    await fs.rm(path, options)
+    beside.removed(String(path))
+  }
+  return { ...fs, rm }
+})
 
 const skill = [{ name: 's', version: 1, body: 'SKILL BODY' }]
 const dir = () => mkdtempSync(join(tmpdir(), 'tiller-overlay-'))
@@ -83,6 +97,35 @@ it('symlink pointing outside the workspace is neither read nor written', async (
   expect(readlinkSync(join(ws, 'CLAUDE.md'))).toBe(outside)
 })
 
+it('a pipe an earlier run left, at the path or behind the link, is not waited on', async () => {
+  const ws = dir()
+  onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
+  pipeAt(join(ws, 'AGENTS.md'))
+  symlinkSync('AGENTS.md', join(ws, 'CLAUDE.md'))
+  const linked = await overlayContext(ws, 'CLAUDE.md', skill)
+  expect(readFileSync(join(ws, 'CLAUDE.md'), 'utf8')).toBe(linked.rendered)
+  await linked.restore()
+  expect(readlinkSync(join(ws, 'CLAUDE.md'))).toBe('AGENTS.md')
+  const direct = await overlayContext(ws, 'AGENTS.md', skill)
+  expect(readFileSync(join(ws, 'AGENTS.md'), 'utf8')).toBe(direct.rendered)
+  await direct.restore()
+  expect(existsSync(join(ws, 'AGENTS.md'))).toBe(false)
+})
+
+it('a context file past the limit is refused and stays, not read whole', async () => {
+  const ws = dir()
+  onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
+  const path = join(ws, 'CLAUDE.md')
+  const size = 64 * 1024 * 1024
+  // sparse: it takes no space on disk
+  writeFileSync(path, '')
+  truncateSync(path, size)
+  await expect(overlayContext(ws, 'CLAUDE.md', skill)).rejects.toThrow(
+    'cannot read CLAUDE.md: larger than',
+  )
+  expect(statSync(path).size).toBe(size)
+})
+
 /** a task's workspace whose repository has CLAUDE.md as `own` (a text, a link's target, or none) */
 async function task(own: { text?: string | Buffer; link?: string }) {
   const root = dir()
@@ -143,6 +186,53 @@ it.each(Object.entries(ORIGINALS))(
     expect(await repo.changes()).toBe('')
   },
 )
+
+it('the original is never written through a link that appears while it is put back', async () => {
+  const { repo, path, overlay } = await task({ text: 'REPO RULES\n' })
+  const outside = join(repo.holder, 'outside')
+  writeFileSync(outside, 'of the host\n')
+  const o = await overlay()
+  onTestFinished(() => {
+    beside.removed = () => {}
+  })
+  beside.removed = (removed) => {
+    if (removed === path) symlinkSync(outside, path)
+  }
+  await expect(o.restore()).rejects.toThrow('EEXIST')
+  expect(readFileSync(outside, 'utf8')).toBe('of the host\n')
+  // the saved copy is still there for the next one
+  beside.removed = () => {}
+  await restoreContext(repo)
+  expect(readFileSync(path, 'utf8')).toBe('REPO RULES\n')
+  expect(await repo.changes()).toBe('')
+})
+
+it('beside a container that did not stop nothing is put back; the next to take the workspace does', async () => {
+  const { repo, path, saved } = await task({ text: 'REPO RULES\n' })
+  let who: string | undefined
+  const held = new TaskRepo(repo.holder, repo.workTree, undefined, { writer: async () => who })
+  const o = await overlayContext(repo.workTree, 'CLAUDE.md', skill, undefined, held)
+  who = 'the pod p-1'
+  await o.restore()
+  expect(readFileSync(path, 'utf8')).toBe(o.rendered)
+  expect(existsSync(saved)).toBe(true)
+  await expect(restoreContext(held)).rejects.toThrow('the pod p-1 may still write')
+  expect(readFileSync(path, 'utf8')).toBe(o.rendered)
+  who = undefined
+  await restoreContext(held)
+  expect(readFileSync(path, 'utf8')).toBe('REPO RULES\n')
+  expect(existsSync(saved)).toBe(false)
+})
+
+it('a pipe in place of the file has no original: nothing of it or of the overlay is left', async () => {
+  const { path, repo, overlay } = await task({})
+  pipeAt(path)
+  await overlay()
+  // killed here
+  await restoreContext(repo)
+  expect(existsSync(path)).toBe(false)
+  expect(await repo.changes()).toBe('')
+})
 
 it('the next run may use no skills, or another context file: what was left is taken back all the same', async () => {
   const { repo, overlay } = await task({ text: 'REPO RULES\n' })

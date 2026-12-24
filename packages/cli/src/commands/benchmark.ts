@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import {
-  GitWorkspaces,
   loadConfig,
   loadSkill,
   loadTask,
@@ -14,7 +13,6 @@ import { parse } from 'yaml'
 
 import {
   datasetTasks,
-  dockerSandbox,
   loadLocalModels,
   loadPrices,
   loadProfile,
@@ -22,6 +20,7 @@ import {
   modelKey,
   own,
   SKILL_DIRS,
+  sandboxAndWorkspaces,
   withStore,
 } from '../env.js'
 import { amountOption, countOption } from './number-option.js'
@@ -31,8 +30,7 @@ import { amountOption, countOption } from './number-option.js'
  * refused leaves that as it is, not migrated.
  */
 const runDeps = (key: string) => ({
-  sandbox: dockerSandbox(),
-  workspaces: new GitWorkspaces(resolve('.cache')),
+  ...sandboxAndWorkspaces(),
   env: { ANTHROPIC_API_KEY: key },
   gateway: modelGateway(key),
   prices: loadPrices(),

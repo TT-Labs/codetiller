@@ -1526,6 +1526,8 @@ it('a foreground worker waits out the back-off instead of leaving the task queue
     done = true
   })
   while (t.prompts.length < 1) await new Promise((r) => setTimeout(r, 5))
+  // the run it was cut off in ends: its commit takes a few git calls
+  await vi.waitFor(() => expect(t.items.get(t.item.id)?.state).toBe('QUEUED'), 4000)
   await new Promise((r) => setTimeout(r, 50))
   expect(done).toBe(false)
   expect(t.items.get(t.item.id)?.state).toBe('QUEUED')

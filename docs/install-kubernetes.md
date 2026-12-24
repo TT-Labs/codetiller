@@ -205,6 +205,14 @@ What a pod may write:
 - **To the claim** (its workspace): the factory measures it while the pod runs and stops the pod past [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB by default. The claim's size (`storage.yaml`, 50 GiB) is the bound for everything on it together, the dependency volumes and package caches included; where the storage class enforces the size, a full claim fails writes with `No space left on device`, for the factory's database too.
 - **To the node's disk** (the container's own filesystem, `/tmp`): every sandbox pod has an `ephemeral-storage` limit of 10 GiB and a request of 256 MiB. A pod that writes more is evicted by the kubelet, and its run fails with the kubelet's message. Change the limit with [`factory.container_gb`](configuration.md#factorycontainer_gb) in `tiller.yaml`, or with `TILLER_EPHEMERAL_STORAGE` on the factory's container, which wins.
 
+### When a pod is stopped
+
+A pod that is stopped early (its time ran out, it wrote too much) may write until its last process has ended. The factory deletes it and waits, up to 60 seconds, until the cluster says that its container has ended or that the pod is gone. Only then does it read or change the workspace. A pod that does not end in that time fails the run with `the pod … did not stop within 60 s`; `kubectl -n tiller describe pod <name>` says what holds it.
+
+Before each use of a task's workspace (a run, an update of the branch, a verification) the factory asks the cluster whether a sandbox pod that mounts it writable still has a container that has not ended. While there is one, the task is refused with `the pod … may still write into the task's workspace`; try again when the pod is gone. Other tasks are not affected. Onboarding does the same with its own checkout: it ends with that line, records nothing, and can be run again.
+
+A starting factory removes the pods a killed one left and waits up to 10 seconds for them. It starts all the same when one does not stop, and its log names the pod. After the loss of a node a pod can stay `Terminating` until the node is back or is removed from the cluster. Once you are sure that the node is down, `kubectl -n tiller delete pod <name> --force --grace-period=0` makes the cluster forget the pod.
+
 ## Upgrade
 
 Download the archive of the new release as in [step 1](#1-get-the-manifests) (it overwrites the files in `kubernetes`, so keep your edits elsewhere first), carry over what you changed in your copy (`--url`, `newName`, `TILLER_BASE_IMAGE`, if you set them; for a copied sandbox image use the new release's tag), and apply again. Repositories onboarded without an image of their own move to the new sandbox image. The database is migrated when the new factory opens it: see [Operations](operations.md#upgrades-and-the-database).

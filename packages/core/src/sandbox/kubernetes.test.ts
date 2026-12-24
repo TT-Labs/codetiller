@@ -20,11 +20,12 @@ type Pod = {
 
 /**
  * A cluster of one fake kubelet: `run` is what the pod's container does with its output
- * directory; the answers to GET are the states it goes through.
+ * directory; the answers to GET are the states it goes through, `stopping` those after a DELETE.
  */
 function cluster(
   home: string,
   run: (io: string, pod: Pod) => Promise<unknown[]>,
+  stopping: unknown[] = [404],
 ): KubeApi & { calls: string[]; pods: Pod[] } {
   const states = new Map<string, unknown[]>()
   const calls: string[] = []
@@ -41,10 +42,14 @@ function cluster(
         states.set(pod.metadata.name, await run(io, pod))
         return { status: 201, body: pod }
       }
-      if (method === 'DELETE') return { status: 200, body: {} }
+      const name = path.split('/').pop()?.split('?')[0] as string
+      if (method === 'DELETE') {
+        states.set(name, [...stopping])
+        return { status: 200, body: {} }
+      }
       if (path.includes('labelSelector'))
         return { status: 200, body: { items: [{ metadata: { name: 'left-1' } }] } }
-      const queue = states.get(path.split('/').pop() as string) ?? []
+      const queue = states.get(name) ?? []
       const status = queue.length > 1 ? queue.shift() : queue[0]
       return status === 404 ? { status: 404, body: {} } : { status: 200, body: { status } }
     },
@@ -59,9 +64,10 @@ const ended = (exitCode: number, reason?: string) => ({
 const setup = async (
   run: (io: string, pod: Pod) => Promise<unknown[]>,
   opts: Partial<ConstructorParameters<typeof KubernetesSandbox>[0]> = {},
+  stopping?: unknown[],
 ) => {
   const home = tempDir('tiller-kube-')
-  const api = cluster(home, run)
+  const api = cluster(home, run, stopping)
   const sandbox = new KubernetesSandbox({
     api,
     namespace: 'ns',
@@ -204,7 +210,7 @@ it('runs to the end: output from the files the pod wrote, live, exit code from t
   // the volume is a directory of the claim the factory made; the pod and its output are gone
   expect(await readdir(join(home, '.volumes'))).toEqual(['deps-1'])
   expect(await readdir(join(home, '.cache', 'io'))).toEqual([])
-  expect(api.calls.at(-1)).toMatch(/^DELETE \/pods\/tiller-.*gracePeriodSeconds=0$/)
+  expect(api.calls.at(-1)).toMatch(/^DELETE \/pods\/tiller-.*gracePeriodSeconds=1$/)
 })
 
 it('what a pod puts in place of its output is not followed', async () => {
@@ -264,16 +270,131 @@ it('a stopping worker ends its pods and starts no more; the next one removes lef
   await expect(sandbox.exec({ image: 'i', cmd: ['x'], limits: { timeout_s: 1 } })).rejects.toThrow(
     'shutting down',
   )
-  // the fake keeps answering "running": end the wait the way a deleted pod does
-  api.call = async () => ({ status: 404, body: {} })
   expect((await running).exitCode).toBe(137)
 
   const next = await setup(async () => [], { owner: 'w1' })
   expect(await next.sandbox.reap()).toBe(1)
   expect(next.api.calls).toEqual([
     'GET /pods?labelSelector=tiller-owner%3Dw1',
-    'DELETE /pods/left-1?gracePeriodSeconds=0',
+    'DELETE /pods/left-1?gracePeriodSeconds=1',
+    'GET /pods/left-1',
   ])
+})
+
+const running = { phase: 'Running', containerStatuses: [{ state: {} }] }
+
+it('a pod that is stopped is waited for: the result comes when nothing of it runs', async () => {
+  for (const [last, timeout_s] of [
+    [ended(137), 0.05],
+    [404, 0.05],
+  ] as const) {
+    const { api, sandbox } = await setup(async () => [running], {}, [
+      running,
+      // what the phase says is not enough: an evicted pod is Failed while it is being stopped
+      { ...running, phase: 'Failed', reason: 'Evicted' },
+      last,
+    ])
+    const res = await sandbox.exec({ image: 'i', cmd: ['x'], limits: { timeout_s } })
+    expect(res).toMatchObject({ exitCode: 137, timedOut: true })
+    const after = api.calls.slice(api.calls.findIndex((c) => c.startsWith('DELETE')))
+    expect(after.map((c) => c.split(' ')[0])).toEqual(['DELETE', 'GET', 'GET', 'GET'])
+  }
+})
+
+it('a pod that failed by its phase alone is waited for as well', async () => {
+  const evicted = { ...running, phase: 'Failed', message: 'low on ephemeral-storage' }
+  const { api, sandbox } = await setup(async () => [evicted], {}, [evicted, ended(137)])
+  const res = await sandbox.exec({ image: 'i', cmd: ['x'], limits: { timeout_s: 30 } })
+  expect(res).toMatchObject({ exitCode: 1, stderr: 'low on ephemeral-storage' })
+  expect(api.calls.map((c) => c.split(' ')[0])).toEqual(['POST', 'GET', 'DELETE', 'GET', 'GET'])
+})
+
+it('a pod that does not stop fails the run', async () => {
+  const stuck = await setup(async () => [running], { stop_s: 0.05 }, [running])
+  await expect(
+    stuck.sandbox.exec({ image: 'i', cmd: ['x'], limits: { timeout_s: 0.05 } }),
+  ).rejects.toThrow(/^the pod tiller-\S+ did not stop within 0.05 s: nothing more is done/)
+  // its output directory is one of the files it can write
+  expect(await readdir(join(stuck.home, '.cache', 'io'))).toHaveLength(1)
+})
+
+it('a pod a killed worker left that does not stop is said, and does not hold the start up', async () => {
+  const lines: string[] = []
+  const log = (line: string) => lines.push(line)
+  const next = await setup(async () => [], { owner: 'w1', stop_s: 0.05, log }, [running])
+  expect(await next.sandbox.reap()).toBe(0)
+  expect(lines).toEqual([
+    '1 pod(s) of a previous run of the factory did not stop: left-1. Tasks whose workspace they can write are refused until they are gone',
+  ])
+})
+
+it('who may still write into a workspace is asked of the cluster, for a pod of any process', async () => {
+  const { home, api, sandbox } = await setup(async () => [running], { stop_s: 0.05 }, [running])
+  const work = (name: string) => join(home, '.cache', 'work', name)
+  const run = (name: string, readonly = false) =>
+    sandbox
+      .exec({
+        image: 'i',
+        cmd: ['x'],
+        mounts: [{ host: work(name), container: '/workspace', readonly }],
+        limits: { timeout_s: 0.02 },
+      })
+      .catch(() => {})
+  await run('task-1')
+  await run('task-2', true)
+  const [writes, reads] = api.pods
+  // as the API lists them; the worker that asks started none of them
+  const listed = (pod: Pod | undefined, status: unknown) => ({ ...pod, status })
+  let items: unknown[] = [listed(writes, running), listed(reads, running)]
+  let status = 200
+  const queries: string[] = []
+  api.call = async (_, path) => {
+    queries.push(path)
+    return { status, body: { items } }
+  }
+  const next = new KubernetesSandbox({
+    api,
+    namespace: 'ns',
+    home,
+    claim: 'tiller-home',
+    poll_ms: 5,
+    stop_s: 0.05,
+  })
+  expect(await next.writer(work('task-1'))).toBe(`the pod ${writes?.metadata.name}`)
+  expect(queries).toEqual([
+    '/api/v1/namespaces/ns/pods?labelSelector=app.kubernetes.io%2Fname%3Dtiller-sandbox',
+  ])
+  // mounted read-only, another task's, one whose name starts the same
+  for (const other of ['task-2', 'task-3', 'task-10', 'task-1.repo'])
+    expect(await next.writer(work(other))).toBeUndefined()
+  // not started yet, or failed by its phase alone: it may still run
+  for (const s of [{ phase: 'Pending' }, { ...running, phase: 'Failed' }]) {
+    items = [listed(writes, s)]
+    expect(await next.writer(work('task-1'))).toBeDefined()
+  }
+  items = [listed(writes, ended(137))]
+  expect(await next.writer(work('task-1'))).toBeUndefined()
+  // no answer is not "nobody"
+  status = 503
+  await expect(next.writer(work('task-1'))).rejects.toThrow(
+    'the cluster did not say within 0.05 s whether a pod still writes into .cache/work/task-1',
+  )
+})
+
+it('a request to stop that the cluster did not take is made again', async () => {
+  const { api, sandbox } = await setup(async () => [running])
+  const call = api.call.bind(api)
+  let refused = 0
+  api.call = async (method, path, body) => {
+    if (method === 'DELETE' && refused++ < 2) {
+      if (refused === 1) throw new Error('timed out')
+      return { status: 503, body: {} }
+    }
+    return call(method, path, body)
+  }
+  await sandbox.exec({ image: 'i', cmd: ['x'], limits: { timeout_s: 0.05 } })
+  expect(refused).toBe(3)
+  expect(api.calls.filter((c) => c.startsWith('DELETE'))).toHaveLength(1)
 })
 
 it('stdout past maxOutput stops the pod and says so, without waiting for it to end', async () => {
@@ -291,7 +412,7 @@ it('stdout past maxOutput stops the pod and says so, without waiting for it to e
   })
   expect(res).toMatchObject({ exitCode: 137, timedOut: false, overflow: true })
   expect(res.stdout.length).toBeLessThanOrEqual(4096)
-  expect(api.calls.at(-1)).toMatch(/^DELETE \/pods\/tiller-/)
+  expect(api.calls.at(-2)).toMatch(/^DELETE \/pods\/tiller-/)
 
   const small = await setup(async (io) => {
     await writeFile(join(io, 'stdout'), 'ok')

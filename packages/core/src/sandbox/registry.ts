@@ -330,7 +330,7 @@ export class DockerRegistryProxy implements RegistryProxy {
         '--security-opt',
         'no-new-privileges',
         '--memory',
-        '256m',
+        '512m',
         '--pids-limit',
         '128',
         ...(this.opts.registries ? ['-e', 'TILLER_REGISTRIES'] : []),

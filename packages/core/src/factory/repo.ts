@@ -1,11 +1,21 @@
 import { execFile } from 'node:child_process'
-import { access, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { access, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { UserError } from '../util/errors.js'
 import { linkFree } from '../util/links.js'
-import { forgeAuth } from '../workspace/git.js'
+import { removeSpecial, specialFiles } from '../util/special.js'
+import {
+  commandOf,
+  forgeAuth,
+  GIT_TIMEOUT_MS,
+  LOCAL_CLONE,
+  NO_PROGRAMS,
+  refuseWriter,
+  timedOut,
+  treeEnv,
+} from '../workspace/git.js'
 import { PushFailed, pushReason } from './push-text.js'
 
 const exec = promisify(execFile)
@@ -35,6 +45,9 @@ const diffFlags = (reading = false) => [
   '--no-ext-diff',
 ]
 
+/** a diff against the work tree that runs no status in a repository inside it (see `stayOut`) */
+const NOT_INTO = ['--ignore-submodules=dirty']
+
 /**
  * Trusted host-side git for one work item. The git dir lives in `<holder>/.git`,
  * which is never mounted into a container; the agent-writable workspace is only its work tree.
@@ -53,6 +66,15 @@ export class TaskRepo {
      * its account (`Paths.repo`); the factory itself in a clone nothing is pushed from
      */
     private readonly author: () => Promise<GitIdentity> = async () => FACTORY_IDENTITY,
+    /**
+     * `log`: what was taken out of the work tree; `timeout_ms`: of one git call; `writer`: what
+     * may still write into the work tree (`Sandbox.writer`)
+     */
+    private readonly opts: {
+      log?: (m: string) => void
+      timeout_ms?: number
+      writer?: () => Promise<string | undefined>
+    } = {},
   ) {
     this.gitDir = join(holder, '.git')
   }
@@ -61,7 +83,32 @@ export class TaskRepo {
     return exists(this.gitDir)
   }
 
-  async git(args: string[], env?: Record<string, string>): Promise<string> {
+  /** What may still write into the work tree, in words: a container that did not stop. */
+  async writer(): Promise<string | undefined> {
+    return this.opts.writer?.()
+  }
+
+  /**
+   * Refuse to go on while something may still write into the work tree. Asked each time, of the
+   * sandbox: a run that gave up on its container, or a worker that was killed, leaves no note.
+   */
+  async free() {
+    refuseWriter(await this.writer(), "the task's workspace")
+  }
+
+  /**
+   * One git call, stopped when it does not end. A call that reads the work tree (a status, an
+   * add, a diff against it) is a method of this class that calls {@link prepare} first.
+   */
+  git(args: string[], env?: Record<string, string>): Promise<string> {
+    return this.run(args, { ...treeEnv(), ...env })
+  }
+
+  private async run(
+    args: string[],
+    env: NodeJS.ProcessEnv,
+    timeout = this.opts.timeout_ms ?? GIT_TIMEOUT_MS,
+  ): Promise<string> {
     const { stdout } = await exec(
       'git',
       [
@@ -70,15 +117,87 @@ export class TaskRepo {
         '--work-tree',
         this.workTree,
         // belt and braces: nothing in this git dir is agent-writable, but never run hooks anyway
-        '-c',
-        'core.hooksPath=/dev/null',
-        '-c',
-        'core.fsmonitor=false',
+        ...NO_PROGRAMS,
         ...args,
       ],
-      { cwd: this.holder, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } },
-    )
+      { cwd: this.holder, maxBuffer: 64 * 1024 * 1024, env, timeout },
+    ).catch((e) => {
+      throw timedOut(e, commandOf(args), timeout)
+    })
     return stdout
+  }
+
+  /**
+   * Before git reads the work tree: nobody else at work in it, nothing in it to wait on, and no
+   * other repository to enter.
+   */
+  private async prepare(gone?: '--skip-worktree') {
+    await this.free()
+    await this.clearSpecial()
+    await this.stayOut(gone)
+  }
+
+  /**
+   * Keep git out of the repositories inside the work tree. For a directory the index has as a
+   * commit (a submodule, a repository an agent made that `add` recorded), git runs a status in it,
+   * by that repository's own config: its filters are programs, and they would run on the host.
+   * Marked `skip-worktree`, such an entry stays as it is and is not looked into. One whose
+   * directory is gone leaves the index here, which commits its removal: left to `add`, a directory
+   * back by then would be entered. Before a merge, which refuses an index that is not HEAD's, it
+   * is marked as well (`gone`); the next commit has its removal.
+   */
+  private async stayOut(gone: '--force-remove' | '--skip-worktree' = '--force-remove') {
+    const staged = (await this.git(['ls-files', '--stage', '-z'])).split('\0')
+    const links = staged
+      // of an open conflict there is no single entry to mark
+      .filter((e) => /^160000 \w+ 0\t/.test(e))
+      .map((e) => e.slice(e.indexOf('\t') + 1))
+    const marks: Record<string, string[]> = { '--skip-worktree': [], '--force-remove': [] }
+    for (const path of links) {
+      const st = await lstat(join(this.workTree, path)).catch(() => null)
+      marks[st?.isDirectory() ? '--skip-worktree' : gone]?.push(path)
+    }
+    for (const [mark, paths] of Object.entries(marks))
+      for (let i = 0; i < paths.length; i += 500)
+        await this.git(['update-index', mark, '--', ...paths.slice(i, i + 500)])
+  }
+
+  /**
+   * Take the pipes, sockets and devices out of the work tree before git reads it: git waits for
+   * ever on a pipe named `.gitignore` or `.gitattributes`, and commits none of them anyway. One in
+   * place of a file of the repository gets the file back, as it was last staged: the commit must
+   * not delete it. Only while no container runs on the work tree: the agent's own would go too.
+   */
+  private async clearSpecial() {
+    const special = await specialFiles(this.workTree)
+    if (!special.length) return
+    const literal = { GIT_LITERAL_PATHSPECS: '1' }
+    const names = new Set(special)
+    // from the index alone: this reads nothing of the work tree. In parts: a command line has a limit
+    const tracked: string[] = []
+    for (let i = 0; i < special.length; i += 500) {
+      const listed = await this.git(
+        ['ls-files', '--stage', '-z', '--', ...special.slice(i, i + 500)],
+        literal,
+      )
+      for (const entry of listed.split('\0').filter(Boolean)) {
+        const path = entry.slice(entry.indexOf('\t') + 1)
+        // a directory of tracked files with a pipe in its place: those files are gone, as deleted
+        if (!names.has(path)) continue
+        // an open conflict has no staged version to go back to: said before anything is removed
+        if (!/ 0$/.test(entry.slice(0, entry.indexOf('\t'))))
+          throw new Error(`${path} has a merge conflict and is a pipe, socket or device now`)
+        tracked.push(path)
+      }
+    }
+    await removeSpecial(this.workTree, special)
+    for (let i = 0; i < tracked.length; i += 500)
+      await this.git(['checkout-index', '-f', '--', ...tracked.slice(i, i + 500)])
+    const some = (paths: string[]) =>
+      `${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ` and ${paths.length - 5} more` : ''}`
+    this.opts.log?.(
+      `removed what git would wait on from the workspace (pipes, sockets, devices): ${some(special)}${tracked.length ? `; put back as last staged: ${some(tracked)}` : ''}`,
+    )
   }
 
   /**
@@ -95,7 +214,7 @@ export class TaskRepo {
       )
     await rm(this.holder, { recursive: true, force: true })
     await mkdir(dirname(this.holder), { recursive: true })
-    await exec('git', ['clone', '--quiet', '--local', '--no-checkout', src, this.holder])
+    await exec('git', [...LOCAL_CLONE, src, this.holder])
     await this.git(['update-ref', `refs/heads/${branch}`, base])
     await this.git(['symbolic-ref', 'HEAD', `refs/heads/${branch}`])
     await mkdir(this.workTree, { recursive: true })
@@ -106,7 +225,11 @@ export class TaskRepo {
       ['add', '-A'],
       [...IDENT, 'commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', 'base'],
     ]) {
-      await exec('git', args, { cwd: this.workTree, maxBuffer: 64 * 1024 * 1024 })
+      await exec('git', args, {
+        cwd: this.workTree,
+        maxBuffer: 64 * 1024 * 1024,
+        env: treeEnv(),
+      })
     }
   }
 
@@ -121,13 +244,15 @@ export class TaskRepo {
 
   /** Paths git still records as unmerged: the conflicts of an open merge not yet committed. */
   async conflicts(): Promise<string[]> {
-    const unmerged = await this.git(['diff', '--name-only', '--diff-filter=U'])
+    await this.prepare()
+    const unmerged = await this.git(['diff', ...NOT_INTO, '--name-only', '--diff-filter=U'])
     return unmerged.split('\n').filter(Boolean)
   }
 
   /** Bring `commit` from another local repository (the repo cache) into this git dir. */
   async fetch(src: string, commit: string) {
-    await this.git(['fetch', '--quiet', src, commit])
+    // reads no file of the work tree; the host's `safe.directory` may be what lets it read `src`
+    await this.run(['fetch', '--quiet', '--no-recurse-submodules', src, commit], process.env)
   }
 
   /**
@@ -141,6 +266,7 @@ export class TaskRepo {
   ): Promise<{ head: string } | { conflicts: string[] }> {
     const args = ['merge', '--no-ff', '--no-edit', '--no-verify', '--no-gpg-sign', '-m', message]
     const author = await this.author()
+    await this.prepare('--skip-worktree')
     try {
       await this.git([...ident(author), ...args, commit])
       return { head: await this.head() }
@@ -165,6 +291,7 @@ export class TaskRepo {
 
   /** Commit everything in the workspace; returns the new head, or undefined when nothing changed. */
   async commitAll(message: string): Promise<string | undefined> {
+    await this.prepare()
     await this.git(['add', '-A'])
     // an open merge is concluded even when the resolution equals what the branch already had
     const changed = (await this.git(['diff', '--cached', '--name-only'])).trim()
@@ -188,6 +315,7 @@ export class TaskRepo {
   async commitPaths(paths: string[], message: string): Promise<string | undefined> {
     if (!paths.length) return undefined
     const literal = { GIT_LITERAL_PATHSPECS: '1' }
+    await this.prepare()
     await this.git(['add', '-A', '--', ...paths], literal)
     const changed = (
       await this.git(['diff', '--cached', '--name-only', '--', ...paths], literal)
@@ -224,6 +352,7 @@ export class TaskRepo {
     }
     paths = plain
     if (!paths.length) return
+    await this.prepare()
     await this.git(['reset', '--quiet', 'HEAD', '--', ...paths], { GIT_LITERAL_PATHSPECS: '1' })
     for (const p of paths) await rm(join(this.workTree, p), { recursive: true, force: true })
     await this.checkoutInto(await this.head(), this.workTree, paths)
@@ -234,6 +363,7 @@ export class TaskRepo {
    * binary-safe patch; `exclude` paths are left out. Stages what it reports.
    */
   async changes(exclude: string[] = []): Promise<string> {
+    await this.prepare()
     await this.git(['add', '-A', '--', '.', ...exclude.map((e) => `:(exclude)${e}`)])
     return this.git(['diff', '--cached', '--binary', 'HEAD'])
   }
@@ -263,7 +393,8 @@ export class TaskRepo {
    * {@link branchDiff} shows it, and the new files the repository does not ignore.
    */
   async uncommitted(): Promise<{ diff: string; untracked: string[] }> {
-    const diff = await this.git(['diff', '--no-textconv', '--no-ext-diff', 'HEAD'])
+    await this.prepare()
+    const diff = await this.git(['diff', ...NOT_INTO, '--no-textconv', '--no-ext-diff', 'HEAD'])
     const others = await this.git(['ls-files', '-z', '--others', '--exclude-standard'])
     return { diff, untracked: others.split('\0').filter(Boolean) }
   }
@@ -311,7 +442,9 @@ export class TaskRepo {
     const env = { GIT_INDEX_FILE: join(dir, '.tiller-index') }
     try {
       await this.git(['read-tree', commit], env)
-      await this.git(['checkout-index', '-a', `--prefix=${dir}/`], env)
+      // the export is the work tree of the call: what an agent has in its own (a `.gitattributes`
+      // not committed, a pipe of that name) neither shapes the files nor holds the call up
+      await this.git(['--work-tree', dir, 'checkout-index', '-a', `--prefix=${dir}/`], env)
     } catch (e) {
       await rm(dir, { recursive: true, force: true })
       throw e
@@ -347,7 +480,11 @@ export class TaskRepo {
     const env = { GIT_INDEX_FILE: join(tmp, 'index') }
     try {
       await this.git(['read-tree', commit], env)
-      await this.git(['checkout-index', '-f', `--prefix=${dir}/`, '--', ...files], env)
+      // as in `exportTree`: no attributes but the commit's
+      await this.git(
+        ['--work-tree', tmp, 'checkout-index', '-f', `--prefix=${dir}/`, '--', ...files],
+        env,
+      )
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
@@ -356,6 +493,7 @@ export class TaskRepo {
 
   /** Remove the git dir and the workspace. */
   async dispose() {
+    await this.free()
     await rm(this.workTree, { recursive: true, force: true })
     await rm(this.holder, { recursive: true, force: true })
   }
@@ -366,9 +504,16 @@ export class TaskRepo {
    */
   async push(url: string, branch: string, auth?: string) {
     try {
-      await this.git(
-        ['push', '--quiet', url, `refs/heads/${branch}:refs/heads/${branch}`],
-        forgeAuth(auth),
+      await this.run(
+        [
+          'push',
+          '--quiet',
+          '--no-recurse-submodules',
+          url,
+          `refs/heads/${branch}:refs/heads/${branch}`,
+        ],
+        { ...process.env, ...forgeAuth(auth) },
+        0, // it reads nothing of the work tree, and a slow network is no hang
       )
     } catch (e) {
       const reason = pushReason(String((e as { stderr?: unknown }).stderr ?? ''))

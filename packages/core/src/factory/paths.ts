@@ -15,7 +15,10 @@ export const exists = (p: string) =>
  */
 export class Paths {
   constructor(
-    private readonly deps: Pick<FactoryDeps, 'root' | 'defaults' | 'workspaces'>,
+    private readonly deps: Pick<
+      FactoryDeps,
+      'root' | 'defaults' | 'workspaces' | 'log' | 'sandbox'
+    >,
     /** who a task's commits are by (`FactoryBase.author`) */
     private readonly author: () => Promise<GitIdentity>,
   ) {}
@@ -55,10 +58,15 @@ export class Paths {
 
   /** Trusted git for the item: its git dir is never mounted into a container. */
   repo(id: string) {
+    const workTree = this.workspaceDir(id)
     return new TaskRepo(
       join(this.deps.workspaces.cacheDir, 'work', `task-${id}.repo`),
-      this.workspaceDir(id),
+      workTree,
       this.author,
+      {
+        log: (m) => this.deps.log?.(`${id}: ${m}`),
+        writer: async () => this.deps.sandbox.writer?.(workTree),
+      },
     )
   }
 
