@@ -5,6 +5,7 @@ import { contextFileFor } from '../context/skills.js'
 import { ensureDeps } from '../sandbox/deps.js'
 import { type ModelPrice, type Prices, priceFor } from '../sandbox/prices.js'
 import { runIdFor } from '../util/ids.js'
+import { readRegular } from '../util/read.js'
 import { pairedBootstrapCI, seededRandom } from '../util/stats.js'
 import type { FactoryBase } from './base.js'
 import {
@@ -178,6 +179,9 @@ export function expectedReplayCost(rounds: FollowupRound[]): { usd: number; unkn
   return { usd: FOLLOWUP_ARMS.length * (sum + unknown * mean), unknown }
 }
 
+/** the most bytes of a session file that is read back: far more than any run writes */
+const SESSION_MAX = 256 * 1024 * 1024
+
 /**
  * Cut a copy of a task's agent state back to before `before` (ISO): in every file of session
  * `session` (Claude Code keeps one `<session>.jsonl` per session, an entry per line, each with its
@@ -205,7 +209,9 @@ export async function cutBackSession(
   const until = Date.parse(before)
   let cut = 0
   for (const file of files) {
-    const lines = (await readFile(file, 'utf8')).split('\n')
+    const read = await readRegular(file, SESSION_MAX)
+    if ('refused' in read) return { why: `the session ${name} is ${read.refused}` }
+    const lines = read.bytes.toString('utf8').split('\n')
     if (lines.at(-1) === '') lines.pop()
     let keep = lines.length
     let kept = 0

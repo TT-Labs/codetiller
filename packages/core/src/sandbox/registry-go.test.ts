@@ -39,11 +39,11 @@ const grant = (body: unknown, at = base, headers: Record<string, string> = {}) =
   fetch(`${at}/admin/installs`, { method: 'POST', headers, body: JSON.stringify(body) })
 
 /** a request exactly as written: fetch would tidy the path (`..`, an empty element) first */
-const raw = (path: string) =>
+const raw = (path: string, method = 'GET') =>
   new Promise<string>((resolve) => {
     let out = ''
     const sock = net.connect(Number(new URL(base).port), '127.0.0.1', () =>
-      sock.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`),
+      sock.write(`${method} ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`),
     )
     sock.on('data', (c) => {
       out += c
@@ -419,6 +419,9 @@ it("keeps a grant's name out of its log and its answers, and a loop of refusals 
   for (let i = 0; i < 70; i++) await fetch(`${base}/go/evil.tld/m${i}/@latest`)
   expect(logs.filter((l) => l.includes('[install '))).toHaveLength(60)
   expect(logs.filter((l) => !l.includes('[install '))).toHaveLength(60)
+  // a CONNECT names no install: it counts with those
+  await raw('evil.tld:443', 'CONNECT')
+  expect(logs).toHaveLength(120)
   // every one of them was refused all the same
   expect((await fetch(`${base}/go/${TOKEN}/evil.tld/x/@latest`)).status).toBe(404)
   expect(logs).toHaveLength(120)
@@ -427,7 +430,7 @@ it("keeps a grant's name out of its log and its answers, and a loop of refusals 
   await fetch(`${base}/go/${TOKEN}/evil.tld/x/@latest`)
   await fetch(`${base}/other/x`)
   expect(logs.at(-2)).toMatch(/\(41 refusals before it not logged\)$/)
-  expect(logs.at(-1)).toMatch(/\(10 refusals before it not logged\)$/)
+  expect(logs.at(-1)).toMatch(/\(11 refusals before it not logged\)$/)
 })
 
 it('never drops the grant of an install that may be running for a new one', async () => {

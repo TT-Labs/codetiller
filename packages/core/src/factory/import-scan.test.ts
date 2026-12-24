@@ -190,3 +190,14 @@ describe('lastSaidNotImported', () => {
     expect(lastSaidNotImported([other], 'lodash')).toBeUndefined()
   })
 })
+
+it('a manifest directory that is a link, or below one, is not scanned', async () => {
+  const outside = tempDir('tiller-import-out-')
+  mkdirSync(join(outside, 'sub'))
+  writeFileSync(join(outside, 'a.ts'), "import 'left-pad'")
+  writeFileSync(join(outside, 'sub', 'a.ts'), "import 'left-pad'")
+  const ws = tempDir('tiller-import-ws-')
+  symlinkSync(outside, join(ws, 'web'))
+  expect(await importsPackage(ws, 'web', 'left-pad')).toBeNull()
+  expect(await importsPackage(ws, 'web/sub', 'left-pad')).toBeNull()
+})

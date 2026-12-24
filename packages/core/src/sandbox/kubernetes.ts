@@ -535,9 +535,10 @@ export class KubernetesSandbox implements WorkerSandbox {
     let over = false
     // why the pod was stopped for what it wrote to the claim, when it was
     let stopped: string | undefined
-    // its mounts, not its named volumes: those are caches of many runs and grow with them
+    // its mounts and its output, not its named volumes: those are caches of many runs and grow
+    // with them
     const unwatch = watchDisk(
-      (req.mounts ?? []).filter((m) => !m.readonly).map((m) => m.host),
+      [...(req.mounts ?? []).filter((m) => !m.readonly).map((m) => m.host), io],
       (why) => {
         stopped = why
       },

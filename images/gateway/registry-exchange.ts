@@ -2,7 +2,7 @@
 // something throws.
 import type http from 'node:http'
 import { type Log, type Logged, perMinute, REFUSALS_LOGGED, thrownAs } from './common.ts'
-import { type Grants, withoutGrant } from './registry-grants.ts'
+import { type Grant, type Grants, withoutGrant } from './registry-grants.ts'
 
 /** An exception as the log names it: its kind and where it was thrown, not its message. */
 export const thrown = (e: unknown): string =>
@@ -26,18 +26,21 @@ export class Refusals {
   /** `why` is without a grant's name */
   refused(url: string, status: number, why: string) {
     this.count++
-    const grant = this.#grants.of(url)
-    const missed = (grant ? grant.logged : this.#loggedOfNoGrant)()
-    if (missed !== undefined)
-      this.#log(
-        `refused ${status}${grant ? ` [install ${grant.label}]` : ''}: ${why}${missed ? ` (${missed} refusals before it not logged)` : ''}`,
-      )
+    this.#say(this.#grants.of(url), status, why)
   }
 
   /** a CONNECT: it names no path, so no grant */
   tunnel() {
     this.count++
-    this.#log('refused 403: CONNECT')
+    this.#say(undefined, 403, 'CONNECT')
+  }
+
+  #say(grant: Grant | undefined, status: number, why: string) {
+    const missed = (grant ? grant.logged : this.#loggedOfNoGrant)()
+    if (missed !== undefined)
+      this.#log(
+        `refused ${status}${grant ? ` [install ${grant.label}]` : ''}: ${why}${missed ? ` (${missed} refusals before it not logged)` : ''}`,
+      )
   }
 
   failed(e: unknown) {

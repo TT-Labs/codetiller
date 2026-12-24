@@ -1,4 +1,13 @@
-import { chmod, link, mkdir, readFile, symlink, truncate, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  link,
+  mkdir,
+  readdir,
+  readFile,
+  symlink,
+  truncate,
+  writeFile,
+} from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { agentFailure, limitHit } from '../agents/agent.js'
@@ -261,6 +270,33 @@ it('kubernetes: a pod whose workspace grows past the limit is removed, and the r
   expect(res).toMatchObject({ exitCode: 137, timedOut: false, stopped: why })
   expect(res.stderr).toBe(`tiller: the container was stopped: ${why}`)
   expect(calls.at(-2)).toMatch(/^DELETE pods\/tiller-/)
+})
+
+it('kubernetes: what a pod prints is counted with its workspace: it is written to the claim', async () => {
+  const home = tmp()
+  let removed = false
+  const api: KubeApi = {
+    async call(method) {
+      if (method === 'DELETE') removed = true
+      if (removed) return { status: 404, body: {} }
+      if (method === 'GET') return { status: 200, body: { status: { phase: 'Running' } } }
+      // the pod prints 2 MB at once
+      const io = join(home, '.cache', 'io')
+      for (const pod of await readdir(io)) await fill(join(io, pod, 'stdout'), 2 * MB)
+      return { status: 201, body: {} }
+    },
+  }
+  const sandbox = new KubernetesSandbox({
+    api,
+    namespace: 'ns',
+    home,
+    claim: 'tiller-home',
+    poll_ms: 10,
+    disk: { gb: 1 / 1024, every_ms: 20 },
+  })
+  const res = await sandbox.exec({ image: 'i', cmd: ['x'], limits: { timeout_s: 3 } })
+  expect(res).toMatchObject({ exitCode: 137, timedOut: false })
+  expect(res.stopped).toContain('its workspace holds more than')
 })
 
 it('kubernetes: a pod may write so much outside its mounts, and is scheduled for less', async () => {

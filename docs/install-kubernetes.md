@@ -202,7 +202,7 @@ Sandbox pods mount parts of the factory's claim. They are therefore scheduled on
 
 What a pod may write:
 
-- **To the claim** (its workspace): the factory measures it while the pod runs and stops the pod past [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB by default. The claim's size (`storage.yaml`, 50 GiB) is the bound for everything on it together, the dependency volumes and package caches included; where the storage class enforces the size, a full claim fails writes with `No space left on device`, for the factory's database too.
+- **To the claim** (its workspace, and what it prints): the factory measures it while the pod runs and stops the pod past [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB by default. The claim's size (`storage.yaml`, 50 GiB) is the bound for everything on it together, the dependency volumes and package caches included; where the storage class enforces the size, a full claim fails writes with `No space left on device`, for the factory's database too.
 - **To the node's disk** (the container's own filesystem, `/tmp`): every sandbox pod has an `ephemeral-storage` limit of 10 GiB and a request of 256 MiB. A pod that writes more is evicted by the kubelet, and its run fails with the kubelet's message. Change the limit with [`factory.container_gb`](configuration.md#factorycontainer_gb) in `tiller.yaml`, or with `TILLER_EPHEMERAL_STORAGE` on the factory's container, which wins.
 
 ### When a pod is stopped

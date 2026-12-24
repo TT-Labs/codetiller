@@ -1,6 +1,7 @@
 import type { Dirent } from 'node:fs'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { linkFree } from '../util/links.js'
 import type { AlertRow } from './dependabot.js'
 import { detailOf, type Said, type WorkEvent } from './model.js'
 
@@ -43,6 +44,8 @@ export async function importsPackage(
   const root = resolve(workTree, dir)
   const rel = relative(resolve(workTree), root)
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null
+  // the agent may have put a link in its place: what is behind it is not the work tree's
+  if (rel && !(await linkFree(resolve(workTree), rel.split(sep).join('/')))) return null
   const pattern = importPattern(name)
   let seen = 0
   const walk = async (at: string): Promise<boolean | null> => {

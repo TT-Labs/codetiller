@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { Config } from '../config/config.js'
@@ -190,6 +190,14 @@ it("cuts a copy of the session back to the entries from before the round's run",
   )
   // a copy taken before the round has nothing to cut
   expect(await cutBackSession(dir, 'sess-1', at(20))).toEqual({ cut: 0 })
+})
+
+it('a session too large to be one is not read', async () => {
+  const { dir, file } = sessionDir([entry(1, 'a')])
+  truncateSync(file, 256 * 1024 * 1024 + 1)
+  expect(await cutBackSession(dir, 'sess-1', at(20))).toEqual({
+    why: 'the session sess-1.jsonl is larger than 268435456 bytes',
+  })
 })
 
 it('says why a session cannot be cut back', async () => {

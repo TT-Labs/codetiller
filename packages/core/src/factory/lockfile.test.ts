@@ -8,6 +8,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -272,6 +273,40 @@ it('never reads through a link the package manager planted, nor writes through o
   await updateLockfiles({ ...pm, profile: PROFILE, repo }, base, head)
   expect(readFileSync(secret, 'utf8')).toBe('host secret')
   expect(readFileSync(join(ws, 'pnpm-lock.yaml'), 'utf8')).toBe('lodash: 4.18.0\n')
+})
+
+it('an edited lockfile does not stay when the package manager leaves none', async () => {
+  for (const leave of [
+    (_: string) => {},
+    (path: string) => mkdirSync(path),
+    (path: string) => symlinkSync('package.json', path),
+  ]) {
+    const { ws, repo, base } = await task()
+    writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.18.0"}}\n')
+    writeFileSync(join(ws, 'pnpm-lock.yaml'), 'lodash: 6.6.6\n')
+    const head = (await repo.commitAll('bump')) as string
+    const pm = packageManager((tree) => {
+      rmSync(join(tree, 'pnpm-lock.yaml'))
+      leave(join(tree, 'pnpm-lock.yaml'))
+    })
+    expect(await updateLockfiles({ ...pm, profile: PROFILE, repo }, base, head)).toMatchObject({
+      status: 'fail',
+      note: expect.stringContaining('the change edits pnpm-lock.yaml'),
+    })
+  }
+})
+
+it('a lockfile too large to be one is refused, not read', async () => {
+  const { ws, repo, base } = await task()
+  writeFileSync(join(ws, 'package.json'), '{"dependencies":{"lodash":"4.18.0"}}\n')
+  const head = (await repo.commitAll('bump')) as string
+  const pm = packageManager((tree) =>
+    truncateSync(join(tree, 'pnpm-lock.yaml'), 64 * 1024 * 1024 + 1),
+  )
+  expect(await updateLockfiles({ ...pm, profile: PROFILE, repo }, base, head)).toMatchObject({
+    status: 'fail',
+    note: 'lockfile step refused: pnpm-lock.yaml is larger than 67108864 bytes',
+  })
 })
 
 it('touches nothing of a lockfile whose directory the change made a link to a host path', async () => {

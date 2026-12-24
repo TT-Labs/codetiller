@@ -131,7 +131,7 @@ After how many days without a use the worker removes a dependency volume that ho
 
 How much one container may hold on the working directory's disk, in GB: a positive number, default `10`. Any other value is an error when `tiller.yaml` is read.
 
-It applies to every container the factory starts — an agent's, a dependency install's, a test run's — and counts the directories of the working directory that the container can write: the task's workspace, the agent's saved state, a test run's report directory. While the container runs, the factory measures them every 30 seconds, by the space they take on disk, without following links. When they hold more than the limit, it stops the container. An agent's run then fails, and the task's timeline says `the run's container was stopped: its workspace holds more than 10 GB, the most it may (factory.workspace_gb in tiller.yaml).`; a test run or an install ends with that line in its output.
+It applies to every container the factory starts — an agent's, a dependency install's, a test run's — and counts the directories of the working directory that the container can write: the task's workspace, the agent's saved state, a test run's report directory, and on Kubernetes what the pod prints, which is written there too. While the container runs, the factory measures them every 30 seconds, by the space they take on disk, without following links. When they hold more than the limit, it stops the container. An agent's run then fails, and the task's timeline says `the run's container was stopped: its workspace holds more than 10 GB, the most it may (factory.workspace_gb in tiller.yaml).`; a test run or an install ends with that line in its output.
 
 The limit is on what the directories hold, not on what a run adds. A repository whose checkout and build output are larger than the limit fails on every run, 30 seconds after the container starts; the message then ends with `It was so at the first check: when the checkout alone is that large, the limit is too low for this repository.` Raise the limit for such a repository. The files a stopped container wrote stay in the task's workspace until the workspace is removed.
 
@@ -139,7 +139,7 @@ Two more things stop a container the same way: more than 2,000,000 files and dir
 
 The walk costs time on a large tree, about 20 ms for each thousand files on a local disk and more on a network filesystem. The factory waits at least ten times as long as a walk took before the next one, so a slow walk is measured less often than every 30 seconds, and a container can pass the limit by what it writes in between.
 
-A path longer than the system accepts (over 4096 characters) cannot be read and is not counted; it stops nothing. A container can put data there that this limit does not see.
+A path longer than the system accepts (over 4096 characters) cannot be read and is not counted; it stops nothing. A container can put data there that this limit does not see. The same goes for a file that was deleted and is still being written.
 
 What it does not count: a container's own filesystem and `/tmp`, which [`factory.container_gb`](#factorycontainer_gb) bounds, and the dependency volumes and package caches. See [Disk](operations.md#disk).
 

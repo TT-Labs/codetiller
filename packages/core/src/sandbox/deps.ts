@@ -220,6 +220,14 @@ async function fileDigest(full: string): Promise<string> {
   }
 }
 
+/** Does `path` of the tree `ws` exist, and lie outside of it by a link on the way? */
+async function leadsOut(ws: string, path: string): Promise<boolean> {
+  const [root, dir] = await Promise.all(
+    [ws, join(ws, posix.dirname(path))].map((p) => realpath(p).catch(() => null)),
+  )
+  return !!root && !!dir && dir !== root && !dir.startsWith(root + sep)
+}
+
 /** A hash of the files under `dir` of `ws`: names, content, the executable bit, links. */
 async function treeHash(ws: string, deps: Set<string>, dir = ''): Promise<string> {
   const entries: { path: string; link: boolean }[] = []
@@ -619,7 +627,10 @@ export async function ensureDeps(
   let walked: Promise<string> | undefined
   const volumes: DepsMount['volumes'] = []
   for (const install of installs) {
-    const lock = await fileDigest(join(ws, install.lockfile))
+    // through a link out of the tree it is no file of the tree: nothing of the host is read
+    const lock = (await leadsOut(ws, install.lockfile))
+      ? 'outside'
+      : await fileDigest(join(ws, install.lockfile))
     // a setup that is more than package manager installs may read any of the inputs
     const plain = setupEcosystems(install.setup)
     const lockEcosystem = ecosystemOfLockfile(install.lockfile)

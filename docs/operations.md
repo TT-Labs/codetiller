@@ -300,7 +300,7 @@ An installation uses two disks, and `doctor` checks both:
 
 | Where it writes | Docker host | Kubernetes |
 | --- | --- | --- |
-| Its workspace and the other directories of the working directory it can write | [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB: the factory measures them every 30 seconds and stops the container | the same |
+| Its workspace and the other directories of the working directory it can write | [`factory.workspace_gb`](configuration.md#factoryworkspace_gb), 10 GB: the factory measures them every 30 seconds and stops the container | the same, and what the pod prints counts too |
 | Its own filesystem, `/tmp` included | [`factory.container_gb`](configuration.md#factorycontainer_gb), 10 GB: the factory asks Docker for the size every 30 seconds and stops the container | the same setting as the pod's `ephemeral-storage` limit (or `TILLER_EPHEMERAL_STORAGE`): the kubelet evicts the pod |
 | Scratch directories mounted as tmpfs | counted as the container's memory (4 GB) | the same |
 | Dependency volumes and package caches | no limit: Docker's disk | the claim's size |
