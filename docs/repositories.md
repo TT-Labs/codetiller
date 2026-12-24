@@ -42,7 +42,7 @@ The command exits with code 2 when the profile does not run: the install failed,
 | `--no-check` | Do not install and run the tests. |
 | `--single-baseline` | Run each suite once. Onboarding takes about half as long and finds no unstable tests. |
 
-`tiller repo list` shows the repositories the factory knows (onboarded, or listed under `factory.projects`), how their last baseline check went, which of their tests are unstable and what [security work](configuration.md#security) is switched on for them. `tiller repo remove <owner/name>` forgets a repository; its tasks stay.
+`tiller repo list` shows the repositories the factory knows (onboarded, or listed under `factory.projects`), how their last baseline check went, which of their tests are unstable and what [security work](configuration-security.md#security) is switched on for them. `tiller repo remove <owner/name>` forgets a repository; its tasks stay.
 
 ## Unstable tests
 
@@ -130,9 +130,9 @@ preflight:
 | `checks` | Commands that must exit 0 for a change to pass verification, beyond the tests: a type check, a linter, a build. |
 | `sensitive_paths` | Regular expressions over changed paths: files of this repository that decide how a change is checked, on top of the built-in list. A change to one is flagged for review. |
 
-The same file carries the repository's [preflight limits](tasks.md#limits-per-repository-and-per-model) under `preflight:`, its [second reader settings](verification.md#the-review-loop-before-the-pull-request) under `review:` (only toward less spend: it may switch the readers off or lower `max_rounds`, but not turn them or `fix: auto` on, pick a model, or set the proving settings or `budget_usd`; see [Who decides what](configuration.md#who-decides-what); with `review.deep`, the paths that get a [deeper reading](verification.md#a-deeper-reading-of-guarded-paths)), what verification does with a [known-unstable test](verification.md#known-unstable-tests) under `verify:` (`unstable: block` or `report`, and `unstable_clear_after`, the [clean runs](verification.md#when-a-test-is-no-longer-listed) after which a test is no longer listed), and the directory `.factory/skills/` holds the repository's [skills](skills.md).
+The same file carries the repository's [preflight limits](tasks.md#limits-per-repository-and-per-model) under `preflight:`, its [second reader settings](review-loop.md) under `review:` (only toward less spend: it may switch the readers off or lower `max_rounds`, but not turn them or `fix: auto` on, pick a model, or set the proving settings or `budget_usd`; see [Who decides what](configuration-review.md#who-decides-what); with `review.deep`, the paths that get a [deeper reading](second-reader.md#a-deeper-reading-of-guarded-paths)), what verification does with a [known-unstable test](verification.md#known-unstable-tests) under `verify:` (`unstable: block` or `report`, and `unstable_clear_after`, the [clean runs](verification.md#when-a-test-is-no-longer-listed) after which a test is no longer listed), and the directory `.factory/skills/` holds the repository's [skills](skills.md).
 
-A `security:` section is refused: what the factory may do on a repository of its own accord is granted by the factory's operator in [tiller.yaml](configuration.md#security), not by the repository.
+A `security:` section is refused: what the factory may do on a repository of its own accord is granted by the factory's operator in [tiller.yaml](configuration-security.md#security), not by the repository.
 
 A report in JUnit XML is what most test runners can write, so a runner the detection does not know can usually be added by hand with `parser: junit-xml`.
 
@@ -141,7 +141,7 @@ A report in JUnit XML is what most test runners can write, so a runner the detec
 `image` is optional. Without it the repository runs in the sandbox image of the factory, which has Node (npm, pnpm, yarn, bun), Go, Python (venv, pip, uv), common tools and the agents' command line tools: Claude Code, OpenCode 2.2.5 and Codex 0.177.4 (Codex has no adapter that runs yet). The profile `tiller repo add` proposes leaves `image` out, so the repository follows the factory through upgrades. A file that names the factory's own image (`ghcr.io/tt-labs/codetiller-base:<release>` or `codetiller/base:dev`, as proposals of earlier releases did) is treated the same: it runs in the image of the factory's current release. A repository that needs more — a system library, another runtime — can name its own image. Two conditions:
 
 - The image must already be on the host (or pullable by the cluster on Kubernetes). The factory does not build it.
-- It must contain the command line tool of the agent the task runs (Claude Code, or OpenCode for the [`opencode` harness](configuration.md#the-opencode-harness)). Derive it from `ghcr.io/tt-labs/codetiller-base`.
+- It must contain the command line tool of the agent the task runs (Claude Code, or OpenCode for the [`opencode` harness](configuration-models.md#the-opencode-harness)). Derive it from `ghcr.io/tt-labs/codetiller-base`.
 
 `tiller tools` shows which commands agents tried and did not find, which tells you what an image is missing.
 
@@ -149,7 +149,7 @@ A report in JUnit XML is what most test runners can write, so a runner the detec
 
 With a GitHub token that can read issues, the factory imports open issues that carry the repository's label (`tiller` unless you chose another) as tasks, once each. Import never queues a run: the task appears as `IMPORTED` and waits for a human. See [Tasks](tasks.md#from-github-issues).
 
-With `security.sources: [dependabot]` in the repository's [`factory.repos` entry](configuration.md#security), it also imports the repository's open Dependabot alerts, grouped per package, one task each. See [From Dependabot alerts](tasks.md#from-dependabot-alerts). With `code-scanning` in `security.sources`, it imports the open code scanning alerts, one task per alert. See [From code scanning alerts](tasks.md#from-code-scanning-alerts). With [`security.queue: auto`](configuration.md#automatic-queueing), the factory queues the tasks from alerts itself, within daily limits; a task from an issue always waits for a human.
+With `security.sources: [dependabot]` in the repository's [`factory.repos` entry](configuration-security.md#security), it also imports the repository's open Dependabot alerts, grouped per package, one task each. See [From Dependabot alerts](tasks.md#from-dependabot-alerts). With `code-scanning` in `security.sources`, it imports the open code scanning alerts, one task per alert. See [From code scanning alerts](tasks.md#from-code-scanning-alerts). With [`security.queue: auto`](configuration-security.md#automatic-queueing), the factory queues the tasks from alerts itself, within daily limits; a task from an issue always waits for a human.
 
 ## Limits
 

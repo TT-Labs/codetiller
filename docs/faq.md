@@ -14,7 +14,7 @@ An agent in your terminal works with your credentials, on your network, and deci
 
 ## Which coding agents does it run?
 
-Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token), for Anthropic models. The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex has a shipped config, but its adapter refuses to run. Local models run on OpenCode through the model gateway (see [the opencode harness](configuration.md#the-opencode-harness)).
+Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token), for Anthropic models. The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex has a shipped config, but its adapter refuses to run. Local models run on OpenCode through the model gateway (see [the opencode harness](configuration-models.md#the-opencode-harness)).
 
 ## Which languages and repositories work?
 
@@ -38,7 +38,7 @@ It does not claim that; it verifies what can be measured. The full test suite an
 
 ## Does it merge pull requests?
 
-No. It opens draft pull requests, and queuing a run and merging are human actions. Two exceptions are opt-in per repository, for tasks made from security alerts: with `security.queue: auto` the factory queues them within daily limits, and with `security.merge: auto` it may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges once the branch protection is satisfied; the factory never calls merge itself. Follow-up runs on a task you queued can be switched on too, within limits: for failed CI ([`ci.fix: auto`](configuration.md#factoryci)) and for review findings (`review.fix: auto`). See [Automatic queueing](configuration.md#automatic-queueing) and [Auto-merge](configuration.md#auto-merge).
+No. It opens draft pull requests, and queuing a run and merging are human actions. Two exceptions are opt-in per repository, for tasks made from security alerts: with `security.queue: auto` the factory queues them within daily limits, and with `security.merge: auto` it may turn on GitHub's auto-merge for a dependency bump that passes every rule. GitHub then merges once the branch protection is satisfied; the factory never calls merge itself. Follow-up runs on a task you queued can be switched on too, within limits: for failed CI ([`ci.fix: auto`](configuration-factory.md#factoryci)) and for review findings (`review.fix: auto`). See [Automatic queueing](configuration-security.md#automatic-queueing) and [Auto-merge](configuration-security.md#auto-merge).
 
 ## How do I give the agent feedback?
 
@@ -46,7 +46,7 @@ Comment on the task's pull request with a line that starts with `/tiller`, follo
 
 ## What does a run cost?
 
-What the model API charges for it, capped by the budget of the run (`budget_usd` in the agent config, 5 USD by default). `factory.model_limits.<model>.budget_usd` in `tiller.yaml` overrides it for runs on that model. The gateway counts the spend from the API's answers and stops the run at the budget. A run on a [local model](configuration.md#factorylocal_models) costs nothing per token. codetiller itself is free. See [Configuration](configuration.md#agent-configs) and [Recommended settings](configuration.md#recommended-settings).
+What the model API charges for it, capped by the budget of the run (`budget_usd` in the agent config, 5 USD by default). `factory.model_limits.<model>.budget_usd` in `tiller.yaml` overrides it for runs on that model. The gateway counts the spend from the API's answers and stops the run at the budget. A run on a [local model](configuration-models.md#factorylocal_models) costs nothing per token. codetiller itself is free. See [Configuration](configuration-models.md#agent-configs) and [Recommended settings](configuration-models.md#recommended-settings).
 
 ## What happens when a task is too large or unclear?
 
@@ -58,7 +58,7 @@ Yes, side by side: `tiller task attempts T-1 --models claude-opus-5-5,claude-son
 
 ## What does it need from GitHub?
 
-A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, read access to checks if the factory should follow the repository's CI, and `Dependabot alerts` or `Code scanning alerts` read, needed only for a repository that takes work from those alerts. Or a [GitHub App](configuration.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
+A fine-grained personal access token limited to the repositories you add: `Contents` read and write, `Pull requests` read and write, `Issues` read, read access to checks if the factory should follow the repository's CI, and `Dependabot alerts` or `Code scanning alerts` read, needed only for a repository that takes work from those alerts. Or a [GitHub App](configuration-server.md#github-app) with the same permissions, so the factory acts under its own identity. `tiller doctor` says what is missing, per repository.
 
 ## How do I improve how the agent works?
 

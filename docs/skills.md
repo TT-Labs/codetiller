@@ -13,7 +13,7 @@ Skills come from three places. They are rendered in this order, from the most ge
 | --- | --- | --- |
 | Factory | `skills/<name>/v<N>.md` in the factory's working directory, or one that ships with the factory, enabled for every task in `tiller.yaml` under `factory.skills` | Whoever runs the factory |
 | Repository | `.factory/skills/*.md` in the repository | The repository's maintainers |
-| Config | The `skills` list of the task's [agent config](configuration.md#agent-configs) | Whoever runs the factory |
+| Config | The `skills` list of the task's [agent config](configuration-models.md#agent-configs) | Whoever runs the factory |
 
 `skills/codetiller/SKILL.md`, which ships with the factory, is not one of these: it is for the agent that drives the factory over MCP, never for the agents in the sandbox. See [Install the skill](mcp.md#install-the-skill).
 
