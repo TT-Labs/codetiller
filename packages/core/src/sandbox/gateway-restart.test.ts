@@ -79,7 +79,7 @@ async function start() {
   await new Promise<void>((r, reject) => {
     child.stdout?.on('data', (d) => {
       log += d
-      if (log.includes('gateway: :')) r()
+      if (/^gateway: :\d+ /m.test(log)) r()
     })
     child.stderr?.on('data', (d) => {
       log += d

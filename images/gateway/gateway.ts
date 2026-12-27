@@ -115,7 +115,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ...(local ? [`/local/v1 → ${new URL(local).host}`] : []),
       ...(openai.key ? [`/openai/v1 → ${new URL(openai.upstream).host}`] : []),
     ]
-    console.log(`gateway: :${port}, ${served.join(', ')}`)
+    console.log(`gateway: :${port} serves ${served.join(', ')}`)
   })
   for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => server.close(() => process.exit(0)))
 }
