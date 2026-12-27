@@ -29,8 +29,33 @@ const p = (input: number, output: number, cache_read: number) => ({
 })
 
 /**
- * List prices of the model API, https://platform.claude.com/docs/en/about-claude/pricing as of
- * 2026-11-16. The gateway counts a run's spend with these, so a model without an entry cannot
+ * OpenAI: a cache write is 1.25× (30 min) and 2.5× (12 h) of input from GPT-5.6 on; a request of
+ * over 272,000 input tokens costs 2× for its input and 1.5× for its output.
+ */
+const o = (input: number, output: number, cache_read: number) => {
+  const rates = {
+    input,
+    output,
+    cache_read,
+    cache_write_5m: input * 1.25,
+    cache_write_1h: input * 2.5,
+  }
+  return {
+    ...rates,
+    long: {
+      over: 272_000,
+      input: input * 2,
+      output: output * 1.5,
+      cache_read: cache_read * 2,
+      cache_write_5m: rates.cache_write_5m * 2,
+      cache_write_1h: rates.cache_write_1h * 2,
+    },
+  }
+}
+
+/**
+ * List prices of the model APIs, https://platform.claude.com/docs/en/about-claude/pricing as of
+ * 2026-11-16 and https://developers.openai.com/api/docs/pricing (standard) as of 2026-12-27. The gateway counts a run's spend with these, so a model without an entry cannot
  * run behind it: add or correct entries under `prices` in tiller.yaml.
  */
 export const PRICES: Prices = {
@@ -45,11 +70,17 @@ export const PRICES: Prices = {
   'claude-sonnet-4-6': p(3, 15, 0.3),
   'claude-haiku-5-5': { ...p(0.1, 0.5, 0.01), long: { over: 100_000, ...p(0.5, 2.5, 0.05) } },
   'claude-haiku-4-5': p(1, 5, 0.1),
+  'gpt-6.3-astra': o(8, 40, 0.4),
+  'gpt-6.2-astra': o(8, 40, 0.4),
+  'gpt-6.2-sol': o(2, 10, 0.1),
+  'gpt-6.1-sol': o(2, 10, 0.1),
+  'gpt-6.1-terra': o(1, 5, 0.05),
+  'gpt-6-luna': o(0.1, 0.5, 0.01),
 }
 
 /** The entry for a model id: its own, or the one it is a dated snapshot of (as the gateway does). */
 export function priceFor(model: string, prices: Prices = PRICES): ModelPrice | undefined {
   if (Object.hasOwn(prices, model)) return prices[model]
-  const dated = /^(.+)-\d{8}$/.exec(model)
+  const dated = /^(.+)-(?:\d{8}|\d{4}-\d{2}-\d{2})$/.exec(model)
   return dated?.[1] && Object.hasOwn(prices, dated[1]) ? prices[dated[1]] : undefined
 }

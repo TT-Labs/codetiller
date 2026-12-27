@@ -176,8 +176,11 @@ export const OPENAI: Provider = {
   takesHeader: (name) => PLAIN_HEADERS.includes(name),
   check: responsesCheck,
   checksDepth: false,
-  /** nothing stored there, and no `metadata` (a label left in the factory's account) */
-  outgoing: ({ metadata: _, ...body }) => ({ ...body, store: false }),
+  /**
+   * Nothing stored there, no `metadata` (a label left in the factory's account), and the standard
+   * tier: `auto`, also when left out, is the one set for the account's project, which may cost more.
+   */
+  outgoing: ({ metadata: _, ...body }) => ({ ...body, store: false, service_tier: 'default' }),
   price: (run, model) => priceOf(run.prices, model, OPENAI_DATED),
   mostTokens: 'max_output_tokens',
   // held to what the agent sent, not to what goes on

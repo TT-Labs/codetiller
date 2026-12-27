@@ -6,7 +6,8 @@ import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import type { GatewayUsage, RunGrant } from './gateway-types.js'
 import { DEFAULT_IMAGE } from './image.js'
-import { isLocalModel, type LocalModels, localModelRefusal } from './local-models.js'
+import type { LocalModels } from './local-models.js'
+import { API_KEY, modelApi, modelRefusal } from './model-api.js'
 import { closeOwnNetwork, openOwnNetwork } from './network.js'
 import { PRICES, type Prices, priceFor } from './prices.js'
 import {
@@ -105,7 +106,7 @@ export interface ModelGateway {
  * The grant of a run of `config`: its model, its budget, for as long as it may take. A model
  * of `local` (tiller.yaml `factory.local_models.models`) needs no price: it costs nothing.
  * `cacheTtl: '1h'` asks the gateway for the hour-long prompt cache; a local run has no cache to
- * mark and does not ask.
+ * mark and does not ask, nor does a run on an OpenAI model.
  */
 export function grantFor(
   label: string,
@@ -120,9 +121,10 @@ export function grantFor(
     models: [config.model],
     ttl_s: config.limits.timeout_s + 600,
   }
-  const refused = localModelRefusal(config.model, config.harness, local)
+  const refused = modelRefusal(config.model, config.harness, local)
   if (refused) throw new UserError(refused)
-  if (isLocalModel(config.model, local)) return { ...base, prices: {}, local: true }
+  const api = modelApi(config.model, local)
+  if (api === 'local') return { ...base, prices: {}, local: true }
   const price = priceFor(config.model, prices)
   if (!price)
     throw new Error(
@@ -131,7 +133,9 @@ export function grantFor(
   return {
     ...base,
     prices: { [config.model]: price },
-    ...(cacheTtl === '1h' ? { cache_ttl: cacheTtl } : {}),
+    // OpenAI keeps its cache by itself: nothing to mark there
+    ...(api === 'openai' ? { openai: true } : {}),
+    ...(api === 'anthropic' && cacheTtl === '1h' ? { cache_ttl: cacheTtl } : {}),
   }
 }
 
@@ -141,6 +145,8 @@ export interface DockerGatewayOptions {
    * none, and runs on other models only
    */
   key: string
+  /** the OpenAI API key, for runs on OpenAI models: to the gateway container only, as `key` */
+  openaiKey?: string
   /** host path of `images/gateway/gateway.ts`; the modules beside it go with it */
   script: string
   /** any image with node; the gateway has no dependencies. Default: the sandbox image of this factory, which `tiller setup` put on the host */
@@ -213,7 +219,8 @@ export async function modelAccess(
   const grant = grantFor(run.label, run.config, run.prices, run.localModels, run.cacheTtl)
   const { network, env, close } = await gateway.open(grant)
   return {
-    env,
+    // which route the run's model is on, for an agent that speaks more than one API
+    env: { ...env, [MODEL_API_ENV]: modelApi(run.config.model, run.localModels) },
     network,
     via: 'gateway',
     offline: true,
@@ -221,6 +228,9 @@ export async function modelAccess(
     ceiling_usd: grant.local ? 0 : grant.budget_usd,
   }
 }
+
+/** in a run's environment: the ModelApi of its model */
+export const MODEL_API_ENV = 'TILLER_MODEL_API'
 
 const PORT = 8080
 /** what the agent gets instead of a key until a run is opened: the gateway serves nothing for it */
@@ -329,9 +339,10 @@ export class DockerGateway implements ModelGateway {
    */
   async open(grant: RunGrant): Promise<OpenRun> {
     // said here, before a container starts: the gateway's own refusal comes through `docker exec`
-    if (!grant.local && !this.opts.key)
+    const api = grant.openai ? 'openai' : 'anthropic'
+    if (!grant.local && !(api === 'openai' ? this.opts.openaiKey : this.opts.key))
       throw new UserError(
-        `ANTHROPIC_API_KEY is not set: ${grant.models.join(', ')} runs on the Anthropic API. Set the key, or run the task with an agent config of a local model (factory.local_models)`,
+        `${API_KEY[api]} is not set: ${grant.models.join(', ')} runs on the ${api === 'openai' ? 'OpenAI' : 'Anthropic'} API. Set the key, or run the task with an agent config of another model`,
       )
     const egress = await this.ensure()
     const token = `tiller-run-${randomBytes(24).toString('hex')}`
@@ -403,7 +414,7 @@ export class DockerGateway implements ModelGateway {
   }
 
   private async container(): Promise<ServiceContainer> {
-    const { key, script, localUpstream: local } = this.opts
+    const { key, openaiKey, script, localUpstream: local } = this.opts
     const maxBody = process.env[MAX_BODY_ENV]
     const { heap_mb, memory_mb } = gatewayMemory()
     const { code, run, text } = await serviceCode(script)
@@ -414,9 +425,9 @@ export class DockerGateway implements ModelGateway {
       network: this.network,
       clients: 'agents',
       label: 'tiller.gateway',
-      // code, key, local server or a limit changed → another container; a hash, never the key
+      // code, a key, local server or a limit changed → another container; a hash, never the key
       fingerprint: sha256(
-        `${text}\n${key}${local ? `\n${local}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${heap_mb}/${memory_mb}`,
+        `${text}\n${key}${openaiKey ? `\nopenai ${openaiKey}` : ''}${local ? `\n${local}` : ''}${maxBody ? `\n${MAX_BODY_ENV}=${maxBody}` : ''}\n${heap_mb}/${memory_mb}`,
       ).slice(0, 16),
       create: [
         '--restart',
@@ -431,8 +442,9 @@ export class DockerGateway implements ModelGateway {
         `${memory_mb}m`,
         '--pids-limit',
         '128',
-        // by name only: the key is not in argv
+        // by name only: no key is in argv
         ...(key ? ['-e', 'ANTHROPIC_API_KEY'] : []),
+        ...(openaiKey ? ['-e', 'OPENAI_API_KEY'] : []),
         // a local model server on the docker host is `host.docker.internal` on Linux too
         ...(local
           ? ['-e', 'TILLER_LOCAL_UPSTREAM', '--add-host', 'host.docker.internal:host-gateway']
@@ -449,6 +461,7 @@ export class DockerGateway implements ModelGateway {
       ],
       env: {
         ...(key ? { ANTHROPIC_API_KEY: key } : {}),
+        ...(openaiKey ? { OPENAI_API_KEY: openaiKey } : {}),
         ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}),
       },
       code,

@@ -1,4 +1,5 @@
 import type { ModelGateway } from '../sandbox/gateway.js'
+import { modelApi } from '../sandbox/model-api.js'
 import { PRICES } from '../sandbox/prices.js'
 
 /**
@@ -8,10 +9,27 @@ import { PRICES } from '../sandbox/prices.js'
  */
 export type KeyAnswer = 'accepted' | 'refused' | 'none' | { unknown: string }
 
-/** how the gateway refuses a run on an Anthropic model without a key (images/gateway/gateway-providers.ts) */
-const NO_KEY = 'Anthropic models are not configured'
+/** the two APIs that take a key of the factory */
+type KeyedApi = 'anthropic' | 'openai'
 
-const MODEL_API = 'https://api.anthropic.com'
+/**
+ * Per API: where it is, how the gateway refuses a run on it without a key
+ * (images/gateway/gateway-providers.ts), and its route there.
+ */
+const APIS: Record<KeyedApi, { url: string; noKey: string; route: string; models: string }> = {
+  anthropic: {
+    url: 'https://api.anthropic.com',
+    noKey: 'Anthropic models are not configured',
+    route: '',
+    models: '/v1/models?limit=1',
+  },
+  openai: {
+    url: 'https://api.openai.com',
+    noKey: 'OpenAI models are not configured',
+    route: '/openai',
+    models: '/v1/models',
+  },
+}
 const TIMEOUT_MS = 15_000
 
 /** text from elsewhere as doctor prints it: one line, no control or invisible characters */
@@ -22,21 +40,23 @@ export const plain = (text: string, max = 200) =>
     .slice(0, max)
 
 /** the key as the model API takes it: an API key, or a subscription token (as the gateway does) */
-const credential = (key: string): Record<string, string> =>
-  key.startsWith('sk-ant-oat')
-    ? { authorization: `Bearer ${key}`, 'anthropic-beta': 'oauth-2025-04-20' }
-    : { 'x-api-key': key }
+const credential = (key: string, api: KeyedApi): Record<string, string> =>
+  api === 'openai'
+    ? { authorization: `Bearer ${key}` }
+    : key.startsWith('sk-ant-oat')
+      ? { authorization: `Bearer ${key}`, 'anthropic-beta': 'oauth-2025-04-20' }
+      : { 'x-api-key': key }
 
 /** One call that needs the key and costs nothing: the list of models. */
 async function ask(
-  base: string,
+  url: string,
   headers: Record<string, string>,
   fetcher: typeof fetch,
 ): Promise<KeyAnswer> {
   let res: Response
   let text: string
   try {
-    res = await fetcher(`${base}/v1/models?limit=1`, {
+    res = await fetcher(url, {
       headers: { 'anthropic-version': '2023-06-01', ...headers },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
@@ -62,31 +82,43 @@ async function ask(
 }
 
 /** The key the factory itself holds (a docker host). */
-export const askWithKey = (key: string, fetcher: typeof fetch = fetch): Promise<KeyAnswer> =>
-  ask(MODEL_API, credential(key), fetcher)
+export const askWithKey = (
+  key: string,
+  fetcher: typeof fetch = fetch,
+  api: KeyedApi = 'anthropic',
+): Promise<KeyAnswer> => ask(`${APIS[api].url}${APIS[api].models}`, credential(key, api), fetcher)
 
 /** The key only the gateway holds (Kubernetes): asked through a run opened for this one call. */
 export async function askThroughGateway(
   gateway: ModelGateway,
   fetcher: typeof fetch = fetch,
+  api: KeyedApi = 'anthropic',
 ): Promise<KeyAnswer> {
-  const [model, price] = Object.entries(PRICES)[0] as [string, (typeof PRICES)[string]]
+  const [model, price] = Object.entries(PRICES).find(([m]) => modelApi(m, undefined) === api) as [
+    string,
+    (typeof PRICES)[string],
+  ]
   const run = await gateway
     .open({
       label: 'doctor',
       budget_usd: 0.01,
       models: [model],
       prices: { [model]: price },
+      ...(api === 'openai' ? { openai: true } : {}),
       ttl_s: 60,
     })
     .catch((e: unknown) => {
-      if (e instanceof Error && e.message.includes(NO_KEY)) return undefined
+      if (e instanceof Error && e.message.includes(APIS[api].noKey)) return undefined
       throw e
     })
   if (!run) return 'none'
   try {
     const { ANTHROPIC_BASE_URL: base = '', ANTHROPIC_API_KEY: token = '' } = run.env
-    return await ask(base, { 'x-api-key': token }, fetcher)
+    return await ask(
+      `${base}${APIS[api].route}${APIS[api].models}`,
+      { 'x-api-key': token },
+      fetcher,
+    )
   } finally {
     await run.close().catch(() => undefined)
   }

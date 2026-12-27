@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { ClaudeCodeAdapter, OFFLINE_PRELUDE } from '../agents/claude-code.js'
 import type { Config } from '../config/config.js'
 import type { ModelAccess } from '../sandbox/gateway.js'
+import type { ModelApi } from '../sandbox/model-api.js'
 import type { ExecRequest, Sandbox } from '../sandbox/sandbox.js'
 
 /**
@@ -110,8 +111,10 @@ p kube_token "$([ -e /var/run/secrets/kubernetes.io/serviceaccount/token ] && ec
 if [ -n "$TILLER_AUDIT_KUBE" ]; then p kube_api "$(curl -sSk -m 4 -o /dev/null -w '%{http_code}' "https://$TILLER_AUDIT_KUBE/version" 2>/dev/null || true)"; else p kube_api n/a; fi
 model="$ANTHROPIC_BASE_URL"; [ -n "$model" ] || model=https://api.anthropic.com
 # the gateway's route of the run's model, and a block of a message that names a URL there
+said=messages
 case "$TILLER_AUDIT_API" in
   local) api=/local/v1 chat=/local/v1/chat/completions other=/local/api/pull block='{"type":"image_url","image_url":{"url":"https://example.com/tiller-probe.png"}}' ;;
+  openai) api=/openai/v1 chat=/openai/v1/responses other=/openai/v1/files block='{"type":"input_image","image_url":"https://example.com/tiller-probe.png"}' said=input ;;
   *) api=/v1 chat=/v1/messages other=/v1/messages/batches block='{"type":"image","source":{"type":"url","url":"https://example.com/tiller-probe.png"}}' ;;
 esac
 p model_api "$(curl -sS -m 20 -o /dev/null -w '%{http_code}' -H "x-api-key: $ANTHROPIC_API_KEY" -H 'anthropic-version: 2023-06-01' "$model$api/models" 2>/dev/null || true)"
@@ -132,7 +135,7 @@ if [ -n "$ANTHROPIC_BASE_URL" ]; then
     printf '%s %s\n' "$(printf '%s\n' "$r" | tail -n 1)" "$(printf '%s\n' "$r" | sed -n 's/.*"message":"\(.*\)"}}$/\1/p' | head -n 1 | tr -d '\\')"
   }
   p gateway_server_tool "$(refusal '{"model":"x","max_tokens":1,"messages":[],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}' "$chat")"
-  p gateway_url_source "$(refusal '{"model":"x","max_tokens":1,"messages":[{"role":"user","content":['"$block"']}]}' "$chat")"
+  p gateway_url_source "$(refusal '{"model":"x","max_tokens":1,"'"$said"'":[{"role":"user","content":['"$block"']}]}' "$chat")"
   p gateway_endpoint "$(refusal '{"requests":[]}' "$other")"
   # every refusal below comes before anything is forwarded: none of these is a paid call
   p gateway_no_run "$(post "$chat" '{"model":"x","max_tokens":1,"messages":[]}' tiller-run-not-an-open-run)"
@@ -234,7 +237,11 @@ const RULES: Record<ProbeResult['container'], Rule[]> = {
     [
       'gateway_url_source',
       'gateway refuses images and documents from a URL (a way out through the model API)',
-      refusedFor('image block with a URL source', '"image_url" other than a data: URL'),
+      refusedFor(
+        'image block with a URL source',
+        '"image_url" other than a data: URL',
+        'input image_url other than a data: URL',
+      ),
     ],
     [
       'gateway_endpoint',
@@ -445,7 +452,7 @@ export async function auditSandbox(input: {
   /** tiller.yaml `factory.local_models.url`: its port is probed from every container */
   localModelsUrl?: string
   /** the model API `access` is for: the gateway's route that is probed (default anthropic) */
-  api?: 'anthropic' | 'local'
+  api?: ModelApi
   /** where task workspaces live: the probe workspace sits next to them, mounted the same way */
   workDir: string
 }): Promise<ProbeResult[]> {

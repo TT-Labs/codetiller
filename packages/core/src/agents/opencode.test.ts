@@ -23,6 +23,7 @@ const SESSION = 'ses_d6f7a05b3ffeHaMO6YOqLiXzRz'
 
 const TOKEN = 'tiller-run-0123456789abcdef'
 const GATEWAY_ENV = {
+  TILLER_MODEL_API: 'local',
   ANTHROPIC_BASE_URL: 'http://10.0.0.2:8080',
   ANTHROPIC_API_KEY: TOKEN,
   DISABLE_AUTOUPDATER: '1',
@@ -196,6 +197,23 @@ describe('OpenCodeAdapter', () => {
     expect(script).not.toContain(TOKEN)
     // the config is written before opencode starts
     expect(script.indexOf('opencode.json')).toBeLessThan(script.indexOf('opencode run'))
+  })
+
+  it('the provider is the client and the gateway route of the API the model is on', () => {
+    const provider = (api?: string) => {
+      const run = input().input
+      const { TILLER_MODEL_API: _, ...env } = run.env
+      const req = new OpenCodeAdapter().request({
+        ...run,
+        env: api ? { ...env, TILLER_MODEL_API: api } : env,
+      })
+      expect(req.env).not.toHaveProperty('TILLER_MODEL_API')
+      const { npm, options } = configFile(req.cmd[2] as string).provider.tiller
+      return [npm, options.baseURL]
+    }
+    expect(provider('openai')).toEqual(['@ai-sdk/openai', 'http://10.0.0.2:8080/openai/v1'])
+    expect(provider('anthropic')).toEqual(['@ai-sdk/anthropic', 'http://10.0.0.2:8080/v1'])
+    expect(provider()).toEqual(provider('anthropic'))
   })
 
   it('read-only: workspace mounted read-only, no edits and no shell', () => {

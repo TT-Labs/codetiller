@@ -335,6 +335,7 @@ export function modelGateway(key: string, owner?: string): ModelGateway | undefi
   if (NETWORKS !== 'shared') removeOwnNetworksAtExit()
   return new DockerGateway({
     key,
+    openaiKey: process.env.OPENAI_API_KEY,
     name: serviceName('gateway'),
     script: resolve(ROOT, 'images', 'gateway', 'gateway.ts'),
     // the local model server, when tiller.yaml names one: served at /local/v1
@@ -698,8 +699,8 @@ export const REFUSED_CREDENTIAL: Record<GitHubAuth['kind'], { name: string; fix:
 }
 
 /**
- * Factory over tiller.db; agents run only when there is a model: ANTHROPIC_API_KEY is set, or
- * tiller.yaml names local models. With a GitHub
+ * Factory over tiller.db; agents run only when there is a model: ANTHROPIC_API_KEY or
+ * OPENAI_API_KEY is set, or tiller.yaml names local models. With a GitHub
  * credential (`githubAuth`, never passed to the agent) branches are pushed, draft PRs opened and
  * labelled issues of the tiller.yaml projects imported.
  */
@@ -716,9 +717,8 @@ export function openFactory(
   const forge = github ? new GitHubForge(github) : undefined
   const settings = { ...loadFactoryConfig(), prices: loadPrices() }
   if (opts.worker) loadRunVolumeDays()
-  // a local model is reached through the gateway only (TILLER_EGRESS=direct has none)
-  const local = Boolean(settings.localModels?.models.length)
-  const gateway = key || ON_KUBERNETES || local ? modelGateway(key, owner) : undefined
+  const gateway =
+    key || ON_KUBERNETES || otherModels(settings.localModels) ? modelGateway(key, owner) : undefined
   const canRun = Boolean(key || gateway)
   // last: a tiller.yaml that is refused leaves the database as it is, not migrated by a release
   // that then does not start
@@ -782,15 +782,20 @@ export function anthropicKey(): string {
   return key
 }
 
-/** The Anthropic key of a command that runs an agent; empty when there are only local models. */
+/** Models there are without an Anthropic key; reached through the gateway only (TILLER_EGRESS=direct has none). */
+const otherModels = (local: LocalModels | undefined): boolean =>
+  process.env.TILLER_EGRESS !== 'direct' &&
+  Boolean(process.env.OPENAI_API_KEY || local?.models.length)
+
+/** The Anthropic key of a command that runs an agent; empty when there are only other models. */
 export function modelKey(): string {
   const key = process.env.ANTHROPIC_API_KEY ?? ''
-  const local = loadLocalModels()?.models.length && modelGateway(key)
-  if (!key && !ON_KUBERNETES && !local) throw new UserError(`no model to run on: ${NO_MODEL}`)
+  if (!key && !ON_KUBERNETES && !otherModels(loadLocalModels()))
+    throw new UserError(`no model to run on: ${NO_MODEL}`)
   return key
 }
 
-/** The credentials of a run, as the factory holds them: none for local models alone. */
+/** The credentials of a run, as the factory holds them: none without an Anthropic key: the gateway holds the others. */
 export const modelEnv = (key: string): Record<string, string> =>
   key ? { ANTHROPIC_API_KEY: key } : {}
 

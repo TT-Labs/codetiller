@@ -1,3 +1,5 @@
+import { MODEL_API_ENV } from '../sandbox/gateway.js'
+import type { ModelApi } from '../sandbox/model-api.js'
 import type { ExecRequest } from '../sandbox/sandbox.js'
 import { UserError } from '../util/errors.js'
 import type { AgentAdapter, AgentExit, AgentResult, AgentRunInput } from './agent.js'
@@ -5,7 +7,7 @@ import { OFFLINE_PRELUDE } from './claude-code.js'
 
 /** What a run on an `opencode` config stops with when there is no model gateway to route it. */
 export const OPENCODE_NEEDS_GATEWAY =
-  'the opencode harness runs through the model gateway only (its local route): run it with the gateway, or the task with a claude-code config'
+  'the opencode harness runs through the model gateway only: run it with the gateway, or the task with a claude-code config'
 
 /** where the per-task state dir is mounted; XDG dirs (config, sessions) live under it */
 const STATE_DIR = '/tiller/opencode'
@@ -122,18 +124,32 @@ export const openCodeDenied = (readOnly?: boolean) =>
   readOnly ? ['webfetch', 'edit', 'bash'] : ['webfetch']
 
 /**
- * `opencode.json`: one provider, `tiller`, that is the gateway's OpenAI-compatible local route.
+ * The gateway's route of each model API and OpenCode's client for it, all built into 2.2.5. Under
+ * a provider name of our own: with its built-in `openai` and `anthropic` it asks a second, smaller
+ * model for the session's title, and `openai` tries a websocket first; the gateway refuses both.
+ */
+const ROUTES: Record<ModelApi, { npm: string; path: string }> = {
+  local: { npm: '@ai-sdk/openai-compatible', path: '/local/v1' },
+  openai: { npm: '@ai-sdk/openai', path: '/openai/v1' },
+  anthropic: { npm: '@ai-sdk/anthropic', path: '/v1' },
+}
+
+/**
+ * `opencode.json`: one provider, `tiller`, that is the gateway's route of the run's model.
  * The key is a reference to the env var, so the run token never lands in the file (or the
  * state dir it is in). `contextFile`: read as instructions (the repository's `AGENTS.md` with the
  * factory's skills); project config is off, so OpenCode does not find it by itself. A file that
  * is not there is skipped.
  */
 export function openCodeConfig(opts: {
-  baseURL: string
+  /** the gateway's address */
+  gateway: string
+  api: ModelApi
   model: string
   readOnly?: boolean
   contextFile?: string
 }) {
+  const route = ROUTES[opts.api]
   return {
     $schema: 'https://opencode.ai/config.json',
     autoupdate: false,
@@ -141,9 +157,12 @@ export function openCodeConfig(opts: {
     ...(opts.contextFile ? { instructions: [opts.contextFile] } : {}),
     provider: {
       tiller: {
-        npm: '@ai-sdk/openai-compatible',
+        npm: route.npm,
         name: 'tiller gateway',
-        options: { baseURL: opts.baseURL, apiKey: '{env:TILLER_RUN_TOKEN}' },
+        options: {
+          baseURL: `${opts.gateway.replace(/\/+$/, '')}${route.path}`,
+          apiKey: '{env:TILLER_RUN_TOKEN}',
+        },
         models: { [opts.model]: { name: opts.model } },
       },
     },
@@ -156,7 +175,7 @@ const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 export class OpenCodeAdapter implements AgentAdapter {
   readonly harness = 'opencode' as const
-  /** the model is reached through the gateway's local route; direct access has no such thing */
+  /** the config written for it names the gateway's routes; direct access has no such thing */
   readonly needsGateway = OPENCODE_NEEDS_GATEWAY
 
   /** The container an agent runs in; public so tests (and audits) see exactly what runs. */
@@ -178,7 +197,8 @@ export class OpenCodeAdapter implements AgentAdapter {
     }
     const file = JSON.stringify(
       openCodeConfig({
-        baseURL: `${gatewayBase.replace(/\/+$/, '')}/local/v1`,
+        gateway: gatewayBase,
+        api: (env[MODEL_API_ENV] ?? 'anthropic') as ModelApi,
         model: config.model,
         readOnly,
         // a reader gets none of the tree it reads as instructions
@@ -202,8 +222,13 @@ export class OpenCodeAdapter implements AgentAdapter {
       `echo "${VERSION_MARK} $(opencode --version 2>/dev/null)" >&2`,
       opencode,
     ]
-    // the run token under its own name only: nothing in the container speaks Anthropic
-    const { ANTHROPIC_BASE_URL: _base, ANTHROPIC_API_KEY: _key, ...rest } = env
+    // the run token under its own name only
+    const {
+      ANTHROPIC_BASE_URL: _base,
+      ANTHROPIC_API_KEY: _key,
+      [MODEL_API_ENV]: _api,
+      ...rest
+    } = env
     return {
       image,
       cmd: ['sh', '-c', steps.join('\n')],
@@ -241,7 +266,7 @@ export class OpenCodeAdapter implements AgentAdapter {
     )
     return {
       exit: openCodeExit(res, s),
-      // a local model costs nothing at the agent's end; the gateway's count replaces this
+      // OpenCode has no prices of the model; the gateway's count replaces this
       cost_usd: 0,
       cost_source: 'reported',
       input_tokens: s.input_tokens,

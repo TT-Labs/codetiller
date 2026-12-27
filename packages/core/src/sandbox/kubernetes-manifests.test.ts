@@ -135,11 +135,16 @@ it("the registry proxy is given a secret of its own, never the gateway's", async
     optional: true,
   })
   const gateway = await envOf('gateway.yaml')
-  expect(secretKeys(gateway).sort()).toEqual(['ANTHROPIC_API_KEY', 'TILLER_GATEWAY_ADMIN_TOKEN'])
+  expect(secretKeys(gateway).sort()).toEqual([
+    'ANTHROPIC_API_KEY',
+    'OPENAI_API_KEY',
+    'TILLER_GATEWAY_ADMIN_TOKEN',
+  ])
   // a gateway of local models alone starts without a key, one without a local server too
   const optional = (name: string) =>
     gateway.find((e) => e.name === name)?.valueFrom as Record<string, { optional?: boolean }>
   expect(optional('ANTHROPIC_API_KEY').secretKeyRef?.optional).toBe(true)
+  expect(optional('OPENAI_API_KEY').secretKeyRef?.optional).toBe(true)
   expect(optional('TILLER_LOCAL_UPSTREAM').configMapKeyRef).toEqual({
     name: 'tiller-local-models',
     key: 'url',
@@ -150,6 +155,7 @@ it("the registry proxy is given a secret of its own, never the gateway's", async
   expect(factory).toContain('TILLER_GATEWAY_ADMIN_TOKEN')
   expect(factory).toContain('TILLER_REGISTRY_ADMIN_TOKEN')
   expect(factory).not.toContain('ANTHROPIC_API_KEY')
+  expect(factory).not.toContain('OPENAI_API_KEY')
 })
 
 it("tells a registry secret that is missing, too short or the gateway's from one of its own", async () => {

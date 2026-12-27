@@ -116,9 +116,7 @@ export function FactoryStatus() {
               : 'not running here: queued tasks wait for `tiller ui`, `tiller daemon` or `tiller task run`'}
           </Row>
           <Row label="Model" tone={data.canRun ? 'ok' : 'warn'}>
-            {data.canRun
-              ? 'configured'
-              : 'no ANTHROPIC_API_KEY and no local models: runs stay queued'}
+            {data.canRun ? 'configured' : 'no model key and no local models: runs stay queued'}
           </Row>
           <Row label="GitHub" tone={github ? 'ok' : 'off'}>
             {!github

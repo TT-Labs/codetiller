@@ -1,0 +1,6 @@
+# OpenCode on an OpenAI model. Needs OPENAI_API_KEY and the model gateway. OpenCode has no turn
+# limit: `timeout_s` and `budget_usd` stop a run.
+name: opencode-gpt
+extends: default
+harness: opencode
+model: gpt-6.2-sol

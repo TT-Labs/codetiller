@@ -1,0 +1,6 @@
+# OpenCode on an Anthropic model, with the key and prices of the Claude Code configs. OpenCode has no
+# turn limit: `timeout_s` and `budget_usd` stop a run.
+name: opencode-claude
+extends: default
+harness: opencode
+model: claude-sonnet-5-5

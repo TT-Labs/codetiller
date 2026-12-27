@@ -1,4 +1,3 @@
-import type { Harness } from '../config/config.js'
 import { UserError } from '../util/errors.js'
 
 /**
@@ -14,7 +13,7 @@ export interface LocalModels {
 
 /** What an installation without any model is told: one of these is enough. */
 export const NO_MODEL =
-  'set ANTHROPIC_API_KEY (.env), or factory.local_models in tiller.yaml for models you run yourself (not with TILLER_EGRESS=direct)'
+  'set ANTHROPIC_API_KEY or OPENAI_API_KEY (.env), or factory.local_models in tiller.yaml for models you run yourself (with TILLER_EGRESS=direct only the Anthropic key works)'
 
 const fail = (what: string): never => {
   throw new UserError(`tiller.yaml factory.local_models${what}`)
@@ -59,19 +58,3 @@ export function localModelsSetting(raw: unknown): LocalModels | undefined {
 /** Is `model` served by the local model server? */
 export const isLocalModel = (model: string, local: LocalModels | undefined) =>
   Boolean(local?.models.includes(model))
-
-/**
- * Harnesses that speak the Anthropic Messages API only: the gateway refuses that API to a run on
- * a local model, so such a run would fail at its first call.
- */
-const ANTHROPIC_ONLY: readonly Harness[] = ['claude-code']
-
-/** Why `harness` cannot run the local model `model`, or undefined when it can (or it is not local). */
-export function localModelRefusal(
-  model: string,
-  harness: Harness,
-  local: LocalModels | undefined,
-): string | undefined {
-  if (!isLocalModel(model, local) || !ANTHROPIC_ONLY.includes(harness)) return undefined
-  return `model ${model.slice(0, 80)} runs on the local model server (factory.local_models) and ${harness} speaks the Anthropic API only: choose it for a task whose agent config runs opencode (configs/opencode-local.yaml)`
-}

@@ -38,12 +38,19 @@ it('`tiller gateway stop` names the containers of an older release that are ther
   expect(await olderServices(() => Promise.reject(new Error('no docker')))).toEqual([])
 })
 
-it('`tiller audit` opens its runs on a local model only where there is no Anthropic key', () => {
+it('`tiller audit` opens its runs on a model there is a key for, or a local one', () => {
   const config = { model: 'claude-sonnet-5-5', harness: 'claude-code' } as Config
   const local = { url: 'http://h/v1', models: ['m', 'n'] }
-  expect(probedConfig(config, true, local)).toBe(config)
-  expect(probedConfig(config, false, local)).toEqual({ model: 'm', harness: 'opencode' })
+  const none = { anthropic: false, openai: false }
+  expect(probedConfig(config, { anthropic: true, openai: false }, local)).toBe(config)
+  expect(probedConfig(config, none, local)).toEqual({ model: 'm', harness: 'opencode' })
   const own = { model: 'n', harness: 'opencode' } as Config
-  expect(probedConfig(own, false, local)).toBe(own)
-  expect(probedConfig(config, false, undefined)).toBe(config)
+  expect(probedConfig(own, none, local)).toBe(own)
+  expect(probedConfig(config, none, undefined)).toBe(config)
+  expect(probedConfig(config, { anthropic: false, openai: true })).toEqual({
+    model: 'gpt-6-luna',
+    harness: 'opencode',
+  })
+  const gpt = { model: 'gpt-6.2-sol', harness: 'opencode' } as Config
+  expect(probedConfig(gpt, { anthropic: true, openai: true }, local)).toBe(gpt)
 })

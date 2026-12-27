@@ -1,7 +1,8 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import type { Harness } from '../config/config.js'
-import { isLocalModel, type LocalModels } from '../sandbox/local-models.js'
+import type { LocalModels } from '../sandbox/local-models.js'
+import { modelApi } from '../sandbox/model-api.js'
 import { UserError } from '../util/errors.js'
 import { globProblem, matchGlobs } from '../util/glob.js'
 import type { Said } from './model.js'
@@ -557,7 +558,7 @@ export type ReviewOverride = z.infer<typeof ReviewSettingsSchema>
 /**
  * The harness the second reader runs on: with a model of its own (`review.model`), the harness
  * of that model, whatever the task's harness: OpenCode for a model of the local model server
- * (`factory.local_models`), else Claude Code. Without one, the task's harness.
+ * (`factory.local_models`) or of OpenAI, else Claude Code. Without one, the task's harness.
  */
 export function readerHarness(
   model: string | undefined,
@@ -565,7 +566,7 @@ export function readerHarness(
   local: LocalModels | undefined,
 ): Harness {
   if (model === undefined) return task
-  return isLocalModel(model, local) ? 'opencode' : 'claude-code'
+  return modelApi(model, local) === 'anthropic' ? 'claude-code' : 'opencode'
 }
 
 /**

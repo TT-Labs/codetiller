@@ -45,16 +45,30 @@ function openaiUsage(u: unknown): Usage | undefined {
 
 /**
  * What a Responses API `usage` says, in the fields the gateway counts: its `input_tokens`
- * include the cached ones, which are counted as cache reads.
+ * include the cached ones, which are counted as cache reads, and those written to the cache, which
+ * GPT-5.6 and later bill apart: for 30 minutes (the gateway's shorter rate) or for 12 hours.
  */
 export function responsesUsage(u: unknown): Usage | undefined {
   if (!isObject(u)) return undefined
   const input = num(u.input_tokens)
   const details = u.input_tokens_details
-  const cached = Math.min(isObject(details) ? num(details.cached_tokens) : 0, input)
+  const of = (from: unknown, field: string) => (isObject(from) ? num(from[field]) : 0)
+  const cached = Math.min(of(details, 'cached_tokens'), input)
+  const written = Math.min(of(details, 'cache_write_tokens'), input - cached)
+  const ttl = isObject(details) ? details.cache_write_tokens_details : undefined
+  const long = Math.min(of(ttl, 'ttl_12h_tokens'), written)
   return {
-    input_tokens: input - cached,
+    input_tokens: input - cached - written,
     cache_read_input_tokens: cached,
+    ...(written
+      ? {
+          cache_creation_input_tokens: written,
+          cache_creation: {
+            ephemeral_5m_input_tokens: written - long,
+            ephemeral_1h_input_tokens: long,
+          },
+        }
+      : {}),
     output_tokens: num(u.output_tokens),
   }
 }

@@ -209,6 +209,7 @@ export {
   localModelsSetting,
   NO_MODEL,
 } from './sandbox/local-models.js'
+export { type ModelApi, modelApi } from './sandbox/model-api.js'
 export { removeOwnNetworksAtExit } from './sandbox/network.js'
 export {
   PRICES,

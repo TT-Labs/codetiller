@@ -104,7 +104,7 @@ as_root -v "$(dirname "$home"):/parent" "$image" -c '
   chown 1000:1000 "$dir"
   chmod 750 "$dir"
   if [ ! -e "$dir/.env" ]; then
-    printf "%s\n" "# secrets of the factory; never given to an agent" "ANTHROPIC_API_KEY=" "TILLER_GITHUB_TOKEN=" > "$dir/.env"
+    printf "%s\n" "# secrets of the factory; never given to an agent" "ANTHROPIC_API_KEY=" "OPENAI_API_KEY=" "TILLER_GITHUB_TOKEN=" > "$dir/.env"
     chown 1000:1000 "$dir/.env"
     chmod 600 "$dir/.env"
     echo "created $1/.env: put the model key and the GitHub token into it"

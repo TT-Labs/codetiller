@@ -17,7 +17,6 @@ import {
   GitHubAppAuth,
   GitHubAppSetupError,
   GitHubForge,
-  isLocalModel,
   LOCAL_IMAGE,
   type LocalModels,
   loadConfig,
@@ -25,6 +24,7 @@ import {
   type ModelGateway,
   missingCommands,
   modelAccess,
+  modelApi,
   NO_MODEL,
   olderImages,
   onboardedRepos,
@@ -79,12 +79,18 @@ export function uiSite(url: string | undefined): URL | undefined {
 }
 
 /**
- * The agent config `tiller audit` opens its runs with: the one asked for, or, without an Anthropic
- * key, that one on the first local model. The boundary is the same for either.
+ * The agent config `tiller audit` opens its runs with: the one asked for, or, when its model's API
+ * has no key, that one on a model there is: the first local one, else one of OpenAI's. The
+ * boundary is the same for each.
  */
-export function probedConfig(config: Config, anthropic: boolean, local?: LocalModels): Config {
-  const model = local?.models[0]
-  if (anthropic || isLocalModel(config.model, local) || !model) return config
+export function probedConfig(
+  config: Config,
+  keys: { anthropic: boolean; openai: boolean },
+  local?: LocalModels,
+): Config {
+  const api = modelApi(config.model, local)
+  const model = local?.models[0] ?? (keys.openai ? 'gpt-6-luna' : undefined)
+  if (api === 'local' || keys[api] || !model) return config
   return { ...config, harness: 'opencode', model }
 }
 
@@ -103,7 +109,9 @@ export function uiPort(port: string): number {
 export function secretPlace(variable: string, namespace: string): string {
   if (variable.startsWith('TILLER_GITHUB_APP_'))
     return `the Secret tiller-github-app (keys app-id and private-key.pem), then kubectl -n ${namespace} rollout restart deploy/tiller`
-  const reads = variable === 'ANTHROPIC_API_KEY' ? 'tiller-gateway' : 'tiller'
+  const reads = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'].includes(variable)
+    ? 'tiller-gateway'
+    : 'tiller'
   return `the Secret tiller-secrets: kubectl -n ${namespace} patch secret tiller-secrets --type merge -p '{"stringData":{"${variable}":"..."}}' && kubectl -n ${namespace} rollout restart deploy/${reads}`
 }
 
@@ -380,6 +388,12 @@ export function register(program: Command) {
             ? askThroughGateway(gateway)
             : askWithKey(process.env.ANTHROPIC_API_KEY ?? '')
         },
+        askOpenaiKey: async () => {
+          const gateway = ON_KUBERNETES ? modelGateway('') : undefined
+          if (gateway) return askThroughGateway(gateway, fetch, 'openai')
+          const key = process.env.OPENAI_API_KEY
+          return key ? askWithKey(key, fetch, 'openai') : 'none'
+        },
         forge: github && ('problem' in github ? github : github.kind),
         ...(github instanceof GitHubAppAuth
           ? {
@@ -495,14 +509,16 @@ export function register(program: Command) {
         : opts.image
       const localModels = loadLocalModels()
       const gateway = modelGateway(key)
-      // on Kubernetes only the gateway knows whether there is a key
-      const anthropic = ON_KUBERNETES
-        ? (await askThroughGateway(gateway as ModelGateway)) !== 'none'
-        : Boolean(key)
+      // on Kubernetes only the gateway knows which keys there are
+      const held = async (api: 'anthropic' | 'openai') =>
+        (await askThroughGateway(gateway as ModelGateway, fetch, api)) !== 'none'
+      const keys = ON_KUBERNETES
+        ? { anthropic: await held('anthropic'), openai: await held('openai') }
+        : { anthropic: Boolean(key), openai: Boolean(process.env.OPENAI_API_KEY) }
       // a run as the factory would open it: one model, a budget no probe gets near
       const config = probedConfig(
         await loadConfig(own('configs', `${opts.config}.yaml`)),
-        anthropic,
+        keys,
         localModels,
       )
       const openRun = (label: string) =>
@@ -532,7 +548,7 @@ export function register(program: Command) {
         workDir: resolve('.cache', 'work'),
         // its port must answer the gateway only, never a container that runs the agent's code
         localModelsUrl: localModels?.url,
-        api: isLocalModel(config.model, localModels) ? 'local' : 'anthropic',
+        api: modelApi(config.model, localModels),
       }).finally(async () => {
         // both runs end with the probes, whether they ran or not: on a docker host each has a network
         await access.close().catch(() => undefined)
@@ -617,9 +633,9 @@ export function register(program: Command) {
         )
       const localModels = loadLocalModels()
       const config = await loadConfig(own('configs', `${opts.config}.yaml`))
-      if (isLocalModel(config.model, localModels))
+      if (modelApi(config.model, localModels) !== 'anthropic')
         throw new UserError(
-          `configs/${opts.config}.yaml runs the local model ${config.model}, and the cases go to the gateway's Anthropic route: name a config of an Anthropic model (--config opus)`,
+          `configs/${opts.config}.yaml runs ${config.model}, and the cases go to the gateway's Anthropic route: name a config of an Anthropic model (--config opus)`,
         )
       // a run as the factory opens it: the config's model, a budget no case gets near. A few cases
       // are passed on to the provider: with a placeholder key they cost nothing

@@ -782,6 +782,32 @@ it("a repository's line says what GitHub said, and tells a refused token from on
   })
 })
 
+it('an OpenAI key is asked about where there is one', async () => {
+  const check = async (askOpenaiKey?: DoctorInput['askOpenaiKey'], over = {}) =>
+    (await doctor(await input({ ...(askOpenaiKey ? { askOpenaiKey } : {}), ...over }))).find(
+      (c) => c.name === 'openai key',
+    )
+  expect(await check()).toBeUndefined()
+  expect(await check(async () => 'none')).toBeUndefined()
+  expect(await check(async () => 'accepted')).toMatchObject({ status: 'ok' })
+  expect(await check(async () => 'refused')).toMatchObject({
+    status: 'FAIL',
+    detail: expect.stringContaining('OPENAI_API_KEY'),
+  })
+  expect(await check(() => Promise.reject(new Error('ENOTFOUND')))).toMatchObject({
+    status: 'warn',
+    detail: expect.stringContaining('ENOTFOUND'),
+  })
+  // the default config on a model whose API has no key
+  const checks = await doctor(
+    await input({
+      askOpenaiKey: async () => 'none',
+      defaultConfig: { model: 'gpt-6.2-sol', harness: 'opencode' },
+    }),
+  )
+  expect(checks.find((c) => c.name === 'default config')).toMatchObject({ status: 'warn' })
+})
+
 it('the model key is asked about, not only looked for', async () => {
   const check = async (over: Partial<DoctorInput>) =>
     (await doctor(await input(over))).find((c) => c.name === 'model key')
@@ -826,6 +852,13 @@ it('the model key is asked about, not only looked for', async () => {
       status: 'FAIL',
     })
   }
+  // nor where there is an OpenAI key
+  expect(
+    await check({ modelKey: false, askOpenaiKey: async () => 'accepted' as const }),
+  ).toMatchObject({
+    status: 'ok',
+    detail: 'ANTHROPIC_API_KEY is not set: tasks run on OpenAI models only',
+  })
   // no key: nothing to ask with
   expect(await check({ modelKey: false, askModelKey: async () => 'accepted' })).toMatchObject({
     status: 'FAIL',

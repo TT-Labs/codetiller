@@ -202,9 +202,13 @@ it("forwards responses and the model list to OpenAI with the gateway's key", asy
   expect(seen.length).toBe(before + 2)
   const [call, list] = seen.slice(before)
   expect(call).toMatchObject({ to: 'openai', method: 'POST', url: '/v1/responses' })
-  // nothing is stored at OpenAI, and no metadata is left there
+  // nothing is stored at OpenAI, no metadata is left there, and the tier is the one budgeted
   const { metadata: _, ...rest } = body
-  expect(JSON.parse(call?.body ?? '')).toEqual({ ...rest, store: false })
+  expect(JSON.parse(call?.body ?? '')).toEqual({
+    ...rest,
+    store: false,
+    service_tier: 'default',
+  })
   // of the agent's headers only these three pass; the rest is the gateway's own
   expect(call?.headers).toMatchObject({
     authorization: 'Bearer REAL-OPENAI-KEY',
@@ -518,6 +522,24 @@ it('counts usage from a JSON answer and from the response.completed event of a s
   expect(
     gw.responsesUsage({ input_tokens: 5, input_tokens_details: { cached_tokens: 9 } }),
   ).toEqual({ input_tokens: 0, cache_read_input_tokens: 5, output_tokens: 0 })
+  // what was written to the cache is billed apart, by how long it is kept
+  expect(
+    gw.responsesUsage({
+      input_tokens: 100,
+      input_tokens_details: {
+        cached_tokens: 20,
+        cache_write_tokens: 70,
+        cache_write_tokens_details: { ttl_30m_tokens: 40, ttl_12h_tokens: 30 },
+      },
+      output_tokens: 1,
+    }),
+  ).toEqual({
+    input_tokens: 10,
+    cache_read_input_tokens: 20,
+    cache_creation_input_tokens: 70,
+    cache_creation: { ephemeral_5m_input_tokens: 40, ephemeral_1h_input_tokens: 30 },
+    output_tokens: 1,
+  })
 })
 
 it('charges a stream cut off before its usage its reservation; an error costs nothing', async () => {
@@ -536,6 +558,7 @@ it('charges a stream cut off before its usage its reservation; an error costs no
   // the reservation is counted on the request as the agent sent it
   const sent = { ...JSON.parse(seen.at(-1)?.body ?? '{}') }
   delete sent.store
+  delete sent.service_tier
   const bytes = JSON.stringify(sent).length
   abort.abort()
   await new Promise((r) => setTimeout(r, 30))
@@ -565,6 +588,7 @@ it('reserves a fixed allowance of input tokens for each input_image', async () =
     await res.body?.getReader().read()
     const sent = { ...JSON.parse(seen.at(-1)?.body ?? '{}') }
     delete sent.store
+    delete sent.service_tier
     abort.abort()
     await new Promise((r) => setTimeout(r, 30))
     return {

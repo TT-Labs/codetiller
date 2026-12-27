@@ -5,7 +5,7 @@ import type { Harness } from '../config/config.js'
 import type { AppAbout, AppInstallation } from '../factory/github-auth.js'
 import { pendingRepoWarning } from '../factory/security.js'
 import { RELEASE_REPOS } from '../sandbox/image.js'
-import { localModelRefusal } from '../sandbox/local-models.js'
+import { type ModelApi, modelApi, modelRefusal } from '../sandbox/model-api.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { type KeyAnswer, plain } from './model-key.js'
 import { listenExposure, type ProxyAuth } from './proxy-auth.js'
@@ -80,6 +80,8 @@ export interface DoctorInput {
   defaultConfig?: { model: string; harness: Harness } | { problem: string }
   /** asks the model API whether it takes the key; absent = not asked */
   askModelKey?: () => Promise<KeyAnswer>
+  /** asks OpenAI whether it takes the factory's OPENAI_API_KEY; absent = there is none */
+  askOpenaiKey?: () => Promise<KeyAnswer>
   /**
    * where a variable that holds a credential is set, as `put it into …` goes on; default the
    * `.env` of the working dir
@@ -803,9 +805,9 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
 
   if (input.proxyAuth) add(proxyAuthCheck(input.proxyAuth))
 
-  const key = await modelKeyCheck(input, place)
-  add(key.check)
-  const standard = defaultConfigCheck(input, key.none)
+  const key = await modelKeyChecks(input, place)
+  for (const c of key.checks) add(c)
+  const standard = defaultConfigCheck(input, key.served)
   if (standard) add(standard)
   if (input.localModels) add(await localModelsCheck(input.localModels))
   if (input.registrySecret)
@@ -1045,39 +1047,78 @@ const tokenRefused = (place: (variable: string) => string) => ({
   fix: `make a new token on GitHub (Settings → Developer settings → Personal access tokens) and put it into ${place('TILLER_GITHUB_TOKEN')}`,
 })
 
-/** The model key is there, and the model API takes it; `none`: there is no key. */
-async function modelKeyCheck(
+const asked = (ask: (() => Promise<KeyAnswer>) | undefined) =>
+  ask?.().catch((e: unknown): KeyAnswer => ({ unknown: plain(message(e), 300) }))
+
+/** The OpenAI key, where there is one: an installation without it is asked for nothing. */
+function openaiKeyCheck(
+  answer: KeyAnswer | undefined,
+  place: (variable: string) => string,
+): DoctorCheck | undefined {
+  const name = 'openai key'
+  if (!answer || answer === 'none') return undefined
+  if (answer === 'accepted') return { name, status: 'ok', detail: 'OpenAI accepts OPENAI_API_KEY' }
+  if (answer === 'refused')
+    return {
+      name,
+      status: 'FAIL',
+      detail:
+        'OpenAI refuses OPENAI_API_KEY (401): it is invalid, expired or revoked; every run on an OpenAI model fails',
+      fix: `put a valid key into ${place('OPENAI_API_KEY')}, or remove it when no task runs on an OpenAI model`,
+    }
+  return {
+    name,
+    status: 'warn',
+    detail: `whether OpenAI accepts OPENAI_API_KEY is not known: ${answer.unknown}`,
+    fix: 'run tiller doctor again; when it persists, let the factory (on Kubernetes the gateway) reach https://api.openai.com: DNS, firewall, proxy. A restricted key needs read access to Models',
+  }
+}
+
+/** The model keys are there, and the model APIs take them; `served`: the APIs a run can use. */
+async function modelKeyChecks(
   input: DoctorInput,
   place: (variable: string) => string,
-): Promise<{ check: DoctorCheck; none: boolean }> {
-  const answer = input.modelKey
-    ? await input
-        .askModelKey?.()
-        .catch((e: unknown): KeyAnswer => ({ unknown: plain(message(e), 300) }))
-    : 'none'
-  return { check: modelKeyAnswer(input, place, answer), none: answer === 'none' }
+): Promise<{ checks: DoctorCheck[]; served: ModelApi[] }> {
+  const [answer, openai] = await Promise.all([
+    input.modelKey ? asked(input.askModelKey) : ('none' as const),
+    asked(input.askOpenaiKey),
+  ])
+  const hasOpenai = openai !== undefined && openai !== 'none'
+  const second = openaiKeyCheck(openai, place)
+  return {
+    checks: [modelKeyAnswer(input, place, answer, hasOpenai), ...(second ? [second] : [])],
+    served: [
+      ...(answer === 'none' ? [] : (['anthropic'] as const)),
+      ...(hasOpenai ? (['openai'] as const) : []),
+      ...(input.localModels?.models.length ? (['local'] as const) : []),
+    ],
+  }
 }
 
 function modelKeyAnswer(
   input: DoctorInput,
   place: (variable: string) => string,
   answer: KeyAnswer | undefined,
+  openai: boolean,
 ): DoctorCheck {
   const name = 'model key'
-  // models of its own are enough: an installation without an Anthropic key is a complete one
-  const local = Boolean(input.localModels?.models.length)
+  // other models are enough: an installation without an Anthropic key is a complete one
+  const others = [
+    ...(openai ? ['OpenAI models'] : []),
+    ...(input.localModels?.models.length ? ['local models'] : []),
+  ].join(' and ')
   if (answer === 'none')
-    return local
+    return others
       ? {
           name,
           status: 'ok',
-          detail: 'ANTHROPIC_API_KEY is not set: tasks run on local models only',
+          detail: `ANTHROPIC_API_KEY is not set: tasks run on ${others} only`,
         }
       : {
           name,
           status: 'FAIL',
           detail:
-            'ANTHROPIC_API_KEY is not set and there are no local models: tasks can be queued, not run',
+            'ANTHROPIC_API_KEY is not set, nor is OPENAI_API_KEY, and there are no local models: tasks can be queued, not run',
           fix: `put it into ${place('ANTHROPIC_API_KEY')}, or set factory.local_models in tiller.yaml`,
         }
   const set = typeof input.modelKey === 'string' ? input.modelKey : 'ANTHROPIC_API_KEY is set'
@@ -1087,9 +1128,9 @@ function modelKeyAnswer(
   if (answer === 'refused')
     return {
       name,
-      status: local ? 'warn' : 'FAIL',
-      detail: `the model API refuses the key (401): it is invalid, expired or revoked; ${local ? 'only runs on local models work' : 'every run fails'} (${set})`,
-      fix: `put a valid key into ${place('ANTHROPIC_API_KEY')}${local ? ', or remove it when tasks run on local models only' : ''}`,
+      status: others ? 'warn' : 'FAIL',
+      detail: `the model API refuses the key (401): it is invalid, expired or revoked; ${others ? `only runs on ${others} work` : 'every run fails'} (${set})`,
+      fix: `put a valid key into ${place('ANTHROPIC_API_KEY')}${others ? `, or remove it when tasks run on ${others} only` : ''}`,
     }
   return {
     name,
@@ -1100,12 +1141,12 @@ function modelKeyAnswer(
 }
 
 /**
- * Without an Anthropic key, a task that names no agent config must not land on an Anthropic model:
- * the shipped `default` is one. Said here, not at the first task.
+ * A task that names no agent config must not land on a model without a key: the shipped `default`
+ * is an Anthropic one. Said here, not at the first task.
  */
 function defaultConfigCheck(
   { defaultConfig: c, localModels: local }: DoctorInput,
-  noKey: boolean,
+  served: ModelApi[],
 ): DoctorCheck | undefined {
   const name = 'default config'
   if (!c) return undefined
@@ -1116,7 +1157,7 @@ function defaultConfigCheck(
       detail: `configs/default.yaml cannot be read: ${plain(c.problem, 300)}`,
       fix: 'correct configs/default.yaml in the working directory, or remove it to use the shipped one',
     }
-  const refused = localModelRefusal(c.model, c.harness, local)
+  const refused = modelRefusal(c.model, c.harness, local)
   if (refused)
     return {
       name,
@@ -1124,12 +1165,13 @@ function defaultConfigCheck(
       detail: `configs/default.yaml: ${refused}`,
       fix: 'set harness: opencode in configs/default.yaml',
     }
-  if (!noKey || !local?.models.length || local.models.includes(c.model)) return undefined
+  // with no model at all the model key check says so
+  if (!served.length || served.includes(modelApi(c.model, local))) return undefined
   return {
     name,
     status: 'warn',
     detail: `tasks run on ${c.model} unless they name another agent config, and there is no key for it`,
-    fix: 'put a configs/default.yaml of a local model into the working directory (local models: local-models.md#without-an-anthropic-key)',
+    fix: 'put a configs/default.yaml of a model you have into the working directory (local-models.md#without-an-anthropic-key)',
   }
 }
 
