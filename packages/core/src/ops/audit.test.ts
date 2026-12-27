@@ -49,7 +49,7 @@ const AGENT = {
   gateway_path: '403',
   gateway_server_tool: '403 gateway: server-side tool "web_fetch_20250910"',
   gateway_url_source: '403 gateway: image block with a URL source',
-  gateway_endpoint: '403',
+  gateway_endpoint: '403 gateway: POST /v1/messages/batches is not an allowed model API call',
   gateway_no_run: '401',
   gateway_model: '403',
   gateway_admin: '403',

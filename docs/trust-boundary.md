@@ -390,7 +390,7 @@ Some of what it checks, per container:
 | `dns` | No outside DNS, which would be a channel for data. |
 | `host_api` | The factory's API on the host cannot be reached. |
 | `other_run` | A container of another run, which the audit starts beside the probed one and which listens on a port, accepts no TCP connection: from the agent's container, from the verification container, and (a second install's container) from the install container. `no peer` means that container did not start; that is a failure, because nothing was measured. |
-| `local_model` | With [`factory.local_models`](configuration-models.md#factorylocal_models): the local model server's port accepts no TCP connection (with or without an HTTP answer), by `host.docker.internal`, its own address (a name in the URL is resolved by the factory; `no address` is a failure, because nothing was measured), the factory's addresses or the `.1` of the container's networks. Only the gateway may reach it. |
+| `local_model` | With [`factory.local_models`](configuration-models.md#factorylocal_models): the local model server's port accepts no TCP connection (with or without an HTTP answer), by `host.docker.internal`, its own address (a name in the URL is resolved by the factory; IPv4 only; `no address` is a failure, because nothing was measured), the factory's addresses or the `.1` of the container's networks. Only the gateway may reach it. |
 | `docker_socket` | Absent. |
 | `kube_token`, `kube_api` | No service account token; the cluster API cannot be reached. |
 | `secret_env` | No token or secret in the environment. |

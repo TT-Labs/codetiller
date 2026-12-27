@@ -277,6 +277,7 @@ it('there is something to run on with an Anthropic key, or with local models, an
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.stubEnv('TILLER_EGRESS', 'direct')
   expect(canRun()).toBe(false)
+  expect(() => modelKey()).toThrow(/TILLER_EGRESS=direct/)
   vi.stubEnv('TILLER_EGRESS', undefined)
   expect(modelKey()).toBe('')
   expect(modelEnv(modelKey())).toEqual({})

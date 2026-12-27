@@ -14,7 +14,7 @@ export interface LocalModels {
 
 /** What an installation without any model is told: one of these is enough. */
 export const NO_MODEL =
-  'set ANTHROPIC_API_KEY (.env), or factory.local_models in tiller.yaml for models you run yourself'
+  'set ANTHROPIC_API_KEY (.env), or factory.local_models in tiller.yaml for models you run yourself (not with TILLER_EGRESS=direct)'
 
 const fail = (what: string): never => {
   throw new UserError(`tiller.yaml factory.local_models${what}`)

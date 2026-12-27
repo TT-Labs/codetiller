@@ -785,8 +785,8 @@ export function anthropicKey(): string {
 /** The Anthropic key of a command that runs an agent; empty when there are only local models. */
 export function modelKey(): string {
   const key = process.env.ANTHROPIC_API_KEY ?? ''
-  if (!key && !ON_KUBERNETES && !loadLocalModels()?.models.length)
-    throw new UserError(`no model to run on: ${NO_MODEL}`)
+  const local = loadLocalModels()?.models.length && modelGateway(key)
+  if (!key && !ON_KUBERNETES && !local) throw new UserError(`no model to run on: ${NO_MODEL}`)
   return key
 }
 
