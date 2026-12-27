@@ -16,6 +16,7 @@ import {
   loadLocalModels,
   loadPrices,
   loadProfile,
+  modelEnv,
   modelGateway,
   modelKey,
   own,
@@ -31,7 +32,7 @@ import { amountOption, countOption } from './number-option.js'
  */
 const runDeps = (key: string) => ({
   ...sandboxAndWorkspaces(),
-  env: { ANTHROPIC_API_KEY: key },
+  env: modelEnv(key),
   gateway: modelGateway(key),
   prices: loadPrices(),
   localModels: loadLocalModels(),

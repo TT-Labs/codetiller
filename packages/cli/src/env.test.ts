@@ -17,6 +17,8 @@ import {
   loadRunVolumeDays,
   loadServerConfig,
   loadWorkspaceGb,
+  modelEnv,
+  modelKey,
   openFactory,
   serviceName,
 } from './env.js'
@@ -251,4 +253,28 @@ it('a tiller.yaml that is refused stops a command before the database is opened,
     )
     expect(existsSync(db), args[0]).toBe(false)
   }
+})
+
+it('there is something to run on with an Anthropic key, or with local models, and not with neither', async () => {
+  vi.stubEnv('ANTHROPIC_API_KEY', '')
+  const canRun = () => {
+    const { store, factory } = openFactory(() => {})
+    store.close()
+    return factory.canRun
+  }
+  expect(canRun()).toBe(false)
+  expect(() => modelKey()).toThrow(/ANTHROPIC_API_KEY.*factory\.local_models/)
+  const local = (models: string) =>
+    writeFile(
+      join(dir, 'tiller.yaml'),
+      `factory: { local_models: { url: 'http://h:11434/v1', models: ${models} } }\n`,
+    )
+  await local('[]')
+  expect(canRun()).toBe(false)
+  await local('[m]')
+  expect(canRun()).toBe(true)
+  expect(modelKey()).toBe('')
+  expect(modelEnv(modelKey())).toEqual({})
+  vi.stubEnv('ANTHROPIC_API_KEY', 'k')
+  expect(modelEnv(modelKey())).toEqual({ ANTHROPIC_API_KEY: 'k' })
 })

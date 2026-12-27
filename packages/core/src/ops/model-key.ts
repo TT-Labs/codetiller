@@ -2,10 +2,14 @@ import type { ModelGateway } from '../sandbox/gateway.js'
 import { PRICES } from '../sandbox/prices.js'
 
 /**
- * What the model API says of the factory's key: it takes it, it refuses it (401), or why that is
- * not known (it did not answer, or answered something else).
+ * What the model API says of the factory's key: it takes it, it refuses it (401), there is none
+ * (the gateway has no key for it), or why that is not known (it did not answer, or answered
+ * something else).
  */
-export type KeyAnswer = 'accepted' | 'refused' | { unknown: string }
+export type KeyAnswer = 'accepted' | 'refused' | 'none' | { unknown: string }
+
+/** how the gateway refuses a run on an Anthropic model without a key (images/gateway/gateway-providers.ts) */
+const NO_KEY = 'Anthropic models are not configured'
 
 const MODEL_API = 'https://api.anthropic.com'
 const TIMEOUT_MS = 15_000
@@ -67,16 +71,53 @@ export async function askThroughGateway(
   fetcher: typeof fetch = fetch,
 ): Promise<KeyAnswer> {
   const [model, price] = Object.entries(PRICES)[0] as [string, (typeof PRICES)[string]]
+  const run = await gateway
+    .open({
+      label: 'doctor',
+      budget_usd: 0.01,
+      models: [model],
+      prices: { [model]: price },
+      ttl_s: 60,
+    })
+    .catch((e: unknown) => {
+      if (e instanceof Error && e.message.includes(NO_KEY)) return undefined
+      throw e
+    })
+  if (!run) return 'none'
+  try {
+    const { ANTHROPIC_BASE_URL: base = '', ANTHROPIC_API_KEY: token = '' } = run.env
+    return await ask(base, { 'x-api-key': token }, fetcher)
+  } finally {
+    await run.close().catch(() => undefined)
+  }
+}
+
+/**
+ * The model list of the local model server as the gateway gets it (Kubernetes: the factory has no
+ * way to the server itself), asked through a run opened for this one call. Rejects with the reason.
+ */
+export async function localModelsThroughGateway(
+  gateway: ModelGateway,
+  models: string[],
+  fetcher: typeof fetch = fetch,
+): Promise<string> {
   const run = await gateway.open({
     label: 'doctor',
     budget_usd: 0.01,
-    models: [model],
-    prices: { [model]: price },
+    models,
+    prices: {},
+    local: true,
     ttl_s: 60,
   })
   try {
     const { ANTHROPIC_BASE_URL: base = '', ANTHROPIC_API_KEY: token = '' } = run.env
-    return await ask(base, { 'x-api-key': token }, fetcher)
+    const res = await fetcher(`${base}/local/v1/models`, {
+      headers: { 'x-api-key': token },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+    const text = await res.text()
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${plain(text)}`)
+    return text
   } finally {
     await run.close().catch(() => undefined)
   }

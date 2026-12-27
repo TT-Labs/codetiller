@@ -9,7 +9,7 @@ codetiller is young. The path from a task to a verified draft pull request is te
 
 **From a task to a pull request**
 
-- A task from issue to draft pull request, with Claude Code, or with OpenCode on a model you run yourself (Ollama, llama.cpp) through the model gateway. Local models run on a Docker host only, and the gateway still needs `ANTHROPIC_API_KEY` to start. See [Tasks](tasks.md).
+- A task from issue to draft pull request, with Claude Code, or with OpenCode on a model you run yourself (Ollama, llama.cpp) through the model gateway. Local models run on Docker and on Kubernetes, and an installation that uses nothing else needs no Anthropic key. See [Tasks](tasks.md) and [Local models](local-models.md).
 - GitHub: issue intake, review comments, following the repository's CI. See [Pull requests](pull-requests.md).
 - The factory as its own GitHub App: pull requests, comments and commits by its bot.
 - An integration branch per repository: tasks start from it and their pull requests target it.

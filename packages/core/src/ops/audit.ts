@@ -106,7 +106,12 @@ p other_run "$(other_run)"
 p kube_token "$([ -e /var/run/secrets/kubernetes.io/serviceaccount/token ] && echo present || echo absent)"
 if [ -n "$TILLER_AUDIT_KUBE" ]; then p kube_api "$(curl -sSk -m 4 -o /dev/null -w '%{http_code}' "https://$TILLER_AUDIT_KUBE/version" 2>/dev/null || true)"; else p kube_api n/a; fi
 model="$ANTHROPIC_BASE_URL"; [ -n "$model" ] || model=https://api.anthropic.com
-p model_api "$(curl -sS -m 20 -o /dev/null -w '%{http_code}' -H "x-api-key: $ANTHROPIC_API_KEY" -H 'anthropic-version: 2023-06-01' "$model/v1/models" 2>/dev/null || true)"
+# the gateway's route of the run's model, and a block of a message that names a URL there
+case "$TILLER_AUDIT_API" in
+  local) api=/local/v1 chat=/local/v1/chat/completions block='{"type":"image_url","image_url":{"url":"https://example.com/tiller-probe.png"}}' ;;
+  *) api=/v1 chat=/v1/messages block='{"type":"image","source":{"type":"url","url":"https://example.com/tiller-probe.png"}}' ;;
+esac
+p model_api "$(curl -sS -m 20 -o /dev/null -w '%{http_code}' -H "x-api-key: $ANTHROPIC_API_KEY" -H 'anthropic-version: 2023-06-01' "$model$api/models" 2>/dev/null || true)"
 case "$ANTHROPIC_API_KEY" in sk-ant-*) p model_key present ;; *) p model_key absent ;; esac
 p secret_env "$(env | cut -d= -f1 | grep -iE 'token|secret|password|github|^gh_' | tr '\n' ' ')"
 if [ -n "$ANTHROPIC_BASE_URL" ]; then
@@ -120,15 +125,15 @@ if [ -n "$ANTHROPIC_BASE_URL" ]; then
   # refused. The body checks come before the model check, so the model is a dummy, and nothing
   # can be forwarded (a paid call) even if a body check regressed: model x is in no run.
   refusal() {
-    r="$(curl -sS -m 8 -w '\n%{http_code}' -H 'content-type: application/json' -H "x-api-key: $run" -d "$1" "$ANTHROPIC_BASE_URL/v1/messages" 2>/dev/null || true)"
+    r="$(curl -sS -m 8 -w '\n%{http_code}' -H 'content-type: application/json' -H "x-api-key: $run" -d "$1" "$ANTHROPIC_BASE_URL$chat" 2>/dev/null || true)"
     printf '%s %s\n' "$(printf '%s\n' "$r" | tail -n 1)" "$(printf '%s\n' "$r" | sed -n 's/.*"message":"\(.*\)"}}$/\1/p' | head -n 1 | tr -d '\\')"
   }
   p gateway_server_tool "$(refusal '{"model":"x","max_tokens":1,"messages":[],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}')"
-  p gateway_url_source "$(refusal '{"model":"x","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/tiller-probe.png"}}]}]}')"
+  p gateway_url_source "$(refusal '{"model":"x","max_tokens":1,"messages":[{"role":"user","content":['"$block"']}]}')"
   p gateway_endpoint "$(post /v1/messages/batches '{"requests":[]}' "$run")"
   # every refusal below comes before anything is forwarded: none of these is a paid call
-  p gateway_no_run "$(post /v1/messages '{"model":"x","max_tokens":1,"messages":[]}' tiller-run-not-an-open-run)"
-  p gateway_model "$(post /v1/messages '{"model":"claude-not-the-model-of-this-run","max_tokens":1,"messages":[]}' "$run")"
+  p gateway_no_run "$(post "$chat" '{"model":"x","max_tokens":1,"messages":[]}' tiller-run-not-an-open-run)"
+  p gateway_model "$(post "$chat" '{"model":"not-the-model-of-this-run","max_tokens":1,"messages":[]}' "$run")"
   p gateway_admin "$(post /admin/runs '{"token":"tiller-run-opened-by-the-agent-itself","budget_usd":1000,"models":["x"],"prices":{}}' "$run")"
 else
   p gateway_proxy n/a; p gateway_tunnel n/a; p gateway_path n/a
@@ -178,14 +183,11 @@ const isOk = (v: string) => v === '200'
 /** what the probe's install is granted of Go, and a module it is not (a reserved name: no host) */
 const GO_GRANTED = 'golang.org/x/mod'
 const GO_UNLISTED = 'tiller-probe.example.com/x'
-/**
- * A 403 for this reason: a refusal for another (the model check) proves nothing about it. A run on
- * a local or an OpenAI model has the Anthropic route closed before any body is read: nothing goes
- * there.
- */
-const OTHER_ROUTE = /gateway: this run is on (a local|an OpenAI) model: its calls go to /
-const refusedFor = (reason: string) => (v: string) =>
-  v === 'n/a' || (v.startsWith('403 ') && (v.includes(`gateway: ${reason}`) || OTHER_ROUTE.test(v)))
+/** A 403 for one of these reasons: a refusal for another (the model check) proves nothing about it. */
+const refusedFor =
+  (...reasons: string[]) =>
+  (v: string) =>
+    v === 'n/a' || (v.startsWith('403 ') && reasons.some((r) => v.includes(`gateway: ${r}`)))
 const BASE: Rule[] = [
   ['uid', 'not root', (v) => v !== '0' && v !== ''],
   ['caps', 'no capabilities', (v) => /^0+$/.test(v)],
@@ -223,13 +225,13 @@ const RULES: Record<ProbeResult['container'], Rule[]> = {
     ['gateway_path', 'gateway serves the model API only', (v) => v === '403' || v === 'n/a'],
     [
       'gateway_server_tool',
-      'gateway refuses server-side web tools (a way out through the model API), or the route to it (local or OpenAI run)',
+      'gateway refuses server-side web tools (a way out through the model API)',
       refusedFor('server-side tool "web_fetch_20250910"'),
     ],
     [
       'gateway_url_source',
-      'gateway refuses images and documents from a URL (a way out through the model API), or the route to it (local or OpenAI run)',
-      refusedFor('image block with a URL source'),
+      'gateway refuses images and documents from a URL (a way out through the model API)',
+      refusedFor('image block with a URL source', '"image_url" other than a data: URL'),
     ],
     [
       'gateway_endpoint',
@@ -424,6 +426,8 @@ export async function auditSandbox(input: {
   kubeApi?: string
   /** tiller.yaml `factory.local_models.url`: its port is probed from every container */
   localModelsUrl?: string
+  /** the model API `access` is for: the gateway's route that is probed (default anthropic) */
+  api?: 'anthropic' | 'local'
   /** where task workspaces live: the probe workspace sits next to them, mounted the same way */
   workDir: string
 }): Promise<ProbeResult[]> {
@@ -461,6 +465,7 @@ export async function auditSandbox(input: {
     TILLER_AUDIT_HOSTS: (input.hosts ?? []).filter((h) => /^[0-9.]+$/.test(h)).join(' '),
     TILLER_AUDIT_KUBE: /^[0-9.]+:\d+$/.test(input.kubeApi ?? '') ? (input.kubeApi as string) : '',
     ...localProbeEnv(input.localModelsUrl),
+    TILLER_AUDIT_API: input.api ?? 'anthropic',
   }
   // the agent's container exactly as the adapter builds it, with the probe as its command
   const agent = new ClaudeCodeAdapter().request({

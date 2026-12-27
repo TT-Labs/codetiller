@@ -246,7 +246,7 @@ export function Composer({ data }: { data: TaskDetail }) {
         ) : (
           <span className="inline-flex items-center gap-1.5 text-danger text-xs">
             <AlertCircle className="size-3.5" />
-            no ANTHROPIC_API_KEY: runs stay queued
+            no model key or local model: runs stay queued
           </span>
         )}
         {enqueue.error ? <ErrorBox error={enqueue.error} className="w-full" /> : null}

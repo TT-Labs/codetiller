@@ -1,6 +1,6 @@
 # OpenCode on a local model, served through the model gateway's local route. A local model costs
 # nothing per token: the budget only has to be valid. OpenCode has no turn limit of its own, so
-# `timeout_s` is what stops a run. Needs the model gateway.
+# `timeout_s` is what stops a run. Needs the model gateway (docs/local-models.md).
 name: opencode-local
 extends: default
 harness: opencode

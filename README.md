@@ -88,7 +88,7 @@ pnpm lint
 pnpm tiller --help       # the CLI from source
 ```
 
-Agent runs need `ANTHROPIC_API_KEY`: use a dedicated key with a spend limit. See
+Agent runs need `ANTHROPIC_API_KEY` (use a dedicated key with a spend limit) or [a model you host yourself](docs/local-models.md). See
 [CONTRIBUTING.md](CONTRIBUTING.md); security reports go through [SECURITY.md](SECURITY.md).
 
 ## License

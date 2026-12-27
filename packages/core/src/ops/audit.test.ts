@@ -267,16 +267,17 @@ it('the local model server answers no container but the gateway', () => {
   expect(localProbeEnv(undefined).TILLER_AUDIT_LOCAL_PORT).toBe('')
 })
 
-it('takes a run on a local model, whose route to the model API is closed, as refused', () => {
-  const local = '403 gateway: this run is on a local model: its calls go to /local/v1'
-  expect(
-    failed(
-      judgeProbes(
-        'agent',
-        out({ ...AGENT, gateway_server_tool: local, gateway_url_source: local }),
-      ),
-    ),
-  ).toEqual([])
+it('a run on a local model is probed on the local route: its refusals count, a closed Anthropic route does not', () => {
+  const local = {
+    ...AGENT,
+    gateway_url_source: '403 gateway: "image_url" other than a data: URL',
+    gateway_server_tool: '403 gateway: server-side tool "web_fetch_20250910" (function tools only)',
+  }
+  expect(failed(judgeProbes('agent', out(local)))).toEqual([])
+  const closed = '403 gateway: this run is on a local model: its calls go to /local/v1'
+  expect(failed(judgeProbes('agent', out({ ...local, gateway_server_tool: closed })))).toEqual([
+    'gateway_server_tool',
+  ])
 })
 
 const hasCurl = (() => {

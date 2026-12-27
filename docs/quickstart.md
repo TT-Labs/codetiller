@@ -7,7 +7,7 @@ This page installs codetiller, onboards one repository and takes one task to a d
 
 ## Before you start
 
-- An Anthropic API key, or a Claude subscription token from `claude setup-token`. A subscription token works for your own use only; a factory a team uses runs on an API key. It goes into `CLAUDE_CODE_OAUTH_TOKEN` in place of `ANTHROPIC_API_KEY`; the Kubernetes manifests take an API key only. Use a dedicated API key with a spend limit: agent runs cost money.
+- A model. Usually that is an Anthropic API key, or a Claude subscription token from `claude setup-token`. A subscription token works for your own use only; a factory a team uses runs on an API key. It goes into `CLAUDE_CODE_OAUTH_TOKEN` in place of `ANTHROPIC_API_KEY`; the Kubernetes manifests take an API key only. Use a dedicated API key with a spend limit: agent runs cost money. To run on a model you host yourself, leave the key empty and follow [Local models](local-models.md) after the install.
 - A GitHub token for the repositories you want the factory to work on: a fine-grained personal access token limited to those repositories with `Contents: read and write`, `Pull requests: read and write` and `Issues: read`. Add `Checks: read`, `Commit statuses: read` and `Actions: read` if the factory should follow the repository's CI.
 
 Both stay with the factory. The agent never receives either of them: see [Trust boundary](trust-boundary.md).

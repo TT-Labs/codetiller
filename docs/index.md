@@ -33,7 +33,7 @@ Two exceptions are opt-in per repository, for tasks made from security alerts on
 | | |
 | --- | --- |
 | Where it runs | One Linux machine with Docker, or a Kubernetes cluster. A laptop with Docker for trying it, [from a clone](quickstart.md#local-computer). |
-| Agent | Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token). OpenCode, on a model you run yourself (Ollama, llama.cpp) through the model gateway, on Docker only. |
+| Agent | Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token). OpenCode, on a model you run yourself (Ollama, llama.cpp) through the model gateway: [Local models](local-models.md). |
 | Code host | GitHub. |
 | Repositories | JavaScript and TypeScript (npm, pnpm, yarn, bun; vitest, jest, `node --test`), Go modules, Python (uv, pip; pytest). Several of them in one repository work. |
 | License | Apache-2.0. The source is at [github.com/TT-Labs/codetiller](https://github.com/TT-Labs/codetiller). |

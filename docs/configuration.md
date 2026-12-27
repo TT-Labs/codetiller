@@ -125,6 +125,6 @@ The top-level keys `paths`, `env`, `concurrency` and `defaults` are ignored with
 ## Limits
 
 - Settings are files and environment variables. The UI's settings page covers the default model of each harness; the rest is edited on disk and read at start.
-- One hosted model provider: the Anthropic API. Local models run on the `opencode` harness through the gateway's local route only, from a [local model server](configuration-models.md#factorylocal_models) with an OpenAI-compatible API (Docker hosts only, and still with an `ANTHROPIC_API_KEY`).
+- One hosted model provider: the Anthropic API. [Local models](local-models.md) run on the `opencode` harness only, from one server with an OpenAI-compatible API.
 - The `opencode` harness has no turn limit: `limits.max_turns` is not enforced there.
 - The `codex` harness is [not runnable yet](configuration-models.md#shipped-configs).

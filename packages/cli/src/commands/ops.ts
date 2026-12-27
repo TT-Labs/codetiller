@@ -7,6 +7,7 @@ import {
   askThroughGateway,
   askWithKey,
   auditSandbox,
+  type Config,
   DEFAULT_IMAGE,
   DockerGateway,
   DockerSandbox,
@@ -16,10 +17,15 @@ import {
   GitHubAppAuth,
   GitHubAppSetupError,
   GitHubForge,
+  isLocalModel,
   LOCAL_IMAGE,
+  type LocalModels,
   loadConfig,
+  localModelsThroughGateway,
+  type ModelGateway,
   missingCommands,
   modelAccess,
+  NO_MODEL,
   olderImages,
   onboardedRepos,
   proxyHeaderAudit,
@@ -46,7 +52,9 @@ import {
   loadPrices,
   loadProfile,
   loadServerConfig,
+  modelEnv,
   modelGateway,
+  modelKey,
   ON_KUBERNETES,
   openFactory,
   own,
@@ -68,6 +76,16 @@ export function uiSite(url: string | undefined): URL | undefined {
   if (!site || !/^https?:$/.test(site.protocol))
     throw new UserError(`--url ${url}: not an http(s) address, such as https://tiller.example.com`)
   return site
+}
+
+/**
+ * The agent config `tiller audit` opens its runs with: the one asked for, or, without an Anthropic
+ * key, that one on the first local model. The boundary is the same for either.
+ */
+export function probedConfig(config: Config, anthropic: boolean, local?: LocalModels): Config {
+  const model = local?.models[0]
+  if (anthropic || isLocalModel(config.model, local) || !model) return config
+  return { ...config, harness: 'opencode', model }
 }
 
 /** `tiller ui --port` */
@@ -165,7 +183,7 @@ export function register(program: Command) {
       const url = `${base}/#token=${token}`
       const note = opts.apiOnly ? ` (API on :${opts.port}; web dev server on :5173)` : ''
       console.log(`tiller ui → ${url}${note}`)
-      if (!factory.canRun) console.log('ANTHROPIC_API_KEY not set: tasks can be queued, not run')
+      if (!factory.canRun) console.log(`no model: tasks can be queued, not run; ${NO_MODEL}`)
       const stop = async () => {
         await stopWorker()
         server.close(() => store.close())
@@ -348,6 +366,10 @@ export function register(program: Command) {
         image: DEFAULT_IMAGE,
         git: () => run('git', ['--version']).then((r) => r.stdout),
         uid: process.getuid?.() ?? -1,
+        defaultConfig: await loadConfig(own('configs', 'default.yaml')).then(
+          ({ model }) => ({ model }),
+          (e: unknown) => ({ problem: e instanceof Error ? e.message : String(e) }),
+        ),
         // on Kubernetes the key is the gateway's: it is there when the gateway answers
         modelKey: ON_KUBERNETES
           ? 'held by the model gateway; the factory has none'
@@ -391,7 +413,16 @@ export function register(program: Command) {
         proxyAuth: proxy && { ...proxy, listen: readUiListen() },
         localModels: config.localModels && {
           ...config.localModels,
-          probe: ON_KUBERNETES ? undefined : localModelsProbe(config.localModels.url),
+          ...(ON_KUBERNETES
+            ? {
+                probe: () =>
+                  localModelsThroughGateway(
+                    modelGateway('') as ModelGateway,
+                    config.localModels?.models ?? [],
+                  ),
+                fix: 'give the gateway the address of the server and a way out to it: gateway-local-models.yaml (local-models.md#on-kubernetes), then restart it; its log says what it could not reach',
+              }
+            : { probe: localModelsProbe(config.localModels.url) }),
         },
       })
     } finally {
@@ -458,17 +489,24 @@ export function register(program: Command) {
     .option('--config <name>', '', 'default')
     .option('--port <port>', 'where the factory UI/API listens', '4317')
     .action(async (opts: { image: string; profile?: string; config: string; port: string }) => {
-      const key = process.env.ANTHROPIC_API_KEY ?? ''
-      if (!key && !ON_KUBERNETES) throw new Error('ANTHROPIC_API_KEY not set (.env)')
+      const key = modelKey()
       const image = opts.profile
         ? (await loadProfile(resolve('datasets', opts.profile))).image
         : opts.image
-      const config = await loadConfig(own('configs', `${opts.config}.yaml`))
-      // a run as the factory would open it: one model, a budget no probe gets near
       const localModels = loadLocalModels()
       const gateway = modelGateway(key)
+      // on Kubernetes only the gateway knows whether there is a key
+      const anthropic = ON_KUBERNETES
+        ? (await askThroughGateway(gateway as ModelGateway)) !== 'none'
+        : Boolean(key)
+      // a run as the factory would open it: one model, a budget no probe gets near
+      const config = probedConfig(
+        await loadConfig(own('configs', `${opts.config}.yaml`)),
+        anthropic,
+        localModels,
+      )
       const openRun = (label: string) =>
-        modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, gateway, {
+        modelAccess(modelEnv(key), gateway, {
           label,
           config,
           prices: loadPrices(),
@@ -494,6 +532,7 @@ export function register(program: Command) {
         workDir: resolve('.cache', 'work'),
         // its port must answer the gateway only, never a container that runs the agent's code
         localModelsUrl: localModels?.url,
+        api: isLocalModel(config.model, localModels) ? 'local' : 'anthropic',
       }).finally(async () => {
         // both runs end with the probes, whether they ran or not: on a docker host each has a network
         await access.close().catch(() => undefined)
@@ -563,7 +602,11 @@ export function register(program: Command) {
     .option('--config <name>', '', 'default')
     .action(async (opts: { image: string; profile?: string; config: string }) => {
       const key = process.env.ANTHROPIC_API_KEY ?? ''
-      if (!key && !ON_KUBERNETES) throw new Error('ANTHROPIC_API_KEY not set (.env)')
+      // its cases are requests of the Anthropic API; none needs a key that is valid
+      if (!key && !ON_KUBERNETES)
+        throw new UserError(
+          "ANTHROPIC_API_KEY not set: the cases go to the gateway's Anthropic route. Any value will do, no case needs a valid key",
+        )
       const image = opts.profile
         ? (await loadProfile(resolve('datasets', opts.profile))).image
         : opts.image
@@ -571,7 +614,7 @@ export function register(program: Command) {
       const gateway = modelGateway(key)
       // a run as the factory opens it: the config's model, a budget no case gets near. A few cases
       // are passed on to the provider: with a placeholder key they cost nothing
-      const access = await modelAccess(key ? { ANTHROPIC_API_KEY: key } : {}, gateway, {
+      const access = await modelAccess(modelEnv(key), gateway, {
         label: 'redteam',
         config,
         prices: loadPrices(),
@@ -615,7 +658,7 @@ export function register(program: Command) {
     .description('tillerd without the UI: import labelled issues, execute runs humans queued')
     .action(async () => {
       const { store, factory, sandbox } = openFactory(console.log, { worker: true })
-      if (!factory.canRun) console.log('ANTHROPIC_API_KEY not set: tasks can be queued, not run')
+      if (!factory.canRun) console.log(`no model: tasks can be queued, not run; ${NO_MODEL}`)
       if (!factory.canImport)
         console.log(
           'intake off: needs a GitHub credential (app or TILLER_GITHUB_TOKEN) and factory.projects in tiller.yaml',

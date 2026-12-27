@@ -320,7 +320,8 @@ async function runsOn() {
       )
     )
   const { Runs, runFrom } = await load('gateway-runs')
-  const runOf = (grant: unknown, at: number) => runFrom(grant, at, { local: false, openai: false })
+  const runOf = (grant: unknown, at: number) =>
+    runFrom(grant, at, { anthropic: true, local: false, openai: false })
   const make = (): Runs =>
     new Runs({ closeGraceMs: 0, closedKeptMs: 60_000 }, () => {}, runOf, state)
   const open = (runs: Runs) => {

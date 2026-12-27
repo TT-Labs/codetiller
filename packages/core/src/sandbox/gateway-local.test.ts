@@ -9,7 +9,7 @@ import { type ModelPrice, PRICES } from './prices.js'
 interface GatewayModule {
   createGateway(o: {
     upstream: string
-    key: string
+    key?: string
     local?: string
     log?: (m: string) => void
   }): http.Server
@@ -381,4 +381,35 @@ it('takes an http(s) base URL without credentials as the local server', () => {
   )
   for (const bad of ['ftp://h/v1', 'http://u:p@h/v1', 'http://h/v1?key=x', 'not a url'])
     expect(() => gw.localUpstream(bad)).toThrow()
+})
+
+it('without an Anthropic key it serves local models, and no run on an Anthropic model', async () => {
+  const anthropic = await listen(standIn('anthropic'))
+  const local = await listen(standIn('local'))
+  const own = `http://127.0.0.1:${await listen(
+    gw.createGateway({
+      upstream: `http://127.0.0.1:${anthropic}`,
+      local: `http://127.0.0.1:${local}/v1`,
+      log: () => {},
+    }),
+  )}`
+  const hosted = await openRun(
+    { local: false, models: ['claude-sonnet-5-5'], prices: { 'claude-sonnet-5-5': SONNET } },
+    own,
+  )
+  expect(hosted.res.status).toBe(400)
+  // doctor tells it by this text (packages/core/src/ops/model-key.ts)
+  expect(await hosted.res.text()).toContain('Anthropic models are not configured')
+  const { token, res } = await openRun({}, own)
+  expect(res.status).toBe(200)
+  const before = seen.length
+  const ask = (path: string, model: string) =>
+    fetch(`${own}${path}`, {
+      method: 'POST',
+      headers: { 'x-api-key': token, 'content-type': 'application/json' },
+      body: JSON.stringify({ model, max_tokens: 1, messages: [] }),
+    })
+  expect((await ask('/local/v1/chat/completions', LOCAL)).status).toBe(200)
+  expect((await ask('/v1/messages', 'claude-sonnet-5-5')).status).toBe(503)
+  expect(seen.slice(before).map((s) => s.to)).toEqual(['local'])
 })

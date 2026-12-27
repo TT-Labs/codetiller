@@ -1,0 +1,32 @@
+# A model server of your own (Ollama, llama.cpp, vLLM) for agents: the address the gateway forwards
+# to, and the way out to it. Not applied as shipped: replace MODEL_SERVER_ADDRESS in both places and
+# the port if it differs, name this file under `resources` in kustomization.yaml, apply, and restart
+# the gateway: kubectl -n tiller rollout restart deploy/tiller-gateway
+# The same url goes into tiller.yaml, factory.local_models.url. See docs/local-models.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tiller-local-models
+data:
+  url: http://MODEL_SERVER_ADDRESS:11434/v1
+---
+# Only the gateway may reach the server: its own API takes no key and can download and upload
+# models. Every sandbox pod stays closed to it, which `tiller audit` checks (`local_model`).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-local-models
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tiller-gateway
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: { cidr: MODEL_SERVER_ADDRESS/32 }
+        # A server in this cluster: use its Service name in the url above, and its pods here
+        # (the policy is matched with the pod's address, not the Service's) in place of the ipBlock:
+        # - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ollama } }
+        #   podSelector: { matchLabels: { app: ollama } }
+      ports:
+        - { protocol: TCP, port: 11434 }

@@ -12,7 +12,7 @@ import {
   UserError,
 } from '@codetiller/core'
 import type { Command } from 'commander'
-import { modelKey } from '../env.js'
+import { anthropicKey } from '../env.js'
 
 interface AnalyzeOpts {
   since?: string
@@ -59,7 +59,7 @@ export async function analyzeCommand(
     since = new Date(t).toISOString()
   }
   // before reading anything: the step needs the model
-  if (opts.messages && !deps.analyst) modelKey()
+  if (opts.messages && !deps.analyst) anthropicKey()
   const store = new Store(resolve(opts.db), resolve(opts.artifacts), { readOnly: true })
   try {
     const filter = { since, repo: opts.repo }
