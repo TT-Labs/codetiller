@@ -110,6 +110,7 @@ The gateway must be the only way to the server. On Kubernetes the network polici
 | What you see | What to do |
 | --- | --- |
 | `FAIL local models … does not answer` | The server listens on another address, or a firewall drops the gateway. On Linux check that it listens on the bridge's address: `ss -ltn`. |
+| `FAIL local models … HTTP 403` | Ollama that listens on a loopback address only (behind a port forward, or in a VM such as Colima's) refuses host names it does not know. Name it in `url` by its address, or as `host.docker.internal`. |
 | `warn local models … not qwen3-coder:30b` | Load the model on the server, or correct its name in `factory.local_models.models`: it is compared as the server lists it. |
 | `FAIL local_model` in `tiller audit` | An agent reaches the server. Bind it to an address only the gateway reaches, or drop it with a firewall rule. |
 | The run ends early, or forgets its task | The context window is too small. |
