@@ -9,7 +9,7 @@ codetiller is young. The path from a task to a verified draft pull request is te
 
 **From a task to a pull request**
 
-- A task from issue to draft pull request, with Claude Code, or with OpenCode on a model you run yourself (Ollama, llama.cpp) through the model gateway. Local models run on Docker and on Kubernetes, and an installation that uses nothing else needs no Anthropic key. See [Tasks](tasks.md) and [Local models](local-models.md).
+- A task from issue to draft pull request, with Claude Code on Anthropic models, or with OpenCode on Anthropic, OpenAI or [local](local-models.md) models, on Docker and on Kubernetes. No single provider is required. See [Tasks](tasks.md) and [Model providers](model-providers.md).
 - GitHub: issue intake, review comments, following the repository's CI. See [Pull requests](pull-requests.md).
 - The factory as its own GitHub App: pull requests, comments and commits by its bot.
 - An integration branch per repository: tasks start from it and their pull requests target it.
@@ -55,7 +55,7 @@ codetiller is young. The path from a task to a verified draft pull request is te
 - Roles: everyone signed in may do what the API token allows.
 - MCP over HTTP, and tokens with a role of their own for an MCP client: `tiller mcp` runs over stdio with the API token.
 - Creating the GitHub App from the CLI, and webhooks (the app is set up by hand, and the factory polls).
-- Other agents on hosted models: Codex is in the sandbox image, but its adapter refuses to run; OpenCode runs local models only.
+- Codex as an agent: it is in the sandbox image, but its adapter refuses to run. OpenAI models run on OpenCode.
 - A Helm chart.
 - Runs spread over several cluster nodes.
 - Services for tests (databases), private registries, JVM.

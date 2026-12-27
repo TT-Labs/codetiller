@@ -9,7 +9,7 @@ This installation puts the factory on one Linux machine. The factory runs as a c
 
 - A Linux machine (x86_64 or arm64) with Docker and `docker compose` v2.
 - A machine of its own. The factory's container holds the Docker socket, which is equal to root on that host. See [What the machine is trusted with](#what-the-machine-is-trusted-with).
-- An Anthropic API key and a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
+- A key for Anthropic or OpenAI models (or [a model server of your own](local-models.md)) and a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
 - Disk for repositories, workspaces and transcripts in the working directory. `tiller doctor` warns under 10 GB free there. Docker's own disk (`/var/lib/docker`, or the VM's disk on Colima or Docker Desktop) holds the images, about 3 GB per release, and the dependency volumes. `doctor` warns under 15 GB free there.
 
 ## Install
@@ -63,7 +63,7 @@ Running it again is safe: that is also how you [upgrade](#upgrade).
 
 ## Add the credentials
 
-The script created `.env` in the working directory (`/var/lib/tiller/.env` by default) with two empty entries. Fill in the model key, then give the factory its GitHub credential: a GitHub App, or a personal token. Edit the file in place so it stays owned by uid 1000 with mode 600.
+The script created `.env` in the working directory (`/var/lib/tiller/.env` by default) with empty entries. Fill in a model key: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or both ([Model providers](model-providers.md)), then give the factory its GitHub credential: a GitHub App, or a personal token. Edit the file in place so it stays owned by uid 1000 with mode 600.
 
 ```bash
 ANTHROPIC_API_KEY=...

@@ -14,7 +14,7 @@ An agent in your terminal works with your credentials, on your network, and deci
 
 ## Which coding agents does it run?
 
-Claude Code, with an Anthropic API key (or, for your own use, a Claude subscription token), for Anthropic models. The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex has a shipped config, but its adapter refuses to run. [Local models](local-models.md) run on OpenCode through the model gateway, and need no Anthropic key.
+Claude Code, for Anthropic models, and OpenCode, for Anthropic, OpenAI and [local models](local-models.md). You need a key for one provider, or a model server of your own: [Model providers](model-providers.md). The agent sits behind an adapter and transcripts are stored in a harness-neutral form. Codex has a shipped config, but its adapter refuses to run.
 
 ## Which languages and repositories work?
 
@@ -66,7 +66,7 @@ With skills: instructions the agent reads before it works, from the factory, the
 
 ## Is it production-ready?
 
-It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in works only through an authenticating proxy and there are no roles yet, Claude Code is the only agent for hosted models, and OpenCode runs local models only; [Status](status.md) lists what works and what is not built yet.
+It is early. The path from a task to a verified draft pull request works end to end on Docker and on Kubernetes. Sign-in works only through an authenticating proxy and there are no roles yet, Codex does not run yet; [Status](status.md) lists what works and what is not built yet.
 
 ## How is it licensed?
 

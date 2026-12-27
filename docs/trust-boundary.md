@@ -84,9 +84,6 @@ When the gateway has an `OPENAI_API_KEY`, it forwards two calls of the OpenAI AP
 | `POST /openai/v1/responses` | `POST /v1/responses` |
 | `GET /openai/v1/models` | `GET /v1/models` |
 
-> [!NOTE]
-> This is the gateway's side only. The factory does not yet open runs on OpenAI models.
-
 - Every other path under `/openai/` is refused: files, vector stores, reading back a stored response, realtime. So is a websocket upgrade, as on every path.
 - The agent's headers do not pass, except `content-type`, `accept` and `user-agent`. The gateway sends `Authorization: Bearer` with its own key.
 - Only a run on an OpenAI model may use this route, and only with its own model or a dated snapshot of it. Such a run cannot call the Anthropic API, and a run on any other model cannot call this route.
@@ -97,9 +94,9 @@ When the gateway has an `OPENAI_API_KEY`, it forwards two calls of the OpenAI AP
   - an `image_url` other than an inline `data:` URL,
   - a file by `file_url`, `file_id` or inline `file_data` (its pages are billed as images, beyond what the gateway reserves),
   - an `item_reference`, `previous_response_id`, `conversation` or stored `prompt` (a stored prompt can carry server-side tools of its own).
-- The gateway forwards the request with `store: false` and without `metadata`: nothing of a run is kept in the account.
+- The gateway forwards the request with `store: false` and without `metadata`: nothing of a run is kept in the account. It sets `service_tier: default`: left out, or as `auto`, the tier would be the one set for the account's project, which may cost more than the run's prices.
 - `background: true` is refused: such a response goes on after the answer, where the gateway cannot count it. So is a `service_tier` other than `auto` and `default`, which is priced differently.
-- The spend is counted from the answer's `usage` (of a stream: from its last event, `response.completed`, or `response.incomplete` or `response.failed`), at the prices of the run, as for the Anthropic API. A run on a model without a complete price is not opened.
+- The spend is counted from the answer's `usage` (of a stream: from its last event, `response.completed`, or `response.incomplete` or `response.failed`), at the prices of the run, as for the Anthropic API. Tokens written to OpenAI's cache are counted at the cache write prices: `cache_write_5m` for its 30-minute cache, `cache_write_1h` for its 12-hour one. A run on a model without a complete price is not opened.
 - OpenAI reports a response's usage only at its end. A response that is cut off before then, for example because the agent hangs up, is charged what the gateway reserved for it: every byte of the request counted as a token at the dearest input price, 3,000 more input tokens for each image in `input` (an `input_image`, or a `computer_screenshot` in a tool's output), plus `max_output_tokens` at the output price (at most 128,000 tokens, which is also the figure used when the request does not set it). This estimate is meant to err high, but it is not a bound: a model that writes more than 128,000 tokens can cost more.
 - Without `OPENAI_API_KEY`, the route answers `503` and the rest of the gateway is unchanged.
 
@@ -404,7 +401,7 @@ Some of what it checks, per container:
 | `registry_go_read`, `registry_go_other`, `registry_go_sumdb`, `registry_go_ungranted` | The probe's install is granted one Go module. It can read that one; another module and its checksum lookup are refused; without the grant in the address nothing of Go is served. |
 | `write_prompt`, `write_workspace` | The prompt is read-only; the workspace is writable. |
 
-`gateway_server_tool` and `gateway_url_source` pass only on a 403 that gives their own reason: a refusal for another reason does not show the check works. The probes go to the gateway's route of the run's model: the Anthropic one, or the [local one](#a-local-model-server) when the audited agent config runs a local model or there is no Anthropic key.
+`gateway_server_tool` and `gateway_url_source` pass only on a 403 that gives their own reason: a refusal for another reason does not show the check works. The probes go to the gateway's route of the run's model: the Anthropic one, the [OpenAI one](#the-openai-responses-api) or the [local one](#a-local-model-server).
 
 The three Go refusals pass only on a `404` with the registry proxy's own reason: a `404` from the Go module proxy itself would mean the request got through.
 

@@ -15,8 +15,8 @@ The reader runs on the harness of its model, not necessarily the task's:
 | `review.model` | Harness of the reader |
 | --- | --- |
 | not set | the task's own model and harness |
-| a local model (`factory.local_models.models`) | OpenCode, read-only |
-| any other model | Claude Code, read-only, whatever harness the task used |
+| an OpenAI model, or a local one (`factory.local_models.models`) | OpenCode, read-only, whatever harness the task used |
+| an Anthropic model | Claude Code, read-only, whatever harness the task used |
 
 The [preflight](tasks.md#preflight) always runs on the task's model.
 

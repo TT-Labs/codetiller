@@ -12,7 +12,7 @@ Turns on the [second reader](second-reader.md): after a change passes verificati
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Run the second reader. |
-| `model` | the task's model | The model the reader reads with, on that model's harness: OpenCode for a model of [`factory.local_models`](configuration-models.md#factorylocal_models), else Claude Code (see [Second reader](second-reader.md)). It must have a price, unless it is a local model. Its entry in [`factory.model_limits`](configuration-models.md#factorymodel_limits) sets the reader's budget. |
+| `model` | the task's model | The model the reader reads with, on that model's harness: Claude Code for an Anthropic model, OpenCode for an OpenAI or a [local](configuration-models.md#factorylocal_models) one (see [Second reader](second-reader.md)). It must have a price, unless it is a local model. Its entry in [`factory.model_limits`](configuration-models.md#factorymodel_limits) sets the reader's budget. |
 | `fix` | `off` | `off`: advisory. `auto`: the [review loop](review-loop.md): before the pull request opens, the findings that count (`counts`, `level`) go back to the agent, round after round, until none is left or a limit below is reached. |
 | `level` | `concerns` | With `fix: auto`, which findings go back. `concerns`: the concerns only, and only a reading with concerns starts a round. `notes`: the notes as well, and a reading with only notes starts a round too. |
 | `max_rounds` | `2` | With `fix: auto`, how many review rounds may run before the pull request opens, at either level. Findings a person sends from the dashboard or with `tiller task review --send` are not counted and not capped (see [Send findings by hand](second-reader.md#send-findings-by-hand)). |

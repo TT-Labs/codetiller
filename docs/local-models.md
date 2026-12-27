@@ -80,7 +80,7 @@ Carry the edits over on every upgrade. Sandbox pods stay closed to the server: t
 
 ## Without an Anthropic key
 
-An installation that runs local models only needs no `ANTHROPIC_API_KEY`: leave it empty in `.env`, or out of the Secret `tiller-secrets`. `tiller doctor` then says `tasks run on local models only`.
+An installation that runs local models only needs no `ANTHROPIC_API_KEY`: leave it empty in `.env`, or out of the Secret `tiller-secrets`. `tiller doctor` then says `tasks run on local models only`. Hosted models can run beside local ones: [Model providers](model-providers.md).
 
 One thing is left to do. A task that names no agent config runs with `default`, and the shipped one is Claude Code on an Anthropic model. `doctor` warns about it (`default config`). Put your own `configs/default.yaml` into the working directory:
 
@@ -93,7 +93,7 @@ prompt_template: prompts/default.md
 limits: { max_turns: 60, timeout_s: 1800, budget_usd: 1 }
 ```
 
-A task that still asks for an Anthropic model fails before its agent starts, and says that the key is missing. `tiller analyze --messages` needs the key; `tiller redteam` needs one too (any value will do) and a config of an Anthropic model: `--config opus`.
+A task that still asks for an Anthropic model fails before its agent starts, and says that the key is missing. Two commands still need the key: [What needs an Anthropic key](model-providers.md#what-needs-an-anthropic-key).
 
 ## Keep the server out of the agents' reach
 

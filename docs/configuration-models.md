@@ -7,14 +7,14 @@ Which model a task runs on, what it may spend, and which agent runs it. See [Con
 
 ## factory.models
 
-The models a human may choose as the default or for one task, listed per harness. A task offers only the models of the harness its [agent config](#agent-configs) runs: Claude Code runs Anthropic models, Codex runs OpenAI models, OpenCode runs local models. Choosing a model of another harness for a task, in the UI or with `tiller task model`, is refused with a message that names the harness the model belongs to. Without a list for a harness no model is on offer for it and its tasks run on the model of their agent config. A model must have a price, built in or under `prices`, to run, unless it is a [local model](#factorylocal_models).
+The models a human may choose as the default or for one task, listed per harness. A task offers only the models of the harness its [agent config](#agent-configs) runs: Claude Code runs Anthropic models, Codex OpenAI models, OpenCode both and [local models](#factorylocal_models) ([Model providers](model-providers.md)). Choosing a model of another harness for a task, in the UI or with `tiller task model`, is refused with a message that names the harness the model belongs to. Without a list for a harness no model is on offer for it and its tasks run on the model of their agent config. A model must have a price, built in or under `prices`, to run, unless it is a [local model](#factorylocal_models).
 
 ```yaml
 factory:
   models:
     claude-code: [claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5]
     codex: [gpt-5-codex]
-    opencode: [qwen3-coder:30b]
+    opencode: [gpt-6.2-sol, qwen3-coder:30b]
 ```
 
 Each harness has a default model of its own, set on the settings page or with `tiller task model`. See [Choose the model](tasks.md#choose-the-model).
@@ -107,7 +107,7 @@ The gateway container is replaced when the factory starts with another `url`. On
 
 ## prices
 
-The model gateway counts what a run spends from the model API's answers, at these prices, and stops the run at its budget. The factory ships a list for the current Claude models. An entry here replaces one or adds a model:
+The model gateway counts what a run spends from the model API's answers, at these prices, and stops the run at its budget. The factory ships a list for the current Claude models and OpenAI's GPT-6 models. For an OpenAI model `cache_write_5m` is the price of its 30-minute cache and `cache_write_1h` that of its 12-hour one; for a model without a charge for cache writes use its input price. An entry here replaces one or adds a model:
 
 ```yaml
 prices:
@@ -133,7 +133,7 @@ limits: { max_turns: 150, timeout_s: 1800, budget_usd: 5 }
 | Key | Meaning |
 | --- | --- |
 | `name` | The name tasks and commands refer to. |
-| `harness` | The agent: `claude-code`, `opencode` or `codex`. `claude-code` runs Anthropic models; `opencode` runs [local models](#the-opencode-harness) through the model gateway; `codex` is [not runnable yet](#shipped-configs). The harness decides which models of [`factory.models`](#factorymodels) a task may choose. |
+| `harness` | The agent: `claude-code`, `opencode` or `codex`. `claude-code` runs Anthropic models; [`opencode`](#the-opencode-harness) runs Anthropic, OpenAI and local models; `codex` is [not runnable yet](#shipped-configs). The harness decides which models of [`factory.models`](#factorymodels) a task may choose. |
 | `model` | The model, unless the task or the factory default of its harness says otherwise. |
 | `skills` | Factory skills as `name@N`, rendered after the factory's and the repository's. |
 | `prompt_template` | The prompt file of benchmark runs. A task does not use it: its prompts are the templates in `prompts/factory/`. |
@@ -160,16 +160,18 @@ model: claude-opus-5-5
 | `opus` | `claude-code` | `claude-opus-5-5` | `default` on a larger model. |
 | `repo-map` | `claude-code` | `claude-sonnet-5-5` | `default` with the [repository map](configuration-factory.md#factoryrepo_map) (`repo_map: true`). The paired config for `tiller compare` against `default`. |
 | `codex` | `codex` | `gpt-5-codex` | `default` on Codex. Not runnable yet. |
+| `opencode-claude` | `opencode` | `claude-sonnet-5-5` | `default` on OpenCode. |
+| `opencode-gpt` | `opencode` | `gpt-6.2-sol` | `default` on OpenCode with an OpenAI model. Needs `OPENAI_API_KEY`. |
 | `opencode-local` | `opencode` | `qwen3-coder:30b` | `default` on OpenCode with a local model. Limits: 60 turns, 1800 s, $1. Needs the model gateway. |
 
 > [!WARNING]
 > **The codex harness is not runnable yet**
 >
-> `configs/codex.yaml` loads, gets a hash and can be named for a task, but a run on it stops with `the codex harness is not runnable yet`. What is missing: the Codex adapter (`codex exec --json` and its transcript), runs opened on the model gateway's [OpenAI route](trust-boundary.md#the-openai-responses-api) (the gateway has the route; the factory gives it no key and opens no run there), and Codex prices. Until then a task on `codex` cannot run; create tasks with a `claude-code` config.
+> `configs/codex.yaml` loads, gets a hash and can be named for a task, but a run on it stops with `the codex harness is not runnable yet`. What is missing is the Codex adapter (`codex exec --json` and its transcript). OpenAI models run on `opencode` meanwhile.
 
 ### The opencode harness
 
-`harness: opencode` runs [OpenCode](https://opencode.ai) on a model you run yourself, for example `qwen3-coder:30b`. The shipped `opencode-local` config is the starting point:
+`harness: opencode` runs [OpenCode](https://opencode.ai) on an Anthropic or OpenAI model, or on one you run yourself. The shipped `opencode-claude`, `opencode-gpt` and `opencode-local` configs are the starting points:
 
 ```yaml
 name: opencode-local
@@ -181,13 +183,13 @@ limits: { max_turns: 60, timeout_s: 1800, budget_usd: 1 }
 
 How a run works:
 
-- The agent reaches the model through the model gateway's local route (`/local/v1`, OpenAI-compatible), with the run's token like every other run. It holds no other credential and may call only the run's model. Without the gateway (direct model access) a run on `opencode` stops before the agent starts.
+- The agent reaches the model through the model gateway's route of its API: `/v1` (Anthropic), `/openai/v1` (OpenAI's Responses API) or `/local/v1` (OpenAI-compatible chat), with the run's token like every other run. It holds no other credential and may call only the run's model. Without the gateway (direct model access) a run on `opencode` stops before the agent starts.
 - Before the agent starts, the factory writes OpenCode's config file with one provider, `tiller`, that points at the gateway. The token is not in the file: OpenCode reads it from the environment. The agent runs as `opencode run --standalone --auto --format json -m tiller/<model>`.
 - Web lookups are denied. A read-only run (the [preflight](tasks.md#preflight), the second reader) also has no file edits and no shell, on top of the read-only workspace. A reader that [proves its findings](second-reader.md#proving-a-finding-with-a-test) has both, on a throwaway export of the head.
 - The repository's own OpenCode config (`opencode.json`, `.opencode/`) is ignored, so a repository cannot allow tools again, add MCP servers or replace the provider.
 - OpenCode's sessions are kept per task, like Claude Code's, so a follow-up run continues the same session (`--session`).
 - The context file the agent reads is `AGENTS.md`, as for Codex. A reader of a change does not get it.
-- `budget_usd` must still be a positive number.
+- `budget_usd` stops a run on a hosted model, as on Claude Code. On a local model it only has to be a positive number.
 
 A local model needs smaller tasks than a hosted one. Give it tight preflight limits and a short `timeout_s` in its [`factory.model_limits`](#factorymodel_limits) entry, as described under [Small or local models](#small-or-local-models):
 

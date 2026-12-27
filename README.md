@@ -43,7 +43,7 @@ mkdir tiller && cd tiller
 curl -fsSLO https://github.com/TT-Labs/codetiller/releases/latest/download/install.sh
 curl -fsSLO https://github.com/TT-Labs/codetiller/releases/latest/download/compose.yaml
 sh install.sh            # TILLER_HOME=/var/lib/tiller TILLER_PORT=4317 TILLER_URL=https://tiller.example.com
-# put ANTHROPIC_API_KEY and TILLER_GITHUB_TOKEN into $TILLER_HOME/.env, then:
+# put ANTHROPIC_API_KEY (or OPENAI_API_KEY) and TILLER_GITHUB_TOKEN into $TILLER_HOME/.env, then:
 docker compose restart
 docker compose exec tiller tiller doctor
 docker compose exec tiller tiller repo add <owner/name>
@@ -88,7 +88,7 @@ pnpm lint
 pnpm tiller --help       # the CLI from source
 ```
 
-Agent runs need `ANTHROPIC_API_KEY` (use a dedicated key with a spend limit) or [a model you host yourself](docs/local-models.md). See
+Agent runs need a model: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` (use a dedicated key with a spend limit), or [a model you host yourself](docs/local-models.md). [Model providers](docs/model-providers.md) says which agent runs on what. See
 [CONTRIBUTING.md](CONTRIBUTING.md); security reports go through [SECURITY.md](SECURITY.md).
 
 ## License

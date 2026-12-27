@@ -7,7 +7,7 @@ This page installs codetiller, onboards one repository and takes one task to a d
 
 ## Before you start
 
-- A model. Usually that is an Anthropic API key, or a Claude subscription token from `claude setup-token`. A subscription token works for your own use only; a factory a team uses runs on an API key. It goes into `CLAUDE_CODE_OAUTH_TOKEN` in place of `ANTHROPIC_API_KEY`; the Kubernetes manifests take an API key only. Use a dedicated API key with a spend limit: agent runs cost money. To run on a model you host yourself, leave the key empty and follow [Local models](local-models.md) after the install.
+- A model. Usually that is an Anthropic API key, or a Claude subscription token from `claude setup-token`. A subscription token works for your own use only; a factory a team uses runs on an API key. It goes into `CLAUDE_CODE_OAUTH_TOKEN` in place of `ANTHROPIC_API_KEY`; the Kubernetes manifests take an API key only. Use a dedicated API key with a spend limit: agent runs cost money. For OpenAI models use `OPENAI_API_KEY` in place of it, or beside it ([Model providers](model-providers.md)). To run on a model you host yourself, leave both empty and follow [Local models](local-models.md) after the install.
 - A GitHub token for the repositories you want the factory to work on: a fine-grained personal access token limited to those repositories with `Contents: read and write`, `Pull requests: read and write` and `Issues: read`. Add `Checks: read`, `Commit statuses: read` and `Actions: read` if the factory should follow the repository's CI.
 
 Both stay with the factory. The agent never receives either of them: see [Trust boundary](trust-boundary.md).
@@ -32,7 +32,7 @@ curl -fsSLO https://github.com/TT-Labs/codetiller/releases/latest/download/compo
 sh install.sh
 ```
 
-The script pulls the images, starts the factory and runs `tiller doctor`. It takes about 11 minutes, nearly all of it pulling the sandbox image. `doctor` now reports a missing `model key` and `forge`, the credential for GitHub: open `/var/lib/tiller/.env` with `sudo` and fill in the two empty entries.
+The script pulls the images, starts the factory and runs `tiller doctor`. It takes about 11 minutes, nearly all of it pulling the sandbox image. `doctor` now reports a missing `model key` and `forge`, the credential for GitHub: open `/var/lib/tiller/.env` with `sudo` and fill in a model key and the GitHub token.
 
 ```bash
 ANTHROPIC_API_KEY=...

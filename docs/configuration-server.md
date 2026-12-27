@@ -101,7 +101,8 @@ On a Docker installation these go into `.env` in the working directory. On Kuber
 
 | Variable | Meaning |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | The model key. Not needed where tasks run on [local models](local-models.md#without-an-anthropic-key) only. On Docker the factory passes it to the model gateway and to nothing else. On Kubernetes only the gateway's pod has it. |
+| `ANTHROPIC_API_KEY` | The key for Anthropic models. Not needed where tasks run on [other models](model-providers.md) only. On Docker the factory passes it to the model gateway and to nothing else. On Kubernetes only the gateway's pod has it. |
+| `OPENAI_API_KEY` | The key for [OpenAI models](model-providers.md#add-an-openai-key), held like `ANTHROPIC_API_KEY`: by the model gateway alone. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | A Claude subscription token from `claude setup-token`, used when `ANTHROPIC_API_KEY` is not set. The gateway holds it like a key. Only for a factory you run for yourself: runs count against your subscription's limits, and a team has to use an API key. |
 | `TILLER_GITHUB_APP_ID` | The ID of the factory's [GitHub App](#github-app). When it is set the factory acts as the app and `TILLER_GITHUB_TOKEN` is not used. |
 | `TILLER_GITHUB_APP_KEY_FILE` | The app's private key (`.pem`). A relative path is read from the working directory. Never given to a sandbox. |
