@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, statfs, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { Harness } from '../config/config.js'
 import type { AppAbout, AppInstallation } from '../factory/github-auth.js'
 import { pendingRepoWarning } from '../factory/security.js'
 import { RELEASE_REPOS } from '../sandbox/image.js'
+import { localModelRefusal } from '../sandbox/local-models.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { type KeyAnswer, plain } from './model-key.js'
 import { listenExposure, type ProxyAuth } from './proxy-auth.js'
@@ -75,7 +77,7 @@ export interface DoctorInput {
    * the agent config a task runs with unless it names one (configs/default.yaml): its model, or why
    * it cannot be read; absent = not checked
    */
-  defaultConfig?: { model: string } | { problem: string }
+  defaultConfig?: { model: string; harness: Harness } | { problem: string }
   /** asks the model API whether it takes the key; absent = not asked */
   askModelKey?: () => Promise<KeyAnswer>
   /**
@@ -150,6 +152,13 @@ export async function localModelsCheck(
   l: NonNullable<DoctorInput['localModels']>,
 ): Promise<DoctorCheck> {
   const name = 'local models'
+  if (!l.models.length)
+    return {
+      name,
+      status: 'warn',
+      detail: `factory.local_models.models is empty: nothing runs on ${l.url}`,
+      fix: 'list the models tasks may run on in factory.local_models.models, or remove the section',
+    }
   let body: string
   try {
     body = await l.probe()
@@ -1106,6 +1115,14 @@ function defaultConfigCheck(
       status: 'FAIL',
       detail: `configs/default.yaml cannot be read: ${plain(c.problem, 300)}`,
       fix: 'correct configs/default.yaml in the working directory, or remove it to use the shipped one',
+    }
+  const refused = localModelRefusal(c.model, c.harness, local)
+  if (refused)
+    return {
+      name,
+      status: 'FAIL',
+      detail: `configs/default.yaml: ${refused}`,
+      fix: 'set harness: opencode in configs/default.yaml',
     }
   if (!noKey || !local?.models.length || local.models.includes(c.model)) return undefined
   return {

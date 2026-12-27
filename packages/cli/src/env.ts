@@ -716,8 +716,10 @@ export function openFactory(
   const forge = github ? new GitHubForge(github) : undefined
   const settings = { ...loadFactoryConfig(), prices: loadPrices() }
   if (opts.worker) loadRunVolumeDays()
-  const canRun = Boolean(key || ON_KUBERNETES || settings.localModels?.models.length)
-  const gateway = canRun ? modelGateway(key, owner) : undefined
+  // a local model is reached through the gateway only (TILLER_EGRESS=direct has none)
+  const local = Boolean(settings.localModels?.models.length)
+  const gateway = key || ON_KUBERNETES || local ? modelGateway(key, owner) : undefined
+  const canRun = Boolean(key || gateway)
   // last: a tiller.yaml that is refused leaves the database as it is, not migrated by a release
   // that then does not start
   const store = openStore()

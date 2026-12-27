@@ -1,6 +1,6 @@
-import { UserError } from '@codetiller/core'
+import { type Config, UserError } from '@codetiller/core'
 import { expect, it } from 'vitest'
-import { olderServices, secretPlace, uiPort, uiSite } from './ops.js'
+import { olderServices, probedConfig, secretPlace, uiPort, uiSite } from './ops.js'
 
 it('`tiller ui --url` and `--port` that cannot be one are user errors, said before anything starts', () => {
   expect(uiSite(undefined)).toBeUndefined()
@@ -36,4 +36,14 @@ it('`tiller gateway stop` names the containers of an older release that are ther
   ])
   expect(asked.every((a) => a.startsWith('ps -a ') && a.includes('label=tiller.'))).toBe(true)
   expect(await olderServices(() => Promise.reject(new Error('no docker')))).toEqual([])
+})
+
+it('`tiller audit` opens its runs on a local model only where there is no Anthropic key', () => {
+  const config = { model: 'claude-sonnet-5-5', harness: 'claude-code' } as Config
+  const local = { url: 'http://h/v1', models: ['m', 'n'] }
+  expect(probedConfig(config, true, local)).toBe(config)
+  expect(probedConfig(config, false, local)).toEqual({ model: 'm', harness: 'opencode' })
+  const own = { model: 'n', harness: 'opencode' } as Config
+  expect(probedConfig(own, false, local)).toBe(own)
+  expect(probedConfig(config, false, undefined)).toBe(config)
 })

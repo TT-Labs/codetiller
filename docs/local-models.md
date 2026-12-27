@@ -93,7 +93,7 @@ prompt_template: prompts/default.md
 limits: { max_turns: 60, timeout_s: 1800, budget_usd: 1 }
 ```
 
-A task that still asks for an Anthropic model fails before its agent starts, and says that the key is missing. `tiller analyze --messages` and `tiller redteam` use the Anthropic API and need the key.
+A task that still asks for an Anthropic model fails before its agent starts, and says that the key is missing. `tiller analyze --messages` needs the key; `tiller redteam` needs one too (any value will do) and a config of an Anthropic model: `--config opus`.
 
 ## Keep the server out of the agents' reach
 

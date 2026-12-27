@@ -273,6 +273,11 @@ it('there is something to run on with an Anthropic key, or with local models, an
   expect(canRun()).toBe(false)
   await local('[m]')
   expect(canRun()).toBe(true)
+  // without the gateway there is no way to a local model
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.stubEnv('TILLER_EGRESS', 'direct')
+  expect(canRun()).toBe(false)
+  vi.stubEnv('TILLER_EGRESS', undefined)
   expect(modelKey()).toBe('')
   expect(modelEnv(modelKey())).toEqual({})
   vi.stubEnv('ANTHROPIC_API_KEY', 'k')

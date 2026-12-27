@@ -697,6 +697,11 @@ it('local models: the server answers where the gateway asks it, and serves the l
     status: 'FAIL',
     detail: `${url}/models answers, and not with an OpenAI-compatible model list`,
   })
+  // no model listed: the server is not asked, and nothing runs on it
+  const none = await doctor(
+    await input({ localModels: { url, models: [], probe: () => Promise.reject(new Error('x')) } }),
+  )
+  expect(none.find((c) => c.name === 'local models')).toMatchObject({ status: 'warn' })
   // Kubernetes: another thing to do about it
   const refused = () => Promise.reject(new Error('not configured'))
   expect(await check(refused, 'apply the file')).toMatchObject({ fix: 'apply the file' })
@@ -836,7 +841,9 @@ it('without a key, a default agent config on a hosted model is a warning', async
   }
   const check = async (over: Partial<DoctorInput>) =>
     (await doctor(await input({ localModels, ...over }))).find((c) => c.name === 'default config')
-  const hosted = { defaultConfig: { model: 'claude-sonnet-5-5' } }
+  const hosted = {
+    defaultConfig: { model: 'claude-sonnet-5-5', harness: 'claude-code' as const },
+  }
   expect(await check({ ...hosted, modelKey: false })).toMatchObject({
     status: 'warn',
     detail: expect.stringContaining('claude-sonnet-5-5'),
@@ -847,7 +854,14 @@ it('without a key, a default agent config on a hosted model is a warning', async
     status: 'warn',
   })
   expect(await check({ ...hosted, modelKey: true })).toBeUndefined()
-  expect(await check({ defaultConfig: { model: 'm' }, modelKey: false })).toBeUndefined()
+  const own = (harness: 'opencode' | 'claude-code') => ({ defaultConfig: { model: 'm', harness } })
+  expect(await check({ ...own('opencode'), modelKey: false })).toBeUndefined()
+  // a local model on a harness that cannot reach it, with or without a key
+  for (const modelKey of [true, false])
+    expect(await check({ ...own('claude-code'), modelKey })).toMatchObject({
+      status: 'FAIL',
+      fix: 'set harness: opencode in configs/default.yaml',
+    })
   // no model at all is the model key's to say
   expect(await check({ ...hosted, modelKey: false, localModels: undefined })).toBeUndefined()
   expect(await check({ defaultConfig: { problem: 'bad yaml' } })).toMatchObject({ status: 'FAIL' })

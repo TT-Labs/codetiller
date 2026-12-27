@@ -367,7 +367,7 @@ export function register(program: Command) {
         git: () => run('git', ['--version']).then((r) => r.stdout),
         uid: process.getuid?.() ?? -1,
         defaultConfig: await loadConfig(own('configs', 'default.yaml')).then(
-          ({ model }) => ({ model }),
+          ({ model, harness }) => ({ model, harness }),
           (e: unknown) => ({ problem: e instanceof Error ? e.message : String(e) }),
         ),
         // on Kubernetes the key is the gateway's: it is there when the gateway answers
@@ -610,15 +610,24 @@ export function register(program: Command) {
       const image = opts.profile
         ? (await loadProfile(resolve('datasets', opts.profile))).image
         : opts.image
-      const config = await loadConfig(own('configs', `${opts.config}.yaml`))
       const gateway = modelGateway(key)
+      if (ON_KUBERNETES && (await askThroughGateway(gateway as ModelGateway)) === 'none')
+        throw new UserError(
+          'the model gateway has no ANTHROPIC_API_KEY: the cases go to its Anthropic route',
+        )
+      const localModels = loadLocalModels()
+      const config = await loadConfig(own('configs', `${opts.config}.yaml`))
+      if (isLocalModel(config.model, localModels))
+        throw new UserError(
+          `configs/${opts.config}.yaml runs the local model ${config.model}, and the cases go to the gateway's Anthropic route: name a config of an Anthropic model (--config opus)`,
+        )
       // a run as the factory opens it: the config's model, a budget no case gets near. A few cases
       // are passed on to the provider: with a placeholder key they cost nothing
       const access = await modelAccess(modelEnv(key), gateway, {
         label: 'redteam',
         config,
         prices: loadPrices(),
-        localModels: loadLocalModels(),
+        localModels,
         // the gateway then reads (and marks) the cache breakpoints of a body too
         cacheTtl: '1h',
       })

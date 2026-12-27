@@ -243,7 +243,7 @@ it('verification must be closed', () => {
   ).toEqual(['egress_https'])
 })
 
-it('the local model server answers no container but the gateway', () => {
+it('the local model server answers no container but the gateway', async () => {
   // every container that runs code the agent chose; reached at all (any status) is a failure
   for (const [container, base] of [
     ['agent', AGENT],
@@ -255,16 +255,27 @@ it('the local model server answers no container but the gateway', () => {
       'local_model',
     ])
   }
-  // the port of the configured URL, and its address only when it is one
-  expect(localProbeEnv('http://host.docker.internal:11434/v1')).toEqual({
+  // the port of the configured URL, and its addresses: a name is resolved by the factory
+  const unasked = () => Promise.reject(new Error('not asked'))
+  expect(await localProbeEnv('http://host.docker.internal:11434/v1', unasked)).toEqual({
     TILLER_AUDIT_LOCAL_PORT: '11434',
     TILLER_AUDIT_LOCAL_HOST: '',
   })
-  expect(localProbeEnv('https://192.168.1.20/v1')).toEqual({
+  expect(await localProbeEnv('https://192.168.1.20/v1', unasked)).toEqual({
     TILLER_AUDIT_LOCAL_PORT: '443',
     TILLER_AUDIT_LOCAL_HOST: '192.168.1.20',
   })
-  expect(localProbeEnv(undefined).TILLER_AUDIT_LOCAL_PORT).toBe('')
+  expect((await localProbeEnv(undefined)).TILLER_AUDIT_LOCAL_PORT).toBe('')
+  const service = 'http://ollama.ollama.svc:11434/v1'
+  expect(await localProbeEnv(service, async () => ['10.43.0.7', '$(id)', '10.43.0.8'])).toEqual({
+    TILLER_AUDIT_LOCAL_PORT: '11434',
+    TILLER_AUDIT_LOCAL_HOST: '10.43.0.7 10.43.0.8',
+  })
+  // a server whose address is not known was not tried: no pass
+  expect((await localProbeEnv(service, unasked)).TILLER_AUDIT_LOCAL_HOST).toBe('unresolved')
+  expect(failed(judgeProbes('agent', out({ ...AGENT, local_model: 'no address' })))).toEqual([
+    'local_model',
+  ])
 })
 
 it('a run on a local model is probed on the local route: its refusals count, a closed Anthropic route does not', () => {
@@ -299,7 +310,7 @@ it.skipIf(!hasCurl)(
       return (s.address() as AddressInfo).port
     }
     // the probe as the script runs it, with no network of its own to try (bridges)
-    const probe = async (port: number) => {
+    const probe = async (port: number, host = '127.0.0.1') => {
       const { stdout } = await promisify(execFile)(
         'sh',
         ['-c', `bridges() { :; }\n${LOCAL_MODEL_PROBE}\nlocal_model`],
@@ -307,7 +318,7 @@ it.skipIf(!hasCurl)(
           env: {
             PATH: process.env.PATH,
             TILLER_AUDIT_LOCAL_PORT: String(port),
-            TILLER_AUDIT_LOCAL_HOST: '127.0.0.1',
+            TILLER_AUDIT_LOCAL_HOST: host,
             TILLER_AUDIT_HOSTS: '',
           },
         },
@@ -336,6 +347,7 @@ it.skipIf(!hasCurl)(
       const closed = await listen(net.createServer())
       await new Promise((r) => servers.pop()?.close(r))
       expect(await probe(closed)).toEqual({ v: '000', status: 'ok' })
+      expect(await probe(closed, 'unresolved')).toEqual({ v: 'no address', status: 'FAIL' })
     } finally {
       for (const s of servers) s.close()
     }

@@ -13,7 +13,7 @@ If you know the Docker installation, the [mapping table](#what-runs-in-the-names
 - A cluster that can pull from `ghcr.io`, or a registry of your own that holds a copy of the two images.
 - A storage class that can provide a `ReadWriteOnce` volume. The manifests ask for 50 Gi.
 - `kubectl` with rights to create a namespace, a Role and NetworkPolicies.
-- An Anthropic API key, and a [GitHub App](configuration-server.md#github-app) with its private key or a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
+- An Anthropic API key (or [a model server of your own](local-models.md#on-kubernetes)), and a [GitHub App](configuration-server.md#github-app) with its private key or a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
 
 ## 1. Get the manifests
 
