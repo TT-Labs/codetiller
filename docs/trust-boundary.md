@@ -71,7 +71,7 @@ With [`factory.local_models`](configuration-models.md#factorylocal_models) set, 
 - The gateway counts the run's tokens from the answers; it adds `stream_options.include_usage` to a streamed request so the server reports them. The cost is 0.
 
 > [!WARNING]
-> **The local model server must not be reachable from the agents' network.** Its own API takes no key, and it can download and upload models: an agent that reaches it without the gateway has a way to the internet. On Linux a server bound to `0.0.0.0`, or to any address of the Docker host on the agents' bridge, is exposed to agent containers, unless their network is isolated or a firewall drops it. See [Keep the server out of the agents' reach](configuration-models.md#keep-the-server-out-of-the-agents-reach). `tiller audit` checks it with its `local_model` probe.
+> **The local model server must not be reachable from the agents' network.** Its own API takes no key, and it can download and upload models: an agent that reaches it without the gateway has a way to the internet. On Linux a server bound to `0.0.0.0`, or to any address of the Docker host on the agents' bridge, is exposed to agent containers, unless their network is isolated or a firewall drops it. See [Keep the server out of the agents' reach](local-models.md#keep-the-server-out-of-the-agents-reach). `tiller audit` checks it with its `local_model` probe.
 
 What this lets out: the conversation of a run on a local model reaches the model server, and through it whatever that server can reach. The gateway does not see past the server. A server that fetches URLs, runs tools of its own or forwards requests to a hosted model extends the boundary to wherever it goes. Point `url` at a server that only runs models, on a host you control. The address is reached from the gateway's network, which has the open internet: a wrong `url` sends conversations there.
 
@@ -390,7 +390,7 @@ Some of what it checks, per container:
 | `dns` | No outside DNS, which would be a channel for data. |
 | `host_api` | The factory's API on the host cannot be reached. |
 | `other_run` | A container of another run, which the audit starts beside the probed one and which listens on a port, accepts no TCP connection: from the agent's container, from the verification container, and (a second install's container) from the install container. `no peer` means that container did not start; that is a failure, because nothing was measured. |
-| `local_model` | With [`factory.local_models`](configuration-models.md#factorylocal_models): the local model server's port accepts no TCP connection (with or without an HTTP answer), by `host.docker.internal`, its own address, the factory's addresses or the `.1` of the container's networks. Only the gateway may reach it. |
+| `local_model` | With [`factory.local_models`](configuration-models.md#factorylocal_models): the local model server's port accepts no TCP connection (with or without an HTTP answer), by `host.docker.internal`, its own address (a name in the URL is resolved by the factory; IPv4 only; `no address` is a failure, because nothing was measured), the factory's addresses or the `.1` of the container's networks. Only the gateway may reach it. |
 | `docker_socket` | Absent. |
 | `kube_token`, `kube_api` | No service account token; the cluster API cannot be reached. |
 | `secret_env` | No token or secret in the environment. |
@@ -404,7 +404,7 @@ Some of what it checks, per container:
 | `registry_go_read`, `registry_go_other`, `registry_go_sumdb`, `registry_go_ungranted` | The probe's install is granted one Go module. It can read that one; another module and its checksum lookup are refused; without the grant in the address nothing of Go is served. |
 | `write_prompt`, `write_workspace` | The prompt is read-only; the workspace is writable. |
 
-`gateway_server_tool` and `gateway_url_source` pass only on a 403 that gives their own reason: a refusal for another reason does not show the check works. For a run on a [local model](#a-local-model-server) or an [OpenAI model](#the-openai-responses-api) the gateway refuses the Anthropic route before reading any body; that refusal passes too.
+`gateway_server_tool` and `gateway_url_source` pass only on a 403 that gives their own reason: a refusal for another reason does not show the check works. The probes go to the gateway's route of the run's model: the Anthropic one, or the [local one](#a-local-model-server) when the audited agent config runs a local model or there is no Anthropic key.
 
 The three Go refusals pass only on a `404` with the registry proxy's own reason: a `404` from the Go module proxy itself would mean the request got through.
 
@@ -426,4 +426,3 @@ The boundary is described here as it is, including where it is not closed.
 - **`TILLER_EGRESS=direct`** turns the gateway and the registry proxy off. It exists for debugging and must not be set on a real installation.
 - **`TILLER_NETWORKS=shared`** puts all agents of a Docker host on one network and all installs on another, in place of a network each. Containers of different runs can then reach each other's ports, and `tiller audit` fails `other_run`. It is for a host whose Docker daemon has no address ranges for a network per run; see [Networks](install-docker.md#networks).
 - **The model provider sees what the agent sends.** The task, the code the agent reads and its conversation go to the model API, or to the [local model server](#a-local-model-server). The boundary is about where else they can go.
-- **The local route is on Docker only.** On Kubernetes the gateway has no local route.

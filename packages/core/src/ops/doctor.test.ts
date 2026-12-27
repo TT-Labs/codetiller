@@ -671,8 +671,8 @@ it('local models: the server answers where the gateway asks it, and serves the l
   const models = ['qwen3-coder:30b']
   const list = (...ids: string[]) =>
     JSON.stringify({ object: 'list', data: ids.map((id) => ({ id, object: 'model' })) })
-  const check = async (probe?: () => Promise<string>) => {
-    const checks = await doctor(await input({ localModels: { url, models, probe } }))
+  const check = async (probe: () => Promise<string>, fix?: string) => {
+    const checks = await doctor(await input({ localModels: { url, models, probe, fix } }))
     return checks.find((c) => c.name === 'local models')
   }
   // off without the setting
@@ -697,8 +697,14 @@ it('local models: the server answers where the gateway asks it, and serves the l
     status: 'FAIL',
     detail: `${url}/models answers, and not with an OpenAI-compatible model list`,
   })
-  // Kubernetes: nothing to ask from here, and the route is not served there
-  expect(await check(undefined)).toMatchObject({ status: 'warn' })
+  // no model listed: the server is not asked, and nothing runs on it
+  const none = await doctor(
+    await input({ localModels: { url, models: [], probe: () => Promise.reject(new Error('x')) } }),
+  )
+  expect(none.find((c) => c.name === 'local models')).toMatchObject({ status: 'warn' })
+  // Kubernetes: another thing to do about it
+  const refused = () => Promise.reject(new Error('not configured'))
+  expect(await check(refused, 'apply the file')).toMatchObject({ fix: 'apply the file' })
 })
 
 it('on Kubernetes, a registry proxy without a secret of its own is a warning with the command that adds it', async () => {
@@ -790,7 +796,7 @@ it('the model key is asked about, not only looked for', async () => {
     status: 'FAIL',
     detail: `the model API refuses the key (401): it is invalid, expired or revoked; every run fails (${held})`,
   })
-  // an installation of local models needs some key for its gateway, not a valid one
+  // the key is refused, and tasks on local models run all the same
   const probe = async () => '{"data":[{"id":"m"}]}'
   expect(
     await check({ ...dead, localModels: { url: 'http://h/v1', models: ['m'], probe } }),
@@ -803,11 +809,62 @@ it('the model key is asked about, not only looked for', async () => {
       status: 'warn',
       detail: expect.stringContaining('ENOTFOUND'),
     })
+  // no key is needed where there are local models, whoever knows that there is none
+  const localModels = { url: 'http://h/v1', models: ['m'], probe }
+  for (const over of [
+    { modelKey: false },
+    { modelKey: held, askModelKey: async () => 'none' as const },
+  ]) {
+    expect(await check({ ...over, localModels })).toEqual({
+      name: 'model key',
+      status: 'ok',
+      detail: 'ANTHROPIC_API_KEY is not set: tasks run on local models only',
+    })
+    expect(await check(over)).toMatchObject({ status: 'FAIL' })
+    // a list that is empty runs nothing
+    expect(await check({ ...over, localModels: { ...localModels, models: [] } })).toMatchObject({
+      status: 'FAIL',
+    })
+  }
   // no key: nothing to ask with
   expect(await check({ modelKey: false, askModelKey: async () => 'accepted' })).toMatchObject({
     status: 'FAIL',
     detail: expect.stringContaining('is not set'),
   })
+})
+
+it('without a key, a default agent config on a hosted model is a warning', async () => {
+  const localModels = {
+    url: 'http://h/v1',
+    models: ['m'],
+    probe: async () => '{"data":[{"id":"m"}]}',
+  }
+  const check = async (over: Partial<DoctorInput>) =>
+    (await doctor(await input({ localModels, ...over }))).find((c) => c.name === 'default config')
+  const hosted = {
+    defaultConfig: { model: 'claude-sonnet-5-5', harness: 'claude-code' as const },
+  }
+  expect(await check({ ...hosted, modelKey: false })).toMatchObject({
+    status: 'warn',
+    detail: expect.stringContaining('claude-sonnet-5-5'),
+    fix: expect.stringContaining('configs/default.yaml'),
+  })
+  // on Kubernetes the gateway says that there is no key
+  expect(await check({ ...hosted, askModelKey: async () => 'none' })).toMatchObject({
+    status: 'warn',
+  })
+  expect(await check({ ...hosted, modelKey: true })).toBeUndefined()
+  const own = (harness: 'opencode' | 'claude-code') => ({ defaultConfig: { model: 'm', harness } })
+  expect(await check({ ...own('opencode'), modelKey: false })).toBeUndefined()
+  // a local model on a harness that cannot reach it, with or without a key
+  for (const modelKey of [true, false])
+    expect(await check({ ...own('claude-code'), modelKey })).toMatchObject({
+      status: 'FAIL',
+      fix: 'set harness: opencode in configs/default.yaml',
+    })
+  // no model at all is the model key's to say
+  expect(await check({ ...hosted, modelKey: false, localModels: undefined })).toBeUndefined()
+  expect(await check({ defaultConfig: { problem: 'bad yaml' } })).toMatchObject({ status: 'FAIL' })
 })
 
 it('on Kubernetes: the short id of a pulled image, why an image is not there, where credentials go', async () => {
@@ -841,6 +898,6 @@ it('on Kubernetes: the short id of a pulled image, why an image is not there, wh
     'set up a GitHub App or put TILLER_GITHUB_TOKEN into the Secret (TILLER_GITHUB_TOKEN)',
   )
   expect(checks.find((c) => c.name === 'model key')?.fix).toBe(
-    'put it into the Secret (ANTHROPIC_API_KEY)',
+    'put it into the Secret (ANTHROPIC_API_KEY), or set factory.local_models in tiller.yaml',
   )
 })

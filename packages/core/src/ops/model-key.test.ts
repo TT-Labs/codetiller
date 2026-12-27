@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { ModelGateway, RunGrant } from '../sandbox/gateway.js'
-import { askThroughGateway, askWithKey } from './model-key.js'
+import { askThroughGateway, askWithKey, localModelsThroughGateway } from './model-key.js'
 
 const answering = (status: number, body: unknown = {}) => {
   const calls: { url: string; headers: Record<string, string> }[] = []
@@ -82,4 +82,37 @@ it('a key only the gateway holds is asked through a run of its own, closed after
     unknown: 'the model gateway answered 401',
   })
   expect(closed).toBe(2)
+})
+
+it('a gateway without a key says so, and lists the local models of its server', async () => {
+  const refuses: ModelGateway = {
+    open: async (grant) => {
+      if (!grant.local)
+        throw new Error(
+          'model gateway POST /admin/runs: 400 {"error":"Anthropic models are not configured (ANTHROPIC_API_KEY)"}',
+        )
+      return {
+        network: 'n',
+        env: { ANTHROPIC_BASE_URL: 'http://10.0.0.9:8080', ANTHROPIC_API_KEY: 'tiller-run-1' },
+        close: async () => undefined,
+      }
+    },
+    stop: async () => {},
+  }
+  expect(await askThroughGateway(refuses)).toBe('none')
+  const list = answering(200, { data: [{ id: 'm' }] })
+  expect(await localModelsThroughGateway(refuses, ['m'], list.fetcher)).toBe(
+    '{"data":[{"id":"m"}]}',
+  )
+  expect(list.calls[0]).toMatchObject({
+    url: 'http://10.0.0.9:8080/local/v1/models',
+    headers: { 'x-api-key': 'tiller-run-1' },
+  })
+  const down = answering(502, { error: { message: 'upstream error: ECONNREFUSED' } })
+  await expect(localModelsThroughGateway(refuses, ['m'], down.fetcher)).rejects.toThrow(
+    /HTTP 502 .*ECONNREFUSED/,
+  )
+  // another refusal is not an answer about the key
+  const broken = { ...refuses, open: () => Promise.reject(new Error('ECONNREFUSED')) }
+  await expect(askThroughGateway(broken)).rejects.toThrow('ECONNREFUSED')
 })

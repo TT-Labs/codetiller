@@ -79,7 +79,7 @@ async function start() {
   await new Promise<void>((r, reject) => {
     child.stdout?.on('data', (d) => {
       log += d
-      if (log.includes('gateway: :')) r()
+      if (/^gateway: :\d+ /m.test(log)) r()
     })
     child.stderr?.on('data', (d) => {
       log += d
@@ -320,7 +320,8 @@ async function runsOn() {
       )
     )
   const { Runs, runFrom } = await load('gateway-runs')
-  const runOf = (grant: unknown, at: number) => runFrom(grant, at, { local: false, openai: false })
+  const runOf = (grant: unknown, at: number) =>
+    runFrom(grant, at, { anthropic: true, local: false, openai: false })
   const make = (): Runs =>
     new Runs({ closeGraceMs: 0, closedKeptMs: 60_000 }, () => {}, runOf, state)
   const open = (runs: Runs) => {

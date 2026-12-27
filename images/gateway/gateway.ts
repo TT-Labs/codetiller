@@ -2,7 +2,8 @@
 // agent needs to one fixed upstream and adds the API key itself, so the agent holds no credential
 // and has no other way out. Optionally a second upstream, a local model server with an
 // OpenAI-compatible API (Ollama, llama.cpp), is served under /local/v1, keyless, and the OpenAI
-// Responses API under /openai/v1, with the gateway's OpenAI key. It also holds what the agent must
+// Responses API under /openai/v1, with the gateway's OpenAI key. Each of the three is there only when
+// it is configured, and one is enough. It also holds what the agent must
 // not be able to change: which models a run may call and how much it may spend. Runs in its own
 // container; no dependencies.
 import { pathToFileURL } from 'node:url'
@@ -27,6 +28,7 @@ export {
 } from './gateway-limits.ts'
 export { cost, IMAGE_TOKENS, inputFields, mayThink, priceOf } from './gateway-prices.ts'
 export {
+  ANTHROPIC_NOT_CONFIGURED,
   LOCAL_NOT_CONFIGURED,
   OPENAI_NOT_CONFIGURED,
   OPENAI_UPSTREAM,
@@ -38,11 +40,7 @@ export { said, thrown } from './gateway-text.ts'
 export { jsonFields, responsesUsage, usageTap } from './gateway-usage.ts'
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const key = process.env.ANTHROPIC_API_KEY
-  if (!key) {
-    console.error('gateway: ANTHROPIC_API_KEY not set')
-    process.exit(1)
-  }
+  const key = process.env.ANTHROPIC_API_KEY || undefined
   const upstream = process.env.TILLER_UPSTREAM ?? 'https://api.anthropic.com'
   const local = process.env.TILLER_LOCAL_UPSTREAM || undefined
   try {
@@ -57,6 +55,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   if (!URL.canParse(openai.upstream)) {
     console.error('gateway: TILLER_OPENAI_UPSTREAM is not a URL')
+    process.exit(1)
+  }
+  // any one will do; with none every call would be refused
+  if (!key && !local && !openai.key) {
+    console.error(
+      'gateway: no model API to serve: set ANTHROPIC_API_KEY, OPENAI_API_KEY or TILLER_LOCAL_UPSTREAM',
+    )
     process.exit(1)
   }
   const port = Number(process.env.PORT ?? 8080)
@@ -105,9 +110,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const server = start()
   server.listen(port, '0.0.0.0', () => {
     keepServing('gateway', thrown)
-    console.log(
-      `gateway: :${port} → ${new URL(upstream).host}${local ? `, /local/v1 → ${new URL(local).host}` : ''}${openai.key ? `, /openai/v1 → ${new URL(openai.upstream).host}` : ''}`,
-    )
+    const served = [
+      ...(key ? [`/v1 → ${new URL(upstream).host}`] : []),
+      ...(local ? [`/local/v1 → ${new URL(local).host}`] : []),
+      ...(openai.key ? [`/openai/v1 → ${new URL(openai.upstream).host}`] : []),
+    ]
+    console.log(`gateway: :${port} serves ${served.join(', ')}`)
   })
   for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => server.close(() => process.exit(0)))
 }

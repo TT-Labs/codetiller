@@ -8,6 +8,7 @@ import {
   loadLocalModels,
   loadPrices,
   loadProfile,
+  modelEnv,
   modelGateway,
   modelKey,
   own,
@@ -64,7 +65,7 @@ export function register(program: Command) {
           {
             sandbox,
             workspaces: ws,
-            env: { ANTHROPIC_API_KEY: key },
+            env: modelEnv(key),
             gateway: modelGateway(key),
             prices: loadPrices(),
             localModels: loadLocalModels(),

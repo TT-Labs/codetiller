@@ -48,6 +48,7 @@ export function withCacheTtl(body: unknown) {
 }
 export const OPENAI_UPSTREAM = 'https://api.openai.com'
 export const LOCAL_NOT_CONFIGURED = 'local models are not configured (factory.local_models.url)'
+export const ANTHROPIC_NOT_CONFIGURED = 'Anthropic models are not configured (ANTHROPIC_API_KEY)'
 export const OPENAI_NOT_CONFIGURED = 'OpenAI models are not configured (OPENAI_API_KEY)'
 
 /** a call as it goes to an upstream: its path there, and whether it is a model call that costs */
@@ -108,6 +109,7 @@ export const ANTHROPIC: Provider = {
     const allowed = billed || FREE_CALLS.some(([m, u]) => m === method && u.test(url))
     return allowed ? { path: url, billed } : undefined
   },
+  notConfigured: ANTHROPIC_NOT_CONFIGURED,
   takesHeader: (name) =>
     ANTHROPIC_HEADERS.has(name) || ANTHROPIC_PREFIXES.some((p) => name.startsWith(p)),
   check: (body) => ({ why: forbidden(body), images: 0 }),

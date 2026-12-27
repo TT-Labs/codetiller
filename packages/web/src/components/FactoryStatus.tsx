@@ -10,7 +10,7 @@ type Tone = 'ok' | 'warn' | 'off'
 
 /** one line for the header: the worst thing that is true */
 function headline(s: Status): { tone: Tone; text: string } {
-  if (!s.canRun) return { tone: 'warn', text: 'No model key' }
+  if (!s.canRun) return { tone: 'warn', text: 'No model' }
   if (!s.worker) return { tone: 'warn', text: 'Worker off' }
   const errors = (s.intake?.errors.length ?? 0) + (s.sync?.errors.length ?? 0)
   if (errors) return { tone: 'warn', text: 'GitHub sync failing' }
@@ -116,7 +116,9 @@ export function FactoryStatus() {
               : 'not running here: queued tasks wait for `tiller ui`, `tiller daemon` or `tiller task run`'}
           </Row>
           <Row label="Model" tone={data.canRun ? 'ok' : 'warn'}>
-            {data.canRun ? 'API key present' : 'ANTHROPIC_API_KEY not set: runs stay queued'}
+            {data.canRun
+              ? 'configured'
+              : 'no ANTHROPIC_API_KEY and no local models: runs stay queued'}
           </Row>
           <Row label="GitHub" tone={github ? 'ok' : 'off'}>
             {!github

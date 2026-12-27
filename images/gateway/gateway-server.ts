@@ -24,7 +24,8 @@ import type { Api } from './gateway-usage.ts'
 
 interface GatewayOptions {
   upstream: string
-  key: string
+  /** the Anthropic key; without one /v1 answers 503 and no run on an Anthropic model opens */
+  key?: string
   local?: string
   openai?: { key?: string; upstream?: string }
   log?: Log
@@ -66,11 +67,13 @@ function upstreamsOf({
   const localUrl = local ? localUpstream(local) : undefined
   const openaiKey = openai?.key
   return {
-    anthropic: {
-      url: new URL(upstream),
-      base: '',
-      credential: (headers) => credential(key, headers['anthropic-beta']),
-    },
+    anthropic: key
+      ? {
+          url: new URL(upstream),
+          base: '',
+          credential: (headers) => credential(key, headers['anthropic-beta']),
+        }
+      : undefined,
     // a local server gets no key: the gateway has none for it, and the agent's is stripped
     local: localUrl && { url: localUrl, base: localUrl.pathname.replace(/\/+$/, '') },
     openai: openaiKey
@@ -95,7 +98,11 @@ class Gateway {
   private readonly runs: Runs
   /** a run of a grant, by what this gateway serves */
   private readonly runOf = (grant: unknown, at: number) =>
-    runFrom(grant, at, { local: !!this.upstreams.local, openai: !!this.upstreams.openai })
+    runFrom(grant, at, {
+      anthropic: !!this.upstreams.anthropic,
+      local: !!this.upstreams.local,
+      openai: !!this.upstreams.openai,
+    })
   private readonly room: BodyRoom
 
   constructor(options: GatewayOptions) {

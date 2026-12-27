@@ -38,6 +38,7 @@ import {
   modelLimitsSetting,
   modelsByHarness,
   type NamingSettings,
+  NO_MODEL,
   namingSettings,
   PRICES,
   type PreflightLimits,
@@ -697,7 +698,8 @@ export const REFUSED_CREDENTIAL: Record<GitHubAuth['kind'], { name: string; fix:
 }
 
 /**
- * Factory over tiller.db; agents run only when ANTHROPIC_API_KEY is set. With a GitHub
+ * Factory over tiller.db; agents run only when there is a model: ANTHROPIC_API_KEY is set, or
+ * tiller.yaml names local models. With a GitHub
  * credential (`githubAuth`, never passed to the agent) branches are pushed, draft PRs opened and
  * labelled issues of the tiller.yaml projects imported.
  */
@@ -709,12 +711,15 @@ export function openFactory(
   const owner = opts.worker ? workerName() : undefined
   const sandbox = dockerSandbox(owner)
   // on Kubernetes the model key is the gateway's alone: the factory runs agents without it
-  const key = process.env.ANTHROPIC_API_KEY ?? (ON_KUBERNETES ? '' : undefined)
+  const key = process.env.ANTHROPIC_API_KEY ?? ''
   const github = githubAuth()
   const forge = github ? new GitHubForge(github) : undefined
   const settings = { ...loadFactoryConfig(), prices: loadPrices() }
   if (opts.worker) loadRunVolumeDays()
-  const gateway = key === undefined ? undefined : modelGateway(key, owner)
+  // a local model is reached through the gateway only (TILLER_EGRESS=direct has none)
+  const local = Boolean(settings.localModels?.models.length)
+  const gateway = key || ON_KUBERNETES || local ? modelGateway(key, owner) : undefined
+  const canRun = Boolean(key || gateway)
   // last: a tiller.yaml that is refused leaves the database as it is, not migrated by a release
   // that then does not start
   const store = openStore()
@@ -729,7 +734,7 @@ export function openFactory(
     }),
     root: resolve('.'),
     defaults: DEFAULTS,
-    env: key === undefined ? undefined : key ? { ANTHROPIC_API_KEY: key } : {},
+    env: canRun ? modelEnv(key) : undefined,
     gateway,
     forge,
     tracker: github ? new GitHubIssues(github) : undefined,
@@ -770,12 +775,24 @@ export async function withFactory<T>(
   }
 }
 
-/** The model key of a command that runs an agent itself. */
-export function modelKey(): string {
+/** The key of a command that talks to the Anthropic API itself. */
+export function anthropicKey(): string {
   const key = process.env.ANTHROPIC_API_KEY
   if (!key) throw new UserError('ANTHROPIC_API_KEY not set (.env)')
   return key
 }
+
+/** The Anthropic key of a command that runs an agent; empty when there are only local models. */
+export function modelKey(): string {
+  const key = process.env.ANTHROPIC_API_KEY ?? ''
+  const local = loadLocalModels()?.models.length && modelGateway(key)
+  if (!key && !ON_KUBERNETES && !local) throw new UserError(`no model to run on: ${NO_MODEL}`)
+  return key
+}
+
+/** The credentials of a run, as the factory holds them: none for local models alone. */
+export const modelEnv = (key: string): Record<string, string> =>
+  key ? { ANTHROPIC_API_KEY: key } : {}
 
 /** The tasks of a dataset dir, by id. */
 export async function datasetTasks(dir: string): Promise<Task[]> {

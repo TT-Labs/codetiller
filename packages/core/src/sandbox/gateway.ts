@@ -136,7 +136,10 @@ export function grantFor(
 }
 
 export interface DockerGatewayOptions {
-  /** the real model API key: goes to the gateway container only */
+  /**
+   * the real Anthropic API key: goes to the gateway container only. Empty: this installation has
+   * none, and runs on other models only
+   */
   key: string
   /** host path of `images/gateway/gateway.ts`; the modules beside it go with it */
   script: string
@@ -325,6 +328,11 @@ export class DockerGateway implements ModelGateway {
    * only as much as the run's budget inside it.
    */
   async open(grant: RunGrant): Promise<OpenRun> {
+    // said here, before a container starts: the gateway's own refusal comes through `docker exec`
+    if (!grant.local && !this.opts.key)
+      throw new UserError(
+        `ANTHROPIC_API_KEY is not set: ${grant.models.join(', ')} runs on the Anthropic API. Set the key, or run the task with an agent config of a local model (factory.local_models)`,
+      )
     const egress = await this.ensure()
     const token = `tiller-run-${randomBytes(24).toString('hex')}`
     const docker = (args: string[]) => this.docker(args)
@@ -424,8 +432,7 @@ export class DockerGateway implements ModelGateway {
         '--pids-limit',
         '128',
         // by name only: the key is not in argv
-        '-e',
-        'ANTHROPIC_API_KEY',
+        ...(key ? ['-e', 'ANTHROPIC_API_KEY'] : []),
         // a local model server on the docker host is `host.docker.internal` on Linux too
         ...(local
           ? ['-e', 'TILLER_LOCAL_UPSTREAM', '--add-host', 'host.docker.internal:host-gateway']
@@ -440,7 +447,10 @@ export class DockerGateway implements ModelGateway {
         `--max-old-space-size=${heap_mb}`,
         run,
       ],
-      env: { ANTHROPIC_API_KEY: key, ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}) },
+      env: {
+        ...(key ? { ANTHROPIC_API_KEY: key } : {}),
+        ...(local ? { TILLER_LOCAL_UPSTREAM: local } : {}),
+      },
       code,
       port: PORT,
     }

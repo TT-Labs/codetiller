@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
 import { Duplex, Readable } from 'node:stream'
@@ -511,6 +511,25 @@ const startGateway = () =>
     },
     [`--max-old-space-size=${gatewayMemory().heap_mb}`],
   )
+
+it('the gateway as it ships starts with any one model API, and says so when it has none', async () => {
+  const local = await start(gatewayScript, { TILLER_LOCAL_UPSTREAM: `${upstreamUrl}/v1` }, [
+    `--max-old-space-size=${gatewayMemory().heap_mb}`,
+  ])
+  const token = await openRun(local.at, { local: true })
+  const chat = fetch(`${local.at}/local/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'x-api-key': token },
+    body: JSON.stringify(BODY),
+  })
+  expect(await outcome(chat)).toBe(200)
+  const none = spawnSync(process.execPath, [gatewayScript.pathname], {
+    env: { PATH: process.env.PATH ?? '', ANTHROPIC_API_KEY: '' },
+    encoding: 'utf8',
+  })
+  expect(none.status).toBe(1)
+  expect(none.stderr).toContain('no model API to serve')
+})
 
 const ROUTES = [
   { path: 'POST /v1/messages', body: BODY, grant: {} },

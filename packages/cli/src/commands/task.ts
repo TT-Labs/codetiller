@@ -7,6 +7,7 @@ import {
   type Factory,
   HARNESSES,
   manifestLimitsLine,
+  NO_MODEL,
   type ProofStatus,
   proofLines,
   proofStatusLines,
@@ -881,7 +882,7 @@ async function taskSync() {
 
 async function taskRun() {
   await withFactory(async (factory) => {
-    if (!factory.canRun) throw new UserError('ANTHROPIC_API_KEY not set (.env)')
+    if (!factory.canRun) throw new UserError(`no model to run on: ${NO_MODEL}`)
     // what the worker could not start: it waits for other work, which a later run picks up
     const left = await factory.drain()
     if (left.length) {

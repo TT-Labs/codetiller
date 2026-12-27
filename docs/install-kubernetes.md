@@ -13,7 +13,7 @@ If you know the Docker installation, the [mapping table](#what-runs-in-the-names
 - A cluster that can pull from `ghcr.io`, or a registry of your own that holds a copy of the two images.
 - A storage class that can provide a `ReadWriteOnce` volume. The manifests ask for 50 Gi.
 - `kubectl` with rights to create a namespace, a Role and NetworkPolicies.
-- An Anthropic API key, and a [GitHub App](configuration-server.md#github-app) with its private key or a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
+- An Anthropic API key (or [a model server of your own](local-models.md#on-kubernetes)), and a [GitHub App](configuration-server.md#github-app) with its private key or a GitHub token, as described in the [quickstart](quickstart.md#before-you-start).
 
 ## 1. Get the manifests
 
@@ -48,7 +48,7 @@ kubectl -n tiller create secret generic tiller-secrets \
   --from-literal=TILLER_REGISTRY_ADMIN_TOKEN="$(openssl rand -hex 32)"
 ```
 
-The factory proves itself to the model gateway with the first secret and to the registry proxy with the second. Each must be at least 32 characters, and they must differ: [why](#the-model-key).
+The factory proves itself to the model gateway with the first secret and to the registry proxy with the second. Each must be at least 32 characters, and they must differ: [why](#the-model-key). Leave `ANTHROPIC_API_KEY` out when tasks run on [local models](local-models.md#on-kubernetes) only.
 
 Then the factory's GitHub credential: a GitHub App, or a personal token.
 
@@ -167,7 +167,7 @@ Isolation is done by the cluster's NetworkPolicy. A first policy (`default-deny`
 | A sandbox pod | nothing | nothing |
 | An agent's pod (`tiller-network: tiller-agents`) | nothing | the gateway, port 8080 |
 | An install's pod (`tiller-network: tiller-install`) | nothing | the registry proxy, port 8081 |
-| The gateway | agents' pods and the factory, port 8080 | DNS; port 443 outside the private ranges (the model API) |
+| The gateway | agents' pods and the factory, port 8080 | DNS; port 443 outside the private ranges (the model API); your model server, with [`gateway-local-models.yaml`](local-models.md#on-kubernetes) |
 | The registry proxy | installs' pods and the factory, port 8081 | DNS; port 443 outside the private ranges (the registries) |
 | The factory | no pod | everything, or with `factory-egress.yaml` only what it needs (below) |
 | Any other pod in the namespace | nothing | nothing |

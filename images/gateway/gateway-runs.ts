@@ -15,9 +15,14 @@ import { readBody } from './gateway-body.ts'
 import { Journal } from './gateway-journal.ts'
 import { CLOSED_MAX, WRITE_AGAIN_MS } from './gateway-limits.ts'
 import { modelPrice, num } from './gateway-prices.ts'
-import { LOCAL_NOT_CONFIGURED, OPENAI_NOT_CONFIGURED } from './gateway-providers.ts'
+import {
+  ANTHROPIC_NOT_CONFIGURED,
+  LOCAL_NOT_CONFIGURED,
+  OPENAI_NOT_CONFIGURED,
+} from './gateway-providers.ts'
 import { countOf, type JournalRecord, restored } from './gateway-restore.ts'
 import { thrown } from './gateway-text.ts'
+import type { Api } from './gateway-usage.ts'
 
 /** an open run: what it may do, and what it did so far */
 export interface Run extends Required<Omit<RunGrant, 'ttl_s'>> {
@@ -55,13 +60,10 @@ export interface Run extends Required<Omit<RunGrant, 'ttl_s'>> {
 /**
  * What the factory may set for a run; throws on anything else. A `local` run is on a model of the
  * local server: it needs no price, and only where that server is configured. An `openai` run is on
- * an OpenAI model, priced as any other, and only where the gateway has an OpenAI key.
+ * an OpenAI model, priced as any other, and only where the gateway has an OpenAI key. Any other run
+ * is on an Anthropic model, and only where the gateway has an Anthropic key.
  */
-export function runFrom(
-  body: unknown,
-  now: number,
-  served: Record<'local' | 'openai', boolean>,
-): Run {
+export function runFrom(body: unknown, now: number, served: Record<Api, boolean>): Run {
   const fail: (why: string) => never = (why) => {
     throw new Error(why)
   }
@@ -77,6 +79,7 @@ export function runFrom(
   const openai = body.openai === true
   if (openai && local) fail('a run is local or openai, not both')
   if (openai && !served.openai) fail(OPENAI_NOT_CONFIGURED)
+  if (!local && !openai && !served.anthropic) fail(ANTHROPIC_NOT_CONFIGURED)
   // the prompt-cache lifetime of the run's /v1/messages calls: 5m leaves them as sent
   const cacheTtl = body.cache_ttl ?? '5m'
   if (cacheTtl !== '5m' && cacheTtl !== '1h')

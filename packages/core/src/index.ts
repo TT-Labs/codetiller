@@ -179,7 +179,7 @@ export {
   mcpSettings,
   mcpWriteAllowed,
 } from './ops/mcp-settings.js'
-export { askThroughGateway, askWithKey } from './ops/model-key.js'
+export { askThroughGateway, askWithKey, localModelsThroughGateway } from './ops/model-key.js'
 export {
   identityOf,
   type ProxyAuth,
@@ -204,8 +204,10 @@ export {
   KubernetesSandbox,
 } from './sandbox/kubernetes.js'
 export {
+  isLocalModel,
   type LocalModels,
   localModelsSetting,
+  NO_MODEL,
 } from './sandbox/local-models.js'
 export { removeOwnNetworksAtExit } from './sandbox/network.js'
 export {

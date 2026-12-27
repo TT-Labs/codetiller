@@ -23,6 +23,7 @@
       "repositories",
       "tasks",
       "pull-requests",
+      "local-models",
       "skills",
       "mcp"
     ]

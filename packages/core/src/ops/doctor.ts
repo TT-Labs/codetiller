@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, statfs, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { Harness } from '../config/config.js'
 import type { AppAbout, AppInstallation } from '../factory/github-auth.js'
 import { pendingRepoWarning } from '../factory/security.js'
 import { RELEASE_REPOS } from '../sandbox/image.js'
+import { localModelRefusal } from '../sandbox/local-models.js'
 import type { Sandbox } from '../sandbox/sandbox.js'
 import { type KeyAnswer, plain } from './model-key.js'
 import { listenExposure, type ProxyAuth } from './proxy-auth.js'
@@ -71,6 +73,11 @@ export interface DoctorInput {
   uid: number
   /** is the model key set (a text = where it is, when not with the factory); never the value */
   modelKey: boolean | string
+  /**
+   * the agent config a task runs with unless it names one (configs/default.yaml): its model, or why
+   * it cannot be read; absent = not checked
+   */
+  defaultConfig?: { model: string; harness: Harness } | { problem: string }
   /** asks the model API whether it takes the key; absent = not asked */
   askModelKey?: () => Promise<KeyAnswer>
   /**
@@ -127,9 +134,9 @@ export interface DoctorInput {
   /**
    * tiller.yaml `factory.local_models`, with `probe`: the body of `GET <url>/models` as asked
    * from the network the model gateway reaches it from (rejects when it does not answer);
-   * no probe = it cannot be asked from here (Kubernetes); absent = off
+   * absent = off. `fix`: what to do when it does not answer, where that is not a docker host's.
    */
-  localModels?: { url: string; models: string[]; probe?: () => Promise<string> }
+  localModels?: { url: string; models: string[]; probe: () => Promise<string>; fix?: string }
   /**
    * Kubernetes: the factory's secret for the registry proxy as it was found (`problem`: missing,
    * or the model gateway's own), and what to do about it; absent = not a cluster
@@ -145,12 +152,12 @@ export async function localModelsCheck(
   l: NonNullable<DoctorInput['localModels']>,
 ): Promise<DoctorCheck> {
   const name = 'local models'
-  if (!l.probe)
+  if (!l.models.length)
     return {
       name,
       status: 'warn',
-      detail: `factory.local_models is set (${l.url}); the local route is served by the docker gateway only`,
-      fix: 'run local models on a docker host; on Kubernetes the gateway has no local route yet',
+      detail: `factory.local_models.models is empty: nothing runs on ${l.url}`,
+      fix: 'list the models tasks may run on in factory.local_models.models, or remove the section',
     }
   let body: string
   try {
@@ -160,7 +167,9 @@ export async function localModelsCheck(
       name,
       status: 'FAIL',
       detail: `${l.url}/models does not answer from the gateway's network: ${message(e)}`,
-      fix: 'start the model server on an address the gateway reaches and no agent does, then run tiller audit (configuration-models.md#keep-the-server-out-of-the-agents-reach); or correct factory.local_models.url in tiller.yaml',
+      fix:
+        l.fix ??
+        'start the model server on an address the gateway reaches and no agent does, then run tiller audit (local-models.md#keep-the-server-out-of-the-agents-reach); or correct factory.local_models.url in tiller.yaml',
     }
   }
   let ids: string[] | undefined
@@ -794,7 +803,10 @@ export async function doctor(input: DoctorInput): Promise<DoctorCheck[]> {
 
   if (input.proxyAuth) add(proxyAuthCheck(input.proxyAuth))
 
-  add(await modelKeyCheck(input, place))
+  const key = await modelKeyCheck(input, place)
+  add(key.check)
+  const standard = defaultConfigCheck(input, key.none)
+  if (standard) add(standard)
   if (input.localModels) add(await localModelsCheck(input.localModels))
   if (input.registrySecret)
     add(
@@ -1033,41 +1045,91 @@ const tokenRefused = (place: (variable: string) => string) => ({
   fix: `make a new token on GitHub (Settings → Developer settings → Personal access tokens) and put it into ${place('TILLER_GITHUB_TOKEN')}`,
 })
 
-/** The model key is there, and the model API takes it. */
+/** The model key is there, and the model API takes it; `none`: there is no key. */
 async function modelKeyCheck(
   input: DoctorInput,
   place: (variable: string) => string,
-): Promise<DoctorCheck> {
+): Promise<{ check: DoctorCheck; none: boolean }> {
+  const answer = input.modelKey
+    ? await input
+        .askModelKey?.()
+        .catch((e: unknown): KeyAnswer => ({ unknown: plain(message(e), 300) }))
+    : 'none'
+  return { check: modelKeyAnswer(input, place, answer), none: answer === 'none' }
+}
+
+function modelKeyAnswer(
+  input: DoctorInput,
+  place: (variable: string) => string,
+  answer: KeyAnswer | undefined,
+): DoctorCheck {
   const name = 'model key'
-  if (!input.modelKey)
-    return {
-      name,
-      status: 'FAIL',
-      detail: 'ANTHROPIC_API_KEY is not set: tasks can be queued, not run',
-      fix: `put it into ${place('ANTHROPIC_API_KEY')}`,
-    }
+  // models of its own are enough: an installation without an Anthropic key is a complete one
+  const local = Boolean(input.localModels?.models.length)
+  if (answer === 'none')
+    return local
+      ? {
+          name,
+          status: 'ok',
+          detail: 'ANTHROPIC_API_KEY is not set: tasks run on local models only',
+        }
+      : {
+          name,
+          status: 'FAIL',
+          detail:
+            'ANTHROPIC_API_KEY is not set and there are no local models: tasks can be queued, not run',
+          fix: `put it into ${place('ANTHROPIC_API_KEY')}, or set factory.local_models in tiller.yaml`,
+        }
   const set = typeof input.modelKey === 'string' ? input.modelKey : 'ANTHROPIC_API_KEY is set'
-  if (!input.askModelKey) return { name, status: 'ok', detail: set }
-  const answer = await input
-    .askModelKey()
-    .catch((e: unknown): KeyAnswer => ({ unknown: plain(message(e), 300) }))
+  if (!answer) return { name, status: 'ok', detail: set }
   if (answer === 'accepted')
     return { name, status: 'ok', detail: `${set}; the model API accepts it` }
-  if (answer === 'refused') {
-    // the gateway starts only with a key: one that runs local models alone may be a placeholder
-    const local = Boolean(input.localModels?.probe)
+  if (answer === 'refused')
     return {
       name,
       status: local ? 'warn' : 'FAIL',
       detail: `the model API refuses the key (401): it is invalid, expired or revoked; ${local ? 'only runs on local models work' : 'every run fails'} (${set})`,
-      fix: `put a valid key into ${place('ANTHROPIC_API_KEY')}`,
+      fix: `put a valid key into ${place('ANTHROPIC_API_KEY')}${local ? ', or remove it when tasks run on local models only' : ''}`,
     }
-  }
   return {
     name,
     status: 'warn',
     detail: `${set}; whether the model API accepts it is not known: ${answer.unknown}`,
     fix: 'run tiller doctor again; when it persists, let the factory (on Kubernetes the gateway) reach https://api.anthropic.com: DNS, firewall, proxy',
+  }
+}
+
+/**
+ * Without an Anthropic key, a task that names no agent config must not land on an Anthropic model:
+ * the shipped `default` is one. Said here, not at the first task.
+ */
+function defaultConfigCheck(
+  { defaultConfig: c, localModels: local }: DoctorInput,
+  noKey: boolean,
+): DoctorCheck | undefined {
+  const name = 'default config'
+  if (!c) return undefined
+  if ('problem' in c)
+    return {
+      name,
+      status: 'FAIL',
+      detail: `configs/default.yaml cannot be read: ${plain(c.problem, 300)}`,
+      fix: 'correct configs/default.yaml in the working directory, or remove it to use the shipped one',
+    }
+  const refused = localModelRefusal(c.model, c.harness, local)
+  if (refused)
+    return {
+      name,
+      status: 'FAIL',
+      detail: `configs/default.yaml: ${refused}`,
+      fix: 'set harness: opencode in configs/default.yaml',
+    }
+  if (!noKey || !local?.models.length || local.models.includes(c.model)) return undefined
+  return {
+    name,
+    status: 'warn',
+    detail: `tasks run on ${c.model} unless they name another agent config, and there is no key for it`,
+    fix: 'put a configs/default.yaml of a local model into the working directory (local models: local-models.md#without-an-anthropic-key)',
   }
 }
 

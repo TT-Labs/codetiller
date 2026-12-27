@@ -386,3 +386,21 @@ it('the gateway is told where to write its runs down, for itself after a restart
   const create = d.calls.find((c) => c[0] === 'create')
   expect(create).toContain('TILLER_STATE_DIR=/tmp/tiller-gateway')
 })
+
+it('model gateway without a key: none in its container, and a run on an Anthropic model is refused first', async () => {
+  const d = daemon()
+  const local = new DockerGateway({
+    key: '',
+    name: 'tiller-gateway-a',
+    script: script('gateway'),
+    docker: d.docker,
+    localUpstream: 'http://host.docker.internal:11434/v1',
+  })
+  const grant = { label: 'x', budget_usd: 1, models: ['claude-sonnet-5-5'], prices: {}, ttl_s: 60 }
+  await expect(local.open(grant)).rejects.toThrow(/ANTHROPIC_API_KEY is not set: claude-sonnet-5-5/)
+  expect(d.count('create')).toBe(0)
+  await local.ensure()
+  const create = d.calls.find((c) => c[0] === 'create') ?? []
+  expect(create).toContain('TILLER_LOCAL_UPSTREAM')
+  expect(create).not.toContain('ANTHROPIC_API_KEY')
+})

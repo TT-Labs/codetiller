@@ -1,4 +1,5 @@
 # The model gateway: the only thing an agent pod can reach, and the only holder of the model key.
+# It starts with a key, a local model server, or both; with neither it says so and exits.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,7 +37,12 @@ spec:
               value: "8080"
             - name: ANTHROPIC_API_KEY
               valueFrom:
-                secretKeyRef: { name: tiller-secrets, key: ANTHROPIC_API_KEY }
+                # not needed where tasks run on local models only (gateway-local-models.yaml)
+                secretKeyRef: { name: tiller-secrets, key: ANTHROPIC_API_KEY, optional: true }
+            # a model server of your own, from gateway-local-models.yaml
+            - name: TILLER_LOCAL_UPSTREAM
+              valueFrom:
+                configMapKeyRef: { name: tiller-local-models, key: url, optional: true }
             # with it the factory opens and closes runs over the network
             - name: TILLER_ADMIN_TOKEN
               valueFrom:

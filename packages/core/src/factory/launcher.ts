@@ -8,6 +8,7 @@ import type { Config } from '../config/config.js'
 import type { RepoMap } from '../context/repo-map.js'
 import type { ResolvedSkill } from '../context/resolve.js'
 import type { GatewayUsage, ModelAccess } from '../sandbox/gateway.js'
+import { NO_MODEL } from '../sandbox/local-models.js'
 import { UserError } from '../util/errors.js'
 import { sha256 } from '../util/hash.js'
 import { git } from '../workspace/git.js'
@@ -45,7 +46,7 @@ export class Launcher {
 
   /** Model credentials, or the reason no agent can run. */
   modelEnv() {
-    if (!this.deps.env) throw new UserError('no model credentials (ANTHROPIC_API_KEY)')
+    if (!this.deps.env) throw new UserError(`no model to run on: ${NO_MODEL}`)
     return this.deps.env
   }
 
